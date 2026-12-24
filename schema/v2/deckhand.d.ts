@@ -65,7 +65,7 @@ declare module "deckhand" {
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
   /**
    * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
-   * has it.
+   * has it. Not for a plugin.
    */
   export type ActionItem = { id: Line, rev: Count, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, otherwise?: Text, chosen?: Array<Line>, text?: Text, };
   export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
@@ -86,7 +86,7 @@ declare module "deckhand" {
    * `held_why`: what the texts in `held` wait for, and one that came now would.
    */
   export type AgentTab = { agent: AgentId, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
-  export type AgentUpload = { ask: AskId, files: Array<HostPath>, by: Line, origin: Line, };
+  export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin: Line, };
   export type AnsweredDetail = { mail: MailId, text: Text, };
   /**
    * The `data` of an app's error, as the app wrote it: its own code, a traceback.
@@ -108,9 +108,10 @@ declare module "deckhand" {
   export type Banner = { kind: BannerKind, text: Line, until?: Wall, files?: ChangedFiles, };
   export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
   /**
-   * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
+   * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
+   * below: only at this machine.
    */
-  export type BlockedAction = { tool: Line, command: Text, folder: HostPath, sha256: Sha256, };
+  export type BlockedAction = { tool: Line, command: Text, sha256: Sha256, folder?: HostPath, };
   /**
    * The last one, which can still be opened.
    */
@@ -206,9 +207,9 @@ declare module "deckhand" {
   export type DockResource = { alias: Line, method: DockMethod, source: FileArg, branch?: Line, };
   export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockedResource>, opened?: Wall, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
   /**
-   * `live`: an edit in the dock changes the original, and `warning` says so.
+   * `live`: an edit in the dock changes the original, and `warning` says so. `at`: only at this machine.
    */
-  export type DockedResource = { resource: DockResource, at: HostPath, live: boolean, warning?: Line, };
+  export type DockedResource = { resource: DockResource, live: boolean, at?: HostPath, warning?: Line, };
   export type DownloadId = `dl_${number}` | `dl_${number}@${string}`;
   /**
    * `path`: where it is saved. The core says it to the user here, and to an agent that may use the tab.
@@ -240,6 +241,9 @@ declare module "deckhand" {
   export type ExtensionRow = { harness: HarnessId, extension: Line, on: boolean, };
   export type Failed = { code: ErrorCode, message?: Line, };
   export type FileArg = string;
+  /**
+   * `selected`, `diff`, `search`: not for a plugin.
+   */
   export type FileTreeView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
   /**
    * The folders Deckhand keeps the user's things in. `Atlas`: its instructions.
@@ -393,7 +397,7 @@ declare module "deckhand" {
   /**
    * A project or a session that a run opened.
    */
-  export type OpenedByRun = { folder: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
+  export type OpenedByRun = { folder?: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
   /**
    * This one, or all there are.
    */
@@ -436,7 +440,7 @@ declare module "deckhand" {
   export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: number, within?: SplitId, };
   export type PanelChip = { label: Line, tone?: Tone, };
   /**
-   * What a subagent's card shows when it is opened.
+   * What a subagent's card shows when it is opened. The folders only at this machine.
    */
   export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit?: Exit, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
   /**
@@ -596,9 +600,10 @@ declare module "deckhand" {
   export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
   export type ServiceId = string;
   /**
-   * `changed`: the file isn't what was approved. What runs is what was, `spec`.
+   * For everybody who sees services, so it doesn't say what one runs, where, and with what of the environment:
+   * `ServiceText` does. `changed`: the file isn't what was approved. What runs is what was.
    */
-  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit?: Exit, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
+  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, start: StartPolicy, restart: RestartPolicy, hash: Sha256, placement: Placement, description?: Line, ports?: Array<number>, since?: Wall, pid?: number, last_exit?: Outcome, exit?: Exit, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
   /**
    * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
    * login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is

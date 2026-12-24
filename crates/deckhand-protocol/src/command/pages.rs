@@ -9,7 +9,7 @@ use crate::{
     limits::APP_PARAMS_BYTES_MAX,
     macros::{args, checked, choice, union, wire},
     number::Count,
-    text::{FileArg, HostPath, Line, Text},
+    text::{FileArg, Line, Text},
 };
 
 args! {
@@ -125,7 +125,7 @@ wire! {
     pub struct UploadReply { page: PageAfter, files: Vec<String> }
     pub struct PopupReply { ; tab: TabId }
     /// `rect`: what of the page or app it shows, which can be less than was asked for.
-    pub struct ScreenshotReply { path: HostPath, width: u32, height: u32, bytes: Count, scale: f64, rect: Rect, on_screen: bool }
+    pub struct ScreenshotReply { path: FileArg, width: u32, height: u32, bytes: Count, scale: f64, rect: Rect, on_screen: bool }
     /// `seq` and `tick`: the frame, as the app counts them.
     pub struct AppScreenshotReply { picture: ScreenshotReply, seq: Count, tick: Count }
 }
@@ -182,7 +182,7 @@ union! {
 wire! {
     pub struct AppListReply { session: SessionId, apps: Vec<AppRow> }
     /// `folder`: of the list that declares it, where it runs.
-    pub struct AppRow { name: Line, argv: Vec<String>, folder: HostPath }
+    pub struct AppRow { name: Line, argv: Vec<String>, folder: FileArg }
     pub struct AppEventsReply { events: Vec<AppEventRow>, next: Count }
     pub struct AppEventRow { seq: Count, event: Json }
     /// What the app answered, as it wrote it. Its error is a refusal: `app_error`, with the same in its detail.

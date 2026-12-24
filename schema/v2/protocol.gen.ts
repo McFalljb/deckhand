@@ -751,7 +751,7 @@ export type AccountSetting = { account?: AccountName, };
 export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
 /**
  * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
- * has it.
+ * has it. Not for a plugin.
  */
 export type ActionItem = { id: Line, rev: Count, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, otherwise?: Text, chosen?: Array<Line>, text?: Text, };
 /**
@@ -771,7 +771,10 @@ export type AdoptReply = { items: Array<AdoptRow>, digest: Sha256, done: boolean
  */
 export type AdoptRow = { name: Line, source: HostPath, to: HostPath, can_archive: boolean, archived: boolean, harness?: HarnessId, account?: Line, description?: Line, bytes?: Count, files?: Array<string>, files_trusted?: boolean, under_link?: boolean, skipped?: Line, failed?: Line, backup?: AdoptionId, links_removed?: Array<HostPath>, links_kept?: Array<HostPath>, };
 export type AdoptionId = `adopt_${string}` | `adopt_${string}@${string}`;
-export type AdoptionRow = { backup: AdoptionId, kind: Line, source: HostPath, to: HostPath, at: Wall, archived: boolean, harness?: HarnessId, account?: Line, restored?: Wall, links?: Array<LinkRow>, };
+/**
+ * `source`, `to`, `links`: only at this machine.
+ */
+export type AdoptionRow = { backup: AdoptionId, kind: Line, at: Wall, archived: boolean, source?: HostPath, to?: HostPath, harness?: HarnessId, account?: Line, restored?: Wall, links?: Array<LinkRow>, };
 export type AdoptionsReply = { backups: Array<AdoptionRow>, };
 export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
 export type AgentAccountRemove = { harness: HarnessId, account: AccountName, };
@@ -900,7 +903,7 @@ export type AgentRuleSet = { harness: HarnessId, row: Line, min_version?: Line, 
  * `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
  * expects a reply waits two minutes for it, and any other until it is read.
  */
-export type AgentSend = { to: AgentRef, text: Text, wake?: boolean, expects_reply?: boolean, expires_ms?: Count, images?: Array<ImageData>, conversation?: ConversationId, folder?: HostPath, };
+export type AgentSend = { to: AgentRef, text: Text, wake?: boolean, expects_reply?: boolean, expires_ms?: Count, images?: Array<ImageData>, conversation?: ConversationId, folder?: FileArg, };
 /**
  * `ahead`: how many wait before it, and `waits`: for what.
  */
@@ -923,7 +926,7 @@ export type AgentStop = { agent: AgentRef, };
  */
 export type AgentTab = { agent: AgentId, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
 export type AgentUnwatch = { which: OrAll<OneAgent>, };
-export type AgentUpload = { ask: AskId, files: Array<HostPath>, by: Line, origin: Line, };
+export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin: Line, };
 /**
  * Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
  * any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
@@ -983,7 +986,7 @@ export type AppRestart = { tab: TabId, };
 /**
  * `folder`: of the list that declares it, where it runs.
  */
-export type AppRow = { name: Line, argv: Array<string>, folder: HostPath, };
+export type AppRow = { name: Line, argv: Array<string>, folder: FileArg, };
 export type AppScreenshot = { tab: TabId, rect?: Rect, };
 /**
  * `seq` and `tick`: the frame, as the app counts them.
@@ -1036,9 +1039,10 @@ export type AtlasDraft = { conversation: ConversationId, };
 export type AtlasDraftReply = { copied: boolean, why?: Line, };
 export type AtlasOverview = Record<symbol, never>;
 /**
- * `asks_again`: the user undid so many changes of agents that each new one is asked about.
+ * `asks_again`: the user undid so many changes of agents that each new one is asked about. The folders only at this
+ * machine.
  */
-export type AtlasOverviewReply = { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: boolean, memory_texts: Count, memory_bytes: Count, asks_again: boolean, plugins_folder: HostPath, main_folder?: HostPath, };
+export type AtlasOverviewReply = { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: boolean, memory_texts: Count, memory_bytes: Count, asks_again: boolean, plugins_folder?: HostPath, main_folder?: HostPath, };
 export type AtlasPickModel = Record<symbol, never>;
 /**
  * Without a model: the harness's own.
@@ -1058,9 +1062,10 @@ export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail
 export type Banner = { kind: BannerKind, text: Line, until?: Wall, files?: ChangedFiles, };
 export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
 /**
- * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
+ * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
+ * below: only at this machine.
  */
-export type BlockedAction = { tool: Line, command: Text, folder: HostPath, sha256: Sha256, };
+export type BlockedAction = { tool: Line, command: Text, sha256: Sha256, folder?: HostPath, };
 /**
  * The last one, which can still be opened.
  */
@@ -1175,7 +1180,7 @@ export type ChangesDiffFile = { tab: TabId, with: CompareWith, };
  */
 export type ChangesDiscard = { tab: TabId, file: ChangedFile, trash?: boolean, };
 export type ChangesList = { tab?: TabId, path?: FileArg, };
-export type ChangesListReply = { root: HostPath, loading: boolean, files: Array<ChangeRow>, truncated: boolean, branch?: Line, default_branch?: Line, ahead?: Count, problem?: Line, };
+export type ChangesListReply = { root: FileArg, loading: boolean, files: Array<ChangeRow>, truncated: boolean, branch?: Line, default_branch?: Line, ahead?: Count, problem?: Line, };
 export type ChangesOpen = { session?: SessionId, path?: FileArg, };
 export type ChangesSelect = { tab: TabId, change: SelectedChange, };
 /**
@@ -1297,7 +1302,10 @@ export type Control = "own_work" | "workspace" | "deckhand";
 export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
 export type ConversationInfo = { conversation: ConversationId, copy?: boolean, };
-export type ConversationInfoReply = { conversation: ConversationId, harness: HarnessId, title: Line, folder: HostPath, text: Text, file?: HostPath, project?: ProjectId, created?: Wall, changed?: Wall, model?: Line, };
+/**
+ * `file`: the harness's own, only at this machine.
+ */
+export type ConversationInfoReply = { conversation: ConversationId, harness: HarnessId, title: Line, folder: FileArg, text: Text, file?: HostPath, project?: ProjectId, created?: Wall, changed?: Wall, model?: Line, };
 /**
  * The conversation itself, from the machine it is on to the one its copy goes to. A piece in base64 at a time,
  * in order: the same one again is no mistake. The answer to the last has the session.
@@ -1308,7 +1316,7 @@ export type ConversationRename = { conversation: ConversationId, title: Line, };
 /**
  * The copy goes on in a project of another machine, as its row was shown. The original stays here.
  */
-export type ConversationResumeCopy = { conversation: ConversationId, to: MachineId, project: ProjectId, core?: Line, folder?: HostPath, };
+export type ConversationResumeCopy = { conversation: ConversationId, to: MachineId, project: ProjectId, core?: Line, folder?: FileArg, };
 /**
  * `gone`: its file isn't there any more.
  */
@@ -1459,7 +1467,7 @@ export type DocState = { target: DocTarget, };
 /**
  * From `tab` on: of the editor that was asked about, or that the user looked at last.
  */
-export type DocStateReply = { doc: DocId, path: HostPath, rev: Count, line_end: LineEnd, readonly: boolean, disk: DiskState, lines: Count, bytes: Count, saved?: Count, language?: Line, indent?: Line, git?: DocGit, tab?: TabId, shown_as?: DocView, line?: number, column?: number, selection?: DocSelection, visible?: LineRange, wrap?: boolean, };
+export type DocStateReply = { doc: DocId, path: FileArg, rev: Count, line_end: LineEnd, readonly: boolean, disk: DiskState, lines: Count, bytes: Count, saved?: Count, language?: Line, indent?: Line, git?: DocGit, tab?: TabId, shown_as?: DocView, line?: number, column?: number, selection?: DocSelection, visible?: LineRange, wrap?: boolean, };
 /**
  * The colours of the text at `rev`, for a browser that types in it. Each run is 16 times its length plus its
  * token, in UTF-16 units with a line end as one. With `splice` they replace a part; without `runs` the
@@ -1489,9 +1497,9 @@ export type DockReply = { dock: DockId, folder?: HostPath, project?: ProjectId, 
 export type DockResource = { alias: Line, method: DockMethod, source: FileArg, branch?: Line, };
 export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockedResource>, opened?: Wall, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
 /**
- * `live`: an edit in the dock changes the original, and `warning` says so.
+ * `live`: an edit in the dock changes the original, and `warning` says so. `at`: only at this machine.
  */
-export type DockedResource = { resource: DockResource, at: HostPath, live: boolean, warning?: Line, };
+export type DockedResource = { resource: DockResource, live: boolean, at?: HostPath, warning?: Line, };
 /**
  * It was done, and there is nothing to add.
  */
@@ -1554,17 +1562,17 @@ export type FileCopyPath = { path: FileArg, };
 /**
  * `skipped`: what is never copied, like a socket. `failed`: what should have been.
  */
-export type FileCopyReply = { path: HostPath, copied: Count, skipped: Array<PathProblem>, failed: Array<PathProblem>, };
+export type FileCopyReply = { path: FileArg, copied: Count, skipped: Array<PathProblem>, failed: Array<PathProblem>, };
 export type FileCreate = { path: FileArg, };
 export type FileCreateFolder = { path: FileArg, };
 export type FileEntry = { name: string, kind: EntryKind, git?: GitState, };
 export type FileFind = { query: Line, root?: FileArg, limit?: number, };
-export type FileFindReply = { root: HostPath, paths: Array<string>, more: Count, loading: boolean, };
+export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, };
 export type FileList = { path: FileArg, ignored?: boolean, unless?: Sha256, };
 /**
  * `entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.
  */
-export type FileListReply = { path: HostPath, hash: Sha256, git_pending: boolean, entries?: Array<FileEntry>, };
+export type FileListReply = { path: FileArg, hash: Sha256, git_pending: boolean, entries?: Array<FileEntry>, };
 export type FileMove = { from: FileArg, to: FileArg, };
 /**
  * `unsaved`: about the document in the preview that this one takes the place of.
@@ -1580,7 +1588,7 @@ export type FileSearch = { text: Line, };
  * Beside the user's view, for an agent that wants to show something.
  */
 export type FileShow = { path: FileArg, line?: number, anchor?: Line, session?: SessionId, };
-export type FileShowReply = { tab: TabId, session: SessionId, path: HostPath, shown_as: DocView, already_open: boolean, };
+export type FileShowReply = { tab: TabId, session: SessionId, path: FileArg, shown_as: DocView, already_open: boolean, };
 export type FileTrash = { paths: Array<FileArg>, };
 export type FileTrashReply = { trashed: Array<TrashedFile>, failed: Array<PathProblem>, };
 export type FileTreeCollapseAll = { root: FileArg, };
@@ -1593,6 +1601,9 @@ export type FileTreeReveal = { path?: FileArg, tab?: TabId, };
  * Without `path`: the project's own folder again.
  */
 export type FileTreeSetRoot = { path?: FileArg, base?: FileArg, };
+/**
+ * `selected`, `diff`, `search`: not for a plugin.
+ */
 export type FileTreeView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
 /**
  * The window's watcher saw these change.
@@ -1720,9 +1731,9 @@ export type InstallAction = "install" | "update" | "dismiss";
  */
 export type InstallOffer = { command: Line, update: boolean, runs_here: boolean, };
 /**
- * There is no `hash` if the file isn't there.
+ * There is no `hash` if the file isn't there. `path`: only at this machine.
  */
-export type InstructionLayer = { kind: LayerKind, delivery: Delivery, path: HostPath, bytes: Count, hash?: Sha256, reason?: Line, };
+export type InstructionLayer = { kind: LayerKind, delivery: Delivery, bytes: Count, path?: HostPath, hash?: Sha256, reason?: Line, };
 export type InstructionMode = "inherit" | "append" | "replace";
 export type InstructionPlanReply = { plans: Array<InstructionPlanRow>, };
 /**
@@ -1736,10 +1747,10 @@ export type InstructionPlanRow = { harness: HarnessId, layers: Array<Instruction
  */
 export type InstructionReply = { path: HostPath, bytes: Count, hash?: Sha256, mode?: InstructionMode, change?: ChangeId, proposal?: ProposalId, backup?: AdoptionId, };
 /**
- * `path`: where the file is, or would be. There is no `hash` if it isn't there. An empty one has one.
+ * `path`: where the file is, or would be. Only at this machine. There is no `hash` if it isn't there. An empty one has one.
  * `warnings`: about what a harness gets in the end, the shared text included.
  */
-export type InstructionRow = { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, tokens: Count, read_only: boolean, warnings: Array<InstructionWarning>, hash?: Sha256, note?: Line, };
+export type InstructionRow = { target: InstructionTarget, mode: InstructionMode, text: Text, tokens: Count, read_only: boolean, warnings: Array<InstructionWarning>, path?: HostPath, hash?: Sha256, note?: Line, };
 export type InstructionTarget = { "kind": "everyone" } & ForEveryHarness | { "kind": "harness" } & ForOneHarness;
 export type InstructionWarning = "cut_off" | "too_long" | "said_twice";
 export type InstructionsReply = { files: Array<InstructionRow>, native: Array<NativeRow>, };
@@ -2002,9 +2013,10 @@ export type MouseButton = "left" | "middle" | "right";
 export type NamedSetting = { name: SettingName, };
 /**
  * A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same
- * one. `links`: other paths that lead to it. `under_link`: so it can't be archived.
+ * one. `path`, and `links`, the other paths that lead to it: only at this machine. `under_link`: so it can't be
+ * archived.
  */
-export type NativeRow = { name: Line, harness: HarnessId, path: HostPath, in_deckhand: boolean, can_archive: boolean, description?: Line, account?: Line, is_link?: boolean, under_link?: boolean, can_remove?: boolean, also?: Array<HarnessId>, files?: Array<string>, links?: Array<HostPath>, format?: Line, project?: ProjectId, shadows?: boolean, tokens?: Count, };
+export type NativeRow = { name: Line, harness: HarnessId, in_deckhand: boolean, can_archive: boolean, path?: HostPath, description?: Line, account?: Line, is_link?: boolean, under_link?: boolean, can_remove?: boolean, also?: Array<HarnessId>, files?: Array<string>, links?: Array<HostPath>, format?: Line, project?: ProjectId, shadows?: boolean, tokens?: Count, };
 /**
  * `drawer`: Atlas's.
  */
@@ -2103,7 +2115,7 @@ export type OpenOutside = { url: Line, };
 /**
  * A project or a session that a run opened.
  */
-export type OpenedByRun = { folder: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
+export type OpenedByRun = { folder?: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
 /**
  * `tab`: the one it opened, if it opened one.
  */
@@ -2124,7 +2136,7 @@ export type Outcome = { "result": "done" } & Succeeded | { "result": "failed" } 
 export type OwnedByAtlas = Record<symbol, never>;
 export type OwnedByChats = Record<symbol, never>;
 export type OwnedByEveryone = Record<symbol, never>;
-export type OwnedByFolder = { folder: HostPath, };
+export type OwnedByFolder = { folder: FileArg, };
 export type OwnedByNobody = Record<symbol, never>;
 export type OwnedByProject = { project: ProjectId, };
 export type OwnerUnknown = Record<symbol, never>;
@@ -2200,7 +2212,7 @@ export type PanelAction = { agent: AgentRef, panel: Line, row: Line, action?: Li
 export type PanelActionReply = { tab?: TabId, };
 export type PanelChip = { label: Line, tone?: Tone, };
 /**
- * What a subagent's card shows when it is opened.
+ * What a subagent's card shows when it is opened. The folders only at this machine.
  */
 export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit?: Exit, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
 export type PanelRemove = { panel: Line, };
@@ -2217,8 +2229,8 @@ export type PanelSet = { panel: Line, rows: Array<PanelRow>, title?: Line, };
  */
 export type Panes = { panes: Array<PaneSize>, };
 export type Parked = { why: Quota, until?: Wall, };
-export type PathProblem = { path: HostPath, why: Line, };
-export type PathReply = { path: HostPath, };
+export type PathProblem = { path: FileArg, why: Line, };
+export type PathReply = { path: FileArg, };
 /**
  * The one `finished` is on its way.
  */
@@ -2440,9 +2452,9 @@ export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thi
 export type ProfileInProject = { project: ProjectId, };
 export type ProfileReply = { role: Line, path: HostPath, hash?: Sha256, change?: ChangeId, };
 /**
- * `text`: of the whole file, so with the lines of its head that aren't among `fields`.
+ * `text`: of the whole file, so with the lines of its head that aren't among `fields`. `path`: only at this machine.
  */
-export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, path: HostPath, tokens: Count, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Shadow>, };
+export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, tokens: Count, path?: HostPath, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Shadow>, };
 export type ProfileScope = { "kind": "everywhere" } & ProfileEverywhere | { "kind": "project" } & ProfileInProject;
 export type ProfileTemplate = { template: Line, title: Line, fields: ProfileFields, };
 /**
@@ -2610,7 +2622,7 @@ export type SandboxId = string;
 /**
  * `rect`: what of the page or app it shows, which can be less than was asked for.
  */
-export type ScreenshotReply = { path: HostPath, width: number, height: number, bytes: Count, scale: number, rect: Rect, on_screen: boolean, };
+export type ScreenshotReply = { path: FileArg, width: number, height: number, bytes: Count, scale: number, rect: Rect, on_screen: boolean, };
 /**
  * What a script with a control token may do besides the commands for scripts. An act that isn't there is denied.
  */
@@ -2645,6 +2657,9 @@ export type ServiceId = string;
  * With `service`: only that one, looked at anew, and with its text.
  */
 export type ServiceList = { service?: ServiceId, };
+/**
+ * `text`: of the one that was asked for. Not for a browser, which can't save one either.
+ */
 export type ServiceListReply = { services: Array<ServiceRow>, text?: ServiceText, };
 /**
  * Whole lines, from where the last answer ended (`after`: its `next`), or the newest of `log`. A log that got
@@ -2653,18 +2668,19 @@ export type ServiceListReply = { services: Array<ServiceRow>, text?: ServiceText
 export type ServiceLogs = { service: ServiceId, after?: StreamPlace, max_bytes?: number, log?: LogStream, };
 /**
  * `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
- * `path` and `bytes`: of the log's file.
+ * `path` and `bytes`: of the log's file, and the path only at this machine.
  */
-export type ServiceLogsReply = { text: string, from: StreamPlace, next: StreamPlace, gap: boolean, bytes: Count, path: HostPath, };
+export type ServiceLogsReply = { text: string, from: StreamPlace, next: StreamPlace, gap: boolean, bytes: Count, path?: HostPath, };
 /**
- * `program`: what its first word was found to be, and what was approved with it.
+ * `program`: what its first word was found to be, and what was approved with it. Only at this machine.
  */
 export type ServiceReply = { service: ServiceId, hash: Sha256, program?: HostPath, note?: Line, };
 export type ServiceRestart = { service: ServiceId, };
 /**
- * `changed`: the file isn't what was approved. What runs is what was, `spec`.
+ * For everybody who sees services, so it doesn't say what one runs, where, and with what of the environment:
+ * `ServiceText` does. `changed`: the file isn't what was approved. What runs is what was.
  */
-export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit?: Exit, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
+export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, start: StartPolicy, restart: RestartPolicy, hash: Sha256, placement: Placement, description?: Line, ports?: Array<number>, since?: Wall, pid?: number, last_exit?: Outcome, exit?: Exit, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
 /**
  * Saving is approving. Without `service`: a new one.
  */
@@ -2682,9 +2698,10 @@ export type ServiceStatus = "stopped" | "waiting" | "starting" | "running" | "un
 export type ServiceStop = { service: ServiceId, };
 /**
  * Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are
- * written, comments included, and the file's also when no spec can be read from it.
+ * written, comments included, and the file's also when no spec can be read from it. `program`: what its first word was
+ * found to be, only at this machine.
  */
-export type ServiceText = { approved: Text, file?: Text, };
+export type ServiceText = { approved: Text, program?: HostPath, file?: Text, };
 export type SessionClose = { session: SessionId, comments?: CommentsFate, unsaved?: Array<DocDecision>, };
 export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, };
 export type SessionFocus = { session: SessionId, };
@@ -2739,9 +2756,9 @@ export type SetupOpen = { open: boolean, };
 export type SetupRefreshShellEnv = Record<symbol, never>;
 export type Sha256 = string;
 /**
- * A harness's own of the same name. `wins`: it is the one an agent gets.
+ * A harness's own of the same name. `wins`: it is the one an agent gets. `path`: only at this machine.
  */
-export type Shadow = { harness: HarnessId, path: HostPath, wins: boolean, account?: Line, };
+export type Shadow = { harness: HarnessId, wins: boolean, path?: HostPath, account?: Line, };
 export type ShellOpen = { session: SessionId, folder?: FileArg, pane?: PaneId, size?: StartSize, };
 /**
  * What a shell is at. One function in the core decides it.
@@ -3045,7 +3062,7 @@ export type ToolsReply = { tools: Array<ToolRow>, managed_only: ManagedOnly, tra
  */
 export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, templates: Array<TemplateRow>, links: Array<TemplateLink>, project?: ProjectId, templates_problem?: Line, };
 export type TrashId = `trash_${number}` | `trash_${number}@${string}`;
-export type TrashedFile = { trash: TrashId, path: HostPath, };
+export type TrashedFile = { trash: TrashId, path: FileArg, };
 export type TurnBeganFact = { prompt?: Line, };
 export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
 export type TurnEndedFact = { how: TurnEnd, message?: Line, };
@@ -3470,12 +3487,12 @@ export type WorktreeList = { path?: FileArg, };
 /**
  * `root`: what the Files tree shows. Branches are those without a checkout.
  */
-export type WorktreeListReply = { root: HostPath, loading: boolean, worktrees: Array<WorktreeRow>, branches: Array<BranchRow>, base?: HostPath, default_branch?: Line, problem?: Line, };
+export type WorktreeListReply = { root: FileArg, loading: boolean, worktrees: Array<WorktreeRow>, branches: Array<BranchRow>, base?: FileArg, default_branch?: Line, problem?: Line, };
 export type WorktreeRemove = { path: FileArg, unsaved?: Array<DocDecision>, };
 /**
  * `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
  */
-export type WorktreeRow = { path: HostPath, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, can_remove: boolean, head?: Line, detached?: boolean, bare?: boolean, forgettable?: boolean, upstream?: Line, ahead?: Count, behind?: Count, removing?: Removing, not_removed?: Line, };
+export type WorktreeRow = { path: FileArg, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, can_remove: boolean, head?: Line, detached?: boolean, bare?: boolean, forgettable?: boolean, upstream?: Line, ahead?: Count, behind?: Count, removing?: Removing, not_removed?: Line, };
 export type WorktreeSession = { project: ProjectId, path: FileArg, harness?: HarnessId, use_default_for_now?: boolean, size?: StartSize, };
 /**
  * `true`, for what is said by saying it. There is no `false` of it: that would be to say nothing.

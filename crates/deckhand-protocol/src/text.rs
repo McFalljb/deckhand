@@ -61,13 +61,15 @@ texts! {
     Line line "string" "^[^\\x00-\\x1f\\x7f]*$";
     /// A prompt, a message, a file's text.
     Text text "string" "";
-    /// Where something is on the machine Deckhand runs on. Never what a sandbox calls it: that is a
-    /// `GuestPath`, and neither becomes the other without a mount that says how.
+    /// Where something is on the machine Deckhand runs on. Never what a sandbox calls it: that is a `GuestPath`, and neither
+    /// becomes the other without a mount that says how. A browser and another machine aren't told it, so in what they are
+    /// sent it is a field that can be left out.
     HostPath absolute "string" "^/[^\\x00]*$";
     /// Where something is inside a sandbox.
     GuestPath absolute "string" "^/[^\\x00]*$";
     /// A file or folder as a client names it: a whole path, one from the home folder (`~/notes`), one from
-    /// the session's folder (`src/main.rs`), or a handle a browser was given (`@<32 digits>/src/main.rs`).
+    /// the session's folder (`src/main.rs`), or the handle that a browser or another machine was given instead of
+    /// the path (`@<32 digits>/src/main.rs`).
     /// `kind` tells them apart, so that a handle is never taken for a relative path.
     FileArg file_arg "string" "^[^\\x00]+$";
     /// An account of a harness, by the name the user gave it. Never its folder or e-mail address.

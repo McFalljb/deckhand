@@ -37,15 +37,15 @@ choice! {
 }
 wire! {
     /// `entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.
-    pub struct FileListReply { path: HostPath, hash: Sha256, git_pending: bool ; entries: Vec<FileEntry> }
+    pub struct FileListReply { path: FileArg, hash: Sha256, git_pending: bool ; entries: Vec<FileEntry> }
     pub struct FileEntry { name: String, kind: EntryKind ; git: GitState }
-    pub struct FileFindReply { root: HostPath, paths: Vec<String>, more: Count, loading: bool }
+    pub struct FileFindReply { root: FileArg, paths: Vec<String>, more: Count, loading: bool }
     /// `skipped`: what is never copied, like a socket. `failed`: what should have been.
-    pub struct FileCopyReply { path: HostPath, copied: Count, skipped: Vec<PathProblem>, failed: Vec<PathProblem> }
-    pub struct PathProblem { path: HostPath, why: Line }
+    pub struct FileCopyReply { path: FileArg, copied: Count, skipped: Vec<PathProblem>, failed: Vec<PathProblem> }
+    pub struct PathProblem { path: FileArg, why: Line }
     pub struct FileTrashReply { trashed: Vec<TrashedFile>, failed: Vec<PathProblem> }
-    pub struct TrashedFile { trash: TrashId, path: HostPath }
-    pub struct FileShowReply { tab: TabId, session: SessionId, path: HostPath, shown_as: crate::view::DocView, already_open: bool }
+    pub struct TrashedFile { trash: TrashId, path: FileArg }
+    pub struct FileShowReply { tab: TabId, session: SessionId, path: FileArg, shown_as: crate::view::DocView, already_open: bool }
 }
 
 // ---- the Files tree of one client
@@ -156,7 +156,7 @@ wire! {
     pub struct DocImageReply { kind: ImageKind, image: Streamed }
     /// From `tab` on: of the editor that was asked about, or that the user looked at last.
     pub struct DocStateReply {
-        doc: DocId, path: HostPath, rev: Count, line_end: LineEnd, readonly: bool, disk: DiskState, lines: Count, bytes: Count
+        doc: DocId, path: FileArg, rev: Count, line_end: LineEnd, readonly: bool, disk: DiskState, lines: Count, bytes: Count
         ; saved: Count, language: Line, indent: Line, git: DocGit, tab: TabId, shown_as: crate::view::DocView, line: u32, column: u32, selection: DocSelection, visible: LineRange, wrap: bool
     }
     /// Lines that differ from the last commit.
@@ -188,7 +188,7 @@ choice! {
     pub enum Staged { None, Partly, All }
 }
 wire! {
-    pub struct ChangesListReply { root: HostPath, loading: bool, files: Vec<ChangeRow>, truncated: bool ; branch: Line, default_branch: Line, ahead: Count, problem: Line }
+    pub struct ChangesListReply { root: FileArg, loading: bool, files: Vec<ChangeRow>, truncated: bool ; branch: Line, default_branch: Line, ahead: Count, problem: Line }
     pub struct ChangeRow {
         file: ChangedFile, scope: ChangeScope, staged: Staged, binary: bool, credential: bool
         ; added: Count, removed: Count, from: String
@@ -219,8 +219,8 @@ wire! {
     pub struct DockReply { dock: DockId ; folder: HostPath, project: ProjectId, session: SessionId, tools: Vec<Line>, missing: Vec<Line>, tools_problem: Line }
     pub struct DockListReply { docks: Vec<DockRow>, recipes: Vec<RecipeRow> }
     pub struct DockRow { dock: DockId, name: Line, created: Wall, resources: Vec<DockedResource> ; opened: Wall, project: ProjectId, recipe: RecipeId, folder: HostPath }
-    /// `live`: an edit in the dock changes the original, and `warning` says so.
-    pub struct DockedResource { resource: DockResource, at: HostPath, live: bool ; warning: Line }
+    /// `live`: an edit in the dock changes the original, and `warning` says so. `at`: only at this machine.
+    pub struct DockedResource { resource: DockResource, live: bool ; at: HostPath, warning: Line }
     pub struct RecipeRow { recipe: RecipeId, name: Line, resources: Vec<DockResource> ; description: Line, tools: Vec<super::library::ToolChoice> }
     pub struct RecipeReply { recipe: RecipeId }
 }

@@ -30,7 +30,7 @@ wire! {
     /// `tab`: the one it opened, if it opened one.
     pub struct OpenedReply { ; tab: TabId }
     pub struct CountReply { count: Count }
-    pub struct PathReply { path: HostPath }
+    pub struct PathReply { path: FileArg }
     pub struct TextReply { text: Text }
 }
 
@@ -101,10 +101,10 @@ choice! {
 }
 wire! {
     /// `root`: what the Files tree shows. Branches are those without a checkout.
-    pub struct WorktreeListReply { root: HostPath, loading: bool, worktrees: Vec<WorktreeRow>, branches: Vec<BranchRow> ; base: HostPath, default_branch: Line, problem: Line }
+    pub struct WorktreeListReply { root: FileArg, loading: bool, worktrees: Vec<WorktreeRow>, branches: Vec<BranchRow> ; base: FileArg, default_branch: Line, problem: Line }
     /// `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
     pub struct WorktreeRow {
-        path: HostPath, branch: Line, main: bool, dirty: bool, locked: bool, missing: bool, merged: bool, can_remove: bool
+        path: FileArg, branch: Line, main: bool, dirty: bool, locked: bool, missing: bool, merged: bool, can_remove: bool
         ; head: Line, detached: bool, bare: bool, forgettable: bool, upstream: Line, ahead: Count, behind: Count, removing: Removing, not_removed: Line
     }
     pub struct BranchRow { name: Line, current: bool ; upstream: Line, ahead: Count, behind: Count, merged: bool, subject: Line, committed: Wall }
@@ -151,13 +151,14 @@ args! {
     pub struct ConversationInfo { conversation: ConversationId ; copy: bool }
     pub struct ConversationRename { conversation: ConversationId, title: Line }
     /// The copy goes on in a project of another machine, as its row was shown. The original stays here.
-    pub struct ConversationResumeCopy { conversation: ConversationId, to: MachineId, project: ProjectId ; core: Line, folder: HostPath }
+    pub struct ConversationResumeCopy { conversation: ConversationId, to: MachineId, project: ProjectId ; core: Line, folder: FileArg }
     /// The conversation itself, from the machine it is on to the one its copy goes to. A piece in base64 at a time,
     /// in order: the same one again is no mistake. The answer to the last has the session.
     pub struct ConversationReceiveCopy { project: ProjectId, harness: HarnessId, conversation: Line, offset: Count, data: String ; last: bool }
 }
 wire! {
-    pub struct ConversationInfoReply { conversation: ConversationId, harness: HarnessId, title: Line, folder: HostPath, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
+    /// `file`: the harness's own, only at this machine.
+    pub struct ConversationInfoReply { conversation: ConversationId, harness: HarnessId, title: Line, folder: FileArg, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
     pub struct ConversationSearchReply { serial: Count, hits: Vec<ConversationId> }
     pub struct ConversationReceiveCopyReply { ; session: SessionId }
 }
@@ -234,8 +235,9 @@ args! {
 wire! {
     /// `copied`: it couldn't go into the prompt, for `why`, so it is in the clipboard.
     pub struct AtlasDraftReply { copied: bool ; why: Line }
-    /// `asks_again`: the user undid so many changes of agents that each new one is asked about.
-    pub struct AtlasOverviewReply { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: bool, memory_texts: Count, memory_bytes: Count, asks_again: bool, plugins_folder: HostPath ; main_folder: HostPath }
+    /// `asks_again`: the user undid so many changes of agents that each new one is asked about. The folders only at this
+    /// machine.
+    pub struct AtlasOverviewReply { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: bool, memory_texts: Count, memory_bytes: Count, asks_again: bool ; plugins_folder: HostPath, main_folder: HostPath }
 }
 
 // ---- the bell, questions and requests

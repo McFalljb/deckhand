@@ -11,7 +11,7 @@ use crate::{
     macros::{args, checked, choice, one_of, union, wire},
     message::StreamPlace,
     number::Count,
-    plugin::{LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, ServiceSpec, StoredValue, StyledKind},
+    plugin::{LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind},
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
     which::{OneJob, OnePlugin, OneSession, OrAll},
 };
@@ -114,10 +114,11 @@ wire! {
         ; scheduled: Wall, ended: Wall, headline: Line, needs_you: Vec<Line>, handled: bool, cost_usd: f64, turns: u32, tokens: Count, exit: Exit,
           blocked: Vec<BlockedAction>, opened: Vec<OpenedByRun>, handoff: Vec<HandedOff>, steps: Vec<RunStep>
     }
-    /// What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
-    pub struct BlockedAction { tool: Line, command: Text, folder: HostPath, sha256: Sha256 }
+    /// What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
+    /// below: only at this machine.
+    pub struct BlockedAction { tool: Line, command: Text, sha256: Sha256 ; folder: HostPath }
     /// A project or a session that a run opened.
-    pub struct OpenedByRun { folder: HostPath ; project: ProjectId, session: SessionId, conversation: ConversationId }
+    pub struct OpenedByRun { ; folder: HostPath, project: ProjectId, session: SessionId, conversation: ConversationId }
     /// One item handed to a session of its own. `key`: the job's own name for it.
     pub struct HandedOff { key: Line, status: HandoffStatus, folder: Line ; reason: Line, detail: Text, session: SessionId, conversation: ConversationId }
     /// Without `status` the run ended before it.
@@ -163,20 +164,23 @@ choice! {
     }
 }
 wire! {
+    /// `text`: of the one that was asked for. Not for a browser, which can't save one either.
     pub struct ServiceListReply { services: Vec<ServiceRow> ; text: ServiceText }
     /// Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are
-    /// written, comments included, and the file's also when no spec can be read from it.
-    pub struct ServiceText { approved: Text ; file: Text }
-    /// `changed`: the file isn't what was approved. What runs is what was, `spec`.
+    /// written, comments included, and the file's also when no spec can be read from it. `program`: what its first word was
+    /// found to be, only at this machine.
+    pub struct ServiceText { approved: Text ; program: HostPath, file: Text }
+    /// For everybody who sees services, so it doesn't say what one runs, where, and with what of the environment:
+    /// `ServiceText` does. `changed`: the file isn't what was approved. What runs is what was.
     pub struct ServiceRow {
-        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, changed: bool, spec: ServiceSpec, hash: Sha256, placement: Placement
-        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit: Exit, note: Line, open: Line, plugin: PluginId, every_interface: bool
+        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, changed: bool, start: StartPolicy, restart: RestartPolicy, hash: Sha256, placement: Placement
+        ; description: Line, ports: Vec<u16>, since: Wall, pid: u32, last_exit: Outcome, exit: Exit, note: Line, open: Line, plugin: PluginId, every_interface: bool
     }
     pub struct ServiceStateReply { service: ServiceId, status: ServiceStatus }
     /// `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
-    /// `path` and `bytes`: of the log's file.
-    pub struct ServiceLogsReply { text: String, from: StreamPlace, next: StreamPlace, gap: bool, bytes: Count, path: HostPath }
-    /// `program`: what its first word was found to be, and what was approved with it.
+    /// `path` and `bytes`: of the log's file, and the path only at this machine.
+    pub struct ServiceLogsReply { text: String, from: StreamPlace, next: StreamPlace, gap: bool, bytes: Count ; path: HostPath }
+    /// `program`: what its first word was found to be, and what was approved with it. Only at this machine.
     pub struct ServiceReply { service: ServiceId, hash: Sha256 ; program: HostPath, note: Line }
 }
 

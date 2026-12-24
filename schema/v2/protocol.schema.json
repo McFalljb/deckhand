@@ -151,7 +151,7 @@
     },
     "ActionItem": {
       "additionalProperties": false,
-      "description": "`otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent\nhas it.",
+      "description": "`otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent\nhas it. Not for a plugin.",
       "properties": {
         "chosen": {
           "items": {
@@ -592,6 +592,7 @@
       "type": "string"
     },
     "AdoptionRow": {
+      "description": "`source`, `to`, `links`: only at this machine.",
       "properties": {
         "account": {
           "anyOf": [
@@ -645,17 +646,29 @@
           ]
         },
         "source": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "to": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "backup",
         "kind",
-        "source",
-        "to",
         "at",
         "archived"
       ],
@@ -2107,7 +2120,7 @@
         "folder": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HostPath"
+              "$ref": "#/$defs/FileArg"
             },
             {
               "type": "null"
@@ -3024,7 +3037,7 @@
           "type": "array"
         },
         "folder": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "name": {
           "$ref": "#/$defs/Line"
@@ -3550,7 +3563,7 @@
       "type": "object"
     },
     "AtlasOverviewReply": {
-      "description": "`asks_again`: the user undid so many changes of agents that each new one is asked about.",
+      "description": "`asks_again`: the user undid so many changes of agents that each new one is asked about. The folders only at this\nmachine.",
       "properties": {
         "asks_again": {
           "type": "boolean"
@@ -3581,7 +3594,14 @@
           "$ref": "#/$defs/Count"
         },
         "plugins_folder": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "plugins_waiting": {
           "$ref": "#/$defs/Count"
@@ -3598,8 +3618,7 @@
         "memory_indexing",
         "memory_texts",
         "memory_bytes",
-        "asks_again",
-        "plugins_folder"
+        "asks_again"
       ],
       "type": "object"
     },
@@ -3898,13 +3917,20 @@
       "type": "string"
     },
     "BlockedAction": {
-      "description": "What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.",
+      "description": "What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and\nbelow: only at this machine.",
       "properties": {
         "command": {
           "$ref": "#/$defs/Text"
         },
         "folder": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sha256": {
           "$ref": "#/$defs/Sha256"
@@ -3916,7 +3942,6 @@
       "required": [
         "tool",
         "command",
-        "folder",
         "sha256"
       ],
       "type": "object"
@@ -5783,7 +5808,7 @@
           ]
         },
         "root": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "truncated": {
           "type": "boolean"
@@ -7442,7 +7467,7 @@
             "folder": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/HostPath"
+                  "$ref": "#/$defs/FileArg"
                 },
                 {
                   "type": "null"
@@ -9607,7 +9632,7 @@
             "folder": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/HostPath"
+                  "$ref": "#/$defs/FileArg"
                 },
                 {
                   "type": "null"
@@ -19259,6 +19284,7 @@
       "type": "object"
     },
     "ConversationInfoReply": {
+      "description": "`file`: the harness's own, only at this machine.",
       "properties": {
         "changed": {
           "anyOf": [
@@ -19294,7 +19320,7 @@
           ]
         },
         "folder": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -19421,7 +19447,7 @@
         "folder": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HostPath"
+              "$ref": "#/$defs/FileArg"
             },
             {
               "type": "null"
@@ -20959,7 +20985,7 @@
           "$ref": "#/$defs/Count"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "readonly": {
           "type": "boolean"
@@ -21550,10 +21576,17 @@
       "type": "object"
     },
     "DockedResource": {
-      "description": "`live`: an edit in the dock changes the original, and `warning` says so.",
+      "description": "`live`: an edit in the dock changes the original, and `warning` says so. `at`: only at this machine.",
       "properties": {
         "at": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "live": {
           "type": "boolean"
@@ -21574,7 +21607,6 @@
       },
       "required": [
         "resource",
-        "at",
         "live"
       ],
       "type": "object"
@@ -22979,7 +23011,7 @@
           "type": "array"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "skipped": {
           "items": {
@@ -23090,7 +23122,7 @@
           "type": "array"
         },
         "root": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         }
       },
       "required": [
@@ -23148,7 +23180,7 @@
           "$ref": "#/$defs/Sha256"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         }
       },
       "required": [
@@ -23318,7 +23350,7 @@
           "type": "boolean"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "session": {
           "$ref": "#/$defs/SessionId"
@@ -23495,6 +23527,7 @@
       "type": "object"
     },
     "FileTreeView": {
+      "description": "`selected`, `diff`, `search`: not for a plugin.",
       "properties": {
         "changes": {
           "items": {
@@ -25026,7 +25059,7 @@
       "type": "object"
     },
     "InstructionLayer": {
-      "description": "There is no `hash` if the file isn't there.",
+      "description": "There is no `hash` if the file isn't there. `path`: only at this machine.",
       "properties": {
         "bytes": {
           "$ref": "#/$defs/Count"
@@ -25048,7 +25081,14 @@
           "$ref": "#/$defs/LayerKind"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "reason": {
           "anyOf": [
@@ -25064,7 +25104,6 @@
       "required": [
         "kind",
         "delivery",
-        "path",
         "bytes"
       ],
       "type": "object"
@@ -25250,7 +25289,7 @@
       "type": "object"
     },
     "InstructionRow": {
-      "description": "`path`: where the file is, or would be. There is no `hash` if it isn't there. An empty one has one.\n`warnings`: about what a harness gets in the end, the shared text included.",
+      "description": "`path`: where the file is, or would be. Only at this machine. There is no `hash` if it isn't there. An empty one has one.\n`warnings`: about what a harness gets in the end, the shared text included.",
       "properties": {
         "hash": {
           "anyOf": [
@@ -25276,7 +25315,14 @@
           ]
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "read_only": {
           "type": "boolean"
@@ -25300,7 +25346,6 @@
       "required": [
         "target",
         "mode",
-        "path",
         "text",
         "tokens",
         "read_only",
@@ -28501,7 +28546,7 @@
       "type": "string"
     },
     "NativeRow": {
-      "description": "A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same\none. `links`: other paths that lead to it. `under_link`: so it can't be archived.",
+      "description": "A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same\none. `path`, and `links`, the other paths that lead to it: only at this machine. `under_link`: so it can't be\narchived.",
       "properties": {
         "account": {
           "anyOf": [
@@ -28585,7 +28630,14 @@
           "$ref": "#/$defs/Line"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "project": {
           "anyOf": [
@@ -28623,7 +28675,6 @@
       "required": [
         "name",
         "harness",
-        "path",
         "in_deckhand",
         "can_archive"
       ],
@@ -29103,7 +29154,7 @@
           "additionalProperties": false,
           "properties": {
             "folder": {
-              "$ref": "#/$defs/HostPath"
+              "$ref": "#/$defs/FileArg"
             },
             "kind": {
               "const": "folder",
@@ -29848,7 +29899,14 @@
           ]
         },
         "folder": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "project": {
           "anyOf": [
@@ -29871,9 +29929,6 @@
           ]
         }
       },
-      "required": [
-        "folder"
-      ],
       "type": "object"
     },
     "OpenedReply": {
@@ -30264,7 +30319,7 @@
             },
             "files": {
               "items": {
-                "$ref": "#/$defs/HostPath"
+                "$ref": "#/$defs/FileArg"
               },
               "type": "array"
             },
@@ -31039,7 +31094,7 @@
     },
     "PanelDetails": {
       "additionalProperties": false,
-      "description": "What a subagent's card shows when it is opened.",
+      "description": "What a subagent's card shows when it is opened. The folders only at this machine.",
       "properties": {
         "context_used": {
           "anyOf": [
@@ -31451,7 +31506,7 @@
     "PathProblem": {
       "properties": {
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "why": {
           "$ref": "#/$defs/Line"
@@ -31466,7 +31521,7 @@
     "PathReply": {
       "properties": {
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         }
       },
       "required": [
@@ -33591,7 +33646,7 @@
       "type": "object"
     },
     "ProfileRow": {
-      "description": "`text`: of the whole file, so with the lines of its head that aren't among `fields`.",
+      "description": "`text`: of the whole file, so with the lines of its head that aren't among `fields`. `path`: only at this machine.",
       "properties": {
         "archived": {
           "anyOf": [
@@ -33633,7 +33688,14 @@
           ]
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "read_only": {
           "type": "boolean"
@@ -33684,7 +33746,6 @@
         "customized",
         "read_only",
         "fields",
-        "path",
         "tokens"
       ],
       "type": "object"
@@ -41103,7 +41164,7 @@
           "type": "boolean"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "rect": {
           "$ref": "#/$defs/Rect"
@@ -41373,6 +41434,7 @@
       "type": "object"
     },
     "ServiceListReply": {
+      "description": "`text`: of the one that was asked for. Not for a browser, which can't save one either.",
       "properties": {
         "services": {
           "items": {
@@ -41438,7 +41500,7 @@
       "type": "object"
     },
     "ServiceLogsReply": {
-      "description": "`from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.\n`path` and `bytes`: of the log's file.",
+      "description": "`from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.\n`path` and `bytes`: of the log's file, and the path only at this machine.",
       "properties": {
         "bytes": {
           "$ref": "#/$defs/Count"
@@ -41453,7 +41515,14 @@
           "$ref": "#/$defs/StreamPlace"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "text": {
           "type": "string"
@@ -41464,13 +41533,12 @@
         "from",
         "next",
         "gap",
-        "bytes",
-        "path"
+        "bytes"
       ],
       "type": "object"
     },
     "ServiceReply": {
-      "description": "`program`: what its first word was found to be, and what was approved with it.",
+      "description": "`program`: what its first word was found to be, and what was approved with it. Only at this machine.",
       "properties": {
         "hash": {
           "$ref": "#/$defs/Sha256"
@@ -41518,10 +41586,20 @@
       "type": "object"
     },
     "ServiceRow": {
-      "description": "`changed`: the file isn't what was approved. What runs is what was, `spec`.",
+      "description": "For everybody who sees services, so it doesn't say what one runs, where, and with what of the environment:\n`ServiceText` does. `changed`: the file isn't what was approved. What runs is what was.",
       "properties": {
         "changed": {
           "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "every_interface": {
           "type": [
@@ -41599,15 +41677,20 @@
             }
           ]
         },
-        "program": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HostPath"
-            },
-            {
-              "type": "null"
-            }
+        "ports": {
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
           ]
+        },
+        "restart": {
+          "$ref": "#/$defs/RestartPolicy"
         },
         "restarts": {
           "format": "uint32",
@@ -41627,8 +41710,8 @@
             }
           ]
         },
-        "spec": {
-          "$ref": "#/$defs/ServiceSpec"
+        "start": {
+          "$ref": "#/$defs/StartPolicy"
         },
         "status": {
           "$ref": "#/$defs/ServiceStatus"
@@ -41645,7 +41728,8 @@
         "restarts",
         "stopped_by_user",
         "changed",
-        "spec",
+        "start",
+        "restart",
         "hash",
         "placement"
       ],
@@ -41840,7 +41924,7 @@
       "type": "object"
     },
     "ServiceText": {
-      "description": "Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are\nwritten, comments included, and the file's also when no spec can be read from it.",
+      "description": "Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are\nwritten, comments included, and the file's also when no spec can be read from it. `program`: what its first word was\nfound to be, only at this machine.",
       "properties": {
         "approved": {
           "$ref": "#/$defs/Text"
@@ -41849,6 +41933,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "program": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
             },
             {
               "type": "null"
@@ -42714,7 +42808,7 @@
       "type": "string"
     },
     "Shadow": {
-      "description": "A harness's own of the same name. `wins`: it is the one an agent gets.",
+      "description": "A harness's own of the same name. `wins`: it is the one an agent gets. `path`: only at this machine.",
       "properties": {
         "account": {
           "anyOf": [
@@ -42730,7 +42824,14 @@
           "$ref": "#/$defs/HarnessId"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "wins": {
           "type": "boolean"
@@ -42738,7 +42839,6 @@
       },
       "required": [
         "harness",
-        "path",
         "wins"
       ],
       "type": "object"
@@ -46125,7 +46225,7 @@
     "TrashedFile": {
       "properties": {
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "trash": {
           "$ref": "#/$defs/TrashId"
@@ -48569,7 +48669,7 @@
         "base": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HostPath"
+              "$ref": "#/$defs/FileArg"
             },
             {
               "type": "null"
@@ -48606,7 +48706,7 @@
           ]
         },
         "root": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "worktrees": {
           "items": {
@@ -48727,7 +48827,7 @@
           ]
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "$ref": "#/$defs/FileArg"
         },
         "removing": {
           "anyOf": [

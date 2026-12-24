@@ -37,7 +37,7 @@ args! {
 
     pub struct OwnedByEveryone {}
     pub struct OwnedByProject { project: ProjectId }
-    pub struct OwnedByFolder { folder: HostPath }
+    pub struct OwnedByFolder { folder: FileArg }
     pub struct OwnerUnknown {}
 }
 choice! {
@@ -154,13 +154,14 @@ wire! {
     }
     /// The files beside a skill. `changed`: since they were trusted.
     pub struct SkillFiles { count: u32, bytes: Count, trusted: bool, changed: bool ; hash: Sha256 }
-    /// A harness's own of the same name. `wins`: it is the one an agent gets.
-    pub struct Shadow { harness: HarnessId, path: HostPath, wins: bool ; account: Line }
+    /// A harness's own of the same name. `wins`: it is the one an agent gets. `path`: only at this machine.
+    pub struct Shadow { harness: HarnessId, wins: bool ; path: HostPath, account: Line }
     /// A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same
-    /// one. `links`: other paths that lead to it. `under_link`: so it can't be archived.
+    /// one. `path`, and `links`, the other paths that lead to it: only at this machine. `under_link`: so it can't be
+    /// archived.
     pub struct NativeRow {
-        name: Line, harness: HarnessId, path: HostPath, in_deckhand: bool, can_archive: bool
-        ; description: Line, account: Line, is_link: bool, under_link: bool, can_remove: bool, also: Vec<HarnessId>, files: Vec<String>, links: Vec<HostPath>, format: Line, project: ProjectId, shadows: bool, tokens: Count
+        name: Line, harness: HarnessId, in_deckhand: bool, can_archive: bool
+        ; path: HostPath, description: Line, account: Line, is_link: bool, under_link: bool, can_remove: bool, also: Vec<HarnessId>, files: Vec<String>, links: Vec<HostPath>, format: Line, project: ProjectId, shadows: bool, tokens: Count
     }
     pub struct SkillReply { skill: SkillId, version: u32, status: SkillStatus ; change: ChangeId, proposal: ProposalId }
     pub struct SkillsTrusted { trusted: Vec<SkillId>, failed: Vec<SkillProblem> ; proposal: ProposalId }
@@ -221,10 +222,10 @@ impl AgentProfileCreate {
 wire! {
     pub struct AgentProfileListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<ProfileTemplate> }
     pub struct ProfileTemplate { template: Line, title: Line, fields: ProfileFields }
-    /// `text`: of the whole file, so with the lines of its head that aren't among `fields`.
+    /// `text`: of the whole file, so with the lines of its head that aren't among `fields`. `path`: only at this machine.
     pub struct ProfileRow {
-        role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, path: HostPath, tokens: Count
-        ; title: Line, archived: Wall, hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Shadow>
+        role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, tokens: Count
+        ; path: HostPath, title: Line, archived: Wall, hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Shadow>
     }
     pub struct ProfileReply { role: Line, path: HostPath ; hash: Sha256, change: ChangeId }
 }
@@ -278,9 +279,9 @@ union! {
 }
 wire! {
     pub struct InstructionsReply { files: Vec<InstructionRow>, native: Vec<NativeRow> }
-    /// `path`: where the file is, or would be. There is no `hash` if it isn't there. An empty one has one.
+    /// `path`: where the file is, or would be. Only at this machine. There is no `hash` if it isn't there. An empty one has one.
     /// `warnings`: about what a harness gets in the end, the shared text included.
-    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, tokens: Count, read_only: bool, warnings: Vec<InstructionWarning> ; hash: Sha256, note: Line }
+    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, text: Text, tokens: Count, read_only: bool, warnings: Vec<InstructionWarning> ; path: HostPath, hash: Sha256, note: Line }
     /// What is in force now: `bytes` and `hash` of the file, which has none of the two if there is no such file, and
     /// `mode` of a harness's own, also when only the other one was changed.
     pub struct InstructionReply { path: HostPath, bytes: Count ; hash: Sha256, mode: InstructionMode, change: ChangeId, proposal: ProposalId, backup: AdoptionId }
@@ -288,8 +289,8 @@ wire! {
     /// `to`: where it was written, and `written`, `change`: when and by which change. `stale`: why that isn't what it
     /// would be now.
     pub struct InstructionPlanRow { harness: HarnessId, layers: Vec<InstructionLayer>, conflicts: Vec<Line>, applies: Applies, text: Text, digest: Sha256, up_to_date: bool ; to: HostPath, written: Wall, change: ChangeId, stale: Line, failed: Line }
-    /// There is no `hash` if the file isn't there.
-    pub struct InstructionLayer { kind: LayerKind, delivery: Delivery, path: HostPath, bytes: Count ; hash: Sha256, reason: Line }
+    /// There is no `hash` if the file isn't there. `path`: only at this machine.
+    pub struct InstructionLayer { kind: LayerKind, delivery: Delivery, bytes: Count ; path: HostPath, hash: Sha256, reason: Line }
     pub struct ToolsReply { tools: Vec<ToolRow>, managed_only: ManagedOnly ; trace: Vec<ToolElsewhere>, compare: Vec<ToolElsewhere> }
     pub struct ManagedOnly { everywhere: bool, here: Inherited, on: bool }
     /// `why`: the first rule that decided it, and `steps`: every one that was asked.
@@ -312,7 +313,8 @@ wire! {
     /// `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
     pub struct TemplateChange { tool: Line, set: Inherited ; why_not: Line }
     pub struct AdoptionsReply { backups: Vec<AdoptionRow> }
-    pub struct AdoptionRow { backup: AdoptionId, kind: Line, source: HostPath, to: HostPath, at: Wall, archived: bool ; harness: HarnessId, account: Line, restored: Wall, links: Vec<LinkRow> }
+    /// `source`, `to`, `links`: only at this machine.
+    pub struct AdoptionRow { backup: AdoptionId, kind: Line, at: Wall, archived: bool ; source: HostPath, to: HostPath, harness: HarnessId, account: Line, restored: Wall, links: Vec<LinkRow> }
     pub struct LinkRow { link: HostPath, to: HostPath }
 }
 choice! {

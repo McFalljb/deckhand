@@ -73,7 +73,7 @@ args! {
     /// `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
     /// `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
     /// expects a reply waits two minutes for it, and any other until it is read.
-    pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: HostPath }
+    pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: FileArg }
     pub struct AgentReply { mail: MailId, text: Text }
     pub struct AgentStatus { agent: AgentRef }
     pub struct AgentList { ; project: ProjectId }
@@ -212,7 +212,7 @@ args! {
     }
     pub struct PanelChip { label: Line ; tone: Tone }
     pub struct PanelRowAction { id: Line, label: Line ; tone: Tone, asks_first: bool, prompt: Line }
-    /// What a subagent's card shows when it is opened.
+    /// What a subagent's card shows when it is opened. The folders only at this machine.
     pub struct PanelDetails {
         ; task: Text, output: Text, folder: HostPath, worktree: HostPath, exit: Exit, skills: Vec<Line>, thinking: Line,
           tokens_in: Count, tokens_out: Count, tokens_cached: Count, context_used: Count, context_window: Count
@@ -221,7 +221,7 @@ args! {
     /// `rev`: of the item the user saw, so an answer to an older one is refused.
     pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<Line>, text: Text }
     /// `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
-    /// has it.
+    /// has it. Not for a plugin.
     pub struct ActionItem { id: Line, rev: Count, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, otherwise: Text, chosen: Vec<Line>, text: Text }
 }
 wire! {

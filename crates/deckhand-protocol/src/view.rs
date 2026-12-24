@@ -5,7 +5,14 @@
 //! A view is for the client it is sent to: what that one may not see isn't there, and no field says
 //! otherwise. Harness flags are in none of them. Two things have a type that asks who it is for, so that nobody
 //! else can be sent them: the token of a question (`AcceptToken`), and the folder of an account (`AccountFolder`).
-//! A path is a `FileArg`: for a browser it is a handle, to be sent back as it is.
+//!
+//! **Paths**, here and in every answer. One that a client sends back is a `FileArg`: at this machine the path, for a browser
+//! and another machine a handle, to be sent back as it is. A `HostPath` is only for whoever is at this machine, and is left
+//! out for those two. So is a path inside a text (a `problem`, a `description`, a note, what an agent said last): whoever
+//! fills one for them leaves only its last part, `main.rs` of `~/app/src/main.rs`, as v1 did. A plugin runs here and is told.
+//!
+//! **What the user is at** is no plugin's, though it may see the rest of the view: the change they selected and its diff, what
+//! they searched for, and their answer to an agent before it has it.
 
 use std::collections::BTreeMap;
 
@@ -365,7 +372,7 @@ args! {
     /// that it never goes to a question that came after. `origin`: whose page asks.
     pub struct PageDialog { ask: AskId, kind: DialogKind, message: Text, origin: Line }
     pub struct PagePermission { ask: AskId, what: Vec<Line>, origin: Line }
-    pub struct AgentUpload { ask: AskId, files: Vec<HostPath>, by: Line, origin: Line }
+    pub struct AgentUpload { ask: AskId, files: Vec<FileArg>, by: Line, origin: Line }
     /// The last one, which can still be opened.
     pub struct BlockedPopup { ask: AskId, url: String }
 }
@@ -588,6 +595,7 @@ wire! {
         machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line
         ; version: Line, problem: Line, doing: Line, can_update: bool, starts_at_login: bool, seen: Wall
     }
+    /// `selected`, `diff`, `search`: not for a plugin.
     pub struct FileTreeView {
         root: FileArg, checkouts: Vec<CheckoutRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool
         ; default_branch: Line, selected: SelectedChange, diff: DiffView, search: SearchView

@@ -25,6 +25,7 @@ use deckhand_protocol::{
     which::{OneRole, OrAll, Place, Yes},
 };
 use proptest::prelude::*;
+use serde_json::Value;
 
 const BOTH: [bool; 2] = [false, true];
 
@@ -668,6 +669,27 @@ fn rights_on(level: Level, role: AgentRole) -> AgentRights {
     started(&Policy::preset(level), role)
 }
 
+fn schema() -> Value {
+    let schema = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/v2/protocol.schema.json")).unwrap();
+    serde_json::from_str(&schema).unwrap()
+}
+/// Every type that this part of the schema names, and those that they name.
+fn types<'a>(schema: &'a Value, at: &'a Value, seen: &mut BTreeSet<&'a str>) {
+    match at {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match value.as_str().and_then(|to| to.strip_prefix("#/$defs/")).filter(|_| name == "$ref") {
+                    Some(to) if seen.insert(to) => types(schema, &schema["$defs"][to], seen),
+                    Some(_) => {}
+                    None => types(schema, value, seen),
+                }
+            }
+        }
+        Value::Array(all) => all.iter().for_each(|value| types(schema, value, seen)),
+        _ => {}
+    }
+}
+
 /// Reach isn't looked at for a row about the caller itself. So one that names a thing which can be somebody else's is
 /// here with its reason, or is about that thing.
 #[test]
@@ -679,23 +701,7 @@ fn what_is_about_the_caller_names_nothing_of_others() {
         (LedgerCheck, "one of the files that Deckhand looks after: without it the answer is about all of them"),
         (PluginAction, "where the plugin's own code is to act, with the plugin's rights"),
     ];
-    let schema = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/v2/protocol.schema.json")).unwrap();
-    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
-    fn types<'a>(schema: &'a serde_json::Value, at: &'a serde_json::Value, seen: &mut BTreeSet<&'a str>) {
-        match at {
-            serde_json::Value::Object(fields) => {
-                for (name, value) in fields {
-                    match value.as_str().and_then(|to| to.strip_prefix("#/$defs/")).filter(|_| name == "$ref") {
-                        Some(to) if seen.insert(to) => types(schema, &schema["$defs"][to], seen),
-                        Some(_) => {}
-                        None => types(schema, value, seen),
-                    }
-                }
-            }
-            serde_json::Value::Array(all) => all.iter().for_each(|value| types(schema, value, seen)),
-            _ => {}
-        }
-    }
+    let schema = schema();
     let of_somebody = ["FileArg", "HostPath", "ProjectId", "SessionId", "ConversationId", "TabId", "PaneId", "AgentId", "AgentRef"];
     let mut found = vec![];
     for command in CommandName::ALL.iter().copied().filter(|command| row(*command).about == About::Itself && row(*command).agents != Agents::Never) {
@@ -709,6 +715,72 @@ fn what_is_about_the_caller_names_nothing_of_others() {
     }
     assert_eq!(found, NAMED.iter().map(|(command, _)| *command).collect::<Vec<_>>());
     assert!(NAMED.iter().all(|(_, why)| why.len() > 7));
+}
+
+/// The fields of a type that have to be there and hold a path of this machine.
+fn paths_that_have_to_be_there(name: &str, of: &Value) -> Vec<String> {
+    let names_a_path = |field: &Value| {
+        let text = field.to_string();
+        text.contains("#/$defs/HostPath\"") || text.contains("#/$defs/AccountFolder\"")
+    };
+    let mut found = vec![];
+    let mut inside = vec![of];
+    while let Some(at) = inside.pop() {
+        let required = at.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        found.extend(required.filter(|field| names_a_path(&at["properties"][*field])).map(|field| format!("{name}.{field}")));
+        match at {
+            Value::Object(fields) => inside.extend(fields.values()),
+            Value::Array(all) => inside.extend(all),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whoever isn't at this machine gets no path of it: a `FileArg` can be a handle, and a `HostPath` can be left out. By the
+/// types, so that a new view, answer or field is looked at, too.
+#[test]
+fn no_path_has_to_be_told() {
+    const NAMED: &[(&str, &str)] = &[("LinkRow.link", "two paths and nothing else: who may not see them gets no `links`"), ("LinkRow.to", "the same")];
+    let schema = schema();
+    let told = |commands: &dyn Fn(CommandName) -> bool| {
+        let mut seen = BTreeSet::new();
+        for command in CommandName::ALL.iter().filter(|command| commands(**command)) {
+            types(&schema, &schema["commands"][command.as_str()]["reply"], &mut seen);
+        }
+        seen
+    };
+    let needed = |seen: &BTreeSet<&str>| seen.iter().flat_map(|name| paths_that_have_to_be_there(name, &schema["$defs"][*name])).collect::<BTreeSet<_>>();
+    let mut seen = told(&|command| {
+        let row = row(command);
+        // (the answer to one's own request once more: that of the other command)
+        (row.users.browser != InBrowser::Never || row.users.elsewhere || row.plugins != Plugins::Never) && command != RequestOutcome
+    });
+    seen.insert("Views");
+    types(&schema, &schema["$defs"]["Views"], &mut seen);
+    assert_eq!(needed(&seen), NAMED.iter().map(|(field, _)| field.to_string()).collect());
+    assert!(["SkillRow", "FileListReply", "TabRow", "ServiceLogsReply"].iter().all(|name| seen.contains(name)), "{seen:?}");
+    // Nor could they send one back.
+    let mut sent = BTreeSet::new();
+    for command in CommandName::ALL.iter().filter(|command| row(**command).users.browser != InBrowser::Never || row(**command).users.elsewhere) {
+        types(&schema, &schema["commands"][command.as_str()]["arguments"], &mut sent);
+    }
+    assert!(sent.contains("FileArg") && !sent.contains("HostPath"));
+    // (and it does find one: at the window the user is always told)
+    assert!(needed(&told(&|command| command == SkillAdopt)).contains("AdoptRow.source"));
+}
+
+/// Its row is for everybody who sees services. What it runs, where, and what of the environment it gets, `service.list` says
+/// of one at a time.
+#[test]
+fn a_service_s_row_doesnt_say_what_it_runs() {
+    let schema = schema();
+    let (mut row, mut one) = (BTreeSet::new(), BTreeSet::new());
+    types(&schema, &schema["$defs"]["ServiceRow"], &mut row);
+    types(&schema, &schema["$defs"]["ServiceListReply"], &mut one);
+    let said = ["ServiceSpec", "HostPath", "ServiceText"];
+    assert_eq!(said.map(|name| row.contains(name)), [false; 3], "{row:?}");
+    assert!(one.contains("ServiceText"));
 }
 
 #[test]

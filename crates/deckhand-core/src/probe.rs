@@ -9,6 +9,7 @@ use deckhand_protocol::{
         Command,
         desk::{Done, NoticeKind, TerminalSendText},
         files::{DiskHasNothing, OnDisk},
+        pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
     id::TabId,
@@ -121,7 +122,7 @@ impl AnyCommand for Script {
 }
 
 /// The rest of a script, once a `C` came.
-struct Rest<C>(String, PhantomData<fn() -> C>);
+pub struct Rest<C>(String, PhantomData<fn() -> C>);
 impl<C> PartialEq for Rest<C> {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
@@ -172,6 +173,19 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "bell" => activity::post(cx, NoticeKind::Finished, Line::cleaned(with), None),
             "see" => drop(cx.see().file(&Place::new(with).unwrap())),
             "of" => {}
+            // (it begins itself again, in the same turn)
+            "round" => {
+                cx.end(&String::new(), |step: &Rest<String>| step.0 == "round");
+                cx.begin(on::word::<String>(Duration::from_secs(30)), Rest::<String>("round".into(), PhantomData))?;
+            }
+            "page" => {
+                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok() };
+                return go_on(cx, on::window(TabId::here(1), wait), rest);
+            }
+            "upload" => {
+                let upload = BrowserUpload { tab: TabId::here(1), selector: Line::new("input").unwrap(), paths: vec![] };
+                return go_on(cx, on::window(TabId::here(1), upload), rest);
+            }
             "forgets" => drop(go_on(cx, on::work(Looks(with.into())), "")?),
             "refuse" => return Err(Refusal::new(ErrorCode::NotNow, with)),
             "panic" => panic!("as the test wants"),

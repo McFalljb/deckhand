@@ -24,11 +24,11 @@ use super::{
     Core, Cx, Own, Ran,
     cx::Ready,
     io::{LinkId, Peer},
-    requests::new_epoch,
+    requests::{Asked, new_epoch},
     tokens::{self, Gets},
 };
 use crate::{
-    limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, CLIENT_WAIT, CLIENTS_KEPT_MAX, HELLO_WAIT, LINKS_MAX},
+    limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, LINKS_MAX},
     machines, tabhost,
     views::Shown,
     web,
@@ -135,6 +135,10 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
     }
     older.into_iter().for_each(|link| cx.drop_link(link));
     Ok(())
+}
+
+pub(super) fn no_window() -> Refusal {
+    Refusal::new(ErrorCode::NoWindow, "Deckhand's window isn't open.")
 }
 
 /// Whether what an earlier run of the core did for `by` is this caller's: a machine speaks for its agents.
@@ -251,19 +255,39 @@ impl Core {
         self.keep_rev(link);
         self.shown.remove(&link);
         let Some(it) = self.model.engine.links.get(&link).cloned() else { return Ok(()) };
+        let gone = if it.caller == Some(Caller::UserHere {}) { no_window() } else { Refusal::new(ErrorCode::Gone, "Whoever was to do this isn't connected any more.") };
         for wait in self.waits.on_link(link) {
-            self.stop(wait, Refusal::new(ErrorCode::Gone, "Whoever was to do this isn't connected any more."));
-        }
-        let went = it.client.filter(|client| self.model.engine.link_of(*client).is_none_or(|other| other == link));
-        if let Some(client) = went.and_then(|client| self.clients.0.get_mut(&client)) {
-            client.until = Some(self.io.now().mono.after(CLIENT_WAIT));
+            self.stop(wait, gone.clone());
         }
         self.news(None, |cx| {
             cx.model.engine.links.remove(&link);
             if it.caller.is_some() {
                 cx.tell(News::Went(link));
             }
-        })
+        })?;
+        // (its client can have another link by now)
+        let Some(client) = it.client.filter(|client| self.model.engine.link_of(*client).is_none()) else { return Ok(()) };
+        if !self.has_something_for(client) {
+            return self.forget(client);
+        }
+        if let Some(client) = self.clients.0.get_mut(&client) {
+            client.until = Some(self.io.now().mono.after(CLIENT_WAIT));
+        }
+        self.forget_too_many()
+    }
+    /// Whether a client would find anything if it came back. Most don't: a CLI has its answer, and ends.
+    fn has_something_for(&self, client: u64) -> bool {
+        let of_theirs = |asked: &Asked| asked.id.client == client;
+        self.clients.0.get(&client).is_some_and(|it| !it.kept.is_empty() || it.rev > Count::default())
+            || self.waits.of_requests().any(|(_, asked)| of_theirs(asked))
+            || self.model.engine.asks.iter().any(|(_, question)| of_theirs(&question.asked))
+    }
+    /// The oldest of those that are away go as if their hour were over.
+    pub(super) fn forget_too_many(&mut self) -> Ran {
+        let mut away: Vec<_> = self.clients.0.iter().filter_map(|(client, it)| Some((it.until?, *client))).collect();
+        away.sort_unstable();
+        let too_many = away.len().saturating_sub(CLIENTS_AWAY_MAX);
+        away[..too_many].iter().try_for_each(|(_, client)| self.forget(*client))
     }
     /// This run of a client doesn't come back. Its questions go, what it waits for is ended, and its answers aren't kept.
     pub(super) fn forget(&mut self, client: u64) -> Ran {
@@ -273,6 +297,7 @@ impl Core {
             self.waits.cancel(wait);
             self.stop(wait, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone."));
         }
+        let back: BTreeSet<_> = self.clients.0.keys().copied().collect();
         self.news(None, |cx| {
             let own = &mut cx.model.engine;
             let asks: Vec<_> = own.asks.iter().filter(|(_, question)| question.asked.id.client == client).map(|(ask, question)| (*ask, question.asked.clone())).collect();
@@ -283,8 +308,10 @@ impl Core {
             let over: Vec<_> = own.requests.iter().filter(|(id, _)| id.client == client).map(|(id, _)| *id).collect();
             own.let_go(&over);
             if own.let_go.len() > CLIENTS_KEPT_MAX {
-                let here: Vec<_> = own.links.iter().filter_map(|(_, link)| link.client).collect();
-                new_epoch(cx, |client| here.contains(&client));
+                // Whoever is connected and hasn't said which client it is can be one of the forgotten: it has to come anew.
+                let nobody: Vec<_> = own.links().filter(|(_, link)| link.client.is_none()).map(|(id, _)| *id).collect();
+                nobody.into_iter().for_each(|link| cx.drop_link(link));
+                new_epoch(cx, |client| back.contains(&client));
             }
         })
     }
@@ -296,7 +323,8 @@ struct Kept {
     of: RequestId,
     message: Arc<[u8]>,
 }
-/// One run of a client. It is there from its first request or its first view until `CLIENT_WAIT` after its last link.
+/// One run of a client. It is there from its first request until `CLIENT_WAIT` after its last link, if it has anything to
+/// come back for.
 pub(super) struct Client {
     pub caller: Caller,
     /// Of the store when it came: its ids have it, also if the store began a new one meanwhile.
@@ -370,11 +398,11 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
-    fn the_oldest_answers_go_when_all_are_too_large() {
+    pub fn the_oldest_answers_go_when_all_are_too_large() {
         let mut client = Client::new(Caller::Script {}, StoreEpoch(1), Count::default());
         let id = |seq: u64| RequestId { epoch: StoreEpoch(1), client: 1, seq: seq.into() };
         for seq in 1..=3 {

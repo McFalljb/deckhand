@@ -44,6 +44,9 @@ impl Events {
         }
         event
     }
+    pub fn check(&self) {
+        assert!(self.kept.len() <= EVENTS_KEPT_MAX && self.bytes <= EVENTS_KEPT_BYTES_MAX, "too many events are kept");
+    }
     /// What somebody missed since that event, who may have heard it from another run of the core.
     pub fn since(&self, since: Count) -> (Option<Missed>, impl Iterator<Item = &Event>) {
         let since = if since > self.last { Count::default() } else { since };
@@ -159,7 +162,7 @@ pub(super) fn is_of(asked: Option<&Asked>, client: Option<u64>, event: &Event) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -170,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn whoever_missed_some_is_told_which() {
+    pub fn whoever_missed_some_is_told_which() {
         let mut events = Events::default();
         for _ in 0..EVENTS_KEPT_MAX + 2 {
             events.add(Wall::at(0), Happened::Tick(deckhand_protocol::message::Tick {}));
@@ -186,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn many_large_ones_push_each_other_out() {
+    pub fn many_large_ones_push_each_other_out() {
         let mut events = Events::default();
         let title = deckhand_protocol::text::Line::cleaned(&"🛟".repeat(900));
         let mut added = 0;

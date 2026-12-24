@@ -106,7 +106,7 @@ fn view_bytes(message: &[u8], beside: &Option<Sending>) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn all(outbox: &mut Outbox) -> Vec<Next> {
@@ -121,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_view_comes_where_the_first_change_was() {
+    pub fn the_whole_view_comes_where_the_first_change_was() {
         let mut outbox = Outbox::default();
         let half = vec![1; OUTBOX_VIEW_BYTES_MAX / 2];
         assert_eq!(outbox.send(message(b"before")), Sent::Yes);
@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn one_large_message_always_fits() {
+    pub fn one_large_message_always_fits() {
         let mut outbox = Outbox::default();
         assert_eq!(outbox.send(message(b"small")), Sent::Yes);
         assert_eq!(outbox.view(vec![1; 2 * OUTBOX_VIEW_BYTES_MAX], None), Sent::Yes);

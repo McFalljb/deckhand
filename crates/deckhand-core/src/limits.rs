@@ -27,6 +27,8 @@ pub enum WhenFull {
     StopReading,
     /// What is newer takes the place of what waits.
     Replace,
+    /// It is done later.
+    Wait,
     /// The oldest goes, and whoever asks for it is told that it did.
     DropOldest,
     DropLink,
@@ -44,6 +46,10 @@ pub struct Limit {
 macro_rules! limits {
     ($( $(#[doc = $about:literal])* $name:ident: $t:ty = $value:expr, $class:ident $full:ident; )*) => {
         $( $(#[doc = $about])* pub const $name: $t = $value; )*
+        /// Which limit. Every test that shows one full is named beside it, in `engine::proofs`.
+        #[cfg(test)]
+        #[allow(non_camel_case_types, reason = "the names of the limits")]
+        pub enum Which { $($name),* }
         pub const ALL: &[Limit] = &[$( Limit { name: stringify!($name), class: Class::$class, when_full: WhenFull::$full, about: concat!($($about),*) } ),*];
     };
 }
@@ -72,14 +78,26 @@ limits! {
     EVENTS_KEPT_MAX: usize = 1024, Wire DropOldest;
     /// The same in bytes.
     EVENTS_KEPT_BYTES_MAX: usize = 4 << 20, Wire DropOldest;
-    /// Clients of which the store remembers that they were there. With more, the next start begins a new epoch and
-    /// forgets them.
+    /// Clients of which the store remembers how far their requests were let go. With more it begins a new epoch, and forgets
+    /// those that can't come back.
     CLIENTS_KEPT_MAX: usize = 20_000, Wire DropOldest;
+    /// Clients without a link that can still come back.
+    CLIENTS_AWAY_MAX: usize = 4_096, Wire DropOldest;
+    /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
+    UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
 
     /// From the first byte of a link to its hello.
     HELLO_WAIT: Duration = Duration::from_secs(5), Wait DropLink;
-    /// For an answer of a client that the core asked.
+    /// For an answer of a client that the core asked. What takes a time of its own has that, and this beside it.
     CALL_WAIT: Duration = Duration::from_secs(10), Wait GiveUp;
+    /// For what a page or an app does. The window gives it up by itself before that.
+    PAGE_WAIT: Duration = Duration::from_secs(60), Wait GiveUp;
+    /// For what the user has to agree to in the window, like a page that gets a file.
+    PERSON_WAIT: Duration = Duration::from_secs(3 * 60), Wait GiveUp;
+    /// The longest time that a command can ask for.
+    ASKED_WAIT_MAX: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
+    /// For a job's place, until it starts.
+    QUEUE_WAIT: Duration = Duration::from_secs(60), Wait GiveUp;
     /// For the end of a cancelled job, before whoever waits is told that nobody knows.
     CANCEL_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a client whose link was lost: its questions and answers are kept so long.

@@ -397,12 +397,60 @@ fn whoever_doesnt_answer_is_given_up() {
         assert_eq!(desk.answer(&mut agent), finished(Refused(late)), "{script}");
     }
     desk.hears(&mut window);
-    for (script, gone) in [("copy x", ErrorCode::Gone), ("open https://a.example", ErrorCode::Interrupted)] {
+    for (script, gone) in [("copy x", ErrorCode::NoWindow), ("open https://a.example", ErrorCode::Interrupted)] {
         desk.runs(&mut agent, script);
         desk.leaves(&window);
         assert_eq!(desk.heard(&mut agent), [Pending, finished(Refused(gone))], "{script}");
         desk.comes_back(&mut window);
     }
+}
+
+/// What a command asks for, or what somebody has to agree to, takes longer than an answer that is there.
+#[test]
+fn a_call_has_as_long_as_what_it_does_takes() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+    for (script, seconds) in [("copy x", 10), ("page 30000", 40), ("page", 70), ("page 4000000", 610), ("upload", 190)] {
+        desk.runs(&mut agent, script);
+        assert_eq!(desk.answer(&mut agent), Pending);
+        desk.later(Duration::from_secs(seconds - 1));
+        assert_eq!(desk.hears(&mut agent), [], "{script}");
+        desk.later(Duration::from_secs(1));
+        assert!(matches!(desk.answer(&mut agent), Finished(_)), "{script}");
+    }
+    desk.hears(&mut window);
+}
+
+/// A worker that hangs costs its own place, and nobody waits for that place for ever: `QUEUE_WAIT`.
+#[test]
+fn whoever_gets_no_place_is_told_so() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let (places, _) = crate::limits::workers(io::Pool::Programs);
+    desk.does(|cx| (0..places).for_each(|n| probe::begin(cx, &format!("hangs{n}"), "").unwrap()));
+    let id = desk.runs(&mut agent, "act x; set a 1");
+    desk.later(crate::limits::QUEUE_WAIT - Duration::from_secs(1));
+    assert_eq!(desk.heard(&mut agent), [Pending]);
+    desk.later(Duration::from_secs(1));
+    assert_eq!((desk.answer(&mut agent), outcome(&mut desk, &mut agent, id)), (finished(Refused(ErrorCode::Timeout)), "refused"));
+    assert_eq!(desk.there.0.borrow().jobs.len(), places);
+}
+
+/// One turn does `UNITS_PER_TURN_MAX` units. Whoever begins itself again and again costs the others that, and no more.
+#[test]
+fn what_never_ends_lets_the_others_go_on() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    desk.does(|cx| (0..2).for_each(|_| probe::does(cx, "round")));
+    desk.does(|cx| probe::does(cx, "round"));
+    assert_eq!(desk.core.next_deadline(), Some(desk.core.io.now().mono), "it goes on at once");
+    let waits = desk.core.waits.with::<probe::Rest<String>>().next().unwrap().0;
+    desk.runs(&mut agent, "set a 1; look x; set b 1");
+    desk.works("x");
+    desk.turn(Event::Deadline);
+    assert_eq!((desk.heard(&mut agent), row(&desk, "b").as_deref()), (vec![Pending, finished(Done)], Some("1")));
+    let units = desk.core.waits.with::<probe::Rest<String>>().next().unwrap().0 - waits;
+    assert!((1..=3 * crate::limits::UNITS_PER_TURN_MAX as u64 + 9).contains(&units), "{units} in three turns");
 }
 
 /// The place of a job that was given up is free once it has really ended, and its late result is nobody's.
@@ -657,6 +705,81 @@ fn a_command_whose_sender_went_is_done_once_and_nobody_else_hears_of_it() {
     assert_eq!(outcome(&mut desk, &mut agent, id), "unknown");
 }
 
+/// That is nearly every command of the CLI: it has its answer, and ends.
+#[test]
+fn a_client_with_nothing_to_come_back_for_is_forgotten_at_once() {
+    for (script, reads, stays) in [("set a 1", true, false), ("set a 1", false, true), ("wait", true, true), ("of lost; set a 1", true, true)] {
+        let mut desk = Desk::new();
+        let mut agent = desk.agent(1, Level::Free);
+        desk.does(|cx| cx.model.probe.set("lost.lost", "x"));
+        let id = desk.runs(&mut agent, script);
+        if reads {
+            desk.hears(&mut agent);
+            desk.has(&agent);
+        }
+        desk.leaves(&agent);
+        assert_eq!(desk.core.clients.0.len(), usize::from(stays), "{script}");
+        desk.comes_back(&mut agent);
+        assert_ne!(outcome(&mut desk, &mut agent, id), "not run", "{script}");
+    }
+    // Whoever has views comes back to them.
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "set a 1");
+    desk.hears(&mut window);
+    desk.has(&window);
+    desk.leaves(&window);
+    assert_eq!(desk.core.clients.0.len(), 1);
+}
+
+/// `CLIENTS_AWAY_MAX`: the one that has been away the longest goes as if its hour were over.
+#[test]
+fn of_too_many_that_are_away_the_first_goes() {
+    let mut desk = Desk::new();
+    let mut clients: Vec<_> = (1..4).map(|n| desk.agent(n, Level::Free)).collect();
+    clients.iter_mut().for_each(|client| _ = desk.runs(client, "set a 1"));
+    let away = || Client::from_before(Caller::Script {}, StoreEpoch(1), Moment(u64::MAX));
+    // (its clock has begun long after the others')
+    desk.there.0.borrow_mut().now = 1_000;
+    (3..=crate::limits::CLIENTS_AWAY_MAX as u64).for_each(|n| _ = desk.core.clients.0.insert(n, away()));
+    clients.iter().for_each(|client| desk.leaves(client));
+    let there = clients.iter().map(|client| desk.core.clients.0.contains_key(&client.run)).collect::<Vec<_>>();
+    assert_eq!((there, desk.core.clients.0.len()), (vec![false, true, true], crate::limits::CLIENTS_AWAY_MAX));
+    assert_eq!(desk.core.model.engine.requests.len(), 2, "with what was kept for it");
+}
+
+/// Whatever the disk says, a client whose hour is over is gone, and so is what it asked. The store follows.
+#[test]
+fn a_full_disk_keeps_nobody() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+    desk.does(|cx| cx.model.probe.set("lost.x", "npm"));
+    desk.runs(&mut agent, "set b 1");
+    desk.runs(&mut agent, "of x; set a 1");
+    desk.hears(&mut window);
+    let shown = window.views.views().confirmations.as_ref().unwrap().0.iter().map(|(ask, row)| (*ask, row.clone())).next().unwrap();
+    let deckhand_protocol::view::Asked::Confirm(asked) = shown.1.asked else { panic!() };
+    desk.leaves(&agent);
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.later(crate::limits::CLIENT_WAIT);
+    let kept = |desk: &Desk| desk.there.0.borrow().store.keys().filter(|(table, _)| table == "requests").count();
+    assert_eq!((desk.core.model.engine.requests.len(), kept(&desk)), (0, 1));
+    desk.there.0.borrow_mut().trouble = None;
+    desk.later(crate::limits::WRITE_AGAIN);
+    assert_eq!(kept(&desk), 0, "nobody had to do anything for it");
+    desk.asks(&mut window, ConfirmAccept { ask: shown.0, token: asked.token.unwrap() });
+    assert_eq!((desk.answer(&mut window), row(&desk, "a")), (Refused(ErrorCode::AlreadyAnswered), None));
+
+    // The same for answers that arrived.
+    desk.runs(&mut window, "set c 1");
+    desk.hears(&mut window);
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.has(&window);
+    desk.there.0.borrow_mut().trouble = None;
+    desk.later(crate::limits::WRITE_AGAIN);
+    assert_eq!(kept(&desk), 0);
+}
+
 /// Nobody asks what became of them any more: they end, and take no room for ever.
 #[test]
 fn nothing_is_kept_of_a_client_that_doesnt_come_back() {
@@ -688,7 +811,8 @@ fn a_machine_comes_back_after_a_restart_whatever_its_agents_asked() {
     let there = MachineId([7; 8]);
     let agent = Caller::Agent { agent: deckhand_protocol::id::AgentId::on(there, 1), role: deckhand_protocol::caller::AgentRole::TabAgent };
     let id = RequestId { epoch: desk.core.model.engine.epoch(), client: 0x1001, seq: 1.into() };
-    desk.does(|cx| _ = cx.model.engine.requests.insert(id, Record { by: agent, command: CommandName::TerminalSendText, end: requests::End::Over(done()) }));
+    let record = Record { by: agent, command: CommandName::TerminalSendText, end: requests::End::Over(done()) };
+    desk.there.0.borrow_mut().store.insert(("requests".into(), serde_json::to_string(&id).unwrap()), serde_json::to_string(&record).unwrap());
     for (caller, theirs) in [(Caller::UserHere {}, false), (Caller::UserElsewhere { machine: MachineId([8; 8]) }, false), (Caller::UserElsewhere { machine: there }, true)] {
         desk.restart(Ends::Killed);
         let mut machine = desk.browser();
@@ -1148,7 +1272,38 @@ fn a_store_that_cant_be_read_ends_the_start() {
     let there = There::default();
     there.0.borrow_mut().unreadable = true;
     assert!(testing::start(&there).is_err());
-    assert!(there.0.borrow().trail.is_empty(), "nothing was written over it");
+    // (or its own row is one that this core doesn't know)
+    let newer = There::default();
+    newer.0.borrow_mut().store.insert(("store".into(), "null".into()), "{\"new\":1}".into());
+    assert!(testing::start(&newer).is_err());
+    assert!(there.0.borrow().trail.is_empty() && newer.0.borrow().trail.is_empty(), "nothing was written over it");
+}
+
+/// Whoever has a full disk needs Deckhand to say so. The start's own changes are stored once there is room.
+#[test]
+fn a_full_disk_doesnt_keep_it_from_starting() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut runs = vec![window.welcome.core.epoch];
+    desk.there.0.borrow_mut().trouble = Some(full());
+    for ends in [Ends::Killed, Ends::PowerCut] {
+        desk.later(Duration::from_secs(1));
+        desk.restart(ends);
+        desk.comes_back(&mut window);
+        runs.push(window.welcome.core.epoch);
+        desk.runs(&mut window, "set a 1");
+        assert_eq!((desk.answer(&mut window), row(&desk, "a")), (Refused(ErrorCode::DiskFull), None));
+        assert!(desk.core.model.engine.not_saved().is_some());
+    }
+    assert!(runs.is_sorted_by(|a, b| a < b), "each has a number of its own: {runs:?}");
+    desk.there.0.borrow_mut().trouble = None;
+    desk.later(crate::limits::WRITE_AGAIN);
+    let epoch = window.epoch;
+    desk.runs(&mut window, "set a 1");
+    assert_eq!(desk.answer(&mut window), Done);
+    desk.restart(Ends::Killed);
+    desk.comes_back(&mut window);
+    assert_eq!((window.epoch, row(&desk, "a").as_deref()), (epoch, Some("1")), "the epoch that it began then is in the store");
 }
 
 /// A terminal's screen can't be copied, so nothing takes back what was drawn on it.
@@ -1265,17 +1420,60 @@ fn of_too_many_clients_the_store_forgets_the_old_ones_and_says_so() {
     assert_eq!(outcome(&mut desk, &mut old, before), "unknown");
 }
 
-/// Whoever adds a limit says in a test what happens when it is full.
+/// What is known of whoever can still come back stays, whether they are connected or not. Else they would be told that
+/// nothing was done.
 #[test]
-fn every_limit_has_its_proof() {
-    let proofs = [include_str!("proofs.rs"), include_str!("inbox.rs"), include_str!("outbox.rs"), include_str!("events.rs"), include_str!("links.rs")];
-    // (these are waited for by their length: 20 s for a job, and then 5 more; 10 for a call; 5 after a failed write)
-    let by_length = ["CALL_WAIT", "CANCEL_WAIT", "WRITE_AGAIN"];
-    for limit in crate::limits::ALL {
-        let proved = proofs.iter().any(|text| text.split("#[cfg(test)]\nmod tests").last().is_some_and(|tests| tests.contains(limit.name)));
-        assert!(proved || by_length.contains(&limit.name), "nothing shows what {} does when it is full", limit.name);
-    }
+fn a_new_epoch_forgets_nobody_who_can_come_back() {
+    let mut desk = Desk::new();
+    let (mut away, mut gone) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    let id = desk.runs(&mut away, "set a 1");
+    desk.hears(&mut away);
+    desk.has(&away);
+    desk.runs(&mut away, "wait");
+    desk.runs(&mut gone, "set a 1");
+    desk.leaves(&gone);
+    desk.later(Duration::from_secs(1));
+    desk.leaves(&away);
+    let silent = desk.agent(3, Level::Free);
+    desk.does(|cx| (0..crate::limits::CLIENTS_KEPT_MAX as u64).for_each(|n| _ = cx.model.engine.let_go.insert(1 << 32 | n, LetGo { up_to: 1 })));
+    let epoch = desk.core.model.engine.epoch();
+    desk.later(crate::limits::CLIENT_WAIT - Duration::from_secs(1));
+    assert_ne!(desk.core.model.engine.epoch(), epoch);
+    assert!(desk.there.0.borrow().dropped.contains(&silent.link), "it could be anybody");
+    desk.comes_back(&mut away);
+    assert_eq!(outcome(&mut desk, &mut away, id), "unknown");
+    // One that can't be read counts as everything.
+    desk.does(|cx| _ = cx.model.engine.let_go.insert(77, LetGo { up_to: 1 }));
+    desk.there.0.borrow_mut().store.insert(("let_go".into(), "77".into()), "{}".into());
+    desk.restart(Ends::Killed);
+    let epoch = desk.core.model.engine.epoch();
+    assert!(!desk.core.model.engine.never_ran(RequestId { epoch, client: 77, seq: 9.into() }));
 }
+
+/// Whoever adds a limit names the test here that shows what happens when it is full. It doesn't build without.
+const _: fn(crate::limits::Which) -> fn() = |of| {
+    use crate::limits::Which as W;
+    match of {
+        W::LINKS_MAX => one_client_too_many_is_told_so,
+        W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,
+        W::OUTBOX_VIEW_BYTES_MAX => outbox::tests::the_whole_view_comes_where_the_first_change_was,
+        W::OUTBOX_BYTES_MAX => outbox::tests::one_large_message_always_fits,
+        W::PENDING_PER_CLIENT_MAX | W::ASKS_PER_CALLER_MAX => a_client_and_a_caller_have_so_many_things_open_at_once,
+        W::ANSWERS_KEPT_MAX | W::ANSWER_STORED_BYTES_MAX => answers_are_kept_for_so_long_and_no_longer,
+        W::ANSWERS_KEPT_BYTES_MAX => links::tests::the_oldest_answers_go_when_all_are_too_large,
+        W::EVENTS_KEPT_MAX => events::tests::whoever_missed_some_is_told_which,
+        W::EVENTS_KEPT_BYTES_MAX => events::tests::many_large_ones_push_each_other_out,
+        W::CLIENTS_KEPT_MAX => of_too_many_clients_the_store_forgets_the_old_ones_and_says_so,
+        W::CLIENTS_AWAY_MAX => of_too_many_that_are_away_the_first_goes,
+        W::UNITS_PER_TURN_MAX => what_never_ends_lets_the_others_go_on,
+        W::HELLO_WAIT => before_its_hello_a_link_is_nobody,
+        W::CALL_WAIT | W::PAGE_WAIT | W::PERSON_WAIT | W::ASKED_WAIT_MAX => a_call_has_as_long_as_what_it_does_takes,
+        W::QUEUE_WAIT => whoever_gets_no_place_is_told_so,
+        W::CANCEL_WAIT => a_job_is_cancelled_and_its_place_is_its_own_until_it_ends,
+        W::CLIENT_WAIT => nothing_is_kept_of_a_client_that_doesnt_come_back,
+        W::WRITE_AGAIN => work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it_spin,
+    }
+};
 
 // ---- all of it, again and again
 /// The same events give the same bytes.

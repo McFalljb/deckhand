@@ -54,7 +54,7 @@ impl Inbox {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn put(inbox: &mut Inbox, link: u64, message: &[u8]) -> Sent {
@@ -73,7 +73,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_queue_stops_its_own_link_only() {
+    pub fn a_full_queue_stops_its_own_link_only() {
         let mut inbox = Inbox::default();
         for _ in 0..INBOX_MESSAGES_MAX {
             assert_eq!(put(&mut inbox, 1, b"x"), Sent::Yes);

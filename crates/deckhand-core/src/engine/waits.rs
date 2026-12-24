@@ -21,7 +21,7 @@ use super::{
     on::{Read, To, What},
     requests::{Asked, TheUser, nobody_knows},
 };
-use crate::limits::{CANCEL_WAIT, workers};
+use crate::limits::{CANCEL_WAIT, QUEUE_WAIT, workers};
 
 #[derive(Debug)]
 pub(super) struct Wait {
@@ -94,9 +94,16 @@ impl Waits {
             asked.user = Some(TheUser::Refused);
         }
     }
-    /// Without those that only wait for a part of themselves.
-    pub fn at_work(&self) -> impl Iterator<Item = &Asked> {
-        self.all.values().filter(|wait| !matches!(wait.on, Held::Command)).filter_map(|wait| wait.asked.as_ref())
+    /// Those that do something themselves, and how much. The others only wait for a part.
+    pub fn at_work(&self) -> impl Iterator<Item = (&Asked, Effect)> {
+        self.all.values().filter_map(|wait| {
+            let effect = match wait.on {
+                Held::Command => return None,
+                Held::Call { effect, .. } | Held::Queued { effect, .. } | Held::Running { effect, .. } => effect,
+                Held::Word => Effect::Looks,
+            };
+            Some((wait.asked.as_ref()?, effect))
+        })
     }
     pub fn with<S: Step>(&self) -> impl Iterator<Item = (u64, &S)> {
         self.all.iter().filter_map(|(id, wait)| Some((*id, wait.step.as_any().downcast_ref()?)))
@@ -126,7 +133,7 @@ impl Waits {
             }
             What::Job { job, pool, effect } => {
                 self.workers.entry(pool).or_default().queue.push_back((id, job));
-                (Held::Queued { pool, effect, at_most: begun.at_most }, None, Leaves::Job(pool))
+                (Held::Queued { pool, effect, at_most: begun.at_most }, Some(now.after(QUEUE_WAIT)), Leaves::Job(pool))
             }
             What::Command(command) => (Held::Command, None, Leaves::Command(command)),
             What::Word => (Held::Word, until, Leaves::Nothing),
@@ -217,7 +224,7 @@ impl Waits {
     pub fn check(&self) {
         for (id, wait) in &self.all {
             let fits = match wait.on {
-                Held::Queued { pool, .. } => wait.until.is_none() && self.workers[&pool].queue.iter().any(|(other, _)| other == id),
+                Held::Queued { pool, .. } => wait.until.is_some() && self.workers[&pool].queue.iter().any(|(other, _)| other == id),
                 Held::Running { slot, .. } => wait.until.is_some() && self.workers[&slot.pool].places[slot.at] == Some(slot.generation),
                 Held::Call { .. } | Held::Word => wait.until.is_some(),
                 // (its part has the same id, or is about to begin)

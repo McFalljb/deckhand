@@ -150,7 +150,7 @@ pub(super) struct LetGo {
 impl Own {
     /// Whether nothing of this request means that it never did anything. Else nobody knows.
     pub(super) fn never_ran(&self, id: RequestId) -> bool {
-        let let_go = self.let_go.get(&id.client).is_some_and(|gone| id.seq.get() <= gone.up_to);
+        let let_go = self.let_go.get(&id.client).is_some_and(|gone| id.seq.get() <= gone.up_to) || self.let_go.unread().any(|client| client == id.client);
         // (the store began a new epoch, but this client's requests are all known)
         let since = || self.links.iter().any(|(_, link)| link.client == Some(id.client) && link.epoch == id.epoch);
         !let_go && (id.epoch == self.epoch() || since()) && !self.requests.unread().any(|unread| unread == id)
@@ -246,8 +246,9 @@ impl Core {
 
 /// The core has read its store. What was running then, nobody can tell the end of.
 pub(super) fn begin_run(cx: &mut Cx<'_>, may_lack: bool) {
-    let run = cx.model.engine.store.get(&()).map_or(Serial::from(0), |store| store.run);
-    let next = Serial::new(run.get() + 1).expect("nobody starts it that often");
+    // (with the time in it: it has to be a new one even if the disk is full, and nothing of this can ever be stored)
+    let run = cx.model.engine.store.get(&()).map_or(0, |store| store.run.get());
+    let next = Serial::new((run + 1).max(cx.now().wall.ms().unsigned_abs())).expect("milliseconds");
     match cx.model.engine.store.change(&()) {
         Some(store) => store.run = next,
         None => {

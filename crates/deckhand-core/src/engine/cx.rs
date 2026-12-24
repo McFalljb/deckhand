@@ -241,7 +241,7 @@ impl Cx<'_> {
         let On { mut what, at_most, .. } = on;
         match &mut what {
             What::Call { to, what, .. } => {
-                let window = || self.model.engine.window().ok_or_else(|| Refusal::new(ErrorCode::NoWindow, "Deckhand's window isn't open."));
+                let window = || self.model.engine.window().ok_or_else(links::no_window);
                 let link = match to {
                     To::Link(link) if !what.is_for_window() => *link,
                     _ => window()?,

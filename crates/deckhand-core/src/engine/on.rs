@@ -14,10 +14,11 @@ use deckhand_protocol::{
     id::TabId,
     json::Typed,
     message::{CallWhat, Final, TabCall},
+    policy::Capability,
 };
 
 use super::io::{Effect, Job, LinkId, Pool, Work};
-use crate::limits::CALL_WAIT;
+use crate::limits::{ASKED_WAIT_MAX, CALL_WAIT, PAGE_WAIT, PERSON_WAIT};
 
 /// Something that comes later, or doesn't. `C` is what comes.
 #[must_use]
@@ -72,9 +73,11 @@ where
     C::Reply: 'static,
 {
     let effect = if only_looks(C::NAME) { Effect::Looks } else { Effect::Acts };
+    let command = command.into();
+    let at_most = takes(&command) + CALL_WAIT;
     // (`Cx` says whose it is)
     let read: Read = |answer| answer.read::<C>().map(|reply| Box::new(reply) as Box<dyn Any>);
-    on(What::Call { to: To::Window, what: CallWhat::Tab(TabCall { tab, by: Caller::Core {}, command: command.into() }), read, effect }, CALL_WAIT)
+    on(What::Call { to: To::Window, what: CallWhat::Tab(TabCall { tab, by: Caller::Core {}, command }), read, effect }, at_most)
 }
 /// A client does something that only it can. `to`: the window if left out.
 pub fn call(to: Option<LinkId>, what: CallWhat) -> On<Done> {
@@ -112,6 +115,18 @@ fn effect(what: &CallWhat) -> Effect {
         W::Tab(_) | W::OpenOutside(_) | W::Prompt(_) | W::Interrupt(_) | W::Panel(_) => Effect::Acts,
         W::CopyText(_) | W::CopySecret(_) | W::CopySelection(_) | W::Reveal(_) | W::GoTo(_) | W::Notify(_) | W::LookAgain(_) => Effect::Looks,
         W::ShowSetup(_) | W::ShowJobForm(_) | W::CloseWindow(_) | W::SetTitle(_) | W::Reload(_) => Effect::Looks,
+    }
+}
+
+/// How long a command takes that the window does in a tab. (v1's times: `tab_host_deadline`.)
+fn takes(command: &Command) -> Duration {
+    let asked = |ms: Option<u32>| ms.map_or(PAGE_WAIT, |ms| Duration::from_millis(ms.into()).min(ASKED_WAIT_MAX));
+    match command {
+        Command::BrowserWait(it) => asked(it.timeout_ms),
+        Command::AppCall(it) => asked(it.timeout_ms),
+        Command::BrowserUpload(_) => PERSON_WAIT,
+        _ if matches!(row(command.name()).capability(), Some(Capability::Browser | Capability::AppTabs)) => PAGE_WAIT,
+        _ => Duration::ZERO,
     }
 }
 

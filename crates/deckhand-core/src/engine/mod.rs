@@ -52,7 +52,7 @@ pub(crate) use requests::questions;
 
 use crate::{
     activity,
-    limits::{CLIENT_WAIT, WRITE_AGAIN},
+    limits::{self, CLIENT_WAIT, UNITS_PER_TURN_MAX, WRITE_AGAIN},
     machines,
     model::{
         Domain, Model,
@@ -172,7 +172,11 @@ impl Core {
                 io.note(&format!("the store has a row of {} that this Deckhand can't read, and leaves it: {}", row.table, row.key));
             }
         }
+        if model.engine.store.unread().next().is_some() {
+            return Err("a newer Deckhand has used this store".into());
+        }
         model.engine.setup.insert((), setup);
+        model.settle();
         let mut core = Self {
             model,
             io,
@@ -193,6 +197,7 @@ impl Core {
         for (id, record) in core.model.engine.requests.iter() {
             core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until));
         }
+        core.forget_too_many().expect("its rows are its own");
         Ok(core)
     }
 
@@ -201,7 +206,7 @@ impl Core {
         for start in tables::STARTS {
             self.news(None, start)?;
         }
-        self.run_ready()
+        self.go_on_with_all()
     }
 
     /// Everything that follows from one event, and nothing else.
@@ -213,31 +218,37 @@ impl Core {
         }))
         .unwrap_or(Err(Broken))
     }
-    /// What follows from what was done.
+    /// What follows from what was done. If that is too much for one turn, the next one goes on with it.
     fn go_on_with_all(&mut self) -> Ran {
-        self.run_ready()?;
-        self.end_questions()?;
-        self.run_ready()?;
-        self.let_go_of_too_many()
-    }
-    fn run_ready(&mut self) -> Ran {
-        while let Some(ready) = self.ready.pop_front() {
-            match ready {
-                Ready::Step(wait, came) => self.go_on(wait, came)?,
-                Ready::Command(asked) => self.command(asked)?,
-                Ready::Refuse(asked, why) => {
-                    if let Some(whole) = asked.part_of {
-                        self.waits.turned_down(whole);
-                    }
-                    self.unit(Some(Asked { user: Some(TheUser::Refused), ..asked }), |_| Err(why))?;
-                }
-                Ready::Cancel(wait) => {
-                    self.waits.cancel(wait);
-                    self.stop(wait, Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
-                }
+        let mut units = 0;
+        loop {
+            while units < UNITS_PER_TURN_MAX
+                && let Some(ready) = self.ready.pop_front()
+            {
+                units += 1;
+                self.go_on_with(ready)?;
+            }
+            if !self.end_questions()? {
+                return self.let_go_of_too_many();
             }
         }
-        Ok(())
+    }
+    fn go_on_with(&mut self, ready: Ready) -> Ran {
+        match ready {
+            Ready::Step(wait, came) => self.go_on(wait, came),
+            Ready::Command(asked) => self.command(asked),
+            Ready::Refuse(asked, why) => {
+                if let Some(whole) = asked.part_of {
+                    self.waits.turned_down(whole);
+                }
+                self.unit(Some(Asked { user: Some(TheUser::Refused), ..asked }), |_| Err(why))
+            }
+            Ready::Cancel(wait) => {
+                self.waits.cancel(wait);
+                self.stop(wait, Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
+                Ok(())
+            }
+        }
     }
 
     fn take(&mut self, event: Event) -> Ran {
@@ -262,6 +273,9 @@ impl Core {
     /// When something is due. `Event::Deadline` comes then.
     pub fn next_deadline(&self) -> Option<Moment> {
         let now = self.io.now();
+        if !self.ready.is_empty() {
+            return Some(now.mono);
+        }
         let by_itself = self.model.next(now).map(|at| at.max(self.not_before));
         let owed = self.model.owes().then_some(self.not_before);
         let clients = self.clients.0.values().filter_map(|client| client.until);
@@ -453,19 +467,20 @@ impl Core {
             }
         }
     }
-    /// Ends the questions about what is gone, and of whoever lost their rights.
-    fn end_questions(&mut self) -> Ran {
+    /// Ends the questions about what is gone, and of whoever lost their rights. Whether there were any.
+    fn end_questions(&mut self) -> Result<bool, Broken> {
         let all: Vec<_> = self.model.engine.asks.iter().map(|(ask, question)| (*ask, question.asked.clone())).collect();
         let gone: Vec<_> = all.into_iter().filter_map(|(ask, asked)| Some((ask, self.look(Some(&asked), |cx| cx.may()).err()?, asked))).collect();
         if gone.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.news(None, |cx| {
             for (ask, why, asked) in gone {
                 cx.model.engine.asks.remove(&ask);
                 cx.turn.ready.push(Ready::Refuse(asked, why));
             }
-        })
+        })?;
+        Ok(true)
     }
 
     // ---- a unit
@@ -778,17 +793,32 @@ impl Core {
 
     /// Every invariant. After every turn of every test and of the simulator.
     pub fn check(&self) {
-        assert!(self.ready.is_empty() && !self.model.is_touched(), "a turn left something behind");
+        assert!(!self.model.is_touched(), "a turn left something behind");
         self.model.check();
         self.waits.check();
         let own = &self.model.engine;
-        let waiting: Vec<_> = self.waits.at_work().map(|asked| asked.id).chain(own.asks.iter().map(|(_, question)| question.asked.id)).collect();
-        for (i, id) in waiting.iter().enumerate() {
-            assert!(!waiting[..i].contains(id), "{id} waits for two things");
+        assert!(own.store.get(&()).is_some() && own.setup.get(&()).is_some(), "a core has its store and its setup");
+        // Each request that isn't over is in one place, its parts beside it. It has a record if it did something, and a
+        // client, or is about to end.
+        let next = self.ready.iter().filter_map(|ready| if let Ready::Command(asked) | Ready::Refuse(asked, _) = ready { Some(asked) } else { None });
+        let waiting: Vec<_> = self.waits.at_work().map(|(asked, _)| asked).chain(own.asks.iter().map(|(_, question)| &question.asked)).chain(next).collect();
+        for (i, asked) in waiting.iter().enumerate() {
+            let id = asked.id;
+            assert!(waiting[..i].iter().all(|other| other.id != id), "{id} waits for two things");
+            assert!(asked.cancelled || self.clients.0.contains_key(&id.client), "{id} is of a client that nobody knows");
+            assert_eq!(asked.part_of.is_some(), self.waits.whole_of(asked).is_some_and(|whole| whole.id == id), "{id} is a part of nothing");
+        }
+        for (asked, effect) in self.waits.at_work() {
+            assert!(effect == Effect::Looks || own.requests.get(&asked.id).is_some(), "{} does something, and has no record", asked.id);
+        }
+        for (_, whole) in self.waits.of_requests() {
+            assert!(waiting.iter().any(|asked| asked.id == whole.id), "{} waits for a part that isn't there", whole.id);
         }
         for (id, record) in own.requests.iter() {
-            assert_eq!(record.end == End::Running, waiting.contains(id), "{id} is said to run, and nothing will end it, or the other way round");
+            assert_eq!(record.end == End::Running, waiting.iter().any(|asked| asked.id == *id), "{id} is said to run, and nothing will end it, or the other way round");
+            assert!(record.end == End::Running || self.clients.0.contains_key(&id.client), "nobody comes for the answer of {id}");
         }
+        self.check_limits(&waiting);
         for (id, shown) in &self.shown {
             let who = own.links.get(id).and_then(|link| link.caller.as_ref()).expect("a view is of a link");
             shown.check(&See { model: &self.model, who });
@@ -798,6 +828,21 @@ impl Core {
             assert!(link.client.is_none_or(|client| !clients.contains(&client) && self.clients.0.contains_key(&client)), "a client has two links, or isn't known");
             clients.extend(link.client);
         }
+    }
+    fn check_limits(&self, waiting: &[&Asked]) {
+        let own = &self.model.engine;
+        let clients = &self.clients.0;
+        assert!(own.links.len() <= limits::LINKS_MAX, "too many links");
+        assert!(clients.values().filter(|client| client.until.is_some()).count() <= limits::CLIENTS_AWAY_MAX, "too many clients are away");
+        assert!(own.let_go.len() <= limits::CLIENTS_KEPT_MAX + clients.len(), "too many clients are remembered");
+        for (client, it) in clients {
+            assert!(!it.has_too_many(), "too many answers are kept for a client");
+            assert!(waiting.iter().filter(|asked| asked.id.client == *client).count() <= limits::PENDING_PER_CLIENT_MAX, "too many requests of a client wait");
+        }
+        for (_, question) in own.asks.iter().filter(|(_, question)| !question.asked.caller.is_user()) {
+            assert!(own.asks.iter().filter(|(_, other)| other.asked.caller == question.asked.caller).count() <= limits::ASKS_PER_CALLER_MAX, "too many questions of a caller");
+        }
+        self.events.check();
     }
 }
 

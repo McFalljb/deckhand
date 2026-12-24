@@ -15,9 +15,14 @@ const PIECES: &[&str] = &[
     "f\"{", "R\"(", "<<A\n", "a:\n ", "a :", "a.", "a,", "a=", "if a ", "fn a(", "\n", "\r\n", "\r", "a", "é", "🎉", " ", "\t", "1", "-", "=", "a b", "@", ";", "::", "\n---\n", "```a\n```\n",
 ];
 
-/// What is repeated, and how the text ends.
-const WORST: &[(&str, &str, &str)] =
-    &[("cpp", "\r\n/*", ""), ("css", "__a ", ""), ("css", "\né", ""), ("ini", "\n", "\n{"), ("javascript", "'\\", ""), ("json", "[", ""), ("shell", "`", ""), ("zig", "/*", "\n}")];
+/// What is repeated, how the text ends, and how many milliseconds late it may be: at least five times what it was on an
+/// idle machine, since GitHub's are that much slower here. What is open is let go one by one at the end, so `json` and
+/// `shell` take a while; `zig` was 1.4 s late when Tree-sitter wasn't asked during the parse.
+#[rustfmt::skip]
+const WORST: &[(&str, &str, &str, u64)] = &[
+    ("cpp", "\r\n/*", "", 500), ("css", "__a ", "", 500), ("css", "\né", "", 500), ("ini", "\n", "\n{", 1000), ("javascript", "'\\", "", 500), ("json", "[", "", 3000), ("shell", "`", "", 3000),
+    ("zig", "/*", "\n}", 500),
+];
 
 fn repeated(piece: &str, bytes: usize) -> String {
     piece.repeat(bytes / piece.len())
@@ -32,9 +37,6 @@ fn worked() -> Duration {
     let time = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
-
-/// On an idle machine none of them took half of it.
-const MARGIN: Duration = Duration::from_secs(1);
 
 /// Reads `text` with half a second for it: it comes back at most `latest` after that, and takes less than 300 MB. Both this
 /// crate and Tree-sitter are optimised in tests too (the root Cargo.toml).
@@ -59,8 +61,8 @@ fn costs_little(name: &str, text: &str, latest: Duration) {
 /// The worst found among every piece in every language and thousands of pairs of them.
 #[test]
 fn a_huge_text_ends_soon_after_its_time_is_up() {
-    for (name, piece, end) in WORST {
-        costs_little(name, &(repeated(piece, (512 << 10) - end.len()) + end), MARGIN);
+    for (name, piece, end, latest) in WORST {
+        costs_little(name, &(repeated(piece, (512 << 10) - end.len()) + end), Duration::from_millis(*latest));
     }
 }
 
@@ -77,7 +79,7 @@ fn long_chains_with_an_error_after_them_end_a_little_later() {
 #[test]
 fn syntax_errors_take_little_memory() {
     for (name, piece, bytes) in [("c", "a=;", 24_000), ("javascript", "* - a=", 12_000), ("objc", "-;", 24_000), ("shell", "|a", 24_000), ("typescript", "-;", 24_000)] {
-        costs_little(name, &(repeated(piece, bytes) + "\n}"), MARGIN);
+        costs_little(name, &(repeated(piece, bytes) + "\n}"), Duration::from_secs(1));
     }
 }
 

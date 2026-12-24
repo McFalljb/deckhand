@@ -2127,6 +2127,8 @@ mod every_order {
         call: Count,
         /// Nothing has ended the wait of each yet.
         waits: [bool; 3],
+        /// What did, if that wasn't what it waited for, or if the rest couldn't be done then. Only the first counts.
+        why: [Option<ErrorCode>; 3],
         gone: bool,
         killed: bool,
         /// What it waited for came in time, and nothing stood in the way of the rest: it has to be done.
@@ -2142,7 +2144,7 @@ mod every_order {
             assert_eq!(desk.heard(&mut agent), [Pending, Pending, Pending]);
             let Called(call) = desk.answer(&mut window) else { panic!() };
             let (waits, ends) = ([true; 3], [const { None }; 3]);
-            Self { desk, window, agent, agent_is_here: true, ids, call, waits, gone: false, killed: false, in_time: [false; 3], ends }
+            Self { desk, window, agent, agent_is_here: true, ids, call, waits, why: [None; 3], gone: false, killed: false, in_time: [false; 3], ends }
         }
         fn hears(&mut self) {
             if !self.agent_is_here {
@@ -2162,8 +2164,15 @@ mod every_order {
         }
         /// What this request waited for has come.
         fn came(&mut self, n: usize) {
-            let full = self.desk.there.0.borrow().trouble.is_some();
-            self.in_time[n] = std::mem::take(&mut self.waits[n]) && !self.gone && !full;
+            let is_full = self.desk.there.0.borrow().trouble.is_some();
+            let stands_in_the_way = self.gone.then_some(ErrorCode::NotFound).or(is_full.then(|| full().code()));
+            self.in_time[n] |= self.waits[n] && stands_in_the_way.is_none();
+            self.ends(n, stands_in_the_way);
+        }
+        fn ends(&mut self, n: usize, why: Option<ErrorCode>) {
+            if std::mem::take(&mut self.waits[n]) {
+                self.why[n] = why;
+            }
         }
         fn does(&mut self, then: Then) {
             let desk = &mut self.desk;
@@ -2186,11 +2195,16 @@ mod every_order {
                 CancelLook | CancelCall | CancelAct => {
                     let n = then as usize - CancelLook as usize;
                     desk.asks(&mut self.agent, RequestCancel { request: self.ids[n] });
-                    self.waits[n] = false;
+                    if desk.there.0.borrow().trouble.is_some() {
+                        return self.hears(); // (it was refused)
+                    }
+                    // (a worker that acts stops where it is, and can't tell how far that was)
+                    self.ends(n, Some(if n < 2 { ErrorCode::Cancelled } else { ErrorCode::Interrupted }));
                 }
                 AllLate => {
                     desk.later(Duration::from_secs(60));
-                    self.waits = [false; 3];
+                    // (what acts can have been done)
+                    [ErrorCode::Timeout, ErrorCode::Timeout, ErrorCode::Interrupted].into_iter().enumerate().for_each(|(n, why)| self.ends(n, Some(why)));
                 }
                 TargetGone => {
                     // (a disk that is full keeps this out of the model, too)
@@ -2199,7 +2213,7 @@ mod every_order {
                 }
                 WindowLeaves => {
                     desk.leaves(&self.window);
-                    self.waits[1] = false;
+                    self.ends(1, Some(ErrorCode::NoWindow));
                 }
                 AgentLeaves => {
                     self.agent_is_here = !self.agent_is_here;
@@ -2233,7 +2247,8 @@ mod every_order {
         let outcomes = seen.ids.map(|id| outcome(&mut seen.desk, &mut seen.agent, id));
         for (n, outcome) in outcomes.iter().enumerate() {
             let there = row(&seen.desk, REQUESTS[n].1).is_some();
-            let said = seen.ends[n].as_ref().map(|end| if let Final::Refused(it) = end { it.refusal.code().as_str() } else { "done" });
+            let refused = seen.ends[n].as_ref().map(|end| if let Final::Refused(it) = end { Some(it.refusal.code()) } else { None });
+            let said = refused.map(|code| code.map_or("done", ErrorCode::as_str));
             let fits = match (*outcome, said) {
                 ("done", Some("done")) => there,
                 // it has its answer, and said so: nobody keeps it any longer
@@ -2247,6 +2262,11 @@ mod every_order {
             };
             assert!(fits, "request {n} is {outcome}, was told {said:?}, and did something: {there}");
             assert!(!seen.in_time[n] || there, "what request {n} waited for came in time, and it wasn't done: {said:?}");
+            // Two mistakes are known, and stay until a request is in one place while it lives: what only looked and comes after
+            // a cancel is still taken, and a refusal that can't be stored is told as `disk_full`.
+            let open = n == 0 && then.contains(&CancelLook) || n == 2 && said == Some("disk_full");
+            assert!(open || refused.is_none_or(|code| code == seen.why[n]), "request {n} was told {said:?}, and it ended because of {:?}", seen.why[n]);
+            assert!(open || !there || seen.in_time[n], "request {n} did something after it had ended because of {:?}", seen.why[n]);
             // What may have been done is never called undone.
             assert!(n != 2 || *outcome != "not run", "it had begun");
         }

@@ -1,5 +1,13 @@
 //! Who is there.
 
+use deckhand_protocol::{
+    caller::AgentRole,
+    command::desk::PolicySet,
+    id::ProjectId,
+    policy::{Control, PolicyChange, PolicyControl},
+    which,
+};
+
 use super::*;
 
 #[test]
@@ -182,9 +190,8 @@ fn a_change_of_rights_counts_at_once() {
     let mut desk = Desk::new();
     let mut agent = desk.agent(1, Level::Free);
     desk.runs(&mut agent, "look x; set a 1");
-    let none = deckhand_protocol::policy::Policies::new(deckhand_protocol::policy::Policy::preset(Level::Free));
-    let less = none.rights(None, deckhand_protocol::caller::AgentRole::TabAgent, deckhand_protocol::agent::Confinement::None, true).unwrap();
-    desk.does(|cx| tokens::change_rights(cx, &"agt_1".parse().unwrap(), &less));
+    let less = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::OwnWork });
+    desk.does(|cx| drop(PolicySet { change: less, place: which::Place::Project(ProjectId::here(1)) }.run(cx).unwrap()));
     desk.works("x");
     assert_eq!((desk.heard(&mut agent), row(&desk, "a")), (vec![Pending, finished(Refused(ErrorCode::NotPermitted))], None));
 }

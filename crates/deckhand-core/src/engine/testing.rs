@@ -14,17 +14,22 @@ use deckhand_files::{
     save::{Saved, Why},
 };
 use deckhand_protocol::{
+    agent::Confinement,
     caller::AgentRole,
-    command::files::{DiskHas, DiskHasNothing, OnDisk},
+    command::{
+        desk::PolicySet,
+        files::{DiskHas, DiskHasNothing, OnDisk},
+    },
     frame::Channel,
     hello::{BrowserHello, Client as Kind, Hello, MachineHello, ProgramHello, Resume, Welcome, WindowHello, write_hello},
-    id::AgentId,
+    id::{AgentId, ProjectId},
     message::{Answer, FromCore, Received, ViewSubscribe, read_core},
-    policy::{AgentRights, Control, Level, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
+    policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
     version::PROTOCOL,
     view::{OneView, Replica, Selector, ViewName},
+    which,
 };
 
 use sha2::Digest as _;
@@ -37,6 +42,7 @@ use super::{
 };
 use crate::{
     model::rows::Change,
+    policy::{self, Origin, StartedBy},
     probe::{self, a_script},
 };
 
@@ -286,13 +292,15 @@ pub fn start(there: &There) -> Result<Core, String> {
     core.check();
     Ok(core)
 }
-/// What a tab's agent may on this level, and maybe further than its session.
-pub fn rights(level: Level, reach: Option<Reach>) -> AgentRights {
-    let (mut policies, role) = (Policies::new(Policy::preset(level)), AgentRole::TabAgent);
+/// The agent of a tab, on this level, and maybe further than its session. It is in a project of its own, for which the user
+/// chose that.
+pub fn may(cx: &mut Cx<'_>, agent: u64, level: Level, reach: Option<Reach>) {
+    let (project, role) = (ProjectId::here(agent), AgentRole::TabAgent);
     // (a script is the command of somebody who may handle the whole workspace)
-    let changes = [Some(PolicyChange::Control(PolicyControl { role, control: Control::Workspace })), reach.map(|reach| PolicyChange::Reach(PolicyReach { role, reach }))];
-    changes.into_iter().flatten().for_each(|change| policies.change(None, change).unwrap());
-    policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap()
+    let preset = PolicyChange::Preset(PolicyPreset { preset: level, role: None });
+    let changes = [Some(preset), Some(PolicyChange::Control(PolicyControl { role, control: Control::Workspace })), reach.map(|reach| PolicyChange::Reach(PolicyReach { role, reach }))];
+    changes.into_iter().flatten().for_each(|change| drop(PolicySet { change, place: which::Place::Project(project) }.run(cx).unwrap()));
+    policy::begins(cx, AgentId::here(agent), Origin::new(StartedBy::User { role }, Some(project), Confinement::None, true)).unwrap();
 }
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
@@ -395,8 +403,9 @@ impl Desk {
     }
     /// An agent with a tab of its own, and with the rights that it has on this level.
     pub fn agent(&mut self, n: u64, level: Level) -> Someone {
+        self.does(|cx| may(cx, n, level, None));
         let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
-        self.program(Token { caller, gets: Gets::Rights(Box::new(rights(level, None))), tab: None, session: None, good: Good::Anywhere })
+        self.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })
     }
     /// Whoever has such a token.
     pub fn program(&mut self, token: Token) -> Someone {

@@ -87,7 +87,7 @@
         },
         {
           "const": "write_library",
-          "description": "Skills, subagents, tools, templates and jobs, where it can be undone.",
+          "description": "Skills, agent profiles, tools, templates and jobs, where it can be undone.",
           "type": "string"
         },
         {
@@ -959,12 +959,22 @@
       "type": "object"
     },
     "AgentListReply": {
+      "description": "`watching`: what the caller watches.",
       "properties": {
         "agents": {
           "items": {
             "$ref": "#/$defs/AgentRow"
           },
           "type": "array"
+        },
+        "watching": {
+          "items": {
+            "$ref": "#/$defs/WatchRow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1005,47 +1015,6 @@
       },
       "required": [
         "mail"
-      ],
-      "type": "object"
-    },
-    "AgentMove": {
-      "additionalProperties": false,
-      "description": "A copy of the conversation goes on in a project of another machine, as its row was shown.",
-      "properties": {
-        "conversation": {
-          "$ref": "#/$defs/ConversationId"
-        },
-        "core": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "folder": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HostPath"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "project": {
-          "$ref": "#/$defs/ProjectId"
-        },
-        "to": {
-          "$ref": "#/$defs/MachineId"
-        }
-      },
-      "required": [
-        "conversation",
-        "to",
-        "project"
       ],
       "type": "object"
     },
@@ -1192,47 +1161,126 @@
         }
       ]
     },
-    "AgentReceive": {
+    "AgentProfileAdopt": {
       "additionalProperties": false,
-      "description": "The conversation itself, from the machine it is on to the one it goes to. A piece in base64 at a time, in\norder: the same one again is no mistake. The answer to the last has the session.",
+      "description": "`all`: every one that isn't in Deckhand yet.",
       "properties": {
-        "conversation": {
-          "$ref": "#/$defs/Line"
-        },
-        "data": {
-          "type": "string"
-        },
-        "harness": {
-          "$ref": "#/$defs/HarnessId"
-        },
-        "last": {
+        "archive_source": {
           "type": [
             "boolean",
             "null"
           ]
         },
-        "offset": {
-          "$ref": "#/$defs/Count"
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
-        "project": {
-          "$ref": "#/$defs/ProjectId"
+        "scope": {
+          "$ref": "#/$defs/ProfileScope"
+        },
+        "which": {
+          "$ref": "#/$defs/OrAll6"
         }
       },
       "required": [
-        "project",
-        "harness",
-        "conversation",
-        "offset",
-        "data"
+        "which",
+        "scope"
       ],
       "type": "object"
     },
-    "AgentReceiveReply": {
+    "AgentProfileArchive": {
+      "additionalProperties": false,
       "properties": {
-        "session": {
+        "archived": {
+          "type": "boolean"
+        },
+        "hash": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionId"
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/Line"
+        },
+        "scope": {
+          "$ref": "#/$defs/ProfileScope"
+        }
+      },
+      "required": [
+        "role",
+        "scope",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "AgentProfileClone": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Line"
+        },
+        "from_scope": {
+          "$ref": "#/$defs/ProfileScope"
+        },
+        "role": {
+          "$ref": "#/$defs/Line"
+        },
+        "scope": {
+          "$ref": "#/$defs/ProfileScope"
+        }
+      },
+      "required": [
+        "from",
+        "from_scope",
+        "role",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "AgentProfileCreate": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fields": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileFields"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/Line"
+        },
+        "scope": {
+          "$ref": "#/$defs/ProfileScope"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
             },
             {
               "type": "null"
@@ -1240,6 +1288,149 @@
           ]
         }
       },
+      "required": [
+        "role",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "AgentProfileList": {
+      "additionalProperties": false,
+      "properties": {
+        "edit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AgentProfileListReply": {
+      "properties": {
+        "native": {
+          "items": {
+            "$ref": "#/$defs/NativeRow"
+          },
+          "type": "array"
+        },
+        "profiles": {
+          "items": {
+            "$ref": "#/$defs/ProfileRow"
+          },
+          "type": "array"
+        },
+        "templates": {
+          "items": {
+            "$ref": "#/$defs/ProfileTemplate"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "profiles",
+        "native",
+        "templates"
+      ],
+      "type": "object"
+    },
+    "AgentProfilePurge": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/Line"
+        },
+        "scope": {
+          "$ref": "#/$defs/ProfileScope"
+        }
+      },
+      "required": [
+        "role",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "AgentProfileRemove": {
+      "additionalProperties": false,
+      "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/Line"
+        },
+        "scope": {
+          "$ref": "#/$defs/ProfileScope"
+        }
+      },
+      "required": [
+        "role",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "AgentProfileSet": {
+      "additionalProperties": false,
+      "description": "Without a field, it stays as it is. `text` replaces the whole file.",
+      "properties": {
+        "fields": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileFields"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reset": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/Line"
+        },
+        "scope": {
+          "$ref": "#/$defs/ProfileScope"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "scope"
+      ],
       "type": "object"
     },
     "AgentRef": {
@@ -1261,7 +1452,7 @@
     },
     "AgentReloadLater": {
       "additionalProperties": false,
-      "description": "Hides the bar until the next change.",
+      "description": "Hides the bar until the next change. What waits for an agent of this harness to be idle is dropped with it.",
       "properties": {
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -1275,22 +1466,6 @@
       },
       "required": [
         "harness"
-      ],
-      "type": "object"
-    },
-    "AgentRename": {
-      "additionalProperties": false,
-      "properties": {
-        "conversation": {
-          "$ref": "#/$defs/ConversationId"
-        },
-        "title": {
-          "$ref": "#/$defs/Line"
-        }
-      },
-      "required": [
-        "conversation",
-        "title"
       ],
       "type": "object"
     },
@@ -1610,16 +1785,12 @@
     "AgentRuleApprove": {
       "additionalProperties": false,
       "properties": {
-        "approve": {
-          "type": "boolean"
-        },
         "rule": {
           "$ref": "#/$defs/Line"
         }
       },
       "required": [
-        "rule",
-        "approve"
+        "rule"
       ],
       "type": "object"
     },
@@ -1638,6 +1809,18 @@
       },
       "required": [
         "rules"
+      ],
+      "type": "object"
+    },
+    "AgentRuleReject": {
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "rule"
       ],
       "type": "object"
     },
@@ -2362,6 +2545,39 @@
       ],
       "type": "object"
     },
+    "AgentUnwatch": {
+      "additionalProperties": false,
+      "properties": {
+        "which": {
+          "$ref": "#/$defs/OrAll3"
+        }
+      },
+      "required": [
+        "which"
+      ],
+      "type": "object"
+    },
+    "AgentWatch": {
+      "additionalProperties": false,
+      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentRef"
+        },
+        "on": {
+          "items": {
+            "$ref": "#/$defs/WatchedFor"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "on"
+      ],
+      "type": "object"
+    },
     "AnswerNews": {
       "properties": {
         "answer": {
@@ -2681,27 +2897,6 @@
       "required": [
         "app"
       ],
-      "type": "object"
-    },
-    "AppQuit": {
-      "additionalProperties": false,
-      "properties": {
-        "stop_sessions": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "unsaved": {
-          "items": {
-            "$ref": "#/$defs/DocDecision"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
       "type": "object"
     },
     "AppRestart": {
@@ -3207,6 +3402,158 @@
         "command",
         "summary"
       ],
+      "type": "object"
+    },
+    "AtlasDraft": {
+      "additionalProperties": false,
+      "description": "Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.",
+      "properties": {
+        "conversation": {
+          "$ref": "#/$defs/ConversationId"
+        }
+      },
+      "required": [
+        "conversation"
+      ],
+      "type": "object"
+    },
+    "AtlasDraftReply": {
+      "description": "`copied`: it couldn't go into the prompt, for `why`, so it is in the clipboard.",
+      "properties": {
+        "copied": {
+          "type": "boolean"
+        },
+        "why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "copied"
+      ],
+      "type": "object"
+    },
+    "AtlasOverview": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "AtlasOverviewReply": {
+      "description": "`asks_again`: the user undid so many changes of agents that each new one is asked about.",
+      "properties": {
+        "asks_again": {
+          "type": "boolean"
+        },
+        "drafts": {
+          "$ref": "#/$defs/Count"
+        },
+        "jobs_unread": {
+          "$ref": "#/$defs/Count"
+        },
+        "main_folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory_bytes": {
+          "$ref": "#/$defs/Count"
+        },
+        "memory_indexing": {
+          "type": "boolean"
+        },
+        "memory_texts": {
+          "$ref": "#/$defs/Count"
+        },
+        "plugins_folder": {
+          "$ref": "#/$defs/HostPath"
+        },
+        "plugins_waiting": {
+          "$ref": "#/$defs/Count"
+        },
+        "proposals": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "proposals",
+        "drafts",
+        "plugins_waiting",
+        "jobs_unread",
+        "memory_indexing",
+        "memory_texts",
+        "memory_bytes",
+        "asks_again",
+        "plugins_folder"
+      ],
+      "type": "object"
+    },
+    "AtlasPickModel": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "AtlasSetModel": {
+      "additionalProperties": false,
+      "description": "Without a model: the harness's own.",
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AtlasSetName": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "AtlasShow": {
+      "additionalProperties": false,
+      "properties": {
+        "open": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "open"
+      ],
+      "type": "object"
+    },
+    "AtlasStart": {
+      "additionalProperties": false,
       "type": "object"
     },
     "AtlasView": {
@@ -5014,7 +5361,7 @@
         },
         {
           "const": "library",
-          "description": "Skills, subagents, instructions, tools and templates.",
+          "description": "Skills, agent profiles, instructions, tools and templates.",
           "type": "string"
         }
       ]
@@ -5347,9 +5694,20 @@
     },
     "ChangesStage": {
       "additionalProperties": false,
+      "description": "`hunk`: only that part, by its `@@` line, so a file that changed meanwhile is refused.",
       "properties": {
         "file": {
           "$ref": "#/$defs/ChangedFile"
+        },
+        "hunk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tab": {
           "$ref": "#/$defs/TabId"
@@ -5358,33 +5716,6 @@
       "required": [
         "tab",
         "file"
-      ],
-      "type": "object"
-    },
-    "ChangesStageHunk": {
-      "additionalProperties": false,
-      "description": "By its `@@` line, so a file that changed meanwhile is refused.",
-      "properties": {
-        "file": {
-          "$ref": "#/$defs/ChangedFile"
-        },
-        "hunk": {
-          "$ref": "#/$defs/Line"
-        },
-        "tab": {
-          "$ref": "#/$defs/TabId"
-        },
-        "unstage": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "tab",
-        "file",
-        "hunk"
       ],
       "type": "object"
     },
@@ -5404,6 +5735,16 @@
       "properties": {
         "file": {
           "$ref": "#/$defs/ChangedFile"
+        },
+        "hunk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tab": {
           "$ref": "#/$defs/TabId"
@@ -6432,24 +6773,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Drop projects whose folder is gone.",
+          "description": "Drop projects whose folder is gone: those you name, or all of them.",
           "properties": {
-            "projects": {
-              "items": {
-                "$ref": "#/$defs/ProjectId"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
-            },
             "type": {
               "const": "project.forget_missing",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll"
             }
           },
           "required": [
-            "type"
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -6565,6 +6901,15 @@
             "type": {
               "const": "worktree.remove",
               "type": "string"
+            },
+            "unsaved": {
+              "items": {
+                "$ref": "#/$defs/DocDecision"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           "required": [
@@ -6802,7 +7147,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Mark a session as finished and not seen, or as seen.",
+          "description": "Mark a session as seen with all its tabs, or its active tab as finished and not seen.",
           "properties": {
             "session": {
               "$ref": "#/$defs/SessionId"
@@ -6848,30 +7193,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "Show where a conversation is kept, its model and its dates.",
-          "properties": {
-            "conversation": {
-              "$ref": "#/$defs/ConversationId"
-            },
-            "copy": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "type": {
-              "const": "session.info",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "conversation"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
           "description": "Search the user's old chats while they type.",
           "properties": {
             "project": {
@@ -6891,7 +7212,7 @@
               "$ref": "#/$defs/Count"
             },
             "type": {
-              "const": "session.search",
+              "const": "conversation.search",
               "type": "string"
             }
           },
@@ -6899,6 +7220,138 @@
             "type",
             "query",
             "serial"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Show where a conversation is kept, its model and its dates.",
+          "properties": {
+            "conversation": {
+              "$ref": "#/$defs/ConversationId"
+            },
+            "copy": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "conversation.info",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "conversation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Give a conversation another title.",
+          "properties": {
+            "conversation": {
+              "$ref": "#/$defs/ConversationId"
+            },
+            "title": {
+              "$ref": "#/$defs/Line"
+            },
+            "type": {
+              "const": "conversation.rename",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "conversation",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Go on with a copy of a conversation on another machine.",
+          "properties": {
+            "conversation": {
+              "$ref": "#/$defs/ConversationId"
+            },
+            "core": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HostPath"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "to": {
+              "$ref": "#/$defs/MachineId"
+            },
+            "type": {
+              "const": "conversation.resume_copy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "conversation",
+            "to",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Take in the copy of a conversation that another machine sends, piece by piece.",
+          "properties": {
+            "conversation": {
+              "$ref": "#/$defs/Line"
+            },
+            "data": {
+              "type": "string"
+            },
+            "harness": {
+              "$ref": "#/$defs/HarnessId"
+            },
+            "last": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "offset": {
+              "$ref": "#/$defs/Count"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "type": {
+              "const": "conversation.receive_copy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project",
+            "harness",
+            "conversation",
+            "offset",
+            "data"
           ],
           "type": "object"
         },
@@ -7055,8 +7508,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Split a pane, and move a tab into the new one if you name it.",
+          "description": "Split a pane, and move a tab into the new one or start a shell there.",
           "properties": {
+            "content": {
+              "$ref": "#/$defs/PaneContent"
+            },
             "direction": {
               "$ref": "#/$defs/Direction"
             },
@@ -7076,26 +7532,6 @@
                 }
               ]
             },
-            "size": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/StartSize"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "tab": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/TabId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "pane.split",
               "type": "string"
@@ -7103,7 +7539,8 @@
           },
           "required": [
             "type",
-            "direction"
+            "direction",
+            "content"
           ],
           "type": "object"
         },
@@ -7594,26 +8031,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "Show another page of the Files tree.",
-          "properties": {
-            "page": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "type": {
-              "const": "view.page",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "page"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
           "description": "Show one plugin or service in detail on its page.",
           "properties": {
             "page": {
@@ -7652,13 +8069,51 @@
         },
         {
           "additionalProperties": false,
+          "description": "Open or close the form for a job.",
+          "properties": {
+            "job": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "open": {
+              "type": "boolean"
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobOwner"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "view.job_form",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "open"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Show or hide Atlas.",
           "properties": {
             "open": {
               "type": "boolean"
             },
             "type": {
-              "const": "home.show",
+              "const": "atlas.show",
               "type": "string"
             }
           },
@@ -7673,7 +8128,7 @@
           "description": "Start Atlas without showing it.",
           "properties": {
             "type": {
-              "const": "home.start",
+              "const": "atlas.start",
               "type": "string"
             }
           },
@@ -7687,7 +8142,7 @@
           "description": "Open the model chooser of Atlas.",
           "properties": {
             "type": {
-              "const": "home.pick_model",
+              "const": "atlas.pick_model",
               "type": "string"
             }
           },
@@ -7721,7 +8176,7 @@
               ]
             },
             "type": {
-              "const": "home.set_model",
+              "const": "atlas.set_model",
               "type": "string"
             }
           },
@@ -7738,7 +8193,7 @@
               "$ref": "#/$defs/Line"
             },
             "type": {
-              "const": "home.set_name",
+              "const": "atlas.set_name",
               "type": "string"
             }
           },
@@ -7753,12 +8208,30 @@
           "description": "Count what waits for the user's decision.",
           "properties": {
             "type": {
-              "const": "home.overview",
+              "const": "atlas.overview",
               "type": "string"
             }
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Put what is known of a conversation into Atlas's prompt, without sending it.",
+          "properties": {
+            "conversation": {
+              "$ref": "#/$defs/ConversationId"
+            },
+            "type": {
+              "const": "atlas.draft",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "conversation"
           ],
           "type": "object"
         },
@@ -7798,33 +8271,17 @@
           "additionalProperties": false,
           "description": "Mark notices as read: one, a session's, or all.",
           "properties": {
-            "notice": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/NoticeId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "session": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SessionId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "notice.mark_read",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll2"
             }
           },
           "required": [
-            "type"
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -8051,6 +8508,56 @@
         },
         {
           "additionalProperties": false,
+          "description": "Tells agents what you approve. Doesn't change their permissions.",
+          "properties": {
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "$ref": "#/$defs/Line"
+            },
+            "type": {
+              "const": "standing_approval.add",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Take back a standing approval, so that agents aren't told it any more.",
+          "properties": {
+            "approval": {
+              "$ref": "#/$defs/Count"
+            },
+            "type": {
+              "const": "standing_approval.revoke",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "approval"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Open or close the setup page.",
           "properties": {
             "open": {
@@ -8092,7 +8599,7 @@
               ]
             },
             "type": {
-              "const": "app.quit",
+              "const": "quit",
               "type": "string"
             },
             "unsaved": {
@@ -8289,13 +8796,16 @@
         },
         {
           "additionalProperties": false,
-          "description": "Choose how Claude Code's use is read.",
+          "description": "Choose where a harness's use is read from.",
           "properties": {
             "background": {
               "type": [
                 "boolean",
                 "null"
               ]
+            },
+            "harness": {
+              "$ref": "#/$defs/HarnessId"
             },
             "status_line": {
               "type": [
@@ -8304,12 +8814,13 @@
               ]
             },
             "type": {
-              "const": "usage.set",
+              "const": "usage.set_sources",
               "type": "string"
             }
           },
           "required": [
-            "type"
+            "type",
+            "harness"
           ],
           "type": "object"
         },
@@ -8333,10 +8844,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Choose the address browsers connect to.",
+          "description": "Choose the address browsers connect to, or every interface.",
           "properties": {
-            "address": {
-              "$ref": "#/$defs/Line"
+            "at": {
+              "$ref": "#/$defs/ListenAt"
             },
             "type": {
               "const": "web.set_listen",
@@ -8345,7 +8856,7 @@
           },
           "required": [
             "type",
-            "address"
+            "at"
           ],
           "type": "object"
         },
@@ -8882,7 +9393,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Hide the reload bar until the next change.",
+          "description": "Hide the reload bar until the next change, and drop the reloads and restarts that wait.",
           "properties": {
             "harness": {
               "$ref": "#/$defs/HarnessId"
@@ -8901,114 +9412,6 @@
           "required": [
             "type",
             "harness"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Give a conversation another title.",
-          "properties": {
-            "conversation": {
-              "$ref": "#/$defs/ConversationId"
-            },
-            "title": {
-              "$ref": "#/$defs/Line"
-            },
-            "type": {
-              "const": "agent.rename",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "conversation",
-            "title"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Go on with a copy of a conversation on another machine.",
-          "properties": {
-            "conversation": {
-              "$ref": "#/$defs/ConversationId"
-            },
-            "core": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Line"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "folder": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/HostPath"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "project": {
-              "$ref": "#/$defs/ProjectId"
-            },
-            "to": {
-              "$ref": "#/$defs/MachineId"
-            },
-            "type": {
-              "const": "agent.move",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "conversation",
-            "to",
-            "project"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Take in a conversation that another machine sends, piece by piece.",
-          "properties": {
-            "conversation": {
-              "$ref": "#/$defs/Line"
-            },
-            "data": {
-              "type": "string"
-            },
-            "harness": {
-              "$ref": "#/$defs/HarnessId"
-            },
-            "last": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "offset": {
-              "$ref": "#/$defs/Count"
-            },
-            "project": {
-              "$ref": "#/$defs/ProjectId"
-            },
-            "type": {
-              "const": "agent.receive",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "project",
-            "harness",
-            "conversation",
-            "offset",
-            "data"
           ],
           "type": "object"
         },
@@ -9164,6 +9567,50 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Be told once when another agent finishes, needs the user or ends.",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentRef"
+            },
+            "on": {
+              "items": {
+                "$ref": "#/$defs/WatchedFor"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "type": {
+              "const": "agent.watch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "agent",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stop watching an agent, or all of them.",
+          "properties": {
+            "type": {
+              "const": "agent.unwatch",
+              "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll3"
+            }
+          },
+          "required": [
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -9638,7 +10085,7 @@
           "description": "List the rules plugins brought for harnesses.",
           "properties": {
             "type": {
-              "const": "agent.rule_list",
+              "const": "agent.rule.list",
               "type": "string"
             }
           },
@@ -9649,7 +10096,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Propose a rule for a harness.",
+          "description": "Set a rule for a harness. A plugin's waits for the user's approval.",
           "properties": {
             "harness": {
               "$ref": "#/$defs/HarnessId"
@@ -9687,7 +10134,7 @@
               ]
             },
             "type": {
-              "const": "agent.rule_set",
+              "const": "agent.rule.set",
               "type": "string"
             },
             "update": {
@@ -9720,23 +10167,37 @@
         },
         {
           "additionalProperties": false,
-          "description": "Approve or reject a proposed rule.",
+          "description": "Approve a rule that a plugin proposes.",
           "properties": {
-            "approve": {
-              "type": "boolean"
-            },
             "rule": {
               "$ref": "#/$defs/Line"
             },
             "type": {
-              "const": "agent.rule_approve",
+              "const": "agent.rule.approve",
               "type": "string"
             }
           },
           "required": [
             "type",
-            "rule",
-            "approve"
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn down a rule that a plugin proposes.",
+          "properties": {
+            "rule": {
+              "$ref": "#/$defs/Line"
+            },
+            "type": {
+              "const": "agent.rule.reject",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "rule"
           ],
           "type": "object"
         },
@@ -9748,7 +10209,7 @@
               "$ref": "#/$defs/Line"
             },
             "type": {
-              "const": "agent.rule_remove",
+              "const": "agent.rule.remove",
               "type": "string"
             }
           },
@@ -10074,29 +10535,23 @@
         },
         {
           "additionalProperties": false,
-          "description": "Send a session's comments to its agent now.",
+          "description": "Send a session's comments to its agent now: those of one tab, or all.",
           "properties": {
             "session": {
               "$ref": "#/$defs/SessionId"
             },
-            "tab": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/TabId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "comment.send",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll4"
             }
           },
           "required": [
             "type",
-            "session"
+            "session",
+            "which"
           ],
           "type": "object"
         },
@@ -10391,7 +10846,7 @@
               "$ref": "#/$defs/FileArg"
             },
             "type": {
-              "const": "file.reveal",
+              "const": "file.reveal_outside",
               "type": "string"
             }
           },
@@ -10541,7 +10996,7 @@
               "$ref": "#/$defs/FileArg"
             },
             "type": {
-              "const": "files.expand",
+              "const": "file_tree.expand",
               "type": "string"
             }
           },
@@ -10560,7 +11015,7 @@
               "$ref": "#/$defs/FileArg"
             },
             "type": {
-              "const": "files.collapse_all",
+              "const": "file_tree.collapse_all",
               "type": "string"
             }
           },
@@ -10595,7 +11050,7 @@
               ]
             },
             "type": {
-              "const": "files.reveal",
+              "const": "file_tree.reveal",
               "type": "string"
             }
           },
@@ -10629,7 +11084,7 @@
               ]
             },
             "type": {
-              "const": "files.set_root",
+              "const": "file_tree.set_root",
               "type": "string"
             }
           },
@@ -10646,7 +11101,7 @@
               "$ref": "#/$defs/Line"
             },
             "type": {
-              "const": "files.filter",
+              "const": "file_tree.filter",
               "type": "string"
             }
           },
@@ -10664,13 +11119,33 @@
               "type": "boolean"
             },
             "type": {
-              "const": "files.hide_ignored",
+              "const": "file_tree.hide_ignored",
               "type": "string"
             }
           },
           "required": [
             "type",
             "hide"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Show another page of the Files tree.",
+          "properties": {
+            "page": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "file_tree.page",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "page"
           ],
           "type": "object"
         },
@@ -10881,7 +11356,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Let go of a document. Unsaved text is kept unless you say otherwise.",
+          "description": "Let go of a document in one tab or everywhere. Unsaved text is kept unless you say otherwise.",
           "properties": {
             "doc": {
               "$ref": "#/$defs/DocId"
@@ -10896,24 +11371,18 @@
                 }
               ]
             },
-            "tab": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/TabId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "doc.close",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll4"
             }
           },
           "required": [
             "type",
-            "doc"
+            "doc",
+            "which"
           ],
           "type": "object"
         },
@@ -11249,10 +11718,20 @@
         },
         {
           "additionalProperties": false,
-          "description": "Stage a changed file.",
+          "description": "Stage a changed file, or one part of it.",
           "properties": {
             "file": {
               "$ref": "#/$defs/ChangedFile"
+            },
+            "hunk": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "tab": {
               "$ref": "#/$defs/TabId"
@@ -11271,10 +11750,20 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take a file out of what is staged.",
+          "description": "Take a file, or one part of it, out of what is staged.",
           "properties": {
             "file": {
               "$ref": "#/$defs/ChangedFile"
+            },
+            "hunk": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "tab": {
               "$ref": "#/$defs/TabId"
@@ -11288,38 +11777,6 @@
             "type",
             "tab",
             "file"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Stage or unstage one part of a changed file.",
-          "properties": {
-            "file": {
-              "$ref": "#/$defs/ChangedFile"
-            },
-            "hunk": {
-              "$ref": "#/$defs/Line"
-            },
-            "tab": {
-              "$ref": "#/$defs/TabId"
-            },
-            "type": {
-              "const": "changes.stage_hunk",
-              "type": "string"
-            },
-            "unstage": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "type",
-            "tab",
-            "file",
-            "hunk"
           ],
           "type": "object"
         },
@@ -13357,7 +13814,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Trust the files beside a skill as they are now.",
+          "description": "Trust the files beside a skill, or beside all of them, as they are now.",
           "properties": {
             "files": {
               "anyOf": [
@@ -13369,23 +13826,17 @@
                 }
               ]
             },
-            "skill": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SkillId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "skill.trust",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll5"
             }
           },
           "required": [
-            "type"
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -13535,7 +13986,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take a harness's own skill over into Deckhand.",
+          "description": "Take a harness's own skills over into Deckhand: one, or all.",
           "properties": {
             "archive_source": {
               "type": [
@@ -13588,29 +14039,23 @@
                 }
               ]
             },
-            "source": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/FileArg"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "skill.adopt",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll6"
             }
           },
           "required": [
-            "type"
+            "type",
+            "which"
           ],
           "type": "object"
         },
         {
           "additionalProperties": false,
-          "description": "List the subagents.",
+          "description": "List the agent profiles: what a subagent can be started as.",
           "properties": {
             "edit": {
               "anyOf": [
@@ -13623,7 +14068,7 @@
               ]
             },
             "type": {
-              "const": "subagent.list",
+              "const": "agent.profile.list",
               "type": "string"
             }
           },
@@ -13634,7 +14079,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Change a subagent.",
+          "description": "Change an agent profile.",
           "properties": {
             "fields": {
               "anyOf": [
@@ -13679,7 +14124,7 @@
               ]
             },
             "type": {
-              "const": "subagent.set",
+              "const": "agent.profile.set",
               "type": "string"
             }
           },
@@ -13692,7 +14137,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Create a subagent.",
+          "description": "Create an agent profile.",
           "properties": {
             "body": {
               "anyOf": [
@@ -13731,7 +14176,7 @@
               ]
             },
             "type": {
-              "const": "subagent.create",
+              "const": "agent.profile.create",
               "type": "string"
             }
           },
@@ -13744,7 +14189,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Create a subagent from another one.",
+          "description": "Create an agent profile from another one.",
           "properties": {
             "from": {
               "$ref": "#/$defs/Line"
@@ -13759,7 +14204,7 @@
               "$ref": "#/$defs/ProfileScope"
             },
             "type": {
-              "const": "subagent.clone",
+              "const": "agent.profile.clone",
               "type": "string"
             }
           },
@@ -13774,7 +14219,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Delete a subagent, or set a built-in one back.",
+          "description": "Remove an agent profile, or set a built-in one back. This can be undone.",
           "properties": {
             "hash": {
               "anyOf": [
@@ -13793,7 +14238,7 @@
               "$ref": "#/$defs/ProfileScope"
             },
             "type": {
-              "const": "subagent.delete",
+              "const": "agent.profile.remove",
               "type": "string"
             }
           },
@@ -13806,7 +14251,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Archive a subagent, or bring it back.",
+          "description": "Archive an agent profile, or bring it back.",
           "properties": {
             "archived": {
               "type": "boolean"
@@ -13828,7 +14273,7 @@
               "$ref": "#/$defs/ProfileScope"
             },
             "type": {
-              "const": "subagent.archive",
+              "const": "agent.profile.archive",
               "type": "string"
             }
           },
@@ -13842,7 +14287,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Delete an archived subagent for good.",
+          "description": "Delete an archived agent profile for good.",
           "properties": {
             "role": {
               "$ref": "#/$defs/Line"
@@ -13851,7 +14296,7 @@
               "$ref": "#/$defs/ProfileScope"
             },
             "type": {
-              "const": "subagent.purge",
+              "const": "agent.profile.purge",
               "type": "string"
             }
           },
@@ -13864,7 +14309,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take a harness's own subagent over into Deckhand.",
+          "description": "Take a harness's own agent profiles over into Deckhand: one, or all.",
           "properties": {
             "archive_source": {
               "type": [
@@ -13885,23 +14330,17 @@
             "scope": {
               "$ref": "#/$defs/ProfileScope"
             },
-            "source": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/FileArg"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
-              "const": "subagent.adopt",
+              "const": "agent.profile.adopt",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll6"
             }
           },
           "required": [
             "type",
+            "which",
             "scope"
           ],
           "type": "object"
@@ -14024,14 +14463,8 @@
         },
         {
           "additionalProperties": false,
-          "description": "Show what each harness is told in a project, and write it if you say so.",
+          "description": "Show what each harness would be told in a project.",
           "properties": {
-            "apply": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "harness": {
               "anyOf": [
                 {
@@ -14059,6 +14492,34 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Write what a harness, or every one, is told in a project where it reads it.",
+          "properties": {
+            "project": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "library.instruction_apply",
+              "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll7"
+            }
+          },
+          "required": [
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -14974,111 +15435,55 @@
         },
         {
           "additionalProperties": false,
-          "description": "Stop a running job, or all of them.",
+          "description": "Stop a job that runs, or all of them.",
           "properties": {
-            "job": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/JobId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "job.stop",
               "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Pause a job, or all of them.",
-          "properties": {
-            "job": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/JobId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
             },
-            "type": {
-              "const": "job.pause",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Go on with a paused job, or all of them.",
-          "properties": {
-            "job": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/JobId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "type": {
-              "const": "job.resume",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Open or close the form for a job.",
-          "properties": {
-            "job": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/JobId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "open": {
-              "type": "boolean"
-            },
-            "owner": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/JobOwner"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "type": {
-              "const": "job.edit",
-              "type": "string"
+            "which": {
+              "$ref": "#/$defs/OrAll8"
             }
           },
           "required": [
             "type",
-            "open"
+            "which"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Start no more runs of a job, or of any. What runs now is finished.",
+          "properties": {
+            "type": {
+              "const": "job.pause",
+              "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll8"
+            }
+          },
+          "required": [
+            "type",
+            "which"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Go on with a paused job, or with all of them.",
+          "properties": {
+            "type": {
+              "const": "job.resume",
+              "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll8"
+            }
+          },
+          "required": [
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -15186,22 +15591,12 @@
         },
         {
           "additionalProperties": false,
-          "description": "Mark a job's runs as read, or its open points as handled.",
+          "description": "Mark runs as read, or their open points as handled: of one job, or of all.",
           "properties": {
             "handled": {
               "type": [
                 "boolean",
                 "null"
-              ]
-            },
-            "job": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/JobId"
-                },
-                {
-                  "type": "null"
-                }
               ]
             },
             "run": {
@@ -15217,10 +15612,14 @@
             "type": {
               "const": "job.mark_read",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll8"
             }
           },
           "required": [
-            "type"
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -15235,7 +15634,7 @@
               "type": "boolean"
             },
             "type": {
-              "const": "job.enable",
+              "const": "job.set_enabled",
               "type": "string"
             }
           },
@@ -15248,13 +15647,13 @@
         },
         {
           "additionalProperties": false,
-          "description": "Move a job's note to the Trash.",
+          "description": "Move a job's note to the Trash. What is known of its runs stays.",
           "properties": {
             "job": {
               "$ref": "#/$defs/JobId"
             },
             "type": {
-              "const": "job.delete",
+              "const": "job.trash",
               "type": "string"
             }
           },
@@ -15638,25 +16037,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read a plugin's files again.",
+          "description": "Read the files of a plugin, or of all, again.",
           "properties": {
-            "plugin": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/PluginId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "plugin.reload",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll9"
             }
           },
           "required": [
-            "type"
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -15729,25 +16122,63 @@
         },
         {
           "additionalProperties": false,
-          "description": "Stop a plugin, or all of them.",
+          "description": "Let this version of another machine's plugin draw its panel here. Nothing of it runs here.",
           "properties": {
+            "machine": {
+              "$ref": "#/$defs/MachineId"
+            },
+            "package": {
+              "$ref": "#/$defs/Sha256"
+            },
             "plugin": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/PluginId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/PluginId"
             },
             "type": {
-              "const": "plugin.disable",
+              "const": "plugin.approve_remote_panel",
               "type": "string"
             }
           },
           "required": [
-            "type"
+            "type",
+            "machine",
+            "plugin",
+            "package"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Take back that another machine's plugin may draw its panel here.",
+          "properties": {
+            "package": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "type": {
+              "const": "plugin.revoke_remote_panel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "package"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stop a plugin, or every one, until you approve it again.",
+          "properties": {
+            "type": {
+              "const": "plugin.disable",
+              "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll9"
+            }
+          },
+          "required": [
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -15795,7 +16226,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Switch plugins on or off.",
+          "description": "Switch plugins on or off altogether. This is the switch in Settings.",
           "properties": {
             "on": {
               "type": "boolean"
@@ -15813,7 +16244,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Pause every plugin, or go on.",
+          "description": "Stop every plugin until you go on, also after a restart. Each stays approved.",
           "properties": {
             "paused": {
               "type": "boolean"
@@ -16203,25 +16634,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take a plugin's styles away.",
+          "description": "Take the plugin's styles away: those that match, or all.",
           "properties": {
-            "on": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/StyledRow"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "type": {
               "const": "plugin.style_clear",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
-            "type"
+            "type",
+            "which"
           ],
           "type": "object"
         },
@@ -16336,7 +16761,7 @@
         },
         {
           "const": "project.forget_missing",
-          "description": "Drop projects whose folder is gone.",
+          "description": "Drop projects whose folder is gone: those you name, or all of them.",
           "type": "string"
         },
         {
@@ -16411,7 +16836,7 @@
         },
         {
           "const": "session.mark_unread",
-          "description": "Mark a session as finished and not seen, or as seen.",
+          "description": "Mark a session as seen with all its tabs, or its active tab as finished and not seen.",
           "type": "string"
         },
         {
@@ -16420,13 +16845,28 @@
           "type": "string"
         },
         {
-          "const": "session.info",
+          "const": "conversation.search",
+          "description": "Search the user's old chats while they type.",
+          "type": "string"
+        },
+        {
+          "const": "conversation.info",
           "description": "Show where a conversation is kept, its model and its dates.",
           "type": "string"
         },
         {
-          "const": "session.search",
-          "description": "Search the user's old chats while they type.",
+          "const": "conversation.rename",
+          "description": "Give a conversation another title.",
+          "type": "string"
+        },
+        {
+          "const": "conversation.resume_copy",
+          "description": "Go on with a copy of a conversation on another machine.",
+          "type": "string"
+        },
+        {
+          "const": "conversation.receive_copy",
+          "description": "Take in the copy of a conversation that another machine sends, piece by piece.",
           "type": "string"
         },
         {
@@ -16456,7 +16896,7 @@
         },
         {
           "const": "pane.split",
-          "description": "Split a pane, and move a tab into the new one if you name it.",
+          "description": "Split a pane, and move a tab into the new one or start a shell there.",
           "type": "string"
         },
         {
@@ -16550,43 +16990,48 @@
           "type": "string"
         },
         {
-          "const": "view.page",
-          "description": "Show another page of the Files tree.",
-          "type": "string"
-        },
-        {
           "const": "view.page_detail",
           "description": "Show one plugin or service in detail on its page.",
           "type": "string"
         },
         {
-          "const": "home.show",
+          "const": "view.job_form",
+          "description": "Open or close the form for a job.",
+          "type": "string"
+        },
+        {
+          "const": "atlas.show",
           "description": "Show or hide Atlas.",
           "type": "string"
         },
         {
-          "const": "home.start",
+          "const": "atlas.start",
           "description": "Start Atlas without showing it.",
           "type": "string"
         },
         {
-          "const": "home.pick_model",
+          "const": "atlas.pick_model",
           "description": "Open the model chooser of Atlas.",
           "type": "string"
         },
         {
-          "const": "home.set_model",
+          "const": "atlas.set_model",
           "description": "Choose the model Atlas starts with.",
           "type": "string"
         },
         {
-          "const": "home.set_name",
+          "const": "atlas.set_name",
           "description": "Give Atlas another name.",
           "type": "string"
         },
         {
-          "const": "home.overview",
+          "const": "atlas.overview",
           "description": "Count what waits for the user's decision.",
+          "type": "string"
+        },
+        {
+          "const": "atlas.draft",
+          "description": "Put what is known of a conversation into Atlas's prompt, without sending it.",
           "type": "string"
         },
         {
@@ -16645,6 +17090,16 @@
           "type": "string"
         },
         {
+          "const": "standing_approval.add",
+          "description": "Tells agents what you approve. Doesn't change their permissions.",
+          "type": "string"
+        },
+        {
+          "const": "standing_approval.revoke",
+          "description": "Take back a standing approval, so that agents aren't told it any more.",
+          "type": "string"
+        },
+        {
           "const": "setup.open",
           "description": "Open or close the setup page.",
           "type": "string"
@@ -16655,7 +17110,7 @@
           "type": "string"
         },
         {
-          "const": "app.quit",
+          "const": "quit",
           "description": "Quit Deckhand.",
           "type": "string"
         },
@@ -16715,8 +17170,8 @@
           "type": "string"
         },
         {
-          "const": "usage.set",
-          "description": "Choose how Claude Code's use is read.",
+          "const": "usage.set_sources",
+          "description": "Choose where a harness's use is read from.",
           "type": "string"
         },
         {
@@ -16726,7 +17181,7 @@
         },
         {
           "const": "web.set_listen",
-          "description": "Choose the address browsers connect to.",
+          "description": "Choose the address browsers connect to, or every interface.",
           "type": "string"
         },
         {
@@ -16816,22 +17271,7 @@
         },
         {
           "const": "agent.reload_later",
-          "description": "Hide the reload bar until the next change.",
-          "type": "string"
-        },
-        {
-          "const": "agent.rename",
-          "description": "Give a conversation another title.",
-          "type": "string"
-        },
-        {
-          "const": "agent.move",
-          "description": "Go on with a copy of a conversation on another machine.",
-          "type": "string"
-        },
-        {
-          "const": "agent.receive",
-          "description": "Take in a conversation that another machine sends, piece by piece.",
+          "description": "Hide the reload bar until the next change, and drop the reloads and restarts that wait.",
           "type": "string"
         },
         {
@@ -16857,6 +17297,16 @@
         {
           "const": "agent.list",
           "description": "List the agents you can reach.",
+          "type": "string"
+        },
+        {
+          "const": "agent.watch",
+          "description": "Be told once when another agent finishes, needs the user or ends.",
+          "type": "string"
+        },
+        {
+          "const": "agent.unwatch",
+          "description": "Stop watching an agent, or all of them.",
           "type": "string"
         },
         {
@@ -16945,22 +17395,27 @@
           "type": "string"
         },
         {
-          "const": "agent.rule_list",
+          "const": "agent.rule.list",
           "description": "List the rules plugins brought for harnesses.",
           "type": "string"
         },
         {
-          "const": "agent.rule_set",
-          "description": "Propose a rule for a harness.",
+          "const": "agent.rule.set",
+          "description": "Set a rule for a harness. A plugin's waits for the user's approval.",
           "type": "string"
         },
         {
-          "const": "agent.rule_approve",
-          "description": "Approve or reject a proposed rule.",
+          "const": "agent.rule.approve",
+          "description": "Approve a rule that a plugin proposes.",
           "type": "string"
         },
         {
-          "const": "agent.rule_remove",
+          "const": "agent.rule.reject",
+          "description": "Turn down a rule that a plugin proposes.",
+          "type": "string"
+        },
+        {
+          "const": "agent.rule.remove",
           "description": "Remove a rule for a harness.",
           "type": "string"
         },
@@ -17021,7 +17476,7 @@
         },
         {
           "const": "comment.send",
-          "description": "Send a session's comments to its agent now.",
+          "description": "Send a session's comments to its agent now: those of one tab, or all.",
           "type": "string"
         },
         {
@@ -17085,7 +17540,7 @@
           "type": "string"
         },
         {
-          "const": "file.reveal",
+          "const": "file.reveal_outside",
           "description": "Show a file or folder in the file manager.",
           "type": "string"
         },
@@ -17105,33 +17560,38 @@
           "type": "string"
         },
         {
-          "const": "files.expand",
+          "const": "file_tree.expand",
           "description": "Open or close a folder in the Files tree.",
           "type": "string"
         },
         {
-          "const": "files.collapse_all",
+          "const": "file_tree.collapse_all",
           "description": "Close every folder in the Files tree.",
           "type": "string"
         },
         {
-          "const": "files.reveal",
+          "const": "file_tree.reveal",
           "description": "Show a file in the Files tree.",
           "type": "string"
         },
         {
-          "const": "files.set_root",
+          "const": "file_tree.set_root",
           "description": "Show another checkout in the Files tree.",
           "type": "string"
         },
         {
-          "const": "files.filter",
+          "const": "file_tree.filter",
           "description": "Filter the Files tree.",
           "type": "string"
         },
         {
-          "const": "files.hide_ignored",
+          "const": "file_tree.hide_ignored",
           "description": "Hide or show ignored files in the Files tree.",
+          "type": "string"
+        },
+        {
+          "const": "file_tree.page",
+          "description": "Show another page of the Files tree.",
           "type": "string"
         },
         {
@@ -17176,7 +17636,7 @@
         },
         {
           "const": "doc.close",
-          "description": "Let go of a document. Unsaved text is kept unless you say otherwise.",
+          "description": "Let go of a document in one tab or everywhere. Unsaved text is kept unless you say otherwise.",
           "type": "string"
         },
         {
@@ -17241,17 +17701,12 @@
         },
         {
           "const": "changes.stage",
-          "description": "Stage a changed file.",
+          "description": "Stage a changed file, or one part of it.",
           "type": "string"
         },
         {
           "const": "changes.unstage",
-          "description": "Take a file out of what is staged.",
-          "type": "string"
-        },
-        {
-          "const": "changes.stage_hunk",
-          "description": "Stage or unstage one part of a changed file.",
+          "description": "Take a file, or one part of it, out of what is staged.",
           "type": "string"
         },
         {
@@ -17586,7 +18041,7 @@
         },
         {
           "const": "skill.trust",
-          "description": "Trust the files beside a skill as they are now.",
+          "description": "Trust the files beside a skill, or beside all of them, as they are now.",
           "type": "string"
         },
         {
@@ -17611,47 +18066,47 @@
         },
         {
           "const": "skill.adopt",
-          "description": "Take a harness's own skill over into Deckhand.",
+          "description": "Take a harness's own skills over into Deckhand: one, or all.",
           "type": "string"
         },
         {
-          "const": "subagent.list",
-          "description": "List the subagents.",
+          "const": "agent.profile.list",
+          "description": "List the agent profiles: what a subagent can be started as.",
           "type": "string"
         },
         {
-          "const": "subagent.set",
-          "description": "Change a subagent.",
+          "const": "agent.profile.set",
+          "description": "Change an agent profile.",
           "type": "string"
         },
         {
-          "const": "subagent.create",
-          "description": "Create a subagent.",
+          "const": "agent.profile.create",
+          "description": "Create an agent profile.",
           "type": "string"
         },
         {
-          "const": "subagent.clone",
-          "description": "Create a subagent from another one.",
+          "const": "agent.profile.clone",
+          "description": "Create an agent profile from another one.",
           "type": "string"
         },
         {
-          "const": "subagent.delete",
-          "description": "Delete a subagent, or set a built-in one back.",
+          "const": "agent.profile.remove",
+          "description": "Remove an agent profile, or set a built-in one back. This can be undone.",
           "type": "string"
         },
         {
-          "const": "subagent.archive",
-          "description": "Archive a subagent, or bring it back.",
+          "const": "agent.profile.archive",
+          "description": "Archive an agent profile, or bring it back.",
           "type": "string"
         },
         {
-          "const": "subagent.purge",
-          "description": "Delete an archived subagent for good.",
+          "const": "agent.profile.purge",
+          "description": "Delete an archived agent profile for good.",
           "type": "string"
         },
         {
-          "const": "subagent.adopt",
-          "description": "Take a harness's own subagent over into Deckhand.",
+          "const": "agent.profile.adopt",
+          "description": "Take a harness's own agent profiles over into Deckhand: one, or all.",
           "type": "string"
         },
         {
@@ -17671,7 +18126,12 @@
         },
         {
           "const": "library.instruction_plan",
-          "description": "Show what each harness is told in a project, and write it if you say so.",
+          "description": "Show what each harness would be told in a project.",
+          "type": "string"
+        },
+        {
+          "const": "library.instruction_apply",
+          "description": "Write what a harness, or every one, is told in a project where it reads it.",
           "type": "string"
         },
         {
@@ -17836,22 +18296,17 @@
         },
         {
           "const": "job.stop",
-          "description": "Stop a running job, or all of them.",
+          "description": "Stop a job that runs, or all of them.",
           "type": "string"
         },
         {
           "const": "job.pause",
-          "description": "Pause a job, or all of them.",
+          "description": "Start no more runs of a job, or of any. What runs now is finished.",
           "type": "string"
         },
         {
           "const": "job.resume",
-          "description": "Go on with a paused job, or all of them.",
-          "type": "string"
-        },
-        {
-          "const": "job.edit",
-          "description": "Open or close the form for a job.",
+          "description": "Go on with a paused job, or with all of them.",
           "type": "string"
         },
         {
@@ -17866,17 +18321,17 @@
         },
         {
           "const": "job.mark_read",
-          "description": "Mark a job's runs as read, or its open points as handled.",
+          "description": "Mark runs as read, or their open points as handled: of one job, or of all.",
           "type": "string"
         },
         {
-          "const": "job.enable",
+          "const": "job.set_enabled",
           "description": "Switch a job on or off.",
           "type": "string"
         },
         {
-          "const": "job.delete",
-          "description": "Move a job's note to the Trash.",
+          "const": "job.trash",
+          "description": "Move a job's note to the Trash. What is known of its runs stays.",
           "type": "string"
         },
         {
@@ -17946,7 +18401,7 @@
         },
         {
           "const": "plugin.reload",
-          "description": "Read a plugin's files again.",
+          "description": "Read the files of a plugin, or of all, again.",
           "type": "string"
         },
         {
@@ -17960,8 +18415,18 @@
           "type": "string"
         },
         {
+          "const": "plugin.approve_remote_panel",
+          "description": "Let this version of another machine's plugin draw its panel here. Nothing of it runs here.",
+          "type": "string"
+        },
+        {
+          "const": "plugin.revoke_remote_panel",
+          "description": "Take back that another machine's plugin may draw its panel here.",
+          "type": "string"
+        },
+        {
           "const": "plugin.disable",
-          "description": "Stop a plugin, or all of them.",
+          "description": "Stop a plugin, or every one, until you approve it again.",
           "type": "string"
         },
         {
@@ -17976,12 +18441,12 @@
         },
         {
           "const": "plugin.set_enabled",
-          "description": "Switch plugins on or off.",
+          "description": "Switch plugins on or off altogether. This is the switch in Settings.",
           "type": "string"
         },
         {
           "const": "plugin.pause_all",
-          "description": "Pause every plugin, or go on.",
+          "description": "Stop every plugin until you go on, also after a restart. Each stays approved.",
           "type": "string"
         },
         {
@@ -18046,7 +18511,7 @@
         },
         {
           "const": "plugin.style_clear",
-          "description": "Take a plugin's styles away.",
+          "description": "Take the plugin's styles away: those that match, or all.",
           "type": "string"
         },
         {
@@ -18479,19 +18944,13 @@
         "session": {
           "$ref": "#/$defs/SessionId"
         },
-        "tab": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TabId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll4"
         }
       },
       "required": [
-        "session"
+        "session",
+        "which"
       ],
       "type": "object"
     },
@@ -18659,6 +19118,204 @@
       "pattern": "^conv_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
       "type": "string"
     },
+    "ConversationInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "conversation": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "copy": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "conversation"
+      ],
+      "type": "object"
+    },
+    "ConversationInfoReply": {
+      "properties": {
+        "changed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "conversation": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "created": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "$ref": "#/$defs/HostPath"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/Text"
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "conversation",
+        "title",
+        "folder",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ConversationReceiveCopy": {
+      "additionalProperties": false,
+      "description": "The conversation itself, from the machine it is on to the one its copy goes to. A piece in base64 at a time,\nin order: the same one again is no mistake. The answer to the last has the session.",
+      "properties": {
+        "conversation": {
+          "$ref": "#/$defs/Line"
+        },
+        "data": {
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "last": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "offset": {
+          "$ref": "#/$defs/Count"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "project",
+        "harness",
+        "conversation",
+        "offset",
+        "data"
+      ],
+      "type": "object"
+    },
+    "ConversationReceiveCopyReply": {
+      "properties": {
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ConversationRename": {
+      "additionalProperties": false,
+      "properties": {
+        "conversation": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "conversation",
+        "title"
+      ],
+      "type": "object"
+    },
+    "ConversationResumeCopy": {
+      "additionalProperties": false,
+      "description": "The copy goes on in a project of another machine, as its row was shown. The original stays here.",
+      "properties": {
+        "conversation": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "core": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "to": {
+          "$ref": "#/$defs/MachineId"
+        }
+      },
+      "required": [
+        "conversation",
+        "to",
+        "project"
+      ],
+      "type": "object"
+    },
     "ConversationRow": {
       "properties": {
         "account": {
@@ -18727,6 +19384,51 @@
         "changed",
         "pinned",
         "hidden"
+      ],
+      "type": "object"
+    },
+    "ConversationSearch": {
+      "additionalProperties": false,
+      "description": "What is typed into the search of old chats. `serial` counts up, so that a late answer is known.",
+      "properties": {
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "$ref": "#/$defs/Line"
+        },
+        "serial": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "query",
+        "serial"
+      ],
+      "type": "object"
+    },
+    "ConversationSearchReply": {
+      "properties": {
+        "hits": {
+          "items": {
+            "$ref": "#/$defs/ConversationId"
+          },
+          "type": "array"
+        },
+        "serial": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "serial",
+        "hits"
       ],
       "type": "object"
     },
@@ -19106,6 +19808,9 @@
     },
     "DeskView": {
       "properties": {
+        "atlas_open": {
+          "type": "boolean"
+        },
         "back_to": {
           "anyOf": [
             {
@@ -19115,9 +19820,6 @@
               "type": "null"
             }
           ]
-        },
-        "home_open": {
-          "type": "boolean"
         },
         "left_tab": {
           "$ref": "#/$defs/LeftTab"
@@ -19154,7 +19856,7 @@
         }
       },
       "required": [
-        "home_open",
+        "atlas_open",
         "left_tab"
       ],
       "type": "object"
@@ -19343,6 +20045,7 @@
     },
     "DocClose": {
       "additionalProperties": false,
+      "description": "`all`: every view of it that this client has. Nobody else's.",
       "properties": {
         "doc": {
           "$ref": "#/$defs/DocId"
@@ -19357,19 +20060,13 @@
             }
           ]
         },
-        "tab": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TabId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll4"
         }
       },
       "required": [
-        "doc"
+        "doc",
+        "which"
       ],
       "type": "object"
     },
@@ -21197,6 +21894,19 @@
         }
       ]
     },
+    "Everything": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "all"
+      ],
+      "type": "object"
+    },
     "ExecCommand": {
       "oneOf": [
         {
@@ -22322,7 +23032,7 @@
       ],
       "type": "object"
     },
-    "FileReveal": {
+    "FileRevealOutside": {
       "additionalProperties": false,
       "properties": {
         "path": {
@@ -22451,7 +23161,7 @@
       ],
       "type": "object"
     },
-    "FilesCollapseAll": {
+    "FileTreeCollapseAll": {
       "additionalProperties": false,
       "properties": {
         "root": {
@@ -22463,7 +23173,7 @@
       ],
       "type": "object"
     },
-    "FilesExpand": {
+    "FileTreeExpand": {
       "additionalProperties": false,
       "properties": {
         "expanded": {
@@ -22479,7 +23189,7 @@
       ],
       "type": "object"
     },
-    "FilesFilter": {
+    "FileTreeFilter": {
       "additionalProperties": false,
       "properties": {
         "text": {
@@ -22491,7 +23201,7 @@
       ],
       "type": "object"
     },
-    "FilesHideIgnored": {
+    "FileTreeHideIgnored": {
       "additionalProperties": false,
       "properties": {
         "hide": {
@@ -22503,7 +23213,21 @@
       ],
       "type": "object"
     },
-    "FilesReveal": {
+    "FileTreePage": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "type": "object"
+    },
+    "FileTreeReveal": {
       "additionalProperties": false,
       "properties": {
         "path": {
@@ -22529,7 +23253,7 @@
       },
       "type": "object"
     },
-    "FilesSetRoot": {
+    "FileTreeSetRoot": {
       "additionalProperties": false,
       "description": "Without `path`: the project's own folder again.",
       "properties": {
@@ -22556,7 +23280,7 @@
       },
       "type": "object"
     },
-    "FilesView": {
+    "FileTreeView": {
       "properties": {
         "changes": {
           "items": {
@@ -22799,6 +23523,18 @@
       ],
       "type": "object"
     },
+    "ForOneHarness": {
+      "additionalProperties": false,
+      "properties": {
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        }
+      },
+      "required": [
+        "harness"
+      ],
+      "type": "object"
+    },
     "ForgetReply": {
       "description": "The chat where it was said stays, and this says which.",
       "properties": {
@@ -22821,6 +23557,18 @@
       "required": [
         "note",
         "change"
+      ],
+      "type": "object"
+    },
+    "FromSource": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/FileArg"
+        }
+      },
+      "required": [
+        "source"
       ],
       "type": "object"
     },
@@ -22920,7 +23668,7 @@
         "keybinding",
         "plugin_source",
         "skill",
-        "subagent",
+        "agent_profile",
         "instructions",
         "memory"
       ],
@@ -23926,123 +24674,6 @@
       ],
       "type": "string"
     },
-    "HomeOverview": {
-      "additionalProperties": false,
-      "type": "object"
-    },
-    "HomeOverviewReply": {
-      "description": "`asks_again`: the user undid so many changes of agents that each new one is asked about.",
-      "properties": {
-        "asks_again": {
-          "type": "boolean"
-        },
-        "drafts": {
-          "$ref": "#/$defs/Count"
-        },
-        "jobs_unread": {
-          "$ref": "#/$defs/Count"
-        },
-        "main_folder": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HostPath"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "memory_bytes": {
-          "$ref": "#/$defs/Count"
-        },
-        "memory_indexing": {
-          "type": "boolean"
-        },
-        "memory_texts": {
-          "$ref": "#/$defs/Count"
-        },
-        "plugins_folder": {
-          "$ref": "#/$defs/HostPath"
-        },
-        "plugins_waiting": {
-          "$ref": "#/$defs/Count"
-        },
-        "proposals": {
-          "$ref": "#/$defs/Count"
-        }
-      },
-      "required": [
-        "proposals",
-        "drafts",
-        "plugins_waiting",
-        "jobs_unread",
-        "memory_indexing",
-        "memory_texts",
-        "memory_bytes",
-        "asks_again",
-        "plugins_folder"
-      ],
-      "type": "object"
-    },
-    "HomePickModel": {
-      "additionalProperties": false,
-      "type": "object"
-    },
-    "HomeSetModel": {
-      "additionalProperties": false,
-      "description": "Without a model: the harness's own.",
-      "properties": {
-        "model": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "thinking": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "HomeSetName": {
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "$ref": "#/$defs/Line"
-        }
-      },
-      "required": [
-        "name"
-      ],
-      "type": "object"
-    },
-    "HomeShow": {
-      "additionalProperties": false,
-      "properties": {
-        "open": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "open"
-      ],
-      "type": "object"
-    },
-    "HomeStart": {
-      "additionalProperties": false,
-      "type": "object"
-    },
     "HostPath": {
       "pattern": "^/[^\\x00]*$",
       "type": "string"
@@ -24513,67 +25144,6 @@
       },
       "type": "object"
     },
-    "JobDelete": {
-      "additionalProperties": false,
-      "properties": {
-        "job": {
-          "$ref": "#/$defs/JobId"
-        }
-      },
-      "required": [
-        "job"
-      ],
-      "type": "object"
-    },
-    "JobEdit": {
-      "additionalProperties": false,
-      "description": "The form, for this job or a new one.",
-      "properties": {
-        "job": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "open": {
-          "type": "boolean"
-        },
-        "owner": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobOwner"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "open"
-      ],
-      "type": "object"
-    },
-    "JobEnable": {
-      "additionalProperties": false,
-      "properties": {
-        "job": {
-          "$ref": "#/$defs/JobId"
-        },
-        "on": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "job",
-        "on"
-      ],
-      "type": "object"
-    },
     "JobFinished": {
       "properties": {
         "job": {
@@ -24665,21 +25235,12 @@
     },
     "JobMarkRead": {
       "additionalProperties": false,
+      "description": "`run`: only that one. `handled`: the open points, too.",
       "properties": {
         "handled": {
           "type": [
             "boolean",
             "null"
-          ]
-        },
-        "job": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobId"
-            },
-            {
-              "type": "null"
-            }
           ]
         },
         "run": {
@@ -24691,8 +25252,14 @@
               "type": "null"
             }
           ]
+        },
+        "which": {
+          "$ref": "#/$defs/OrAll8"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "JobOpen": {
@@ -24769,17 +25336,13 @@
     "JobPause": {
       "additionalProperties": false,
       "properties": {
-        "job": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll8"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "JobReply": {
@@ -24858,17 +25421,13 @@
     "JobResume": {
       "additionalProperties": false,
       "properties": {
-        "job": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll8"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "JobRow": {
@@ -25128,6 +25687,22 @@
       ],
       "type": "object"
     },
+    "JobSetEnabled": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobId"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "job",
+        "on"
+      ],
+      "type": "object"
+    },
     "JobSetLimits": {
       "additionalProperties": false,
       "description": "0 switches one off. The last three stop a job that went wrong, and can't be switched off.",
@@ -25251,19 +25826,26 @@
     },
     "JobStop": {
       "additionalProperties": false,
-      "description": "Without `job`: every job that runs.",
       "properties": {
-        "job": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/JobId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll8"
         }
       },
+      "required": [
+        "which"
+      ],
+      "type": "object"
+    },
+    "JobTrash": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobId"
+        }
+      },
+      "required": [
+        "job"
+      ],
       "type": "object"
     },
     "JobsView": {
@@ -25639,16 +26221,32 @@
       "additionalProperties": false,
       "type": "object"
     },
-    "LibraryInstructionPlan": {
+    "LibraryInstructionApply": {
       "additionalProperties": false,
-      "description": "What each harness is told, and with `apply` writes it where they read it.",
       "properties": {
-        "apply": {
-          "type": [
-            "boolean",
-            "null"
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
+        "which": {
+          "$ref": "#/$defs/OrAll7"
+        }
+      },
+      "required": [
+        "which"
+      ],
+      "type": "object"
+    },
+    "LibraryInstructionPlan": {
+      "additionalProperties": false,
+      "description": "Without `harness`: each one's.",
+      "properties": {
         "harness": {
           "anyOf": [
             {
@@ -26072,22 +26670,22 @@
           },
           "type": "array"
         },
-        "skills": {
+        "profiles": {
           "items": {
-            "$ref": "#/$defs/SkillRow"
+            "$ref": "#/$defs/ProfileRow"
           },
           "type": "array"
         },
-        "subagents": {
+        "skills": {
           "items": {
-            "$ref": "#/$defs/ProfileRow"
+            "$ref": "#/$defs/SkillRow"
           },
           "type": "array"
         }
       },
       "required": [
         "skills",
-        "subagents",
+        "profiles",
         "native",
         "loading"
       ],
@@ -26203,6 +26801,36 @@
         "problems"
       ],
       "type": "object"
+    },
+    "ListenAt": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SocketAddress"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whoever reaches this machine can ask, on the usual port.",
+          "properties": {
+            "all_interfaces": {
+              "const": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "all_interfaces"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "LogLevel": {
       "enum": [
@@ -27363,7 +27991,7 @@
       "type": "string"
     },
     "NativeRow": {
-      "description": "A skill, subagent or instruction file that a harness keeps itself. `also`: harnesses that read the same\none. `links`: other paths that lead to it. `under_link`: so it can't be archived.",
+      "description": "A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same\none. `links`: other paths that lead to it. `under_link`: so it can't be archived.",
       "properties": {
         "account": {
           "anyOf": [
@@ -27749,6 +28377,22 @@
         }
       ]
     },
+    "NewShell": {
+      "additionalProperties": false,
+      "properties": {
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "News": {
       "description": "`seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice\nonly with the same number.",
       "properties": {
@@ -27842,6 +28486,19 @@
           "properties": {
             "kind": {
               "const": "time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/WatchNews",
+          "properties": {
+            "kind": {
+              "const": "watch",
               "type": "string"
             }
           },
@@ -28108,27 +28765,13 @@
     "NoticeMarkRead": {
       "additionalProperties": false,
       "properties": {
-        "notice": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/NoticeId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "session": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll2"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "NoticePost": {
@@ -28305,6 +28948,34 @@
       ],
       "type": "object"
     },
+    "NoticesOf": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "notice": {
+              "$ref": "#/$defs/NoticeId"
+            }
+          },
+          "required": [
+            "notice"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "session"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "NotificationSettings": {
       "additionalProperties": false,
       "properties": {
@@ -28471,6 +29142,66 @@
         }
       ]
     },
+    "OneAgent": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentRef"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
+    "OneJob": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobId"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
+    "OnePlugin": {
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "$ref": "#/$defs/PluginId"
+        }
+      },
+      "required": [
+        "plugin"
+      ],
+      "type": "object"
+    },
+    "OneSkill": {
+      "additionalProperties": false,
+      "properties": {
+        "skill": {
+          "$ref": "#/$defs/SkillId"
+        }
+      },
+      "required": [
+        "skill"
+      ],
+      "type": "object"
+    },
+    "OneTab": {
+      "additionalProperties": false,
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "type": "object"
+    },
     "OpenOutside": {
       "properties": {
         "url": {
@@ -28523,6 +29254,116 @@
         "folder"
       ],
       "type": "object"
+    },
+    "OrAll": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TheseProjects"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll10": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TheseStyles"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll2": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoticesOf"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll3": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneAgent"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll4": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneTab"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll5": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneSkill"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll6": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FromSource"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll7": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ForOneHarness"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll8": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneJob"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll9": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OnePlugin"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
     },
     "OrNew": {
       "anyOf": [
@@ -29078,6 +29919,36 @@
       ],
       "type": "object"
     },
+    "PaneContent": {
+      "description": "What the new pane begins with.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A tab that is there. Not the only one of its pane.",
+          "properties": {
+            "move": {
+              "$ref": "#/$defs/TabId"
+            }
+          },
+          "required": [
+            "move"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "shell": {
+              "$ref": "#/$defs/NewShell"
+            }
+          },
+          "required": [
+            "shell"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PaneEqualize": {
       "additionalProperties": false,
       "properties": {
@@ -29287,8 +30158,10 @@
     },
     "PaneSplit": {
       "additionalProperties": false,
-      "description": "Without `tab`: a new shell, for which `size` is as in `shell.open`.",
       "properties": {
+        "content": {
+          "$ref": "#/$defs/PaneContent"
+        },
         "direction": {
           "$ref": "#/$defs/Direction"
         },
@@ -29307,30 +30180,11 @@
               "type": "null"
             }
           ]
-        },
-        "size": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/StartSize"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "tab": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TabId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
-        "direction"
+        "direction",
+        "content"
       ],
       "type": "object"
     },
@@ -30077,6 +30931,27 @@
       ],
       "type": "object"
     },
+    "PluginApproveRemotePanel": {
+      "additionalProperties": false,
+      "description": "As the user saw it: the plugin by its id on that machine, and the hash of its package. Another version needs\nanother yes.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "package": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginId"
+        }
+      },
+      "required": [
+        "machine",
+        "plugin",
+        "package"
+      ],
+      "type": "object"
+    },
     "PluginBar": {
       "additionalProperties": false,
       "properties": {
@@ -30302,17 +31177,13 @@
     "PluginDisable": {
       "additionalProperties": false,
       "properties": {
-        "plugin": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll9"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "PluginExec": {
@@ -30804,17 +31675,13 @@
     "PluginReload": {
       "additionalProperties": false,
       "properties": {
-        "plugin": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll9"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "PluginReply": {
@@ -30924,6 +31791,18 @@
       },
       "required": [
         "plugin"
+      ],
+      "type": "object"
+    },
+    "PluginRevokeRemotePanel": {
+      "additionalProperties": false,
+      "properties": {
+        "package": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "package"
       ],
       "type": "object"
     },
@@ -31205,19 +32084,14 @@
     },
     "PluginStyleClear": {
       "additionalProperties": false,
-      "description": "Without `on`: all of the plugin's.",
       "properties": {
-        "on": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/StyledRow"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll10"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "PluginStyleSet": {
@@ -31562,51 +32436,6 @@
           },
           "required": [
             "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Give a standing approval. It is for one project.",
-          "properties": {
-            "kind": {
-              "const": "approve",
-              "type": "string"
-            },
-            "role": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AgentRole"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "text": {
-              "$ref": "#/$defs/Line"
-            }
-          },
-          "required": [
-            "kind",
-            "text"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "approval": {
-              "$ref": "#/$defs/Count"
-            },
-            "kind": {
-              "const": "revoke",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "approval"
           ],
           "type": "object"
         }
@@ -32074,18 +32903,15 @@
     },
     "ProjectForgetMissing": {
       "additionalProperties": false,
-      "description": "Without `projects`: every one whose folder is gone.",
+      "description": "Of these, or of all, those whose folder is gone.",
       "properties": {
-        "projects": {
-          "items": {
-            "$ref": "#/$defs/ProjectId"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "ProjectId": {
@@ -32642,6 +33468,27 @@
       ],
       "type": "object"
     },
+    "Quit": {
+      "additionalProperties": false,
+      "properties": {
+        "stop_sessions": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "unsaved": {
+          "items": {
+            "$ref": "#/$defs/DocDecision"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Quota": {
       "properties": {
         "account": {
@@ -32982,6 +33829,30 @@
       "type": "string"
     },
     "ReloadSettings": {
+      "type": "object"
+    },
+    "RemoteUiApproved": {
+      "description": "The user reviewed a plugin of another machine: its panel may be drawn here, for that machine's\nplugin. Nothing of it runs here, and the same package installed here still needs its own approval.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Wall"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "package": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginId"
+        }
+      },
+      "required": [
+        "package",
+        "machine",
+        "plugin",
+        "at"
+      ],
       "type": "object"
     },
     "Removing": {
@@ -33348,11 +34219,11 @@
         {
           "properties": {
             "command": {
-              "const": "session.info",
+              "const": "conversation.search",
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/SessionInfoReply"
+              "$ref": "#/$defs/ConversationSearchReply"
             }
           },
           "required": [
@@ -33364,11 +34235,59 @@
         {
           "properties": {
             "command": {
-              "const": "session.search",
+              "const": "conversation.info",
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/SessionSearchReply"
+              "$ref": "#/$defs/ConversationInfoReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "conversation.rename",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "conversation.resume_copy",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/SessionReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "conversation.receive_copy",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/ConversationReceiveCopyReply"
             }
           },
           "required": [
@@ -33764,22 +34683,6 @@
         {
           "properties": {
             "command": {
-              "const": "view.page",
-              "type": "string"
-            },
-            "reply": {
-              "$ref": "#/$defs/Done"
-            }
-          },
-          "required": [
-            "command",
-            "reply"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "command": {
               "const": "view.page_detail",
               "type": "string"
             },
@@ -33796,7 +34699,7 @@
         {
           "properties": {
             "command": {
-              "const": "home.show",
+              "const": "view.job_form",
               "type": "string"
             },
             "reply": {
@@ -33812,7 +34715,23 @@
         {
           "properties": {
             "command": {
-              "const": "home.start",
+              "const": "atlas.show",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "atlas.start",
               "type": "string"
             },
             "reply": {
@@ -33828,7 +34747,7 @@
         {
           "properties": {
             "command": {
-              "const": "home.pick_model",
+              "const": "atlas.pick_model",
               "type": "string"
             },
             "reply": {
@@ -33844,7 +34763,7 @@
         {
           "properties": {
             "command": {
-              "const": "home.set_model",
+              "const": "atlas.set_model",
               "type": "string"
             },
             "reply": {
@@ -33860,7 +34779,7 @@
         {
           "properties": {
             "command": {
-              "const": "home.set_name",
+              "const": "atlas.set_name",
               "type": "string"
             },
             "reply": {
@@ -33876,11 +34795,27 @@
         {
           "properties": {
             "command": {
-              "const": "home.overview",
+              "const": "atlas.overview",
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/HomeOverviewReply"
+              "$ref": "#/$defs/AtlasOverviewReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "atlas.draft",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/AtlasDraftReply"
             }
           },
           "required": [
@@ -34068,6 +35003,38 @@
         {
           "properties": {
             "command": {
+              "const": "standing_approval.add",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "standing_approval.revoke",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
               "const": "setup.open",
               "type": "string"
             },
@@ -34100,7 +35067,7 @@
         {
           "properties": {
             "command": {
-              "const": "app.quit",
+              "const": "quit",
               "type": "string"
             },
             "reply": {
@@ -34292,7 +35259,7 @@
         {
           "properties": {
             "command": {
-              "const": "usage.set",
+              "const": "usage.set_sources",
               "type": "string"
             },
             "reply": {
@@ -34628,54 +35595,6 @@
         {
           "properties": {
             "command": {
-              "const": "agent.rename",
-              "type": "string"
-            },
-            "reply": {
-              "$ref": "#/$defs/Done"
-            }
-          },
-          "required": [
-            "command",
-            "reply"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "agent.move",
-              "type": "string"
-            },
-            "reply": {
-              "$ref": "#/$defs/SessionReply"
-            }
-          },
-          "required": [
-            "command",
-            "reply"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "agent.receive",
-              "type": "string"
-            },
-            "reply": {
-              "$ref": "#/$defs/AgentReceiveReply"
-            }
-          },
-          "required": [
-            "command",
-            "reply"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "command": {
               "const": "agent.dismiss_banner",
               "type": "string"
             },
@@ -34745,6 +35664,38 @@
             },
             "reply": {
               "$ref": "#/$defs/AgentListReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "agent.watch",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/WatchReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "agent.unwatch",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/WatchReply"
             }
           },
           "required": [
@@ -35028,7 +35979,7 @@
         {
           "properties": {
             "command": {
-              "const": "agent.rule_list",
+              "const": "agent.rule.list",
               "type": "string"
             },
             "reply": {
@@ -35044,7 +35995,7 @@
         {
           "properties": {
             "command": {
-              "const": "agent.rule_set",
+              "const": "agent.rule.set",
               "type": "string"
             },
             "reply": {
@@ -35060,7 +36011,7 @@
         {
           "properties": {
             "command": {
-              "const": "agent.rule_approve",
+              "const": "agent.rule.approve",
               "type": "string"
             },
             "reply": {
@@ -35076,7 +36027,23 @@
         {
           "properties": {
             "command": {
-              "const": "agent.rule_remove",
+              "const": "agent.rule.reject",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "agent.rule.remove",
               "type": "string"
             },
             "reply": {
@@ -35476,7 +36443,7 @@
         {
           "properties": {
             "command": {
-              "const": "file.reveal",
+              "const": "file.reveal_outside",
               "type": "string"
             },
             "reply": {
@@ -35540,7 +36507,7 @@
         {
           "properties": {
             "command": {
-              "const": "files.expand",
+              "const": "file_tree.expand",
               "type": "string"
             },
             "reply": {
@@ -35556,7 +36523,7 @@
         {
           "properties": {
             "command": {
-              "const": "files.collapse_all",
+              "const": "file_tree.collapse_all",
               "type": "string"
             },
             "reply": {
@@ -35572,7 +36539,7 @@
         {
           "properties": {
             "command": {
-              "const": "files.reveal",
+              "const": "file_tree.reveal",
               "type": "string"
             },
             "reply": {
@@ -35588,7 +36555,7 @@
         {
           "properties": {
             "command": {
-              "const": "files.set_root",
+              "const": "file_tree.set_root",
               "type": "string"
             },
             "reply": {
@@ -35604,7 +36571,7 @@
         {
           "properties": {
             "command": {
-              "const": "files.filter",
+              "const": "file_tree.filter",
               "type": "string"
             },
             "reply": {
@@ -35620,7 +36587,23 @@
         {
           "properties": {
             "command": {
-              "const": "files.hide_ignored",
+              "const": "file_tree.hide_ignored",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "file_tree.page",
               "type": "string"
             },
             "reply": {
@@ -35989,22 +36972,6 @@
           "properties": {
             "command": {
               "const": "changes.unstage",
-              "type": "string"
-            },
-            "reply": {
-              "$ref": "#/$defs/Done"
-            }
-          },
-          "required": [
-            "command",
-            "reply"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "changes.stage_hunk",
               "type": "string"
             },
             "reply": {
@@ -37172,11 +38139,11 @@
         {
           "properties": {
             "command": {
-              "const": "subagent.list",
+              "const": "agent.profile.list",
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/SubagentListReply"
+              "$ref": "#/$defs/AgentProfileListReply"
             }
           },
           "required": [
@@ -37188,23 +38155,7 @@
         {
           "properties": {
             "command": {
-              "const": "subagent.set",
-              "type": "string"
-            },
-            "reply": {
-              "$ref": "#/$defs/ProfileReply"
-            }
-          },
-          "required": [
-            "command",
-            "reply"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "subagent.create",
+              "const": "agent.profile.set",
               "type": "string"
             },
             "reply": {
@@ -37220,7 +38171,7 @@
         {
           "properties": {
             "command": {
-              "const": "subagent.clone",
+              "const": "agent.profile.create",
               "type": "string"
             },
             "reply": {
@@ -37236,7 +38187,7 @@
         {
           "properties": {
             "command": {
-              "const": "subagent.delete",
+              "const": "agent.profile.clone",
               "type": "string"
             },
             "reply": {
@@ -37252,7 +38203,7 @@
         {
           "properties": {
             "command": {
-              "const": "subagent.archive",
+              "const": "agent.profile.remove",
               "type": "string"
             },
             "reply": {
@@ -37268,7 +38219,23 @@
         {
           "properties": {
             "command": {
-              "const": "subagent.purge",
+              "const": "agent.profile.archive",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/ProfileReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "agent.profile.purge",
               "type": "string"
             },
             "reply": {
@@ -37284,7 +38251,7 @@
         {
           "properties": {
             "command": {
-              "const": "subagent.adopt",
+              "const": "agent.profile.adopt",
               "type": "string"
             },
             "reply": {
@@ -37349,6 +38316,22 @@
           "properties": {
             "command": {
               "const": "library.instruction_plan",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/InstructionPlanReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "library.instruction_apply",
               "type": "string"
             },
             "reply": {
@@ -37924,22 +38907,6 @@
         {
           "properties": {
             "command": {
-              "const": "job.edit",
-              "type": "string"
-            },
-            "reply": {
-              "$ref": "#/$defs/Done"
-            }
-          },
-          "required": [
-            "command",
-            "reply"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "command": {
               "const": "job.save",
               "type": "string"
             },
@@ -37988,7 +38955,7 @@
         {
           "properties": {
             "command": {
-              "const": "job.enable",
+              "const": "job.set_enabled",
               "type": "string"
             },
             "reply": {
@@ -38004,7 +38971,7 @@
         {
           "properties": {
             "command": {
-              "const": "job.delete",
+              "const": "job.trash",
               "type": "string"
             },
             "reply": {
@@ -38265,6 +39232,38 @@
             },
             "reply": {
               "$ref": "#/$defs/PluginReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "plugin.approve_remote_panel",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "plugin.revoke_remote_panel",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
             }
           },
           "required": [
@@ -40015,103 +41014,13 @@
       "pattern": "^ses_[1-9][0-9]{0,18}(@[0-9a-f]{16})?$",
       "type": "string"
     },
-    "SessionInfo": {
-      "additionalProperties": false,
-      "properties": {
-        "conversation": {
-          "$ref": "#/$defs/ConversationId"
-        },
-        "copy": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "conversation"
-      ],
-      "type": "object"
-    },
-    "SessionInfoReply": {
-      "properties": {
-        "changed": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Wall"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "conversation": {
-          "$ref": "#/$defs/ConversationId"
-        },
-        "created": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Wall"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "file": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HostPath"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "folder": {
-          "$ref": "#/$defs/HostPath"
-        },
-        "model": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "text": {
-          "$ref": "#/$defs/Text"
-        },
-        "title": {
-          "$ref": "#/$defs/Line"
-        }
-      },
-      "required": [
-        "conversation",
-        "title",
-        "folder",
-        "text"
-      ],
-      "type": "object"
-    },
     "SessionMarkAllRead": {
       "additionalProperties": false,
       "type": "object"
     },
     "SessionMarkUnread": {
       "additionalProperties": false,
+      "description": "Without `tab`: as seen with all its tabs, as unread its active one.",
       "properties": {
         "session": {
           "$ref": "#/$defs/SessionId"
@@ -40362,51 +41271,6 @@
         "tabs",
         "created",
         "unsent_comments"
-      ],
-      "type": "object"
-    },
-    "SessionSearch": {
-      "additionalProperties": false,
-      "description": "What is typed into the search of old chats. `serial` counts up, so that a late answer is known.",
-      "properties": {
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "query": {
-          "$ref": "#/$defs/Line"
-        },
-        "serial": {
-          "$ref": "#/$defs/Count"
-        }
-      },
-      "required": [
-        "query",
-        "serial"
-      ],
-      "type": "object"
-    },
-    "SessionSearchReply": {
-      "properties": {
-        "hits": {
-          "items": {
-            "$ref": "#/$defs/ConversationId"
-          },
-          "type": "array"
-        },
-        "serial": {
-          "$ref": "#/$defs/Count"
-        }
-      },
-      "required": [
-        "serial",
-        "hits"
       ],
       "type": "object"
     },
@@ -40906,6 +41770,12 @@
         "reachable": {
           "type": "boolean"
         },
+        "remote_panels": {
+          "items": {
+            "$ref": "#/$defs/RemoteUiApproved"
+          },
+          "type": "array"
+        },
         "settings": {
           "$ref": "#/$defs/Settings"
         },
@@ -40922,7 +41792,8 @@
         "machines_on",
         "memory_on",
         "memory_days",
-        "plugins_on"
+        "plugins_on",
+        "remote_panels"
       ],
       "type": "object"
     },
@@ -41196,7 +42067,7 @@
     },
     "SkillAdopt": {
       "additionalProperties": false,
-      "description": "Without `digest`: what it would do. Without `source`: every one that isn't in Deckhand yet.",
+      "description": "Without `digest`: what it would do. `all`: every one that isn't in Deckhand yet, but for those in `except`.",
       "properties": {
         "archive_source": {
           "type": [
@@ -41249,17 +42120,13 @@
             }
           ]
         },
-        "source": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FileArg"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll6"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "SkillFiles": {
@@ -41743,7 +42610,7 @@
     },
     "SkillTrust": {
       "additionalProperties": false,
-      "description": "`files`: the hash of its other files, as the user saw them. Without `skill`: all of them.",
+      "description": "`files`: the hash of the other files as the user saw them, of that skill or of all of them.",
       "properties": {
         "files": {
           "anyOf": [
@@ -41755,17 +42622,13 @@
             }
           ]
         },
-        "skill": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SkillId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "which": {
+          "$ref": "#/$defs/OrAll5"
         }
       },
+      "required": [
+        "which"
+      ],
       "type": "object"
     },
     "SkillVerify": {
@@ -41988,6 +42851,10 @@
       ],
       "type": "object"
     },
+    "SocketAddress": {
+      "pattern": "^[^ ]+:[0-9]{1,5}$",
+      "type": "string"
+    },
     "SortBy": {
       "enum": [
         "recent",
@@ -42058,7 +42925,7 @@
       "type": "string"
     },
     "StandingApproval": {
-      "description": "Something the user allowed once and for all in a project, in their own words: \"merge and push without\nasking\". Every session of the project is told when it starts and after a compaction. It is an\ninstruction to agents and no permission: nothing that decides about a command ever reads it.",
+      "description": "Tells agents what the user approves, in their own words: \"merge and push without asking\". It doesn't change\ntheir permissions. Every session of the project is told when it starts and after a compaction. It is an\ninstruction to agents and no permission: nothing that decides about a command ever reads it.",
       "properties": {
         "granted_at": {
           "$ref": "#/$defs/Wall"
@@ -42088,6 +42955,45 @@
         "project",
         "text",
         "granted_at"
+      ],
+      "type": "object"
+    },
+    "StandingApprovalAdd": {
+      "additionalProperties": false,
+      "description": "`role`: only for agents of that role.",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "project",
+        "text"
+      ],
+      "type": "object"
+    },
+    "StandingApprovalRevoke": {
+      "additionalProperties": false,
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "approval"
       ],
       "type": "object"
     },
@@ -42504,6 +43410,36 @@
       ],
       "type": "object"
     },
+    "StyleMatch": {
+      "additionalProperties": false,
+      "description": "Of these rows, of the row with this id (a session's id, or a file's path), or both.",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StyledKind": {
+      "enum": [
+        "session",
+        "file"
+      ],
+      "type": "string"
+    },
     "StyledRow": {
       "oneOf": [
         {
@@ -42541,284 +43477,6 @@
           "type": "object"
         }
       ]
-    },
-    "SubagentAdopt": {
-      "additionalProperties": false,
-      "description": "Without `source`: every one that isn't in Deckhand yet.",
-      "properties": {
-        "archive_source": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "role": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "scope": {
-          "$ref": "#/$defs/ProfileScope"
-        },
-        "source": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FileArg"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "scope"
-      ],
-      "type": "object"
-    },
-    "SubagentArchive": {
-      "additionalProperties": false,
-      "properties": {
-        "archived": {
-          "type": "boolean"
-        },
-        "hash": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Sha256"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "role": {
-          "$ref": "#/$defs/Line"
-        },
-        "scope": {
-          "$ref": "#/$defs/ProfileScope"
-        }
-      },
-      "required": [
-        "role",
-        "scope",
-        "archived"
-      ],
-      "type": "object"
-    },
-    "SubagentClone": {
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "$ref": "#/$defs/Line"
-        },
-        "from_scope": {
-          "$ref": "#/$defs/ProfileScope"
-        },
-        "role": {
-          "$ref": "#/$defs/Line"
-        },
-        "scope": {
-          "$ref": "#/$defs/ProfileScope"
-        }
-      },
-      "required": [
-        "from",
-        "from_scope",
-        "role",
-        "scope"
-      ],
-      "type": "object"
-    },
-    "SubagentCreate": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Text"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "fields": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProfileFields"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "role": {
-          "$ref": "#/$defs/Line"
-        },
-        "scope": {
-          "$ref": "#/$defs/ProfileScope"
-        },
-        "template": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "role",
-        "scope"
-      ],
-      "type": "object"
-    },
-    "SubagentDelete": {
-      "additionalProperties": false,
-      "properties": {
-        "hash": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Sha256"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "role": {
-          "$ref": "#/$defs/Line"
-        },
-        "scope": {
-          "$ref": "#/$defs/ProfileScope"
-        }
-      },
-      "required": [
-        "role",
-        "scope"
-      ],
-      "type": "object"
-    },
-    "SubagentList": {
-      "additionalProperties": false,
-      "properties": {
-        "edit": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "SubagentListReply": {
-      "properties": {
-        "native": {
-          "items": {
-            "$ref": "#/$defs/NativeRow"
-          },
-          "type": "array"
-        },
-        "profiles": {
-          "items": {
-            "$ref": "#/$defs/ProfileRow"
-          },
-          "type": "array"
-        },
-        "templates": {
-          "items": {
-            "$ref": "#/$defs/ProfileTemplate"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "profiles",
-        "native",
-        "templates"
-      ],
-      "type": "object"
-    },
-    "SubagentPurge": {
-      "additionalProperties": false,
-      "properties": {
-        "role": {
-          "$ref": "#/$defs/Line"
-        },
-        "scope": {
-          "$ref": "#/$defs/ProfileScope"
-        }
-      },
-      "required": [
-        "role",
-        "scope"
-      ],
-      "type": "object"
-    },
-    "SubagentSet": {
-      "additionalProperties": false,
-      "description": "Without a field, it stays as it is. `text` replaces the whole file.",
-      "properties": {
-        "fields": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProfileFields"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "hash": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Sha256"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "reset": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "role": {
-          "$ref": "#/$defs/Line"
-        },
-        "scope": {
-          "$ref": "#/$defs/ProfileScope"
-        },
-        "text": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Text"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "role",
-        "scope"
-      ],
-      "type": "object"
     },
     "Succeeded": {
       "properties": {
@@ -43858,6 +44516,38 @@
       ],
       "type": "string"
     },
+    "TheseProjects": {
+      "additionalProperties": false,
+      "properties": {
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/ProjectId"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "projects"
+      ],
+      "type": "object"
+    },
+    "TheseStyles": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "match": {
+              "$ref": "#/$defs/StyleMatch"
+            }
+          },
+          "required": [
+            "match"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Tick": {
       "type": "object"
     },
@@ -44767,14 +45457,18 @@
       ],
       "type": "object"
     },
-    "UsageSet": {
+    "UsageSetSources": {
       "additionalProperties": false,
+      "description": "`status_line`: from what the harness tells its status line, for tabs that are started from now on.\n`background`: Deckhand asks for it now and then. What the harness has no way for is refused.",
       "properties": {
         "background": {
           "type": [
             "boolean",
             "null"
           ]
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
         },
         "status_line": {
           "type": [
@@ -44783,6 +45477,9 @@
           ]
         }
       },
+      "required": [
+        "harness"
+      ],
       "type": "object"
     },
     "UsageSum": {
@@ -44978,6 +45675,39 @@
       ],
       "type": "object"
     },
+    "ViewJobForm": {
+      "additionalProperties": false,
+      "description": "The form for this job, or for a new one, which `owner` is chosen for.",
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "open": {
+          "type": "boolean"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobOwner"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "open"
+      ],
+      "type": "object"
+    },
     "ViewLarge": {
       "description": "The same, when it is too large for one message: the JSON of `Views` comes in pieces (`stream`), and counts\nonly when all of it is there (`Replica::large`). No other view is sent in between. Instead of a delta\nthat is too large, too.",
       "properties": {
@@ -45133,7 +45863,7 @@
           "type": "string"
         },
         {
-          "const": "files",
+          "const": "file_tree",
           "description": "The checkout this client looks at: its files, changes and what was searched.",
           "type": "string"
         },
@@ -45159,7 +45889,7 @@
         },
         {
           "const": "library",
-          "description": "Skills, subagents and what harnesses keep themselves. No plugin gets this.",
+          "description": "Skills, agent profiles and what harnesses keep themselves. No plugin gets this.",
           "type": "string"
         },
         {
@@ -45203,21 +45933,6 @@
           "type": "string"
         }
       ]
-    },
-    "ViewPage": {
-      "additionalProperties": false,
-      "description": "Another page of the Files tree.",
-      "properties": {
-        "page": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "page"
-      ],
-      "type": "object"
     },
     "ViewPageDetail": {
       "additionalProperties": false,
@@ -45428,10 +46143,10 @@
             "null"
           ]
         },
-        "files": {
+        "file_tree": {
           "anyOf": [
             {
-              "$ref": "#/$defs/FilesView"
+              "$ref": "#/$defs/FileTreeView"
             },
             {
               "type": "null"
@@ -45469,7 +46184,7 @@
               "type": "null"
             }
           ],
-          "description": "Skills, subagents and what harnesses keep themselves. No plugin gets this."
+          "description": "Skills, agent profiles and what harnesses keep themselves. No plugin gets this."
         },
         "navigation": {
           "anyOf": [
@@ -45764,10 +46479,10 @@
             "null"
           ]
         },
-        "files": {
+        "file_tree": {
           "anyOf": [
             {
-              "$ref": "#/$defs/FilesView"
+              "$ref": "#/$defs/FileTreeView"
             },
             {
               "type": "null"
@@ -45812,7 +46527,7 @@
               "type": "null"
             }
           ],
-          "description": "Skills, subagents and what harnesses keep themselves. No plugin gets this."
+          "description": "Skills, agent profiles and what harnesses keep themselves. No plugin gets this."
         },
         "navigation": {
           "anyOf": [
@@ -46191,6 +46906,84 @@
       "minimum": -9007199254740991,
       "type": "integer"
     },
+    "WatchNews": {
+      "description": "Of an agent the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow\nthat agent any more. A new run of the core goes on with every watch, or says this of it.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentId"
+        },
+        "happened": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WatchedFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "agent",
+        "title"
+      ],
+      "type": "object"
+    },
+    "WatchReply": {
+      "description": "What the caller watches now.",
+      "properties": {
+        "watching": {
+          "items": {
+            "$ref": "#/$defs/WatchRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "watching"
+      ],
+      "type": "object"
+    },
+    "WatchRow": {
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentId"
+        },
+        "on": {
+          "items": {
+            "$ref": "#/$defs/WatchedFor"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "on"
+      ],
+      "type": "object"
+    },
+    "WatchedFor": {
+      "description": "What an agent is watched for.",
+      "enum": [
+        "finished",
+        "needs_user",
+        "exited"
+      ],
+      "type": "string"
+    },
     "WebDevices": {
       "additionalProperties": false,
       "type": "object"
@@ -46258,14 +47051,13 @@
     },
     "WebSetListen": {
       "additionalProperties": false,
-      "description": "`host:port`; empty for every interface.",
       "properties": {
-        "address": {
-          "$ref": "#/$defs/Line"
+        "at": {
+          "$ref": "#/$defs/ListenAt"
         }
       },
       "required": [
-        "address"
+        "at"
       ],
       "type": "object"
     },
@@ -46515,6 +47307,15 @@
       "properties": {
         "path": {
           "$ref": "#/$defs/FileArg"
+        },
+        "unsaved": {
+          "items": {
+            "$ref": "#/$defs/DocDecision"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -46858,15 +47659,6 @@
         "$ref": "#/$defs/Done"
       }
     },
-    "agent.move": {
-      "about": "Go on with a copy of a conversation on another machine.",
-      "arguments": {
-        "$ref": "#/$defs/AgentMove"
-      },
-      "reply": {
-        "$ref": "#/$defs/SessionReply"
-      }
-    },
     "agent.mute": {
       "about": "Keep other agents from writing to this one, or allow it again.",
       "arguments": {
@@ -46876,13 +47668,76 @@
         "$ref": "#/$defs/Done"
       }
     },
-    "agent.receive": {
-      "about": "Take in a conversation that another machine sends, piece by piece.",
+    "agent.profile.adopt": {
+      "about": "Take a harness's own agent profiles over into Deckhand: one, or all.",
       "arguments": {
-        "$ref": "#/$defs/AgentReceive"
+        "$ref": "#/$defs/AgentProfileAdopt"
       },
       "reply": {
-        "$ref": "#/$defs/AgentReceiveReply"
+        "$ref": "#/$defs/AdoptReply"
+      }
+    },
+    "agent.profile.archive": {
+      "about": "Archive an agent profile, or bring it back.",
+      "arguments": {
+        "$ref": "#/$defs/AgentProfileArchive"
+      },
+      "reply": {
+        "$ref": "#/$defs/ProfileReply"
+      }
+    },
+    "agent.profile.clone": {
+      "about": "Create an agent profile from another one.",
+      "arguments": {
+        "$ref": "#/$defs/AgentProfileClone"
+      },
+      "reply": {
+        "$ref": "#/$defs/ProfileReply"
+      }
+    },
+    "agent.profile.create": {
+      "about": "Create an agent profile.",
+      "arguments": {
+        "$ref": "#/$defs/AgentProfileCreate"
+      },
+      "reply": {
+        "$ref": "#/$defs/ProfileReply"
+      }
+    },
+    "agent.profile.list": {
+      "about": "List the agent profiles: what a subagent can be started as.",
+      "arguments": {
+        "$ref": "#/$defs/AgentProfileList"
+      },
+      "reply": {
+        "$ref": "#/$defs/AgentProfileListReply"
+      }
+    },
+    "agent.profile.purge": {
+      "about": "Delete an archived agent profile for good.",
+      "arguments": {
+        "$ref": "#/$defs/AgentProfilePurge"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "agent.profile.remove": {
+      "about": "Remove an agent profile, or set a built-in one back. This can be undone.",
+      "arguments": {
+        "$ref": "#/$defs/AgentProfileRemove"
+      },
+      "reply": {
+        "$ref": "#/$defs/ProfileReply"
+      }
+    },
+    "agent.profile.set": {
+      "about": "Change an agent profile.",
+      "arguments": {
+        "$ref": "#/$defs/AgentProfileSet"
+      },
+      "reply": {
+        "$ref": "#/$defs/ProfileReply"
       }
     },
     "agent.reload": {
@@ -46895,18 +47750,9 @@
       }
     },
     "agent.reload_later": {
-      "about": "Hide the reload bar until the next change.",
+      "about": "Hide the reload bar until the next change, and drop the reloads and restarts that wait.",
       "arguments": {
         "$ref": "#/$defs/AgentReloadLater"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "agent.rename": {
-      "about": "Give a conversation another title.",
-      "arguments": {
-        "$ref": "#/$defs/AgentRename"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -46948,8 +47794,8 @@
         "$ref": "#/$defs/AgentStarted"
       }
     },
-    "agent.rule_approve": {
-      "about": "Approve or reject a proposed rule.",
+    "agent.rule.approve": {
+      "about": "Approve a rule that a plugin proposes.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleApprove"
       },
@@ -46957,7 +47803,7 @@
         "$ref": "#/$defs/Done"
       }
     },
-    "agent.rule_list": {
+    "agent.rule.list": {
       "about": "List the rules plugins brought for harnesses.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleList"
@@ -46966,7 +47812,16 @@
         "$ref": "#/$defs/AgentRuleListReply"
       }
     },
-    "agent.rule_remove": {
+    "agent.rule.reject": {
+      "about": "Turn down a rule that a plugin proposes.",
+      "arguments": {
+        "$ref": "#/$defs/AgentRuleReject"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "agent.rule.remove": {
       "about": "Remove a rule for a harness.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleRemove"
@@ -46975,8 +47830,8 @@
         "$ref": "#/$defs/Done"
       }
     },
-    "agent.rule_set": {
-      "about": "Propose a rule for a harness.",
+    "agent.rule.set": {
+      "about": "Set a rule for a harness. A plugin's waits for the user's approval.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleSet"
       },
@@ -47018,6 +47873,24 @@
       },
       "reply": {
         "$ref": "#/$defs/Done"
+      }
+    },
+    "agent.unwatch": {
+      "about": "Stop watching an agent, or all of them.",
+      "arguments": {
+        "$ref": "#/$defs/AgentUnwatch"
+      },
+      "reply": {
+        "$ref": "#/$defs/WatchReply"
+      }
+    },
+    "agent.watch": {
+      "about": "Be told once when another agent finishes, needs the user or ends.",
+      "arguments": {
+        "$ref": "#/$defs/AgentWatch"
+      },
+      "reply": {
+        "$ref": "#/$defs/WatchReply"
       }
     },
     "app.call": {
@@ -47074,15 +47947,6 @@
         "$ref": "#/$defs/TabReply"
       }
     },
-    "app.quit": {
-      "about": "Quit Deckhand.",
-      "arguments": {
-        "$ref": "#/$defs/AppQuit"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
     "app.restart": {
       "about": "Start an app tab's program again.",
       "arguments": {
@@ -47117,6 +47981,69 @@
       },
       "reply": {
         "$ref": "#/$defs/AskUserReply"
+      }
+    },
+    "atlas.draft": {
+      "about": "Put what is known of a conversation into Atlas's prompt, without sending it.",
+      "arguments": {
+        "$ref": "#/$defs/AtlasDraft"
+      },
+      "reply": {
+        "$ref": "#/$defs/AtlasDraftReply"
+      }
+    },
+    "atlas.overview": {
+      "about": "Count what waits for the user's decision.",
+      "arguments": {
+        "$ref": "#/$defs/AtlasOverview"
+      },
+      "reply": {
+        "$ref": "#/$defs/AtlasOverviewReply"
+      }
+    },
+    "atlas.pick_model": {
+      "about": "Open the model chooser of Atlas.",
+      "arguments": {
+        "$ref": "#/$defs/AtlasPickModel"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "atlas.set_model": {
+      "about": "Choose the model Atlas starts with.",
+      "arguments": {
+        "$ref": "#/$defs/AtlasSetModel"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "atlas.set_name": {
+      "about": "Give Atlas another name.",
+      "arguments": {
+        "$ref": "#/$defs/AtlasSetName"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "atlas.show": {
+      "about": "Show or hide Atlas.",
+      "arguments": {
+        "$ref": "#/$defs/AtlasShow"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "atlas.start": {
+      "about": "Start Atlas without showing it.",
+      "arguments": {
+        "$ref": "#/$defs/AtlasStart"
+      },
+      "reply": {
+        "$ref": "#/$defs/SessionReply"
       }
     },
     "browser.answer_dialog": {
@@ -47462,7 +48389,7 @@
       }
     },
     "changes.stage": {
-      "about": "Stage a changed file.",
+      "about": "Stage a changed file, or one part of it.",
       "arguments": {
         "$ref": "#/$defs/ChangesStage"
       },
@@ -47470,17 +48397,8 @@
         "$ref": "#/$defs/Done"
       }
     },
-    "changes.stage_hunk": {
-      "about": "Stage or unstage one part of a changed file.",
-      "arguments": {
-        "$ref": "#/$defs/ChangesStageHunk"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
     "changes.unstage": {
-      "about": "Take a file out of what is staged.",
+      "about": "Take a file, or one part of it, out of what is staged.",
       "arguments": {
         "$ref": "#/$defs/ChangesUnstage"
       },
@@ -47552,7 +48470,7 @@
       }
     },
     "comment.send": {
-      "about": "Send a session's comments to its agent now.",
+      "about": "Send a session's comments to its agent now: those of one tab, or all.",
       "arguments": {
         "$ref": "#/$defs/CommentSend"
       },
@@ -47587,8 +48505,53 @@
         "$ref": "#/$defs/Done"
       }
     },
+    "conversation.info": {
+      "about": "Show where a conversation is kept, its model and its dates.",
+      "arguments": {
+        "$ref": "#/$defs/ConversationInfo"
+      },
+      "reply": {
+        "$ref": "#/$defs/ConversationInfoReply"
+      }
+    },
+    "conversation.receive_copy": {
+      "about": "Take in the copy of a conversation that another machine sends, piece by piece.",
+      "arguments": {
+        "$ref": "#/$defs/ConversationReceiveCopy"
+      },
+      "reply": {
+        "$ref": "#/$defs/ConversationReceiveCopyReply"
+      }
+    },
+    "conversation.rename": {
+      "about": "Give a conversation another title.",
+      "arguments": {
+        "$ref": "#/$defs/ConversationRename"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "conversation.resume_copy": {
+      "about": "Go on with a copy of a conversation on another machine.",
+      "arguments": {
+        "$ref": "#/$defs/ConversationResumeCopy"
+      },
+      "reply": {
+        "$ref": "#/$defs/SessionReply"
+      }
+    },
+    "conversation.search": {
+      "about": "Search the user's old chats while they type.",
+      "arguments": {
+        "$ref": "#/$defs/ConversationSearch"
+      },
+      "reply": {
+        "$ref": "#/$defs/ConversationSearchReply"
+      }
+    },
     "doc.close": {
-      "about": "Let go of a document. Unsaved text is kept unless you say otherwise.",
+      "about": "Let go of a document in one tab or everywhere. Unsaved text is kept unless you say otherwise.",
       "arguments": {
         "$ref": "#/$defs/DocClose"
       },
@@ -47884,10 +48847,10 @@
         "$ref": "#/$defs/PathReply"
       }
     },
-    "file.reveal": {
+    "file.reveal_outside": {
       "about": "Show a file or folder in the file manager.",
       "arguments": {
-        "$ref": "#/$defs/FileReveal"
+        "$ref": "#/$defs/FileRevealOutside"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -47920,55 +48883,64 @@
         "$ref": "#/$defs/FileTrashReply"
       }
     },
-    "files.collapse_all": {
+    "file_tree.collapse_all": {
       "about": "Close every folder in the Files tree.",
       "arguments": {
-        "$ref": "#/$defs/FilesCollapseAll"
+        "$ref": "#/$defs/FileTreeCollapseAll"
       },
       "reply": {
         "$ref": "#/$defs/Done"
       }
     },
-    "files.expand": {
+    "file_tree.expand": {
       "about": "Open or close a folder in the Files tree.",
       "arguments": {
-        "$ref": "#/$defs/FilesExpand"
+        "$ref": "#/$defs/FileTreeExpand"
       },
       "reply": {
         "$ref": "#/$defs/Done"
       }
     },
-    "files.filter": {
+    "file_tree.filter": {
       "about": "Filter the Files tree.",
       "arguments": {
-        "$ref": "#/$defs/FilesFilter"
+        "$ref": "#/$defs/FileTreeFilter"
       },
       "reply": {
         "$ref": "#/$defs/Done"
       }
     },
-    "files.hide_ignored": {
+    "file_tree.hide_ignored": {
       "about": "Hide or show ignored files in the Files tree.",
       "arguments": {
-        "$ref": "#/$defs/FilesHideIgnored"
+        "$ref": "#/$defs/FileTreeHideIgnored"
       },
       "reply": {
         "$ref": "#/$defs/Done"
       }
     },
-    "files.reveal": {
+    "file_tree.page": {
+      "about": "Show another page of the Files tree.",
+      "arguments": {
+        "$ref": "#/$defs/FileTreePage"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "file_tree.reveal": {
       "about": "Show a file in the Files tree.",
       "arguments": {
-        "$ref": "#/$defs/FilesReveal"
+        "$ref": "#/$defs/FileTreeReveal"
       },
       "reply": {
         "$ref": "#/$defs/Done"
       }
     },
-    "files.set_root": {
+    "file_tree.set_root": {
       "about": "Show another checkout in the Files tree.",
       "arguments": {
-        "$ref": "#/$defs/FilesSetRoot"
+        "$ref": "#/$defs/FileTreeSetRoot"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -48082,60 +49054,6 @@
         "$ref": "#/$defs/Done"
       }
     },
-    "home.overview": {
-      "about": "Count what waits for the user's decision.",
-      "arguments": {
-        "$ref": "#/$defs/HomeOverview"
-      },
-      "reply": {
-        "$ref": "#/$defs/HomeOverviewReply"
-      }
-    },
-    "home.pick_model": {
-      "about": "Open the model chooser of Atlas.",
-      "arguments": {
-        "$ref": "#/$defs/HomePickModel"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "home.set_model": {
-      "about": "Choose the model Atlas starts with.",
-      "arguments": {
-        "$ref": "#/$defs/HomeSetModel"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "home.set_name": {
-      "about": "Give Atlas another name.",
-      "arguments": {
-        "$ref": "#/$defs/HomeSetName"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "home.show": {
-      "about": "Show or hide Atlas.",
-      "arguments": {
-        "$ref": "#/$defs/HomeShow"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "home.start": {
-      "about": "Start Atlas without showing it.",
-      "arguments": {
-        "$ref": "#/$defs/HomeStart"
-      },
-      "reply": {
-        "$ref": "#/$defs/SessionReply"
-      }
-    },
     "job.create": {
       "about": "Create a job.",
       "arguments": {
@@ -48143,33 +49061,6 @@
       },
       "reply": {
         "$ref": "#/$defs/JobReply"
-      }
-    },
-    "job.delete": {
-      "about": "Move a job's note to the Trash.",
-      "arguments": {
-        "$ref": "#/$defs/JobDelete"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "job.edit": {
-      "about": "Open or close the form for a job.",
-      "arguments": {
-        "$ref": "#/$defs/JobEdit"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "job.enable": {
-      "about": "Switch a job on or off.",
-      "arguments": {
-        "$ref": "#/$defs/JobEnable"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
       }
     },
     "job.follow_up": {
@@ -48191,7 +49082,7 @@
       }
     },
     "job.mark_read": {
-      "about": "Mark a job's runs as read, or its open points as handled.",
+      "about": "Mark runs as read, or their open points as handled: of one job, or of all.",
       "arguments": {
         "$ref": "#/$defs/JobMarkRead"
       },
@@ -48209,7 +49100,7 @@
       }
     },
     "job.pause": {
-      "about": "Pause a job, or all of them.",
+      "about": "Start no more runs of a job, or of any. What runs now is finished.",
       "arguments": {
         "$ref": "#/$defs/JobPause"
       },
@@ -48227,7 +49118,7 @@
       }
     },
     "job.resume": {
-      "about": "Go on with a paused job, or all of them.",
+      "about": "Go on with a paused job, or with all of them.",
       "arguments": {
         "$ref": "#/$defs/JobResume"
       },
@@ -48262,6 +49153,15 @@
         "$ref": "#/$defs/JobReply"
       }
     },
+    "job.set_enabled": {
+      "about": "Switch a job on or off.",
+      "arguments": {
+        "$ref": "#/$defs/JobSetEnabled"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
     "job.set_limits": {
       "about": "Set what a job may cost and how long it may run.",
       "arguments": {
@@ -48290,12 +49190,21 @@
       }
     },
     "job.stop": {
-      "about": "Stop a running job, or all of them.",
+      "about": "Stop a job that runs, or all of them.",
       "arguments": {
         "$ref": "#/$defs/JobStop"
       },
       "reply": {
         "$ref": "#/$defs/CountReply"
+      }
+    },
+    "job.trash": {
+      "about": "Move a job's note to the Trash. What is known of its runs stays.",
+      "arguments": {
+        "$ref": "#/$defs/JobTrash"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
       }
     },
     "ledger.check": {
@@ -48361,8 +49270,17 @@
         "$ref": "#/$defs/AdoptionsReply"
       }
     },
+    "library.instruction_apply": {
+      "about": "Write what a harness, or every one, is told in a project where it reads it.",
+      "arguments": {
+        "$ref": "#/$defs/LibraryInstructionApply"
+      },
+      "reply": {
+        "$ref": "#/$defs/InstructionPlanReply"
+      }
+    },
     "library.instruction_plan": {
-      "about": "Show what each harness is told in a project, and write it if you say so.",
+      "about": "Show what each harness would be told in a project.",
       "arguments": {
         "$ref": "#/$defs/LibraryInstructionPlan"
       },
@@ -48731,7 +49649,7 @@
       }
     },
     "pane.split": {
-      "about": "Split a pane, and move a tab into the new one if you name it.",
+      "about": "Split a pane, and move a tab into the new one or start a shell there.",
       "arguments": {
         "$ref": "#/$defs/PaneSplit"
       },
@@ -48802,6 +49720,15 @@
         "$ref": "#/$defs/PluginReply"
       }
     },
+    "plugin.approve_remote_panel": {
+      "about": "Let this version of another machine's plugin draw its panel here. Nothing of it runs here.",
+      "arguments": {
+        "$ref": "#/$defs/PluginApproveRemotePanel"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
     "plugin.bar_remove": {
       "about": "Take a plugin's line of text away.",
       "arguments": {
@@ -48830,7 +49757,7 @@
       }
     },
     "plugin.disable": {
-      "about": "Stop a plugin, or all of them.",
+      "about": "Stop a plugin, or every one, until you approve it again.",
       "arguments": {
         "$ref": "#/$defs/PluginDisable"
       },
@@ -48884,7 +49811,7 @@
       }
     },
     "plugin.pause_all": {
-      "about": "Pause every plugin, or go on.",
+      "about": "Stop every plugin until you go on, also after a restart. Each stays approved.",
       "arguments": {
         "$ref": "#/$defs/PluginPauseAll"
       },
@@ -48929,7 +49856,7 @@
       }
     },
     "plugin.reload": {
-      "about": "Read a plugin's files again.",
+      "about": "Read the files of a plugin, or of all, again.",
       "arguments": {
         "$ref": "#/$defs/PluginReload"
       },
@@ -48955,8 +49882,17 @@
         "$ref": "#/$defs/PluginReply"
       }
     },
+    "plugin.revoke_remote_panel": {
+      "about": "Take back that another machine's plugin may draw its panel here.",
+      "arguments": {
+        "$ref": "#/$defs/PluginRevokeRemotePanel"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
     "plugin.set_enabled": {
-      "about": "Switch plugins on or off.",
+      "about": "Switch plugins on or off altogether. This is the switch in Settings.",
       "arguments": {
         "$ref": "#/$defs/PluginSetEnabled"
       },
@@ -48974,7 +49910,7 @@
       }
     },
     "plugin.style_clear": {
-      "about": "Take a plugin's styles away.",
+      "about": "Take the plugin's styles away: those that match, or all.",
       "arguments": {
         "$ref": "#/$defs/PluginStyleClear"
       },
@@ -49010,7 +49946,7 @@
       }
     },
     "project.forget_missing": {
-      "about": "Drop projects whose folder is gone.",
+      "about": "Drop projects whose folder is gone: those you name, or all of them.",
       "arguments": {
         "$ref": "#/$defs/ProjectForgetMissing"
       },
@@ -49085,6 +50021,15 @@
       "about": "Allow a proposal again that was turned down for good.",
       "arguments": {
         "$ref": "#/$defs/ProposalRestore"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "quit": {
+      "about": "Quit Deckhand.",
+      "arguments": {
+        "$ref": "#/$defs/Quit"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -49198,15 +50143,6 @@
         "$ref": "#/$defs/Done"
       }
     },
-    "session.info": {
-      "about": "Show where a conversation is kept, its model and its dates.",
-      "arguments": {
-        "$ref": "#/$defs/SessionInfo"
-      },
-      "reply": {
-        "$ref": "#/$defs/SessionInfoReply"
-      }
-    },
     "session.mark_all_read": {
       "about": "Mark everything that finished as seen, on every machine.",
       "arguments": {
@@ -49217,7 +50153,7 @@
       }
     },
     "session.mark_unread": {
-      "about": "Mark a session as finished and not seen, or as seen.",
+      "about": "Mark a session as seen with all its tabs, or its active tab as finished and not seen.",
       "arguments": {
         "$ref": "#/$defs/SessionMarkUnread"
       },
@@ -49250,15 +50186,6 @@
       },
       "reply": {
         "$ref": "#/$defs/Done"
-      }
-    },
-    "session.search": {
-      "about": "Search the user's old chats while they type.",
-      "arguments": {
-        "$ref": "#/$defs/SessionSearch"
-      },
-      "reply": {
-        "$ref": "#/$defs/SessionSearchReply"
       }
     },
     "session.show_none": {
@@ -49307,7 +50234,7 @@
       }
     },
     "skill.adopt": {
-      "about": "Take a harness's own skill over into Deckhand.",
+      "about": "Take a harness's own skills over into Deckhand: one, or all.",
       "arguments": {
         "$ref": "#/$defs/SkillAdopt"
       },
@@ -49379,7 +50306,7 @@
       }
     },
     "skill.trust": {
-      "about": "Trust the files beside a skill as they are now.",
+      "about": "Trust the files beside a skill, or beside all of them, as they are now.",
       "arguments": {
         "$ref": "#/$defs/SkillTrust"
       },
@@ -49405,6 +50332,24 @@
         "$ref": "#/$defs/SkillReply"
       }
     },
+    "standing_approval.add": {
+      "about": "Tells agents what you approve. Doesn't change their permissions.",
+      "arguments": {
+        "$ref": "#/$defs/StandingApprovalAdd"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "standing_approval.revoke": {
+      "about": "Take back a standing approval, so that agents aren't told it any more.",
+      "arguments": {
+        "$ref": "#/$defs/StandingApprovalRevoke"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
     "state.get": {
       "about": "Show what is on the desk: a summary, or one project, session or agent in detail.",
       "arguments": {
@@ -49412,78 +50357,6 @@
       },
       "reply": {
         "$ref": "#/$defs/StateGetReply"
-      }
-    },
-    "subagent.adopt": {
-      "about": "Take a harness's own subagent over into Deckhand.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentAdopt"
-      },
-      "reply": {
-        "$ref": "#/$defs/AdoptReply"
-      }
-    },
-    "subagent.archive": {
-      "about": "Archive a subagent, or bring it back.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentArchive"
-      },
-      "reply": {
-        "$ref": "#/$defs/ProfileReply"
-      }
-    },
-    "subagent.clone": {
-      "about": "Create a subagent from another one.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentClone"
-      },
-      "reply": {
-        "$ref": "#/$defs/ProfileReply"
-      }
-    },
-    "subagent.create": {
-      "about": "Create a subagent.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentCreate"
-      },
-      "reply": {
-        "$ref": "#/$defs/ProfileReply"
-      }
-    },
-    "subagent.delete": {
-      "about": "Delete a subagent, or set a built-in one back.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentDelete"
-      },
-      "reply": {
-        "$ref": "#/$defs/ProfileReply"
-      }
-    },
-    "subagent.list": {
-      "about": "List the subagents.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentList"
-      },
-      "reply": {
-        "$ref": "#/$defs/SubagentListReply"
-      }
-    },
-    "subagent.purge": {
-      "about": "Delete an archived subagent for good.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentPurge"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "subagent.set": {
-      "about": "Change a subagent.",
-      "arguments": {
-        "$ref": "#/$defs/SubagentSet"
-      },
-      "reply": {
-        "$ref": "#/$defs/ProfileReply"
       }
     },
     "tab.close": {
@@ -49621,10 +50494,10 @@
         "$ref": "#/$defs/UsageReply"
       }
     },
-    "usage.set": {
-      "about": "Choose how Claude Code's use is read.",
+    "usage.set_sources": {
+      "about": "Choose where a harness's use is read from.",
       "arguments": {
-        "$ref": "#/$defs/UsageSet"
+        "$ref": "#/$defs/UsageSetSources"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -49666,6 +50539,15 @@
         "$ref": "#/$defs/Done"
       }
     },
+    "view.job_form": {
+      "about": "Open or close the form for a job.",
+      "arguments": {
+        "$ref": "#/$defs/ViewJobForm"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
     "view.layout": {
       "about": "Set the columns' widths, and which of them show.",
       "arguments": {
@@ -49679,15 +50561,6 @@
       "about": "Choose what the left column shows.",
       "arguments": {
         "$ref": "#/$defs/ViewLeftTab"
-      },
-      "reply": {
-        "$ref": "#/$defs/Done"
-      }
-    },
-    "view.page": {
-      "about": "Show another page of the Files tree.",
-      "arguments": {
-        "$ref": "#/$defs/ViewPage"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -49784,7 +50657,7 @@
       }
     },
     "web.set_listen": {
-      "about": "Choose the address browsers connect to.",
+      "about": "Choose the address browsers connect to, or every interface.",
       "arguments": {
         "$ref": "#/$defs/WebSetListen"
       },

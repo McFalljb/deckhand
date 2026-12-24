@@ -2,19 +2,22 @@
 
 use std::num::NonZeroU16;
 
+use super::automation::JobOwner;
 use crate::{
     agent::AgentRow,
+    caller::AgentRole,
     error::Refusal,
     frame::Grid,
-    id::{AskId, ConversationId, DeviceId, DocId, DockId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, StoreEpoch, TabId},
+    id::{AskId, ConversationId, DeviceId, DocId, DockId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, StoreEpoch, TabId},
     json::Typed,
-    macros::{args, choice, union, wire},
+    macros::{args, choice, one_of, union, wire},
     number::Count,
     policy::PolicyChange,
     settings::Setting,
-    text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
+    text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall},
     version::OrNew,
     view::{ProjectRow, SessionRow, TabRow, UsageRow},
+    which::{NoticesOf, OrAll, TheseProjects, Yes},
 };
 
 wire! {
@@ -71,14 +74,14 @@ args! {
     pub struct DockProject { dock: DockId }
     pub struct ProjectSelect { project: ProjectId }
     pub struct ProjectRename { project: ProjectId, name: Line }
-    /// Without `projects`: every one whose folder is gone.
-    pub struct ProjectForgetMissing { ; projects: Vec<ProjectId> }
+    /// Of these, or of all, those whose folder is gone.
+    pub struct ProjectForgetMissing { which: OrAll<TheseProjects> }
     pub struct ProjectRescan {}
     pub struct WorkspaceOpen { path: FileArg }
     pub struct WorkspaceForget { path: FileArg }
     pub struct FolderSet { folder: FolderKind, path: HostPath ; create: bool }
     pub struct WorktreeList { ; path: FileArg }
-    pub struct WorktreeRemove { path: FileArg }
+    pub struct WorktreeRemove { path: FileArg ; unsaved: Vec<DocDecision> }
     pub struct WorktreeSession { project: ProjectId, path: FileArg ; harness: HarnessId, use_default_for_now: bool, size: StartSize }
 }
 union! {
@@ -117,11 +120,9 @@ args! {
     pub struct SessionClose { session: SessionId ; comments: CommentsFate, unsaved: Vec<DocDecision> }
     pub struct SessionHide { what: Pinnable, hidden: bool }
     pub struct SessionPin { what: Pinnable, pinned: bool ; index: u32 }
+    /// Without `tab`: as seen with all its tabs, as unread its active one.
     pub struct SessionMarkUnread { session: SessionId, unread: bool ; tab: TabId }
     pub struct SessionMarkAllRead {}
-    pub struct SessionInfo { conversation: ConversationId ; copy: bool }
-    /// What is typed into the search of old chats. `serial` counts up, so that a late answer is known.
-    pub struct SessionSearch { query: Line, serial: Count ; project: ProjectId }
 
     pub struct PinProject { project: ProjectId }
     pub struct PinSession { session: SessionId }
@@ -138,8 +139,24 @@ union! {
 }
 wire! {
     pub struct NeedingYouReply { ; session: SessionId, tab: TabId }
-    pub struct SessionInfoReply { conversation: ConversationId, title: Line, folder: HostPath, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
-    pub struct SessionSearchReply { serial: Count, hits: Vec<ConversationId> }
+}
+
+// ---- conversations: each may outlive its session and its agent
+args! {
+    /// What is typed into the search of old chats. `serial` counts up, so that a late answer is known.
+    pub struct ConversationSearch { query: Line, serial: Count ; project: ProjectId }
+    pub struct ConversationInfo { conversation: ConversationId ; copy: bool }
+    pub struct ConversationRename { conversation: ConversationId, title: Line }
+    /// The copy goes on in a project of another machine, as its row was shown. The original stays here.
+    pub struct ConversationResumeCopy { conversation: ConversationId, to: MachineId, project: ProjectId ; core: Line, folder: HostPath }
+    /// The conversation itself, from the machine it is on to the one its copy goes to. A piece in base64 at a time,
+    /// in order: the same one again is no mistake. The answer to the last has the session.
+    pub struct ConversationReceiveCopy { project: ProjectId, harness: HarnessId, conversation: Line, offset: Count, data: String ; last: bool }
+}
+wire! {
+    pub struct ConversationInfoReply { conversation: ConversationId, title: Line, folder: HostPath, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
+    pub struct ConversationSearchReply { serial: Count, hits: Vec<ConversationId> }
+    pub struct ConversationReceiveCopyReply { ; session: SessionId }
 }
 
 // ---- tabs, panes and terminals
@@ -150,8 +167,8 @@ args! {
     /// A preview becomes a tab that stays.
     pub struct TabKeep { tab: TabId }
     pub struct TabMove { tab: TabId, pane: PaneId ; index: u32 }
-    /// Without `tab`: a new shell, for which `size` is as in `shell.open`.
-    pub struct PaneSplit { direction: Direction ; pane: PaneId, tab: TabId, focus: bool, size: StartSize }
+    pub struct PaneSplit { direction: Direction, content: PaneContent ; pane: PaneId, focus: bool }
+    pub struct NewShell { ; size: StartSize }
     pub struct PaneClose { pane: PaneId }
     pub struct PaneFocus { ; pane: PaneId, step: PaneStep }
     /// The first side's share, in thousandths.
@@ -166,6 +183,15 @@ args! {
     pub struct TerminalSendText { tab: TabId, text: Text ; submit: bool, generated: bool }
 }
 
+one_of! {
+    /// What the new pane begins with.
+    pub enum PaneContent {
+        /// A tab that is there. Not the only one of its pane.
+        Move(TabId) = "move",
+        Shell(NewShell) = "shell",
+    }
+}
+
 // ---- what one client shows
 args! {
     pub struct ViewFocus { widget: Line }
@@ -178,9 +204,9 @@ args! {
     pub struct ViewSort { section: SidebarSection, by: SortBy }
     pub struct ViewFilter { ; text: Line, running: bool, waiting: bool, pinned: bool, show_hidden: bool }
     pub struct ViewLeftTab { tab: LeftTab ; keep_layout: bool }
-    /// Another page of the Files tree.
-    pub struct ViewPage { page: u32 }
     pub struct ViewPageDetail { page: DetailPage ; plugin: PluginId, service: ServiceId }
+    /// The form for this job, or for a new one, which `owner` is chosen for.
+    pub struct ViewJobForm { open: bool ; job: JobId, owner: JobOwner }
 }
 choice! {
     pub enum SidebarView { Projects, Attention }
@@ -192,23 +218,27 @@ choice! {
 
 // ---- Atlas
 args! {
-    pub struct HomeShow { open: bool }
-    pub struct HomeStart {}
-    pub struct HomePickModel {}
+    pub struct AtlasShow { open: bool }
+    pub struct AtlasStart {}
+    pub struct AtlasPickModel {}
     /// Without a model: the harness's own.
-    pub struct HomeSetModel { ; model: Line, thinking: Line }
-    pub struct HomeSetName { name: Line }
-    pub struct HomeOverview {}
+    pub struct AtlasSetModel { ; model: Line, thinking: Line }
+    pub struct AtlasSetName { name: Line }
+    pub struct AtlasOverview {}
+    /// Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.
+    pub struct AtlasDraft { conversation: ConversationId }
 }
 wire! {
+    /// `copied`: it couldn't go into the prompt, for `why`, so it is in the clipboard.
+    pub struct AtlasDraftReply { copied: bool ; why: Line }
     /// `asks_again`: the user undid so many changes of agents that each new one is asked about.
-    pub struct HomeOverviewReply { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: bool, memory_texts: Count, memory_bytes: Count, asks_again: bool, plugins_folder: HostPath ; main_folder: HostPath }
+    pub struct AtlasOverviewReply { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: bool, memory_texts: Count, memory_bytes: Count, asks_again: bool, plugins_folder: HostPath ; main_folder: HostPath }
 }
 
 // ---- the bell, questions and requests
 args! {
     pub struct NoticeList { ; limit: u32, after: NoticeId }
-    pub struct NoticeMarkRead { ; notice: NoticeId, session: SessionId }
+    pub struct NoticeMarkRead { which: OrAll<NoticesOf> }
     pub struct NoticeClear {}
     pub struct NoticePost { title: Line ; summary: Line, kind: NoticeKind, session: SessionId }
     /// The user agrees, with the token that only a client gets which may ask them. What runs is the command as
@@ -285,13 +315,16 @@ wire! {
 args! {
     pub struct SettingSet { setting: Setting }
     pub struct PolicySet { change: PolicyChange ; project: ProjectId }
+    /// `role`: only for agents of that role.
+    pub struct StandingApprovalAdd { project: ProjectId, text: Line ; role: AgentRole }
+    pub struct StandingApprovalRevoke { approval: Count }
     pub struct SetupOpen { open: bool }
     pub struct SetupRefreshShellEnv {}
 }
 
 // ---- Deckhand itself
 args! {
-    pub struct AppQuit { ; stop_sessions: bool, unsaved: Vec<DocDecision> }
+    pub struct Quit { ; stop_sessions: bool, unsaved: Vec<DocDecision> }
     pub struct TokenCopyControl {}
     pub struct UpdateCheck {}
     pub struct UpdateSkip {}
@@ -305,7 +338,9 @@ args! {
     pub struct HolderRecover { ; stop: bool }
     pub struct HolderRestart {}
     pub struct UsageRefresh {}
-    pub struct UsageSet { ; status_line: bool, background: bool }
+    /// `status_line`: from what the harness tells its status line, for tabs that are started from now on.
+    /// `background`: Deckhand asks for it now and then. What the harness has no way for is refused.
+    pub struct UsageSetSources { harness: HarnessId ; status_line: bool, background: bool }
 }
 wire! {
     pub struct UsageReply { items: Vec<UsageRow> }
@@ -314,8 +349,7 @@ wire! {
 // ---- browsers and other machines
 args! {
     pub struct WebSetAccess { on: bool }
-    /// `host:port`; empty for every interface.
-    pub struct WebSetListen { address: Line }
+    pub struct WebSetListen { at: ListenAt }
     pub struct WebPair {}
     pub struct WebDevices {}
     pub struct WebRevoke { device: DeviceId }
@@ -331,6 +365,13 @@ args! {
     pub struct MachineConnect { machine: MachineId }
     /// A page that machine serves on its own 127.0.0.1.
     pub struct MachineOpenPage { machine: MachineId, port: NonZeroU16 ; path: Line }
+}
+one_of! {
+    pub enum ListenAt {
+        Address(SocketAddress) = "address",
+        /// Whoever reaches this machine can ask, on the usual port.
+        AllInterfaces(Yes) = "all_interfaces",
+    }
 }
 wire! {
     pub struct WebPairReply { code: Secret, until: Wall, address: Line }

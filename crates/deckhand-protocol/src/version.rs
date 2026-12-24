@@ -195,7 +195,7 @@ mod tests {
         assert!(core(json!({ "song": 1 })).is_err() && core(json!({ "type": 1 })).is_err());
 
         let at = json!({ "epoch": "1", "rev": 1 });
-        for views in [json!({ "weather": { "rain": true } }), json!({ "desk": { "home_open": true, "left_tab": "files", "mood": "good" } })] {
+        for views in [json!({ "weather": { "rain": true } }), json!({ "desk": { "atlas_open": true, "left_tab": "files", "mood": "good" } })] {
             assert!(core(json!({ "type": "view.full", "at": at, "views": views })).unwrap().is_some(), "a view, or a field of one: {views}");
         }
 

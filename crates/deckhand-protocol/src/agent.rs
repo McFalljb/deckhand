@@ -186,6 +186,9 @@ wire! {
     pub struct MailNews { mail: MailId, from: AgentId, title: Line, text: Text, expects_reply: bool }
     pub struct AnswerNews { ask: AskId, answer: Text }
     pub struct TimeNews {}
+    /// Of an agent the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
+    /// that agent any more. A new run of the core goes on with every watch, or says this of it.
+    pub struct WatchNews { agent: AgentId, title: Line ; happened: WatchedFor, result: Text }
     /// `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
     /// only with the same number.
     pub struct News { seq: Count, at: Wall, news: NewsItem }
@@ -200,7 +203,12 @@ union! {
         Mail(MailNews) = "mail",
         Answer(AnswerNews) = "answer",
         Time(TimeNews) = "time",
+        Watch(WatchNews) = "watch",
     }
+}
+choice! {
+    /// What an agent is watched for.
+    pub enum WatchedFor { Finished, NeedsUser, Exited }
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     command::{
-        automation::ServiceSave,
+        automation::{ServiceSave, StyleMatch},
         files::{DocEdit, DocImage},
         pages::AppCall,
     },
@@ -14,8 +14,8 @@ use crate::{
     json::{Json, Typed},
     limits::GRID_MAX,
     number::{Count, Serial},
-    plugin::ServiceSpec,
-    text::{AccountName, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, Text, Wall},
+    plugin::{ServiceSpec, StyledKind},
+    text::{AccountName, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, SocketAddress, Text, Wall},
 };
 
 pub trait Sample {
@@ -49,6 +49,12 @@ impl AppCall {
     pub fn mended(self) -> Self {
         let method = if self.check().is_ok() { self.method } else { "game.move:up/2".into() };
         Self { method, ..self }
+    }
+}
+impl StyleMatch {
+    pub fn mended(self) -> Self {
+        let kind = self.kind.or(self.id.is_none().then_some(StyledKind::File));
+        Self { kind, ..self }
     }
 }
 impl ServiceSave {
@@ -126,6 +132,7 @@ samples! {
     GuestPath: from => GuestPath::new(format!("/{}", from.word())).unwrap();
     FileArg: from => FileArg::new(from.one_of(&["src/a.rs", "/etc/hosts", "~/x", "@0123456789abcdef0123456789abcdef/a"])).unwrap();
     HarnessId: from => HarnessId::new(from.one_of(&["pi", "claude", "goose"])).unwrap();
+    SocketAddress: from => SocketAddress::new(from.one_of(&["127.0.0.1:7433", "0.0.0.0:80", "[::1]:7433"])).unwrap();
     Secret: from => Secret::new(from.word());
     Sha256: from => Sha256([from.byte(); 32]);
     Wall: from => Wall::at(from.number() as i64);

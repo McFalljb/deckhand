@@ -72,8 +72,15 @@ texts! {
     FileArg file_arg "string" "^[^\\x00]+$";
     /// An account of a harness, by the name the user gave it. Never its folder or e-mail address.
     AccountName line "string" "^[^\\x00-\\x1f\\x7f]*$";
+    /// Where a program listens: an address and a port, `127.0.0.1:7433` or `[::1]:7433`.
+    SocketAddress socket_address "string" "^[^ ]+:[0-9]{1,5}$";
     /// Which harness: `pi`, `claude`, `codex`, `antigravity`, `copilot`, or another one that speaks ACP.
     HarnessId harness r#""pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {})"# "^[a-z][a-z0-9-]{0,31}$";
+}
+
+fn socket_address(text: &str) -> Result<(), BadText> {
+    let fits = text.parse::<std::net::SocketAddr>().is_ok_and(|address| address.port() != 0);
+    if fits { Ok(()) } else { Err(BadText("an address and a port, like 127.0.0.1:7433 or [::1]:7433")) }
 }
 
 fn harness(text: &str) -> Result<(), BadText> {

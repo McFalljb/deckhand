@@ -109,6 +109,10 @@ class Window(unittest.TestCase):
                 named = re.search(r'"(?:[^"]*/)?window/(?:src|crates|defaults|vendor)\b', line.split("//")[0])
                 self.assertIsNone(named, f"{path.relative_to(top)} reads the window's files: ci-lanes.sh must start the core's jobs for them")
 
+    def test_the_proofs_run_when_what_they_read_changed(self):
+        for changed, formal in {"schema/smt/authority.json": "true", "tests/formal/smt/run.mjs": "true", "schema/v2/protocol.gen.ts": "false"}.items():
+            self.assertEqual(self.lanes(changed)["formal"], formal, changed)
+
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

@@ -315,6 +315,17 @@ impl Fields {
     pub(crate) fn optional<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
         self.take(name)?.filter(|raw| raw.get() != "null").map(|raw| value(&raw)).transpose()
     }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// Which one of these it is, if it is one and nothing else.
+    pub(crate) fn only_one_of(&self, names: &'static [&'static str]) -> Result<&'static str, serde_json::Error> {
+        let known = |field: &str| names.iter().find(|name| **name == field);
+        match &self.0[..] {
+            [(field, _)] => known(field).copied().ok_or_else(|| Error::unknown_field(short(field), names)),
+            _ => Err(Error::custom(format_args!("say one of {}, and only one", names.join(", ")))),
+        }
+    }
     /// Refuses a field that nobody took.
     pub(crate) fn no_others(&self, known: &'static [&'static str]) -> Result<(), serde_json::Error> {
         self.0.first().map_or(Ok(()), |(name, _)| Err(Error::unknown_field(short(name), known)))

@@ -9,6 +9,7 @@ use crate::{
     number::{Count, Serial},
     stream::Streamed,
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
+    which::{OneTab, OrAll},
 };
 
 // ---- files on disk
@@ -23,7 +24,7 @@ args! {
     pub struct FileCopy { from: FileArg, to: FileArg ; unique: bool }
     pub struct FileTrash { paths: Vec<FileArg> }
     pub struct FileRestore { trash: TrashId }
-    pub struct FileReveal { path: FileArg }
+    pub struct FileRevealOutside { path: FileArg }
     pub struct FileCopyPath { path: FileArg }
     /// `unsaved`: about the document in the preview that this one takes the place of.
     pub struct FileOpen { path: FileArg ; line: u32, column: u32, session: SessionId, preview: bool, background: bool, unsaved: Vec<DocDecision> }
@@ -49,13 +50,14 @@ wire! {
 
 // ---- the Files tree of one client
 args! {
-    pub struct FilesExpand { path: FileArg, expanded: bool }
-    pub struct FilesCollapseAll { root: FileArg }
-    pub struct FilesReveal { ; path: FileArg, tab: TabId }
+    pub struct FileTreeExpand { path: FileArg, expanded: bool }
+    pub struct FileTreeCollapseAll { root: FileArg }
+    pub struct FileTreeReveal { ; path: FileArg, tab: TabId }
     /// Without `path`: the project's own folder again.
-    pub struct FilesSetRoot { ; path: FileArg, base: FileArg }
-    pub struct FilesFilter { text: Line }
-    pub struct FilesHideIgnored { hide: bool }
+    pub struct FileTreeSetRoot { ; path: FileArg, base: FileArg }
+    pub struct FileTreeFilter { text: Line }
+    pub struct FileTreeHideIgnored { hide: bool }
+    pub struct FileTreePage { page: u32 }
 }
 
 // ---- documents
@@ -94,7 +96,8 @@ args! {
     pub struct DocCompare { doc: DocId, with: CompareWith }
     pub struct DocUndo { doc: DocId }
     pub struct DocRedo { doc: DocId }
-    pub struct DocClose { doc: DocId ; tab: TabId, losing: Count }
+    /// `all`: every view of it that this client has. Nobody else's.
+    pub struct DocClose { doc: DocId, which: OrAll<OneTab> ; losing: Count }
     /// `copy`: a key of the view `recoverable`.
     pub struct DocRecover { copy: String, action: RecoverAction }
     pub struct DocState { target: DocTarget }
@@ -169,10 +172,9 @@ args! {
     pub struct ChangesOpen { ; session: SessionId, path: FileArg }
     pub struct ChangesList { ; tab: TabId, path: FileArg }
     pub struct ChangesSelect { tab: TabId, change: SelectedChange }
-    pub struct ChangesStage { tab: TabId, file: ChangedFile }
-    pub struct ChangesUnstage { tab: TabId, file: ChangedFile }
-    /// By its `@@` line, so a file that changed meanwhile is refused.
-    pub struct ChangesStageHunk { tab: TabId, file: ChangedFile, hunk: Line ; unstage: bool }
+    /// `hunk`: only that part, by its `@@` line, so a file that changed meanwhile is refused.
+    pub struct ChangesStage { tab: TabId, file: ChangedFile ; hunk: Line }
+    pub struct ChangesUnstage { tab: TabId, file: ChangedFile ; hunk: Line }
     /// `trash`: agreed for a file git doesn't have.
     pub struct ChangesDiscard { tab: TabId, file: ChangedFile ; trash: bool }
     pub struct ChangesCommit { tab: TabId, message: Text }

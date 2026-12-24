@@ -33,9 +33,18 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Users {
     pub here: bool,
-    pub browser: bool,
+    pub browser: InBrowser,
     /// From the core of another machine. Whether they sat at its window, that core has decided.
     pub elsewhere: bool,
+}
+
+/// What the user may do from a browser: never more than at the window, however far away the target is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InBrowser {
+    Never,
+    /// It is asked for there, and the user agrees at this machine's window.
+    AsksHere,
+    May,
 }
 
 choice! {
@@ -219,8 +228,8 @@ pub struct Target {
     /// the farthest of them. `PairedMachines` for whatever another machine is asked for.
     pub at: Reach,
     /// Nothing gets lost: the tab is idle, the text is saved, the file to be written is in the agent's own project,
-    /// or it is only a preview. Then there is nothing to ask about. For `pane.split`: it names a tab that is there, so
-    /// no shell is started. When in doubt, false.
+    /// or it is only a preview. Then there is nothing to ask about. For `pane.split`: it moves a tab that is there,
+    /// so no shell is started. When in doubt, false.
     pub harmless: bool,
     /// The command of the switch that is off, if this belongs to something the user switched off.
     pub off: Option<CommandName>,
@@ -264,7 +273,7 @@ pub enum Is {
         listed: bool,
     },
     /// `guarded`: one that only the user may change. `window`: and only at this machine's window. See `Is::setting`.
-    /// `home.show`: guarded when it closes Atlas's drawer, and when Atlas itself asks. `view.focus`: guarded for
+    /// `atlas.show`: guarded when it closes Atlas's drawer, and when Atlas itself asks. `view.focus`: guarded for
     /// whatever takes the user's keys (the palette, Settings, a sheet, a picker, the prompt of Atlas).
     Setting {
         guarded: bool,
@@ -272,7 +281,7 @@ pub enum Is {
     },
     /// `wide`: only for the user at this machine's window, among the user's places. To let all plugins go on, to
     /// undo everything since some time, to give an agent access from a browser that was paired long ago, to open a
-    /// plugin's page, or to apply instructions or a template instead of showing what they would do.
+    /// plugin's page, or to apply a template instead of showing what it would do.
     Extent {
         wide: bool,
     },
@@ -339,7 +348,10 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
         Asker::UserHere => user(row.users.here, &row, target),
         // Another machine's services are for its own window, and for that of a machine it is paired with (D10).
         Asker::UserInBrowser if row.capability() == Some(Capability::Services) && target.at == Reach::PairedMachines => user(false, &row, target),
-        Asker::UserInBrowser => user(row.users.browser && !target.is.at_the_window(), &row, target),
+        Asker::UserInBrowser => {
+            let may = user(row.users.browser != InBrowser::Never && !target.is.at_the_window(), &row, target);
+            if row.users.browser == InBrowser::AsksHere { may.map(|_| Verdict::Ask) } else { may }
+        }
         // (from there, never on to a third machine)
         Asker::UserElsewhere => user(row.users.elsewhere && !target.is.at_the_window() && target.at < Reach::PairedMachines, &row, target),
         Asker::Agent(rights) => agent(rights, &row, target),
@@ -624,6 +636,10 @@ fn plugin(capabilities: &[PluginCapability], row: &Row, target: &Target) -> Outc
 }
 
 impl Is {
+    /// `plugin.pause_all`: anywhere the user stops them, and at the window they let them go on.
+    pub const fn all_plugins(paused: bool) -> Self {
+        Self::Extent { wide: !paused }
+    }
     /// Agents, scripts and plugins change how things look, and nothing else. What reaches the user when they
     /// aren't looking is set at this machine's window. A new setting counts as guarded.
     pub const fn setting(name: SettingName) -> Self {

@@ -21,7 +21,7 @@ dry_dock_recipe_delete delete
 dry_dock_recipe_save library_write
 dry_dock_remove_resource delete
 fs_copy fs_write
-instruction_plan fs_write
+instruction_plan{apply} fs_write
 job_delete delete
 job_owner_reassign library_write
 job_save library_write

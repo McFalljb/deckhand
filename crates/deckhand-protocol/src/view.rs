@@ -26,7 +26,7 @@ use crate::{
     limits::{CORE_JSON, VIEWS_BYTES_MAX},
     macros::{args, choice, delta, names, union, wire},
     number::{Count, Serial},
-    plugin::{PluginShown, StoredValue},
+    plugin::{PluginShown, RemoteUiApproved, StoredValue},
     policy::{Policies, Policy, Preset},
     settings::{Settings, TabKind},
     stream::Streamed,
@@ -145,7 +145,7 @@ views! {
     #[doc = "The machines, the Dry Docks and the folders opened last."]
     workspaces Workspaces "workspaces": WorkspacesView;
     #[doc = "The checkout this client looks at: its files, changes and what was searched."]
-    files Files "files": FilesView;
+    file_tree FileTree "file_tree": FileTreeView;
     #[doc = "The jobs."]
     jobs Jobs "jobs": JobsView;
     #[doc = "The services."]
@@ -154,7 +154,7 @@ views! {
     plugins Plugins "plugins": Table<PluginId, PluginView>;
     #[doc = "Atlas, and the changes that agents propose."]
     atlas Atlas "atlas": AtlasView;
-    #[doc = "Skills, subagents and what harnesses keep themselves. No plugin gets this."]
+    #[doc = "Skills, agent profiles and what harnesses keep themselves. No plugin gets this."]
     library Library "library": LibraryView;
     #[doc = "The harnesses and the tools their agents have."]
     tools Tools "tools": ToolsView;
@@ -198,7 +198,7 @@ impl ViewName {
     pub fn is_for_plugins(self) -> bool {
         match self {
             Self::Projects | Self::Sessions | Self::Tabs | Self::Panes | Self::Agents | Self::History | Self::Docs | Self::Start => true,
-            Self::Attention | Self::Notifications | Self::Workspaces | Self::Files | Self::Jobs | Self::Services | Self::Atlas | Self::Tools => true,
+            Self::Attention | Self::Notifications | Self::Workspaces | Self::FileTree | Self::Jobs | Self::Services | Self::Atlas | Self::Tools => true,
             Self::Usage | Self::Settings | Self::Status | Self::Desk | Self::Navigation | Self::Client | Self::Actions => true,
             Self::Chat | Self::Recoverable | Self::Confirmations | Self::Plugins | Self::Library => false,
         }
@@ -270,7 +270,7 @@ impl Replica {
 }
 
 whole! {
-    ProjectRow, SessionRow, TabRow, PaneLayout, AgentRow, ConversationRow, DocRow, RecoverableRow, ChatItem, StartView, AskRow, AttentionView, NotificationsView, WorkspacesView, FilesView,
+    ProjectRow, SessionRow, TabRow, PaneLayout, AgentRow, ConversationRow, DocRow, RecoverableRow, ChatItem, StartView, AskRow, AttentionView, NotificationsView, WorkspacesView, FileTreeView,
     JobsView, ServiceRow, PluginRow, PluginShown, StoredValue, AtlasView, LibraryView, ToolsView, UsageView, SettingsView, StatusView, DeskView, NavigationView, ClientView, ActionsView,
 }
 
@@ -526,7 +526,7 @@ wire! {
         machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line
         ; version: Line, problem: Line, doing: Line, can_update: bool, starts_at_login: bool, seen: Wall
     }
-    pub struct FilesView {
+    pub struct FileTreeView {
         root: FileArg, checkouts: Vec<CheckoutRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool
         ; default_branch: Line, selected: SelectedChange, diff: DiffView, search: SearchView
     }
@@ -538,7 +538,7 @@ wire! {
 
     pub struct JobsView { jobs: Vec<JobRow>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
     pub struct AtlasView { name: Line, open: bool, mark: Mark, proposals: Vec<ProposalRow>, memory_indexing: bool ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, warning: Line }
-    pub struct LibraryView { skills: Vec<SkillRow>, subagents: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
+    pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
     pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow> ; project: ProjectId }
 
     pub struct UsageView { rows: Vec<UsageRow>, refreshing: bool }
@@ -546,7 +546,7 @@ wire! {
     pub struct UsageLimit { name: Line, used: LimitUse }
     pub struct UsageSum { tokens: Count, turns: Count, usd: f64 }
 
-    pub struct SettingsView { settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool ; job_pi: FileArg }
+    pub struct SettingsView { settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool, remote_panels: Vec<RemoteUiApproved> ; job_pi: FileArg }
     /// `name`: what to call `set.everywhere`.
     pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
     /// What it comes to in a project that chose otherwise.
@@ -568,7 +568,7 @@ choice! {
 
 // ---- one client's own
 wire! {
-    pub struct DeskView { home_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId }
+    pub struct DeskView { atlas_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId }
     pub struct NavigationView {
         left_open: bool, right_open: bool, left_width: u32, right_width: u32, sidebar: SidebarView, folded: Vec<SidebarSection>, sort: BTreeMap<SidebarSection, SortBy>
         ; focus: Line, filter: SidebarFilter, panels: Vec<Line>, collapsed_panels: Vec<Line>, expanded: Vec<FileArg>, page: DetailPage, plugin: PluginId, service: ServiceId

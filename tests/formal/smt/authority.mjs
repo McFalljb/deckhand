@@ -10,18 +10,21 @@ import { load, prover } from './prover.mjs';
 
 /** docs/plans/rust-core-rewrite.md §3.13, 1, with §3.11 and D10: written out here, and not taken from the table. */
 const TRUST_ROOT = [
-  'policy.set', 'token.copy_control', 'update.install', 'update.set_check', 'web.set_access', 'web.set_listen', 'web.pair', 'web.revoke',
+  'policy.set', 'standing_approval.add', 'standing_approval.revoke', 'token.copy_control', 'update.install', 'update.set_check', 'web.set_access', 'web.set_listen', 'web.pair', 'web.revoke',
   'machine.set_enabled', 'machine.set_reachable', 'machine.pair', 'machine.update', 'machine.repair',
-  'agent.account.add', 'agent.account.set_default', 'agent.install', 'agent.extension', 'agent.rule_approve',
-  'service.save', 'plugin.approve',
+  'agent.account.add', 'agent.account.set_default', 'agent.install', 'agent.extension', 'agent.rule.approve', 'agent.rule.reject',
+  'service.save', 'plugin.approve', 'plugin.approve_remote_panel', 'plugin.revoke_remote_panel',
 ];
 /** Of these, the ones that the window of a paired machine may do too. */
 const FROM_A_PAIRED_WINDOW = ['service.save', 'plugin.approve'];
 /** What a job never does, by name: a wrong word about the target in a row must not hide it. */
-const NOT_FOR_JOBS = ['run', 'stop', 'pause', 'resume', 'edit', 'save', 'create', 'mark_read', 'enable', 'delete', 'set_owner', 'set_pi_path', 'set_limits'].map((name) => `job.${name}`);
+const NOT_FOR_JOBS = ['view.job_form', ...['run', 'stop', 'pause', 'resume', 'save', 'create', 'mark_read', 'set_enabled', 'trash', 'set_owner', 'set_pi_path', 'set_limits'].map((name) => `job.${name}`)];
 
-/** Sent by a machine's core for the user at its window, who said `agent.move`. The window itself never sends it. */
-const FOR_THE_WINDOW = ['agent.receive'];
+/** What a browser asks for, and the user agrees to at this machine's window. */
+const ASKED_BY_A_BROWSER = ['worktree.remove'];
+
+/** Sent by a machine's core for the user at its window, who said `conversation.resume_copy`. The window itself never sends it. */
+const FOR_THE_WINDOW = ['conversation.receive_copy'];
 
 const FACTS = {
   itself: [], deckhand: [], shared: [], job: [],
@@ -60,14 +63,14 @@ export async function authority(table = load('authority')) {
   const is = (names) => Or(no, ...names.map((name) => the.eq(commands.findIndex(([command]) => command === name))));
   const where = (test) => is(commands.filter(([, row]) => test(row)).map(([name]) => name));
   const named = is(TRUST_ROOT);
-  if ([...TRUST_ROOT, ...NOT_FOR_JOBS, ...FOR_THE_WINDOW].some((name) => !(name in table.commands))) throw new Error('authority: a command that a proof names is gone');
+  if ([...TRUST_ROOT, ...NOT_FOR_JOBS, ...FOR_THE_WINDOW, ...ASKED_BY_A_BROWSER].some((name) => !(name in table.commands))) throw new Error('authority: a command that a proof names is gone');
   await p.never('the trust root is what the plan says, no more and no less', And(the.ge(0), the.lt(commands.length)), Not(named.eq(where((row) => row.trust_root))));
   const gets = (who) => where((row) => row.most[who]?.some((most) => most !== 'refuse'));
   const others = ['browser', 'atlas', 'tab_agent', 'job', 'script', 'plugin', 'sandboxed', 'content', 'nobody'];
   await p.never('nobody but the user at a window gets anything of the trust root', named, Or(...others.map(gets)));
   await p.never('another machine gets two things of it', named, gets('elsewhere'), Not(is(FROM_A_PAIRED_WINDOW)));
   await p.never('no row of it opens it to a browser, an agent, a script or a plugin', named,
-    where((row) => row.users.includes('browser') || row.agents !== 'never' || row.scripts || row.plugins !== 'never'));
+    where((row) => row.users.browser !== 'refuse' || row.agents !== 'never' || row.scripts || row.plugins !== 'never'));
   await p.never('the user at the window gets all of it', named, Not(gets('here')));
   await p.never('what is in a sandbox, what a page or program shows, and strangers get nothing at all', Or(gets('sandboxed'), gets('content'), gets('nobody')));
   await p.never('a job gets nothing of the commands that change or run jobs', is(NOT_FOR_JOBS), gets('job'));
@@ -78,6 +81,8 @@ export async function authority(table = load('authority')) {
     await p.never(`a browser and another machine get nothing ${distance} that the window does not`, Not(is(FOR_THE_WINDOW)), where((row) => Math.max(got(row, 'browser', i), got(row, 'elsewhere', i)) > got(row, 'here', i)));
     await p.sometimes(`a browser gets something ${distance}`, where((row) => got(row, 'browser', i) === ALLOW));
   }
+  await p.never('a browser waits for a yes only where the plan says, and the window here can give it', the.ge(0), the.lt(commands.length),
+    Not(is(ASKED_BY_A_BROWSER).eq(where((row) => [0, 1].some((i) => got(row, 'browser', i) === ASK) && got(row, 'here', 0) === ALLOW && row.users.browser === 'ask'))));
   await p.never('nobody asks a machine for something on a third one', where((row) => got(row, 'elsewhere', 1) !== REFUSE));
 
   // ------------------------------------------------------------------------------------------------------ the model
@@ -138,12 +143,11 @@ export async function authority(table = load('authority')) {
   function user(row, place, t, off = '') {
     const far = t.at.eq(on('reach', 'paired_machines'));
     const fact = (name) => (FACTS[row.about].includes(name) ? t[name] : no);
-    const from = row.users.includes(place) ? yes : no;
-    const there = Or(Not(far), row.users.includes('elsewhere') ? yes : no);
+    const there = Or(Not(far), row.users.elsewhere === 'allow' ? yes : no);
     const windows = off === 'window' ? no : And(Or(fact('wide'), fact('window')), place === 'here' ? far : yes);
     const third = And(place === 'elsewhere' ? yes : no, far);
     const services = And(place === 'browser' && row.agents.capability === 'services' ? yes : no, far);
-    return If(And(from, there, Not(windows), Not(third), Not(services)), Int.val(ALLOW), Int.val(REFUSE));
+    return If(And(there, Not(windows), Not(third), Not(services)), Int.val(ANSWERS[row.users[place]]), Int.val(REFUSE));
   }
 
   // ----------------------------------------------------------------------------------------- the model is the program
@@ -277,7 +281,7 @@ export async function flippedRows() {
   const rows = [
     ...TRUST_ROOT.map((name) => [`${name} is not of the trust root`, flip(name, { trust_root: false })]),
     ['tab.close is of the trust root', flip('tab.close', { trust_root: true })],
-    ['a browser may change what agents may', flip('policy.set', { users: ['here', 'browser'] })],
+    ['a browser may change what agents may', flip('policy.set', { users: { ...table.commands['policy.set'].users, browser: 'allow' } })],
     ['an agent may change what agents may', flip('policy.set', { agents: 'itself' })],
     ['a script installs an update', flip('update.install', { scripts: true })],
     ['a plugin approves plugins', flip('plugin.approve', { plugins: 'display' })],
@@ -285,6 +289,8 @@ export async function flippedRows() {
     ['the program lets a browser pair browsers', flip('web.pair', { most: { here: ['allow', 'refuse'], browser: ['allow', 'refuse'] } })],
     ['the program lets a sandbox read', flip('state.get', { most: { ...table.commands['state.get'].most, sandboxed: ['allow', 'refuse'] } })],
     ['the program lets a browser do more on another machine than the window', flip('service.save', { most: { ...table.commands['service.save'].most, browser: ['refuse', 'ask'], here: ['allow', 'refuse'] } })],
+    ['a browser removes checkouts without a yes', flip('worktree.remove', { users: { ...table.commands['worktree.remove'].users, browser: 'allow' } })],
+    ['a browser is asked about nothing by itself', flip('worktree.remove', { most: { ...table.commands['worktree.remove'].most, browser: ['allow', 'refuse'] } })],
     ['a read-only agent may forget notes', flip('memory.forget', { lasts: false })],
     ['a job may run jobs, as if they were tabs', flip('job.run', { about: 'thing', most: { ...table.commands['job.run'].most, job: ['allow', 'refuse'] } })],
   ];

@@ -2,7 +2,7 @@
 //! A service's spec is here too, since a plugin can bring one.
 
 use crate::{
-    id::{PluginId, SessionId},
+    id::{MachineId, PluginId, SessionId},
     json::Json,
     macros::{args, checked, choice, names, wire},
     stream::Streamed,
@@ -121,7 +121,7 @@ wire! {
     pub struct LocalApproved { plugin: PluginId, package: Sha256, capabilities: Vec<PluginCapability>, at: Wall }
     /// The user reviewed a plugin of another machine: its panel may be drawn here, for that machine's
     /// plugin. Nothing of it runs here, and the same package installed here still needs its own approval.
-    pub struct RemoteUiApproved { package: Sha256, at: Wall }
+    pub struct RemoteUiApproved { package: Sha256, machine: MachineId, plugin: PluginId, at: Wall }
 
     /// What a plugin shows outside its own panel. Deckhand draws it.
     pub struct PluginShown { bars: Vec<PluginBar>, styles: Vec<PluginStyle>, actions: Vec<ManifestAction> }
@@ -135,6 +135,9 @@ args! {
     pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     pub struct StyledSession { session: SessionId }
     pub struct StyledFile { path: String }
+}
+crate::macros::choice! {
+    pub enum StyledKind { Session, File }
 }
 crate::macros::union! {
     "kind"

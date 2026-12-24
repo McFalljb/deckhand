@@ -16,7 +16,10 @@ use std::collections::BTreeMap;
 use crate::{
     agent::Confinement,
     caller::AgentRole,
-    command::CommandName,
+    command::{
+        CommandName,
+        desk::{StandingApprovalAdd, StandingApprovalRevoke},
+    },
     error::{ErrorCode, Refusal},
     id::ProjectId,
     macros::{args, choice, union, wire},
@@ -43,7 +46,7 @@ choice! {
         Files,
         Git,
         Memory,
-        /// Skills, subagents, instructions, tools and templates.
+        /// Skills, agent profiles, instructions, tools and templates.
         Library,
         Jobs,
         Services,
@@ -59,7 +62,7 @@ choice! {
         WriteFiles,
         /// Follow a link out of a document.
         OpenLink,
-        /// Skills, subagents, tools, templates and jobs, where it can be undone.
+        /// Skills, agent profiles, tools, templates and jobs, where it can be undone.
         WriteLibrary,
         /// Save a note, or replace one.
         WriteNote,
@@ -103,7 +106,7 @@ sentences! {
         Files "Read, open, change and delete files through Deckhand.",
         Git "See branches and changes through Deckhand.",
         Memory "Search and save notes, and search old chats.",
-        Library "See and change skills, subagents, instructions and tools.",
+        Library "See and change skills, agent profiles, instructions and tools.",
         Jobs "See, write and run jobs.",
         Services "See, start and stop services.",
     }
@@ -115,7 +118,7 @@ sentences! {
         Delete "Delete files, checkouts, jobs, or something in the library for good.",
         WriteFiles "Create, move, copy or save files outside its own project.",
         OpenLink "Open a link from a document in a browser.",
-        WriteLibrary "Change skills, subagents, tools, templates or jobs. This can be undone.",
+        WriteLibrary "Change skills, agent profiles, tools, templates or jobs. This can be undone.",
         WriteNote "Save a note for later agents, or replace one.",
         CurateNotes "Pin, move or forget notes.",
         WriteSkill "Write a skill.",
@@ -174,9 +177,6 @@ args! {
     pub struct PolicyScript { act: Act, decision: Decision }
     /// The project follows what holds everywhere again.
     pub struct PolicyFollow {}
-    /// `role`: only for agents of that role.
-    pub struct PolicyApprove { text: Line ; role: AgentRole }
-    pub struct PolicyRevoke { approval: Count }
 }
 union! {
     "kind"
@@ -189,15 +189,12 @@ union! {
         Reach(PolicyReach) = "reach",
         Script(PolicyScript) = "script",
         Follow(PolicyFollow) = "follow",
-        /// Give a standing approval. It is for one project.
-        Approve(PolicyApprove) = "approve",
-        Revoke(PolicyRevoke) = "revoke",
     }
 }
 
 wire! {
-    /// Something the user allowed once and for all in a project, in their own words: "merge and push without
-    /// asking". Every session of the project is told when it starts and after a compaction. It is an
+    /// Tells agents what the user approves, in their own words: "merge and push without asking". It doesn't change
+    /// their permissions. Every session of the project is told when it starts and after a compaction. It is an
     /// instruction to agents and no permission: nothing that decides about a command ever reads it.
     pub struct StandingApproval { id: Count, project: ProjectId, text: Line, granted_at: Wall ; role: AgentRole }
     /// Where a project chose otherwise: the changes, in order, on top of what holds everywhere.
@@ -232,7 +229,7 @@ impl Policy {
             PolicyChange::Control(to) => role(&to.role, &|policy| policy.control = to.control),
             PolicyChange::Reach(to) => role(&to.role, &|policy| policy.reach = to.reach),
             PolicyChange::Script(to) => _ = self.scripts.acts.insert(to.act, to.decision),
-            PolicyChange::Follow(_) | PolicyChange::Approve(_) | PolicyChange::Revoke(_) => {}
+            PolicyChange::Follow(_) => {}
         }
     }
 
@@ -273,29 +270,12 @@ impl Policies {
     }
 
     /// Makes one change of `policy.set`. A refusal changes nothing.
-    pub fn change(&mut self, project: Option<&ProjectId>, change: PolicyChange, now: Wall) -> Result<(), Refusal> {
+    pub fn change(&mut self, project: Option<&ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
         let unfit = |why| Err(Refusal::new(ErrorCode::BadArguments, why));
         match (change, project) {
-            (PolicyChange::Follow(_) | PolicyChange::Approve(_), None) => return unfit("Say for which project."),
+            (PolicyChange::Follow(_), None) => return unfit("Say for which project."),
             (PolicyChange::Script(_), Some(_)) => return unfit("Scripts belong to no project. Leave the project out."),
             (PolicyChange::Follow(_), Some(project)) => self.projects.retain(|own| own.project != *project),
-            (PolicyChange::Approve(PolicyApprove { text, role }), Some(project)) => {
-                if text.as_str().trim().is_empty() || text.as_str().chars().count() > APPROVAL_CHARS_MAX {
-                    return unfit("An approval is one short sentence of at most 200 characters.");
-                }
-                if self.approvals.iter().filter(|approval| approval.project == *project).count() >= APPROVALS_MAX {
-                    return Err(Refusal::new(ErrorCode::NoRoom, "Every session reads all of a project's approvals, so there can be 20. Revoke one first."));
-                }
-                self.approvals.push(StandingApproval { id: self.next_approval, project: *project, text, granted_at: now, role });
-                self.next_approval = Count::new(self.next_approval.get() + 1).expect("nobody approves that often");
-            }
-            (PolicyChange::Revoke(PolicyRevoke { approval }), _) => {
-                let before = self.approvals.len();
-                self.approvals.retain(|there| there.id != approval);
-                if self.approvals.len() == before {
-                    return Err(Refusal::new(ErrorCode::NotFound, "There is no such approval."));
-                }
-            }
             (change, None) => self.everywhere.change(&change),
             (change, Some(project)) => {
                 let at = self.projects.iter().position(|own| own.project == *project).unwrap_or_else(|| {
@@ -308,6 +288,27 @@ impl Policies {
             }
         }
         debug_assert_eq!(self.check(), Ok(()));
+        Ok(())
+    }
+
+    /// `standing_approval.add`. A refusal changes nothing.
+    pub fn approve(&mut self, asked: StandingApprovalAdd, now: Wall) -> Result<(), Refusal> {
+        let StandingApprovalAdd { project, text, role } = asked;
+        if text.as_str().trim().is_empty() || text.as_str().chars().count() > APPROVAL_CHARS_MAX {
+            return Err(Refusal::new(ErrorCode::BadArguments, "An approval is one short sentence of at most 200 characters."));
+        }
+        if self.approvals.iter().filter(|approval| approval.project == project).count() >= APPROVALS_MAX {
+            return Err(Refusal::new(ErrorCode::NoRoom, "Every session reads all of a project's approvals, so there can be 20. Revoke one first."));
+        }
+        self.approvals.push(StandingApproval { id: self.next_approval, project, text, granted_at: now, role });
+        self.next_approval = Count::new(self.next_approval.get() + 1).expect("nobody approves that often");
+        debug_assert_eq!(self.check(), Ok(()));
+        Ok(())
+    }
+    /// `standing_approval.revoke`. Its id is never given to another one.
+    pub fn revoke(&mut self, asked: &StandingApprovalRevoke) -> Result<(), Refusal> {
+        let at = self.approvals.iter().position(|there| there.id == asked.approval);
+        self.approvals.remove(at.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such approval."))?);
         Ok(())
     }
 
@@ -327,7 +328,7 @@ impl Policies {
                 return Err("a project is there twice, or for nothing");
             }
             for (j, change) in own.changes.iter().enumerate() {
-                if matches!(change, PolicyChange::Script(_) | PolicyChange::Follow(_) | PolicyChange::Approve(_) | PolicyChange::Revoke(_)) {
+                if matches!(change, PolicyChange::Script(_) | PolicyChange::Follow(_)) {
                     return Err("a project holds a change that isn't its own");
                 }
                 if own.changes[j + 1..].iter().any(|later| same_setting(change, later)) {

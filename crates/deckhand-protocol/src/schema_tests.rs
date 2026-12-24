@@ -160,7 +160,7 @@ impl Schema {
     fn example(&self, of: &Value, turn: usize, depth: usize) -> Value {
         let mut made = Value::Null;
         if let Some(name) = name_in(of) {
-            const RULES: [&str; 5] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal"];
+            const RULES: [&str; 6] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch"];
             let named = &self.whole["$defs"][name];
             let as_seen = named["type"] == "string" && named.get("enum").is_none() || depth > 12 || RULES.contains(&name) || name.ends_with("Id") || name.ends_with("Ref");
             made = match self.seen.get(name) {
@@ -400,6 +400,18 @@ fn a_record_is_strict_all_the_way_down() {
     let replied = json!({ "$ref": "#/$defs/Replied" });
     each().1.iter().for_each(|reply| check(&replied, write(reply), false, &|sent| json::parse::<Replied>(sent).is_ok()));
     assert!(checked.len() > 900, "{}", checked.len());
+}
+
+/// Whatever can end a document's last view takes the user's decisions, each for the revision they saw (§3.2).
+#[test]
+fn what_ends_a_document_names_what_was_agreed() {
+    let schema = schema(&[]);
+    let takes = |name: &&CommandName| {
+        let arguments = name_in(&schema.whole["commands"][name.as_str()]["arguments"]).unwrap();
+        schema.whole["$defs"][arguments]["properties"]["unsaved"].to_string().contains("#/$defs/DocDecision")
+    };
+    let taking: Vec<_> = CommandName::ALL.iter().filter(|name| takes(name)).map(|name| name.as_str()).collect();
+    assert_eq!(taking, ["worktree.remove", "session.close", "tab.close", "quit", "update.install", "file.open"]);
 }
 
 /// `JSON.parse` keeps every number we send. What somebody else wrote is a number of JavaScript's afterwards, whatever

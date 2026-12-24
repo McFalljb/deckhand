@@ -7,6 +7,7 @@
 //!   tests it has a `mended` in `sample.rs`.
 //! - `choice!` a word out of a few. `names!` the same with the words written out, and a list of them all.
 //! - `union!` one of several structs, told apart by the field in quotes.
+//! - `one_of!` one of several fields, each of its own type: exactly one of them is there.
 //!
 //! In a struct, what comes after the `;` may be left out.
 //!
@@ -107,13 +108,13 @@ macro_rules! a_struct {
 
 /// Read and written as its fields: see `json::Object`.
 macro_rules! by_fields {
-    ($name:ty) => {
-        impl serde::Serialize for $name {
+    ($name:ty $(, $t:ident: $bound:path)?) => {
+        impl$(<$t: $bound>)? serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
                 $crate::json::write_object(self, to)
             }
         }
-        impl<'de> serde::Deserialize<'de> for $name {
+        impl<'de $(, $t: $bound)?> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
                 $crate::json::read_object(from)
             }
@@ -227,4 +228,38 @@ macro_rules! union {
     )* };
 }
 
-pub(crate) use {a_struct, args, by_fields, by_words, checked, choice, delta, names, union, wire};
+macro_rules! one_of {
+    ($( $(#[$m:meta])* pub enum $name:ident { $( $(#[$vm:meta])* $v:ident($t:ty) = $s:tt ),* $(,)? } )*) => { $(
+        $(#[$m])*
+        #[derive(Debug, Clone, PartialEq)]
+        #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+        pub enum $name { $( $(#[$vm])* #[cfg_attr(feature = "export", serde(rename = $s))] $v($t) ),* }
+        impl $crate::json::Object for $name {
+            fn from_fields(mut fields: $crate::json::Fields) -> Result<Self, serde_json::Error> {
+                match fields.only_one_of(&[$( $s ),*])? {
+                    $( $s => fields.needed($s).map(Self::$v), )*
+                    other => unreachable!("{other} isn't one of them"),
+                }
+            }
+            fn put_fields<M: serde::ser::SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
+                match self { $( Self::$v(it) => to.serialize_entry($s, it) ),* }
+            }
+        }
+        $crate::macros::by_fields!($name);
+        impl $crate::id::HasIds for $name {
+            fn each_id(&mut self, see: $crate::id::SeeId<'_>) {
+                match self { $( Self::$v(it) => it.each_id(see) ),* }
+            }
+        }
+        #[cfg(test)]
+        impl $crate::sample::Sample for $name {
+            fn sample(from: &mut $crate::sample::Source) -> Self {
+                let makers: &[fn(&mut $crate::sample::Source) -> Self] =
+                    &[$( |from| Self::$v(<$t as $crate::sample::Sample>::sample(from)) ),*];
+                from.one_of(makers)(from)
+            }
+        }
+    )* };
+}
+
+pub(crate) use {a_struct, args, by_fields, by_words, checked, choice, delta, names, one_of, union, wire};

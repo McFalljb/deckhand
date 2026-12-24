@@ -255,7 +255,12 @@ fn v1() -> V1 {
     }
     of.entry(CommandName::AgentDismissBanner).or_default().push("claude_status_dismiss".into());
     // (part of moving an agent there, and a command of its own here)
-    of.entry(CommandName::AgentReceive).or_default().push("pi_handoff_part".into());
+    of.entry(CommandName::ConversationReceiveCopy).or_default().push("pi_handoff_part".into());
+    // (one command of v1's did two things, by an argument, and each is a command now)
+    for (name, old, part) in [(CommandName::LibraryInstructionApply, "instruction_plan", "instruction_plan{apply}"), (CommandName::AtlasDraft, "session_info", "session_info{to:agent}")] {
+        may.insert(part.into(), may[old].clone());
+        of.insert(name, vec![part.into()]);
+    }
     let (handlers, of_tabs) = handlers();
     let silent: Vec<_> = may.iter().filter(|(command, may)| may.contains(&Tab) && !of_tabs.contains(*command) && !command.contains('{')).map(|(command, _)| command.as_str()).collect();
     assert!(silent.is_empty(), "how far did a tab's agent get with these? {silent:?}");
@@ -418,6 +423,12 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("new", &[Here, Browser], "", "request.outcome", "§3.4: what became of one's own request"),
     ("new", &[Elsewhere, Atlas, Job, Tab, Script, Plugin], "@local", "request.outcome", "the same"),
     ("new", &[Atlas, Job, Tab], "@local", "ask_user", "§3.14 C"),
+    ("new", &[Atlas, Job, Tab], "@local", "agent.unwatch", "§3.14 D: v1's desk_watch, which was Pi's integration's own"),
+    ("new", &[Atlas], "atlas foreign muted started taken_over", "agent.watch", "the same: of the agents it may ask the status of"),
+    ("new", &[Job], "atlas foreign muted started taken_over @local", "agent.watch", "the same"),
+    ("new", &[Tab], "foreign muted started taken_over @own_session..linked_projects, atlas @local", "agent.watch", "the same"),
+    ("new", &[Here], "@local", "standing_approval.add standing_approval.revoke", "§3.13, 4: what agents are told that the user approves"),
+    ("new", &[Here], "@local", "plugin.approve_remote_panel plugin.revoke_remote_panel", "§3.10 E: v1 drew no panels of another machine's plugins"),
     ("new", &[Here, Atlas], "@local", "memory.pin", "§3.16 B: asks, except on Free"),
     ("new", &[Job, Tab], "@own_session..same_project", "memory.pin", "the same, and §3.16 C: for notes of its own project"),
     ("new", &[Here, Browser], "", "ask.answer confirm.accept doc.image", "the user's answers, and #633"),
@@ -427,7 +438,7 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Plugin], "@local", "agent.start", "the same: new_chat, which plugins had, and pi_tab_open, which they hadn't"),
     ("part", &[Here, Browser], "", "agent.send wait comment.add agent.held", "§3.7: the user had the one of v1's commands, and the other was an agent's mail or the core's own step"),
     ("part", &[Elsewhere], "@local", "agent.send wait comment.add agent.held", "the same"),
-    ("part", &[Here], "@local", "agent.install agent.move", "§3.7: v1's install_agy, for every harness; and pi_handoff, whose second half was the other core's"),
+    ("part", &[Here], "@local", "agent.install conversation.resume_copy", "§3.7: v1's install_agy, for every harness; and pi_handoff, whose second half was the other core's"),
     ("part", &[Browser], "", "memory.note", "§3.16 A: remember and memory_write, which they had, and memory_note, which they hadn't. It is one note"),
     ("part", &[Elsewhere], "@local", "memory.note", "the same"),
     ("part", &[Here], "@paired_machines", "memory.note", "the same"),
@@ -435,9 +446,9 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Browser], "guarded plain", "setting.set", "the same, and never notifications"),
     ("part", &[Elsewhere], "guarded plain @local", "setting.set", "the same"),
     ("part", &[Here], "guarded window @local", "agent.configure", "§3.7: the flags and the account, which v1's commands for the model didn't change"),
-    ("part", &[Elsewhere], "@local", "agent.restart file.reveal memory.search", "§3.7, §3.16 A: v1 let another machine do it by one of its commands, and not by the other"),
+    ("part", &[Elsewhere], "@local", "agent.restart file.reveal_outside memory.search", "§3.7, §3.16 A: v1 let another machine do it by one of its commands, and not by the other"),
     ("part", &[Here, Browser], "@paired_machines", "agent.restart memory.search", "the same, as this machine sees it"),
-    ("part", &[Here], "@paired_machines", "file.reveal", "the same"),
+    ("part", &[Here], "@paired_machines", "file.reveal_outside", "the same"),
     ("part", &[Tab], "started @own_session", "tab.close", "§3.7: app_close, for the app tabs it opened itself"),
     ("part", &[Atlas], "started taken_over, atlas foreign @paired_machines", "agent.send", "§3.7: peer_send, pi_tab_send and pi_prompt. On Strict each asks"),
     ("part", &[Job, Script, Plugin], "atlas foreign started taken_over @local", "agent.send", "the same"),
@@ -458,8 +469,8 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Job, Script, Plugin], "plain @local", "setting.set", "the same"),
     ("part", &[Atlas], "", "plugin.action", "§3.10 B: it runs as the plugin, whoever asks"),
     ("part", &[Job, Script, Plugin], "@local", "plugin.action", "the same"),
-    ("part", &[Atlas], "@paired_machines", "file.reveal memory.search", "§3.7, §3.16 A: it had one of the two from another machine"),
-    ("part", &[Job, Script], "@local", "file.reveal", "§3.7: reveal and reveal_in_finder"),
+    ("part", &[Atlas], "@paired_machines", "file.reveal_outside memory.search", "§3.7, §3.16 A: it had one of the two from another machine"),
+    ("part", &[Job, Script], "@local", "file.reveal_outside", "§3.7: reveal and reveal_in_finder"),
     ("part", &[Script, Plugin], "@local", "memory.search", "§3.16 A: a list without words is a search, too. What is found depends on the caller, as in v1"),
     ("part", &[Job, Tab], "@own_session..linked_projects", "memory.search", "the same"),
     ("part", &[Plugin], "@local", "memory.open doc.save doc.keep", "§3.7: v1 had an older and a newer command for each, and plugins had the older"),
@@ -470,8 +481,7 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Browser], "", "update.install", "§3.13: updating Deckhand is the trust root's"),
     ("less", &[Elsewhere], "@local", "update.install", "the same"),
     ("less", &[Here], "@paired_machines", "update.install", "the same: another machine is updated by machine.update"),
-    ("less", &[Browser], "@local", "worktree.remove", "it asked, and the window agreed. That one command isn't worth a rule of its own"),
-    ("less", &[Elsewhere], "@local", "agent.move", "§3.7: from the machine it leaves. The other core's part is agent.receive"),
+    ("less", &[Elsewhere], "@local", "conversation.resume_copy", "§3.7: from the machine it leaves. The other core's part is conversation.receive_copy"),
     ("less", &[Browser], "", "memory.sql", "§3.16 A: for the user at the window, and Atlas"),
     ("less", &[Elsewhere, Job, Script], "@local", "memory.sql", "the same"),
     ("less", &[Tab], "@own_session..linked_projects", "memory.sql", "the same"),
@@ -490,11 +500,11 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Script, Plugin], "taken_over @local", "tab.close session.close doc.reload", "the same"),
     ("less", &[Atlas], "muted other_account", "agent.send", "§3.13: a muted tab is left alone, and another account's agents aren't seen. v1 had this for mail, and not for pi_prompt"),
     ("less", &[Job, Script, Plugin], "muted other_account @local", "agent.send", "the same"),
-    ("less", &[Atlas], "other_account", "wait agent.status agent.rename agent.reload agent.restart", "the same"),
+    ("less", &[Atlas], "other_account", "wait agent.status conversation.rename agent.reload agent.restart", "the same"),
     ("less", &[Job, Script], "other_account @local", "wait agent.status", "the same"),
     ("less", &[Plugin], "other_account @local", "wait", "the same"),
     ("less", &[Tab], "other_account @local, foreign muted started taken_over @all_local", "wait", "the same, and §3.13: it sees agents as far as it reaches"),
-    ("less", &[Job, Script, Plugin], "other_account @local", "agent.rename", "the same"),
+    ("less", &[Job, Script, Plugin], "other_account @local", "conversation.rename", "the same"),
     ("less", &[Script, Plugin], "other_account @local", "agent.restart agent.reload", "the same"),
     ("less", &[Atlas], "atlas foreign muted other_account", "agent.stop", "§3.7: v1 only ended agents that an agent had started. For any other it asks, as closing its tab did"),
     ("less", &[Job, Script], "atlas foreign muted other_account @local", "agent.stop", "the same"),

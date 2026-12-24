@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agent::Confinement,
-    authority::{About, Agents, Asker, Asks, Effect, Is, Plugins, Row, Target, Verdict, decide, row, v1},
+    authority::{About, Agents, Asker, Asks, Effect, InBrowser, Is, Plugins, Row, Target, Verdict, decide, row, v1},
     caller::AgentRole,
     command::CommandName,
     plugin::PluginCapability,
@@ -57,9 +57,14 @@ fn scales() -> Value {
 }
 
 fn row_json(row: &Row) -> Value {
-    let users = [("here", row.users.here), ("browser", row.users.browser), ("elsewhere", row.users.elsewhere)];
+    let may = |may| if may { "allow" } else { "refuse" };
+    let browser = match row.users.browser {
+        InBrowser::Never => "refuse",
+        InBrowser::AsksHere => "ask",
+        InBrowser::May => "allow",
+    };
     json!({
-        "users": users.iter().filter(|(_, may)| *may).map(|(place, _)| place).collect::<Vec<_>>(),
+        "users": { "here": may(row.users.here), "browser": browser, "elsewhere": may(row.users.elsewhere) },
         "trust_root": row.trust_root,
         "about": row.about,
         "agents": match row.agents {

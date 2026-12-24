@@ -217,10 +217,15 @@ pub enum Report {
         agent: AgentId,
         title: Line,
     },
-    /// Its end can be known before its start is. The id is never used again, so it stays ended.
+    /// Its end can be known before its start is. It stays ended, whatever is still said of its start.
     ChildEnded {
         agent: AgentId,
         outcome: Outcome,
+    },
+    /// One that ended goes on, as the same agent (`agent.resume`). To be said before its program is started.
+    ChildGoesOn {
+        agent: AgentId,
+        title: Line,
     },
     /// It has to do without something, like a tool that isn't there.
     Warned(Line),
@@ -562,6 +567,13 @@ impl Facts {
                 Some(there) => there.row.title = title.clone(),
                 None => _ = self.begin(said, Name::Agent(*agent), TaskKind::Subagent, title.clone(), was, ids)?,
             },
+            Report::ChildGoesOn { agent, title } => {
+                let name = Name::Agent(*agent);
+                if self.find(&name).is_some_and(|there| there.row.ended.is_none()) {
+                    return Err(Odd::Started);
+                }
+                self.begin(said, name, TaskKind::Subagent, title.clone(), was, ids)?;
+            }
             Report::ChildEnded { agent, outcome } => {
                 let name = Name::Agent(*agent);
                 if self.find(&name).is_none() {

@@ -87,6 +87,7 @@ fn of_everything() -> Vec<Said> {
         hook("one is there", json!({ "fact": "task_began", "task": "e", "kind": "subagent", "title": "Explore", "agent_type": "Explore" })),
         core("a child starts", Report::ChildStarted { agent: agent(), title: Line::new("a child").unwrap() }),
         core("a child ends", Report::ChildEnded { agent: agent(), outcome: serde_json::from_value(json!({ "result": "done", "warnings": [] })).unwrap() }),
+        core("a child goes on", Report::ChildGoesOn { agent: agent(), title: Line::new("a child").unwrap() }),
         core("it ends", Report::Ended { exit: None }),
     ]);
     all
@@ -237,6 +238,22 @@ fn a_task_keeps_its_id_and_its_end_is_told_once() {
     assert_eq!(say(&mut activity, &mut ids, 7, ends), Ok(one(1)));
     assert_eq!(say(&mut activity, &mut ids, 7, ends), Ok(vec![]), "it came twice");
     assert_eq!(say(&mut activity, &mut ids, 9, ends_badly), Err(Odd::Ended));
+
+    // A child that is lost was lost once. If it goes on, it is waited for again, and ends again.
+    let agent = "agt_2".parse().unwrap();
+    let title = || Line::new("a child").unwrap();
+    let child_ends = |outcome: Value| core("a child ends", Report::ChildEnded { agent, outcome: serde_json::from_value(outcome).unwrap() });
+    let (lost, done) = (child_ends(json!({ "result": "lost" })), child_ends(json!({ "result": "done", "warnings": [] })));
+    let goes_on = core("it goes on", Report::ChildGoesOn { agent, title: title() });
+    let gone = say(&mut activity, &mut ids, 9, &lost).unwrap();
+    assert_eq!((gone.len(), say(&mut activity, &mut ids, 9, &lost)), (1, Err(Odd::Ended)));
+    let before: Vec<_> = activity.held().collect();
+    assert_eq!(say(&mut activity, &mut ids, 9, &goes_on), Ok(vec![]));
+    let again: Vec<_> = activity.held().filter(|task| !before.contains(task)).collect();
+    assert_eq!((again.len(), say(&mut activity, &mut ids, 9, &goes_on)), (1, Err(Odd::Started)));
+    assert!(!gone.contains(&again[0]));
+    assert_eq!(say(&mut activity, &mut ids, 9, &core("its start", Report::ChildStarted { agent, title: title() })), Ok(vec![]));
+    assert_eq!(say(&mut activity, &mut ids, 9, &done), Ok(again));
 
     // Too many have overtaken this one.
     for i in 10..10 + OVERTAKEN_MAX {

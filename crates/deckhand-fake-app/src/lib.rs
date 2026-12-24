@@ -6,12 +6,20 @@
 
 mod engine;
 mod flags;
+#[cfg(target_os = "macos")]
+mod frames;
 mod game;
 mod link;
 
 pub use engine::{Open, Screen, Size, Stats, run};
 pub use game::Thing;
 pub use link::LINE_BYTES_MAX;
+
+/// The window's surfaces, on a system that has them.
+#[cfg(target_os = "macos")]
+pub const SURFACES: Option<Open> = Some(frames::open);
+#[cfg(not(target_os = "macos"))]
+pub const SURFACES: Option<Open> = None;
 
 use std::fmt::Display;
 use std::io::Write;

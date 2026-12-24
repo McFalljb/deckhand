@@ -1,5 +1,8 @@
 package fake_app
 
+// v1's, for the scenes, which start the current window with v1's core: until W6-D (docs/plans/rust-core-rewrite.md).
+// v2's, which the window's own tests start, is crates/deckhand-fake-app.
+//
 // A stand-in for an engine in a Deckhand app tab (docs/ENGINE-BRIDGE.md §7,
 // step 1 part): the NDJSON hello on DECKHAND_SOCKET, the Mach frame channel
 // (src/native/frames_macos.m's connect half), a loop (60 Hz, or --fps) that draws a

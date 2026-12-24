@@ -30,6 +30,9 @@ const TOKEN: &str = "the token of this start";
 const KEY: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const TAB: u64 = 9;
 const SOON: Duration = Duration::from_secs(20);
+/// No link of a test is used for longer. An engine that never answers still sends its events, so that waiting for the next line
+/// would never end.
+const LONGEST: Duration = Duration::from_secs(60);
 
 // ---- a screen of paper
 
@@ -146,7 +149,7 @@ impl Core {
         let FirstMessage::Hello { hello, .. } = read_hello(hello.trim_ascii_end()) else { panic!("{}", String::from_utf8_lossy(&hello)) };
         let Client::App(app) = hello.client else { panic!("{:?}", hello.client) };
         assert_eq!((app.token.reveal(), hello.protocol), (TOKEN, PROTOCOL));
-        Link { lines: BufReader::new(socket.try_clone().unwrap()), socket, calls: 0 }
+        Link { lines: BufReader::new(socket.try_clone().unwrap()), socket, calls: 0, end: Instant::now() + LONGEST }
     }
 
     /// An engine that draws on paper, let in.
@@ -213,6 +216,7 @@ struct Link {
     socket: UnixStream,
     lines: BufReader<UnixStream>,
     calls: u32,
+    end: Instant,
 }
 
 impl Link {
@@ -225,6 +229,7 @@ impl Link {
 
     /// The next line, which has to be whole and JSON. None: the engine has closed.
     fn next(&mut self) -> Option<Value> {
+        assert!(Instant::now() < self.end, "what the test waits for never comes");
         let mut line = String::new();
         match self.lines.read_line(&mut line) {
             Ok(0) => None,
@@ -494,7 +499,9 @@ fn a_line_too_long_ends_it() {
     assert!(engine.runs());
     let _ = link.socket.write_all(line(LINE_BYTES_MAX + 1).as_bytes());
     engine.ended(1, "a line of more than");
-    assert_eq!(link.next(), None);
+    while let Some(line) = link.next() {
+        assert_eq!(line["event"], "tab.log", "it answers nothing more");
+    }
 }
 
 /// Events come from one thread and answers from another, as fast as they can.
@@ -699,6 +706,13 @@ fn once_is_once_however_many_try() {
         (exited.len() + all.iter().filter(|engine| engine.has_said("paper: {")).count() == all.len()).then_some(exited)
     });
     assert_eq!(exited.iter().map(|status| status.code()).collect::<Vec<_>>(), [Some(75)]);
+
+    // (whoever looks first and makes the file then sees nothing at the end of such a link, and makes one)
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("nowhere", &file).unwrap();
+    let (engine, mut link) = core.plays(&flags);
+    engine.draws(1);
+    link.call("tab.ping", "");
 
     // for each of the three, and with the file there from the start none of them happens
     for fault in ["--crash-after 1", "--hang-after 1", "--exit 1"] {

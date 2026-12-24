@@ -1,8 +1,12 @@
-//! App tabs against the real fake app (tests/fake-app, `./build.sh fake-app`): spawned as a child,
-//! drawing on the GPU into rings this process shares over Mach, shown in a headless window.
+//! App tabs against a real app (crates/deckhand-fake-app): spawned as a child, drawing on the GPU into
+//! rings this process shares over Mach, shown in a headless window.
 //!
-//! [`Desk`] stands in for the core: its socket, the app's token and hello, and the messages both
-//! ways, all through `CoreMsg::parse` and the texts the window really sends.
+//! `python3 tests/window.py deckhand-app-tab` builds the app and says where it is in DECKHAND_FAKE_APP
+//! ([`fake_app`]).
+//!
+//! [`Desk`] stands in for the core: its socket, the app's token and hello, and the messages both ways.
+//! To the app it speaks v2's (deckhand-protocol), to the window still v1's: all through
+//! `CoreMsg::parse` and the texts the window really sends.
 #![cfg(target_os = "macos")]
 
 use std::cell::RefCell;
@@ -11,11 +15,18 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use deckhand_app_tab::{AppLink, AppStatus, AppTabEvent, AppTabView, AppTabs, AppTabsOptions};
+use deckhand_protocol::caller::Caller;
+use deckhand_protocol::hello::{AppHello, Client, CoreInfo, FirstMessage, Hello, Welcome, read_hello, write_hello};
+use deckhand_protocol::id::{MachineId, StoreEpoch, TabId};
+use deckhand_protocol::message::{self, AppDoor, CoreMessage};
+use deckhand_protocol::number::Count;
+use deckhand_protocol::text::{Line, Secret, Sha256};
+use deckhand_protocol::version::PROTOCOL;
 use deckhand_surfaces::{FrameService, testing};
 use deckhand_wire::CoreMsg;
 use gpui_kit::prelude::*;
@@ -26,6 +37,7 @@ use gpui_kit::{
 use gpui_platform_apple::deckhand_metal::{metal_handles, take_bgra_surface_iosurface_id};
 use image::RgbaImage;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 static GPU: Mutex<()> = Mutex::new(());
 
@@ -36,9 +48,24 @@ const COIN: [u8; 3] = [0xF0, 0xD0, 0x20];
 /// The bar over the top of the frame, when there is one.
 const BAR: u32 = 32;
 
-fn fake_app() -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../build/fake-app");
-    path.canonicalize().expect("these tests drive build/fake-app: run ./build.sh fake-app first")
+const FAKE_APP: &str = "crates/deckhand-fake-app";
+
+/// The app these tests start: DECKHAND_FAKE_APP, from the repository's root if it is relative. There is
+/// no other, so that nobody tests yesterday's.
+///
+/// Its path and SHA-256 are in the output of every run, also when all passes: libtest keeps back only
+/// what `print!` and its like write, and this goes to stderr itself.
+fn fake_app() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| {
+        let how = format!("(python3 tests/window.py deckhand-app-tab builds {FAKE_APP} and says it; by hand: cargo build -p deckhand-fake-app, and target/debug/deckhand-fake-app)");
+        let said = std::env::var_os("DECKHAND_FAKE_APP").unwrap_or_else(|| panic!("DECKHAND_FAKE_APP doesn't say which app these tests start {how}"));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(said);
+        let program = std::fs::read(&path).unwrap_or_else(|why| panic!("DECKHAND_FAKE_APP, {}: {why} {how}", path.display()));
+        let path = path.canonicalize().unwrap();
+        writeln!(std::io::stderr(), "the fake app: {} sha256 {}", path.display(), Sha256(sha2::Sha256::digest(&program).into())).unwrap();
+        path
+    });
+    &PATH
 }
 
 /// The window: the shown tab fills a box whose size a test sets.
@@ -69,7 +96,8 @@ impl AppLink for Link {
 
 /// By connection, in the order they came.
 enum FromApp {
-    Line(usize, UnixStream, String),
+    Hello(usize, UnixStream, String),
+    Line(String),
     Closed(usize),
 }
 
@@ -115,8 +143,10 @@ impl Desk {
             for (n, stream) in listener.incoming().map_while(Result::ok).enumerate() {
                 let to_desk = to_desk.clone();
                 std::thread::spawn(move || {
-                    for line in BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok) {
-                        if to_desk.send(FromApp::Line(n, stream.try_clone().unwrap(), line)).is_err() {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                    let hello = lines.next().map(|line| FromApp::Hello(n, stream, line));
+                    for said in hello.into_iter().chain(lines.map(FromApp::Line)) {
+                        if to_desk.send(said).is_err() {
                             return;
                         }
                     }
@@ -212,7 +242,8 @@ impl Desk {
         while let Ok(from_app) = self.from_apps.try_recv() {
             match from_app {
                 FromApp::Closed(n) => drop(self.app.take_if(|(app, _)| *app == n)),
-                FromApp::Line(n, stream, line) => self.app_said(n, stream, &line),
+                FromApp::Hello(n, stream, line) => self.app_came(n, stream, &line),
+                FromApp::Line(line) => self.app_said(&line),
             }
         }
         let connected = self.app.is_some();
@@ -225,17 +256,27 @@ impl Desk {
         self.pids.extend(pid.filter(|pid| !self.pids.contains(pid)));
     }
 
-    fn app_said(&mut self, n: usize, mut stream: UnixStream, line: &str) {
+    fn app_came(&mut self, n: usize, mut stream: UnixStream, line: &str) {
+        let hello = match read_hello(line.as_bytes()) {
+            FirstMessage::Hello { hello, .. } => hello,
+            FirstMessage::Refuse(refused) => panic!("{} is no app of this Deckhand's. Its hello was refused: {}", fake_app().display(), refused.refusal.message()),
+        };
+        let Client::App(AppHello { token }) = hello.client else { panic!("{:?} instead of an app", hello.client) };
+        assert_eq!(Some(token.reveal()), self.token.take().as_deref(), "the token is good once");
+        let service = self.service.borrow().clone().expect("the frame service was told before the token was asked for");
+        let word = |word: &str| Line::new(word).unwrap();
+        let machine = MachineId([1; 8]);
+        let core = CoreInfo { machine, name: word("desk"), epoch: "1".parse().unwrap(), os: word("macos"), arch: word("arm64"), managed: false, version: None, runs_without_login: None };
+        let door = AppDoor { service: word(&service.name), key: Secret::new(&*self.keys[&TAB]), device: Count::new(service.device).unwrap(), fps: 120, scale: 1.0 };
+        let caller = Caller::App { tab: TabId::here(TAB) };
+        let welcome = Welcome { protocol: PROTOCOL.speaks, core, store_epoch: StoreEpoch(1), caller, commands: vec![], answers_from: None, door: Some(door) };
+        stream.write_all(&[&message::write(&CoreMessage::Welcome(welcome))[..], b"\n"].concat()).unwrap();
+        self.app = Some((n, stream));
+    }
+
+    fn app_said(&mut self, line: &str) {
         let message: Value = serde_json::from_str(line).unwrap();
         match message["type"].as_str().unwrap() {
-            "hello" => {
-                assert_eq!(message["token"].as_str(), self.token.take().as_deref(), "the token is good once");
-                let service = self.service.borrow().clone().expect("the frame service was told before the token was asked for");
-                let key = &self.keys[&TAB];
-                let reply = json!({"id":message["id"],"v":1,"type":"result","result":{"ok":true,"data":{"v":1,"tab_id":TAB,"frames":{"service":service.name,"key":key,"device":service.device},"display":{"fps":120,"scale":1}}}});
-                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
-                self.app = Some((n, stream));
-            }
             "result" => {
                 let r = &message["result"];
                 let mut rest = r.as_object().unwrap().clone();
@@ -910,8 +951,8 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
     desk.show(true);
     desk.until("its token", |desk| desk.token.is_some() && !desk.pids.is_empty());
     let mut socket = UnixStream::connect(&desk.socket).unwrap();
-    let hello = json!({"id":"1","v":1,"type":"hello","token":desk.token,"app":"silent"});
-    socket.write_all(format!("{hello}\n").as_bytes()).unwrap();
+    let client = Client::App(AppHello { token: Secret::new(desk.token.clone().unwrap()) });
+    socket.write_all(&[&write_hello(&Hello { protocol: PROTOCOL, client, version: None, resume: None })[..], b"\n"].concat()).unwrap();
     desk.until("the hello", |desk| desk.app.is_some());
     let service = std::ffi::CString::new(desk.service.borrow().as_ref().unwrap().name.clone()).unwrap();
     let key: Vec<u8> = desk.keys[&TAB].as_bytes().chunks(2).map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap()).collect();

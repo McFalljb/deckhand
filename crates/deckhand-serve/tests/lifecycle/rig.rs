@@ -126,7 +126,12 @@ impl Rig {
     pub fn launch(&self) -> Result<String, String> {
         let done = self.ask(&self.cores().program(places::CURRENT, places::CORE), &["launch"]);
         let text = |bytes| String::from_utf8(bytes).unwrap();
-        if done.status.success() { Ok(text(done.stdout)) } else { Err(text(done.stderr)) }
+        if done.status.success() {
+            return Ok(text(done.stdout));
+        }
+        let why = text(done.stderr);
+        assert!(!why.is_empty(), "it says why it fails: {}, after {:?}", done.status, text(done.stdout));
+        Err(why)
     }
 
     // ---- what is there

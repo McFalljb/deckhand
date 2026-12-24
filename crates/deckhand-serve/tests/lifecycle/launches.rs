@@ -26,6 +26,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("whoever_had_the_lock_can_be_gone_by_now", whoever_had_the_lock_can_be_gone_by_now),
     ("what_keeps_a_launcher_from_its_lock_is_told_as_it_is", what_keeps_a_launcher_from_its_lock_is_told_as_it_is),
     ("a_log_that_cannot_be_written_is_told", a_log_that_cannot_be_written_is_told),
+    ("a_launch_goes_on_when_nobody_listens_to_it", a_launch_goes_on_when_nobody_listens_to_it),
     ("without_an_account_nothing_is_guessed", without_an_account_nothing_is_guessed),
     ("who_is_from_a_login_that_has_ended_is_replaced", who_is_from_a_login_that_has_ended_is_replaced),
     ("the_first_version_of_deckhand_stays_as_it_is", the_first_version_of_deckhand_stays_as_it_is),
@@ -322,6 +323,18 @@ fn a_log_that_cannot_be_written_is_told() {
     assert!(rig.launch().unwrap_err().contains("nobody else can enter"));
     fs::set_permissions(&place, PermissionsExt::from_mode(0o700)).unwrap();
     rig.launch().unwrap();
+    rig.check_one_of_each();
+}
+
+/// The window that asked for it is gone, say. Its first word is about the holder, and without a core that is of no use.
+fn a_launch_goes_on_when_nobody_listens_to_it() {
+    let rig = Rig::new();
+    rig.install(&rig.package("one"));
+    let (listens, says) = std::io::pipe().unwrap();
+    drop(listens);
+    let mut command = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]);
+    let done = command.stdout(says).status().unwrap();
+    assert!(done.success(), "{done}");
     rig.check_one_of_each();
 }
 

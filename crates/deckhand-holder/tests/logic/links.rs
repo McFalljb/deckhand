@@ -60,14 +60,16 @@ fn who_never_said_hello_is_closed_unread() {
     t.settle();
     let new = t.connect();
     t.say(new, &hello(SPOKEN));
-    // all of its words are there now, but it is older than the one that says HELLO first
+    // all of its words are there now, but the newer one is heard first
     let mut rest = frame(&hello(SPOKEN)).split_off(10);
     rest.extend(frame(&input(1, 0, b"stranger")));
-    t.settle();
-    assert!(!t.is_open(stranger));
     t.raw(stranger, &rest, None);
+    t.turn_on(Source::Listener);
+    t.turn_on(Source::Link(new));
+    assert!(!t.is_open(stranger));
     t.settle();
     assert_eq!(t.kid(1).got, b"");
+    assert!(t.hear(stranger).is_empty(), "nor is it answered");
     assert!(t.is_open(new));
 }
 

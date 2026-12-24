@@ -12,7 +12,6 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 const KEPT: usize = 128 * 1024;
 
 /// The message that is being read. `D`: a descriptor, closed by dropping it.
-#[derive(Debug)]
 pub struct Incoming<D = OwnedFd> {
     /// `[..end]` has come.
     bytes: Vec<u8>,
@@ -97,6 +96,18 @@ impl<D> Incoming<D> {
     /// Something came that isn't a whole message. At the end of a link, that was cut off.
     pub fn is_partial(&self) -> bool {
         self.end > 0
+    }
+
+    /// All its memory, messages that were taken already too: for whoever has to wipe a secret.
+    pub fn memory(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+}
+
+/// Only what has come of the message that is being read, and not what is left of the last one.
+impl<D: std::fmt::Debug> std::fmt::Debug for Incoming<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Incoming").field("came", &&self.bytes[..self.end]).field("awaited", &self.awaited).field("descriptor", &self.descriptor).finish_non_exhaustive()
     }
 }
 

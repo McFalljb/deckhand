@@ -29,7 +29,7 @@ pub enum Code {
     /// It can't be read, or is of a type this holder doesn't know.
     Message,
     NoChild,
-    /// A kind of child it doesn't know, or doesn't start.
+    /// A kind of child it doesn't know or doesn't start, or one that has no such thing: only a terminal has a size.
     Kind,
     /// A limit on the child that it doesn't know.
     Confinement,
@@ -207,7 +207,8 @@ pub enum ToHolder<'a> {
         signal: u8,
         whom: Whom,
     },
-    /// Kills it if it runs, drops everything of it, and forgets it once it is reaped. Nobody hears of it again.
+    /// Kills it if it runs, drops everything of it, and forgets it once it is reaped. Nobody hears of it again. A
+    /// terminal is hung up first, so that a shell can end its jobs, and killed if it still runs after that.
     Release {
         key: ChildKey,
     },

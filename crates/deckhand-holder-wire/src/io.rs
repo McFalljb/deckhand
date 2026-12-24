@@ -41,7 +41,8 @@ pub enum Source {
     Input(ChildKey),
     Output(ChildKey),
     Errors(ChildKey),
-    /// Some child may have ended: [`Children::ended`] says which. Always of interest.
+    /// Some child may have ended: [`Children::ended`] says which. Always of interest, and ready again as long as
+    /// `ended` has one to name.
     Ends,
 }
 
@@ -114,7 +115,8 @@ pub enum Started {
     /// The program doesn't run yet.
     Waiting,
     Running(Program),
-    /// It never ran, and nothing of it is left.
+    /// It never ran, and nothing of it is left: it was reaped, all of its descriptors are closed and its name is
+    /// forgotten. Nothing more is asked about it.
     Failed {
         step: Step,
         errno: i32,
@@ -132,25 +134,29 @@ pub struct Exit {
 pub trait Children {
     /// Begins to start it. Never waits for it: a folder on a dead network could take for ever.
     fn start(&mut self, key: ChildKey, launch: &Launch);
-    /// How the start went.
+    /// How the start went. One that ran and has ended meanwhile is still `Running` here, and `ended` names it.
     fn started(&mut self, key: ChildKey) -> Started;
 
     fn write_input(&mut self, key: ChildKey, bytes: &[u8]) -> Write;
-    /// The child reads the end. A terminal has no such end; there it does nothing.
+    /// The child reads the end. Never asked of a terminal, whose input has no such end.
     fn close_input(&mut self, key: ChildKey);
     fn read_output(&mut self, key: ChildKey, into: &mut [u8]) -> Read;
     fn read_errors(&mut self, key: ChildKey, into: &mut [u8]) -> Read;
-    /// How many bytes of output wait to be read. Asked when it ended: up to there the output is its own.
+    /// How many bytes of output wait to be read. Asked once, right after `ended` named it: up to there the output is its
+    /// own, and nothing after it is read.
     fn output_waiting(&mut self, key: ChildKey) -> usize;
 
     fn resize(&mut self, key: ChildKey, size: Size);
     /// `started`: what it was started as, which the holder keeps, through upgrades too. It is compared with what runs now.
     fn front(&mut self, key: ChildKey, started: Program) -> Front;
-    /// Reaches only a process that is still this child's, never one that got its number since.
-    fn signal(&mut self, key: ChildKey, signal: u8, whom: Whom);
-    /// Whether its first process has ended, and how; it is reaped by that. Says so once. In doubt it still runs.
-    fn ended(&mut self, key: ChildKey) -> Option<Exit>;
-    /// Closes its input and output. A terminal's programs are hung up by that.
+    /// Reaches only a process that is still this child's, never one that got its number since. `false`: this system has
+    /// no such signal.
+    fn signal(&mut self, key: ChildKey, signal: u8, whom: Whom) -> bool;
+    /// The next child whose first process has ended, and how; it is reaped by that. Each is named once, and only when all
+    /// that it wrote itself can be read (`output_waiting`): a terminal may pass that on a moment late. `None`: no more
+    /// just now. In doubt it still runs.
+    fn ended(&mut self) -> Option<(ChildKey, Exit)>;
+    /// Closes its input, output and errors. A terminal's programs are hung up by that.
     fn close(&mut self, key: ChildKey);
     /// Forgets it, after it was closed and has ended.
     fn forget(&mut self, key: ChildKey);

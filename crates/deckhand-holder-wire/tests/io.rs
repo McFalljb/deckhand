@@ -178,11 +178,12 @@ impl Children for Scripted {
         let same_program = started.file.is_some_and(|f| f.inode == self.agents[&key].runs);
         Front { same_program, ..Default::default() }
     }
-    fn signal(&mut self, key: ChildKey, signal: u8, _: Whom) {
+    fn signal(&mut self, key: ChildKey, signal: u8, _: Whom) -> bool {
         self.agents.get_mut(&key).unwrap().signals.push(signal);
+        true
     }
-    fn ended(&mut self, key: ChildKey) -> Option<Exit> {
-        self.agents[&key].exit
+    fn ended(&mut self) -> Option<(ChildKey, Exit)> {
+        None
     }
     fn close(&mut self, _: ChildKey) {}
     fn forget(&mut self, key: ChildKey) {
@@ -339,7 +340,7 @@ impl<Io: HolderIo> Loop<Io> {
                 Upgraded::Replaced => return true,
                 Upgraded::Refused(Fault(code, text)) => ToCore::Refused { key: None, code, wire: WIRE.newest, text }.put(&mut self.out).unwrap(),
             },
-            ToHolder::Release { key } => io.signal(key, 9, Whom::Group),
+            ToHolder::Release { key } => assert!(io.signal(key, 9, Whom::Group)),
             other => panic!("{other:?}"),
         }
         false

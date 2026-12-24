@@ -130,6 +130,12 @@ fn a_mistake_is_named() {
         let both = why(typed(line));
         assert!(both.contains("doesn't go with `"), "{line}: {both}");
     }
+    // Nor does a list go with what goes into its items, or a place with an agent that has one.
+    for (line, one, other) in [("library tool-activate skill:review on --default --choices '[]'", "choices", "tool"), ("agent resume agt_5 --session ses_3", "session", "agent")] {
+        assert_eq!(why(typed(line)), format!("`{one}` doesn't go with `{other}`. Give one of them."), "{line}");
+    }
+    assert!(why(typed("library tool-activate skill:review --default")).contains("`set`"));
+    assert!(why(typed("skill scope deploy")).starts_with("Say one of these: "));
     // Of a choice, one has to be there. It names them all.
     let none = why(typed("browser wait tab_7"));
     assert!(none.starts_with("Say one of these: ") && none.contains("`selector`"), "{none}");
@@ -161,6 +167,23 @@ fn what_a_value_can_look_like() {
     // Pages scroll by fractions, too.
     assert_eq!(sent(typed("browser scroll tab_7 --dy 12.5"))["dy"], 12.5);
     assert_eq!(sent(called(CommandName::BrowserScroll, json!({ "tab": "tab_7", "dx": -0.25 })))["dx"], -0.25);
+    // Several choices in several places, in one go. One of them is as simple as before.
+    let choices = r#"[{"tool":"skill:review","set":"on","place":{"default":true}},{"tool":"skill:review","set":"off","place":{"project":"prj_3"}}]"#;
+    assert_eq!(sent(typed(&format!("library tool-activate --choices '{choices}'")))["choices"], serde_json::from_str::<Value>(choices).unwrap());
+    let one = json!([{ "tool": "skill:review", "set": "on", "place": { "default": true } }]);
+    assert_eq!(sent(typed("library tool-activate skill:review on --default"))["choices"], one);
+    // One of a skill's two settings by itself, and the other stays as it is.
+    assert_eq!(sent(typed("skill scope deploy --atlas-may-change=false")), json!({ "type": "skill.scope", "skill": "deploy", "atlas_may_change": false }));
+    assert_eq!(sent(typed("browser tabs --all"))["which"], json!({ "all": true }));
+    assert_eq!(sent(typed("browser tabs")), json!({ "type": "browser.tabs" }));
+    // What isn't said is left to the core, and how many a list has is said as it was promised.
+    assert_eq!(sent(typed("agent watch tab_7")), json!({ "type": "agent.watch", "agent": "tab_7" }));
+    assert_eq!(sent(typed("job runs nightly"))["limit"], 10);
+    // An agent that has ended, or a conversation.
+    let resumed = sent(typed("agent resume agt_5 'Now repair it.' --model gpt-6"));
+    assert_eq!(resumed, json!({ "type": "agent.resume", "what": { "kind": "agent", "agent": "agt_5" }, "prompt": "Now repair it.", "model": "gpt-6" }));
+    let old = sent(typed("agent resume --conversation conv_0199ab --session ses_3"));
+    assert_eq!(old["what"], json!({ "kind": "conversation", "conversation": "conv_0199ab", "session": "ses_3" }));
     // A text that begins like a flag.
     assert_eq!(sent(typed("skill write update deploy --body=--locked"))["body"], "--locked");
     // Each of several is an item of the list, whether it can be there more than once or not.

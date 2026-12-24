@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use deckhand_protocol::{
-    agent::{News, NewsItem, TaskRow, WaitFor},
-    command::agents::WaitReply,
+    agent::{News, NewsItem, TaskRow, WaitFor, WatchedFor},
+    command::agents::{AgentWatch, WaitReply},
     error::{ErrorCode, Refusal},
     id::RequestId,
     news::{Closed, LAST_MAX, NeverGiven, Queue},
@@ -295,10 +295,15 @@ fn a_wait_is_ended_by_what_it_is_for() {
         item(news)
     };
     let agent = |agent: &str| item(json!({ "kind": "agent", "agent": agent, "title": "a", "activity": { "state": "idle" } }));
+    let watch = |what: Value| item(json!({ "kind": "watch", "what": what, "title": "a" }));
     let who = |_| Some("agt_2".parse().unwrap());
     for (wait, ends, doesnt) in [
         (wait(json!({ "kind": "task", "task": "task_1" })), vec![task("task", "task_1"), task("stalled", "task_1")], vec![task("task", "task_2"), agent("agt_2"), time()]),
-        (wait(json!({ "kind": "agent", "agent": "tab_7" })), vec![agent("agt_2"), item(json!({ "kind": "watch", "agent": "agt_2", "title": "a" }))], vec![agent("agt_3"), mail(false)]),
+        (
+            wait(json!({ "kind": "agent", "agent": "tab_7" })),
+            vec![agent("agt_2"), watch(json!({ "agent": "agt_2" })), watch(json!({ "tab": "tab_7" }))],
+            vec![agent("agt_3"), watch(json!({ "agent": "agt_3" })), watch(json!({ "tab": "tab_8" })), mail(false)],
+        ),
         (
             wait(json!({ "kind": "reply", "mail": "mail_1" })),
             vec![item(json!({ "kind": "reply", "mail": "mail_1", "from": "agt_2", "text": "a" }))],
@@ -309,4 +314,24 @@ fn a_wait_is_ended_by_what_it_is_for() {
         assert!(ends.iter().all(|news| wait.is_ended_by(news, who)), "{wait:?}");
         assert!(!doesnt.iter().any(|news| wait.is_ended_by(news, who)), "{wait:?}");
     }
+}
+
+/// Atlas follows a shell's tab, too: that it ended is all that can be told of it, and nobody waits for what can't come.
+#[test]
+fn a_tab_without_an_agent_is_watched_for_its_end() {
+    let watch = |on: Value| {
+        let mut watch = json!({ "agent": "tab_7" });
+        if !on.is_null() {
+            watch["on"] = on;
+        }
+        serde_json::from_value::<AgentWatch>(watch).unwrap()
+    };
+    let wishes = |on: Value, agent: bool| watch(on).wishes(agent).map(Vec::from).map_err(|refusal| refusal.message().to_string());
+    assert_eq!(wishes(Value::Null, true).unwrap(), WatchedFor::ALL);
+    assert_eq!(wishes(json!(["finished"]), true).unwrap(), [WatchedFor::Finished]);
+    for on in [Value::Null, json!(["exited"])] {
+        assert_eq!(wishes(on, false).unwrap(), [WatchedFor::Exited]);
+    }
+    let refused = wishes(json!(["exited", "needs_user"]), false).unwrap_err();
+    assert_eq!(refused, "There is no agent in this tab, so it can't be watched for \"needs_user\". It can be watched for [\"exited\"].");
 }

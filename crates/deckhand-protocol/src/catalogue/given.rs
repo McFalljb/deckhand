@@ -282,10 +282,11 @@ fn object_of(arg: &Arg) -> &'static str {
     arg.into.rsplit_once('.').map_or("", |(object, _)| object)
 }
 /// Whether only one of these can be given: one says of which kind something is and nothing else, like `unset`, and the other
-/// has a kind of its own, like `model`.
+/// has a kind of its own, like `model`. Or one is a whole list, and the other goes into its items.
 pub(crate) fn exclude(one: &Arg, other: &Arg) -> bool {
-    let is_kind_of = |kind: &Arg, of: &Arg| of.beside.is_some_and(|(key, _)| kind.into.rsplit('.').next() == Some(key));
-    object_of(one) == object_of(other) && one.name != other.name && (is_kind_of(one, other) || is_kind_of(other, one))
+    let is_kind_of = |kind: &Arg, of: &Arg| object_of(kind) == object_of(of) && kind.name != of.name && of.beside.is_some_and(|(key, _)| kind.into.rsplit('.').next() == Some(key));
+    let is_list_of = |list: &Arg, item: &Arg| item.into.strip_prefix(list.into).is_some_and(|rest| rest.starts_with("[]"));
+    is_kind_of(one, other) || is_kind_of(other, one) || is_list_of(one, other) || is_list_of(other, one)
 }
 
 /// The command while it is put together.

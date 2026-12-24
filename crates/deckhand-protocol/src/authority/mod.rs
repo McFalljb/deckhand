@@ -68,7 +68,7 @@ choice! {
         Shared,
         LibraryItem,
         Agent,
-        /// One that is to be started.
+        /// One that is to be started, or to go on.
         NewAgent,
         /// A job as it is.
         Job,
@@ -168,7 +168,8 @@ impl Row {
             || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
     }
 
-    /// Whether it changes something that is still there when the agent is gone. Nobody who may only read does.
+    /// Whether it changes something that is still there when the agent is gone. Nobody who may only read does, but for what
+    /// is their own (`Agents::Itself`): which of their mail counts as read.
     pub const fn lasts(&self) -> bool {
         use Act::*;
         matches!(self.effect, Effect::Lasts | Effect::Files) || matches!(self.act, Some(Delete | WriteFiles | WriteLibrary | WriteNote | CurateNotes | WriteSkill | Customise | ChangeSettings))
@@ -269,9 +270,11 @@ pub enum Is {
         other_account: bool,
         atlas: bool,
     },
-    /// `beside`: in a tab or session of its own, not as a subagent of the caller.
+    /// `beside`: in a tab or session of its own, not as a subagent of the caller. `started`: one that the caller started
+    /// before and that ended, to go on with.
     NewAgent {
         beside: bool,
+        started: bool,
     },
     Job,
     /// `beyond_author`: it has a script, `script_env` or `access: full`, before or after the change.
@@ -330,7 +333,7 @@ impl Is {
             About::Shared => Self::Shared,
             About::LibraryItem => Self::LibraryItem { granted: true },
             About::Agent => Self::Agent { started: true, taken_over: false, muted: false, other_account: false, atlas: false },
-            About::NewAgent => Self::NewAgent { beside: false },
+            About::NewAgent => Self::NewAgent { beside: false, started: true },
             About::Job => Self::Job,
             About::JobText => Self::JobText { beyond_author: false },
             About::App => Self::App { listed: true },
@@ -340,7 +343,7 @@ impl Is {
         }
     }
     const fn started(&self) -> bool {
-        matches!(self, Self::Thing { started: true, .. } | Self::Agent { started: true, .. })
+        matches!(self, Self::Thing { started: true, .. } | Self::Agent { started: true, .. } | Self::NewAgent { started: true, .. })
     }
     /// Whether only this machine's window may, among the user's places.
     const fn at_the_window(&self) -> bool {
@@ -496,7 +499,7 @@ fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(
     if !fits {
         return Err(users_only("This agent is confined, and this would get past that."));
     }
-    if target.is == (Is::NewAgent { beside: true }) && !rights.opens_tabs {
+    if matches!(target.is, Is::NewAgent { beside: true, .. }) && !rights.opens_tabs {
         return Err(users_only("An agent that another one opened can't open more tabs."));
     }
     Ok(())

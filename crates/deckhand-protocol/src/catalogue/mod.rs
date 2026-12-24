@@ -61,7 +61,7 @@ pub struct Entry {
 /// What a command changes. In order: each does more than the one before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Does {
-    /// Nothing, whatever its arguments are.
+    /// Nothing, whatever its arguments are, but what counts as read (`agent.inbox`).
     Reads,
     /// Only what is on the user's screen. It closes nothing and leaves the keyboard where it is.
     Shows,
@@ -284,7 +284,7 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("agent", "start other agents, talk to them, see what they do"),
     ("wait", "until what you started ends, or an answer comes"),
     ("ask-user", "ask the user, and wait for the answer"),
-    ("action-item", "leave the user questions, and go on"),
+    ("action-item", "leave the user a question, and go on"),
     ("browser", "web pages in tabs: open, read, act, take pictures"),
     ("app", "programs that draw into a tab: open, call, watch"),
     ("comment", "what the user noted on pages, apps and code"),
@@ -334,7 +334,9 @@ pub const fn mistake(row: &Row, offer: &Offer) -> Option<&'static str> {
         Offer::Integration => None,
         Offer::Agents(entry) if entry.budget < 1 << 10 => Some("an answer needs some room"),
         Offer::Agents(entry) => {
-            let quiet = row.act.is_none() && matches!(row.effect, Effect::None);
+            // (of what is an agent's own, reading may change what counts as read)
+            let own = matches!(row.agents, Agents::Itself) && matches!(row.effect, Effect::Lasts) && matches!(entry.does, Does::Reads);
+            let quiet = row.act.is_none() && (matches!(row.effect, Effect::None) || own);
             if quiet || matches!(entry.does, Does::Changes) { None } else { Some("its row says that it changes something") }
         }
     }

@@ -131,6 +131,7 @@ into = ["app.restart"]
 what = ["cli app.list-declared", "mcp app_list_declared", "pi app_tabs"]
 into = ["app.list", "state.get"] # `state.get` has the open ones
 [[v1]]
+# (without a `session` a relative path is from the caller's folder, as in a shell. v1 took the folder of its session)
 what = ["cli show", "mcp show_file", "pi desk_show"]
 into = ["file.show"]
 [[v1]]
@@ -155,7 +156,7 @@ into = ["diagnostics"]
 what = ["cli shot"]
 into = ["shot"]
 args.out = "path"
-args.attach = "open: it draws the sessions that are open now, and closes the user's window for it. May an agent?"
+args.attach = "live" # with the caller's own rights, and beside the user's window, which v1 closed for it
 [[v1]]
 what = ["cli do"]
 into = ["do"]
@@ -174,6 +175,7 @@ gone = "§3.14 E: no gateway: the packing of tools for Antigravity goes"
 what = ["pi pi_tab_open"]
 into = ["agent.start"]
 [[v1]]
+# (`--tail` adds the end of its conversation, which v1's skills read from the transcript)
 what = ["pi pi_tab_status"]
 into = ["agent.status"]
 args.tabId = "agent"
@@ -196,7 +198,7 @@ args.tab_id = "agent"
 args.session = "gone: §3.14 B: an agent goes by its own id or its tab's, and `state` says which are in a session"
 [[v1]]
 what = ["pi desk_watch"]
-into = ["agent.watch", "agent.unwatch"]
+into = ["agent.watch", "agent.unwatch", "agent.list"] # `agent.list` says what is watched
 args.tab_id = "agent"
 args.session = "gone: §3.14 B: an agent goes by its own id or its tab's, and `state` says which are in a session"
 args.on = "for"
@@ -250,15 +252,14 @@ args.expected_session_id = "conversation"
 args.cwd_guard = "folder"
 [[v1]]
 what = ["pi action_item"]
-into = ["ask_user", "action_item.set"]
-args.title = ["question", "items"]
-args.allow_free_text = ["free_text", "items"]
-args.mode = ["several", "items"]
-args.context = ["question", "items"]
-args.default_plan = "items"
-args.id = "items"
+into = ["ask_user", "action_item.set", "action_item.withdraw", "action_item.list"]
+args.title = "question"
+args.allow_free_text = "free_text"
+args.mode = "several"
+args.default_plan = "otherwise"
+args.id = "item"
 args.action = "gone: action"
-args.status_filter = "gone: §3.14 D: the agent gives the whole list, and each answer comes to it as news"
+args.status_filter = "gone: `action_item list` says of each whether it is open, answered or withdrawn, and they are few"
 
 # ---- in the background
 [[v1]]

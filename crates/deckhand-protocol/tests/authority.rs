@@ -61,7 +61,7 @@ fn all_facts(about: About) -> Vec<Is> {
         About::Thing => (0..4).map(|n| Is::Thing { started: n & 1 > 0, taken_over: n & 2 > 0 }).collect(),
         About::Agent => (0..32).map(|n| Is::Agent { started: n & 1 > 0, taken_over: n & 2 > 0, muted: n & 4 > 0, other_account: n & 8 > 0, atlas: n & 16 > 0 }).collect(),
         About::LibraryItem => two(&|granted| Is::LibraryItem { granted }),
-        About::NewAgent => two(&|beside| Is::NewAgent { beside }),
+        About::NewAgent => (0..4).map(|n| Is::NewAgent { beside: n & 1 > 0, started: n & 2 > 0 }).collect(),
         About::JobText => two(&|beyond_author| Is::JobText { beyond_author }),
         About::App => two(&|listed| Is::App { listed }),
         About::Setting => (0..4).map(|n| Is::Setting { guarded: n & 1 > 0, window: n & 2 > 0 }).collect(),
@@ -181,7 +181,7 @@ fn what_is_offered_is_what_it_may() {
         assert!(offers(Asker::UserInBrowser, command) && offers(Asker::UserHere, command), "{command}");
     }
     for asker in [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere] {
-        assert!(![AgentReport, PanelSet, ActionItemSet, AgentInbox].iter().any(|command| offers(asker, *command)), "{asker:?}");
+        assert!(![AgentReport, PanelSet, ActionItemSet, ActionItemList, AgentInbox].iter().any(|command| offers(asker, *command)), "{asker:?}");
     }
 }
 
@@ -652,7 +652,9 @@ fn between_agents_v1s_limits_hold_on_every_level() {
 
         let opened = AgentRights { opens_tabs: false, ..agent.clone() };
         for (beside, expected) in [(true, Some(ErrorCode::UserOnly)), (false, None)] {
-            assert_eq!(code(&ask(&opened, AgentStart, Target::new(Reach::OwnSession, Is::NewAgent { beside }))), expected);
+            for command in [AgentStart, AgentResume] {
+                assert_eq!(code(&ask(&opened, command, Target::new(Reach::OwnSession, Is::NewAgent { beside, started: true }))), expected);
+            }
         }
     }
 }

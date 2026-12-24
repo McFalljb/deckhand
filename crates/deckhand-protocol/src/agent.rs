@@ -7,8 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use crate::{
     activity::{ActivityState, Exit, Outcome},
     caller::{AgentRole, Placement},
+    command::agents::ActionItem,
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
-    macros::{args, choice, union, wire},
+    macros::{args, choice, one_of, union, wire},
     number::Count,
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
@@ -209,12 +210,14 @@ wire! {
     pub struct ReplyNews { mail: MailId, from: AgentId, text: Text }
     pub struct MailNews { mail: MailId, from: AgentId, title: Line, text: Text, expects_reply: bool }
     pub struct AnswerNews { ask: AskId, answer: Text }
+    /// The user answered a question that didn't wait (`action_item.set`).
+    pub struct ItemNews { item: ActionItem }
     pub struct TimeNews {}
     /// Since then nothing was seen of a task that runs: it printed nothing and used no computing time.
     pub struct StalledNews { task: TaskRow, since: Wall }
-    /// Of an agent the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
-    /// that agent any more. A new run of the core goes on with every watch, or says this of it.
-    pub struct WatchNews { agent: AgentId, title: Line ; happened: WatchedFor, result: Text }
+    /// Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
+    /// that any more. A new run of the core goes on with every watch, or says this of it.
+    pub struct WatchNews { what: Watched, title: Line ; happened: WatchedFor, result: Text }
     /// `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
     /// only with the same number.
     pub struct News { seq: Count, at: Wall, news: NewsItem }
@@ -228,6 +231,7 @@ union! {
         Reply(ReplyNews) = "reply",
         Mail(MailNews) = "mail",
         Answer(AnswerNews) = "answer",
+        Item(ItemNews) = "action_item",
         Time(TimeNews) = "time",
         Stalled(StalledNews) = "stalled",
         Watch(WatchNews) = "watch",
@@ -239,7 +243,8 @@ impl WaitFor {
         match (self, news) {
             (Self::Task(wait), NewsItem::Task(news)) => wait.task == news.task.task,
             (Self::Task(wait), NewsItem::Stalled(news)) => wait.task == news.task.task,
-            (Self::Agent(wait), NewsItem::Agent(AgentNews { agent, .. }) | NewsItem::Watch(WatchNews { agent, .. })) => who(wait.agent) == Some(*agent),
+            (Self::Agent(wait), NewsItem::Agent(AgentNews { agent, .. }) | NewsItem::Watch(WatchNews { what: Watched::Agent(agent), .. })) => who(wait.agent) == Some(*agent),
+            (Self::Agent(wait), NewsItem::Watch(WatchNews { what: Watched::Tab(tab), .. })) => wait.agent == AgentRef::Tab(*tab),
             (Self::Reply(wait), NewsItem::Reply(news)) => wait.mail == news.mail,
             (Self::Time(_), NewsItem::Time(_)) => true,
             _ => false,
@@ -282,6 +287,13 @@ impl Integration {
 choice! {
     /// What an agent is watched for.
     pub enum WatchedFor { Finished, NeedsUser, Exited }
+}
+one_of! {
+    /// An agent, or a tab in which there is none.
+    pub enum Watched {
+        Agent(AgentId) = "agent",
+        Tab(TabId) = "tab",
+    }
 }
 
 #[cfg(test)]

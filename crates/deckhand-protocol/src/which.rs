@@ -149,13 +149,15 @@ mod tests {
             assert!(taken(&command), "{command}");
             // (`agent.restart` and `agent.reload` have a kind of their own for all agents of a harness)
             let Some(field) = ["which", "content"].into_iter().find(|field| command[*field].is_object() && command[*field].get("kind").is_none()) else { continue };
+            // (without one: those of the caller's own session, never all)
+            let has_own = name == BrowserTabs;
             let one = command[field].clone();
             let mut with = |which: Value| {
                 command[field] = which;
                 taken(&command)
             };
             for none in [json!({}), json!(null), json!([]), json!(""), json!("all"), json!({ "all": false }), json!({ "all": null }), json!({ "every": true })] {
-                assert!(!with(none.clone()), "{name} with {none}");
+                assert_eq!(with(none.clone()), has_own && none.is_null(), "{name} with {none}");
             }
             for (key, value) in one.as_object().unwrap() {
                 for empty in [json!({ key: null }), json!({ key: "" }), json!({ key: [] }), json!({ key: value, "all": true })] {
@@ -164,7 +166,7 @@ mod tests {
             }
             assert_eq!(with(json!({ "all": true })), field == "which", "{name}");
             command.as_object_mut().unwrap().remove(field);
-            assert!(!taken(&command), "{command}");
+            assert_eq!(taken(&command), has_own, "{command}");
             found.push(name);
         }
         let named = [
@@ -175,6 +177,7 @@ mod tests {
             AgentUnwatch,
             CommentSend,
             DocClose,
+            BrowserTabs,
             SkillTrust,
             SkillAdopt,
             AgentProfileAdopt,

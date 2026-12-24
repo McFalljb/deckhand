@@ -68,16 +68,16 @@ const DOCUMENT: &[ErrorCode] = {
 };
 const PAGE: &[ErrorCode] = {
     use ErrorCode::*;
-    &[NoWindow, BrowserNotHere, NoPage, PageError, PageNotAllowed, UserHasControl, Busy]
+    &[NoWindow, BrowserNotHere, NoPage, PageError, PageNotAllowed, UserHasControl, Stopped, Busy]
 };
 /// What an act in a page can be refused with.
 const IN_PAGE: &[ErrorCode] = {
     use ErrorCode::*;
-    &[NoWindow, BrowserNotHere, NoPage, NotOnPage, PageError, PageChanged, PageNotAllowed, UserHasControl, Covered, Disabled, NotAField, SensitiveField, UseUpload, Busy]
+    &[NoWindow, BrowserNotHere, NoPage, NotOnPage, PageError, PageChanged, PageNotAllowed, UserHasControl, Stopped, Covered, Disabled, NotAField, SensitiveField, UseUpload, Busy]
 };
 const PICTURE: &[ErrorCode] = {
     use ErrorCode::*;
-    &[NoWindow, BrowserNotHere, NoPage, NoFrame, SensitiveVisible, UserHasControl, Busy]
+    &[NoWindow, BrowserNotHere, NoPage, NoFrame, SensitiveVisible, UserHasControl, Stopped, Busy]
 };
 const APP: &[ErrorCode] = {
     use ErrorCode::*;
@@ -86,6 +86,11 @@ const APP: &[ErrorCode] = {
 const STARTS: &[ErrorCode] = {
     use ErrorCode::*;
     &[NotInstalled, SignedOut, QuotaExhausted, CantNarrow, MissingTools, ProjectChoiceGone, NoSandbox, Unsupported, QueueFull, TooManyTabs, OutsideProject]
+};
+/// Those of `STARTS`, and that it still runs.
+const RESUMES: &[ErrorCode] = {
+    use ErrorCode::*;
+    &[StillRunning, NotInstalled, SignedOut, QuotaExhausted, CantNarrow, MissingTools, ProjectChoiceGone, NoSandbox, Unsupported, QueueFull, TooManyTabs, OutsideProject]
 };
 const MAIL_ERRORS: &[ErrorCode] = {
     use ErrorCode::*;
@@ -116,6 +121,7 @@ const OF_HARNESS: Arg = HARNESS.into("which.harness").may("it is about one `agen
 const CHANGED_AGENTS: Arg = must("changed", Mark("\"changed\""), "the harness's agents whose files changed since they started").into("which.kind").one_of(WHICH_AGENTS);
 const ALL_AGENTS: Arg = must("all", Mark("\"all\""), "all of the harness's agents").into("which.kind").one_of(WHICH_AGENTS);
 const OLDER: Arg = on("update", "with `changed`: those that run an older version of the harness, instead", "those whose files changed").into("which.update");
+const WATCHED: &str = "an agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Or a tab without one, like a shell's";
 const WHICH_JOB: &str = "`job`, or `all`";
 const ONE_JOB: Arg = JOB.into("which.job").one_of(WHICH_JOB).placed();
 const ALL_JOBS: Arg = ALL.about("all jobs").one_of(WHICH_JOB);
@@ -141,6 +147,13 @@ const TOLD_EVERYONE: Arg = must("everyone", Mark("\"everyone\""), "what every ha
 const MODE: Arg = may("mode", Text, "how a harness's own text goes with the shared one: `inherit`, `append` or `replace`", "it stays as it is");
 const LEDGER_KIND: Arg = may("kind", Text, "only these: `plugin`, `skill`, `memory`, `prompt`, `tools`, `grant` or `settings`", "all kinds");
 const PREVIEW: Arg = on("preview", "only show what would change", "it is done");
+const OPTIONS: Arg = must("options", TextOr("label"), "the answers to choose from: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
+const SEVERAL: Arg = on("several", "more than one can be chosen", "one");
+const FREE_TEXT: Arg = on("free_text", "the user may write an answer instead", "only if there are no options");
+const ITEM: Arg = must("item", Text, "your own name for the question, like `database`");
+const WHICH_ENDED: &str = "`agent` or `conversation`";
+const TOOL_CHOICES: &str = "`tool` with `set`, or `choices`";
+const EACH_CHOICE: &str = "each of `choices` says it";
 const WAIT_ENDS: &str = "anything you started ends it";
 const PLUGIN_PACKAGE: Arg = must("package", Text, "the plugin's package, as `deckhand plugin list` prints it");
 
@@ -157,6 +170,7 @@ pub(super) const fn own(own: Own) -> Entry {
         Own::Shot => entry!(Reads [
             must("path", Path, "the PNG file to write").may("a new file, whose path is printed").placed(),
             must("panel", Text, "only this panel").may("the whole window"),
+            on("live", "with what Deckhand shows now, as far as you may see it. Not together with `panel`", "nothing of the user's is in it"),
             may("theme", Text, "in this theme", "in the one that the user chose"),
             may("mode", Word(&["dark", "light"]), "`dark` or `light`", "as the user has it"),
             may("size", Text, "the window's size in pixels: `1200x800`", "a usual one"),
@@ -305,7 +319,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AtlasSetName => gets!(Changes [NAME] "Jarvis"),
         AtlasOverview => gets!(Reads [] ""),
 
-        NoticeList => gets!(Reads [LIMIT, AFTER.about("where to go on: the `next` of the last answer")] "--limit 10"),
+        NoticeList => gets!(Reads [limit("20"), AFTER.about("where to go on: the `next` of the last answer")] "--limit 10"),
         NoticeMarkRead => gets!(Changes [
             must("notice", Text, "a notice's id, like `ntc_3`").into("which.notice").one_of("`notice`, `session` or `all`").placed(),
             SESSION.into("which.session").one_of("`notice`, `session` or `all`"),
@@ -341,10 +355,13 @@ pub(super) const fn of(command: CommandName) -> Offer {
             FOLDER.about("where it works, from the folder of the `session` you name, or else from the one you are in").may("your own folder"),
         ] "claude 'Review the diff of this branch. List only real bugs.' --key review").native().or(STARTS),
         AgentResume => gets!(Changes [
-            CONVERSATION,
-            SESSION.may("a session of its own"),
-            ACCOUNT.may("the account it was with"),
-        ] "conv_0199ab").or(STARTS),
+            AGENT.about("one that has ended, like `agt_5`. It stays what it was: yours, in its place, with its rights").into("what.agent").kind("agent").one_of(WHICH_ENDED).placed(),
+            may("prompt", Long, "what it is to do now", "it waits for a message").placed(),
+            CONVERSATION.about("an old conversation instead, by its id, which starts with `conv_`").into("what.conversation").kind("conversation").one_of(WHICH_ENDED),
+            SESSION.about("for a `conversation`: the session it opens in").into("what.session").kind("conversation").may("a session of its own"),
+            ACCOUNT.about("for a `conversation`: an account of the harness, by its name in Deckhand").into("what.account").kind("conversation").may("the account it was with"),
+            MODEL.may("the model it had"),
+        ] "agt_5 'The tests fail now. Repair what you changed.'").or(RESUMES),
         AgentStop => gets!(Changes [AGENT] "agt_5").native().or(&[E::TakenOver, E::AlreadyDone]),
         AgentRestart => gets!(Changes [
             ONE_AGENT,
@@ -366,15 +383,15 @@ pub(super) const fn of(command: CommandName) -> Offer {
             FOLDER.about("send it only if it still works in this folder").may("wherever it works"),
         ] "agt_5 'Which port does the server use?' --wake --expects-reply").native().or(MAIL_ERRORS),
         AgentReply => gets!(Changes [MAIL.about("the message you answer, like `mail_3`"), TEXT.about("your answer")] "mail_3 'Port 3000.'").native().or(MAIL_ERRORS),
-        AgentStatus => gets!(Reads [AGENT] "agt_5").native(),
+        AgentStatus => gets!(Reads [AGENT, may("tail", Number, "how many of the last entries of its conversation to add", "none")] "agt_5").native().long(),
         AgentList => gets!(Reads [PROJECT.may("every project you reach")] ""),
         AgentWatch => gets!(Changes [
-            AGENT,
-            some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").usually("finished,needs_user,exited"),
+            AGENT.about(WATCHED),
+            some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("whatever can happen there. Without an agent in the tab only `exited` can"),
         ] "tab_12 --for finished"),
         AgentUnwatch => gets!(Changes [
-            AGENT.into("which.agent").one_of("`agent`, or `all`").placed(),
-            ALL.about("every agent you watch").one_of("`agent`, or `all`"),
+            AGENT.about(WATCHED).into("which.agent").one_of("`agent`, or `all`").placed(),
+            ALL.about("all that you watch").one_of("`agent`, or `all`"),
         ] "tab_12"),
         AgentInbox => gets!(Reads [MAIL.may("a list of all, without their texts").placed()] "mail_3"),
         AgentMailCancel => gets!(Changes [MAIL] "mail_3").or(&[E::AlreadyAnswered, E::AlreadyDone]),
@@ -387,9 +404,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ] "--task task_3 --timeout-ms 600000").native(),
         AskUser => gets!(Changes [
             must("question", Long, "one question, with what the user has to know to answer it"),
-            must("options", TextOr("label"), "the answers to choose from: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer"),
-            on("several", "more than one can be chosen", "one"),
-            on("free_text", "the user may write an answer instead", "only if there are no options"),
+            OPTIONS,
+            SEVERAL,
+            FREE_TEXT,
             TIMEOUT.may("until the user answers"),
         ] "'Delete the old backups?' --options Yes --options No").native().or(&[E::Expired]),
         AgentConfigure => gets!(Changes [
@@ -405,8 +422,17 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentCapabilities => gets!(Reads [HARNESS.may("every harness").placed()] "codex"),
         AgentRuleList => gets!(Reads [] ""),
         AgentReport | PanelSet | PanelRemove | CommentTake | SkillRecordUse => Offer::Integration,
-        ActionItemSet => gets!(Changes [must("items", Json, "every question you leave, the ones from before included: a list of `{\"id\": your own name for it, \"rev\": 1, and one more with each change, \"title\": the question, \"context\": what the user has to know, \"options\": [{\"label\": …}], \"free_text\": true or false, \"several\": true or false, \"otherwise\": what you do until there is an answer}`")]
-            r#"'[{"id": "db", "rev": 1, "title": "Which database?", "options": [{"label": "SQLite"}, {"label": "Postgres"}], "free_text": true, "several": false, "otherwise": "I go on with SQLite."}]'"#),
+        ActionItemSet => gets!(Changes [
+            ITEM.about("your own name for the question, like `database`. The same name again changes it, all of it"),
+            must("question", Long, "the question, in one line"),
+            may("context", Long, "what the user has to know to answer it", "the question says it all"),
+            OPTIONS,
+            SEVERAL,
+            FREE_TEXT,
+            may("otherwise", Long, "what you do until there is an answer", "the user isn't told"),
+        ] "database 'Which database?' --options SQLite --options Postgres --otherwise 'I go on with SQLite.'"),
+        ActionItemWithdraw => gets!(Changes [ITEM] "database").or(&[E::AlreadyAnswered]),
+        ActionItemList => gets!(Reads [] ""),
 
         // Comments
         CommentEdit => gets!(Changes [COMMENT, TEXT.about("its new text")] "com_2 'The button is too small.'"),
@@ -422,7 +448,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         // Files, documents and git
         FileList => gets!(Reads [PATH.about("the folder"), on("ignored", "also what git ignores", "without that")] "src").or(FILE),
-        FileFind => gets!(Reads [must("query", Text, "parts of the path, in their order").many(Rest), FOLDER.about("where to look").into("root").may("your session's folder"), LIMIT] "login test"),
+        FileFind => gets!(Reads [must("query", Text, "parts of the path, in their order").many(Rest), FOLDER.about("where to look").into("root").may("your session's folder"), limit("100")] "login test"),
         FileCreate => gets!(Changes [PATH.about("the new file")] "notes/plan.md").or(NEW_FILE),
         FileCreateFolder => gets!(Changes [PATH.about("the new folder")] "notes").or(NEW_FILE),
         FileMove => gets!(Changes [FROM, TO] "old.md notes/new.md").or(NEW_FILE),
@@ -506,12 +532,12 @@ pub(super) const fn of(command: CommandName) -> Offer {
         BrowserOpen => gets!(ActsInTab [URL, OWN_SESSION] "localhost:3000").or(PAGE),
         BrowserNavigate => gets!(ActsInTab [PAGE_TAB, URL] "tab_7 example.com/docs").or(PAGE),
         BrowserBack | BrowserForward | BrowserReload | BrowserStop => gets!(ActsInTab [PAGE_TAB] "tab_7").or(PAGE),
-        BrowserTabs => gets!(Reads [OWN_SESSION] ""),
+        BrowserTabs => gets!(Reads [SESSION.into("which.session").may("your own session"), ALL.about("those of every session").may("only one session's")] "--all"),
         BrowserRead => gets!(Reads [
             PAGE_TAB,
             may("mode", Text, "`text`, `outline` with references to act on, or `html`", "as text"),
             SELECTOR.may("the whole page"),
-            may("max_chars", Number, "how many characters at most", "as many as one answer has room for"),
+            may("max_chars", Number, "how many characters at most", "24 KB of it, as much as one answer has"),
         ] "tab_7 --mode outline").long().or(PAGE),
         BrowserScreenshot => gets!(Reads [PAGE_TAB, RECT] "tab_7").native().or(PICTURE),
         BrowserWait => gets!(Reads [
@@ -522,7 +548,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             URL.about("until its address has this in it").into("until.url").kind("url").one_of(PAGE_SHOWS),
             TIMEOUT.may("10 seconds"),
         ] "tab_7 --loaded").or(PAGE),
-        BrowserConsole | BrowserNetwork => gets!(Reads [PAGE_TAB, AFTER_SEQ, LIMIT] "tab_7 --limit 20").or(PAGE),
+        BrowserConsole | BrowserNetwork => gets!(Reads [PAGE_TAB, AFTER_SEQ, limit("100")] "tab_7 --limit 20").or(PAGE),
         BrowserClick => gets!(ActsInTab [
             PAGE_TAB,
             AT,
@@ -560,7 +586,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             must("value", Text, "the option, by its value in the page").into("option.value").beside("by", "value").one_of("`label` or `value`"),
         ] "tab_7 ref=e9 --label Large").or(IN_PAGE),
         BrowserUpload => gets!(ActsInTab [PAGE_TAB, SELECTOR.about("the file field: a CSS selector or `ref=e12`"), paths("the files")] "tab_7 ref=e30 build/report.pdf")
-            .or(&[E::NoWindow, E::NoPage, E::NotOnPage, E::PageChanged, E::PageNotAllowed, E::UserHasControl, E::NotAField, E::NotReadable, E::CredentialsFile, E::OutsideProject, E::Busy]),
+            .or(&[E::NoWindow, E::NoPage, E::NotOnPage, E::PageChanged, E::PageNotAllowed, E::UserHasControl, E::Stopped, E::NotAField, E::NotReadable, E::CredentialsFile, E::OutsideProject, E::Busy]),
 
         AppOpen => gets!(Changes [
             NAME.about("one of the project's apps, as `deckhand app list` names it").into("app.name").kind("listed").one_of("`name`, or `argv`").placed(),
@@ -573,7 +599,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AppRestart => gets!(Changes [OPEN_APP] "tab_9").or(APP),
         AppInput => gets!(ActsInTab [OPEN_APP, must("events", Json, "a list of events: `key` (`action`, `key`), `char` (`text`), `mouse` (`action`, `button`, `x`, `y`), `move`, `scroll` (`dx`, `dy`), `focus`")]
             r#"tab_9 '[{"event": "key", "action": "down", "key": "w"}, {"event": "key", "action": "up", "key": "w"}]'"#).or(APP),
-        AppEvents => gets!(Reads [OPEN_APP, must("topic", Text, "which events, like `log`"), AFTER_SEQ, LIMIT] "tab_9 log").or(APP),
+        AppEvents => gets!(Reads [OPEN_APP, must("topic", Text, "which events, like `log`"), AFTER_SEQ, limit("100")] "tab_9 log").or(APP),
         AppCall => gets!(ActsInTab [
             OPEN_APP,
             must("method", Text, "one of the app's own methods. `tab.describe` lists them"),
@@ -595,7 +621,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             MODEL.may("the chats with every model"),
             on("errors", "only chats in which a call failed", "all of them"),
             AFTER,
-            LIMIT,
+            limit("5"),
         ] "login timeout --since 2026-12-01").or(&[E::Busy]),
         MemoryOpen => gets!(Reads [
             must("id", Text, "what a search printed: a note, a skill, a chat, or some of its turns, like `conv_0199ab#12-30`").into("what"),
@@ -615,7 +641,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         MemoryForget => gets!(Changes [NOTE] "note_k3x9#9f3c01aa").or(NOTES),
         MemoryPin => gets!(Changes [NOTE, say("pinned", "whether it is read at every start")] "note_k3x9#9f3c01aa --pinned").or(NOTES),
         MemoryMove => gets!(Changes [NOTE, OWNER.one_of(OWNERS), OWNER_PROJECT.one_of(OWNERS), OWNER_FOLDER.one_of(OWNERS)] "note_k3x9#9f3c01aa --owner everyone").or(NOTES),
-        MemorySql => gets!(Reads [must("query", Long, "one SELECT").may("the tables and their columns").placed(), LIMIT] "").or(&[E::Busy]),
+        MemorySql => gets!(Reads [must("query", Long, "one SELECT").may("the tables and their columns").placed(), limit("50")] "").or(&[E::Busy]),
         MemoryRebuild => gets!(Changes [on("from_scratch", "throw the index away first", "only what changed is read")] "").or(&[E::Busy]),
         MemorySetRetention => gets!(Changes [must("days", Number, "how many days. 0: for ever")] "365"),
         MemoryLinkProjects => gets!(Changes [PROJECT, must("other", Text, "the other project's id"), say("linked", "whether they find each other's")] "prj_2 prj_5 --linked"),
@@ -643,7 +669,16 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ] "add deploy --description 'Put the site online' --body 'Run `make deploy`.' --projects prj_2").or(LIBRARY),
         SkillLint => gets!(Reads [TEXT.about("the whole text of a SKILL.md")] "-"),
         SkillGraduate => gets!(Changes [SKILL, on("pinned", "it is never counted as stale", "it can become stale"), WHY, VERSION] "deploy").or(LIBRARY),
-        SkillScope => gets!(Changes [SKILL, SCOPE[0], SCOPE[1], SCOPE[2], SCOPE[3], on("atlas_may_change", "let Atlas change it without asking", "it stays as it is"), VERSION, HASH] "deploy --projects prj_2").or(LIBRARY),
+        SkillScope => gets!(Changes [
+            SKILL,
+            CHANGED_SCOPE[0],
+            CHANGED_SCOPE[1],
+            CHANGED_SCOPE[2],
+            CHANGED_SCOPE[3],
+            say("atlas_may_change", "let Atlas change it without asking").one_of(SKILL_CHANGE),
+            VERSION,
+            HASH,
+        ] "deploy --projects prj_2").or(LIBRARY),
         SkillTrust => gets!(Changes [
             SKILL.into("which.skill").one_of("`skill`, or `all`").placed(),
             ALL.about("every skill with files").one_of("`skill`, or `all`"),
@@ -727,10 +762,11 @@ pub(super) const fn of(command: CommandName) -> Offer {
             on("compare", "show where projects differ", "only the one asked for"),
         ] "--project prj_2 --harness claude"),
         LibraryToolActivate => gets!(Changes [
-            some("tool", "a tool's id, like `skill:deploy`, or several").into("choices[].tool").placed(),
-            must("set", Text, INHERITED).into("choices[].set"),
-            PROJECT.into("choices[].place.project").one_of("`project`, or `default`"),
-            must("default", Mark("true"), "wherever a project didn't choose for itself").into("choices[].place.default").one_of("`project`, or `default`"),
+            some("tool", "a tool's id, like `skill:deploy`, or several").into("choices[].tool").one_of(TOOL_CHOICES).placed(),
+            must("set", Text, INHERITED).into("choices[].set").may(EACH_CHOICE).placed(),
+            PROJECT.into("choices[].place.project").may(EACH_CHOICE),
+            must("default", Mark("true"), "wherever a project didn't choose for itself, instead of in a `project`").into("choices[].place.default").may(EACH_CHOICE),
+            must("choices", Json, "different ones in one go, which are undone together: a list of `{\"tool\": …, \"set\": \"on\", \"off\" or \"inherit\", \"place\": {\"project\": …} or {\"default\": true}}`").one_of(TOOL_CHOICES),
         ] "skill:deploy on --project prj_2").or(LIBRARY),
         LibraryToolPolicy => gets!(Changes [must("managed_only", Text, INHERITED), IN_PROJECT, DEFAULT] "on --default"),
         LibraryPromptCreate => gets!(Changes [HARNESS, NAME, PROFILE_PROJECT, PROFILE_EVERYWHERE, must("from", Text, "another prompt to begin with").may("an empty one")] "claude release --everywhere").or(LIBRARY),
@@ -750,19 +786,19 @@ pub(super) const fn of(command: CommandName) -> Offer {
         LibraryAdoptionRestore => gets!(Changes [BACKUP, on("remove_copy", "remove what was made of it in Deckhand", "that stays"), on("overwrite", "also if something is there now", "it is refused then")] "adopt_81a4").or(LIBRARY),
         LibraryAdoptionPurge => gets!(Changes [BACKUP] "adopt_81a4"),
 
-        LedgerList => gets!(Reads [LEDGER_KIND, LIMIT, AFTER.about("where to go on: the last change you have, like `chg_8`")] "--kind skill"),
+        LedgerList => gets!(Reads [LEDGER_KIND, limit("50"), AFTER.about("where to go on: the last change you have, like `chg_8`")] "--kind skill"),
         LedgerCheck => gets!(Reads [LEDGER_KIND, PATH.may("every file on record")] ""),
         LedgerUndo => gets!(Changes [
             must("change", Text, "a change's id, like `chg_8`").into("what.change").kind("change").one_of("`change` or `since`").placed(),
             SINCE.about("everything since this day or time").into("what.since").kind("since").one_of("`change` or `since`"),
         ] "chg_8").or(&[E::Conflict, E::AlreadyDone]),
-        ProposalList => gets!(Reads [LIMIT] ""),
+        ProposalList => gets!(Reads [must("limit", Number, "how many at most").may("all of them")] ""),
         ProposalRejected => gets!(Reads [] ""),
         ProposalRestore => gets!(Changes [must("rejection", Text, "its id, starting with `rej_`")] "rej_81a4"),
 
         // Jobs, services and plugins
         JobList => gets!(Reads [on("unread_only", "only jobs with a run the user hasn't read", "all of them")] ""),
-        JobRuns => gets!(Reads [JOB, LIMIT] "nightly --limit 5"),
+        JobRuns => gets!(Reads [JOB, limit("10")] "nightly --limit 5"),
         JobReport => gets!(Reads [JOB, RUN.may("the last one")] "nightly").long(),
         JobRun => gets!(Changes [JOB] "nightly").or(JOBS),
         JobStop => gets!(Changes [ONE_JOB, ALL_JOBS] "nightly").or(JOBS),
@@ -770,7 +806,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         JobResume => gets!(Changes [ONE_JOB, ALL_JOBS] "nightly").or(JOBS),
         JobSave => gets!(Changes [TEXT.about("the whole text of its note"), JOB.may("a new job"), HASH] "- --job nightly").or(JOBS),
         JobCreate => gets!(Changes [
-            NAME.may("one made from its prompt").placed(),
+            NAME.may("the beginning of its prompt, or else `New job`").placed(),
             may("prompt", Long, "what it is to do", "you write it into its note"),
             may("schedule", Text, "when it runs: `every 2h`, `at 2026-12-24 09:00`, or cron's `0 7 * * 1-5`", "only when somebody starts it"),
             FOLDER.about("where it runs").may("its owner's folder"),
@@ -787,7 +823,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ServiceLogs => gets!(Reads [
             SERVICE,
             may("after", Json, "where to go on: the `next` of the last answer", "the newest lines"),
-            may("max_bytes", Number, "how much at most", "as much as one answer has room for"),
+            may("max_bytes", Number, "how much at most", "24 KB, as much as one answer has"),
             may("log", Text, "`current`, or `previous` for the one before the last start", "`current`"),
         ] "u/web").long(),
         ServiceStart | ServiceStop | ServiceRestart => gets!(Changes [SERVICE] "u/web").or(&[E::Busy, E::NotNow]),

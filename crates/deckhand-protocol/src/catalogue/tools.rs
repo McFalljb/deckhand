@@ -80,7 +80,7 @@ pub struct Profile {
 pub enum Tool {
     /// The command of the same name.
     Command(CommandName),
-    /// `deckhand_read`: one command of the CLI that changes nothing.
+    /// `deckhand_read`: one command of the CLI that only reads.
     Read,
     /// `deckhand_run`: any other one that starts no program.
     Run,
@@ -114,23 +114,28 @@ impl Profile {
         tools
     }
 
-    /// Those that this agent may use at all. `may`: `authority::offers`, for its rights.
-    pub fn offered(self, may: impl Fn(CommandName) -> bool) -> Vec<Tool> {
-        self.tools().into_iter().filter(|tool| if let Tool::Command(command) = tool { may(*command) } else { true }).collect()
+    /// Those that this agent may use at all. `may` is asked about each: for a command `authority::offers`, for its rights.
+    /// `deckhand_read` and `deckhand_run` aren't for Deckhand's own helpers and read-only jobs (§3.14 C).
+    pub fn offered(self, may: impl Fn(Tool) -> bool) -> Vec<Tool> {
+        self.tools().into_iter().filter(|tool| may(*tool)).collect()
     }
 
     /// How a text for this agent names a command: as a tool, if it has it as one, and as this harness shows it. Or as a line
-    /// for its shell, or for `deckhand_run`. What only the user can do is said, not named.
-    pub fn says(self, command: CommandName) -> String {
-        let Some(entry) = command.entry() else {
-            return format!("“{}”", command.about().trim_end_matches('.'));
-        };
+    /// for its shell, or for `deckhand_run`. `None` for what it can't do: it is the user's, or it starts a program and this
+    /// agent's shell is off.
+    pub fn says(self, command: CommandName) -> Option<String> {
+        let entry = command.entry()?;
         let line = format!("deckhand {}", command.words());
-        match (entry.native, self.shell) {
+        Some(match (entry.native, self.shell) {
             (true, _) => self.shows(Tool::Command(command)),
             (false, true) => format!("`{line}`"),
-            (false, false) => format!("{} with `{line}`", self.shows(if entry.does == Does::Reads { Tool::Read } else { Tool::Run })),
-        }
+            (false, false) if by_line(command) => format!("{} with `{line}`", self.shows(if entry.does == Does::Reads { Tool::Read } else { Tool::Run })),
+            (false, false) => return None,
+        })
+    }
+    /// What this agent can do about a refusal.
+    pub fn next_step(self, code: ErrorCode) -> String {
+        code.next_step().text(|command| self.says(command))
     }
 
     /// A tool's name as the agent sees it in its list.
@@ -156,7 +161,7 @@ impl Tool {
     pub const fn about(self) -> &'static str {
         match self {
             Self::Command(command) => command.about(),
-            Self::Read => "Run one `deckhand` command that changes nothing: read pages, apps, files, notes and the desk. `deckhand help` lists the commands.",
+            Self::Read => "Run one `deckhand` command that only reads: pages, apps, files, your mail, notes, the desk. It changes nothing but what counts as read. `deckhand help` lists the commands.",
             Self::Run => "Run one `deckhand` command that changes something: act in pages and apps, show files, arrange tabs. It can't start programs. `deckhand help` lists the commands.",
             Self::Local(Local::BgShell) => {
                 "Start something that goes on beside your work: a command, a watch on what one prints, or a timer. You are told when it ends or matches, and `wait` waits for it, so never sleep or look again and again."
@@ -179,11 +184,11 @@ impl Tool {
                         TASK.about("watch what this running command prints, instead of starting one").one_of(STARTS),
                         must("after_ms", Number, "a timer: you are woken once after so many milliseconds. Only for what no command can see").one_of(STARTS),
                         may("prompt", Long, "with `after_ms`: what you are to do then", "you are only woken"),
-                        may("watch", Text, "tell you of each line that matches this pattern", "only its end is told"),
+                        may("watch", Text, "tell you of each line that matches this JavaScript regular expression. `.*` is every line", "only its end is told"),
                         on("detached", "it is a server that is to go on: you don't wait for its end", "you count as working until it ends"),
                         may("folder", Path, "where it runs", "your own folder"),
                         on("elsewhere", "another program does the work, like Docker or a build on a server, so it may be quiet here for long", "you are told when nothing happens in it any more"),
-                        may("timeout_ms", Number, "it is stopped after so many milliseconds", "it runs until it ends"),
+                        may("timeout_ms", Number, "a `command` is stopped after so many milliseconds. With `id` only the watch ends then, and the command goes on", "it runs until it ends"),
                     ]
                 }
             }
@@ -231,6 +236,12 @@ impl Local {
     }
 }
 
+/// Whether these two tools take it. The core refuses such an agent a command that starts a program, too, whichever way it
+/// asks. One that only may start one is left to the core.
+fn by_line(command: CommandName) -> bool {
+    row(command).effect != Effect::Programs
+}
+
 /// What came of a line for `deckhand_read` or `deckhand_run`: the command to send, as the calling agent.
 pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Result<Command, Refusal> {
     let typed = given::split(line)?;
@@ -242,8 +253,7 @@ pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Re
     };
     let entry = command.entry().expect("`find` knows only those with one");
     let refuse = |why: &str| Err(Refusal::new(ErrorCode::UserOnly, format!("`deckhand {}` {why}", command.words())));
-    // (the core refuses such an agent these, too, whichever way it asks. One that only may start a program is left to it)
-    if row(command).effect == Effect::Programs {
+    if !by_line(command) {
         return refuse("starts a program, and your shell is off.");
     }
     if tool == Tool::Read && entry.does != Does::Reads {

@@ -97,7 +97,7 @@ fn facts(is: Is) -> Vec<(&'static str, bool)> {
         Is::Agent { started, taken_over, muted, other_account, atlas } => {
             vec![("started", started), ("taken_over", taken_over), ("muted", muted), ("other_account", other_account), ("atlas", atlas)]
         }
-        Is::NewAgent { beside } => vec![("beside", beside)],
+        Is::NewAgent { beside, started } => vec![("beside", beside), ("started", started)],
         Is::JobText { beyond_author } => vec![("beyond_author", beyond_author)],
         Is::App { listed } => vec![("listed", listed)],
         Is::Setting { guarded, window } => vec![("guarded", guarded), ("window", window)],
@@ -116,7 +116,7 @@ fn all_facts(about: About) -> Vec<Is> {
             About::Thing => Is::Thing { started: bit(0), taken_over: bit(1) },
             About::LibraryItem => Is::LibraryItem { granted: bit(0) },
             About::Agent => Is::Agent { started: bit(0), taken_over: bit(1), muted: bit(2), other_account: bit(3), atlas: bit(4) },
-            About::NewAgent => Is::NewAgent { beside: bit(0) },
+            About::NewAgent => Is::NewAgent { beside: bit(0), started: bit(1) },
             About::JobText => Is::JobText { beyond_author: bit(0) },
             About::App => Is::App { listed: bit(0) },
             About::Setting => Is::Setting { guarded: bit(0), window: bit(1) },

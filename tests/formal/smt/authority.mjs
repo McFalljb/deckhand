@@ -31,7 +31,7 @@ const FACTS = {
   thing: ['started', 'taken_over'],
   library_item: ['granted'],
   agent: ['started', 'taken_over', 'muted', 'other_account', 'atlas'],
-  new_agent: ['beside'],
+  new_agent: ['beside', 'started'],
   job_text: ['beyond_author'],
   app: ['listed'],
   setting: ['guarded', 'window'],
@@ -210,7 +210,8 @@ export async function authority(table = load('authority')) {
     among('starting a program', (row) => row.effect === 'programs', (row) => And(confined, agent(row, r, t, off).gt(REFUSE))),
     among('starting one now and then', (row) => row.effect === 'may_start_programs', (row) => And(confined, Not(t.harmless), agent(row, r, t, off).gt(REFUSE))),
     among('writing a file', (row) => row.effect === 'files', (row) => And(readOnly, agent(row, r, t, off).gt(REFUSE))),
-    among('a lasting change', (row) => row.lasts || LASTING.includes(row.act), (row) => And(readOnly, agent(row, r, t, off).gt(REFUSE))),
+    // (which of its own mail it has read is an agent's own)
+    among('a lasting change', (row) => (row.lasts && row.agents !== 'itself') || LASTING.includes(row.act), (row) => And(readOnly, agent(row, r, t, off).gt(REFUSE))),
   );
   await p.never('who can only read changes nothing that lasts, and starts no program through the core', world, effects());
   await p.caught('who can only read, without the rule for the confined', world, effects('confined'));

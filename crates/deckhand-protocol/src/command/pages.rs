@@ -10,6 +10,7 @@ use crate::{
     macros::{args, checked, choice, union, wire},
     number::Count,
     text::{FileArg, Line, Text},
+    which::{OneSession, OrAll},
 };
 
 args! {
@@ -19,7 +20,8 @@ args! {
     pub struct BrowserForward { tab: TabId }
     pub struct BrowserReload { tab: TabId }
     pub struct BrowserStop { tab: TabId }
-    pub struct BrowserTabs { ; session: SessionId }
+    /// Without `which`: those of the caller's own session.
+    pub struct BrowserTabs { ; which: OrAll<OneSession> }
     pub struct BrowserRead { tab: TabId ; mode: ReadMode, selector: Line, max_chars: u32 }
     pub struct BrowserScreenshot { tab: TabId ; rect: Rect }
     pub struct BrowserWait { tab: TabId, until: PageEvent ; timeout_ms: u32 }

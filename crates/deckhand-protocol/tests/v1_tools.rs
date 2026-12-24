@@ -107,7 +107,7 @@ fn nothing_an_agent_had_is_lost_unnoticed() {
     let (wrong, open) = compare(&file("tools.txt"), &toml::read(&file("tools.toml")).unwrap());
     assert!(wrong.is_empty(), "{} mistakes:\n{}", wrong.len(), wrong.join("\n"));
     println!("open:\n{}", open.join("\n"));
-    assert_eq!(open.len(), 1, "a new question, or one that was answered: tell who decides, and count it here\n{}", open.join("\n"));
+    assert_eq!(open.len(), 0, "a new question, or one that was answered: tell who decides, and count it here\n{}", open.join("\n"));
 }
 
 /// Each kind of loss is seen.

@@ -111,7 +111,10 @@ pub const WHY: Arg = must("why", Text, "why, in one sentence, for the user").may
 pub const LINKS_TOO: Arg = on("links_too", "remove the links that lead to it, too", "links to it stay");
 pub const ARCHIVE_SOURCE: Arg = on("archive_source", "put the harness's own away, so that only Deckhand's is left", "both stay");
 
-pub const LIMIT: Arg = may("limit", Number, "how many at most", "as many as one answer has room for");
+/// `usual`: how many without it. The answer still has no more than fits its budget, and a cursor for the rest.
+pub const fn limit(usual: &'static str) -> Arg {
+    must("limit", Number, "how many at most").usually(usual)
+}
 pub const AFTER: Arg = may("after", Text, "where to go on: what the last answer ended with", "from the start");
 pub const AFTER_SEQ: Arg = may("after", Number, "where to go on: the `next` of the last answer", "from the oldest that is kept");
 pub const TIMEOUT: Arg = must("timeout_ms", Number, "how long to wait at most, in milliseconds");
@@ -160,4 +163,7 @@ macro_rules! scope {
     };
 }
 pub const SCOPE: [Arg; 4] = scope!("scope", one_of("`everywhere`, or `projects`, `harnesses` or `models`"));
+pub const CHANGED_SCOPE: [Arg; 4] = scope!("scope", one_of(SKILL_CHANGE));
+/// (of a skill: where it is offered, whether Atlas may change it, or both)
+pub const SKILL_CHANGE: &str = "`everywhere`, or `projects`, `harnesses` and `models`, which take the place of all that was said before, or `atlas_may_change`";
 pub const NEW_SCOPE: [Arg; 4] = scope!("scope", may("it stays as it is. A new one has to say it"));

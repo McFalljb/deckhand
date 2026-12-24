@@ -58,7 +58,7 @@ pub(crate) const fn only_looks(command: CommandName) -> bool {
         command,
         // the desk, agents and comments
         StateGet | Help | RequestOutcome | NoticeList | ConversationSearch | ConversationInfo | WorktreeList | WebDevices | AtlasOverview
-            | AgentStatus | AgentList | AgentInbox | AgentCapabilities | AgentRuleList | Wait | CommentList
+            | AgentStatus | AgentList | ActionItemList | AgentCapabilities | AgentRuleList | Wait | CommentList
             // files, pages and apps
             | FileList | FileFind | FileSearch | DocCompare | DocImage | DocState | ChangesList | DockList
             | BrowserTabs | BrowserRead | BrowserScreenshot | BrowserWait | BrowserConsole | BrowserNetwork | AppList | AppEvents | AppScreenshot
@@ -155,7 +155,7 @@ pub(crate) const fn unknown(command: CommandName) -> Is {
         About::Shared => Is::Shared,
         About::LibraryItem => Is::LibraryItem { granted: false },
         About::Agent => Is::Agent { started: false, taken_over: true, muted: false, other_account: true, atlas: false },
-        About::NewAgent => Is::NewAgent { beside: true },
+        About::NewAgent => Is::NewAgent { beside: true, started: false, other_account: true },
         About::Job => Is::Job,
         About::JobText => Is::JobText { beyond_author: true },
         About::App => Is::App { listed: false },

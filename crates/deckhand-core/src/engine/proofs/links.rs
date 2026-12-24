@@ -21,7 +21,7 @@ fn only_who_proves_it_gets_in() {
         ];
     });
     let [of_agent, of_plugin, of_app, of_script] = &secrets[..] else { panic!() };
-    let integration = || deckhand_protocol::agent::Integration { harness: "pi".parse().unwrap(), version: Line::new("1").unwrap(), tools: vec![], abilities: vec![] };
+    let integration = || deckhand_protocol::agent::Integration { harness: "pi".parse().unwrap(), version: Line::new("1").unwrap(), tools: vec![], abilities: vec![], failed: None };
     let window = |token: &str| Kind::Window(WindowHello { token: Secret::new(token) });
     let program = |token: &Secret| Kind::Program(ProgramHello { token: token.clone() });
     let here = |ours| Peer::Program { line: vec![testing::program(9)], ours };

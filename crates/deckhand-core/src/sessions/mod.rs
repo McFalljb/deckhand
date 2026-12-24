@@ -63,7 +63,7 @@ impl Domain for Sessions {
             model::News::Terminals(terminal::News::Exited { child, exit }) => {
                 let sessions = &mut cx.model.sessions;
                 let Some(tab) = sessions.tabs.iter().find(|(_, tab)| tab.child() == Some(*child)).map(|(id, _)| *id) else { return };
-                sessions.exits.insert(tab, exit.clone());
+                sessions.exits.insert(tab, *exit);
                 close::program_ended(cx, tab, exit);
             }
             model::News::Docs(docs::News::Saved { doc, rev }) => close::text_saved(cx, *doc, rev.clone().map(drop)),

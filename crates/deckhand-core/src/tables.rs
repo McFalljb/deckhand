@@ -202,7 +202,7 @@ commands! {
         ConversationRename ConversationReceiveCopy ShellOpen TabClose TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom
         ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail AgentStart AgentResume AgentStop
         AgentRestart AgentReload ProjectForgetMissing WorktreeRemove WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection DockCreate;
-    mail: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld ActionItemSet ActionItemAnswer PanelSet
+    mail: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld ActionItemSet ActionItemWithdraw ActionItemList ActionItemAnswer PanelSet
         PanelRemove PanelAction;
     viewer: FileOpen FileShow ChangesOpen DocOpenMarkdown DocFollowLink ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit
         ChangesDiffFile FileTreeReveal DocGoto DocWrap DocViewSource DocScroll WorkspaceOpen;

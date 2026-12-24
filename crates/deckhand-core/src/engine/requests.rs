@@ -113,17 +113,27 @@ impl Record {
     fn began(asked: &Asked) -> Self {
         Self { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }
     }
-    /// Without its reply, for whoever couldn't ask for that now: they were given less since. That it was done they may know.
+    /// Without what was said, for whoever couldn't ask for that now: they were given less since. That it was done they may
+    /// know, or refused and with which code.
     fn told_to(&self, model: &Model, who: &Caller) -> Self {
-        let may = || offers(who.asker(&Given(model)), self.command);
-        let end = if matches!(self.end, End::Over(Final::Ok(_))) && !may() { End::Untold } else { self.end.clone() };
+        let end = match &self.end {
+            End::Over(answer) if !offers(who.asker(&Given(model)), self.command) => match answer {
+                Final::Ok(_) => End::Untold,
+                Final::Refused(WithRefusal { refusal }) => End::Over(refusal.only_code().into()),
+            },
+            end => end.clone(),
+        };
         Self { end, ..self.clone() }
+    }
+    /// What became of it: whoever asks hears no more than that.
+    pub fn nobody_can_tell(&self) -> bool {
+        matches!(&self.end, End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted)
     }
     fn outcome(&self, see: &See<'_>) -> RequestOutcomeReply {
         let untold = || Replied::Untold(self.command.as_str().into());
         match &self.end {
             End::Running => RequestOutcomeReply::Running(NoAnswer {}),
-            End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted => RequestOutcomeReply::Unknown(NoAnswer {}),
+            _ if self.nobody_can_tell() => RequestOutcomeReply::Unknown(NoAnswer {}),
             End::Over(Final::Refused(WithRefusal { refusal })) => RequestOutcomeReply::Refused(RefusedRequest { command: OrNew::Known(self.command), refusal: see.refusal(refusal.clone()) }),
             End::Over(Final::Ok(WithReply { reply })) => done(Replied::new(self.command, reply).unwrap_or_else(|_| untold())),
             End::Untold => done(untold()),

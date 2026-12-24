@@ -151,14 +151,14 @@ fn reads(given: &Value, read: impl Fn(&str) -> Made<Value>) -> Made<Value> {
     let is = read(&given.to_string())?;
     let mut nulls = vec![];
     nothing_else(given, &is, "", &mut nulls)?;
-    // (a `null` says of a field that there is none, and it isn't written. So it is said twice, which only a field that is
-    // known doesn't take.)
+    // (a `null` says of a field that there is none, and it isn't written. So it is said twice. A field that is known can't be:
+    // nothing is read then, or without what the field is in. Of one that isn't known nobody sees a thing.)
     for (at, name) in nulls {
         const NULL: &str = "\u{e000}";
         let mut twice = given.clone();
         *twice.pointer_mut(&at).expect("it is there") = NULL.into();
         let twice = twice.to_string().replace(&json(&NULL).to_string(), &format!("null,{}:null", json(&name)));
-        if read(&twice).is_ok() {
+        if read(&twice).is_ok_and(|twice| twice == is) {
             return wrong(format_args!("there is no field {at}"));
         }
     }
@@ -409,12 +409,9 @@ impl StandIn {
     }
     /// Its links are lost without a word, and the views stay. `keeps_store`: otherwise the next core finds none.
     pub fn restart(&mut self, keeps_store: bool, version: Option<Line>) {
-        let (shows, run) = (Shows::of(self.desk.model()), self.desk.core.run().get());
+        let shows = Shows::of(self.desk.model());
         if !keeps_store {
-            let mut world = self.desk.there.0.borrow_mut();
-            world.store.clear();
-            // (what every core counts its runs by: the time, if the store knows of none)
-            world.ahead = run + 1;
+            self.desk.there.0.borrow_mut().store.clear();
         }
         self.desk.setup.version = version.or(self.desk.setup.version.take());
         self.desk.restart(Ends::Killed);

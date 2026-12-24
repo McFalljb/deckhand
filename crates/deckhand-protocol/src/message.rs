@@ -6,35 +6,58 @@
 //! (`deckhand-core`, `engine/proofs/promises.rs`). `deckhand-sim stand-in` is that same engine, for the tests of a client.
 //!
 //! 1. **A link is of one run of a client, and its hello says which** (`hello::ClientRun`), on the first link too. A run is one
-//!    start of a program, or one loading of a page. It has one link at a time: the one that was opened last. Every other ends,
-//!    and so does one whose hello comes late.
+//!    start of a program, or one loading of a page. Whoever starts makes an id of its own, and never copies one to another page
+//!    or program, nor how far its request ids have come. A run has one link at a time: the one that was opened last. Every other
+//!    ends, and so does one whose hello comes late, also if the newer one is gone by then. All of this holds for as long as the
+//!    core knows the run. It forgets one that has no link and nothing to come back for.
 //!    - The core knows the run: it goes on, with the answers that it missed (4).
 //!    - It doesn't: the run is this client's from now on.
 //!    - The run asked something of the core before that was started anew: its answers aren't there any more, and
 //!      `request.outcome` says what became of each request.
-//!    - The run is somebody else's: the hello is refused with `already_exists`. So whoever comes as somebody else than before,
-//!      like a page whose browser was paired again, begins a new run.
+//!    - The run is somebody else's: the hello is refused with `already_exists`. That is every other caller, and the same one
+//!      with another token. So whoever comes as somebody else than before, like a page whose browser was paired again, begins a
+//!      new run. (Only after a start of the core may the token be another one.)
 //!
 //!    A link that named no run can send no commands, and everything else.
 //! 2. **Nothing is passed over in silence.** Whoever waits for an answer gets one, or loses the link and hears why:
 //!    - a command that can't be read or is too large, too deep or has too many keys: that request is refused, if the message
 //!      says its id. The link goes on;
-//!    - one that doesn't, or whose id isn't of this link's run: the link ends;
+//!    - one that doesn't, or whose id isn't of this link's run, and a second hello, whatever it says: the link ends;
 //!    - a hint that nobody waits for (`panes`, `facts`), or a kind of message of a later build: the core notes it in its log.
 //! 3. **Each command has its `result` before anything is answered that came after it:** `final`, `pending` or
-//!    `needs_confirmation`. So a `pong` says that all commands before its `ping` have theirs, and a client can tell when one
-//!    was lost. After `pending` and `needs_confirmation` one `finished` follows, in any order with others. **An id that is sent
-//!    again while its request still runs gets no second `result`.** One that is over gets its answer once more, and if it
-//!    changed nothing, it is done anew for that.
+//!    `needs_confirmation`. After `pending` and `needs_confirmation` one `finished` follows, in any order with others.
+//!    - So a `pong` says that all commands before its `ping` have their `result`, and a client can tell when one was lost. It
+//!      waits for nothing else, and not for the user either. One that doesn't come in the time that a client gives it means a
+//!      dead link. A question that stays open never does.
+//!    - **An id that is sent again while its request still runs gets no second `result`,** whatever is sent with it.
+//!    - One that is over gets its answer once more, and if it changed nothing, it is done anew for that. If its answer isn't
+//!      kept, it is refused: `already_done` says that it was done, and `interrupted` that nobody can tell.
 //! 4. **The welcome comes first, and says which answers come again** (`hello::Again`): after which serial, and up to which.
-//!    What comes again brings its streams no second time. Every answer after that is new, and brings them, right behind it.
-//!    Without `again` the core has nothing of this run, and counts from 1. A client keeps the serial of the last answer that it
-//!    has, and says it in `received` and in its next hello. **It sends nothing else before it has read the welcome:** only that
-//!    says from where the core counts now. The core keeps its answers for an hour without a link.
+//!    Every answer after that is new. Without `again` the core has nothing of this run, and counts from 1.
+//!    - A client keeps the serial up to which it has every answer, and says it in `received` and in its next hello. It isn't the
+//!      highest one that it has seen: what is missing before that would never come.
+//!    - **It sends nothing else before it has read the welcome:** only that says from where the core counts now. Whatever `after`
+//!      is, the client takes it as its own and goes on from there:
+//!      - more than the `received` of its hello: the answers between were let go, and never come. It asks with
+//!        `request.outcome` what became of each request that is still open.
+//!      - less than that: the core counts anew, for it was started anew or had forgotten this run. All that comes now is new,
+//!        also under a number that was there before. (Whoever took the larger one would pass over the next answers, and then
+//!        say that it has them.)
+//!    - What comes again can begin with a `finished` whose `pending` was read on an earlier link, or was let go and never came.
+//!      It is taken like any other.
+//!    - A new answer brings its streams, right behind it. What comes again brings none, also if they were cut off with their
+//!      link: whoever still needs one reads it anew, with a new id.
+//!    - It is what was said, also if its reader couldn't ask for it any more. But whoever asks for it once more, with
+//!      `request.outcome` or with the same id, has to be somebody who may send such a command now. Everybody else hears only
+//!      that it was done, or that it was refused and with which code.
+//!    - The core keeps the answers for an hour without a link at the longest, and fewer if they are too many.
+//!    - A second welcome, or an answer to an id that this client never sent, is a mistake of the core's: end the link.
 //! 5. **`Welcome.commands` are those that this caller can do something with,** at once or after the user's yes, as of the
 //!    hello. Whether one can be done to a certain thing, its answer says.
 //! 6. **A link that the core ends says why, in its last message:** `refused`, in place of a welcome or at any time later. A
-//!    link that ends without it was lost, or the core has stopped: come back. What to do after a `refused` hangs on its code:
+//!    link that ends without it was lost, or the core has stopped: come back. **It ends the link, and not what was asked.** What
+//!    was sent before `refused` was read can be done or go on, whatever the code: its answer comes again on the next link, or
+//!    `request.outcome` says what became of it. What to do after it hangs on its code:
 //!    - `switched_off`: the user turned this way in off, web access for example. Stop, keep the pairing, and let the user try
 //!      again;
 //!    - `unknown_token`, `not_accepting`: this client isn't let in any more. Stop, and forget the token or the pairing;
@@ -51,9 +74,13 @@
 //!    `view.unsubscribe`. An answer says in `needs` which revision shows what it speaks of. Whoever shows views holds the answer
 //!    back until they have it (`Replica::covers`). It comes on this link or, if that is lost, with the first views of the next.
 //!    A client without views can take the answer as it is.
-//! 9. **Views never go back.** The first whole of a view after any welcome is newer than all that this client was shown
-//!    before, and covers every `needs` that it was told before. So it does if the core knows nothing of the run any more (a
-//!    welcome without `again`), and if it was started anew: a revision is given to a client once in an epoch, and epochs go up.
+//! 9. **Views never go back.** The first whole of a view after a welcome shows all that there is, and so it covers every `needs`
+//!    that was told before. **It does so by itself:** whoever held an answer back on an earlier link gives it out then, and
+//!    compares nothing. That is so if the core knows nothing of the run any more (a welcome without `again`), and if it was
+//!    started anew. After that first one the revisions of a link only go up, and each is given once.
+//!
+//!    From link to link they go up as well, and so do the epochs, but for one case: the store isn't the one before, for an older
+//!    one was put back, *and* the clock was set back. So take the first whole as it is, whatever its number.
 //!
 //! **The core asks, too.** It sends `call` to the client that can do it, and gets one `answer`. If the link ends before,
 //! nobody waits for that any more.
@@ -116,7 +143,7 @@ args! {
     /// Shows a terminal on this client. `have`: what it still has of it.
     pub struct TerminalAttach { tab: TabId, formats: Vec<PictureFormat> ; have: StreamPlace }
     pub struct TerminalDetach { tab: TabId }
-    /// Every answer up to this serial arrived, and needn't be kept.
+    /// Every answer up to this serial arrived, none is missing, and they needn't be kept.
     pub struct Received { serial: Count }
     /// The agent was shown all news up to this one.
     pub struct NewsSeen { seq: Count }
@@ -504,9 +531,10 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
     read.map_err(|(code, message)| {
         let [kind, id] = json::words(bytes, [&["type"], &["id"]]);
         let waits = match (id.as_str().and_then(|id| id.parse().ok()), kind.as_str()) {
+            // (one who says hello waits for a welcome, whatever else it says, and there is only one on a link)
+            (_, Some("hello")) => Waits::Somebody,
             (Some(request), _) => Waits::Request(request),
-            // (one who says hello waits for a welcome, and there is only one on a link)
-            (None, Some(kind)) if HINTS.contains(&kind) || !ClientMessage::KINDS.contains(&kind) && kind != "hello" => Waits::Nobody,
+            (None, Some(kind)) if HINTS.contains(&kind) || !ClientMessage::KINDS.contains(&kind) => Waits::Nobody,
             (None, _) => Waits::Somebody,
         };
         BadMessage { refusal: Refusal::new(code, message), waits }

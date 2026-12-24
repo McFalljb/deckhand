@@ -89,8 +89,10 @@ pub enum FromTest {
     /// `why`: a `Refusal`.
     EndLink { link: u64, why: Value },
     /// The core is killed, and starts anew. All its links are lost, without a last message. The views stay as they were said.
-    /// `keeps_store`: it finds all that it had stored. Otherwise its store is a new one. `version`: another one, after an update;
-    /// if left out, it is as before.
+    /// `keeps_store`: it finds all that it had stored. Otherwise its store is a new one, and it counts its runs by the clock
+    /// alone. That shows the milliseconds of `time` here, so the epoch of its views can be the same as before, or lower: a
+    /// client has to get along with that (`deckhand_protocol::message`, 9). `version`: another one, after an update; if left
+    /// out, it is as before.
     Restart { keeps_store: bool, version: Option<Line> },
 }
 

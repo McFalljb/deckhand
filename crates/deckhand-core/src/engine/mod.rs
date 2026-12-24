@@ -215,9 +215,12 @@ impl Core {
             not_before: Moment(0),
         };
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
-        // Whoever asked before can come back to hear what became of it.
+        // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
+        // can tell anyway, and then as they were sent. (In which order they were answered, the store doesn't know.)
         let until = core.io.now().mono.after(CLIENT_WAIT);
-        for (id, record) in core.model.engine.requests.iter() {
+        let mut before: Vec<_> = core.model.engine.requests.iter().collect();
+        before.sort_by_key(|(_, record)| !record.nobody_can_tell());
+        for (id, record) in before {
             core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
         }
         core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");

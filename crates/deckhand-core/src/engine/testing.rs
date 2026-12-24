@@ -57,6 +57,8 @@ pub struct Left {
     pub what: String,
     /// A call's number.
     pub call: Option<u64>,
+    /// When, in milliseconds.
+    pub at: u64,
     /// What the core takes it for.
     pub effect: Effect,
     /// The drive had all that the store had.
@@ -139,7 +141,7 @@ impl World {
         let requests = self.store.iter().filter(|((table, _), row)| table == "requests" && row.contains(r#""end":"Running""#));
         let running = requests.map(|((_, key), _)| serde_json::from_str(key).expect("a request's id")).collect();
         let effect = self.effect.take().unwrap_or(Effect::Looks);
-        self.left.push(Left { what, call, effect, is_on_drive: self.store == self.on_drive, running });
+        self.left.push(Left { what, call, at: self.now, effect, is_on_drive: self.store == self.on_drive, running });
     }
     fn link(&mut self, link: LinkId) -> &mut Outbox {
         let small = self.small;

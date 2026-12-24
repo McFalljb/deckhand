@@ -3711,7 +3711,9 @@ describe("the overlays", () => {
       const reopen = async () => (setUi({ new_menu_open: true }), await settle(), view.project.value());
       await open();
       on(1);
+      const { focused } = view.title;
       expect(await reopen()).toBe("1");
+      expect(view.title.focused).toBe(focused + 1); // Enter starts it
       setUi({ new_menu_open: false });
       await settle();
       on(5);

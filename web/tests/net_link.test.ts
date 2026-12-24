@@ -415,18 +415,22 @@ test("what comes with a new answer is taken in on a new link too, before its fir
   core.check();
 });
 
-test("a text whose link went is lost, and says so", async () => {
-  const { core, browser, page } = await connected();
-  core.on("doc.open", () => ({ ...DOC, text: large("x".repeat(300_000)) }));
-  const run = page.run("doc.open", OPEN);
-  await core.clock.pass(4);
-  browser.cut();
-  await core.clock.pass(1000 + 20);
-  const ended = await run;
-  assert.ok(ended.end === "ok" || ended.end === "done");
-  if (ended.end === "ok") assert.equal(text(await page.payload(ended.reply.text)), "link");
-  assert.equal(core.did.length, 1);
-  core.check();
+test("a text whose link went is lost, and says so, also when its answer comes again on the next link", async () => {
+  for (const [ms, hears] of [[4, 1], [1, 0]]) {
+    const { core, browser, page } = await connected();
+    core.on("doc.open", () => ({ ...DOC, text: large("x".repeat(300_000)) }));
+    let got = 0;
+    const run = page.run("doc.open", OPEN).finally(() => got++);
+    await core.clock.pass(ms);
+    assert.deepEqual([core.did.length, got], [1, hears]);
+    browser.cut();
+    await core.clock.pass(1000 + 20);
+    const ended = await run;
+    assert.ok(ended.end === "ok");
+    assert.equal(text(await page.payload(ended.reply.text)), "link");
+    assert.deepEqual([core.did.length, is(page)], [1, "live"]);
+    core.check();
+  }
 });
 
 // ---- the rest

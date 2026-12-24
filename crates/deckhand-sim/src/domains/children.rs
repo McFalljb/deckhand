@@ -5,10 +5,7 @@ use std::collections::BTreeMap;
 
 use deckhand_core::{engine::testing::Ends, probe::a_script};
 use deckhand_holder_wire::{message::Code, record};
-use deckhand_protocol::{
-    error::ErrorCode,
-    message::Final,
-};
+use deckhand_protocol::{error::ErrorCode, message::Final};
 use serde_json::json;
 
 use crate::{

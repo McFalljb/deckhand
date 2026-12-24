@@ -1,12 +1,12 @@
 //! What the people at the links do, whatever it is about: they read slowly, leave and come back, answer late or twice, change
 //! their minds, and send the same again.
 
+use deckhand_core::{engine::io::Sent, probe::a_script};
 use deckhand_protocol::{
     command::desk::{RequestOutcome, RequestOutcomeReply as Outcome},
     message::{ClientMessage, Final, Ping},
     policy::Level,
 };
-use deckhand_core::{engine::io::Sent, probe::a_script};
 use serde_json::json;
 
 use crate::{

@@ -55,8 +55,7 @@ pub enum What {
         at: String,
         text: String,
     },
-    /// Nothing at all, and why that is right.
-    Nothing(&'static str),
+    Nothing,
 }
 impl Does {
     fn of(what: What) -> Self {
@@ -83,8 +82,9 @@ impl Does {
         Self::of(What::File { at: at.into(), text: text.into() })
     }
     /// For a request that changes nothing and starts nothing: why.
-    pub fn nothing(why: &'static str) -> Vec<Self> {
-        vec![Self::of(What::Nothing(why)).perhaps()]
+    pub fn nothing(why: &str) -> Vec<Self> {
+        assert!(!why.is_empty(), "why?");
+        vec![Self::of(What::Nothing).perhaps()]
     }
     pub fn perhaps(self) -> Self {
         Self { must: false, ..self }

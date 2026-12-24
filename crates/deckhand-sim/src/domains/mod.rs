@@ -2,11 +2,14 @@
 
 mod acp;
 mod acp_harness;
+mod activity;
 mod agents;
 mod atlas;
+mod children;
 mod claude;
 mod comments;
 mod docs;
+mod faults;
 mod harness;
 mod jobs;
 mod ledger;
@@ -14,8 +17,10 @@ mod library;
 mod machines;
 mod mail;
 mod memory;
+mod people;
 mod pi;
 mod plugins;
+mod scripts;
 mod services;
 mod sessions;
 mod settings;
@@ -31,7 +36,6 @@ use crate::lane::AnyLane;
 /// A lane's line here gives it its place in every mixed run, its own runs, and a test of its name.
 macro_rules! lanes {
     ($( $name:ident: $lane:ident; )*) => {
-        $( mod $name; )*
         pub const NAMES: &[&str] = &[$( stringify!($name) ),*];
         /// All of them, each as new.
         pub fn lanes() -> Vec<(&'static str, Box<dyn AnyLane>)> {

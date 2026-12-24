@@ -117,7 +117,7 @@ impl Asked {
                     places_are_full
                 }
             }
-            What::Row { .. } | What::Nothing(_) => false,
+            What::Row { .. } | What::Nothing => false,
         })
     }
 
@@ -257,7 +257,7 @@ impl Asked {
                 assert!(!self.did(), "{self} never ran, they say, and did something: {:?} {:?}", self.does, self.begun);
                 // (whoever acknowledged it and asks again hears that nobody knows. A full disk can lose that it was let go.
                 // And one that found all as it should be is done, and leaves nothing behind: it can be sent again.)
-                let leaves_nothing = self.does.iter().all(|does| matches!(does.what, What::Looks(_) | What::Nothing(_) | What::Row { shared: true, .. }));
+                let leaves_nothing = self.does.iter().all(|does| matches!(does.what, What::Looks(_) | What::Nothing | What::Row { shared: true, .. }));
                 assert!((!was_interrupted || self.forgotten) && (leaves_nothing || !matches!(self.end, Some(Final::Ok(_)))), "{self} never ran, they say, and was told {:?}", self.end);
                 "it never ran"
             }
@@ -321,13 +321,13 @@ impl Does {
             What::Acts(what) | What::Looks(what) => what == left,
             What::Runs(key) => *left == format!("Spawn({key})"),
             What::File { at, .. } => a_save(at) == left,
-            What::Row { .. } | What::Nothing(_) => false,
+            What::Row { .. } | What::Nothing => false,
         }
     }
     /// Whether the store, the files or the holder have it.
     fn is_in(&self, world: &World) -> bool {
         match &self.what {
-            What::Acts(_) | What::Looks(_) | What::Nothing(_) => false,
+            What::Acts(_) | What::Looks(_) | What::Nothing => false,
             What::Runs(key) => world.holder.ran.iter().any(|it| it.key.get() == *key),
             What::File { at, text } => world.files.get(at).is_some_and(|file| file == text.as_bytes()),
             // (what others can take away is as it should be then, too)

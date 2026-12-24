@@ -2362,28 +2362,6 @@
       ],
       "type": "object"
     },
-    "AgentUpload": {
-      "properties": {
-        "by": {
-          "$ref": "#/$defs/Line"
-        },
-        "files": {
-          "items": {
-            "$ref": "#/$defs/HostPath"
-          },
-          "type": "array"
-        },
-        "origin": {
-          "$ref": "#/$defs/Line"
-        }
-      },
-      "required": [
-        "files",
-        "by",
-        "origin"
-      ],
-      "type": "object"
-    },
     "AnswerNews": {
       "properties": {
         "answer": {
@@ -3480,6 +3458,23 @@
       ],
       "type": "object"
     },
+    "BlockedPopup": {
+      "additionalProperties": false,
+      "description": "The last one, which can still be opened.",
+      "properties": {
+        "ask": {
+          "$ref": "#/$defs/AskId"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ask",
+        "url"
+      ],
+      "type": "object"
+    },
     "Bounds": {
       "additionalProperties": false,
       "description": "The most an agent gets, whatever is set. A capability or act that isn't there is denied. `shell`: it has one.",
@@ -3596,9 +3591,13 @@
     },
     "BrowserAnswerDialog": {
       "additionalProperties": false,
+      "description": "The answers to what a page asks: which question, as the view has it. An earlier one is `gone`.",
       "properties": {
         "accept": {
           "type": "boolean"
+        },
+        "ask": {
+          "$ref": "#/$defs/AskId"
         },
         "tab": {
           "$ref": "#/$defs/TabId"
@@ -3616,6 +3615,7 @@
       },
       "required": [
         "tab",
+        "ask",
         "accept"
       ],
       "type": "object"
@@ -3626,12 +3626,16 @@
         "allow": {
           "type": "boolean"
         },
+        "ask": {
+          "$ref": "#/$defs/AskId"
+        },
         "tab": {
           "$ref": "#/$defs/TabId"
         }
       },
       "required": [
         "tab",
+        "ask",
         "allow"
       ],
       "type": "object"
@@ -3639,6 +3643,9 @@
     "BrowserAnswerPopup": {
       "additionalProperties": false,
       "properties": {
+        "ask": {
+          "$ref": "#/$defs/AskId"
+        },
         "open": {
           "type": "boolean"
         },
@@ -3648,6 +3655,7 @@
       },
       "required": [
         "tab",
+        "ask",
         "open"
       ],
       "type": "object"
@@ -3658,12 +3666,16 @@
         "allow": {
           "type": "boolean"
         },
+        "ask": {
+          "$ref": "#/$defs/AskId"
+        },
         "tab": {
           "$ref": "#/$defs/TabId"
         }
       },
       "required": [
         "tab",
+        "ask",
         "allow"
       ],
       "type": "object"
@@ -4214,6 +4226,8 @@
       "type": "object"
     },
     "BrowserTab": {
+      "additionalProperties": false,
+      "description": "The window says it of a page in `tab.report`, and the core everybody else.",
       "properties": {
         "agent": {
           "anyOf": [
@@ -4233,12 +4247,6 @@
             {
               "type": "null"
             }
-          ]
-        },
-        "blocked_popup": {
-          "type": [
-            "string",
-            "null"
           ]
         },
         "can_go_back": {
@@ -4299,6 +4307,16 @@
           "maximum": 65535,
           "minimum": 0,
           "type": "integer"
+        },
+        "popup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlockedPopup"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "popups_blocked": {
           "format": "uint32",
@@ -12301,6 +12319,9 @@
             "accept": {
               "type": "boolean"
             },
+            "ask": {
+              "$ref": "#/$defs/AskId"
+            },
             "tab": {
               "$ref": "#/$defs/TabId"
             },
@@ -12322,6 +12343,7 @@
           "required": [
             "type",
             "tab",
+            "ask",
             "accept"
           ],
           "type": "object"
@@ -12332,6 +12354,9 @@
           "properties": {
             "allow": {
               "type": "boolean"
+            },
+            "ask": {
+              "$ref": "#/$defs/AskId"
             },
             "tab": {
               "$ref": "#/$defs/TabId"
@@ -12344,6 +12369,7 @@
           "required": [
             "type",
             "tab",
+            "ask",
             "allow"
           ],
           "type": "object"
@@ -12352,6 +12378,9 @@
           "additionalProperties": false,
           "description": "Open a blocked popup, or leave it.",
           "properties": {
+            "ask": {
+              "$ref": "#/$defs/AskId"
+            },
             "open": {
               "type": "boolean"
             },
@@ -12366,6 +12395,7 @@
           "required": [
             "type",
             "tab",
+            "ask",
             "open"
           ],
           "type": "object"
@@ -12376,6 +12406,9 @@
           "properties": {
             "allow": {
               "type": "boolean"
+            },
+            "ask": {
+              "$ref": "#/$defs/AskId"
             },
             "tab": {
               "$ref": "#/$defs/TabId"
@@ -12388,6 +12421,7 @@
           "required": [
             "type",
             "tab",
+            "ask",
             "allow"
           ],
           "type": "object"
@@ -16238,7 +16272,7 @@
         "arguments": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Json"
+              "$ref": "#/$defs/Typed"
             },
             {
               "type": "null"
@@ -20703,6 +20737,7 @@
       "type": "string"
     },
     "DownloadRow": {
+      "additionalProperties": false,
       "properties": {
         "asks_first": {
           "type": [
@@ -22591,28 +22626,37 @@
       "description": "How a command ended. Exactly one of these for each request, whatever happens meanwhile.",
       "oneOf": [
         {
-          "$ref": "#/$defs/WithReply",
+          "additionalProperties": false,
+          "description": "`reply` is of the command's own type: `CommandArgs::Reply`. Its ids are seen only by who knows the\ncommand: `CommandName::ids_in_reply`. Where that isn't clear from the request, `Replied` says it.",
           "properties": {
             "end": {
               "const": "ok",
               "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Typed"
             }
           },
           "required": [
-            "end"
+            "end",
+            "reply"
           ],
           "type": "object"
         },
         {
-          "$ref": "#/$defs/WithRefusal",
+          "additionalProperties": false,
           "properties": {
             "end": {
               "const": "refused",
               "type": "string"
+            },
+            "refusal": {
+              "$ref": "#/$defs/Refusal"
             }
           },
           "required": [
-            "end"
+            "end",
+            "refusal"
           ],
           "type": "object"
         }
@@ -23174,25 +23218,25 @@
         "cell_h": {
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0,
+          "minimum": 1,
           "type": "integer"
         },
         "cell_w": {
           "format": "uint16",
           "maximum": 65535,
-          "minimum": 0,
+          "minimum": 1,
           "type": "integer"
         },
         "cols": {
           "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
+          "maximum": 4096,
+          "minimum": 1,
           "type": "integer"
         },
         "rows": {
           "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
+          "maximum": 4096,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -23778,7 +23822,7 @@
         "arguments": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Json"
+              "$ref": "#/$defs/Typed"
             },
             {
               "type": "null"
@@ -23794,7 +23838,7 @@
         "example": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Json"
+              "$ref": "#/$defs/Typed"
             },
             {
               "type": "null"
@@ -23804,7 +23848,7 @@
         "reply": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Json"
+              "$ref": "#/$defs/Typed"
             },
             {
               "type": "null"
@@ -28570,65 +28614,96 @@
       "description": "What a page waits for the user to answer.",
       "oneOf": [
         {
-          "$ref": "#/$defs/PageDialog",
+          "additionalProperties": false,
+          "description": "`ask`: each question gets one of its own, at random, from the window that has the page. The answer names it, so\nthat it never goes to a question that came after. `origin`: whose page asks.",
           "properties": {
+            "ask": {
+              "$ref": "#/$defs/AskId"
+            },
             "asks": {
               "const": "dialog",
               "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/DialogKind"
+            },
+            "message": {
+              "$ref": "#/$defs/Text"
+            },
+            "origin": {
+              "$ref": "#/$defs/Line"
             }
           },
           "required": [
-            "asks"
+            "asks",
+            "ask",
+            "kind",
+            "message",
+            "origin"
           ],
           "type": "object"
         },
         {
-          "$ref": "#/$defs/PagePermission",
+          "additionalProperties": false,
           "properties": {
+            "ask": {
+              "$ref": "#/$defs/AskId"
+            },
             "asks": {
               "const": "permission",
               "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/Line"
+            },
+            "what": {
+              "items": {
+                "$ref": "#/$defs/Line"
+              },
+              "type": "array"
             }
           },
           "required": [
-            "asks"
+            "asks",
+            "ask",
+            "what",
+            "origin"
           ],
           "type": "object"
         },
         {
-          "$ref": "#/$defs/AgentUpload",
+          "additionalProperties": false,
           "properties": {
+            "ask": {
+              "$ref": "#/$defs/AskId"
+            },
             "asks": {
               "const": "upload",
               "type": "string"
+            },
+            "by": {
+              "$ref": "#/$defs/Line"
+            },
+            "files": {
+              "items": {
+                "$ref": "#/$defs/HostPath"
+              },
+              "type": "array"
+            },
+            "origin": {
+              "$ref": "#/$defs/Line"
             }
           },
           "required": [
-            "asks"
+            "asks",
+            "ask",
+            "files",
+            "by",
+            "origin"
           ],
           "type": "object"
         }
       ]
-    },
-    "PageDialog": {
-      "description": "`origin`: whose page asks.",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/DialogKind"
-        },
-        "message": {
-          "$ref": "#/$defs/Text"
-        },
-        "origin": {
-          "$ref": "#/$defs/Line"
-        }
-      },
-      "required": [
-        "kind",
-        "message",
-        "origin"
-      ],
-      "type": "object"
     },
     "PageEvent": {
       "oneOf": [
@@ -28699,6 +28774,7 @@
       ]
     },
     "PageFind": {
+      "additionalProperties": false,
       "properties": {
         "active": {
           "format": "uint32",
@@ -28853,24 +28929,6 @@
           "type": "object"
         }
       ]
-    },
-    "PagePermission": {
-      "properties": {
-        "origin": {
-          "$ref": "#/$defs/Line"
-        },
-        "what": {
-          "items": {
-            "$ref": "#/$defs/Line"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "what",
-        "origin"
-      ],
-      "type": "object"
     },
     "PageRecording": {
       "description": "What a page says and asks for is only kept once somebody wants it, and for `seconds` after the last time.\n`began_now`: so nothing from before is here.",
@@ -29975,6 +30033,7 @@
       "type": "object"
     },
     "PluginBar": {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "anyOf": [
@@ -31055,6 +31114,7 @@
       "type": "object"
     },
     "PluginStyle": {
+      "additionalProperties": false,
       "properties": {
         "color": {
           "anyOf": [
@@ -39230,7 +39290,7 @@
       ]
     },
     "Serial": {
-      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
       "type": "string"
     },
     "ServiceChanged": {
@@ -40728,6 +40788,13 @@
       ],
       "type": "object"
     },
+    "Settings": {
+      "description": "All of them, as they are. One of a later build is left out.",
+      "items": {
+        "$ref": "#/$defs/Setting"
+      },
+      "type": "array"
+    },
     "SettingsView": {
       "properties": {
         "accounts": {
@@ -40767,11 +40834,7 @@
           "type": "boolean"
         },
         "settings": {
-          "description": "A list of what a later build has more kinds of, like the settings: one that can't be read is left out.",
-          "items": {
-            "$ref": "#/$defs/Setting"
-          },
-          "type": "array"
+          "$ref": "#/$defs/Settings"
         },
         "web": {
           "$ref": "#/$defs/WebView"
@@ -42330,6 +42393,7 @@
       "description": "A value in a plugin's store: any JSON but `null`, which is how one is taken out."
     },
     "StreamPlace": {
+      "additionalProperties": false,
       "description": "Where somebody is in a stream. `run`: which program it is of, since a restarted one begins at 0.",
       "properties": {
         "offset": {
@@ -43153,15 +43217,130 @@
           "type": "object"
         },
         {
-          "$ref": "#/$defs/BrowserTab",
+          "additionalProperties": false,
+          "description": "The window says it of a page in `tab.report`, and the core everybody else.",
           "properties": {
+            "agent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "asks": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PageAsks"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "can_go_back": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "can_go_forward": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "devtools": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "downloads": {
+              "items": {
+                "$ref": "#/$defs/DownloadRow"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "find": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PageFind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "kind": {
               "const": "browser",
+              "type": "string"
+            },
+            "loading": {
+              "type": "boolean"
+            },
+            "page": {
+              "$ref": "#/$defs/PageState"
+            },
+            "per_cent_zoom": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "popup": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BlockedPopup"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "popups_blocked": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "private_page": {
+              "type": "boolean"
+            },
+            "taken_over": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "url": {
               "type": "string"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "url",
+            "loading",
+            "page",
+            "private_page",
+            "per_cent_zoom"
           ],
           "type": "object"
         },
@@ -44127,6 +44306,7 @@
       ],
       "type": "object"
     },
+    "Typed": {},
     "UndoConflict": {
       "properties": {
         "before": {
@@ -45031,12 +45211,10 @@
       "type": "object"
     },
     "ViewRev": {
-      "additionalProperties": false,
-      "description": "Which state a view shows: the core's run, and a number that goes up with each change sent on this link.\nA result names the one it needs, and nobody is given the result before they have it.",
+      "description": "Which state a view shows: the core's run, and a number that goes up with each change sent on this link.\nA result names the one it needs, and nobody is given the result before they have it.\n`epoch` goes up with every start of the core. (It is first, since it counts first.)",
       "properties": {
         "epoch": {
-          "$ref": "#/$defs/Serial",
-          "description": "Goes up with every start of the core. (It is first, since it counts first.)"
+          "$ref": "#/$defs/Serial"
         },
         "rev": {
           "$ref": "#/$defs/Count"
@@ -46106,29 +46284,6 @@
         "store_epoch",
         "caller",
         "commands"
-      ],
-      "type": "object"
-    },
-    "WithRefusal": {
-      "properties": {
-        "refusal": {
-          "$ref": "#/$defs/Refusal"
-        }
-      },
-      "required": [
-        "refusal"
-      ],
-      "type": "object"
-    },
-    "WithReply": {
-      "description": "`reply` is of the command's own type: `CommandArgs::Reply`. Its ids are seen only by who knows the\ncommand: `CommandName::ids_in_reply`. Where that isn't clear from the request, `Replied` says it.",
-      "properties": {
-        "reply": {
-          "$ref": "#/$defs/Json"
-        }
-      },
-      "required": [
-        "reply"
       ],
       "type": "object"
     },
@@ -50123,10 +50278,14 @@
     "hello_bytes": 16384,
     "image_bytes": 20971520,
     "image_source_bytes": 4096,
+    "json_bytes": 1048576,
     "json_depth": 64,
-    "json_keys": 65536,
+    "json_keys": 60000,
     "line_bytes": 1048576,
     "line_chars": 512,
+    "message_bytes": 16711680,
+    "message_depth": 80,
+    "message_keys": 65536,
     "text_bytes": 8388608,
     "views_bytes": 268435456
   },

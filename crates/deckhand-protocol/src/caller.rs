@@ -1,8 +1,11 @@
 //! Who asks. The core works this out from the link, its token and its process, never from what the client
 //! says about itself. Authority depends on nothing else (`docs/plans/rust-core-rewrite.md` §1, 5).
 
+use serde::de::Error as _;
+
 use crate::{
     id::{AgentId, DeviceId, HasIds, MachineId, PluginId, SandboxId, SeeId, SessionId, TabId, no_ids},
+    json::{self, Fields},
     macros::choice,
 };
 
@@ -20,7 +23,7 @@ choice! {
 
 /// Who asks. There is no "nobody yet" and no default: a link has no caller until its hello was accepted,
 /// and until then nothing can be asked.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Caller {
@@ -44,6 +47,29 @@ pub enum Caller {
     TabHost { tab: TabId },
     /// The core itself.
     Core {},
+}
+
+/// (A derived one would take an array for the record.)
+impl<'de> serde::Deserialize<'de> for Caller {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        fn read(mut fields: Fields) -> Result<Caller, serde_json::Error> {
+            const KINDS: &[&str] = &["user_here", "user_in_browser", "user_elsewhere", "agent", "sandboxed", "script", "plugin", "app", "tab_host", "core"];
+            Ok(match fields.needed::<String>("kind")?.as_str() {
+                "user_here" => Caller::UserHere {},
+                "user_in_browser" => Caller::UserInBrowser { device: fields.needed("device")? },
+                "user_elsewhere" => Caller::UserElsewhere { machine: fields.needed("machine")? },
+                "agent" => Caller::Agent { agent: fields.needed("agent")?, role: fields.needed("role")? },
+                "sandboxed" => Caller::Sandboxed { sandbox: fields.needed("sandbox")?, session: fields.needed("session")? },
+                "script" => Caller::Script {},
+                "plugin" => Caller::Plugin { plugin: fields.needed("plugin")? },
+                "app" => Caller::App { tab: fields.needed("tab")? },
+                "tab_host" => Caller::TabHost { tab: fields.needed("tab")? },
+                "core" => Caller::Core {},
+                other => return Err(serde::de::Error::unknown_variant(json::short(other), KINDS)),
+            })
+        }
+        read(Fields::deserialize(from)?).map_err(|error| D::Error::custom(json::why(&error)))
+    }
 }
 
 impl Caller {

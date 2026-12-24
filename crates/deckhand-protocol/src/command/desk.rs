@@ -7,7 +7,7 @@ use crate::{
     error::Refusal,
     frame::Grid,
     id::{AskId, ConversationId, DeviceId, DocId, DockId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, StoreEpoch, TabId},
-    json::Json,
+    json::Typed,
     macros::{args, choice, union, wire},
     number::Count,
     policy::PolicyChange,
@@ -278,7 +278,7 @@ wire! {
     pub struct HelpReply { commands: Vec<HelpRow> }
     /// A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
     /// and an example.
-    pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: bool ; arguments: Json, reply: Json, example: Json }
+    pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: bool ; arguments: Typed, reply: Typed, example: Typed }
 }
 
 // ---- settings

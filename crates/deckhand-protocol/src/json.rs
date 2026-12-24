@@ -13,7 +13,7 @@ use serde_json::{Value, value::RawValue};
 
 use crate::{
     id::{export_as, no_ids},
-    limits::{ID_BYTES_MAX, REFUSAL_BYTES_MAX},
+    limits::{ID_BYTES_MAX, JSON, JSON_BYTES_MAX, REFUSAL_BYTES_MAX},
 };
 
 /// How much of it there may be. Its size in bytes is bounded before it comes here.
@@ -60,48 +60,77 @@ pub fn check(bytes: &[u8], limits: JsonLimits) -> Result<(), BadJson> {
     Ok(json.end()?)
 }
 
-/// JSON that means something only to somebody else: an app, a plugin, a page. It goes through exactly as it
-/// was written, its numbers and the order of its keys included. Only a line end between two parts of it becomes a
-/// space: a message can be a line itself.
-#[derive(Clone, Serialize)]
-#[serde(transparent)]
-pub struct Json(Box<RawValue>);
+macro_rules! raw_json {
+    ($( $(#[$m:meta])* $name:ident; )*) => { $(
+        $(#[$m])*
+        #[derive(Clone, Serialize)]
+        #[serde(transparent)]
+        pub struct $name(Box<RawValue>);
+        impl $name {
+            /// As it is written.
+            pub fn text(&self) -> &str {
+                self.0.get()
+            }
+            pub fn read<T: DeserializeOwned>(&self) -> Result<T, BadJson> {
+                Ok(serde_json::from_str(self.text())?)
+            }
+        }
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                self.text() == other.text()
+            }
+        }
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.text())
+            }
+        }
+        export_as!($name, stringify!($name), "unknown", {});
+        no_ids!($name);
+    )* };
+}
+raw_json! {
+    /// JSON that means something only to somebody else: an app, a plugin, a page. It goes through exactly as it
+    /// was written, its numbers and the order of its keys included: JavaScript, which has only floats, may still
+    /// read another number than the one that stands there. Only a line end between two parts of it becomes a
+    /// space: a message can be a line itself. It is within `limits::JSON`, so that every message has room for it.
+    Json;
+    /// JSON of a type of ours that isn't known where it stands. What it is in limits it.
+    Typed;
+}
 
 impl<'de> Deserialize<'de> for Json {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        let raw = Box::<RawValue>::deserialize(from)?;
+        Self::within(Box::deserialize(from)?).map_err(D::Error::custom)
+    }
+}
+impl Json {
+    /// What was made here. An error if it is over the limits.
+    pub fn of(value: &impl Serialize) -> Result<Self, BadJson> {
+        Self::within(serde_json::value::to_raw_value(value)?)
+    }
+    fn within(raw: Box<RawValue>) -> Result<Self, BadJson> {
+        if raw.get().len() > JSON_BYTES_MAX {
+            return Err(BadJson("larger than 1 MiB".into()));
+        }
+        check(raw.get().as_bytes(), JSON)?;
         // (inside a string it is written `\n`)
         if !raw.get().contains(['\n', '\r']) {
             return Ok(Self(raw));
         }
-        RawValue::from_string(raw.get().replace(['\n', '\r'], " ")).map(Self).map_err(D::Error::custom)
+        Ok(Self(RawValue::from_string(raw.get().replace(['\n', '\r'], " "))?))
     }
 }
-
-impl Json {
+impl<'de> Deserialize<'de> for Typed {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Box::deserialize(from).map(Self)
+    }
+}
+impl Typed {
     pub fn of(value: &impl Serialize) -> Self {
         Self(serde_json::value::to_raw_value(value).expect("it is JSON"))
     }
-    /// As it is written.
-    pub fn text(&self) -> &str {
-        self.0.get()
-    }
-    pub fn read<T: DeserializeOwned>(&self) -> Result<T, BadJson> {
-        Ok(serde_json::from_str(self.text())?)
-    }
 }
-impl PartialEq for Json {
-    fn eq(&self, other: &Self) -> bool {
-        self.text() == other.text()
-    }
-}
-impl fmt::Debug for Json {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.text())
-    }
-}
-export_as!(Json, "Json", "unknown", {});
-no_ids!(Json);
 
 /// What a reader said is wrong, without a line and a column: they would be of a part nobody sees.
 pub(crate) fn why(error: &serde_json::Error) -> String {

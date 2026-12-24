@@ -26,7 +26,12 @@ pub type Channel = std::num::NonZeroU32;
 checked! {
     /// A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.
     #[derive(Copy, Eq)]
-    pub struct Grid { cols: u16, rows: u16, cell_w: u16, cell_h: u16 }
+    pub struct Grid {
+        #[cfg_attr(feature = "export", schemars(range(min = 1, max = GRID_MAX)))] cols: u16,
+        #[cfg_attr(feature = "export", schemars(range(min = 1, max = GRID_MAX)))] rows: u16,
+        #[cfg_attr(feature = "export", schemars(range(min = 1)))] cell_w: u16,
+        #[cfg_attr(feature = "export", schemars(range(min = 1)))] cell_h: u16
+    }
 }
 
 impl Grid {

@@ -680,7 +680,7 @@ args.url = "page.url"
 args.loading = "page.loading"
 args.can_back = "page.can_go_back"
 args.can_forward = "page.can_go_forward"
-args.blocked_popup = "page.blocked_popup"
+args.blocked_popup = "page.popup.url"
 [browser_popup_open]
 is = "TabNews"
 [comment_add]

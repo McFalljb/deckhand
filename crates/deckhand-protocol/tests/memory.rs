@@ -8,7 +8,7 @@ use std::{
 
 use deckhand_protocol::{
     error::ErrorCode,
-    limits::{FRAME_BYTES_MAX, READ_FACTOR_MAX},
+    limits::{CLIENT_BYTES_MAX, READ_FACTOR_MAX},
     message::{BadMessage, read_client, write},
 };
 
@@ -52,7 +52,7 @@ fn a_large_bad_message_is_refused_with_little() {
     const ID: &str = "req_0000000000000003_0000000000000001_1";
     let command = |fields: &str| format!(r#"{{"type":"command","id":"{ID}","command":{{"type":"{fields}}}}}"#);
     // (what is taken grows with the message, so most needn't be large)
-    for (size, all) in [(1 << 20, true), (8 << 20, false), (FRAME_BYTES_MAX as usize - 200, false)] {
+    for (size, all) in [(1 << 20, true), (8 << 20, false), (CLIENT_BYTES_MAX as usize - 200, false)] {
         let of = |piece: &str| piece.repeat(size / piece.len());
         let list = |piece: &str| format!("[{}0]", of(piece));
         let cases = [
@@ -70,6 +70,7 @@ fn a_large_bad_message_is_refused_with_little() {
             ("a field in a field", ErrorCode::BadArguments, command(&format!(r#"setting.set","setting":{{"name":"dim_panes","value":true,"{}":1}}"#, of("x")))),
             ("an id", ErrorCode::BadArguments, command(&format!(r#"tab.close","tab":"{}""#, of("\\u200b")))),
             ("a word", ErrorCode::BadArguments, command(&format!(r#"setting.set","setting":{{"name":"{}"}}"#, of("\u{7f}")))),
+            ("too much", ErrorCode::TooLarge, command(&format!(r#"agent.send","to":"agt_1","text":"{}""#, "\\n".repeat(CLIENT_BYTES_MAX as usize / 2)))),
             ("a list in a command", ErrorCode::BadArguments, command(&format!(r#"tab.close","tab":{}"#, list("0,")))),
         ];
         for (what, code, message) in cases.into_iter().filter(|(what, ..)| all || ["a command", "a field in a field"].contains(what)) {

@@ -119,14 +119,14 @@ wire! {
 
     /// What a plugin shows outside its own panel. Deckhand draws it.
     pub struct PluginShown { bars: Vec<PluginBar>, styles: Vec<PluginStyle>, actions: Vec<ManifestAction> }
-    pub struct PluginBar { id: Line, text: Line ; tone: crate::command::agents::Tone, action: Line, session: SessionId }
-    pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     /// A plugin's window code, as the core approved it.
     pub struct PluginBundle { plugin: PluginId, package: Sha256, local: bool, capabilities: Vec<PluginCapability>, files: Vec<BundleFile>, manifest: PluginManifest }
     pub struct BundleFile { path: String, code: Streamed }
 }
 
 args! {
+    pub struct PluginBar { id: Line, text: Line ; tone: crate::command::agents::Tone, action: Line, session: SessionId }
+    pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     pub struct StyledSession { session: SessionId }
     pub struct StyledFile { path: String }
 }

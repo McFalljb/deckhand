@@ -2,10 +2,13 @@
 //! word, so a wire type can't hold a `u64` at all (it has no `HasIds`, and doesn't compile). It holds one of:
 //!
 //! - `Count`: how many, how far, how long. A JSON number, and never above 2^53 - 1.
-//! - `Serial`: a number that can be anything up to 2^64 - 1. Its digits as a text.
+//! - `Serial`: a larger one, or one that is a key. Its digits as a text.
 //! - `text::Wall`: a moment, within what a `Count` can be.
 //!
 //! `u32` and smaller always fit.
+//!
+//! **A number written as a text has at most 19 digits,** here and in ids. Every such number is a `u64`, so a pattern can
+//! say exactly which texts are one: `[1-9][0-9]{0,18}`, and `0` for a `Serial`.
 
 use std::{fmt, str::FromStr};
 
@@ -45,10 +48,36 @@ impl<'de> Deserialize<'de> for Count {
 export_as!(Count, "Count", "number", { "type": "integer", "minimum": 0, "maximum": Count::MAX.0 });
 no_ids!(Count);
 
-/// A number that can be too large for JavaScript: its digits as a text, on the wire and in keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Serial(pub u64);
+/// The largest number of 19 digits.
+pub(crate) const DIGITS_MAX: u64 = 9_999_999_999_999_999_999;
+/// A number from its digits, without a zero before them.
+pub(crate) fn digits(text: &str) -> Option<u64> {
+    let plain = text.len() <= 19 && text.bytes().all(|b| b.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
+    plain.then(|| text.parse().ok()).flatten()
+}
 
+/// A number that can be too large for JavaScript, or is a key: its digits as a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Serial(u64);
+
+impl Serial {
+    pub const MAX: Self = Self(DIGITS_MAX);
+    pub const fn new(n: u64) -> Option<Self> {
+        if n <= DIGITS_MAX { Some(Self(n)) } else { None }
+    }
+    /// One out of all there are, from random bits.
+    pub const fn random(bits: u64) -> Self {
+        Self(bits % (DIGITS_MAX + 1))
+    }
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+impl From<u32> for Serial {
+    fn from(n: u32) -> Self {
+        Self(n.into())
+    }
+}
 impl fmt::Display for Serial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -57,11 +86,10 @@ impl fmt::Display for Serial {
 impl FromStr for Serial {
     type Err = BadId;
     fn from_str(text: &str) -> Result<Self, BadId> {
-        let serial = text.parse().ok().map(Self).filter(|serial| serial.to_string() == text);
-        serial.ok_or_else(|| BadId(format!("a serial is a number in digits, not {:?}", text.chars().take(40).collect::<String>())))
+        digits(text).map(Self).ok_or_else(|| BadId(format!("a serial is a number in digits, not {:?}", text.chars().take(40).collect::<String>())))
     }
 }
-as_text!(Serial, "^(0|[1-9][0-9]{0,19})$");
+as_text!(Serial, "^(0|[1-9][0-9]{0,18})$");
 
 #[cfg(test)]
 mod tests {
@@ -77,12 +105,14 @@ mod tests {
 
     #[test]
     fn a_serial_keeps_every_digit() {
-        for n in [0, 9_007_199_254_740_993, u64::MAX] {
-            let json = serde_json::to_string(&Serial(n)).unwrap();
+        for n in [0, 9_007_199_254_740_993, DIGITS_MAX] {
+            let json = serde_json::to_string(&Serial::new(n)).unwrap();
             assert_eq!(json, format!("\"{n}\""));
-            assert_eq!(serde_json::from_str::<Serial>(&json).unwrap(), Serial(n));
+            assert_eq!(serde_json::from_str::<Serial>(&json).ok(), Serial::new(n));
         }
-        for bad in ["1", "\"\"", "\"01\"", "\"+1\"", "\"-1\"", "\"18446744073709551616\"", "\"1 \""] {
+        assert_eq!((Serial::new(DIGITS_MAX + 1), DIGITS_MAX.to_string().len(), (DIGITS_MAX + 1).to_string().len()), (None, 19, 20));
+        assert_eq!([DIGITS_MAX, DIGITS_MAX + 1, u64::MAX].map(|bits| Serial::random(bits).get()), [DIGITS_MAX, 0, u64::MAX - DIGITS_MAX - 1]);
+        for bad in ["1", "\"\"", "\"01\"", "\"+1\"", "\"-1\"", "\"10000000000000000000\"", "\"18446744073709551616\"", "\"1 \""] {
             assert!(serde_json::from_str::<Serial>(bad).is_err(), "{bad}");
         }
     }

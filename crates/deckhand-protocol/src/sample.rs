@@ -9,14 +9,12 @@ use crate::{
         pages::AppCall,
     },
     frame::Grid,
-    id::{Id, Kind, Local, MachineId, Name, RequestId, SandboxId, StoreEpoch},
-    json::Json,
+    id::{Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
+    json::{Json, Typed},
     limits::GRID_MAX,
     number::{Count, Serial},
     plugin::ServiceSpec,
-    table::Place,
     text::{AccountName, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, Text, Wall},
-    view::ViewRev,
 };
 
 pub trait Sample {
@@ -108,10 +106,12 @@ samples! {
     u16: from => from.number() as u16;
     u32: from => from.number() as u32;
     Count: from => { let n = from.number(); Count::new(n).unwrap_or(Count::MAX) };
-    Serial: from => Serial(from.number());
+    Serial: from => { let n = from.number(); Serial::new(n).unwrap_or(Serial::MAX) };
     i32: from => from.number() as i32;
-    f64: from => from.number() as u32 as f64 / 8.0;
+    // (few of them are exact in binary)
+    f64: from => from.number() as u32 as f64 / 997.0;
     String: from => from.word().into();
+    Typed: from => Typed::of(&Json::sample(from));
     Json: from => serde_json::from_str(from.one_of(&[r#"{"b":[1,"ä",null],"a":{"deep":true}}"#, "{}", r#"{"z":0,"b":18446744073709551617}"#])).unwrap();
     Line: from => Line::new(from.word()).unwrap();
     AccountName: from => AccountName::new(from.word()).unwrap();
@@ -122,22 +122,21 @@ samples! {
     HarnessId: from => HarnessId::new(from.one_of(&["pi", "claude", "goose"])).unwrap();
     Secret: from => Secret::new(from.word());
     Sha256: from => Sha256([from.byte(); 32]);
-    Place: from => Place(from.number() as u32);
     Wall: from => Wall::at(from.number() as i64);
     MachineId: from => MachineId([from.byte(); 8]);
-    SandboxId: from => SandboxId(1 + u64::from(from.byte()));
+    SandboxId: from => SandboxId::new(1 + u64::from(from.byte()));
     StoreEpoch: from => StoreEpoch(from.number());
-    RequestId: from => RequestId { epoch: Sample::sample(from), client: from.number(), seq: 1 + u64::from(from.byte()) };
+    RequestId: from => RequestId { epoch: Sample::sample(from), client: from.number(), seq: Seq::new(1 + u64::from(from.byte())) };
     std::num::NonZeroU16: from => std::num::NonZeroU16::new(1 + u16::from(from.byte())).unwrap();
     std::num::NonZeroU32: from => std::num::NonZeroU32::new(1 + u32::from(from.byte())).unwrap();
 }
 
 trait SampleLocal: Local {
     fn sample_local(from: &mut Source) -> Self {
-        Self::read(from.one_of(&["1", "7", "42", "9000000000"])).unwrap()
+        Self::read(from.one_of(&["1", "7", "42", "9999999999999999999"])).unwrap()
     }
 }
-impl SampleLocal for u64 {}
+impl SampleLocal for Seq {}
 impl SampleLocal for Name {}
 
 impl<K: Kind> Sample for Id<K>
@@ -169,11 +168,5 @@ impl<T: Sample> Sample for Box<T> {
 impl<K: Sample + Ord, T: Sample> Sample for BTreeMap<K, T> {
     fn sample(from: &mut Source) -> Self {
         (0..from.byte() % 3).map(|_| (K::sample(from), T::sample(from))).collect()
-    }
-}
-
-impl Sample for ViewRev {
-    fn sample(from: &mut Source) -> Self {
-        Self { epoch: Sample::sample(from), rev: Sample::sample(from) }
     }
 }

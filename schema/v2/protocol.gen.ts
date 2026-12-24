@@ -869,7 +869,7 @@ export type AgentStatus = { agent: AgentRef, };
 export type AgentStatusReply = { agent: AgentRow, result?: Text, };
 export type AgentStop = { agent: AgentRef, };
 export type AgentTab = { agent: AgentId, held?: Array<HeldText>, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
-export type AgentUpload = { files: Array<HostPath>, by: Line, origin: Line, };
+export type AgentUpload = { ask: AskId, files: Array<HostPath>, by: Line, origin: Line, };
 export type AllAgents = { harness: HarnessId, };
 /**
  * The answer to a `call`.
@@ -973,14 +973,21 @@ export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out
  */
 export type BlockedAction = { tool: Line, command: Text, folder: HostPath, sha256: Sha256, };
 /**
+ * The last one, which can still be opened.
+ */
+export type BlockedPopup = { ask: AskId, url: string, };
+/**
  * The most an agent gets, whatever is set. A capability or act that isn't there is denied. `shell`: it has one.
  */
 export type Bounds = { level: Level, control: Control, reach: Reach, capabilities: { [key in Capability]?: Decision }, acts: { [key in Act]?: Decision }, confinement: Confinement, shell: boolean, };
 export type BranchRow = { name: Line, current: boolean, upstream?: Line, ahead?: Count, behind?: Count, merged?: boolean, subject?: Line, committed?: Wall, };
-export type BrowserAnswerDialog = { tab: TabId, accept: boolean, text?: Text, };
-export type BrowserAnswerPermission = { tab: TabId, allow: boolean, };
-export type BrowserAnswerPopup = { tab: TabId, open: boolean, };
-export type BrowserAnswerUpload = { tab: TabId, allow: boolean, };
+/**
+ * The answers to what a page asks: which question, as the view has it. An earlier one is `gone`.
+ */
+export type BrowserAnswerDialog = { tab: TabId, ask: AskId, accept: boolean, text?: Text, };
+export type BrowserAnswerPermission = { tab: TabId, ask: AskId, allow: boolean, };
+export type BrowserAnswerPopup = { tab: TabId, ask: AskId, open: boolean, };
+export type BrowserAnswerUpload = { tab: TabId, ask: AskId, allow: boolean, };
 export type BrowserBack = { tab: TabId, };
 export type BrowserClick = { tab: TabId, at: Target, button?: MouseButton, double?: boolean, modifiers?: Array<Modifier>, };
 export type BrowserConsole = { tab: TabId, after?: Count, limit?: number, };
@@ -1015,7 +1022,10 @@ export type BrowserStop = { tab: TabId, };
  * Ends everything agents do in the tab.
  */
 export type BrowserStopAgent = { tab: TabId, };
-export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, blocked_popup?: string, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
+/**
+ * The window says it of a page in `tab.report`, and the core everybody else.
+ */
+export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
 export type BrowserTabRow = { tab: TabId, session: SessionId, title: string, url: string, loading: boolean, page: PageState, on_screen: boolean, comments: number, recording: boolean, };
 export type BrowserTabs = { session?: SessionId, };
 export type BrowserTabsReply = { tabs: Array<BrowserTabRow>, };
@@ -1123,7 +1133,7 @@ export type Command = { "type": "state.get" } & StateGet | { "type": "help" } & 
  * `arguments` without texts and secrets, and only for a listener on this machine: nobody else could tell
  * whose ids they are. A private reply isn't in it either.
  */
-export type CommandEvent = { command: (CommandName | (string & {})), by: Caller, ok: boolean, arguments?: Json, code?: ErrorCode, };
+export type CommandEvent = { command: (CommandName | (string & {})), by: Caller, ok: boolean, arguments?: Typed, code?: ErrorCode, };
 /**
  * The name of every command.
  */
@@ -1536,7 +1546,7 @@ export type HelpReply = { commands: Array<HelpRow>, };
  * A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
  * and an example.
  */
-export type HelpRow = { command: (CommandName | (string & {})), about: string, asks_first: boolean, arguments?: Json, reply?: Json, example?: Json, };
+export type HelpRow = { command: (CommandName | (string & {})), about: string, asks_first: boolean, arguments?: Typed, reply?: Typed, example?: Typed, };
 /**
  * The holder was lost: find it again, or stop what is left and start a new one.
  */
@@ -1899,9 +1909,10 @@ export type PageAfter = { url: string, navigated: boolean, loading: boolean, hit
  */
 export type PageAsks = { "asks": "dialog" } & PageDialog | { "asks": "permission" } & PagePermission | { "asks": "upload" } & AgentUpload;
 /**
- * `origin`: whose page asks.
+ * `ask`: each question gets one of its own, at random, from the window that has the page. The answer names it, so
+ * that it never goes to a question that came after. `origin`: whose page asks.
  */
-export type PageDialog = { kind: DialogKind, message: Text, origin: Line, };
+export type PageDialog = { ask: AskId, kind: DialogKind, message: Text, origin: Line, };
 export type PageEvent = { "kind": "loaded" } & LoadedEvent | { "kind": "selector" } & SelectorEvent | { "kind": "text" } & TextEvent | { "kind": "url" } & UrlEvent;
 export type PageFind = { text: Line, matches: number, active: number, };
 export type PageHit = { role: string, name: string, tag: string, reference?: string, };
@@ -1910,7 +1921,7 @@ export type PageLogRow = { seq: Count, level: LogLevel, text: string, source?: s
 export type PageNetworkReply = { entries: Array<PageRequestRow>, next: Count, recording: PageRecording, };
 export type PageNews = { tab: TabId, title: string, page: BrowserTab, };
 export type PageOption = { "by": "label" } & OptionLabel | { "by": "value" } & OptionValue;
-export type PagePermission = { what: Array<Line>, origin: Line, };
+export type PagePermission = { ask: AskId, what: Array<Line>, origin: Line, };
 /**
  * What a page says and asks for is only kept once somebody wants it, and for `seconds` after the last time.
  * `began_now`: so nothing from before is here.
@@ -1991,7 +2002,6 @@ export type Ping = { n: Count, };
  * What can be pinned to the top of the left column, or hidden from it.
  */
 export type Pinnable = { "kind": "project" } & PinProject | { "kind": "session" } & PinSession | { "kind": "conversation" } & PinConversation;
-export type Place = string;
 /**
  * Where something runs. Always said, never assumed.
  */
@@ -2410,7 +2420,11 @@ export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_
  */
 export type SettingRef = { "kind": "capability" } & CapabilitySetting | { "kind": "act" } & ActSetting | { "kind": "control" } & ControlSetting | { "kind": "reach" } & ReachSetting | { "kind": "level" } & LevelSetting | { "kind": "script" } & ScriptSetting | { "kind": "setting" } & NamedSetting | { "kind": "switch" } & SwitchSetting;
 export type SettingSet = { setting: Setting, };
-export type SettingsView = { settings: Array<Setting>, policy: PolicyView, accounts: Array<AccountRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, job_pi?: FileArg, };
+/**
+ * All of them, as they are. One of a later build is left out.
+ */
+export type Settings = Array<Setting>;
+export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, job_pi?: FileArg, };
 export type SetupOpen = { open: boolean, };
 export type SetupRefreshShellEnv = Record<symbol, never>;
 export type Sha256 = string;
@@ -2683,6 +2697,7 @@ export type TurnEndedFact = { how: TurnEnd, message?: Line, };
 export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
 export type TurnRow = { turn: number, speaker: Speaker, first_line: string, };
 export type TypeReply = { page: PageAfter, chars: Count, submitted: boolean, };
+export type Typed = unknown;
 export type UndoChange = { change: ChangeId, };
 export type UndoConflict = { target: Line, why: Line, before: Sha256, by_agent: Sha256, now: Sha256, };
 /**
@@ -2756,12 +2771,9 @@ export type ViewPanelCollapse = { panel: Line, collapsed: boolean, };
 /**
  * Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
  * A result names the one it needs, and nobody is given the result before they have it.
+ * `epoch` goes up with every start of the core. (It is first, since it counts first.)
  */
-export type ViewRev = {
-/**
- * Goes up with every start of the core. (It is first, since it counts first.)
- */
-epoch: Serial, rev: Count, };
+export type ViewRev = { epoch: Serial, rev: Count, };
 export type ViewSidebar = { view: SidebarView, };
 export type ViewSort = { section: SidebarSection, by: SortBy, };
 /**
@@ -2808,7 +2820,7 @@ recoverable?: { readonly [key in string]?: RecoverableRow },
 /**
  *The conversations of agents without a terminal, each by the items' places in it.
  */
-chat?: { readonly [key in AgentId]?: { readonly [key in Place]?: ChatItem } },
+chat?: { readonly [key in AgentId]?: { readonly [key in Serial]?: ChatItem } },
 /**
  *What can be started, and with which account and model it would be.
  */
@@ -2924,7 +2936,7 @@ recoverable?: { readonly [key in string]?: RecoverableRow | null },
 /**
  *The conversations of agents without a terminal, each by the items' places in it.
  */
-chat?: { readonly [key in AgentId]?: { readonly [key in Place]?: ChatItem | null } | null },
+chat?: { readonly [key in AgentId]?: { readonly [key in Serial]?: ChatItem | null } | null },
 /**
  *What can be started, and with which account and model it would be.
  */
@@ -3051,7 +3063,7 @@ export type WithRefusal = { refusal: Refusal, };
  * `reply` is of the command's own type: `CommandArgs::Reply`. Its ids are seen only by who knows the
  * command: `CommandName::ids_in_reply`. Where that isn't clear from the request, `Replied` says it.
  */
-export type WithReply = { reply: Json, };
+export type WithReply = { reply: Typed, };
 export type Working = Record<symbol, never>;
 export type WorkspaceForget = { path: FileArg, };
 export type WorkspaceOpen = { path: FileArg, };

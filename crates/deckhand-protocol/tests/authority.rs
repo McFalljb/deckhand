@@ -111,7 +111,7 @@ fn a_sandbox_a_page_and_a_stranger_get_nothing() {
     let given = Given { rights: everything(AgentRole::TabAgent, Level::Free), policy: policy() };
     let agent = |id: &str, role| Caller::Agent { agent: id.parse().unwrap(), role };
     let nobodies = [
-        Caller::Sandboxed { sandbox: SandboxId(1), session: "ses_1".parse().unwrap() },
+        Caller::Sandboxed { sandbox: SandboxId::new(1), session: "ses_1".parse().unwrap() },
         Caller::App { tab: "tab_1".parse().unwrap() },
         Caller::TabHost { tab: "tab_1".parse().unwrap() },
         agent("agt_2", AgentRole::TabAgent),

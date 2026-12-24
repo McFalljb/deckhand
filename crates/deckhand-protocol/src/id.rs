@@ -6,7 +6,10 @@ use std::{fmt, hash::Hash, marker::PhantomData, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
-use crate::limits::ID_BYTES_MAX;
+use crate::{
+    limits::ID_BYTES_MAX,
+    number::{DIGITS_MAX, digits},
+};
 
 /// A machine: chosen at random when Deckhand first runs there, and exchanged when two are paired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,12 +76,36 @@ pub trait Local: Clone + Eq + Ord + Hash + fmt::Debug + fmt::Display {
     fn read(text: &str) -> Option<Self>;
 }
 
-impl Local for u64 {
+/// Counted from 1, and within what a number written as a text can be: `number`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Seq(u64);
+
+impl Seq {
+    /// # Panics
+    /// If it is 0 or over 19 digits. No counter gets there.
+    pub fn new(n: u64) -> Self {
+        assert!((1..=DIGITS_MAX).contains(&n), "{n} isn't counted from 1, or has over 19 digits");
+        Self(n)
+    }
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+impl From<u64> for Seq {
+    fn from(n: u64) -> Self {
+        Self::new(n)
+    }
+}
+impl fmt::Display for Seq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl Local for Seq {
     const PATTERN: &'static str = "[1-9][0-9]{0,18}";
     const TYPESCRIPT: &'static str = "${number}";
     fn read(text: &str) -> Option<Self> {
-        let plain = text.len() <= 19 && text.starts_with(|c: char| matches!(c, '1'..='9')) && text.bytes().all(|b| b.is_ascii_digit());
-        plain.then(|| text.parse().ok()).flatten()
+        digits(text).filter(|n| *n > 0).map(Self)
     }
 }
 
@@ -115,11 +142,11 @@ pub struct Id<K: Kind> {
 }
 
 impl<K: Kind> Id<K> {
-    pub fn here(local: K::Local) -> Self {
-        Self { machine: None, local, kind: PhantomData }
+    pub fn here(local: impl Into<K::Local>) -> Self {
+        Self { machine: None, local: local.into(), kind: PhantomData }
     }
-    pub fn on(machine: MachineId, local: K::Local) -> Self {
-        Self { machine: Some(machine), local, kind: PhantomData }
+    pub fn on(machine: MachineId, local: impl Into<K::Local>) -> Self {
+        Self { machine: Some(machine), local: local.into(), kind: PhantomData }
     }
 }
 
@@ -232,33 +259,33 @@ macro_rules! kinds {
 }
 
 kinds! {
-    ProjectId = Project "prj_" "a project" u64;
-    SessionId = Session "ses_" "a session" u64;
-    TabId = Tab "tab_" "a tab" u64;
-    PaneId = Pane "pane_" "a pane" u64;
+    ProjectId = Project "prj_" "a project" Seq;
+    SessionId = Session "ses_" "a session" Seq;
+    TabId = Tab "tab_" "a tab" Seq;
+    PaneId = Pane "pane_" "a pane" Seq;
     /// The divider between two panes.
-    SplitId = Split "split_" "a divider" u64;
+    SplitId = Split "split_" "a divider" Seq;
     /// An open file's text: one for each file, whoever looks at it.
-    DocId = Doc "doc_" "a document" u64;
-    CommentId = Comment "com_" "a comment" u64;
+    DocId = Doc "doc_" "a document" Seq;
+    CommentId = Comment "com_" "a comment" Seq;
     /// Something the user is asked: a confirmation, a question of an agent, a dialog it stands at.
-    AskId = Ask "ask_" "a question to the user" u64;
-    DownloadId = Download "dl_" "a download" u64;
-    NoticeId = Notice "ntc_" "a notice" u64;
+    AskId = Ask "ask_" "a question to the user" Seq;
+    DownloadId = Download "dl_" "a download" Seq;
+    NoticeId = Notice "ntc_" "a notice" Seq;
     /// A file or folder in the Trash that can come back.
-    TrashId = Trash "trash_" "a trashed file" u64;
+    TrashId = Trash "trash_" "a trashed file" Seq;
     /// A batch of comments on its way to an agent.
-    AttachmentId = Attachment "att_" "an attachment" u64;
+    AttachmentId = Attachment "att_" "an attachment" Seq;
     /// An agent: in a tab, a subagent, or on a stdio channel.
-    AgentId = Agent "agt_" "an agent" u64;
+    AgentId = Agent "agt_" "an agent" Seq;
     /// Work an agent started: a command, a watch, a timer, a subagent.
-    TaskId = Task "task_" "a task" u64;
+    TaskId = Task "task_" "a task" Seq;
     /// A message from one agent to another. A reply names it.
-    MailId = Mail "mail_" "a message" u64;
+    MailId = Mail "mail_" "a message" Seq;
     /// A command a plugin runs.
-    ExecId = Exec "exec_" "a plugin's command" u64;
+    ExecId = Exec "exec_" "a plugin's command" Seq;
     /// One change in the ledger.
-    ChangeId = Change "chg_" "a change" u64;
+    ChangeId = Change "chg_" "a change" Seq;
     /// A conversation, by its harness's own id.
     ConversationId = Conversation "conv_" "a conversation" Name;
     /// One run of a job.
@@ -286,7 +313,13 @@ kinds! {
 
 /// A sandbox. No launch makes one yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SandboxId(pub u64);
+pub struct SandboxId(Seq);
+
+impl SandboxId {
+    pub fn new(n: impl Into<Seq>) -> Self {
+        Self(n.into())
+    }
+}
 
 impl fmt::Display for SandboxId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -296,7 +329,7 @@ impl fmt::Display for SandboxId {
 impl FromStr for SandboxId {
     type Err = BadId;
     fn from_str(text: &str) -> Result<Self, BadId> {
-        let id = text.strip_prefix("box_").and_then(u64::read).map(Self);
+        let id = text.strip_prefix("box_").and_then(Seq::read).map(Self);
         id.ok_or_else(|| BadId(format!("{} isn't a sandbox: that starts with box_", quoted(text))))
     }
 }
@@ -326,7 +359,7 @@ pub struct RequestId {
     pub epoch: StoreEpoch,
     /// Random, for each run of the client.
     pub client: u64,
-    pub seq: u64,
+    pub seq: Seq,
 }
 
 impl RequestId {
@@ -348,7 +381,7 @@ impl FromStr for RequestId {
         let read = || {
             let (epoch, rest) = text.strip_prefix("req_")?.split_once('_')?;
             let (client, seq) = rest.split_once('_')?;
-            Some(Self { epoch: epoch.parse().ok()?, client: u64::from_be_bytes(hex(client)?), seq: u64::read(seq)? })
+            Some(Self { epoch: epoch.parse().ok()?, client: u64::from_be_bytes(hex(client)?), seq: Seq::read(seq)? })
         };
         read().ok_or_else(|| BadId(format!("{} isn't a request: that is req_, the store's epoch, _, 16 digits 0-9 a-f, _ and a number", quoted(text))))
     }
@@ -570,7 +603,7 @@ mod tests {
             "tab_1@3F9A0C11D2E4B5A6",
             "tab_1@3f9a",
             "tab_1@3f9a0c11d2e4b5a6@3f9a0c11d2e4b5a6",
-            "tab_99999999999999999999",
+            "tab_10000000000000000000",
             "tab_١",
         ] {
             assert!(bad.parse::<TabId>().is_err(), "{bad}");
@@ -620,14 +653,14 @@ mod tests {
 
     proptest! {
         #[test]
-        fn ids_come_back_as_they_were(n in 1u64..1_000_000_000_000_000_000, machine in any::<Option<[u8; 8]>>(), name in "[A-Za-z0-9][A-Za-z0-9._:/-]{0,40}", client in any::<u64>(), epoch in any::<u64>()) {
+        fn ids_come_back_as_they_were(n in 1..=DIGITS_MAX, machine in any::<Option<[u8; 8]>>(), name in "[A-Za-z0-9][A-Za-z0-9._:/-]{0,40}", client in any::<u64>(), epoch in any::<u64>()) {
             let tab = TabId { machine: machine.map(MachineId), ..TabId::here(n) };
             prop_assert_eq!(tab.to_string().parse(), Ok(tab));
             if let Ok(chat) = ConversationId::named(&name) {
                 let chat = ConversationId { machine: machine.map(MachineId), ..chat };
                 prop_assert_eq!(chat.to_string().parse(), Ok(chat));
             }
-            let request = RequestId { epoch: StoreEpoch(epoch), client, seq: n };
+            let request = RequestId { epoch: StoreEpoch(epoch), client, seq: n.into() };
             prop_assert_eq!(request.to_string().parse(), Ok(request));
         }
     }

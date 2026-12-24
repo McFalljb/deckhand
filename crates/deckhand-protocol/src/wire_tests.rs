@@ -16,7 +16,7 @@ use crate::{
     frame::{BadFrame, Frame},
     hello::{FirstMessage, read_hello},
     id::{DocId, HasIds, MachineId, StoreEpoch, TabId, addressed_to, told_by},
-    json::{self, Json},
+    json::{self, Json, Typed},
     limits::{APP_PARAMS_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
     message::{ClientMessage, CoreMessage, Final, FromCore, WithReply, read_client, read_core, write},
     number::Count,
@@ -107,9 +107,9 @@ fn reply<C: CommandArgs>(bytes: Vec<u8>) -> Result<(), String> {
     ids_by_name(C::NAME, reply)
 }
 /// The ids in a reply are seen too by who has the command's name alone, and in what became of an earlier request.
-fn ids_by_name(name: CommandName, reply: Json) -> Result<(), String> {
+fn ids_by_name(name: CommandName, reply: Typed) -> Result<(), String> {
     let outcome = RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(Replied::new(name, &reply).unwrap()) });
-    for (name, mut json) in [(CommandName::RequestOutcome, Json::of(&outcome)), (name, reply)] {
+    for (name, mut json) in [(CommandName::RequestOutcome, Typed::of(&outcome)), (name, reply)] {
         name.ids_in_reply(&mut json, &mut |machine| *machine = Some(THERE)).unwrap();
         names_a_machine(json.text().as_bytes())?;
     }

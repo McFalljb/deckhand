@@ -13,7 +13,7 @@ pub mod pages;
 use self::{agents::*, automation::*, desk::*, files::*, library::*, pages::*};
 use crate::{
     id::{HasIds, SeeId},
-    json::{BadJson, Fields, Json, Object},
+    json::{BadJson, Fields, Object, Typed},
     macros::{by_fields, names, union},
     version::OrNew,
 };
@@ -47,11 +47,11 @@ macro_rules! commands {
                 match self { $( Self::$v => $about ),* }
             }
             /// Shows `see` the ids in a reply to this command, for one that comes from another machine.
-            pub fn ids_in_reply(self, reply: &mut Json, see: SeeId<'_>) -> Result<(), BadJson> {
-                fn each<R: Wire>(reply: &mut Json, see: SeeId<'_>) -> Result<(), BadJson> {
+            pub fn ids_in_reply(self, reply: &mut Typed, see: SeeId<'_>) -> Result<(), BadJson> {
+                fn each<R: Wire>(reply: &mut Typed, see: SeeId<'_>) -> Result<(), BadJson> {
                     let mut typed: R = reply.read()?;
                     typed.each_id(see);
-                    *reply = Json::of(&typed);
+                    *reply = Typed::of(&typed);
                     Ok(())
                 }
                 match self { $( Self::$v => each::<<$v as CommandArgs>::Reply>(reply, see) ),* }
@@ -70,12 +70,12 @@ macro_rules! commands {
             New(String),
         }
         impl Replied {
-            pub fn new(command: CommandName, reply: &Json) -> Result<Self, BadJson> {
+            pub fn new(command: CommandName, reply: &Typed) -> Result<Self, BadJson> {
                 match command { $( CommandName::$v => reply.read().map(Self::$v) ),* }
             }
-            fn parts(&self) -> (&str, Option<Json>) {
+            fn parts(&self) -> (&str, Option<Typed>) {
                 match self {
-                    $( Self::$v(reply) => ($name, Some(Json::of(reply))), )*
+                    $( Self::$v(reply) => ($name, Some(Typed::of(reply))), )*
                     Self::New(name) => (name, None),
                 }
             }

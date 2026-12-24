@@ -78,7 +78,7 @@ declare module "deckhand" {
   export type AgentRole = "atlas" | "tab_agent" | "job";
   export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
   export type AgentTab = { agent: AgentId, held?: Array<HeldText>, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
-  export type AgentUpload = { files: Array<HostPath>, by: Line, origin: Line, };
+  export type AgentUpload = { ask: AskId, files: Array<HostPath>, by: Line, origin: Line, };
   export type AppState = "starting" | "running" | "not_responding" | "exited" | "failed_to_start";
   export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit_code?: number, };
   export type Appearance = "system" | "light" | "dark";
@@ -97,8 +97,15 @@ declare module "deckhand" {
    * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
    */
   export type BlockedAction = { tool: Line, command: Text, folder: HostPath, sha256: Sha256, };
+  /**
+   * The last one, which can still be opened.
+   */
+  export type BlockedPopup = { ask: AskId, url: string, };
   export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, connected?: boolean, this_one?: boolean, };
-  export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, blocked_popup?: string, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
+  /**
+   * The window says it of a page in `tab.report`, and the core everybody else.
+   */
+  export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
   /**
    * Who asks. There is no "nobody yet" and no default: a link has no caller until its hello was accepted,
    * and until then nothing can be asked.
@@ -126,7 +133,7 @@ declare module "deckhand" {
    * `arguments` without texts and secrets, and only for a listener on this machine: nobody else could tell
    * whose ids they are. A private reply isn't in it either.
    */
-  export type CommandEvent = { command: (CommandName | (string & {})), by: Caller, ok: boolean, arguments?: Json, code?: ErrorCode, };
+  export type CommandEvent = { command: (CommandName | (string & {})), by: Caller, ok: boolean, arguments?: Typed, code?: ErrorCode, };
   /**
    * The name of every command.
    */
@@ -294,11 +301,12 @@ declare module "deckhand" {
    */
   export type PageAsks = { "asks": "dialog" } & PageDialog | { "asks": "permission" } & PagePermission | { "asks": "upload" } & AgentUpload;
   /**
-   * `origin`: whose page asks.
+   * `ask`: each question gets one of its own, at random, from the window that has the page. The answer names it, so
+   * that it never goes to a question that came after. `origin`: whose page asks.
    */
-  export type PageDialog = { kind: DialogKind, message: Text, origin: Line, };
+  export type PageDialog = { ask: AskId, kind: DialogKind, message: Text, origin: Line, };
   export type PageFind = { text: Line, matches: number, active: number, };
-  export type PagePermission = { what: Array<Line>, origin: Line, };
+  export type PagePermission = { ask: AskId, what: Array<Line>, origin: Line, };
   export type PageState = "open" | "opening" | "waiting" | "unloaded" | "closed" | "crashed";
   export type PaneId = `pane_${number}` | `pane_${number}@${string}`;
   export type PaneKind = "panel" | "terminal";
@@ -466,7 +474,11 @@ declare module "deckhand" {
    * A setting and its new value.
    */
   export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm };
-  export type SettingsView = { settings: Array<Setting>, policy: PolicyView, accounts: Array<AccountRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, job_pi?: FileArg, };
+  /**
+   * All of them, as they are. One of a later build is left out.
+   */
+  export type Settings = Array<Setting>;
+  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, job_pi?: FileArg, };
   export type Sha256 = string;
   /**
    * What a shell is at. One function in the core decides it.
@@ -545,6 +557,7 @@ declare module "deckhand" {
   export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, project?: ProjectId, };
   export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
   export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
+  export type Typed = unknown;
   /**
    * Who reports for it is gone or silent, so nothing is claimed.
    */

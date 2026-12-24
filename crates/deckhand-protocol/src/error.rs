@@ -8,7 +8,7 @@ use serde::ser::SerializeMap;
 use crate::{
     command::CommandName::{self, *},
     id::{HasIds, MailId, ProjectId, SeeId},
-    json::{Fields, Json, Object},
+    json::{Fields, Json, Object, Typed},
     limits::{REFUSAL_BYTES_MAX, REFUSAL_DETAIL_BYTES_MAX},
     macros::{by_fields, choice, names, union, wire},
     number::Count,
@@ -298,8 +298,8 @@ impl Object for Refusal {
     fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
         let code: ErrorCode = fields.needed("code")?;
         let message = cut(fields.needed("message")?, REFUSAL_BYTES_MAX);
-        let lift = fields.optional::<Json>("lift")?.filter(|_| code.liftable()).and_then(|lift| lift.read().ok());
-        let detail = fields.optional::<Json>("detail")?.and_then(|detail| detail.read().ok());
+        let lift = fields.optional::<Typed>("lift")?.filter(|_| code.liftable()).and_then(|lift| lift.read().ok());
+        let detail = fields.optional::<Typed>("detail")?.and_then(|detail| detail.read().ok());
         Ok(Self { code, message, lift, detail: detail.map(|detail: Detail| Box::new(detail.cut())) })
     }
     fn put_fields<M: SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
@@ -318,7 +318,7 @@ impl Detail {
             Self::Present(PresentDetail { text }) => Self::Present(PresentDetail { text: text.cut(MAX) }),
             Self::Answered(AnsweredDetail { mail, text }) => Self::Answered(AnsweredDetail { mail, text: text.cut(MAX) }),
             // (its beginning isn't JSON any more, so it becomes a text, in which each " and \\ takes two bytes)
-            Self::App(AppErrorDetail { data }) if data.text().len() > MAX => Self::App(AppErrorDetail { data: Json::of(&cut(data.text().into(), MAX / 2 - 1)) }),
+            Self::App(AppErrorDetail { data }) if data.text().len() > MAX => Self::App(AppErrorDetail { data: Json::of(&cut(data.text().into(), MAX / 2 - 1)).expect("a short text") }),
             Self::App(_) | Self::Quota(_) | Self::Room(_) | Self::Choice(_) => self,
         }
     }

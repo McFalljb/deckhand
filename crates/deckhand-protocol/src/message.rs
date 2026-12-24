@@ -26,8 +26,8 @@ use crate::{
     frame::{Channel, Grid},
     hello::{Refused, Welcome},
     id::{AgentId, AskId, ConversationId, DocId, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, StoreEpoch, TabId, no_ids},
-    json::{self, BadJson, Json},
-    limits::{CLIENT_JSON, CORE_JSON},
+    json::{self, BadJson, Json, JsonLimits, Typed},
+    limits::{CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, FRAME_BYTES_MAX, PASSED_ON_JSON},
     macros::{args, choice, names, union, wire},
     number::{Count, Serial},
     plugin::PluginBundle,
@@ -73,7 +73,7 @@ args! {
     pub struct Answer { call: Count, answer: Final }
 }
 
-wire! {
+args! {
     /// Where somebody is in a stream. `run`: which program it is of, since a restarted one begins at 0.
     pub struct StreamPlace { run: String, offset: Count }
 }
@@ -107,10 +107,10 @@ union! {
 }
 
 // ---- the core's answers
-wire! {
+args! {
     /// `reply` is of the command's own type: `CommandArgs::Reply`. Its ids are seen only by who knows the
     /// command: `CommandName::ids_in_reply`. Where that isn't clear from the request, `Replied` says it.
-    pub struct WithReply { reply: Json }
+    pub struct WithReply { reply: Typed }
     pub struct WithRefusal { refusal: Refusal }
 }
 union! {
@@ -124,7 +124,7 @@ union! {
 
 impl Final {
     pub fn ok<C: CommandArgs>(reply: &C::Reply) -> Self {
-        Self::Ok(WithReply { reply: Json::of(reply) })
+        Self::Ok(WithReply { reply: Typed::of(reply) })
     }
     /// The answer to a `C`. A reply that isn't one of `C`'s is a mistake of whoever sent it.
     pub fn read<C: CommandArgs>(self) -> Result<C::Reply, Refusal> {
@@ -231,7 +231,7 @@ events! {
 wire! {
     /// `arguments` without texts and secrets, and only for a listener on this machine: nobody else could tell
     /// whose ids they are. A private reply isn't in it either.
-    pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Json, code: ErrorCode }
+    pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Typed, code: ErrorCode }
     pub struct SessionOpened { session: SessionId ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId }
     pub struct SessionFocused { session: SessionId, title: Line }
@@ -403,12 +403,26 @@ pub struct BadMessage {
 /// Reads what a client sent. The link stays usable after a bad one, which is told as exactly what is wrong as it
 /// lets us. Good or bad, it takes at most `READ_FACTOR_MAX` times its size in memory.
 pub fn read_client(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
+    read_asked(bytes, CLIENT_BYTES_MAX, CLIENT_JSON)
+}
+/// The same on the link of another machine: whatever its Deckhand took from a client is read here, too, with what it
+/// put around it.
+pub fn read_passed_on(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
+    read_asked(bytes, FRAME_BYTES_MAX, PASSED_ON_JSON)
+}
+fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessage, BadMessage> {
     let bad = |request, code, message: String| BadMessage { request, refusal: Refusal::new(code, message) };
-    json::check(bytes, CLIENT_JSON).map_err(|BadJson(why)| bad(None, ErrorCode::BadMessage, format!("This can't be read: {why}.")))?;
+    let sent = || json::words(bytes, [&["type"], &["id"], &["command", "type"]]);
+    let request = |id: &Value| id.as_str().and_then(|id| id.parse().ok());
+    if bytes.len() > most as usize {
+        let [_, id, _] = sent();
+        return Err(bad(request(&id), ErrorCode::TooLarge, format!("A message has at most {most} bytes, and this one {}.", bytes.len())));
+    }
+    json::check(bytes, limits).map_err(|BadJson(why)| bad(None, ErrorCode::BadMessage, format!("This can't be read: {why}.")))?;
     json::parse(bytes).map_err(|why| {
         let why = json::why(&why);
-        let [kind, id, command] = json::words(bytes, [&["type"], &["id"], &["command", "type"]]);
-        let request = id.as_str().and_then(|id| id.parse().ok());
+        let [kind, id, command] = sent();
+        let request = request(&id);
         match command.as_str() {
             Some(name) if kind == "command" || kind == "agent_command" => match CommandName::from_name(name) {
                 Some(name) => bad(request, ErrorCode::BadArguments, format!("{name}: {why}.")),

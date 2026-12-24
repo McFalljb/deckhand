@@ -13,7 +13,7 @@
 //! | a view | doesn't ask for it, and leaves out one it is sent |
 //! | a field in what the core sends (`wire!`) | reads the rest |
 //! | a command | the client: `OrNew::New` wherever it is named, and it answers a `call` with it (`FromCore::Answer`). The core: `unknown_command` |
-//! | a setting | leaves it out of the list (`Known`) |
+//! | a setting | leaves it out (`Settings`) |
 //! | a field in what a client sends (`args!`) | the core refuses the message and names the field: nothing is left out unseen |
 //! | an error code | `ErrorCode::Unrecognised`, with the sentence |
 //! | a refusal's detail, or a setting that would lift it | reads the code and the sentence without it |
@@ -71,48 +71,6 @@ impl<T: ts_rs::TS + 'static> ts_rs::TS for OrNew<T> {
 impl<T: crate::sample::Sample> crate::sample::Sample for OrNew<T> {
     fn sample(from: &mut crate::sample::Source) -> Self {
         if from.byte() < 200 { Self::Known(T::sample(from)) } else { Self::New("later.thing".into()) }
-    }
-}
-
-/// A list of what a later build has more kinds of, like the settings: one that can't be read is left out.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[cfg_attr(feature = "export", derive(schemars::JsonSchema), schemars(inline))]
-#[serde(transparent)]
-pub struct Known<T>(pub Vec<T>);
-
-impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Known<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        let all = Vec::<crate::json::Json>::deserialize(from)?;
-        Ok(Self(all.iter().filter_map(|one| one.read().ok()).collect()))
-    }
-}
-impl<T: crate::id::HasIds> crate::id::HasIds for Known<T> {
-    fn each_id(&mut self, see: crate::id::SeeId<'_>) {
-        self.0.each_id(see);
-    }
-}
-#[cfg(feature = "export")]
-impl<T: ts_rs::TS + 'static> ts_rs::TS for Known<T> {
-    type WithoutGenerics = Self;
-    type OptionInnerType = Self;
-    fn name(cfg: &ts_rs::Config) -> String {
-        Vec::<T>::name(cfg)
-    }
-    fn inline(cfg: &ts_rs::Config) -> String {
-        Vec::<T>::inline(cfg)
-    }
-    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
-        Self::visit_generics(visitor);
-    }
-    fn visit_generics(visitor: &mut impl ts_rs::TypeVisitor) {
-        visitor.visit::<T>();
-        T::visit_generics(visitor);
-    }
-}
-#[cfg(test)]
-impl<T: crate::sample::Sample> crate::sample::Sample for Known<T> {
-    fn sample(from: &mut crate::sample::Source) -> Self {
-        Self(crate::sample::Sample::sample(from))
     }
 }
 

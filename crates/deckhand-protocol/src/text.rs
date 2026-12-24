@@ -90,7 +90,21 @@ fn line(text: &str) -> Result<(), BadText> {
 }
 
 fn text(text: &str) -> Result<(), BadText> {
-    if text.len() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
+    let written = || {
+        text.bytes()
+            .map(|b| {
+                if matches!(b, b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12) {
+                    2
+                } else if b < b' ' {
+                    6
+                } else {
+                    1
+                }
+            })
+            .sum::<usize>()
+    };
+    // (it takes six bytes for one at most)
+    if text.len() > TEXT_BYTES_MAX / 6 && written() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
 }
 
 fn some_path(text: &str) -> Result<(), BadText> {
@@ -279,6 +293,12 @@ mod tests {
     fn a_text_ends_where_its_limit_is() {
         assert!(Text::new("a".repeat(TEXT_BYTES_MAX)).is_ok());
         assert!(Text::new("a".repeat(TEXT_BYTES_MAX + 1)).is_err());
+        // as large as it is on its way, or no message would have room for it
+        for piece in ["\n", "\"", "\\", "\u{8}\u{c}\r\t", "\u{1}", "\u{7f}ä𝄞\u{2028}"] {
+            let size = serde_json::to_string(piece).unwrap().len() - 2;
+            let fits = piece.repeat(TEXT_BYTES_MAX / size) + &"a".repeat(TEXT_BYTES_MAX % size);
+            assert!(Text::new(fits.clone()).is_ok() && Text::new(fits + "a").is_err(), "{piece:?}");
+        }
     }
 
     #[test]

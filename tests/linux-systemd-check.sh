@@ -68,7 +68,8 @@ installed() { # DATA PROGRAM: what an install has to leave
 # ---- part 2
 [ "${CI:-}" = true ] || fail "--real uses the real home and sudo: only on GitHub's machine"
 sudo loginctl enable-linger "$(id -un)"
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
 for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.2; done
 [ -S "$XDG_RUNTIME_DIR/bus" ] || fail "this user has no systemd at $XDG_RUNTIME_DIR/bus"
 

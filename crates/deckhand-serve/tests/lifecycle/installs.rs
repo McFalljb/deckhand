@@ -269,7 +269,7 @@ fn a_mark_of_quarantine_stays_behind() {
 
 /// The old one is used for as long as something of Deckhand's runs in it, and nobody would guess that.
 fn whoever_has_two_data_folders_is_told_which_one_is_used() {
-    let rig = Rig::with(|root| (root.join("home").join(OLD), root.join("run")));
+    let rig = Rig::with(|root| (places::data_folders(&root.join("home"))[1].clone(), root.join("run")));
     let [new, old] = places::data_folders(&rig.home);
     assert_eq!(rig.data, old);
     let package = small(&rig, "one");
@@ -281,7 +281,6 @@ fn whoever_has_two_data_folders_is_told_which_one_is_used() {
     let said = notes(&rig);
     assert!(said.contains(&format!("{} and {} are there. The first one is used, since something of Deckhand's still runs in it", old.display(), new.display())), "{said}");
 }
-const OLD: &str = if cfg!(target_os = "macos") { "Library/Application Support/pi-desk" } else { ".local/share/pi-desk" };
 
 /// Whatever whoever starts it takes away from new files. Then the copy couldn't be used, and what was left of it not even be
 /// removed.

@@ -16,7 +16,7 @@ use crate::{
 
 // ---- memory
 args! {
-    /// Without words: chats, newest first. `errors`: only chats in which a call failed.
+    /// Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
     pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: u32 }
     pub struct MemoryOpen { what: MemoryRef ; tools: bool, after: Line }
     /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
@@ -60,7 +60,7 @@ wire! {
     /// thousandths, while the index is being built.
     pub struct MemorySearchReply { hits: Vec<MemoryHit> ; nowhere: Vec<Line>, after: Line, indexed: u16 }
     /// `open`: what `memory.open` takes.
-    pub struct MemoryHit { open: MemoryRef, kind: MemoryKind, title: Line, snippet: String, date: Wall ; owner: NoteOwner, owner_name: Line, harness: HarnessId, project: ProjectId, turns: u32, failed_calls: u32 }
+    pub struct MemoryHit { open: MemoryRef, kind: MemoryKind, title: Line, snippet: String, date: Wall ; owner: NoteOwner, owner_name: Line, harness: HarnessId, project: ProjectId, turns: u32, failed_calls: u32, pinned: bool, locked: bool }
     /// `what`: what this is. Of a chat, the turns that were really read, which can be fewer than were asked for: it says
     /// them also when there was nothing in them.
     pub struct MemoryOpenReply { what: MemoryRef, title: Line, text: String, date: Wall ; note: NoteRow, after: Line, turns: Vec<TurnRow> }
@@ -313,8 +313,8 @@ wire! {
     /// `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
     pub struct TemplateChange { tool: Line, set: Inherited ; why_not: Line }
     pub struct AdoptionsReply { backups: Vec<AdoptionRow> }
-    /// `source`, `to`, `links`: only at this machine.
-    pub struct AdoptionRow { backup: AdoptionId, kind: Line, at: Wall, archived: bool ; source: HostPath, to: HostPath, harness: HarnessId, account: Line, restored: Wall, links: Vec<LinkRow> }
+    /// `name`: the last part of `source`. `source`, `to`, `links`: only at this machine.
+    pub struct AdoptionRow { backup: AdoptionId, name: Line, kind: Line, at: Wall, archived: bool ; source: HostPath, to: HostPath, harness: HarnessId, account: Line, restored: Wall, links: Vec<LinkRow> }
     pub struct LinkRow { link: HostPath, to: HostPath }
 }
 choice! {
@@ -367,8 +367,9 @@ union! {
 wire! {
     /// `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
     pub struct LedgerReply { changes: Vec<LedgerRow> ; unreadable: Line, recovered: Line }
-    /// `group`: with others that were made under the same grant, for `grant.undo_group`.
-    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; hash: Sha256, before: Sha256, why: Line, summary: Line, group: ChangeId }
+    /// `group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that
+    /// `ledger.undo` takes back with it.
+    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; hash: Sha256, before: Sha256, why: Line, summary: Line, group: ChangeId, undone_with: Vec<ChangeId> }
     pub struct LedgerCheckReply { checked: Count, changed_outside: Vec<ChangedOutside> }
     /// Without `now` the file is gone.
     pub struct ChangedOutside { path: Line, kind: LedgerKind, expected: Sha256 ; now: Sha256 }

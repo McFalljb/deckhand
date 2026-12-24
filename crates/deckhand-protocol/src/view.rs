@@ -31,7 +31,7 @@ use crate::{
         pages::PageState,
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, AskId, ConversationId, DeviceId, DocId, DockId, DownloadId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, ServiceId, SessionId, SplitId, TabId},
+    id::{AgentId, AskId, ChangeId, ConversationId, DeviceId, DocId, DockId, DownloadId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, ServiceId, SessionId, SplitId, TabId},
     json::{self, BadJson},
     limits::{CORE_JSON, VIEWS_BYTES_MAX},
     macros::{args, choice, delta, names, union, wire},
@@ -637,7 +637,13 @@ wire! {
     pub struct SearchHit { path: String, line: u32, text: String }
 
     pub struct JobsView { jobs: Vec<JobRow>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
-    pub struct AtlasView { name: Line, open: bool, mark: Mark, proposals: Vec<ProposalRow>, memory_indexing: bool ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, warning: Line }
+    /// `unread`: turns of its chat that ended while nobody looked. `last_change`: the newest in the ledger, also one of a
+    /// note or a backup. When it moves, `ledger.list`, `memory.search` and `library.adoptions` have something new. `warning`:
+    /// what is wrong with its notes, or why the proposals can't be read.
+    pub struct AtlasView {
+        name: Line, open: bool, mark: Mark, unread: Count, proposals: Vec<ProposalRow>, memory_indexing: bool
+        ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, last_change: ChangeId, warning: Line
+    }
     pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
     /// `templates_problem`: why they can't be read.
     pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow>, templates: Vec<TemplateRow>, links: Vec<TemplateLink> ; project: ProjectId, templates_problem: Line }
@@ -666,7 +672,7 @@ wire! {
     /// `setup_done`: the user has seen Setup, so it doesn't open by itself.
     pub struct SettingsView {
         settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, folders: Vec<FolderRow>, extensions: Vec<ExtensionRow>, usage_sources: Vec<UsageSourceRow>, web: WebView, reachable: bool, machines_on: bool,
-        memory_on: bool, memory_days: u32, plugins_on: bool, plugins_hide_rows: bool, remote_panels: Vec<RemoteUiApproved>, setup_done: bool
+        memory_on: bool, memory_days: u32, plugins_on: bool, plugins_paused: bool, plugins_hide_rows: bool, remote_panels: Vec<RemoteUiApproved>, setup_done: bool
         ; job_pi: FileArg
     }
     /// Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)

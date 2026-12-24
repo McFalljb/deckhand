@@ -98,7 +98,12 @@ declare module "deckhand" {
   export type Applies = "never" | "live" | "on_reload" | "on_restart" | "next_start";
   export type AskId = `ask_${number}` | `ask_${number}@${string}`;
   export type AskOption = { label: Line, about?: Line, };
-  export type AtlasView = { name: Line, open: boolean, mark: Mark, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, warning?: Line, };
+  /**
+   * `unread`: turns of its chat that ended while nobody looked. `last_change`: the newest in the ledger, also one of a
+   * note or a backup. When it moves, `ledger.list`, `memory.search` and `library.adoptions` have something new. `warning`:
+   * what is wrong with its notes, or why the proposals can't be read.
+   */
+  export type AtlasView = { name: Line, open: boolean, mark: Mark, unread: Count, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, last_change?: ChangeId, warning?: Line, };
   export type AttentionRow = { mark: Mark, title: Line, at: Wall, ask?: AskId, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, };
   /**
    * `proposals`: everything that waits in Atlas's inbox: proposals, skills that are drafts or whose files aren't trusted
@@ -135,6 +140,7 @@ declare module "deckhand" {
    * A group of things an agent can be allowed.
    */
   export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "files" | "git" | "memory" | "library" | "jobs" | "services";
+  export type ChangeId = `chg_${number}` | `chg_${number}@${string}`;
   export type ChangeRow = { file: ChangedFile, scope: ChangeScope, staged: Staged, binary: boolean, credential: boolean, added?: Count, removed?: Count, from?: string, };
   export type ChangeScope = "uncommitted" | "committed";
   /**
@@ -665,7 +671,7 @@ declare module "deckhand" {
   /**
    * `setup_done`: the user has seen Setup, so it doesn't open by itself.
    */
-  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
+  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
   export type Sha256 = string;
   /**
    * What a shell is at. One function in the core decides it.

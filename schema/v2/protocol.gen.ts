@@ -772,9 +772,9 @@ export type AdoptReply = { items: Array<AdoptRow>, digest: Sha256, done: boolean
 export type AdoptRow = { name: Line, source: HostPath, to: HostPath, can_archive: boolean, archived: boolean, harness?: HarnessId, account?: Line, description?: Line, bytes?: Count, files?: Array<string>, files_trusted?: boolean, under_link?: boolean, skipped?: Line, failed?: Line, backup?: AdoptionId, links_removed?: Array<HostPath>, links_kept?: Array<HostPath>, };
 export type AdoptionId = `adopt_${string}` | `adopt_${string}@${string}`;
 /**
- * `source`, `to`, `links`: only at this machine.
+ * `name`: the last part of `source`. `source`, `to`, `links`: only at this machine.
  */
-export type AdoptionRow = { backup: AdoptionId, kind: Line, at: Wall, archived: boolean, source?: HostPath, to?: HostPath, harness?: HarnessId, account?: Line, restored?: Wall, links?: Array<LinkRow>, };
+export type AdoptionRow = { backup: AdoptionId, name: Line, kind: Line, at: Wall, archived: boolean, source?: HostPath, to?: HostPath, harness?: HarnessId, account?: Line, restored?: Wall, links?: Array<LinkRow>, };
 export type AdoptionsReply = { backups: Array<AdoptionRow>, };
 export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
 export type AgentAccountRemove = { harness: HarnessId, account: AccountName, };
@@ -1051,7 +1051,12 @@ export type AtlasSetModel = { model?: Line, thinking?: Line, };
 export type AtlasSetName = { name: Line, };
 export type AtlasShow = { open: boolean, };
 export type AtlasStart = Record<symbol, never>;
-export type AtlasView = { name: Line, open: boolean, mark: Mark, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, warning?: Line, };
+/**
+ * `unread`: turns of its chat that ended while nobody looked. `last_change`: the newest in the ledger, also one of a
+ * note or a backup. When it moves, `ledger.list`, `memory.search` and `library.adoptions` have something new. `warning`:
+ * what is wrong with its notes, or why the proposals can't be read.
+ */
+export type AtlasView = { name: Line, open: boolean, mark: Mark, unread: Count, proposals: Array<ProposalRow>, memory_indexing: boolean, agent?: AgentId, session?: SessionId, tab?: TabId, model?: Line, thinking?: Line, last_change?: ChangeId, warning?: Line, };
 export type AttachmentId = `att_${number}` | `att_${number}@${string}`;
 export type AttentionRow = { mark: Mark, title: Line, at: Wall, ask?: AskId, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, };
 /**
@@ -1851,9 +1856,10 @@ export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summar
  */
 export type LedgerReply = { changes: Array<LedgerRow>, unreadable?: Line, recovered?: Line, };
 /**
- * `group`: with others that were made under the same grant, for `grant.undo_group`.
+ * `group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that
+ * `ledger.undo` takes back with it.
  */
-export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, };
+export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, undone_with?: Array<ChangeId>, };
 export type LedgerState = "active" | "pending" | "reverted" | "changed_outside";
 export type LedgerUndo = { what: UndoWhat, };
 export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
@@ -1968,7 +1974,7 @@ export type MemoryForget = { note: NoteRef, };
 /**
  * `open`: what `memory.open` takes.
  */
-export type MemoryHit = { open: MemoryRef, kind: MemoryKind, title: Line, snippet: string, date: Wall, owner?: NoteOwner, owner_name?: Line, harness?: HarnessId, project?: ProjectId, turns?: number, failed_calls?: number, };
+export type MemoryHit = { open: MemoryRef, kind: MemoryKind, title: Line, snippet: string, date: Wall, owner?: NoteOwner, owner_name?: Line, harness?: HarnessId, project?: ProjectId, turns?: number, failed_calls?: number, pinned?: boolean, locked?: boolean, };
 export type MemoryKind = "notes" | "chats" | "skills";
 /**
  * Each project's agents see the other's chats and notes.
@@ -1991,7 +1997,7 @@ export type MemoryPin = { note: NoteRef, pinned: boolean, };
 export type MemoryRebuild = { from_scratch?: boolean, };
 export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` | `sess_${string}`;
 /**
- * Without words: chats, newest first. `errors`: only chats in which a call failed.
+ * Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
  */
 export type MemorySearch = { words?: Line, only?: MemoryKind, project?: ProjectId, since?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: number, };
 /**
@@ -2381,7 +2387,7 @@ export type PluginSetEnabled = { on: boolean, };
  * What a plugin shows outside its own panel. Deckhand draws it.
  */
 export type PluginShown = { bars: Array<PluginBar>, styles: Array<PluginStyle>, actions: Array<ManifestAction>, };
-export type PluginState = "running" | "approved" | "waiting_for_review" | "changed" | "disabled" | "quarantined" | "paused";
+export type PluginState = "running" | "approved" | "waiting_for_review" | "changed" | "broken" | "disabled" | "quarantined" | "paused";
 /**
  * The caller's own store. What `set` maps to `null` is removed.
  */
@@ -2769,7 +2775,7 @@ export type Settings = Array<Setting>;
 /**
  * `setup_done`: the user has seen Setup, so it doesn't open by itself.
  */
-export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
+export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_paused: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
 export type SetupOpen = { open: boolean, };
 export type SetupRefreshShellEnv = Record<symbol, never>;
 export type Sha256 = string;

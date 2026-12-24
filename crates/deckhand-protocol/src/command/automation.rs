@@ -256,7 +256,24 @@ choice! {
     pub enum PromptKind { Text, Confirm, Choice }
     /// What a click on a plugin did.
     pub enum PluginOpened { Details, Action, Page }
-    pub enum PluginState { Running, Approved, WaitingForReview, Changed, Disabled, Quarantined, Paused }
+    pub enum PluginState {
+        /// The approved version.
+        Running,
+        /// It may run and doesn't: its manifest says that it is off.
+        Approved,
+        /// The user hasn't approved this version. The one they did, if there is one, runs on.
+        WaitingForReview,
+        /// Its files aren't those that were approved. What runs is what was.
+        Changed,
+        /// It can't be loaded; `last_error` says why.
+        Broken,
+        /// By the user.
+        Disabled,
+        /// It failed too often.
+        Quarantined,
+        /// All of them are.
+        Paused,
+    }
     pub enum ExecState { Queued, Running, Done }
 }
 wire! {

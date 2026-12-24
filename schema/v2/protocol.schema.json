@@ -598,7 +598,7 @@
       "type": "string"
     },
     "AdoptionRow": {
-      "description": "`source`, `to`, `links`: only at this machine.",
+      "description": "`name`: the last part of `source`. `source`, `to`, `links`: only at this machine.",
       "properties": {
         "account": {
           "anyOf": [
@@ -641,6 +641,9 @@
             "null"
           ]
         },
+        "name": {
+          "$ref": "#/$defs/Line"
+        },
         "restored": {
           "anyOf": [
             {
@@ -674,6 +677,7 @@
       },
       "required": [
         "backup",
+        "name",
         "kind",
         "at",
         "archived"
@@ -3688,11 +3692,22 @@
       "type": "object"
     },
     "AtlasView": {
+      "description": "`unread`: turns of its chat that ended while nobody looked. `last_change`: the newest in the ledger, also one of a\nnote or a backup. When it moves, `ledger.list`, `memory.search` and `library.adoptions` have something new. `warning`:\nwhat is wrong with its notes, or why the proposals can't be read.",
       "properties": {
         "agent": {
           "anyOf": [
             {
               "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
             },
             {
               "type": "null"
@@ -3757,6 +3772,9 @@
             }
           ]
         },
+        "unread": {
+          "$ref": "#/$defs/Count"
+        },
         "warning": {
           "anyOf": [
             {
@@ -3772,6 +3790,7 @@
         "name",
         "open",
         "mark",
+        "unread",
         "proposals",
         "memory_indexing"
       ],
@@ -26602,7 +26621,7 @@
       "type": "object"
     },
     "LedgerRow": {
-      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`.",
+      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that\n`ledger.undo` takes back with it.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -26667,6 +26686,15 @@
         },
         "undoable": {
           "type": "boolean"
+        },
+        "undone_with": {
+          "items": {
+            "$ref": "#/$defs/ChangeId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "why": {
           "anyOf": [
@@ -28036,6 +28064,12 @@
         "kind": {
           "$ref": "#/$defs/MemoryKind"
         },
+        "locked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "open": {
           "$ref": "#/$defs/MemoryRef"
         },
@@ -28057,6 +28091,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "project": {
@@ -28324,7 +28364,7 @@
     },
     "MemorySearch": {
       "additionalProperties": false,
-      "description": "Without words: chats, newest first. `errors`: only chats in which a call failed.",
+      "description": "Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.",
       "properties": {
         "after": {
           "anyOf": [
@@ -32958,16 +32998,48 @@
       "type": "object"
     },
     "PluginState": {
-      "enum": [
-        "running",
-        "approved",
-        "waiting_for_review",
-        "changed",
-        "disabled",
-        "quarantined",
-        "paused"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "The approved version.",
+          "type": "string"
+        },
+        {
+          "const": "approved",
+          "description": "It may run and doesn't: its manifest says that it is off.",
+          "type": "string"
+        },
+        {
+          "const": "waiting_for_review",
+          "description": "The user hasn't approved this version. The one they did, if there is one, runs on.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "Its files aren't those that were approved. What runs is what was.",
+          "type": "string"
+        },
+        {
+          "const": "broken",
+          "description": "It can't be loaded; `last_error` says why.",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "By the user.",
+          "type": "string"
+        },
+        {
+          "const": "quarantined",
+          "description": "It failed too often.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "All of them are.",
+          "type": "string"
+        }
+      ]
     },
     "PluginStore": {
       "additionalProperties": false,
@@ -42858,6 +42930,9 @@
         "plugins_on": {
           "type": "boolean"
         },
+        "plugins_paused": {
+          "type": "boolean"
+        },
         "policy": {
           "$ref": "#/$defs/PolicyView"
         },
@@ -42899,6 +42974,7 @@
         "memory_on",
         "memory_days",
         "plugins_on",
+        "plugins_paused",
         "plugins_hide_rows",
         "remote_panels",
         "setup_done"

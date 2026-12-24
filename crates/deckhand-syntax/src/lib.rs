@@ -117,9 +117,10 @@ pub struct Code {
 /// How much one [`Syntax::read`] may do.
 ///
 /// It comes back a few milliseconds after it is told to stop when the text is ordinary. Texts written to hurt, of up to
-/// 512 KiB and with half a second for them, took up to 6 seconds more: long chains of operators with an error after them,
-/// which Tree-sitter goes through without asking. They took up to 3 KB of memory for each byte, and at most 460 MB. So
-/// choose the number of reads at the same time by that, not by what ordinary texts take.
+/// 512 KiB and with half a second for them, took up to 5.9 seconds more: long chains of operators with an error after them,
+/// which Tree-sitter goes through without asking. They took up to 572 MB of memory: 1.1 KB for each byte
+/// of 512 KiB, and up to 3 KB for each byte of shorter texts. So choose the number of reads at the same time by that, not
+/// by what ordinary texts take.
 #[derive(Clone, Copy)]
 pub struct Limits<'a> {
     /// The longest text it reads.
@@ -248,8 +249,7 @@ const MAX_OPERATORS: usize = 20_000;
 /// does the end of a line, unless an operator is the last thing before it or the first after it. There a `>` that ends the
 /// line and the `<` of a tag that begins the next are none. What is in a comment up to the line's end, or in a string that
 /// ends on its line, is no operator.
-fn too_deep(language: Language, text: &[u8]) -> bool {
-    let has_tags = matches!(language.name(), "javascript" | "tsx");
+fn too_deep(text: &[u8]) -> bool {
     let (mut operators, mut at) = (0, 0);
     let mut goes_on = false; // the last thing was an operator
     let mut line_ended = false; // since the last thing
@@ -277,7 +277,7 @@ fn too_deep(language: Language, text: &[u8]) -> bool {
             b'"' | b'\'' | b'`' | b';' | b',' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'_' | b'\\' => false,
             other => other.is_ascii_punctuation(),
         };
-        let tag = has_tags && rest[0] == b'<' && rest.get(1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'>'));
+        let tag = rest[0] == b'<' && rest.get(1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'>'));
         if matches!(rest[0], b';' | b',') || (line_ended && !goes_on && (!operator || tag)) {
             operators = 0;
         }
@@ -309,7 +309,7 @@ const PIECE_BYTES: usize = 4096;
 
 fn parse(language: Language, text: &str, watch: &Watch) -> Result<Tree, Refused> {
     watch.work(text.len())?;
-    if language.operators_nest() && too_deep(language, text.as_bytes()) {
+    if language.operators_nest() && too_deep(text.as_bytes()) {
         return Err(Refused::TooDeep);
     }
     let mut parser = Parser::new();

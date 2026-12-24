@@ -278,6 +278,27 @@ fn it_waits_for_the_drive_once_and_only_if_there_is_something() {
     }
 }
 
+/// A save may be done twice, and needs no drive. But the store has to know first what else has happened.
+#[test]
+fn a_save_that_waited_leaves_once_nothing_is_owed() {
+    for is_full in [true, false] {
+        let mut d = Desk::new();
+        let mut w = d.window();
+        d.does(|cx| (0..limits::workers(io::Pool::Files).0).for_each(|n| probe::begin_to_save(cx, &format!("/w/busy{n}"), "x").unwrap()));
+        d.runs(&mut w, "act q; refuse no");
+        d.runs(&mut w, "save /w/a.md text");
+        d.heard(&mut w);
+        trouble(&d, true);
+        d.works("Acts");
+        assert_eq!((d.heard(&mut w), d.core.model.owes()), (vec![finished(Refused(ErrorCode::NotNow))], true));
+        trouble(&d, is_full);
+        d.works("busy0");
+        let starts = d.there.0.borrow().jobs.values().any(|job| format!("{job:?}").contains("a.md"));
+        assert_eq!((starts, d.core.model.owes()), (!is_full, is_full));
+        assert_eq!(d.heard(&mut w), Vec::from_iter(is_full.then(|| finished(Refused(ErrorCode::DiskFull)))));
+    }
+}
+
 // ---- too late
 #[test]
 fn a_job_that_waited_too_long_doesnt_start_whoever_comes_first() {

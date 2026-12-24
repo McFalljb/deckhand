@@ -81,6 +81,8 @@ fn plays(steps: &[Step]) -> (Core, Vec<Ended>) {
         };
         let views = if step.does == Does::AtOnce { json!({ "tabs": {} }) } else { json!({}) };
         core.does(json!({ "do": "plans", "command": CLOSE, "does": { "views": views, "then": then } }));
+        // (a cut that the last command had too few bytes for isn't this one's)
+        core.says(&json!({ "do": "cuts", "to_client": u32::MAX }));
         let mut losses = step.losses.iter().copied();
         // (a core is started anew, or ends a link, while it does something. A cut waits for its bytes)
         let is_cut = |loss: &Loss| matches!(loss, Loss::OnTheWay(_) | Loss::OnTheWayBack(_));

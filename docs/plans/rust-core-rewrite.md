@@ -1271,8 +1271,8 @@ Each of these holds several independent results or tens of thousands of v1 lines
 | W1-A | 1. Ids, frames, codec, limits · 2. Authority, policy and Z3 · 3. The agent catalogue and `Activity` |
 | W2-A | 1. Engine, `Model` and tokens · 2. The simulator · 3a. What is stored of `policy` · 3b. `launch` · 3c. Who may use whom, checked · 3d. The whole matrix and the proofs that bind it · 4. What a client and the core promise each other, and `deckhand-sim stand-in`: the real engine as a program that every client's tests talk to |
 | W2-B | 1. The logic, against W1-B's traits: links, children, hand-over, supervision · 2. The real system: processes, `execve` and keeper, services' set-up, `relaunch`, the program |
-| W2-C | 1. The plugin host: workers, `deck.store`, `do` · 2. The CLI: every command of the catalogue, output, help, hooks, MCP, status line, diagnostics · 3. The parity runner's side for v2 |
-| W2-D | 1. Install, version folders, starting holder and core, `check`, `linger` · 2. `serve`: the writer loop, links, hello, tokens, the real `Io`, handover, `web`, macOS shims |
+| W2-C | 1a. `deckhand-client`: one link to the core for every program of ours but the window and a browser · 1b. The plugin host: workers, `deck.store`, `do` · 2. The CLI: every command of the catalogue, output, help, hooks, MCP, status line, diagnostics · 3. The parity runner's side for v2 |
+| W2-D | 1. Install, version folders, starting holder and core, `check`, `linger` · 2. `serve`: a. the real `Io`: store, workers, files, logs · b. the writer loop, `core.sock`, links, hello, tokens · c. attaching to the holder, idle, quitting, a successor and the way back · d. `web` from a server's shell, macOS shims. a and b side by side, c after both |
 | W2-G | 1. The web client: a. its link, copy of the views and requests · b. documents and editor · c. all other screens · d. terminals · e. the whole page, then v1's link goes. b, c and d side by side after a · 2. Pi's `lib/protocol.ts` and its suites |
 | W3-A | `workspace` · `docs` |
 | W4-B | 1. The shared ACP client · 2. Codex · Antigravity · Copilot |

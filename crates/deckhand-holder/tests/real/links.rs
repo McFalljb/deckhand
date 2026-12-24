@@ -53,7 +53,8 @@ fn only_this_user_can_reach_it() {
     folder("elsewhere", 0o700);
     folder("linked", 0o700);
     std::os::unix::fs::symlink(rig.path("elsewhere"), rig.path("linked/v2")).unwrap();
-    for (run, why) in [("open", "change"), ("inner", "enter"), ("linked", "enter"), ("missing", "can't be made")] {
+    std::fs::write(rig.path("file"), "").unwrap();
+    for (run, why) in [("open", "change"), ("inner", "enter"), ("linked", "enter"), ("file/run", "can't be made")] {
         let (code, said) = begin(run);
         assert_eq!(code, Some(1), "{run}: {said}");
         assert!(said.contains(why), "{run}: {said}");

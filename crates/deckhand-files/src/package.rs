@@ -243,7 +243,7 @@ fn make_copy_with(packages: &Path, id: &str, package: &Package, at: &mut dyn FnM
         if !Package::read(&folder.path(), package.limits(), Of::Copy).is_ok_and(|copy| copy.hash() == hash) {
             return Err(CopyError::Differs);
         }
-        match folder.publish(OsStr::new(&hash.to_string()), SEALED)? {
+        match folder.publish(OsStr::new(&hash.to_string()), SEALED, Sync::Kept)? {
             Published::Done => return Ok(path),
             Published::Taken => at(At::Taken, &path),
         }

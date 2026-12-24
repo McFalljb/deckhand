@@ -288,7 +288,7 @@ impl World {
 
     /// The descriptors that go along with the state.
     fn owners(&self) -> Vec<Owner> {
-        let mut owners = vec![Owner::Listener];
+        let mut owners = vec![Owner::Listener, Owner::HolderLock];
         owners.extend(self.lock.iter().map(|_| Owner::Lock));
         for (key, kid) in self.kids.iter().filter(|(_, k)| !k.closed) {
             match kid.kind {

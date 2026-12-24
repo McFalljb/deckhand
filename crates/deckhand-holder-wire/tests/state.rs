@@ -57,7 +57,7 @@ fn owners(children: &[Child]) -> Vec<Owner> {
         }
         _ => vec![],
     };
-    [Owner::Listener].into_iter().chain(children.iter().flat_map(of)).collect()
+    [Owner::Listener, Owner::HolderLock].into_iter().chain(children.iter().flat_map(of)).collect()
 }
 fn everything() -> (State, Vec<Owner>) {
     let mut children = vec![child(1, Kind::Terminal), child(2, Kind::Service), child(3, Kind::Stdio), child(4, Kind::Stdio), child(5, Kind::Stdio), child(6, Kind::Stdio)];
@@ -128,6 +128,9 @@ fn a_malformed_state_is_refused_whole() {
         (r#""pid":101"#, r#""pid":-1"#),
         (r#"["listener",0]"#, r#"["listener",1]"#),
         (r#"["listener",0]"#, r#"["lock",0]"#),
+        (r#"["holder_lock",0]"#, r#"["holder_lock",1]"#),
+        (r#"["holder_lock",0]"#, r#"["listener",0]"#),
+        (r#"["lock",0]"#, r#"["holder_lock",0]"#),
         (r#"["input",3]"#, r#"["output",3]"#),
         (r#"["input",3]"#, r#"["input",1]"#),
         (r#"["input",3]"#, r#"["input",6]"#),
@@ -215,7 +218,7 @@ fn what_cannot_be_is_refused_by_both_ends() {
         assert!(state.write(&owners).is_err(), "{what}");
     }
     let without = |gone: Owner| owners.iter().copied().filter(|o| *o != gone).collect::<Vec<_>>();
-    for gone in [Owner::Listener, Owner::Terminal(key(1)), Owner::Input(key(3)), Owner::Output(key(4))] {
+    for gone in [Owner::Listener, Owner::HolderLock, Owner::Terminal(key(1)), Owner::Input(key(3)), Owner::Output(key(4))] {
         assert!(good.check(&without(gone)).is_err(), "without {gone:?}");
     }
     assert_eq!(good.check(&without(Owner::Lock)), Ok(()));

@@ -1,0 +1,368 @@
+//! Where Deckhand's folders are, and which of the installed cores is meant. For everybody who has to agree on it: the core,
+//! the holder, the command line and the window.
+//!
+//! Nothing here reads the environment. A program of Deckhand's that somebody starts with a `HOME` of their own finds the
+//! same folder, with the same locks and tokens in it, as every other one. Whoever wants another folder says so by name.
+
+use std::ffi::{CStr, OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::sock;
+
+// ---- the data folder and the runtime folder
+
+/// This user, as the system's list of users has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub home: PathBuf,
+    pub name: OsString,
+    pub shell: PathBuf,
+}
+
+pub fn account() -> Option<Account> {
+    account_with(|entry, buffer, found| {
+        // SAFETY: all three are valid for the call, and the buffer's length is said.
+        unsafe { libc::getpwuid_r(libc::getuid(), entry, buffer.as_mut_ptr(), buffer.len(), found) }
+    })
+}
+
+/// `look_up` is `getpwuid_r`, or a test's.
+fn account_with(mut look_up: impl FnMut(&mut libc::passwd, &mut [libc::c_char], &mut *mut libc::passwd) -> i32) -> Option<Account> {
+    const MOST: usize = 1 << 20;
+    // SAFETY: what an entry that was filled in points to is text that ends with a zero, in the buffer, which still lives.
+    let text = |at: *mut libc::c_char| (!at.is_null()).then(|| OsStr::from_bytes(unsafe { CStr::from_ptr(at) }.to_bytes()).to_owned());
+    let mut size = 4096;
+    while size <= MOST {
+        let mut buffer = vec![0; size];
+        // SAFETY: a passwd of zeros is a valid one, with null pointers in it.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        match look_up(&mut entry, &mut buffer, &mut found) {
+            libc::ERANGE => size *= 2,
+            0 if !found.is_null() => {
+                let home = PathBuf::from(text(entry.pw_dir)?);
+                let account = Account { home, name: text(entry.pw_name).unwrap_or_default(), shell: text(entry.pw_shell).unwrap_or_default().into() };
+                return Some(account).filter(|account| account.home.is_absolute());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Where the data folder of a home is, and where it was before Deckhand had its name.
+pub fn data_folders(home: &Path) -> [PathBuf; 2] {
+    let (place, name) = if cfg!(target_os = "macos") { ("Library/Application Support", "Deckhand") } else { (".local/share", "deckhand") };
+    [name, "pi-desk"].map(|name| home.join(place).join(name))
+}
+
+/// Whether both are there, and one isn't only another name of the other.
+pub fn has_two_data_folders(home: &Path) -> bool {
+    let [new, old] = data_folders(home).map(|folder| folder.canonicalize().ok().filter(|folder| folder.is_dir()));
+    new.is_some() && old.is_some() && new != old
+}
+
+/// The data folder of a home. The old one counts if there is no new one, or if both are there and something of Deckhand's
+/// still runs in the old one, whose sessions would be lost otherwise. **So the answer can change when that ends:** ask once,
+/// before anything is stopped, and hand the answer on.
+pub fn data_folder(home: &Path) -> PathBuf {
+    let [new, old] = data_folders(home);
+    let is_old = if has_two_data_folders(home) { something_answers_in(&old.join("run")) } else { old.is_dir() && !new.is_dir() };
+    if is_old { old } else { new }
+}
+
+/// Whether a holder's or a core's socket in this runtime folder takes a connection. Nothing is said on it.
+fn something_answers_in(run: &Path) -> bool {
+    let answers = |path: &Path| match sock::connect(path) {
+        Ok(_) => true,
+        Err(e) => e.kind() == io::ErrorKind::WouldBlock, // so many wait there already
+    };
+    let entries = std::fs::read_dir(run).into_iter().flatten().flatten();
+    entries.filter(|entry| is_holder_socket(&entry.file_name()) || entry.file_name() == CORE_SOCKET).any(|entry| answers(&entry.path()))
+}
+
+/// The runtime folder that belongs to a data folder. v2's part of it is [`RUN_V2`] below it.
+pub fn run_folder(data: &Path, home: &Path) -> PathBuf {
+    if cfg!(target_os = "linux") && data == data_folder(home) { home.join(".local/state/deckhand/run") } else { data.join("run") }
+}
+
+// ---- the sockets
+
+/// Below the data folder, and below the runtime folder.
+const V2: &str = "v2";
+/// In [`run_v2`].
+pub const CORE_SOCKET: &str = "core.sock";
+
+/// The longest path that a socket can have, without the zero at its end.
+const SOCKET_PATH_MOST: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+
+/// `<run>/v2`, where v2's sockets and logs are. The holder has its lock ([`crate::lock`]), through every upgrade.
+pub fn run_v2(run: &Path) -> PathBuf {
+    run.join(V2)
+}
+
+/// `holder-<8 hex digits>.sock`: each holder has a name of its own.
+pub fn is_holder_socket(name: &OsStr) -> bool {
+    let digits = name.to_str().and_then(|name| name.strip_prefix("holder-")?.strip_suffix(".sock"));
+    digits.is_some_and(|digits| is_hex(digits, 8))
+}
+
+/// Whether a part of a name is that many digits of the kind that Deckhand writes.
+pub fn is_hex(digits: &str, count: usize) -> bool {
+    digits.len() == count && digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The sockets of holders in v2's runtime folder, dead ones too.
+pub fn holder_sockets(run: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(run_v2(run)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        entries => entries?,
+    };
+    let mut sockets = vec![];
+    for entry in entries {
+        let entry = entry?;
+        if is_holder_socket(&entry.file_name()) && entry.file_type()?.is_socket() {
+            sockets.push(entry.path());
+        }
+    }
+    sockets.sort();
+    Ok(sockets)
+}
+
+/// Makes the runtime folder and [`run_v2`] in it where they are missing, and says why nothing may be started there: nobody
+/// but this user may change the first or enter the second, and a socket's path has to fit. What is there stays as it is:
+/// the first one is v1's, too.
+pub fn prepare_run(run: &Path) -> Result<PathBuf, String> {
+    let place = run_v2(run);
+    let longest = place.join("holder-00000000.sock").as_os_str().len();
+    if longest > SOCKET_PATH_MOST {
+        return Err(format!("{} is too long a path for the sockets in it, by {} bytes: use a data folder with a shorter one", run.display(), longest - SOCKET_PATH_MOST));
+    }
+    if let Some(above) = run.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(above).map_err(|e| format!("{} can't be made: {e}", above.display()))?;
+    }
+    make_ours(run, CHANGE)?;
+    make_ours(&place, ENTER)?;
+    Ok(place)
+}
+
+/// Opens a file in a folder of ours that several processes use at once, such as a log: to read, and to write at its end. It is
+/// made if there is none. Through no link, and nothing but a file, which can't hold anybody up.
+pub fn own_file(path: &Path) -> io::Result<File> {
+    let file = File::options().read(true).append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other("it isn't a file")) }
+}
+
+/// What others may not do with a folder of ours. Below the data folder that is as the user has it.
+const CHANGE: (u32, &str) = (0o022, " that nobody else can change");
+const ENTER: (u32, &str) = (0o077, " that nobody else can enter");
+const ANYTHING: (u32, &str) = (0, "");
+
+/// Makes a folder where there is none. Says whether it did, or why the one that is there is none of ours.
+fn make_ours(path: &Path, others: (u32, &str)) -> Result<bool, String> {
+    let made = match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        // (this process may have been told to take away more than that)
+        Ok(()) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map(|()| true),
+        Err(_) if path.symlink_metadata().is_ok() => Ok(false),
+        Err(e) => Err(e),
+    };
+    let made = made.map_err(|e| format!("{} can't be made: {e}", path.display()))?;
+    open_ours(path, others).map(|_| made)
+}
+
+/// A real folder of this user's, opened. `None`: there is nothing. Never through a link: somebody else could have put it there,
+/// and one of the user's own can lead into v1's folders, which have the same names in them.
+fn open_ours(path: &Path, (others, what): (u32, &str)) -> Result<Option<File>, String> {
+    let none_of_ours = || format!("{} has to be a folder of yours{what}, and no link", path.display());
+    let folder = match File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path) {
+        Ok(folder) => folder,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => return Err(none_of_ours()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let about = folder.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if about.uid() == rustix::process::geteuid().as_raw() && about.mode() & others == 0 { Ok(Some(folder)) } else { Err(none_of_ours()) }
+}
+pub(crate) fn own_folder(path: &Path) -> Result<Option<File>, String> {
+    open_ours(path, ANYTHING)
+}
+
+/// `<data>/v2`. The core has its lock ([`crate::lock`]): getting it is the first thing that a core does, before its store and
+/// everything else that can take long. [`Cores::make`] makes it.
+pub fn data_v2(data: &Path) -> PathBuf {
+    data.join(V2)
+}
+
+// ---- the installed cores
+
+pub const CORE: &str = "deckhand-core-serve";
+pub const HOLDER: &str = "deckhand-core";
+/// On macOS a version's folder has this in it, and all else is in there. Elsewhere that is in the folder itself.
+pub const BUNDLE: &str = "Deckhand Core.app";
+/// Where the programs are in a version's folder, and what the agents load.
+pub const PROGRAMS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/MacOS" } else { "" };
+pub const INTEGRATIONS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/Resources/integrations" } else { "" };
+
+/// In [`Cores::folder`]: the link to the folder with the links that say what is chosen. **That one link is all that is ever
+/// changed,** so there is nothing between an old choice and a new one.
+pub const CHOSEN: &str = "chosen";
+/// The core that is started, as a path from there. systemd's unit has it in its command.
+pub const CURRENT: &str = "chosen/current";
+/// What the folder is called that [`CHOSEN`] leads to, and then 16 hex digits. Each choice has a new one.
+pub const CHOICE: &str = "choice-";
+
+pub fn is_choice(name: &OsStr) -> bool {
+    name.to_str().and_then(|name| name.strip_prefix(CHOICE)).is_some_and(|digits| is_hex(digits, 16))
+}
+
+/// Which of the installed versions are meant. The folder of one can be gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// **The one that is started, always.** Nobody who starts a core looks at anything else.
+    pub current: String,
+    /// The other one that is kept.
+    pub previous: Option<String>,
+    /// The one that the user turned away from: an install of it leaves the current one alone.
+    pub turned_away: Option<String>,
+}
+
+impl Choice {
+    /// Its links by their names, and the version that each leads to.
+    pub fn links(&self) -> [(&'static str, Option<&str>); 3] {
+        let [current, previous, turned_away] = LINKS;
+        [(current, Some(&self.current)), (previous, self.previous.as_deref()), (turned_away, self.turned_away.as_deref())]
+    }
+}
+const LINKS: [&str; 3] = ["current", "previous", "turned-away"];
+
+/// `<version>-<12 hex digits>`: how the folder of an installed version is called.
+pub fn is_version(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(version, hash)| !version.is_empty() && !version.starts_with('.') && !version.contains('/') && is_hex(hash, 12))
+}
+
+/// Where a link leads. `None`: there is nothing. For every link that somebody can exchange meanwhile.
+pub fn read_link(path: &Path) -> io::Result<Option<String>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read_link(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // macOS says that of a link that is exchanged for another one at this very moment
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && tries < 100 => tries += 1,
+            to => return to?.into_os_string().into_string().map(Some).map_err(|_| io::ErrorKind::InvalidData.into()),
+        }
+    }
+}
+
+/// `<data>/v2/core`: a folder for each installed version, and what is chosen of them. `deckhand-core-serve` changes that, by
+/// `install` and `use-previous`; everybody else reads it here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cores {
+    folder: PathBuf,
+}
+
+impl Cores {
+    pub fn of(data: &Path) -> Self {
+        Self { folder: data_v2(data).join("core") }
+    }
+    /// Whoever changes something in it has its lock ([`crate::lock`]).
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// `<data>`, `<data>/v2` and `<data>/v2/core`. **The last two have to be real folders of this user's**, looked at one by
+    /// one, for everybody who writes, starts or removes something there: a link in the place of one leads into v1's cores. What
+    /// is above them is the user's business, a link in the data folder's own place too.
+    fn way(&self) -> [&Path; 3] {
+        let v2 = self.folder.parent().expect("it is below the data folder");
+        [v2.parent().expect("it is below the data folder"), v2, &self.folder]
+    }
+
+    /// Makes the folder and what is missing above it. The disk has been given the new names, and nobody has waited for it.
+    pub fn make(&self) -> Result<(), String> {
+        let [data, v2, folder] = self.way();
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(data).map_err(|e| format!("{} can't be made: {e}", data.display()))?;
+        for (path, above) in [(v2, data), (folder, v2)] {
+            if make_ours(path, ANYTHING)? {
+                let _ = File::open(above).map(rustix::fs::fsync); // (not every disk can)
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the folder is there. An error: something else is, and nothing of ours may be done there.
+    pub fn is_there(&self) -> Result<bool, String> {
+        let [_, v2, folder] = self.way();
+        Ok(own_folder(v2)?.is_some() && own_folder(folder)?.is_some())
+    }
+
+    /// The folder that [`CHOSEN`] leads to, by its name. `None`: nothing was ever installed.
+    pub fn followed(&self) -> Result<Option<String>, String> {
+        let link = self.folder.join(CHOSEN);
+        let to = read_link(&link).ok().filter(|to| to.as_ref().is_none_or(|to| is_choice(to.as_ref())));
+        to.ok_or_else(|| format!("{} isn't a link to what is chosen. Install Deckhand again", link.display()))
+    }
+
+    /// What is chosen, all of it as it was at one moment. `None`: nothing is installed. An error: nobody can tell what is meant,
+    /// or [the folder](Self::is_there) isn't ours.
+    pub fn choice(&self) -> Result<Option<Choice>, String> {
+        if !self.is_there()? {
+            return Ok(None);
+        }
+        let version = |link: PathBuf| match read_link(&link) {
+            Ok(None) => Ok(None),
+            Ok(Some(to)) if to.strip_prefix("../").is_some_and(is_version) => Ok(Some(to[3..].to_owned())),
+            _ => Err(format!("{} isn't a link to a version. Install Deckhand again", link.display())),
+        };
+        loop {
+            let Some(followed) = self.followed()? else { return Ok(None) };
+            let [current, previous, turned_away] = LINKS.map(|name| version(self.folder.join(&followed).join(name)));
+            if self.followed()?.as_ref() != Some(&followed) {
+                continue; // something else is chosen by now, and what was read may have been about to go
+            }
+            let current = current?.ok_or_else(|| format!("{} leads to no version. Install Deckhand again", self.folder.join(CURRENT).display()))?;
+            return Ok(Some(Choice { current, previous: previous?, turned_away: turned_away? }));
+        }
+    }
+
+    /// Where a program of a version is. [`CURRENT`] is one, too.
+    pub fn program(&self, version: impl AsRef<OsStr>, name: &str) -> PathBuf {
+        self.folder.join(version.as_ref()).join(PROGRAMS).join(name)
+    }
+
+    /// Whether there is another core that the user can go back to.
+    pub fn has_previous(&self) -> bool {
+        let previous = self.choice().ok().flatten().and_then(|choice| choice.previous);
+        previous.is_some_and(|previous| self.program(previous, CORE).is_file())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_account_is_asked_for_with_as_much_room_as_it_needs() {
+        let with_home = |entry: &mut libc::passwd, buffer: &mut [libc::c_char], found: &mut *mut libc::passwd, home: &[u8]| {
+            for (to, from) in buffer.iter_mut().zip(home) {
+                *to = *from as libc::c_char;
+            }
+            entry.pw_dir = buffer.as_mut_ptr();
+            *found = entry;
+            0
+        };
+        let mut calls = 0;
+        let account = account_with(|entry, buffer, found| {
+            calls += 1;
+            if buffer.len() < 20_000 { libc::ERANGE } else { with_home(entry, buffer, found, b"/home/big\0") }
+        });
+        assert_eq!((account, calls), (Some(Account { home: "/home/big".into(), name: "".into(), shell: "".into() }), 4));
+        assert_eq!(account_with(|_, _, _| 0), None, "there is no such user");
+        assert_eq!(account_with(|_, _, _| libc::EIO), None);
+        assert_eq!(account_with(|_, _, _| libc::ERANGE), None, "it stops at some size");
+        assert_eq!(account_with(|entry, buffer, found| with_home(entry, buffer, found, b"x\0")), None, "a folder below wherever this runs is nobody's home");
+    }
+}

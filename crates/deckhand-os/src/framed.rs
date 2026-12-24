@@ -5,6 +5,7 @@
 //! a descriptor to the first byte of its message, and a read that ends before that byte doesn't bring it. So one that
 //! comes belongs to the message being read, whatever the system joined together on the way.
 
+use std::hash::{DefaultHasher, Hasher};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -104,10 +105,12 @@ impl<D> Incoming<D> {
     }
 }
 
-/// Only what has come of the message that is being read, and not what is left of the last one.
+/// Of the message that is being read. It may have a secret in it, so its bytes aren't shown, only whether they are the same.
 impl<D: std::fmt::Debug> std::fmt::Debug for Incoming<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Incoming").field("came", &&self.bytes[..self.end]).field("awaited", &self.awaited).field("descriptor", &self.descriptor).finish_non_exhaustive()
+        let mut came = DefaultHasher::new();
+        came.write(&self.bytes[..self.end]);
+        f.debug_struct("Incoming").field("end", &self.end).field("hash", &came.finish()).field("awaited", &self.awaited).field("descriptor", &self.descriptor).finish_non_exhaustive()
     }
 }
 

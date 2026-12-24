@@ -252,7 +252,7 @@ fn what_is_not_whole_is_refused_and_named() {
 #[cfg(target_os = "macos")]
 fn a_mark_of_quarantine_stays_behind() {
     let rig = Rig::new();
-    let package = small(&rig, "one");
+    let package = rig.package("one");
     let bundle = package.ancestors().nth(3).unwrap();
     let marked = |folder: &Path| {
         let said = Command::new("/usr/bin/xattr").args(["-r", "-l"]).arg(folder).output().unwrap();
@@ -264,7 +264,12 @@ fn a_mark_of_quarantine_stays_behind() {
     assert_eq!(marked(bundle), 3);
     let version = put(&rig, &package).unwrap();
     assert_eq!(marked(&rig.cores().folder().join(&version)), 0);
-    assert!(Command::new(rig.cores().program(&version, places::CORE)).status().unwrap().success());
+    // and both run: this program and the real holder. (A program of macOS's own that was signed again needn't: its code is of a
+    // kind that macOS may keep for itself)
+    let [core, holder] = [places::CORE, places::HOLDER].map(|name| rig.cores().program(&version, name));
+    for done in [rig.ask(&core, &["check"]), Command::new(holder).args(["check", "core"]).arg(core).output().unwrap()] {
+        assert!(done.status.success(), "{version}: {done:?}");
+    }
 }
 
 /// The old one is used for as long as something of Deckhand's runs in it, and nobody would guess that.

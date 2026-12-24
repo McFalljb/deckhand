@@ -61,7 +61,7 @@ pub fn play(words: &[&str]) -> ! {
 /// (`tests/linux-systemd-check.sh --real`).
 fn command(words: &[&str], data: Option<PathBuf>) -> ExitCode {
     // (some take no folder. The test gives one all the same, to say whose it is)
-    let asked = if words[0] == "linger" { words.split(|word| *word == "--data").next().unwrap() } else { words };
+    let asked = if ["linger", "check"].contains(&words[0]) { words.split(|word| *word == "--data").next().unwrap() } else { words };
     let wish = Wish::read(&asked.iter().map(OsString::from).collect::<Vec<_>>()).expect("a command that there is");
     let Some(data) = data.filter(|data| data.join("stand-in.json").is_file()) else {
         assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "this would ask the user's own system");

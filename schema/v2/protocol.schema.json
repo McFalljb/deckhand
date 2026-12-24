@@ -758,7 +758,7 @@
       "type": "object"
     },
     "Again": {
-      "description": "The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same\nnumber twice: none.) If `after` is more than the client has, the ones between are gone: it asks what became of those\nrequests. What comes again names its streams, and they don't come a second time. Every answer after `up_to` is a new\none, and brings them. (All of it: `message`, 4.)",
+      "description": "The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same\nnumber twice: none.) The client takes `after` as its own, whatever it is. If it is more than the `received` of its\nhello, the ones between are gone: it asks what became of those requests. If it is less, the core counts anew, and all\nthat comes now is new. What comes again names its streams, and they don't come a second time. Every answer after `up_to`\nis a new one, and brings them. (All of it: `message`, 4.)",
       "properties": {
         "after": {
           "$ref": "#/$defs/Count"
@@ -35938,7 +35938,7 @@
       "type": "object"
     },
     "Refusal": {
-      "description": "A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift\ncan't be made without naming it, and no other can name one. Whoever reads one always gets the code and the\nsentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail\nis cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.",
+      "description": "A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift can't be made without\nnaming it, and no other can name one. Only somebody who may not hear more is told such a code by itself (`only_code`).\nWhoever reads one always gets the code and the sentence: a setting or a detail of a later build is left out. It is never\nlarge: a longer sentence or detail is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.",
       "properties": {
         "code": {
           "$ref": "#/$defs/ErrorCode"

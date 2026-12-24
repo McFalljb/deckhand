@@ -418,6 +418,8 @@ struct Talk {
     counted: Option<(u32, u32)>,
     /// What the welcome is to say.
     again: Option<Again>,
+    /// Since the last welcome that this client read, the core was started anew or has forgotten this run. So it counts anew.
+    is_anew: bool,
     /// How often each was begun.
     begun: Rc<RefCell<BTreeMap<RequestId, u32>>>,
 }
@@ -441,7 +443,7 @@ impl Talk {
         };
         let core = StandIn::new(None, None, Box::new(asks)).unwrap();
         let (link, epoch, stream, counted) = (None, None, None, None);
-        Self { core, link, begun, again: None, links: 0, epoch, on_its_way: VecDeque::new(), due: VecDeque::new(), sent: BTreeMap::new(), pings: 0, has: 0, up_to: 0, stream, counted }
+        Self { core, link, begun, again: None, is_anew: false, links: 0, epoch, on_its_way: VecDeque::new(), due: VecDeque::new(), sent: BTreeMap::new(), pings: 0, has: 0, up_to: 0, stream, counted }
     }
     /// With an image that says whose it is.
     fn done(id: RequestId) -> Then {
@@ -499,6 +501,7 @@ impl Talk {
             // (it is forgotten at once if there is nothing to come back for)
             let known = |of: &Self| of.waits().next().is_some() || of.sent.values().any(|it| it.is_kept);
             self.counted = self.counted.filter(|(counted, had)| had < counted || known(self));
+            self.is_anew |= self.counted.is_none();
         }
     }
     fn comes(&mut self) {
@@ -559,7 +562,7 @@ impl Talk {
             (Step::Restarts, _) => {
                 self.core.restart(true, None);
                 self.core.out();
-                (self.link, self.counted) = (None, None);
+                (self.link, self.counted, self.is_anew) = (None, None, true);
                 for it in self.sent.values_mut() {
                     // (what it hasn't been told by now it hears only if it asks once more)
                     if !it.is_over {
@@ -584,6 +587,9 @@ impl Talk {
             CoreMessage::Welcome(it) => {
                 self.epoch = Some(it.store_epoch);
                 assert_eq!(it.again, self.again);
+                let is_below = it.again.is_some_and(|again| small(again.after) < self.has);
+                assert!(!is_below || self.is_anew, "{:?}, and it has {}", it.again, self.has);
+                self.is_anew = false;
                 (self.has, self.up_to) = it.again.map_or((0, 0), |it| (small(it.after), small(it.up_to)));
             }
             CoreMessage::Pong(it) => assert_eq!(self.due.pop_front(), Some(Due::Pong(it.n))),
@@ -673,6 +679,29 @@ fn a_link_that_breaks_right_after_its_hello_costs_nothing() {
     for reads in [false, true] {
         holds([Step::Sends(How::Done)].into_iter().chain(flickers(reads)));
     }
+}
+/// The core forgets a run that has nothing to come back for. When that comes again all the same and its first link breaks, the
+/// next one says less than what the client has, as after a start of the core.
+#[test]
+fn a_run_that_was_forgotten_is_counted_anew() {
+    holds([Step::Sends(How::Done), Step::Reads(2), Step::SaysWhatItHas, Step::Leaves, Step::ComesBack(false), Step::ComesBack(true), Step::Sends(How::Done)]);
+}
+/// Of too many answers the first are let go. The welcome says after which it goes on, and a `finished` can come without its
+/// `pending`.
+#[test]
+fn what_was_let_go_is_a_gap_that_the_welcome_names() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let late = desk.runs(&mut agent, "look x; set a 1");
+    (1..crate::limits::ANSWERS_KEPT_MAX).for_each(|_| _ = desk.runs(&mut agent, "set a 1"));
+    desk.leaves(&agent);
+    desk.works("x");
+    desk.comes_back(&mut agent);
+    let last = 1 + crate::limits::ANSWERS_KEPT_MAX as u32;
+    assert_eq!(agent.welcome.again, Some(Again { after: 1.into(), up_to: last.into() }));
+    let said = desk.reads(agent.link);
+    assert!(matches!(said.last(), Some(CoreMessage::Finished(it)) if it.id == late), "{:?}", said.last());
+    assert!(!said.iter().any(|it| matches!(it, CoreMessage::Result(it) if it.id == late)));
 }
 /// The answers of a client that never says what it has are as many as are kept. The one that runs is one more, and at the next
 /// core it is over: nobody can say how, and so it is the first to go. Not the one that came last, though it was sent first.

@@ -258,7 +258,7 @@ errors! {
 }
 
 choice! {
-    /// The codes of refusals that a setting can lift. They always say which.
+    /// The codes of refusals that a setting can lift. They say which.
     pub enum Liftable { NotPermitted, OutOfReach, Unattended, SwitchedOff }
 }
 
@@ -305,10 +305,10 @@ union! {
     }
 }
 
-/// A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
-/// can't be made without naming it (but for `only_code`), and no other can name one. Whoever reads one always gets the code and the
-/// sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
-/// is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
+/// A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift can't be made without
+/// naming it, and no other can name one. Only somebody who may not hear more is told such a code by itself (`only_code`).
+/// Whoever reads one always gets the code and the sentence: a setting or a detail of a later build is left out. It is never
+/// large: a longer sentence or detail is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(optional_fields))]
 pub struct Refusal {

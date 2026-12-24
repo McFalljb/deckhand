@@ -130,6 +130,7 @@ impl Core {
         }
         assert!(self.news.iter().all(|key| self.views.contains_key(key)));
         assert!(!self.mute || self.views.is_empty());
+        assert!(!self.news_first || self.has_news(), "what is waited for before it is heard again is there");
     }
 }
 

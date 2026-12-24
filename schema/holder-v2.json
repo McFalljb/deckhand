@@ -76,7 +76,27 @@
       "dry": "44525920070000000100000001000000",
       "give": "44484732050000002c01000000000000",
       "go": "474f2020",
-      "take": "4448543200000000"
+      "started as": [
+        "hold",
+        "--run",
+        "RUN",
+        "--data",
+        "DATA",
+        "--resume",
+        "5",
+        "--keeper",
+        "77"
+      ],
+      "take": "4448543200000000",
+      "tried as": [
+        "hold",
+        "--run",
+        "RUN",
+        "--data",
+        "DATA",
+        "--dry-run-resume",
+        "5"
+      ]
     },
     "header": "length u32 (of what follows it), type u8, child key u64 (0: none), number u64, data; little-endian",
     "messages": [

@@ -90,6 +90,25 @@ fn the_end_of_an_adopted_process_is_noticed() {
     assert_eq!(life(adopted, birth), Life::Ended);
 }
 
+/// Before it ends, and after that but before it was asked.
+#[test]
+fn nothing_is_told_of_one_that_isnt_watched_any_more() {
+    for first in [true, false] {
+        let (_guard, mut child) = start(&mut Command::new("/bin/cat"));
+        let mut ends = Ends::new().unwrap();
+        ends.watch(pid(&child)).unwrap();
+        if first {
+            ends.unwatch(pid(&child));
+            ends.unwatch(pid(&child));
+        }
+        drop(child.stdin.take());
+        ended(pid(&child));
+        assert_eq!(poll::wait(&[poll::Want { name: (), fd: ends.as_fd(), read: true, write: false }], Some(Duration::ZERO)).unwrap().is_empty(), first);
+        ends.unwatch(pid(&child));
+        assert_eq!(ends.read().unwrap(), []);
+    }
+}
+
 #[test]
 fn a_number_that_is_another_process_now_is_an_end() {
     let (_guard, mut child) = start(&mut Command::new("/bin/cat"));

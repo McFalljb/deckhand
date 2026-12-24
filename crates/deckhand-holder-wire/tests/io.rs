@@ -115,8 +115,9 @@ impl Links for Scripted {
     fn is_window(&mut self, _: LinkId) -> bool {
         false
     }
-    fn keep_lock(&mut self, lock: Rc<u32>) {
+    fn keep_lock(&mut self, lock: Rc<u32>) -> bool {
         self.lock = Some(lock);
+        true
     }
     fn has_lock(&self) -> bool {
         self.lock.is_some()
@@ -178,11 +179,12 @@ impl Children for Scripted {
         let same_program = started.file.is_some_and(|f| f.inode == self.agents[&key].runs);
         Front { same_program, ..Default::default() }
     }
-    fn signal(&mut self, key: ChildKey, signal: u8, _: Whom) {
+    fn signal(&mut self, key: ChildKey, signal: u8, _: Whom) -> bool {
         self.agents.get_mut(&key).unwrap().signals.push(signal);
+        true
     }
-    fn ended(&mut self, key: ChildKey) -> Option<Exit> {
-        self.agents[&key].exit
+    fn ended(&mut self) -> Option<(ChildKey, Exit)> {
+        None
     }
     fn close(&mut self, _: ChildKey) {}
     fn forget(&mut self, key: ChildKey) {
@@ -332,14 +334,14 @@ impl<Io: HolderIo> Loop<Io> {
                 self.output.drain(..(offset - self.base) as usize);
                 (self.base, self.sent) = (offset, offset);
             }
-            ToHolder::KeepLock => io.keep_lock(descriptor.expect("it was read, so the lock is there")),
+            ToHolder::KeepLock => assert!(io.keep_lock(descriptor.expect("it was read, so the lock is there"))),
             ToHolder::Front { key, ask } => ToCore::FrontIs { key, ask, front: io.front(key, self.program.unwrap()) }.put(&mut self.out).unwrap(),
             ToHolder::Ping { ask } => ToCore::Pong { ask }.put(&mut self.out).unwrap(),
             ToHolder::Upgrade { wire, program } => match io.upgrade(program, wire, &self.state()) {
                 Upgraded::Replaced => return true,
                 Upgraded::Refused(Fault(code, text)) => ToCore::Refused { key: None, code, wire: WIRE.newest, text }.put(&mut self.out).unwrap(),
             },
-            ToHolder::Release { key } => io.signal(key, 9, Whom::Group),
+            ToHolder::Release { key } => assert!(io.signal(key, 9, Whom::Group)),
             other => panic!("{other:?}"),
         }
         false

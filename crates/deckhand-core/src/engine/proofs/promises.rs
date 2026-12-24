@@ -12,7 +12,7 @@ use deckhand_protocol::{
     frame::Channel,
     hello::{Again, BrowserHello, Client as Kind, ClientRun, Hello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::ClientId,
-    message::{CallWhat, CopyText, FromCore, Ping, Received, ViewSubscribe, read_core},
+    message::{AgentRequest, CallWhat, CopyText, FromCore, Ping, Received, ViewSubscribe, read_core},
     plugin::PluginCapability,
     text::Text,
     version::OrNew,
@@ -21,7 +21,10 @@ use deckhand_protocol::{
 use proptest::prelude::*;
 
 use super::{
-    super::stand_in::{self, Out, Shows, StandIn, Then, Who},
+    super::{
+        life::At,
+        stand_in::{self, Out, Shows, StandIn, Then, Who},
+    },
     *,
 };
 
@@ -276,35 +279,55 @@ fn a_message_that_cant_be_read_costs_only_itself() {
     }
 }
 
-/// Its first `result` is the one of the request. Another, about a message that only names it, would be taken for that.
+/// Its first `result` is the one of the request. Another, about a message that only names it, would be taken for that. That is
+/// so wherever the request is just then.
 #[test]
 fn what_cant_be_read_says_nothing_of_a_request_that_runs() {
     let mut desk = Desk::new();
+    let mut window = desk.window();
     let mut agent = desk.agent(1, Level::Free);
     let mut machine = desk.pairs(a_machine()).unwrap();
+    let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    let unreadable = [r#"{"type":"tab.close"}"#, r#"{"type":"set_pi_inline","on":false}"#, "7", &format!(r#"{{"type":"tab.close","tab":{deep}}}"#)];
+    let sent_as = |id: RequestId, command: &str| format!(r#"{{"type":"command","id":"{id}","command":{command}}}"#).into_bytes();
+    // (or it is another command, or somebody else's)
+    let others = |id: RequestId| {
+        let another = ClientMessage::Command(Request { id, command: RequestOutcome { request: id }.into() });
+        let an_agents = ClientMessage::AgentCommand(AgentRequest { id, agent: AgentId::here(1), rights: rights(Level::Free, None), command: a_script("x") });
+        [another, an_agents].map(|it| write(&it))
+    };
     for client in [&mut agent, &mut machine] {
-        let id = desk.runs(client, "look x; set a 1");
-        assert_eq!(desk.answer(client), Pending);
-        let notes = desk.there.0.borrow().notes.len();
-        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
-        let bad = [r#"{"type":"tab.close"}"#.into(), r#"{"type":"set_pi_inline","on":false}"#.into(), "7".into(), format!(r#"{{"type":"tab.close","tab":{deep}}}"#)];
-        for command in &bad {
-            desk.turn(Event::Said { link: client.link, bytes: format!(r#"{{"type":"command","id":"{id}","command":{command}}}"#).into() });
+        for (place, nth) in (0..3).flat_map(|place| (0..unreadable.len() + 2).map(move |nth| (place, nth))) {
+            desk.does(|cx| if place == 0 { cx.model.probe.unset("lost") } else { cx.model.probe.set("lost", "npm") });
+            let id = desk.runs(client, "look x; set a 1");
+            assert!(matches!((place, desk.answer(client)), (0, Pending) | (1 | 2, Asks(..))));
+            let mut yes = desk.question(&mut window).map(|(ask, _, token)| ConfirmAccept { ask, token });
+            if place == 2 {
+                // So the next turn begins with it.
+                life::backlog(&mut desk);
+                desk.asks(&mut window, yes.take().unwrap());
+            }
+            let is_at = match desk.core.life.request(id).at {
+                At::Waits(_) => 0,
+                At::Asks(_) => 1,
+                At::Next => 2,
+            };
+            assert_eq!(is_at, place);
+            let bytes = unreadable.iter().map(|it| sent_as(id, it)).chain(others(id)).nth(nth).unwrap();
+            let notes = desk.there.0.borrow().notes.len();
+            desk.turn(Event::Said { link: client.link, bytes });
+            assert_eq!(desk.heard(client), [], "{nth} at {place}");
+            assert!(desk.there.0.borrow().notes.len() > notes);
+            assert_eq!(outcome(&mut desk, client, id), "running");
+            if let Some(yes) = yes {
+                desk.asks(&mut window, yes);
+            }
+            desk.works("x");
+            assert_eq!(desk.answer(client), finished(Done));
+            // Once it is over, whoever waits for this one hears what is wrong with it.
+            desk.turn(Event::Said { link: client.link, bytes: sent_as(id, "7") });
+            assert_eq!(desk.answer(client), Refused(ErrorCode::BadMessage));
         }
-        // So is one that is another command, or somebody else's.
-        desk.says(client, &ClientMessage::Command(Request { id, command: RequestOutcome { request: id }.into() }));
-        if matches!(client.welcome.caller, Caller::UserElsewhere { .. }) {
-            let its = deckhand_protocol::message::AgentRequest { id, agent: AgentId::here(1), rights: rights(Level::Free, None), command: a_script("x") };
-            desk.says(client, &ClientMessage::AgentCommand(its));
-        }
-        assert_eq!(desk.hears(client), []);
-        assert!(desk.there.0.borrow().notes.len() > notes + bad.len());
-        assert_eq!(outcome(&mut desk, client, id), "running");
-        desk.works("x");
-        assert_eq!(desk.answer(client), finished(Done));
-        // Once it is over, whoever waits for this one hears what is wrong with it.
-        desk.turn(Event::Said { link: client.link, bytes: format!(r#"{{"type":"command","id":"{id}","command":7}}"#).into() });
-        assert_eq!(desk.answer(client), Refused(ErrorCode::BadMessage));
     }
 }
 
@@ -884,6 +907,7 @@ fn a_question_says_what_its_reader_may_answer() {
                     let said = desks.asks(&mut all[reader], answer);
                     assert_eq!(ok(&said), may, "{name} of {:?}, yes: {says_yes}, for {:?}: {said:?}", all[asker].who, all[reader].who);
                     assert!(says_yes || may || !matches!(all[reader].who, Who::Window), "the user at this machine may drop any");
+                    assert!(says_yes || may || reader != asker, "{name}: {:?} may drop what it asked itself", all[asker].who);
                     each[usize::from(says_yes) * 2 + usize::from(may)] += 1;
                     if !may {
                         desks.core.decide(told.ask, false).unwrap();
@@ -951,6 +975,7 @@ fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
             let told = question.told(&See { model: &desk.core.model, who: &runs[&reader] }).may_cancel;
             sends(&mut desk, reader, ConfirmCancel { ask }.into());
             assert_eq!(asks(&desk).is_none(), told, "asked by {:?}, for {:?}", runs[&asker], runs[&reader]);
+            assert!(told || reader != asker, "{:?} may drop what it asked itself", runs[&asker]);
             each[usize::from(told)] += 1;
             if !told {
                 desk.does(|cx| cx.turn_down(ask, full()));

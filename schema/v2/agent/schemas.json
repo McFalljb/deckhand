@@ -1,0 +1,411 @@
+{
+  "agent_reply": {
+    "type": "object",
+    "properties": {
+      "mail": {
+        "description": "The message you answer, like `mail_3`. Needed.",
+        "type": "string"
+      },
+      "text": {
+        "description": "Your answer. Needed.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "mail"
+    ]
+  },
+  "agent_send": {
+    "type": "object",
+    "properties": {
+      "agent": {
+        "description": "An agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Needed.",
+        "type": "string"
+      },
+      "text": {
+        "description": "The message, with all the other agent has to know. Needed.",
+        "type": "string"
+      },
+      "wake": {
+        "description": "Start a turn if it is idle. Without it: it reads the message with its next turn.",
+        "type": "boolean"
+      },
+      "expects_reply": {
+        "description": "You want an answer. Without it: it is only told.",
+        "type": "boolean"
+      },
+      "expires_ms": {
+        "description": "How long it can be answered or read, in milliseconds. Without it: two minutes if you want an answer, or else until it is read.",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "images": {
+        "description": "The paths of pictures to send with it. Without it: only the text.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "conversation": {
+        "description": "Send it only if this is still the conversation there. Without it: whatever conversation is there.",
+        "type": "string"
+      },
+      "folder": {
+        "description": "Send it only if it still works in this folder. Without it: wherever it works.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "agent"
+    ]
+  },
+  "agent_start": {
+    "type": "object",
+    "properties": {
+      "harness": {
+        "description": "`pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.",
+        "type": "string"
+      },
+      "prompt": {
+        "description": "What it is to do, with all it has to know. Without it: it waits for a message.",
+        "type": "string"
+      },
+      "place": {
+        "description": "`child`: yours, beside your work. `tab`: a tab of its own. `session`: a session of its own. Without it: `child`.",
+        "enum": [
+          "child",
+          "tab",
+          "session"
+        ],
+        "type": "string"
+      },
+      "reason": {
+        "description": "Why the user should see a tab. Only with `place` `tab`, else refused. Without it: a `tab` is refused.",
+        "maxLength": 512,
+        "type": "string"
+      },
+      "session": {
+        "description": "The session it opens in. Only with `place` `tab`, else refused. Without it: your own session.",
+        "type": "string"
+      },
+      "project": {
+        "description": "The new session's project. Only with `place` `session`, else refused. Without it: a chat, in no project.",
+        "type": "string"
+      },
+      "key": {
+        "description": "Your own name for it: the same again gives you the agent that already runs. Without it: each call starts another one.",
+        "maxLength": 512,
+        "type": "string"
+      },
+      "title": {
+        "description": "A title of a few words. Without it: the beginning of the prompt.",
+        "maxLength": 512,
+        "type": "string"
+      },
+      "profile": {
+        "description": "An agent profile's name, like `reviewer`. Without it: an agent without a profile.",
+        "maxLength": 512,
+        "type": "string"
+      },
+      "model": {
+        "description": "A model, as its harness names it. Without it: the profile's, or the harness's own.",
+        "maxLength": 512,
+        "type": "string"
+      },
+      "thinking": {
+        "description": "How much it thinks, as its harness names it. Without it: the profile's, or the harness's own.",
+        "maxLength": 512,
+        "type": "string"
+      },
+      "account": {
+        "description": "An account of the harness, by its name in Deckhand. Without it: the project's, or the harness's own.",
+        "maxLength": 512,
+        "type": "string"
+      },
+      "folder": {
+        "description": "Where it works, from the folder of the `session` you name, or else from the one you are in. Without it: your own folder.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness"
+    ],
+    "additionalProperties": false
+  },
+  "agent_status": {
+    "type": "object",
+    "properties": {
+      "agent": {
+        "description": "An agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Needed.",
+        "type": "string"
+      },
+      "tail": {
+        "description": "How many of the last entries of its conversation to add. Without it: none.",
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "agent"
+    ],
+    "additionalProperties": false
+  },
+  "agent_stop": {
+    "type": "object",
+    "properties": {
+      "agent": {
+        "description": "An agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Needed.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "agent"
+    ],
+    "additionalProperties": false
+  },
+  "app_screenshot": {
+    "type": "object",
+    "properties": {
+      "tab": {
+        "description": "An app tab's id, like `tab_7`. Needed.",
+        "type": "string"
+      },
+      "rect": {
+        "description": "Only this part, in pixels: `0,0,800,600`. Without it: all that is shown.",
+        "type": "string"
+      }
+    }
+  },
+  "ask_user": {
+    "type": "object",
+    "properties": {
+      "question": {
+        "description": "One question, with what the user has to know to answer it. Needed.",
+        "type": "string"
+      },
+      "options": {
+        "description": "The answers to choose from: a text, or `{\"label\": …, \"about\": …}`. Without it: the user writes the answer.",
+        "items": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "about": {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 512,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "type": "array"
+      },
+      "several": {
+        "description": "More than one can be chosen. Without it: one.",
+        "type": "boolean"
+      },
+      "free_text": {
+        "description": "The user may write an answer instead. Without it: only if there are no options.",
+        "type": "boolean"
+      },
+      "timeout_ms": {
+        "description": "How long to wait at most, in milliseconds. Without it: until the user answers.",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "question"
+    ],
+    "additionalProperties": false
+  },
+  "bg_control": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "description": "`list` what runs and what ended last, or `stop` one. Needed.",
+        "enum": [
+          "list",
+          "stop"
+        ],
+        "type": "string"
+      },
+      "id": {
+        "description": "With `stop`: which one, like `task_3`. Without it: only `list` works.",
+        "type": "string"
+      },
+      "watch_only": {
+        "description": "With `stop`: end only the watch, and leave the command running. Without it: the command and all it started are ended.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "additionalProperties": false
+  },
+  "bg_shell": {
+    "type": "object",
+    "properties": {
+      "command": {
+        "description": "A shell command. One of these is needed: `command`, `id` or `after_ms`.",
+        "type": "string"
+      },
+      "id": {
+        "description": "Watch what this running command prints, instead of starting one. One of these is needed: `command`, `id` or `after_ms`.",
+        "type": "string"
+      },
+      "after_ms": {
+        "description": "A timer: you are woken once after so many milliseconds. Only for what no command can see. One of these is needed: `command`, `id` or `after_ms`.",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "prompt": {
+        "description": "With `after_ms`: what you are to do then. Without it: you are only woken.",
+        "type": "string"
+      },
+      "watch": {
+        "description": "Tell you of each line that matches this JavaScript regular expression. `.*` is every line. Without it: only its end is told.",
+        "type": "string"
+      },
+      "detached": {
+        "description": "It is a server that is to go on: you don't wait for its end. Without it: you count as working until it ends.",
+        "type": "boolean"
+      },
+      "folder": {
+        "description": "Where it runs. Without it: your own folder.",
+        "type": "string"
+      },
+      "elsewhere": {
+        "description": "Another program does the work, like Docker or a build on a server, so it may be quiet here for long. Without it: you are told when nothing happens in it any more.",
+        "type": "boolean"
+      },
+      "timeout_ms": {
+        "description": "A `command` is stopped after so many milliseconds. With `id` only the watch ends then, and the command goes on. Without it: it runs until it ends.",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      }
+    }
+  },
+  "browser_screenshot": {
+    "type": "object",
+    "properties": {
+      "tab": {
+        "description": "A browser tab's id, like `tab_7`. Needed.",
+        "type": "string"
+      },
+      "rect": {
+        "description": "Only this part, in pixels: `0,0,800,600`. Without it: all that is shown.",
+        "type": "string"
+      }
+    }
+  },
+  "deckhand_read": {
+    "type": "object",
+    "properties": {
+      "command": {
+        "description": "One command, as you would type it in a shell: `deckhand agent inbox mail_3`. Needed.",
+        "type": "string"
+      },
+      "input": {
+        "description": "A long text, which a `-` in `command` stands for. Without it: nothing.",
+        "type": "string"
+      }
+    }
+  },
+  "deckhand_run": {
+    "type": "object",
+    "properties": {
+      "command": {
+        "description": "One command, as you would type it in a shell: `deckhand action-item set database 'Which database?'`. Needed.",
+        "type": "string"
+      },
+      "input": {
+        "description": "A long text, which a `-` in `command` stands for. Without it: nothing.",
+        "type": "string"
+      }
+    }
+  },
+  "wait": {
+    "type": "object",
+    "properties": {
+      "task": {
+        "description": "Until one of these tasks ends, like `task_3`. Without it: anything you started ends it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "agent": {
+        "description": "Until one of these agents is done or needs the user, like `agt_5`. Without it: anything you started ends it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "mail": {
+        "description": "Until one of these messages is answered, like `mail_3`. Without it: anything you started ends it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "time_ms": {
+        "description": "Until so many milliseconds have passed. Without it: anything you started ends it.",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "timeout_ms": {
+        "description": "How long to wait at most, in milliseconds. Without it: as long as your harness lets a call take.",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "additionalProperties": false
+  },
+  "workflow": {
+    "type": "object",
+    "properties": {
+      "steps": {
+        "description": "A list of `{\"agent\": a profile, \"prompt\": what it is to do}`. In a prompt `{previous}` stands for the result of the step before. A list in the list runs side by side. Needed.",
+        "items": {},
+        "type": "array"
+      },
+      "prompt": {
+        "description": "What all of it is about, for `{task}` in the steps. Without it: the steps say it.",
+        "type": "string"
+      },
+      "folder": {
+        "description": "Where the agents work. Without it: your own folder.",
+        "type": "string"
+      },
+      "worktrees": {
+        "description": "Give each of those that run side by side a checkout of its own. Without it: they share the folder.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "steps"
+    ],
+    "additionalProperties": false
+  }
+}

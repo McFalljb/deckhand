@@ -7,6 +7,9 @@
 //! | what of a command an agent gets | [`offer`], [`Entry`], and the rows in `table` |
 //! | how an agent names and gives the arguments | [`Arg`], [`given`] |
 //! | the native tools, and which of them each harness gets | [`tools`] |
+//! | how a text names a command, a tool or an argument, and who can be told it | [`names`] |
+//! | what Deckhand's MCP server tells an agent's harness | [`mcp`] |
+//! | what `deckhand help` prints | [`help`] |
 //! | what the CLI does by itself, without the core | [`Own`] |
 //!
 //! **An agent gives flat arguments:** each has one name and one plain value, the same name as a flag (`--timeout-ms`) and
@@ -22,6 +25,9 @@
 
 pub(crate) mod args;
 pub mod given;
+pub mod help;
+pub mod mcp;
+pub mod names;
 mod table;
 pub mod tools;
 
@@ -56,12 +62,16 @@ pub struct Entry {
     pub native: bool,
     /// What it is refused with that other commands aren't. What any command can answer is in `EVERYWHERE`.
     pub errors: &'static [ErrorCode],
+    /// What to know about when and how to use it, each as whole sentences. Here another command may be named: whoever
+    /// hasn't got that one isn't told the sentence.
+    pub advice: &'static [&'static str],
 }
 
 /// What a command changes. In order: each does more than the one before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Does {
-    /// Nothing, whatever its arguments are, but what counts as read (`agent.inbox`).
+    /// Nothing that lasts and nothing that anybody else notices, whatever its arguments are. `READS_AND_MORE` do a little
+    /// more than read, for the caller alone.
     Reads,
     /// Only what is on the user's screen. It closes nothing and leaves the keyboard where it is.
     Shows,
@@ -70,8 +80,13 @@ pub enum Does {
     Changes,
 }
 
+/// What reads, and does something else for its caller alone. Each says so itself: a message that is read whole counts as
+/// read, a `wait` takes the place of the caller's own earlier one, and what a page says is kept from the first look on.
+pub const READS_AND_MORE: &[CommandName] = &[CommandName::AgentInbox, CommandName::Wait, CommandName::BrowserConsole, CommandName::BrowserNetwork];
+
 impl Does {
-    /// Whether an agent may do it without its harness asking the user each time. Deckhand's own rules hold either way.
+    /// Whether an agent may do it without its harness asking the user each time: what reads or shows, and what it does in a
+    /// page or an app, where the user can step in. Deckhand's own rules hold either way.
     pub const fn unasked(self) -> bool {
         !matches!(self, Self::Changes)
     }
@@ -122,6 +137,10 @@ pub struct Arg {
     pub into: &'static str,
     /// What is said beside it there: `kind` is `selector`.
     pub beside: Option<(&'static str, &'static str)>,
+    /// It goes only with one of these other arguments, and with that word of it if there is one: `("place", "tab")`. Its text
+    /// and the refusal say so. No schema does: some harnesses flatten conditions between arguments, or drop them. With
+    /// `Need::Must` it is needed there.
+    pub with: &'static [(&'static str, &'static str)],
     /// A path that says what it is by a name. Not `.`, `..`, `~` or `/`: nobody puts away the folder they are in by mistake.
     pub from_outside: bool,
 }
@@ -142,8 +161,10 @@ pub enum Need {
 /// which words there are, what an id looks like.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Takes {
-    /// A short text: an id, a name, one of a few words.
+    /// A short text: an id, one of a few words, or whatever else its own type holds it to.
     Text,
+    /// A name, a title: one line. One with breaks is made one.
+    Line,
     /// Of a file or folder. Whoever takes the command from the agent makes it a whole one, from the folder the agent is in.
     Path,
     /// A long one. On a command line `-` stands for what is on its standard input.
@@ -157,8 +178,8 @@ pub enum Takes {
     Mark(&'static str),
     /// Any JSON. A text that isn't any stands for itself.
     Json,
-    /// An object, or only a text for this field of it.
-    TextOr(&'static str),
+    /// An object of one line for each of these fields, or only a text for the first, which is needed.
+    TextOr(&'static [&'static str]),
     /// Numbers with these names. On a command line with commas between them.
     Numbers(&'static [&'static str]),
     /// The path of a picture. Whoever takes the command from the agent reads the file and sends what is in it.
@@ -211,6 +232,11 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("setting.name=close_confirm", "only the user sets it"),
     ("owner.kind=unknown", "nobody gives a note to nobody"),
 ];
+
+/// Every command that agents may use, with what they get of it.
+pub fn commands() -> impl Iterator<Item = (CommandName, Entry)> {
+    CommandName::ALL.iter().filter_map(|command| Some((*command, command.entry()?)))
+}
 
 /// What agents get of this command.
 pub const fn offer(command: CommandName) -> Offer {
@@ -278,51 +304,63 @@ impl Own {
     }
 }
 
-/// The groups of commands, by the first word of each. `deckhand help` is too long with every command in it, so it shows
-/// these, and the commands of one when that is asked for.
-pub const GROUPS: &[(&str, &str)] = &[
-    ("state", "what is on the desk, and what waits for the user"),
-    ("help", "the commands, and one with its arguments"),
-    ("agent", "start other agents, talk to them, see what they do"),
-    ("wait", "until what you started ends, or an answer comes"),
-    ("ask-user", "ask the user, and wait for the answer"),
-    ("action-item", "leave the user a question, and go on"),
-    ("browser", "web pages in tabs: open, read, act, take pictures"),
-    ("app", "programs that draw into a tab: open, call, watch"),
-    ("comment", "what the user noted on pages, apps and code"),
-    ("file", "show the user a file; find, move and trash files"),
-    ("memory", "notes of earlier agents, and old chats"),
-    ("skill", "the skills agents are offered"),
-    ("job", "work that runs by itself, and its reports"),
-    ("service", "programs that Deckhand keeps running"),
-    ("worktree", "the checkouts of a repository"),
-    ("changes", "what git says has changed"),
-    ("project", "the projects on the desk"),
-    ("session", "the sessions on the desk"),
-    ("conversation", "old and open conversations"),
-    ("tab", "the tabs of a session"),
-    ("pane", "how a session is split"),
-    ("shell", "a shell in a tab"),
-    ("terminal", "what is typed into a shell"),
-    ("view", "what the window shows"),
-    ("file-tree", "the tree of files in the window"),
-    ("doc", "files that are open in an editor"),
-    ("dock", "Dry Docks: folders with files of several places"),
-    ("library", "instructions, tools and templates of all harnesses"),
-    ("ledger", "what was changed, and how to undo it"),
-    ("proposal", "changes that agents propose"),
-    ("plugin", "the plugins"),
-    ("notice", "the bell"),
-    ("atlas", "Deckhand's own agent"),
-    ("setting", "how Deckhand looks"),
-    ("setup", "what Deckhand knows of the login shell"),
-    ("usage", "the limits of each account"),
-    ("request", "your own requests that still run"),
-    ("confirm", "your own requests that wait for the user's yes"),
-    ("quit", "quit Deckhand"),
-    ("do", "many steps in one go"),
-    ("shot", "a picture of Deckhand's window"),
-    ("diagnostics", "Deckhand's own logs"),
+/// The groups of commands, by the first word of each, under a heading for several. `deckhand help` is too long with every
+/// command in it, so it shows these, and the commands of one when that is asked for.
+pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Your work",
+        &[
+            ("state", "what is on the desk, and what waits for the user"),
+            ("agent", "start other agents, talk to them, see what they do"),
+            ("wait", "until what you started ends, or an answer comes"),
+            ("ask-user", "ask the user, and wait for the answer"),
+            ("action-item", "leave the user a question, and go on"),
+            ("browser", "web pages in tabs: open, read, act, take pictures"),
+            ("app", "programs that draw into a tab: open, call, watch"),
+            ("comment", "what the user noted on pages, apps and code"),
+            ("file", "show the user a file; find, move and trash files"),
+            ("memory", "notes of earlier agents, and old chats"),
+            ("skill", "the skills agents are offered"),
+            ("do", "many steps in one go"),
+        ],
+    ),
+    (
+        "The desk",
+        &[
+            ("project", "the projects on the desk"),
+            ("session", "the sessions on the desk"),
+            ("conversation", "old and open conversations"),
+            ("tab", "the tabs of a session"),
+            ("pane", "how a session is split"),
+            ("shell", "a shell in a tab"),
+            ("terminal", "what is typed into a shell"),
+            ("doc", "files that are open in an editor"),
+            ("changes", "what git says has changed"),
+            ("worktree", "the checkouts of a repository"),
+            ("dock", "Dry Docks: folders with files of several places"),
+            ("view", "what the window shows"),
+            ("file-tree", "the tree of files in the window"),
+        ],
+    ),
+    ("What runs by itself", &[("job", "work that runs by itself, and its reports"), ("service", "programs that Deckhand keeps running"), ("plugin", "the plugins"), ("atlas", "Deckhand's own agent")]),
+    (
+        "Deckhand itself",
+        &[
+            ("notice", "the bell"),
+            ("library", "instructions, tools and templates of all harnesses"),
+            ("ledger", "what was changed, and how to undo it"),
+            ("proposal", "changes that agents propose"),
+            ("usage", "the limits of each account"),
+            ("request", "your own requests that still run"),
+            ("confirm", "your own requests that wait for the user's yes"),
+            ("setting", "how Deckhand looks"),
+            ("setup", "what Deckhand knows of the login shell"),
+            ("shot", "a picture of Deckhand's window"),
+            ("diagnostics", "Deckhand's own logs"),
+            ("help", "the commands, and one with its arguments"),
+            ("quit", "quit Deckhand"),
+        ],
+    ),
 ];
 
 /// Where what agents get of a command contradicts its row: every command that a row lets an agent use has an entry, and no

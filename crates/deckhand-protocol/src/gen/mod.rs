@@ -8,59 +8,103 @@ pub mod smt;
 mod typescript;
 
 use std::{
-    collections::BTreeMap,
-    fs, io,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
 };
 
-/// Where the files are, from the repository's root. `agent/` in it has a list of its own.
+/// Where the files are, from the repository's root.
 pub const FOLDER: &str = "schema/v2";
 
-/// Every file, by its name in `FOLDER`.
-pub fn files() -> BTreeMap<&'static str, String> {
-    [("protocol.schema.json", schema::protocol()), ("protocol.gen.ts", typescript::protocol()), ("deckhand.d.ts", typescript::plugin_sdk())].into()
+/// Files by their paths in a folder. Nothing else belongs into it.
+pub type Files = BTreeMap<String, String>;
+
+/// Every folder with all its files, or what is wrong with the catalogue. Agents read what is made of it, so nothing is
+/// made of one with a mistake, and nothing is written before everything is made.
+pub fn make() -> Result<[(&'static str, Files); 2], Vec<String>> {
+    let problems = catalogue::problems();
+    if problems.is_empty() { Ok([(FOLDER, files()), (smt::FOLDER, smt::files())]) } else { Err(problems) }
 }
 
-/// Those of `files` that aren't in `folder` as they should be: missing, or changed by hand.
-pub fn differing(folder: &Path, files: &BTreeMap<&'static str, String>) -> io::Result<Vec<PathBuf>> {
-    let mut stale = vec![];
-    for (name, text) in files {
-        let path = folder.join(name);
-        match fs::read(&path) {
-            Ok(found) if found == text.as_bytes() => {}
-            Ok(_) => stale.push(path),
-            Err(why) if why.kind() == io::ErrorKind::NotFound => stale.push(path),
-            Err(why) => return Err(why),
-        }
-    }
-    Ok(stale)
+fn files() -> Files {
+    let own = [("protocol.schema.json", schema::protocol()), ("protocol.gen.ts", typescript::protocol()), ("deckhand.d.ts", typescript::plugin_sdk())];
+    let agent = agent::files().into_iter().map(|(name, text)| (format!("agent/{name}"), text));
+    own.into_iter().map(|(name, text)| (name.into(), text)).chain(agent).collect()
 }
 
-/// The files in `folder` that aren't what they should be: missing, changed by hand, or nobody's.
-pub fn stale(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let files = files();
-    let mut stale = differing(folder, &files)?;
-    let there = match fs::read_dir(folder) {
-        Ok(there) => there.collect::<io::Result<Vec<_>>>()?,
-        Err(why) if why.kind() == io::ErrorKind::NotFound => vec![],
-        Err(why) => return Err(why),
-    };
-    for entry in there {
-        let ours = entry.file_name().to_str().is_some_and(|name| files.contains_key(name));
-        if !ours && entry.file_type()?.is_file() {
-            stale.push(entry.path());
+/// What in `folder` isn't as it should be: a file that is missing or was changed by hand, and whatever else stands there,
+/// an empty folder included. Only plain files are opened: a link leads elsewhere, and a pipe never ends.
+pub fn stale(folder: &Path, files: &Files) -> io::Result<Vec<PathBuf>> {
+    let (needed, mut missing) = (folders(files), files.clone());
+    let (mut stale, mut left) = (vec![], vec![PathBuf::new()]);
+    while let Some(inside) = left.pop() {
+        let there = match fs::read_dir(folder.join(&inside)) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
+            there => there?,
+        };
+        for entry in there {
+            let (entry, is) = entry.and_then(|entry| Ok((inside.join(entry.file_name()), entry.file_type()?)))?;
+            let wanted = if is.is_file() { entry.to_str().and_then(|name| missing.remove(name)) } else { None };
+            if is.is_dir() && needed.contains(&entry) {
+                left.push(entry);
+            } else if wanted.is_none_or(|text| !fs::read(folder.join(&entry)).is_ok_and(|found| found == text.as_bytes())) {
+                stale.push(folder.join(entry));
+            }
         }
     }
+    stale.extend(missing.keys().map(|name| folder.join(name)).filter(|path| !stale.contains(path)).collect::<Vec<_>>());
     stale.sort();
     Ok(stale)
 }
 
-/// Writes every file. One that nobody makes any more is left for a person to delete.
-pub fn write(folder: &Path) -> io::Result<()> {
-    write_these(folder, &files())
+/// The folders in which the files are, each before those in it.
+fn folders(files: &Files) -> BTreeSet<PathBuf> {
+    files.keys().flat_map(|name| Path::new(name).ancestors().skip(1)).filter(|folder| *folder != Path::new("")).map(Into::into).collect()
 }
 
-pub fn write_these(folder: &Path, files: &BTreeMap<&'static str, String>) -> io::Result<()> {
+/// Writes every file beside its place and then puts all of them there, so a link in a file's place is replaced and never
+/// followed, and nothing is changed if one can't be written. Whatever nobody makes, or somebody else left there, is theirs
+/// to delete: `stale` names it.
+pub fn write(folder: &Path, files: &Files) -> io::Result<()> {
+    let is_folder = |path: &Path| fs::symlink_metadata(path).map(|is| is.is_dir());
+    let in_the_way = |path: &Path| Err(io::Error::other(format!("{} is in the way", path.display())));
     fs::create_dir_all(folder)?;
-    files.iter().try_for_each(|(name, text)| fs::write(folder.join(name), text))
+    for path in folders(files).iter().map(|inside| folder.join(inside)) {
+        match is_folder(&path) {
+            Ok(true) => {}
+            Ok(false) => return in_the_way(&path),
+            Err(_) => fs::create_dir(&path)?,
+        }
+    }
+    let places = files.keys().map(|name| folder.join(name));
+    if let Some(path) = places.clone().find(|path| is_folder(path).unwrap_or(false)) {
+        return in_the_way(&path);
+    }
+    // Only what this run makes is in here, so only that is removed.
+    let mut new: Vec<(PathBuf, PathBuf)> = vec![];
+    let written = places.zip(files.values()).try_for_each(|(path, text)| {
+        let (beside, mut file) = create_beside(&path)?;
+        new.push((beside, path));
+        file.write_all(text.as_bytes())
+    });
+    let done = written.and_then(|()| new.iter().try_for_each(|(beside, path)| fs::rename(beside, path)));
+    if done.is_err() {
+        new.iter().for_each(|(beside, _)| drop(fs::remove_file(beside)));
+    }
+    done
+}
+
+/// A new file beside this one, under a name that nothing there has.
+fn create_beside(path: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let names = (0..100).map(|n| path.with_added_extension(format!("{}-{n}.new", std::process::id())));
+    let mut last = io::ErrorKind::AlreadyExists.into();
+    for beside in names {
+        match fs::File::create_new(&beside) {
+            Ok(file) => return Ok((beside, file)),
+            Err(why) if why.kind() == io::ErrorKind::AlreadyExists => last = why,
+            Err(why) => return Err(why),
+        }
+    }
+    Err(last)
 }

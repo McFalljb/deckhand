@@ -1599,10 +1599,11 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			if want == "" do return fail("unknown folder id"), false
 		}
 		if want == "" do return fail("cwd is empty"), false
-		if caller.hub {
-			// the user at another machine's window adding a folder of this machine (machine_route.odin):
-			// it must be one, and nothing here is relative to this core's own working directory
-			at, why := hub_folder(c.cwd)
+		if caller.hub || caller.kind == .UI && project_by_cwd(want) == nil {
+			// what the user typed, here or at another machine's window (machine_route.odin): it must be a
+			// folder (a project without one is not listed, so a typo would seem to do nothing), and nothing
+			// here is relative to this core's own working directory
+			at, why := hub_folder(want)
 			if why != "" do return fail(why), false
 			want = at
 		} else if !filepath.is_abs(want) {

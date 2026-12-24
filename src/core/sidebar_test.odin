@@ -95,6 +95,12 @@ add_project_without_sessions :: proc(t: ^testing.T) {
 	// again: found, not added twice
 	r2 := run_command(Add_Project{cwd = proj})
 	testing.expect_value(t, r2.created_id, r.created_id)
+	// as typed: from HOME with ~; what is no folder is refused, and is no project
+	n := len(state.projects)
+	r2 = run_command(Add_Project{cwd = fmt.tprintf("~/../%s", proj[strings.last_index_byte(proj, '/') + 1:])}, {kind = .UI})
+	testing.expect_value(t, r2.created_id, r.created_id)
+	for typo in ([]string{fmt.tprintf("%s-typo", proj), "~/typo", "typo"}) do testing.expectf(t, !run_command(Add_Project{cwd = typo}, {kind = .UI}).ok, "%s is no folder", typo)
+	testing.expect_value(t, len(state.projects), n)
 	// a new chat there starts pi with an id pi-desk picked
 	args := fake_pi("new")
 	r = run_command(New_Chat{project_id = p.id}, {kind = .UI})

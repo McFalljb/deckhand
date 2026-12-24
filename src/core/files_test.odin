@@ -1089,7 +1089,7 @@ files_workspace_rediscovered :: proc(t: ^testing.T) {
 		path := fmt.tprintf("%s/src/a.txt", root)
 		if forgotten {
 			ui := Caller{kind = .UI}
-			testing.expect(t, run_command(Add_Project{cwd = root}, ui).ok)
+			testing.expect(t, run_command(Add_Project{cwd = root}, {kind = .Internal}).ok) // (the user's must be there)
 			r := run_command(Projects_Forget_Missing{}, ui)
 			testing.expect(t, r.ok && json_path(r.data, "removed") == "1", r.error)
 		} else {

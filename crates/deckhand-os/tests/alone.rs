@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use deckhand_os::process::{Ends, Exit, fork, reap, reset_signals};
+use deckhand_os::process::{Ends, Exit, fork, reap, reset_signals, unreaped};
 use deckhand_os::{fd, poll, pty, sock};
 use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit};
 use started::Guard;
@@ -23,6 +23,7 @@ const TESTS: &[(&str, fn())] = &[
     ("a_program_started_meanwhile_gets_nothing", a_program_started_meanwhile_gets_nothing),
     ("a_fork_beside_another_thread_is_refused", a_fork_beside_another_thread_is_refused),
     ("a_child_that_panics_ends_there", a_child_that_panics_ends_there),
+    ("one_that_nobody_asks_about_is_found_and_left_to_be_reaped", one_that_nobody_asks_about_is_found_and_left_to_be_reaped),
     ("a_program_on_a_terminal", a_program_on_a_terminal),
     ("a_copy_lets_go_of_all_but_what_is_kept", a_copy_lets_go_of_all_but_what_is_kept),
     #[cfg(target_os = "linux")]
@@ -89,6 +90,32 @@ fn a_child_that_panics_ends_there() {
 }
 
 /// The whole way of a shell: a terminal, a fork, the terminal taken, and `/bin/sh` in place of the child.
+fn one_that_nobody_asks_about_is_found_and_left_to_be_reaped() {
+    assert_eq!(unreaped(), None, "there is no child at all");
+    let (reader, writer) = fd::pipe().unwrap();
+    let child = fork(reader.as_raw_fd(), |reader| {
+        // SAFETY: it only waits, for the parent's end of the pipe or for the alarm.
+        unsafe {
+            libc::alarm(20);
+            libc::fcntl(reader, libc::F_SETFL, 0);
+            libc::read(reader, [0_u8].as_mut_ptr().cast(), 1);
+            libc::_exit(7)
+        }
+    })
+    .unwrap();
+    let _guard = Guard(child);
+    assert_eq!(unreaped(), None, "it runs");
+    rustix::io::write(&writer, b"x").unwrap();
+    let start = Instant::now();
+    while unreaped().is_none() {
+        assert!(start.elapsed() < SOON.unwrap());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!((unreaped(), unreaped()), (Some(child), Some(child)), "it is only looked at");
+    assert_eq!(reap(child).unwrap(), Some(Exit { code: Some(7), signal: None }));
+    assert_eq!(unreaped(), None);
+}
+
 fn a_program_on_a_terminal() {
     // SAFETY: ignoring a signal needs no code of ours. The shell must not inherit it.
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };

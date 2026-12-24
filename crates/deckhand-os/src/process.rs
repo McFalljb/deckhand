@@ -78,6 +78,18 @@ pub fn reap(child: Pid) -> io::Result<Option<Exit>> {
     }
 }
 
+/// Some child of this process that has ended and wasn't reaped yet; it is left so. For what the system made our child: in a
+/// container, everybody whose parent has ended.
+pub fn unreaped() -> Option<Pid> {
+    // SAFETY: a siginfo_t of zeros is valid, `it` is writable, and `si_pid` is what waitid fills in; it stays 0 if there is
+    // nobody.
+    unsafe {
+        let mut it: libc::siginfo_t = std::mem::zeroed();
+        let done = libc::waitid(libc::P_ALL, 0, &mut it, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
+        if done == 0 { Pid::from_raw(it.si_pid()) } else { None }
+    }
+}
+
 /// Is ready to read ([`AsFd`]) when a watched process has ended. It needn't be our child. This is a hint: a child still
 /// has to be reaped, and one that couldn't be watched has to be asked for now and then ([`life`], [`reap`]).
 #[derive(Debug)]

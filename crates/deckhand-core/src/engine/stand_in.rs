@@ -253,6 +253,14 @@ fn has_rights_of(cx: &mut Cx<'_>, agent: &AgentId, level: Level) {
     tokens::change_rights(cx, agent, &rights.expect("a tab's agent has some"));
 }
 impl Who {
+    fn is(&self, caller: &Caller) -> bool {
+        match (self, caller) {
+            (Self::Agent(agent, ..), Caller::Agent { agent: of, .. }) => agent == of,
+            (Self::Plugin(plugin, ..), Caller::Plugin { plugin: of }) => plugin == of,
+            (Self::Script(_), Caller::Script {}) => true,
+            _ => false,
+        }
+    }
     /// Lets them in from now on, and says what the edge would of them.
     fn comes(self, cx: &mut Cx<'_>) -> Peer {
         let mut has = |caller, gets, token: &Secret| {
@@ -370,6 +378,11 @@ impl StandIn {
     pub fn open(&mut self, link: LinkId, who: Who) -> Made<()> {
         if link <= self.last {
             return wrong(format_args!("link {} comes after link {}", link.0, self.last.0));
+        }
+        if let Who::Agent(.., token) | Who::Script(token) | Who::Plugin(.., token) = &who
+            && self.desk.model().engine.tokens.get(&tokens::hash(token)).is_some_and(|it| !who.is(&it.caller))
+        {
+            return wrong("somebody else has this token");
         }
         self.links.insert(link, true);
         self.last = link;

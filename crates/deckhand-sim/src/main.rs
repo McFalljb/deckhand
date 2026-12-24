@@ -12,7 +12,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["stand-in"] => stand_in::run(std::io::stdin().lock(), std::io::stdout()),
+        ["stand-in"] => stand_in::run(),
         _ => {
             eprintln!("deckhand-sim: stand-in, and the rest isn't written yet");
             return ExitCode::FAILURE;

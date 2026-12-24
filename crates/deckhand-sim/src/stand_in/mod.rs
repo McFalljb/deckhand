@@ -2,13 +2,11 @@
 //! test's. `lines` says how the two speak.
 
 mod lines;
-#[cfg(test)]
-mod tests;
 
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    io::{BufRead, Write},
+    io::{BufRead, StdinLock, Stdout, Write, stdin, stdout},
     rc::Rc,
     sync::Arc,
 };
@@ -28,8 +26,8 @@ use lines::{FromTest, ToTest};
 
 /// The two ends of the program. A command that is done in the middle of a turn asks here, too.
 struct Talk {
-    from: Box<dyn BufRead>,
-    to: Box<dyn Write>,
+    from: StdinLock<'static>,
+    to: Stdout,
 }
 impl Talk {
     fn says(&mut self, line: &ToTest) {
@@ -48,8 +46,8 @@ impl Talk {
 }
 
 /// Until the test has no more to say.
-pub fn run(from: impl BufRead + 'static, to: impl Write + 'static) {
-    let talk = Rc::new(RefCell::new(Talk { from: Box::new(from), to: Box::new(to) }));
+pub fn run() {
+    let talk = Rc::new(RefCell::new(Talk { from: stdin().lock(), to: stdout() }));
     let mut core = None;
     loop {
         let Some(line) = talk.borrow_mut().hears() else { return };

@@ -1,12 +1,20 @@
 //! What a client and the core promise each other: the list at the head of `deckhand_protocol::message`, by its numbers.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    rc::Rc,
+};
 
 use deckhand_protocol::{
     frame::Channel,
-    hello::{Again, BrowserHello, Client as Kind, ClientRun, Hello, write_hello},
+    hello::{Again, BrowserHello, Client as Kind, ClientRun, Hello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::ClientId,
-    message::{FromCore, Ping, Received, read_core},
+    message::{CallWhat, CopyText, FromCore, Ping, Received, ViewSubscribe, read_core},
+    plugin::PluginCapability,
+    text::Text,
+    version::OrNew,
+    view::{Asked, AskedToConfirm, Replica},
 };
 use proptest::prelude::*;
 
@@ -50,6 +58,7 @@ proptest! {
         let browser = desk.browser();
         let ((peer, kind), epoch, run) = (browser.end(), browser.epoch, 7);
         let mut links: Vec<(LinkId, Is)> = vec![];
+        let mut hellos = vec![];
         // (what was sent, over which link, and whether that had the run)
         let mut sent = BTreeMap::new();
         for (seq, step) in (1_u64..).zip(steps) {
@@ -57,6 +66,7 @@ proptest! {
                 Does::Opens if links.len() < 4 => links.push((desk.connects(&peer), Is::Silent)),
                 Does::Hello(n, received) if links.get(n).is_some_and(|(_, is)| *is == Is::Silent) => {
                     desk.says_hello(links[n].0, &kind, Some(ClientRun { id: ClientId(run), received: received.into() }));
+                    hellos.push(links[n].0);
                     let is_late = links[n + 1..].iter().any(|(_, is)| *is == Is::Let);
                     links.iter_mut().filter(|(_, is)| !is_late && *is == Is::Let).for_each(|(_, is)| *is = Is::Ended);
                     links[n].1 = if is_late { Is::Ended } else { Is::Let };
@@ -90,8 +100,9 @@ proptest! {
                 match message {
                     CoreMessage::Result(it) => {
                         let is_done = matches!(it.result, Said::Final(Finally { answer: Final::Ok(_) }));
-                        // (on a later link it can come again)
-                        prop_assert!(is_done && sent.get(&it.id).is_some_and(|(over, _)| *over <= link), "{:?} on {:?}", it.id, link);
+                        // (on the next that says hello it can come again, also if that was opened before)
+                        let nth = |link| hellos.iter().position(|it| *it == link);
+                        prop_assert!(is_done && sent.get(&it.id).is_some_and(|(over, _)| nth(*over) <= nth(link)), "{:?} on {:?}", it.id, link);
                         answered.push(it.id);
                     }
                     CoreMessage::Welcome(_) => {}
@@ -188,6 +199,8 @@ enum Step {
     Leaves,
     /// And here too, if it still had a link: the core hasn't seen yet that it is gone.
     ComesBack,
+    /// The core is killed, and the next one finds its store.
+    Restarts,
 }
 fn talks() -> impl Strategy<Value = Vec<Step>> {
     let how = prop_oneof![Just(How::Done), Just(How::Refused), Just(How::Later)];
@@ -200,6 +213,7 @@ fn talks() -> impl Strategy<Value = Vec<Step>> {
         1 => Just(Step::SaysWhatItHas),
         1 => Just(Step::Leaves),
         2 => Just(Step::ComesBack),
+        1 => Just(Step::Restarts),
     ];
     proptest::collection::vec(step, 1..40)
 }
@@ -213,6 +227,8 @@ enum Due {
 struct Sent {
     how: How,
     is_over: bool,
+    /// By a core that ended since. Its answers went with it.
+    was_before: bool,
     /// So many of each it has to get, and has.
     results: (u32, u32),
     finished: (u32, u32),
@@ -238,6 +254,8 @@ struct Talk {
     counted: Option<(u32, u32)>,
     /// What the welcome is to say.
     again: Option<Again>,
+    /// How often each was begun.
+    begun: Rc<RefCell<BTreeMap<RequestId, u32>>>,
 }
 const RUN: u64 = 7;
 fn small(count: Count) -> u32 {
@@ -245,7 +263,10 @@ fn small(count: Count) -> u32 {
 }
 impl Talk {
     fn new() -> Self {
-        let asks = |id: RequestId, _: &Caller, command: &Command| {
+        let begun = Rc::new(RefCell::new(BTreeMap::new()));
+        let counts = begun.clone();
+        let asks = move |id: RequestId, _: &Caller, command: &Command| {
+            *counts.borrow_mut().entry(id).or_insert(0) += 1;
             let Command::DocImage(it) = command else { panic!("{command:?}") };
             let then = match &*it.source {
                 "Done" => Self::done(id),
@@ -256,7 +277,7 @@ impl Talk {
         };
         let core = StandIn::new(None, None, Box::new(asks)).unwrap();
         let (link, epoch, stream, counted) = (None, None, None, None);
-        Self { core, link, again: None, links: 0, epoch, on_its_way: VecDeque::new(), due: VecDeque::new(), sent: BTreeMap::new(), pings: 0, has: 0, up_to: 0, stream, counted }
+        Self { core, link, begun, again: None, links: 0, epoch, on_its_way: VecDeque::new(), due: VecDeque::new(), sent: BTreeMap::new(), pings: 0, has: 0, up_to: 0, stream, counted }
     }
     /// With an image that says whose it is.
     fn done(id: RequestId) -> Then {
@@ -284,7 +305,7 @@ impl Talk {
         if self.sent.get(&id).is_none_or(|it| it.is_over) {
             self.due.push_back(Due::Result(id));
             self.counts();
-            self.sent.entry(id).or_insert(Sent { how, is_over: how != How::Later, results: (0, 0), finished: (0, 0) }).results.0 += 1;
+            self.sent.entry(id).or_insert(Sent { how, is_over: how != How::Later, was_before: false, results: (0, 0), finished: (0, 0) }).results.0 += 1;
         }
         let command = serde_json::from_value(serde_json::json!({ "type": "doc.image", "doc": "doc_1", "source": format!("{how:?}") })).unwrap();
         self.says(write(&ClientMessage::Command(Request { id, command })));
@@ -304,7 +325,7 @@ impl Talk {
         // (one that the core knows nothing of has nothing, and counts from 1)
         self.again = self.counted.map(|(counted, _)| Again { after: self.has.min(counted).into(), up_to: counted.into() });
         self.counted = Some(self.counted.map_or((0, 0), |(counted, _)| (counted, self.has.min(counted))));
-        self.core.open(link, Who::Browser("dev_1".parse().unwrap(), Some(Secret::new("k")))).unwrap();
+        self.core.open(link, a_paired("dev_1")).unwrap();
         let run = ClientRun { id: ClientId(RUN), received: self.has.into() };
         self.says(write_hello(&Hello { protocol: PROTOCOL, client: Kind::Browser(BrowserHello { key: Secret::new("k") }), version: None, run: Some(run) }));
     }
@@ -338,6 +359,16 @@ impl Talk {
             (Step::Reads(n), _) if self.link.is_some() => (0..n).for_each(|_| self.reads()),
             (Step::Leaves, _) => self.leaves(),
             (Step::ComesBack, _) => self.comes(),
+            (Step::Restarts, _) => {
+                self.core.restart(true, None);
+                self.core.out();
+                (self.link, self.counted) = (None, None);
+                for it in self.sent.values_mut() {
+                    // (what it hasn't been told by now it hears only if it asks once more)
+                    (it.is_over, it.was_before) = (true, true);
+                    (it.results.0, it.finished.0) = (it.results.1, it.finished.1);
+                }
+            }
             _ => {}
         }
     }
@@ -364,8 +395,8 @@ impl Talk {
                 let sent = self.sent.get_mut(&it.id).unwrap();
                 sent.results.1 += 1;
                 match (it.result, sent.how) {
-                    (Said::Final(Finally { answer }), How::Done) if sent.results.1 == 1 => self.is_done(is_new, it.id, &answer),
-                    (Said::Final(Finally { answer: Final::Refused(_) }), _) => assert!(sent.is_over && (sent.how == How::Refused || sent.results.1 > 1)),
+                    (Said::Final(Finally { answer }), How::Done) if sent.results.1 == 1 && !sent.was_before => self.is_done(is_new, it.id, &answer),
+                    (Said::Final(Finally { answer: Final::Refused(_) }), _) => assert!(sent.is_over && (sent.how == How::Refused || sent.was_before || sent.results.1 > 1)),
                     (Said::Pending(_), How::Later) => assert_eq!(sent.results.1, 1),
                     (other, how) => panic!("{how:?}: {other:?}"),
                 }
@@ -394,7 +425,8 @@ impl Talk {
     }
 }
 proptest! {
-    /// Whatever is lost, whenever it comes back, and whether or not the core has seen that its link was gone.
+    /// Whatever is lost, whenever it comes back, whether or not the core has seen that its link was gone, and also if the core
+    /// was started anew. Nothing that changes something is begun twice.
     #[test]
     fn a_client_has_every_answer_once_and_in_its_turn(steps in talks()) {
         let mut talk = Talk::new();
@@ -409,6 +441,7 @@ proptest! {
         talk.reads();
         for (id, sent) in talk.sent {
             assert_eq!((sent.results.0, sent.finished.0), (sent.results.1, sent.finished.1), "{id}");
+            assert!(sent.how == How::Refused || talk.begun.borrow()[&id] == 1, "{id}");
         }
     }
 }
@@ -424,4 +457,430 @@ fn the_welcome_and_what_comes_again_are_the_first() {
     desk.comes_back(&mut browser);
     let said = desk.reads(browser.link);
     assert!(matches!(said[..], [CoreMessage::Result(_), CoreMessage::Toast(_)]), "{said:?}");
+}
+
+// ---- 5 and 7. what each may do, as they are told
+
+/// Everybody at a stand-in core. Each reads at once all that comes.
+struct Desks {
+    core: StandIn,
+    said: BTreeMap<LinkId, Vec<CoreMessage>>,
+}
+struct Visitor {
+    who: Who,
+    link: LinkId,
+    welcome: Welcome,
+    seq: u64,
+    views: Replica,
+}
+impl Desks {
+    /// Every command does nothing but say so.
+    fn new() -> Self {
+        let asks = |_, _: &Caller, _: &Command| stand_in::Does { shows: Shows::default(), then: Then::Refused(Refusal::new(ErrorCode::Busy, "It was done.")) };
+        Self { core: StandIn::new(None, None, Box::new(asks)).unwrap(), said: BTreeMap::new() }
+    }
+    fn comes(&mut self, who: &Who) -> Visitor {
+        let link = LinkId(self.said.len() as u64 + 1);
+        self.core.open(link, who.clone()).unwrap();
+        let client = match who {
+            Who::Browser(_, key) => Kind::Browser(BrowserHello { key: key.clone().unwrap() }),
+            Who::Window => Kind::Window(WindowHello { token: Secret::new("window") }),
+            Who::Agent(_, _, token) | Who::Script(token) => Kind::Program(ProgramHello { token: token.clone() }),
+            Who::Plugin(_, package, _, token) => Kind::Plugin(PluginHello { token: token.clone(), package: *package }),
+        };
+        let run = ClientRun { id: ClientId(link.0), received: Count::default() };
+        let [CoreMessage::Welcome(welcome)] = &self.says(link, write_hello(&Hello { protocol: PROTOCOL, client, version: None, run: Some(run) }))[..] else { panic!() };
+        Visitor { who: who.clone(), link, welcome: welcome.clone(), seq: 0, views: Replica::default() }
+    }
+    fn says(&mut self, link: LinkId, bytes: Vec<u8>) -> Vec<CoreMessage> {
+        self.core.say(link, bytes).unwrap();
+        self.reads(link)
+    }
+    fn reads(&mut self, link: LinkId) -> Vec<CoreMessage> {
+        for out in self.core.out() {
+            let Out::Message(link, message) = out else { panic!("{out:?}") };
+            let Ok(FromCore::Message(message)) = read_core(&message) else { panic!() };
+            self.said.entry(link).or_default().push(message);
+        }
+        std::mem::take(self.said.entry(link).or_default())
+    }
+    /// Its views are taken in, and nothing else comes but the answer.
+    fn asks(&mut self, of: &mut Visitor, command: Command) -> Said {
+        of.seq += 1;
+        let id = RequestId { epoch: of.welcome.store_epoch, client: of.link.0, seq: of.seq.into() };
+        let said = self.says(of.link, write(&ClientMessage::Command(Request { id, command })));
+        let mut answers: Vec<_> = said.into_iter().filter_map(|it| if let CoreMessage::Result(it) = sees(of, it)? { Some(it.result) } else { None }).collect();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        answers.pop().unwrap()
+    }
+    fn question(&mut self, of: &mut Visitor) -> Option<(AskId, AskedToConfirm)> {
+        self.reads(of.link).into_iter().for_each(|it| _ = sees(of, it));
+        let (ask, row) = of.views.views().confirmations.as_ref()?.0.first_key_value()?;
+        let Asked::Confirm(it) = &row.asked else { panic!("{row:?}") };
+        Some((*ask, it.clone()))
+    }
+}
+/// Takes views in, and gives back everything else.
+fn sees(of: &mut Visitor, message: CoreMessage) -> Option<CoreMessage> {
+    match message {
+        CoreMessage::ViewFull(it) => of.views.full(it),
+        CoreMessage::ViewDelta(it) => of.views.delta(it).unwrap(),
+        other => return Some(other),
+    }
+    None
+}
+fn everybody() -> Vec<Who> {
+    let agent = |level| Who::Agent(AgentId::here(1), level, Secret::new("of the agent"));
+    let plugin = |may: &[PluginCapability]| Who::Plugin("notes".parse().unwrap(), Sha256([5; 32]), may.into(), Secret::new("of the plugin"));
+    let script = Who::Script(Secret::new("of the script"));
+    vec![Who::Window, a_paired("dev_1"), agent(Level::Strict), agent(Level::Balanced), agent(Level::Free), script, plugin(&[]), plugin(&[PluginCapability::ReadState]), plugin(PluginCapability::ALL)]
+}
+fn a_paired(browser: &str) -> Who {
+    Who::Browser(browser.parse().unwrap(), Some(Secret::new("k")))
+}
+/// All that can be sent without a word more, and some that the user is asked about. (What the rest says of authority is the
+/// same table's.)
+fn commands() -> Vec<(CommandName, Command)> {
+    let short: Vec<_> = CommandName::ALL.iter().map(|name| format!(r#"{{"type":"{name}"}}"#)).filter(|it| serde_json::from_str::<Command>(it).is_ok()).collect();
+    assert!(short.len() > 40, "{}", short.len());
+    let longer = [
+        r#"{"type":"tab.close","tab":"tab_1"}"#,
+        r#"{"type":"session.close","session":"ses_1"}"#,
+        r#"{"type":"agent.stop","agent":"agt_1"}"#,
+        r#"{"type":"doc.reload","doc":"doc_1"}"#,
+        r#"{"type":"skill.scope","skill":"tidy","scope":{"all":true}}"#,
+        r#"{"type":"memory.note","text":"It is so."}"#,
+    ];
+    let all = short.iter().map(|it| &**it).chain(longer).map(|it| serde_json::from_str::<Command>(it).unwrap_or_else(|why| panic!("{it}: {why}")));
+    all.map(|command| (command.name(), command)).collect()
+}
+
+/// The two others who say so are the gate, for every command, and this list, which was written by hand.
+#[test]
+fn whoever_is_offered_a_command_can_do_something_with_it_and_nobody_else() {
+    // (how many were done at once, after a yes, and not at all)
+    let mut each = [0; 3];
+    use CommandName::*;
+    let of_the_user = [StateGet, TabClose, FileSearch, ConfirmAccept];
+    let by_hand: [(&[CommandName], &[CommandName]); 9] = [
+        (&[of_the_user[0], of_the_user[1], of_the_user[2], of_the_user[3], WebSetAccess, PolicySet], &[AgentReport, AgentInbox]),
+        (&of_the_user, &[PolicySet, UpdateInstall, AgentReport, AgentInbox]),
+        (&[StateGet, TabClose, AgentReport, AgentInbox], &[ConfirmAccept, PolicySet, WebSetAccess, MemoryNote]),
+        (&[StateGet, TabClose, AgentReport, AgentInbox, MemoryNote], &[ConfirmAccept, PolicySet, WebSetAccess]),
+        (&[StateGet, TabClose, AgentReport, AgentInbox, MemoryNote], &[ConfirmAccept, PolicySet, WebSetAccess]),
+        (&[StateGet, TabClose], &[ConfirmAccept, PolicySet, WebSetAccess, MemoryNote, AgentReport]),
+        (&[], &[StateGet, TabClose, ConfirmAccept, PolicySet, MemoryNote, AgentReport]),
+        (&[StateGet], &[TabClose, ConfirmAccept, PolicySet, MemoryNote, AgentReport]),
+        (&[StateGet, TabClose], &[ConfirmAccept, PolicySet, WebSetAccess, MemoryNote, AgentReport]),
+    ];
+    for (who, (can, cant)) in everybody().into_iter().zip(by_hand) {
+        let mut desks = Desks::new();
+        let mut it = desks.comes(&who);
+        for (names, is_offered) in [(can, true), (cant, false)] {
+            names.iter().for_each(|name| assert_eq!(it.welcome.commands.contains(&OrNew::Known(*name)), is_offered, "{name} for {who:?}"));
+        }
+        let offered: Vec<_> = it.welcome.commands.clone();
+        for (name, command) in commands() {
+            let how = match desks.asks(&mut it, command) {
+                Said::Final(Finally { answer: Final::Refused(it) }) if it.refusal.code() == ErrorCode::Busy => 0,
+                Said::NeedsConfirmation(it) => {
+                    desks.core.decide(it.ask, false).unwrap();
+                    1
+                }
+                Said::Final(Finally { answer: Final::Refused(_) }) => 2,
+                other => panic!("{name}: {other:?}"),
+            };
+            desks.reads(it.link);
+            each[how] += 1;
+            assert_eq!(offered.contains(&OrNew::Known(name)), how < 2, "{name} for {who:?}");
+        }
+    }
+    assert!(each.iter().all(|times| *times > 0), "{each:?}");
+}
+
+/// Whoever asked and whoever reads it, in the answer or among the views. Each tries both, also with the token that somebody
+/// else was told.
+#[test]
+fn a_question_says_what_its_reader_may_answer() {
+    let [window, browser, _, agent, _, script, ..] = &everybody()[..] else { panic!() };
+    let mut desks = Desks::new();
+    let mut all: Vec<_> = [window, browser, &a_paired("dev_2"), agent, script].map(|who| desks.comes(who)).into();
+    let views = [ViewName::Confirmations].map(|view| Selector::View(deckhand_protocol::view::OneView { view }));
+    for it in &mut all {
+        let said = desks.says(it.link, write(&ClientMessage::ViewSubscribe(ViewSubscribe { views: views.clone().into() })));
+        said.into_iter().for_each(|message| _ = sees(it, message));
+    }
+    let ok = |said: &Said| matches!(said, Said::Final(Finally { answer: Final::Ok(_) }));
+    // (yes and no, by whom they were allowed and by whom not)
+    let mut each = [0; 4];
+    // (one of each kind: two with the same row in the table of authority are the same here)
+    let mut rows = BTreeSet::new();
+    for (name, command) in commands().into_iter().filter(|(name, _)| rows.insert(format!("{:?}", deckhand_protocol::authority::row(*name)))) {
+        desks.core.ask_first(name, Some("Something would be lost."));
+        for asker in 0..all.len() {
+            if !all[asker].welcome.commands.contains(&OrNew::Known(name)) {
+                continue;
+            }
+            for reader in 0..all.len() {
+                for says_yes in [true, false] {
+                    let said = desks.asks(&mut all[asker], command.clone());
+                    let Said::NeedsConfirmation(told) = said else { panic!("{name}: {said:?}") };
+                    let read: Vec<_> = all.iter_mut().map(|it| desks.question(it).filter(|(ask, _)| *ask == told.ask).map(|(_, it)| (it.token, it.may_cancel))).collect();
+                    let tokens: Vec<_> = read.iter().flatten().filter_map(|(token, _)| token.clone()).chain(told.token.clone()).collect();
+                    // (what only an agent does nobody can agree to)
+                    let guess = serde_json::from_str(r#""guess""#).unwrap();
+                    let token = tokens.first().unwrap_or(&guess);
+                    assert!(tokens.iter().all(|it| it == token));
+                    let as_told = (told.token.clone(), told.may_cancel);
+                    assert!(read[asker].as_ref().is_none_or(|it| *it == as_told), "{name}: the same in both");
+                    let its = if reader == asker { Some(&as_told) } else { read[reader].as_ref() };
+                    let may = its.is_some_and(|(token, may_cancel)| if says_yes { token.is_some() } else { *may_cancel });
+                    let answer: Command = if says_yes { ConfirmAccept { ask: told.ask, token: token.clone() }.into() } else { ConfirmCancel { ask: told.ask }.into() };
+                    let said = desks.asks(&mut all[reader], answer);
+                    assert_eq!(ok(&said), may, "{name} of {:?}, yes: {says_yes}, for {:?}: {said:?}", all[asker].who, all[reader].who);
+                    assert!(says_yes || may || !matches!(all[reader].who, Who::Window), "the user at this machine may drop any");
+                    each[usize::from(says_yes) * 2 + usize::from(may)] += 1;
+                    if !may {
+                        desks.core.decide(told.ask, false).unwrap();
+                    }
+                    all.iter_mut().for_each(|it| assert_eq!(desks.question(it), None, "{name}: it isn't asked any more"));
+                }
+            }
+        }
+        desks.core.ask_first(name, None);
+    }
+    assert!(each.iter().all(|times| *times > 20), "{each:?}");
+}
+
+// ---- 6. a link that the core ends says why
+
+/// Each way there is, and the list has a word for each: whoever writes a client goes by nothing else.
+#[test]
+fn a_link_that_the_core_ends_says_why_with_a_code_of_the_list() {
+    let list = include_str!("../../../../deckhand-protocol/src/message.rs");
+    let list = list.split_once("\n//! 6. ").unwrap().1.split_once("\n//! 7. ").unwrap().0;
+    let of_list: BTreeSet<_> = list.split('`').skip(1).step_by(2).filter_map(ErrorCode::from_name).map(ErrorCode::as_str).collect();
+
+    let mut desk = Desk::new();
+    let mut heard = BTreeSet::new();
+    let mut ended = |desk: &mut Desk, link: LinkId, why: ErrorCode| {
+        let last = desk.reads(link).pop();
+        assert!(matches!(&last, Some(CoreMessage::Refused(it)) if it.refusal.code() == why), "{why}: {last:?}");
+        assert!(desk.there.0.borrow().dropped.contains(&link), "{why}");
+        // Whatever it says after that, nothing comes.
+        desk.turn(Event::Said { link, bytes: br#"{"type":"ping","n":1}"#.into() });
+        assert_eq!(desk.reads(link), []);
+        desk.turn(Event::Closed { link, by_them: false });
+        heard.insert(why.as_str());
+    };
+    use ErrorCode::*;
+    let (agent, browser) = (desk.agent(1, Level::Free), desk.browser());
+    // As its first message.
+    let ((paired, key), here) = (a_browser(), Peer::Program { line: vec![program(9)], ours: true });
+    let another = Peer::Browser { device: "dev_b2".parse().unwrap() };
+    let hello = |client: &Kind, run: u64| Hello { protocol: PROTOCOL, client: client.clone(), version: None, run: Some(ClientRun { id: ClientId(run), received: Count::default() }) };
+    let with = |of: &str, it: serde_json::Value| {
+        let mut hello = serde_json::to_value(serde_json::from_slice::<serde_json::Value>(&write_hello(&hello(&key, 1))).unwrap()).unwrap();
+        hello[of] = it;
+        hello.to_string().into_bytes()
+    };
+    let protocol = |version: u16| with("protocol", serde_json::json!({ "speaks": version, "accepts": version }));
+    for (peer, first, why) in [
+        (&paired, b"Hello?".to_vec(), HelloFirst),
+        (&paired, protocol(1), ClientOutdated),
+        (&paired, protocol(9), CoreOutdated),
+        (&paired, with("client", serde_json::json!({ "kind": "toaster" })), BadMessage),
+        (&paired, with("version", "x".repeat(1 << 20).into()), TooLarge),
+        (&paired, write_hello(&hello(&Kind::Window(WindowHello { token: Secret::new(WINDOW) }), 1)), NotDeckhand),
+        (&here, write_hello(&hello(&Kind::Program(ProgramHello { token: Secret::new("guess") }), 1)), UnknownToken),
+        (&another, write_hello(&hello(&key, 1)), NotAccepting),
+        (&paired, write_hello(&hello(&key, agent.run)), AlreadyExists),
+    ] {
+        let link = desk.connects(peer);
+        desk.turn(Event::Said { link, bytes: first });
+        ended(&mut desk, link, why);
+    }
+    let silent = desk.connects(&paired);
+    desk.later(crate::limits::HELLO_WAIT);
+    ended(&mut desk, silent, Timeout);
+    let many: Vec<_> = (desk.model().engine.links.len()..crate::limits::LINKS_MAX).map(|_| desk.connects(&paired)).collect();
+    let one_more = desk.connects(&paired);
+    ended(&mut desk, one_more, TooManyLinks);
+    many.into_iter().for_each(|link| desk.turn(Event::Closed { link, by_them: false }));
+    // And at any time later.
+    let text = Text::new("x".repeat(1 << 20)).unwrap();
+    while !desk.there.0.borrow().dropped.contains(&browser.link) {
+        let call = Call { call: 1.into(), what: CallWhat::CopyText(CopyText { text: text.clone() }) };
+        desk.does(|cx| cx.send(browser.link, CoreMessage::Call(call)));
+    }
+    ended(&mut desk, browser.link, QueueFull);
+    let (browser, agent) = (desk.browser(), desk.agent(2, Level::Free));
+    let off = serde_json::from_str::<Refusal>(r#"{"code":"switched_off","message":"Web access is off."}"#).unwrap();
+    desk.does(|cx| cx.end_link(browser.link, off));
+    ended(&mut desk, browser.link, SwitchedOff);
+    desk.does(|cx| tokens::revoke(cx, |caller| matches!(caller, Caller::Agent { .. })));
+    ended(&mut desk, agent.link, UnknownToken);
+    assert_eq!(heard, of_list);
+}
+
+// ---- 8 and 9. the views come whole, and never go back
+
+/// What the next core finds.
+#[derive(Debug, Clone, Copy)]
+enum Finds {
+    ItsStore,
+    /// The user has deleted it.
+    Nothing,
+    /// They have put back one that they had saved before.
+    AnOlderStore,
+}
+#[derive(Debug, Clone, Copy)]
+enum Moves {
+    Bell,
+    /// One view is there from now on, or isn't.
+    Comes(bool),
+    Asks,
+    /// One of `SETS`.
+    Watches(usize),
+    Unsubscribes,
+    Leaves,
+    ComesBack,
+    /// So long that a client that is away is forgotten.
+    TimePasses,
+    Saves,
+    Restarts(Finds),
+}
+const SETS: [&[ViewName]; 4] = [&[], &[ViewName::Notifications], &[ViewName::Recoverable, ViewName::Client], &[ViewName::Confirmations, ViewName::Notifications, ViewName::Recoverable]];
+fn moves() -> impl Strategy<Value = Vec<Moves>> {
+    let finds = prop_oneof![Just(Finds::ItsStore), Just(Finds::Nothing), Just(Finds::AnOlderStore)];
+    let one = prop_oneof![
+        4 => Just(Moves::Bell),
+        2 => any::<bool>().prop_map(Moves::Comes),
+        3 => Just(Moves::Asks),
+        4 => (0..SETS.len()).prop_map(Moves::Watches),
+        1 => Just(Moves::Unsubscribes),
+        1 => Just(Moves::Leaves),
+        3 => Just(Moves::ComesBack),
+        1 => Just(Moves::TimePasses),
+        1 => Just(Moves::Saves),
+        1 => finds.prop_map(Moves::Restarts),
+    ];
+    proptest::collection::vec(one, 1..40)
+}
+struct Watcher {
+    desk: Desk,
+    client: Someone,
+    is_here: bool,
+    watches: &'static [ViewName],
+    views: Replica,
+    /// The highest revision that it was ever shown, and the highest that an answer needed.
+    shown: Option<ViewRev>,
+    needs: Option<ViewRev>,
+    saved: BTreeMap<(String, String), String>,
+}
+impl Watcher {
+    fn new() -> Self {
+        let mut desk = Desk::new();
+        // (a core that finds no store counts its runs by the time that it is)
+        desk.there.0.borrow_mut().ahead = 1 << 40;
+        let client = desk.browser();
+        let saved = desk.there.0.borrow().store.clone();
+        Self { desk, client, is_here: true, watches: &[], views: Replica::default(), shown: None, needs: None, saved }
+    }
+    /// How many times all came whole.
+    fn reads(&mut self) -> usize {
+        let mut wholes = 0;
+        for message in self.desk.reads(self.client.link) {
+            let at = match message {
+                CoreMessage::ViewFull(it) => {
+                    let at = it.at;
+                    self.views.full(it);
+                    assert!(self.needs.is_none_or(|needs| self.views.covers(needs)), "{at:?} doesn't cover {:?}", self.needs);
+                    wholes += 1;
+                    at
+                }
+                CoreMessage::ViewDelta(it) => {
+                    let at = it.at;
+                    self.views.delta(it).expect("each follows the one before");
+                    at
+                }
+                CoreMessage::Result(it) => {
+                    self.client.serial = it.serial;
+                    self.needs = self.needs.max(Some(it.needs));
+                    assert!(self.watches.is_empty() || self.views.covers(it.needs), "its view comes first");
+                    continue;
+                }
+                other => panic!("{other:?}"),
+            };
+            assert!(!self.watches.is_empty() && Some(at) > self.shown, "{at:?} after {:?}", self.shown);
+            self.shown = Some(at);
+        }
+        wholes
+    }
+    /// All of it comes whole, once. An empty one brings nothing.
+    fn watches(&mut self, views: &'static [ViewName]) {
+        self.watches = views;
+        self.desk.subscribes(&self.client, views);
+        assert_eq!(self.reads(), usize::from(!views.is_empty()));
+    }
+    fn comes(&mut self) {
+        (self.is_here, self.watches) = (true, &[]);
+        self.desk.comes_back(&mut self.client);
+        self.reads();
+        self.watches(SETS[3]);
+    }
+    fn step(&mut self, step: Moves) {
+        match step {
+            Moves::Bell => self.desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, "x", None)),
+            Moves::Comes(is_there) => self.desk.does(|cx| cx.model.probe.set("recoverable", if is_there { "yes" } else { "no" })),
+            Moves::Asks if self.is_here => _ = self.desk.runs(&mut self.client, "bell y"),
+            Moves::Watches(n) if self.is_here => self.watches(SETS[n]),
+            Moves::Unsubscribes if self.is_here => {
+                self.watches = &[];
+                self.desk.says(&self.client, &ClientMessage::ViewUnsubscribe(deckhand_protocol::message::ViewUnsubscribe {}));
+            }
+            Moves::Leaves if self.is_here => {
+                self.desk.leaves(&self.client);
+                self.is_here = false;
+            }
+            Moves::ComesBack => self.comes(),
+            Moves::TimePasses => self.desk.later(crate::limits::CLIENT_WAIT),
+            Moves::Saves => self.saved = self.desk.there.0.borrow().store.clone(),
+            Moves::Restarts(finds) => {
+                // (no core has ended and the next one begun in the same millisecond)
+                self.desk.later(Duration::from_millis(1));
+                match finds {
+                    Finds::ItsStore => {}
+                    Finds::Nothing => self.desk.there.0.borrow_mut().store.clear(),
+                    Finds::AnOlderStore => self.desk.there.0.borrow_mut().store = self.saved.clone(),
+                }
+                self.desk.restart(Ends::Killed);
+                let Peer::Browser { device } = a_browser().0 else { panic!() };
+                self.desk.does(|cx| cx.model.probe.pair(&device, Some("k")));
+                self.is_here = false;
+            }
+            _ => {}
+        }
+        if self.is_here {
+            self.reads();
+        }
+    }
+}
+proptest! {
+    /// Whatever the core knows of a client that comes, and whichever store it has found.
+    ///
+    /// The epoch is the run of the core, and a later one is always higher: a core counts on from the run that its store names,
+    /// and never begins below the milliseconds that the clock on the wall shows (`requests::begin_run`). So it goes up with an
+    /// older core that finds the store of a newer one (*Use previous core*), and by the clock alone if the store is gone or an
+    /// older one was put back. Only with a store that was put back *and* a clock that was set back can it be lower.
+    #[test]
+    fn views_come_whole_and_never_go_back(steps in moves()) {
+        let mut watcher = Watcher::new();
+        steps.into_iter().for_each(|step| watcher.step(step));
+        watcher.comes();
+        // It has what somebody has who comes just now.
+        let mut another = watcher.desk.browser();
+        watcher.desk.watch(&mut another, SETS[3]);
+        prop_assert_eq!(watcher.views.views(), another.views.views());
+    }
 }

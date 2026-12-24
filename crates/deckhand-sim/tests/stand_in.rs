@@ -1,56 +1,46 @@
-//! Whole conversations with the program, over its two ends.
+//! Whole conversations with the program, over its pipes.
 
 use std::{
-    cell::RefCell,
-    collections::VecDeque,
-    io::{self, BufReader, Read, Write},
-    rc::Rc,
+    io::{BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
 };
 
 use serde_json::{Value, json};
 
-/// A test that has all its lines ready. In a line `…` stands for what only the core knows: what the ids of a request of
-/// the run `a1` begin with.
-struct Script {
-    says: VecDeque<String>,
-    heard: Heard,
-    /// How much of `heard` was there when each line was said.
-    at: Rc<RefCell<Vec<usize>>>,
-}
-#[derive(Clone, Default)]
-struct Heard(Rc<RefCell<Vec<u8>>>);
-impl Heard {
-    fn epoch(&self) -> String {
-        let text = String::from_utf8(self.0.borrow().clone()).unwrap();
-        text.rsplit_once(r#"store_epoch\":\""#).map(|(_, rest)| rest[..16].into()).unwrap_or_default()
+/// It ends with the test, also with one that fails.
+struct Program(Child);
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
-impl Write for Heard {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.borrow_mut().write(bytes)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-/// (One line at a time, and each only when it is wanted.)
-impl Read for Script {
-    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
-        self.at.borrow_mut().push(self.heard.0.borrow().len());
-        let Some(line) = self.says.pop_front() else { return Ok(0) };
-        let line = line.replace("req_…_", &format!("req_{}_00000000000000a1_", self.heard.epoch())) + "\n";
-        to[..line.len()].copy_from_slice(line.as_bytes());
-        Ok(line.len())
-    }
-}
-/// What the program said after each line, and before the next.
+
+/// What the program said after each line, and before the next. In a line `req_…_` stands for what the ids of a request begin
+/// with: only the core knows it.
 fn play(lines: impl IntoIterator<Item = String>) -> Vec<Vec<String>> {
-    let (heard, at) = (Heard::default(), Rc::default());
-    let script = Script { says: lines.into_iter().collect(), heard: heard.clone(), at: Rc::clone(&at) };
-    super::run(BufReader::with_capacity(1 << 20, script), heard.clone());
-    let short = format!("req_{}_00000000000000a1_", heard.epoch());
-    let heard = heard.0.borrow();
-    at.borrow().windows(2).map(|at| String::from_utf8(heard[at[0]..at[1]].into()).unwrap().replace(&short, "req_…_").lines().map(String::from).collect()).collect()
+    let program = Command::new(env!("CARGO_BIN_EXE_deckhand-sim")).arg("stand-in").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+    let mut program = Program(program.expect("the program is built"));
+    let mut to = program.0.stdin.take().unwrap();
+    let mut from = BufReader::new(program.0.stdout.take().unwrap()).lines();
+    let mut epoch = String::new();
+    let mut heard = vec![];
+    for line in lines {
+        let ids = format!("req_{epoch}_00000000000000a1_");
+        writeln!(to, "{}", line.replace("req_…_", &ids)).unwrap();
+        let mut these = vec![];
+        while !these.last().is_some_and(|line: &String| [r#"{"is":"done""#, r#"{"is":"runs""#].iter().any(|last| line.starts_with(last))) {
+            let line = from.next().expect("it says when it is done").unwrap();
+            if let Some((_, rest)) = line.split_once(r#"store_epoch\":\""#) {
+                epoch = rest[..16].into();
+            }
+            these.push(line.replace(&ids, "req_…_"));
+        }
+        heard.push(these);
+    }
+    drop(to);
+    assert!(from.next().is_none() && program.0.wait().unwrap().success(), "it ends when its test has no more to say");
+    heard
 }
 
 /// `…` stands for anything.
@@ -106,7 +96,7 @@ fn begin() -> Value {
 #[test]
 fn the_example_is_what_it_says() {
     let mut example: Vec<(String, Vec<&str>)> = vec![];
-    for line in include_str!("lines.rs").lines().filter_map(|line| line.strip_prefix("//! ")) {
+    for line in include_str!("../src/stand_in/lines.rs").lines().filter_map(|line| line.strip_prefix("//! ")) {
         match line.split_at_checked(2) {
             Some(("> ", line)) => example.push((line.into(), vec![])),
             Some(("< ", line)) => example.last_mut().unwrap().1.push(line),
@@ -303,6 +293,7 @@ fn agents_scripts_and_plugins_come_with_their_tokens() {
         (hello(4, 4, of_plugin(&hash)), &[r#"…\"caller\":{\"kind\":\"plugin\",\"plugin\":\"notes\"}…\"state.get\"…"#, DONE]),
         (open(5, &plugin(json!([]))), &[DONE]),
         (hello(5, 5, of_plugin(&"06".repeat(32))), refused),
+        (open(6, &json!({ "kind": "script", "token": "p" })), &[r#"{"is":"wrong","why":"somebody else has this token"}"#, DONE]),
         (open(6, &plugin(json!(["to_fly"]))), &[r#"{"is":"wrong","why":"unknown variant `to_fly`…"#, DONE]),
     ]);
 }

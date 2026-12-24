@@ -66,7 +66,7 @@ use crate::{
 };
 use command::{AnyCommand, Told};
 use cx::{Begun, Came, Ready, Turn};
-use events::Events;
+use events::{About, Events};
 use gate::Whose;
 use io::{Effect, Found, Lasts, Mark, Peer, Pool, Sent};
 use links::{Client, Clients, Link};
@@ -359,7 +359,7 @@ impl Core {
                     self.io.note(&format!("a request of {caller:?} has the id of another client"));
                     return Ok(());
                 }
-                self.command(Asked::new(id, caller, of.token, command, self.unit))
+                self.command(Asked::new(&self.model, id, caller, of.token, command, self.unit))
             }
             M::AgentCommand(it) => {
                 if !self.knows_client(link, &caller, it.id) {
@@ -368,7 +368,7 @@ impl Core {
                 let mut agent = Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."));
                 self.news(None, |cx| agent = machines::agent_command(cx, &caller, &it))?;
                 match agent {
-                    Ok(agent) => self.command(Asked::new(it.id, agent, None, it.command, self.unit)),
+                    Ok(agent) => self.command(Asked::new(&self.model, it.id, agent, None, it.command, self.unit)),
                     Err(refusal) => {
                         self.say(it.id, &caller, |_| Said::Final(Finally { answer: refusal.into() }));
                         Ok(())
@@ -661,7 +661,7 @@ impl Core {
         {
             happened.push(events::of_command(asked, answer));
         }
-        self.publish(happened, asked.as_ref());
+        self.publish(happened, asked.as_ref().map(|asked| asked.id.client));
         let waiting = turn.waiting.map(|begun| (begun, asked.clone()));
         self.begin(waiting.into_iter().chain(turn.begun.into_iter().map(|begun| (begun, None))).collect(), asked.as_ref(), not_stored);
         for link in turn.dropped {
@@ -721,7 +721,7 @@ impl Core {
                 Leaves::Job(_) => {}
                 Leaves::Command(command) => {
                     let asked = asked.expect("only a request does another command");
-                    self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(asked.id, asked.caller, asked.token, command, asked.after) }));
+                    self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(&self.model, asked.id, asked.caller, asked.token, command, asked.after) }));
                 }
                 Leaves::Nothing => {}
             }
@@ -786,9 +786,10 @@ impl Core {
             self.send_bytes(link, message);
         }
     }
-    fn publish(&mut self, happened: Vec<Happened>, asked: Option<&Asked>) {
-        for what in happened {
-            let (kept, line) = self.events.add(&self.model, asked, self.io.now().wall, what);
+    /// `client`: whose command one of them is of.
+    fn publish(&mut self, happened: Vec<(About, Happened)>, client: Option<u64>) {
+        for (about, what) in happened {
+            let (kept, line) = self.events.add(about, client, self.io.now().wall, what);
             self.io.happened(&line);
             let event = kept.event.clone();
             let to: Vec<_> = self.model.engine.links().filter(|(_, link)| kept.is_for(&self.model, link)).map(|(id, _)| *id).collect();

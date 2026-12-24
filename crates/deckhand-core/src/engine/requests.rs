@@ -29,6 +29,7 @@ use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
     command::{Told, stubs},
     cx::{Ready, Turn, UnitNo},
+    events::Named,
     gate::Seen,
     io::Effect,
     tokens::{self, Given},
@@ -36,7 +37,7 @@ use super::{
 };
 use crate::{
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
-    model::place::Words,
+    model::{Model, place::Words},
     views::See,
 };
 
@@ -48,6 +49,7 @@ pub(super) struct Asked {
     /// What they came with, if they had to have one.
     pub token: Option<Sha256>,
     pub command: Rc<Command>,
+    pub named: Rc<Named>,
     /// `Cx::came_after`.
     pub after: UnitNo,
     /// What the user said, once they were asked.
@@ -61,8 +63,8 @@ impl Asked {
     pub fn has_agreed_to(&self, seen: &Seen) -> bool {
         matches!(&self.user, Some(TheUser::Agreed(agreed)) if agreed.covers(seen))
     }
-    pub fn new(id: RequestId, caller: Caller, token: Option<Sha256>, command: Command, after: UnitNo) -> Self {
-        Self { id, caller, token, command: Rc::new(command), after, user: None, cancelled: false, part_of: None }
+    pub fn new(model: &Model, id: RequestId, caller: Caller, token: Option<Sha256>, command: Command, after: UnitNo) -> Self {
+        Self { id, caller, token, named: Rc::new(Named::by(model, &command)), command: Rc::new(command), after, user: None, cancelled: false, part_of: None }
     }
 }
 

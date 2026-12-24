@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 
 use deckhand_protocol::{
     caller::Caller,
-    command::CommandName,
+    command::{Command, CommandName},
     error::ErrorCode,
-    id::{ProjectId, SessionId, TabId},
+    id::{AgentId, HasIds, MachineId, ProjectId, SessionId, TabId},
     json::Typed,
     message::{CommandEvent, Event, Final, Happened, Missed, WithRefusal, write},
     number::{Count, Serial},
@@ -29,16 +29,30 @@ pub(super) struct Events {
     bytes: usize,
     last: Count,
 }
-/// An event, and what it is about as it was then: a session can be closed by the time that somebody asks for it.
+/// An event, for whoever asks for it now or later.
 pub(super) struct Kept {
     pub event: Event,
     bytes: usize,
     /// Which run of a client sent the command that it is of.
     client: Option<u64>,
+    about: About,
+}
+/// What an event is about, as it was when it happened, or when the command came that it is of. Later a tab can be gone, and
+/// nobody could tell whose it was.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct About {
     tabs: Vec<TabId>,
     sessions: Vec<SessionId>,
-    project: Option<ProjectId>,
+    projects: Vec<ProjectId>,
+    agents: Vec<AgentId>,
     harness: Option<HarnessId>,
+}
+/// What a command names.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Named {
+    about: About,
+    /// What everybody at this machine may know of its arguments.
+    arguments: Option<Typed>,
 }
 
 impl Events {
@@ -48,12 +62,12 @@ impl Events {
         Self { kept: VecDeque::new(), bytes: 0, last: count(run.get() * 1000) }
     }
     /// As a line for the log, too.
-    pub fn add(&mut self, model: &Model, asked: Option<&Asked>, at: Wall, what: Happened) -> (&Kept, Vec<u8>) {
+    pub fn add(&mut self, about: About, client: Option<u64>, at: Wall, what: Happened) -> (&Kept, Vec<u8>) {
         self.last = count(self.last.get() + 1);
         let event = Event { seq: self.last, at, what };
         let line = write(&event);
         self.bytes += line.len();
-        self.kept.push_back(Kept::of(model, asked, event, line.len()));
+        self.kept.push_back(Kept { event, bytes: line.len(), client, about });
         while self.kept.len() > EVENTS_KEPT_MAX || self.bytes > EVENTS_KEPT_BYTES_MAX {
             self.bytes -= self.kept.pop_front().expect("they have bytes").bytes;
         }
@@ -73,36 +87,56 @@ fn count(n: u64) -> Count {
     Count::new(n).expect("nobody counts that far")
 }
 
-impl Kept {
-    fn of(model: &Model, asked: Option<&Asked>, event: Event, bytes: usize) -> Self {
-        let (tab, session, project, harness) = match &event.what {
-            Happened::SessionOpened(it) => (None, Some(it.session), it.project, it.harness.clone()),
-            Happened::SessionClosed(it) => (None, Some(it.session), it.project, it.harness.clone()),
-            Happened::SessionFocused(it) => (None, Some(it.session), None, None),
-            Happened::TabExited(it) => (Some(it.tab), Some(it.session), None, None),
-            Happened::TabChanged(it) => (Some(it.tab), Some(it.session), None, it.harness.clone()),
-            Happened::AgentChanged(it) => (it.tab, it.session, None, Some(it.harness.clone())),
-            Happened::TurnFinished(it) => (it.tab, it.session, None, Some(it.harness.clone())),
-            Happened::PromptSubmitted(it) => (it.tab, it.session, None, Some(it.harness.clone())),
-            Happened::NoticePosted(it) => (it.tab, it.session, None, None),
-            Happened::PluginAction(it) => (None, it.session, it.project, None),
-            Happened::Command(_) | Happened::ServiceChanged(_) | Happened::JobFinished(_) | Happened::PluginExecDone(_) | Happened::Tick(_) => (None, None, None, None),
+impl About {
+    pub fn of(model: &Model, what: &Happened) -> Self {
+        let mut about = Self::default();
+        let (tab, session, project, agent, harness) = match what {
+            Happened::SessionOpened(it) => (None, Some(it.session), it.project, None, it.harness.as_ref()),
+            Happened::SessionClosed(it) => (None, Some(it.session), it.project, None, it.harness.as_ref()),
+            Happened::SessionFocused(it) => (None, Some(it.session), None, None, None),
+            Happened::TabExited(it) => (Some(it.tab), Some(it.session), None, None, None),
+            Happened::TabChanged(it) => (Some(it.tab), Some(it.session), None, it.agent, it.harness.as_ref()),
+            Happened::AgentChanged(it) => (it.tab, it.session, None, Some(it.agent), Some(&it.harness)),
+            Happened::TurnFinished(it) => (it.tab, it.session, None, Some(it.agent), Some(&it.harness)),
+            Happened::PromptSubmitted(it) => (it.tab, it.session, None, Some(it.agent), Some(&it.harness)),
+            Happened::NoticePosted(it) => (it.tab, it.session, None, None, None),
+            Happened::PluginAction(it) => (None, it.session, it.project, None, None),
+            Happened::Command(_) | Happened::ServiceChanged(_) | Happened::JobFinished(_) | Happened::PluginExecDone(_) | Happened::Tick(_) => return about,
         };
-        let (mut tabs, mut sessions) = (Vec::from_iter(tab), Vec::from_iter(session));
-        let mut client = None;
-        if let Happened::Command(it) = &event.what {
-            client = asked.map(|asked| asked.id.client);
-            let arguments = it.arguments.as_ref().map(|it| serde_json::to_value(it).expect("it is JSON"));
-            each_text(arguments.as_ref().unwrap_or(&Value::Null), &mut |text| {
-                tabs.extend(text.parse::<TabId>().ok());
-                sessions.extend(text.parse::<SessionId>().ok());
-            });
-        }
-        sessions.extend(tabs.iter().filter_map(|tab| Some(model.sessions.tab(*tab).ok()?.session)));
-        let project = project.or_else(|| sessions.iter().find_map(|session| sessions::project_of(model, *session)));
-        Self { event, bytes, client, tabs, sessions, project, harness }
+        about.tabs.extend(tab);
+        about.sessions.extend(session);
+        about.projects.extend(project);
+        about.agents.extend(agent);
+        about.harness = harness.cloned();
+        about.with_whose(model)
     }
+    /// A tab is of its session, and a session of its project.
+    fn with_whose(mut self, model: &Model) -> Self {
+        self.sessions.extend(self.tabs.iter().filter_map(|tab| Some(model.sessions.tab(*tab).ok()?.session)));
+        self.projects.extend(self.sessions.iter().filter_map(|session| sessions::project_of(model, *session)));
+        self
+    }
+}
+impl Named {
+    pub fn by(model: &Model, command: &Command) -> Self {
+        if !is_told(command.name()) {
+            return Self::default();
+        }
+        let arguments = without_texts(command);
+        let mut about = About::default();
+        // (what is a name can look like something else: whoever is in the tab 7 doesn't hear of a job called `tab_7`)
+        each_text(&arguments, &mut |id| {
+            about.tabs.extend(id.parse::<TabId>().ok());
+            about.sessions.extend(id.parse::<SessionId>().ok());
+            about.projects.extend(id.parse::<ProjectId>().ok());
+            about.agents.extend(id.parse::<AgentId>().ok());
+        });
+        let is_empty = arguments.as_object().is_none_or(|fields| fields.is_empty());
+        Self { about: about.with_whose(model), arguments: (!is_empty).then(|| Typed::of(&arguments)) }
+    }
+}
 
+impl Kept {
     /// Whether somebody hears of it, now or later: it is what they asked for, they may look at it, and it isn't about
     /// themselves. An agent that heard of its own doings would react to them, and so on for ever.
     pub fn is_for(&self, model: &Model, link: &Link) -> bool {
@@ -115,14 +149,17 @@ impl Kept {
             _ => {}
         }
         let Some(asked) = &link.events else { return false };
+        let about = &self.about;
         let wanted = asked.only.as_ref().is_none_or(|only| only.contains(&self.event.what.name()))
-            && asked.session.is_none_or(|session| self.sessions.contains(&session))
-            && (asked.project.is_none() || asked.project == self.project)
-            && (asked.harness.is_none() || asked.harness == self.harness);
+            && asked.session.is_none_or(|session| about.sessions.contains(&session))
+            && asked.project.is_none_or(|project| about.projects.contains(&project))
+            && (asked.harness.is_none() || asked.harness == about.harness);
         // (all scripts are one caller)
         let theirs = matches!(&self.event.what, Happened::Command(it) if it.by == *who && (*who != Caller::Script {} || self.client == link.client));
         let (tab, session) = model.engine.at(link.token);
-        let about_them = tab.is_some_and(|tab| self.tabs.contains(&tab)) || session.is_some_and(|session| self.sessions.contains(&session));
+        let about_them = tab.is_some_and(|tab| about.tabs.contains(&tab))
+            || session.is_some_and(|session| about.sessions.contains(&session))
+            || matches!(who, Caller::Agent { agent, .. } if about.agents.contains(agent));
         wanted && !theirs && !about_them && may_look_everywhere(&See { model, who })
     }
 }
@@ -141,30 +178,47 @@ fn each_text(value: &Value, see: &mut impl FnMut(&str)) {
 pub(super) const fn is_told(command: CommandName) -> bool {
     !only_looks(command) && !matches!(command, CommandName::DocEdit | CommandName::AgentReport)
 }
-/// What everybody may know of one. Of its arguments: which things, which numbers, and yes or no. Never a text, for nobody can
-/// tell which of them is private.
-pub(super) fn of_command(asked: &Asked, answer: &Final) -> Happened {
+pub(super) fn of_command(asked: &Asked, answer: &Final) -> (About, Happened) {
     let code: Option<ErrorCode> = match answer {
         Final::Ok(_) => None,
         Final::Refused(WithRefusal { refusal }) => Some(refusal.code()),
     };
-    let arguments = without_texts(serde_json::to_value(&*asked.command).expect("a command is JSON")).filter(|it| it.as_object().is_some_and(|fields| !fields.is_empty()));
-    Happened::Command(CommandEvent { command: OrNew::Known(asked.command.name()), by: asked.caller.clone(), ok: code.is_none(), arguments: arguments.map(|it| Typed::of(&it)), code })
+    let Named { about, arguments } = (*asked.named).clone();
+    (about, Happened::Command(CommandEvent { command: OrNew::Known(asked.command.name()), by: asked.caller.clone(), ok: code.is_none(), arguments, code }))
 }
-fn without_texts(value: Value) -> Option<Value> {
-    match value {
-        Value::String(text) => is_counted_id(&text).then_some(Value::String(text)),
-        Value::Array(list) => Some(Value::Array(list.into_iter().filter_map(without_texts).collect())),
-        Value::Object(fields) => Some(Value::Object(fields.into_iter().filter_map(|(name, it)| Some((name, without_texts(it)?))).collect())),
-        other => Some(other),
+/// What everybody may know of a command: every id in it, and the numbers and the yes and no of its own fields. Never a text,
+/// for nobody can tell which of them is private, nor anything of what goes through to an app or a plugin.
+fn without_texts(command: &Command) -> Value {
+    let written = |command: &Command| serde_json::to_value(command).expect("a command is JSON");
+    // An id is what is another text once each names another machine.
+    let mut elsewhere = command.clone();
+    elsewhere.each_id(&mut |machine| *machine = if machine.is_none() { Some(MachineId([0; 8])) } else { None });
+    let (Value::Object(fields), elsewhere) = (written(command), written(&elsewhere)) else { unreachable!("a command has fields") };
+    let told = fields.into_iter().filter_map(|(name, it)| {
+        let it = if it.is_number() || it.is_boolean() { it } else { ids(it, elsewhere.get(&name)?)? };
+        Some((name, it))
+    });
+    Value::Object(told.collect())
+}
+fn ids(value: Value, elsewhere: &Value) -> Option<Value> {
+    match (value, elsewhere) {
+        (Value::String(text), Value::String(other)) => (text != *other).then_some(Value::String(text)),
+        (Value::Array(list), Value::Array(others)) => {
+            let list: Vec<_> = list.into_iter().zip(others).filter_map(|(it, other)| ids(it, other)).collect();
+            (!list.is_empty()).then_some(Value::Array(list))
+        }
+        (Value::Object(fields), others) => {
+            let fields: serde_json::Map<_, _> = fields
+                .into_iter()
+                .filter_map(|(name, it)| {
+                    let it = ids(it, others.get(&name)?)?;
+                    Some((name, it))
+                })
+                .collect();
+            (!fields.is_empty()).then_some(Value::Object(fields))
+        }
+        _ => None,
     }
-}
-/// `tab_12`, or `tab_12@3f9a0c11d2e4b5a6`. A name that somebody chose, or a key, never looks like one.
-fn is_counted_id(text: &str) -> bool {
-    let (local, machine) = text.split_once('@').map_or((text, None), |(local, machine)| (local, Some(machine)));
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let counted = local.split_once('_').is_some_and(|(kind, number)| kind.len() <= 6 && kind.bytes().all(|b| b.is_ascii_lowercase()) && digits(number));
-    counted && machine.is_none_or(|machine| machine.len() == 16 && machine.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 impl Own {
@@ -177,13 +231,6 @@ impl Own {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_command_is_told_of_without_its_texts() {
-        let command = json!({ "type": "tab.close", "tab": "tab_3@3f9a0c11d2e4b5a6", "unsaved": [{ "doc": "doc_1", "rev": 3, "then": "save" }], "key": "sk_live4eC39", "n": "tab_3 and more" });
-        assert_eq!(without_texts(command), Some(json!({ "tab": "tab_3@3f9a0c11d2e4b5a6", "unsaved": [{ "doc": "doc_1", "rev": 3 }] })));
-    }
 
     #[test]
     pub fn whoever_missed_some_is_told_which() {
@@ -194,7 +241,7 @@ pub(super) mod tests {
         };
         assert_eq!((ask(&events, 7_000), ask(&events, 6_004)), ((None, 0), (Some((6_005, 7_000)), 0)), "of the run before, and nothing has happened yet");
         for _ in 0..EVENTS_KEPT_MAX + 2 {
-            events.add(&Model::default(), None, Wall::at(0), Happened::Tick(deckhand_protocol::message::Tick {}));
+            events.add(About::default(), None, Wall::at(0), Happened::Tick(deckhand_protocol::message::Tick {}));
         }
         let last = 7_000 + EVENTS_KEPT_MAX as u64 + 2;
         assert_eq!([last, last - 1, 7_002].map(|since| ask(&events, since)), [(None, 0), (None, 1), (None, EVENTS_KEPT_MAX)]);
@@ -208,7 +255,7 @@ pub(super) mod tests {
         let mut added = 0;
         while added == events.kept.len() {
             events.add(
-                &Model::default(),
+                About::default(),
                 None,
                 Wall::at(0),
                 Happened::NoticePosted(deckhand_protocol::message::NoticePosted {

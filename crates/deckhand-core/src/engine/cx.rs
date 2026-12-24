@@ -16,6 +16,7 @@ use deckhand_protocol::{
 use super::{
     Handlers,
     command::{Answer, Later, Outcome, Told, told},
+    events::About,
     hex,
     io::{Effect, Io, LinkId, Now, Pool, ProcessId},
     links, next_channel,
@@ -116,7 +117,7 @@ pub(super) struct Turn {
     /// What nobody waits for.
     pub begun: Vec<Begun>,
     pub ready: Vec<Ready>,
-    pub events: Vec<Happened>,
+    pub events: Vec<(About, Happened)>,
     pub messages: Vec<(LinkId, CoreMessage)>,
     /// After the answer.
     pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
@@ -222,9 +223,9 @@ impl Cx<'_> {
     pub fn tell(&mut self, news: impl Into<News>) {
         self.turn.news.push_back(news.into());
     }
-    /// An event, for whoever listens.
+    /// An event, for whoever listens. Say it before you take away what it is about: whose that was is noted here.
     pub fn happened(&mut self, what: Happened) {
-        self.turn.events.push(what);
+        self.turn.events.push((About::of(self.model, &what), what));
     }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {

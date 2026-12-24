@@ -1471,6 +1471,70 @@ fn nobody_hears_of_themselves() {
     let said = desk.hears(&mut all[0]);
     assert!(matches!(&said[..], [CoreMessage::Missed(missed)] if missed.from.get() == start + 9), "{said:?}");
 }
+/// What a command names is known by its type. Else a text that looks like an id would be told, and the names in what goes
+/// through to an app.
+#[test]
+fn a_command_is_told_of_without_its_texts_whatever_they_look_like() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    for (command, told) in [
+        (r#"{"type":"browser.type","tab":"tab_1","text":"tab_42","clear":true}"#, r#"{"clear":true,"tab":"tab_1"}"#),
+        (r#"{"type":"app.call","tab":"tab_1@3f9a0c11d2e4b5a6","method":"tab_2","params":{"tab_3":4,"pin":1234,"on":true},"timeout_ms":9}"#, r#"{"tab":"tab_1@3f9a0c11d2e4b5a6","timeout_ms":9}"#),
+        (r#"{"type":"app.input","tab":"tab_1","events":[{"key":1},{"doc_1":true}]}"#, r#"{"tab":"tab_1"}"#),
+        (r#"{"type":"tab.close","tab":"tab_1","unsaved":[{"doc":"doc_1","rev":3,"then":"save"}]}"#, r#"{"tab":"tab_1","unsaved":[{"doc":"doc_1"}]}"#),
+        (r#"{"type":"plugin.store","set":{"note_91":7}}"#, "null"),
+        (r#"{"type":"job.run","job":"tests"}"#, r#"{"job":"tests"}"#),
+    ] {
+        desk.asks(&mut window, serde_json::from_str::<Command>(command).unwrap());
+        desk.hears(&mut window);
+        let line = desk.there.0.borrow_mut().happened.pop().expect("each is told");
+        let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["what"]["arguments"].to_string(), told, "{command}");
+    }
+}
+
+/// Once it is done, nobody could tell any more whose the tab was that it closed.
+#[test]
+fn a_command_is_about_what_was_there_when_it_came() {
+    use deckhand_protocol::{
+        activity::{ActivityState, NotStarted},
+        command::{agents::AgentStop, desk::TabClose},
+        id::{AgentId, SessionId, TabId},
+        message::AgentChanged,
+    };
+    let mut desk = Desk::new();
+    let session = SessionId::here(1);
+    desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| cx.model.sessions.put(tab, crate::sessions::Tab { session, title: Line::new("sh").unwrap(), child: None })));
+    let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: tokens::Good::Anywhere };
+    // (it is in no tab)
+    let agent = Token { caller: an_agent(), gets: tokens::Gets::Rights(Box::new(rights(Level::Free, Some(Reach::AllLocal)))), tab: None, session: None, good: tokens::Good::Anywhere };
+    let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];
+    let start = events_after(&mut desk, &mut all[0], None).1;
+    for client in &all {
+        let session = (client.link == all[2].link).then_some(session);
+        desk.says(client, &ClientMessage::EventsSubscribe(EventsSubscribe { session, ..listens() }));
+    }
+    desk.asks(&mut all[0], TabClose { tab: TabId::here(7), comments: None, unsaved: None });
+    assert!(desk.heard(&mut all[0]).contains(&Done) && desk.model().sessions.tab(TabId::here(7)).is_err());
+    desk.asks(&mut all[0], AgentStop { agent: deckhand_protocol::agent::AgentRef::Agent(AgentId::here(1)) });
+    let changed = |agent| AgentChanged {
+        agent: AgentId::here(agent),
+        harness: "pi".parse().unwrap(),
+        from: ActivityState::NotStarted(NotStarted {}),
+        to: ActivityState::NotStarted(NotStarted {}),
+        tab: None,
+        session: None,
+    };
+    desk.does(|cx| [1, 2].map(changed).into_iter().for_each(|it| cx.happened(Happened::AgentChanged(it))));
+    // By their number: the tab, the agent that is to stop, and what two agents do.
+    for (n, want) in [(1, vec![2, 3, 4]), (2, vec![1]), (3, vec![1, 4])] {
+        let live: Vec<_> = events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect();
+        let since = EventsSubscribe { session: (n == 2).then_some(session), since: Count::new(start), ..listens() };
+        desk.says(&all[n], &ClientMessage::EventsSubscribe(since));
+        let later: Vec<_> = events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect();
+        assert_eq!((live, later), (want.clone(), want), "{n}");
+    }
+}
 /// The numbers of the events after `since`, and the last one that there is.
 fn events_after(desk: &mut Desk, client: &mut Someone, since: Option<u64>) -> (Vec<u64>, u64) {
     let from = since.unwrap_or_else(|| desk.core.run().get() * 1000);
@@ -1849,7 +1913,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
 
     // One that is too large for the store is said once, and later only that it was done.
-    let asked = |id| Asked::new(id, agent.welcome.caller.clone(), None, a_script("x"), UnitNo::default());
+    let asked = |id| Asked::new(&Model::default(), id, agent.welcome.caller.clone(), None, a_script("x"), UnitNo::default());
     let answer = |bytes: usize| Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"x".repeat(bytes)) });
     let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
     for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {

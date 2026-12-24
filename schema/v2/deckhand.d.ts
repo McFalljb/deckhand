@@ -63,7 +63,6 @@ declare module "deckhand" {
    * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
    */
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
-  export type ActSetting = { role: AgentRole, act: Act, needed: Decision, };
   /**
    * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
    * has it.
@@ -131,10 +130,6 @@ declare module "deckhand" {
    * A group of things an agent can be allowed.
    */
   export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "files" | "git" | "memory" | "library" | "jobs" | "services";
-  /**
-   * `needed`, here and below: the least that would do.
-   */
-  export type CapabilitySetting = { role: AgentRole, capability: Capability, needed: Decision, };
   export type ChangeRow = { file: ChangedFile, scope: ChangeScope, staged: Staged, binary: boolean, credential: boolean, added?: Count, removed?: Count, from?: string, };
   export type ChangeScope = "uncommitted" | "committed";
   /**
@@ -179,7 +174,6 @@ declare module "deckhand" {
    * What an agent may handle. In order: each includes those before it.
    */
   export type Control = "own_work" | "workspace" | "deckhand";
-  export type ControlSetting = { role: AgentRole, needed: Control, };
   export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
   export type Count = number;
   /**
@@ -318,7 +312,6 @@ declare module "deckhand" {
    * by hand, for the rules that no matrix loosens.
    */
   export type Level = "strict" | "balanced" | "free";
-  export type LevelSetting = { needed: Level, };
   /**
    * What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
    */
@@ -454,6 +447,10 @@ declare module "deckhand" {
   export type PanelRowAction = { id: Line, label: Line, tone?: Tone, asks_first?: boolean, prompt?: Line, };
   export type Parked = { why: Quota, until?: Wall, };
   /**
+   * Where a choice counts.
+   */
+  export type Place = { "default": Yes } | { "project": ProjectId };
+  /**
    * Where something runs. Always said, never assumed.
    */
   export type Placement = "host" | { "sandbox": SandboxId };
@@ -508,6 +505,7 @@ declare module "deckhand" {
    * Scripts belong to no project.
    */
   export type PolicyScript = { act: Act, decision: Decision, };
+  export type PolicySet = { change: PolicyChange, place: Place, };
   /**
    * `name`: what to call `set.everywhere`.
    */
@@ -547,7 +545,6 @@ declare module "deckhand" {
    * How far an agent reaches. In order: each includes those before it.
    */
   export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
-  export type ReachSetting = { role: AgentRole, needed: Reach, };
   export type RecipeId = `recipe_${string}` | `recipe_${string}@${string}`;
   export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, tools?: Array<ToolChoice>, };
   export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
@@ -592,7 +589,6 @@ declare module "deckhand" {
    * What a script with a control token may do besides the commands for scripts. An act that isn't there is denied.
    */
   export type ScriptPolicy = { acts: { [key in Act]?: Decision }, };
-  export type ScriptSetting = { act: Act, needed: Decision, };
   export type SearchHit = { path: string, line: number, text: string, };
   export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
@@ -635,9 +631,9 @@ declare module "deckhand" {
   export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm";
   /**
    * A setting that can lift a refusal. Each names something that exists, so a client can offer it as a
-   * button. All but the last two are changed by `policy.set`.
+   * button.
    */
-  export type SettingRef = { "kind": "capability" } & CapabilitySetting | { "kind": "act" } & ActSetting | { "kind": "control" } & ControlSetting | { "kind": "reach" } & ReachSetting | { "kind": "level" } & LevelSetting | { "kind": "script" } & ScriptSetting | { "kind": "setting" } & NamedSetting | { "kind": "switch" } & SwitchSetting;
+  export type SettingRef = { "kind": "policy" } & PolicySet | { "kind": "setting" } & NamedSetting | { "kind": "switch" } & SwitchSetting;
   /**
    * All of them, as they are. One of a later build is left out.
    */

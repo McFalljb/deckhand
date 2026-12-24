@@ -749,7 +749,6 @@ export type AccountSetting = { account?: AccountName, };
  * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
  */
 export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
-export type ActSetting = { role: AgentRole, act: Act, needed: Decision, };
 /**
  * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
  * has it.
@@ -1145,10 +1144,6 @@ export type Caller = { "kind": "user_here", } | { "kind": "user_in_browser", dev
  */
 export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "files" | "git" | "memory" | "library" | "jobs" | "services";
 /**
- * `needed`, here and below: the least that would do.
- */
-export type CapabilitySetting = { role: AgentRole, capability: Capability, needed: Decision, };
-/**
  * A value of `memory.sql`.
  */
 export type Cell = number | string | null;
@@ -1299,7 +1294,6 @@ export type ContextUse = { used: Count, window: Count, estimated: boolean, at: W
  * What an agent may handle. In order: each includes those before it.
  */
 export type Control = "own_work" | "workspace" | "deckhand";
-export type ControlSetting = { role: AgentRole, needed: Control, };
 export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
 export type ConversationInfo = { conversation: ConversationId, copy?: boolean, };
@@ -1850,7 +1844,6 @@ export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_setting
  * by hand, for the rules that no matrix loosens.
  */
 export type Level = "strict" | "balanced" | "free";
-export type LevelSetting = { needed: Level, };
 export type LibraryAdoptionPurge = { backup: AdoptionId, };
 export type LibraryAdoptionRestore = { backup: AdoptionId, remove_copy?: boolean, overwrite?: boolean, };
 export type LibraryAdoptions = Record<symbol, never>;
@@ -2506,7 +2499,6 @@ export type QuotaFact = { resets?: Wall, account?: Line, };
  * How far an agent reaches. In order: each includes those before it.
  */
 export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
-export type ReachSetting = { role: AgentRole, needed: Reach, };
 export type ReadMode = "text" | "outline" | "html";
 /**
  * Every answer up to this serial arrived, and needn't be kept.
@@ -2586,9 +2578,10 @@ export type RevealPath = { path: HostPath, };
 export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key in Capability]?: Decision }, acts: { [key in Act]?: Decision }, };
 /**
  * What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
- * so they reach less far from here (`Reach::carried_to`).
+ * so they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where
+ * it is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.
  */
-export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, };
+export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, placed: Reach, own?: ProjectPolicy, };
 export type RoleSum = { runs: Count, tokens: Count, usd: number, };
 /**
  * Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.
@@ -2622,7 +2615,6 @@ export type ScreenshotReply = { path: HostPath, width: number, height: number, b
  * What a script with a control token may do besides the commands for scripts. An act that isn't there is denied.
  */
 export type ScriptPolicy = { acts: { [key in Act]?: Decision }, };
-export type ScriptSetting = { act: Act, needed: Decision, };
 /**
  * `moved`: or it was at its end already.
  */
@@ -2731,9 +2723,9 @@ export type Setting = { "name": "theme", "value": Line } | { "name": "appearance
 export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm";
 /**
  * A setting that can lift a refusal. Each names something that exists, so a client can offer it as a
- * button. All but the last two are changed by `policy.set`.
+ * button.
  */
-export type SettingRef = { "kind": "capability" } & CapabilitySetting | { "kind": "act" } & ActSetting | { "kind": "control" } & ControlSetting | { "kind": "reach" } & ReachSetting | { "kind": "level" } & LevelSetting | { "kind": "script" } & ScriptSetting | { "kind": "setting" } & NamedSetting | { "kind": "switch" } & SwitchSetting;
+export type SettingRef = { "kind": "policy" } & PolicySet | { "kind": "setting" } & NamedSetting | { "kind": "switch" } & SwitchSetting;
 export type SettingSet = { setting: Setting, };
 /**
  * All of them, as they are. One of a later build is left out.

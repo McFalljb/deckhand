@@ -24,10 +24,11 @@ use crate::{
     frame::split_line,
     hello::{FirstMessage, FirstWords, read_hello},
     json::{self, Typed},
+    id::ProjectId,
     limits::{APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, JSON, JSON_BYTES_MAX, TEXT_BYTES_MAX},
     message::{AgentRequest, Call, CallWhat, ClientMessage, CoreMessage, Final, Finished, FromCore, GivePrompt, Request, TabCall, WithReply, read_client, read_core, read_passed_on, write},
     number::Count,
-    policy::{AgentRights, Level, Policy, RoleRights},
+    policy::{Act, AgentRights, Capability, Decision, Level, Policies, Policy, PolicyAct, PolicyCapability, PolicyChange, RoleRights},
     sample::{Sample, Source},
     table::Table,
     text::{Line, Text},
@@ -414,11 +415,17 @@ fn the_largest_message_can_be_passed_on() {
     let Ok(ClientMessage::Command(Request { id, command })) = read_client(&sent) else { panic!("{} bytes", sent.len()) };
     assert_eq!(read_client(&write(&skill(TEXT_BYTES_MAX, room + 1))).unwrap_err().refusal.code(), ErrorCode::TooLarge);
 
-    // (one for each role, in the agent's own project and over a link)
-    let policy = Policy::preset(Level::Balanced);
-    let of = |role| policy.rights(role, Confinement::None, true);
-    let of_each = AgentRole::ALL.iter().filter_map(|role| of(*role)).flat_map(|it| it.set).flat_map(|it| [it.clone(), RoleRights { over_link: true, ..it }]);
-    let rights = AgentRights { set: of_each.collect(), ..of(AgentRole::TabAgent).unwrap() };
+    // (one for each role, with and without a link in between, in several projects that chose everything themselves)
+    let mut policies = Policies::new(Policy::preset(Level::Balanced));
+    let projects = [1, 2, 3, 4].map(ProjectId::here);
+    for (project, role) in projects.iter().flat_map(|project| AgentRole::ALL.iter().map(move |role| (project, *role))) {
+        let areas = Capability::ALL.iter().map(|it| PolicyChange::Capability(PolicyCapability { role, capability: *it, decision: Decision::Allow }));
+        let acts = Act::ALL.iter().map(|it| PolicyChange::Act(PolicyAct { role, act: *it, decision: Decision::Allow }));
+        areas.chain(acts).for_each(|change| policies.change(Some(project), change).unwrap());
+    }
+    let of = |project, role| policies.rights(Some(project), role, Confinement::None, true).unwrap();
+    let of_each = projects.iter().flat_map(|project| AgentRole::ALL.iter().flat_map(move |role| of(project, *role).set)).flat_map(|it| [it.clone(), RoleRights { over_link: true, ..it }]);
+    let rights = AgentRights { set: of_each.collect(), ..of(&projects[0], AgentRole::TabAgent) };
     let relayed = write(&ClientMessage::AgentCommand(AgentRequest { id, agent: sample_of(5), rights, command }));
     assert!(relayed.len() <= FRAME_BYTES_MAX as usize && read_passed_on(&relayed).is_ok(), "{} bytes", relayed.len());
 }

@@ -17,7 +17,7 @@ use deckhand_protocol::{
     caller::AgentRole,
     command::CommandName,
     plugin::PluginCapability,
-    policy::{AgentRights, Decision, Level, Policy, Reach},
+    policy::{AgentRights, Decision, Level, Policies, Policy, Reach},
 };
 
 fn read(path: &str) -> String {
@@ -300,7 +300,7 @@ fn all_facts(about: About) -> Vec<Is> {
 }
 
 fn rights(policy: &Policy, role: AgentRole) -> AgentRights {
-    policy.rights(role, Confinement::None, true).unwrap()
+    Policies::new(policy.clone()).rights(None, role, Confinement::None, true).unwrap()
 }
 
 fn asks(who: Who1, policy: &Policy, agents: &[AgentRights; 3], command: CommandName, target: &Target) -> Verdict {

@@ -12,7 +12,7 @@ use crate::{
     caller::AgentRole,
     command::CommandName,
     plugin::PluginCapability,
-    policy::{Act, AgentRights, Bounds, Capability, Control, Decision, Level, Policy, PolicyChange, PolicyPreset, Reach, RolePolicy, ScriptPolicy, Starting},
+    policy::{Act, AgentRights, Bounds, Capability, Control, Decision, Level, Policies, Policy, PolicyChange, PolicyPreset, Reach, RolePolicy, ScriptPolicy, Starting},
 };
 
 /// Where the files are, from the repository's root.
@@ -147,7 +147,7 @@ fn set_to(to: &Bounds) -> Policy {
     policy
 }
 fn rights(role: AgentRole, to: &Bounds) -> AgentRights {
-    set_to(to).rights(role, to.confinement, to.shell).expect("every role is there")
+    Policies::new(set_to(to)).rights(None, role, to.confinement, to.shell).expect("every role is there")
 }
 
 /// The most each caller can get for a command, whatever is set and whatever it is about: on this machine, and
@@ -258,12 +258,12 @@ fn capabilities() -> String {
             let there = some_bounds(&mut choices);
             let parent = AgentRights { opens_tabs: choices.yes(), ..rights(choices.of(AgentRole::ALL), &some_bounds(&mut choices)) };
             let asked = choices.yes().then(|| some_bounds(&mut choices));
-            let (place, beside) = (choices.of(Reach::ALL), choices.yes());
-            let policy = set_to(&there);
-            let child = parent.child(&Starting { place, beside, policy: &policy, confinement: there.confinement, shell: there.shell, asked: asked.as_ref() });
+            let (place, beside, for_job) = (choices.of(Reach::ALL), choices.yes(), choices.yes());
+            let policies = Policies::new(set_to(&there));
+            let child = parent.child(&Starting { place, beside, for_job, policies: &policies, project: None, confinement: there.confinement, shell: there.shell, asked: asked.as_ref() });
             json!({
-                "parent": rights_json(&parent), "there": bounds_json(&there), "asked": asked.as_ref().map(bounds_json), "place": place, "beside": beside,
-                "child": child.as_ref().map(rights_json), "visitor": parent.visiting(&policy).as_ref().map(rights_json),
+                "parent": rights_json(&parent), "there": bounds_json(&there), "asked": asked.as_ref().map(bounds_json), "place": place, "beside": beside, "for_job": for_job,
+                "child": child.as_ref().map(rights_json), "visitor": parent.visiting(&policies).as_ref().map(rights_json),
             })
             .to_string()
         })

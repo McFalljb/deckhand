@@ -18,16 +18,17 @@ pub mod v1;
 use crate::{
     agent::Confinement,
     caller::{AgentRole, Caller},
-    command::{CommandName, agents::HarnessSetting},
+    command::{CommandName, agents::HarnessSetting, desk::PolicySet},
     error::{ErrorCode, Liftable, Refusal},
     id::{AgentId, PluginId},
     macros::choice,
     plugin::PluginCapability,
     policy::{
-        Act, ActSetting, AgentRights, Capability, CapabilitySetting, Control, ControlSetting, Decision, Level, LevelSetting, Lift, Policy, Reach, RoleRights, ScriptSetting, SettingRef, SwitchSetting,
+        Act, AgentRights, Capability, Control, Decision, Level, Lift, Policy, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyScript, Reach, RoleRights, SettingRef, SwitchSetting,
     },
     settings::SettingName,
     text::Secret,
+    which::{Place, Yes},
 };
 
 /// From which of their places the user may send a command.
@@ -522,7 +523,7 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
     let rights = match under {
         None => rights,
         Some((code, needed)) => {
-            way.add(code, (rights.bounds.level >= needed).then(|| vec![SettingRef::Level(LevelSetting { needed })]));
+            way.add(code, rights.lifts_level(needed));
             // It sets the rest anew: what else it takes is what is still in the way then.
             preset = rights.under(needed);
             &preset
@@ -536,22 +537,19 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
     };
     let below = |decision: Option<&Decision>| *decision.unwrap_or(&Decision::Deny) < needed;
     let in_area = rights.lifts(rights.bounds.capability(capability) >= needed, |it| {
-        below(it.allows.capabilities.get(&capability)).then_some(SettingRef::Capability(CapabilitySetting { role: it.role, capability, needed }))
+        below(it.allows.capabilities.get(&capability)).then_some(PolicyChange::Capability(PolicyCapability { role: it.role, capability, decision: needed }))
     });
     weigh(rights.capability(capability), in_area);
     if let Some(act) = act {
-        let of_act = rights.lifts(rights.bounds.act(act) >= needed, |it| below(it.allows.acts.get(&act)).then_some(SettingRef::Act(ActSetting { role: it.role, act, needed })));
+        let of_act = rights.lifts(rights.bounds.act(act) >= needed, |it| below(it.allows.acts.get(&act)).then_some(PolicyChange::Act(PolicyAct { role: it.role, act, decision: needed })));
         weigh(rights.act(act), of_act);
     }
     let takes = takes(if target.is.started() { started } else { control }, capability, row, target);
     if takes > rights.control() {
-        let lift = |it: &RoleRights| (it.allows.control < takes).then_some(SettingRef::Control(ControlSetting { role: it.role, needed: takes }));
+        let lift = |it: &RoleRights| (it.allows.control < takes).then_some(PolicyChange::Control(PolicyControl { role: it.role, control: takes }));
         way.add(Liftable::NotPermitted, rights.lifts(rights.bounds.control >= takes, lift));
     }
-    let at = distance(row, target);
-    if at > rights.reach() {
-        way.add(Liftable::OutOfReach, rights.lifts_reach(at));
-    }
+    way.add(Liftable::OutOfReach, rights.lifts_reach(distance(row, target)));
 
     if way.given_less {
         return Err(Refusal::new(ErrorCode::GivenLess, "Whoever started this agent, or its own machine, gave it fewer rights than this takes."));
@@ -570,13 +568,14 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
 
 /// What an agent is told about the first thing in its way.
 const fn why_not(first: &(Liftable, SettingRef)) -> &'static str {
-    match first {
+    let change = if let SettingRef::Policy(set) = &first.1 { Some(&set.change) } else { None };
+    match (first.0, change) {
         (Liftable::SwitchedOff, _) => "The user switched this off.",
         (Liftable::OutOfReach, _) => "This is farther than the agent may reach.",
         (Liftable::Unattended, _) => "This needs the user's yes, and nobody watches a job.",
-        (Liftable::NotPermitted, SettingRef::Capability(_)) => "Agents may not do this kind of work here.",
-        (Liftable::NotPermitted, SettingRef::Control(_)) => "This is beyond what the agent may handle.",
-        (Liftable::NotPermitted, SettingRef::Level(_)) => "On Strict, agents can't write to Atlas.",
+        (Liftable::NotPermitted, Some(PolicyChange::Capability(_))) => "Agents may not do this kind of work here.",
+        (Liftable::NotPermitted, Some(PolicyChange::Control(_))) => "This is beyond what the agent may handle.",
+        (Liftable::NotPermitted, Some(PolicyChange::Preset(_))) => "On Strict, agents can't write to Atlas.",
         (Liftable::NotPermitted, _) => "Agents may not make this kind of change here.",
     }
 }
@@ -634,7 +633,8 @@ fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {
     }
     let act = act_of(row, target).map(|act| (act, policy.scripts.act(act)));
     if let Some((act, Decision::Deny)) = act {
-        way.add(Liftable::NotPermitted, Some(vec![SettingRef::Script(ScriptSetting { act, needed: Decision::Ask })]));
+        let change = PolicyChange::Script(PolicyScript { act, decision: Decision::Ask });
+        way.add(Liftable::NotPermitted, Some(vec![SettingRef::Policy(PolicySet { change, place: Place::Default(Yes) })]));
     }
     let message = if target.off.is_some() { "The user switched this off." } else { "Scripts may not make this kind of change here." };
     if let Some(refusal) = way.refusal(message, None) {

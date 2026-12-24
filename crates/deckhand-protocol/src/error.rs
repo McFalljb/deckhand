@@ -360,6 +360,7 @@ impl std::error::Error for Refusal {}
 
 impl HasIds for Refusal {
     fn each_id(&mut self, see: SeeId<'_>) {
+        self.lift.each_id(see);
         self.detail.each_id(see);
     }
 }
@@ -369,8 +370,11 @@ mod tests {
     use super::*;
     use crate::{
         caller::AgentRole,
-        policy::{Capability, CapabilitySetting, Decision, Reach, ReachSetting, SettingRef},
+        command::desk::PolicySet,
+        id::ProjectId,
+        policy::{Capability, Decision, PolicyCapability, PolicyChange, PolicyReach, Reach, SettingRef},
         sample::{Sample, Source},
+        which::{Place, Yes},
     };
 
     impl Sample for Refusal {
@@ -410,8 +414,11 @@ mod tests {
 
     fn lift() -> Lift {
         Lift {
-            setting: SettingRef::Capability(CapabilitySetting { role: AgentRole::TabAgent, capability: Capability::AppTabs, needed: Decision::Ask }),
-            also: vec![SettingRef::Reach(ReachSetting { role: AgentRole::TabAgent, needed: Reach::LinkedProjects })],
+            setting: SettingRef::Policy(PolicySet {
+                change: PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::AppTabs, decision: Decision::Ask }),
+                place: Place::Project(ProjectId::here(2)),
+            }),
+            also: vec![SettingRef::Policy(PolicySet { change: PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::LinkedProjects }), place: Place::Default(Yes) })],
             capability: Some(Capability::AppTabs),
         }
     }
@@ -423,8 +430,8 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({ "code": "not_permitted", "message": "App tabs are off for agents here.",
-                "lift": { "setting": { "kind": "capability", "role": "tab_agent", "capability": "app_tabs", "needed": "ask" },
-                    "also": [{ "kind": "reach", "role": "tab_agent", "needed": "linked_projects" }], "capability": "app_tabs" } })
+                "lift": { "setting": { "kind": "policy", "change": { "kind": "capability", "role": "tab_agent", "capability": "app_tabs", "decision": "ask" }, "place": { "project": "prj_2" } },
+                    "also": [{ "kind": "policy", "change": { "kind": "reach", "role": "tab_agent", "reach": "linked_projects" }, "place": { "default": true } }], "capability": "app_tabs" } })
         );
         for code in ErrorCode::ALL {
             let mut json = json.clone();

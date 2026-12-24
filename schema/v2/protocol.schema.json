@@ -33772,6 +33772,7 @@
       "type": "string"
     },
     "ProjectPolicy": {
+      "additionalProperties": false,
       "description": "Where a project chose otherwise: the changes, in order, on top of what holds everywhere.",
       "properties": {
         "changes": {
@@ -40704,7 +40705,7 @@
     },
     "RoleRights": {
       "additionalProperties": false,
-      "description": "What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,\nso they reach less far from here (`Reach::carried_to`).",
+      "description": "What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,\nso they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where\nit is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.",
       "properties": {
         "allows": {
           "$ref": "#/$defs/RolePolicy"
@@ -40715,6 +40716,19 @@
         "over_link": {
           "type": "boolean"
         },
+        "own": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "placed": {
+          "$ref": "#/$defs/Reach"
+        },
         "role": {
           "$ref": "#/$defs/AgentRole"
         }
@@ -40723,7 +40737,8 @@
         "role",
         "level",
         "allows",
-        "over_link"
+        "over_link",
+        "placed"
       ],
       "type": "object"
     },
@@ -42502,137 +42517,27 @@
       ]
     },
     "SettingRef": {
-      "description": "A setting that can lift a refusal. Each names something that exists, so a client can offer it as a\nbutton. All but the last two are changed by `policy.set`.",
+      "description": "A setting that can lift a refusal. Each names something that exists, so a client can offer it as a\nbutton.",
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "`needed`, here and below: the least that would do.",
+          "description": "What `policy.set` takes: the least that would do, at the place that decides now.",
           "properties": {
-            "capability": {
-              "$ref": "#/$defs/Capability"
+            "change": {
+              "$ref": "#/$defs/PolicyChange"
             },
             "kind": {
-              "const": "capability",
+              "const": "policy",
               "type": "string"
             },
-            "needed": {
-              "$ref": "#/$defs/Decision"
-            },
-            "role": {
-              "$ref": "#/$defs/AgentRole"
+            "place": {
+              "$ref": "#/$defs/Place"
             }
           },
           "required": [
             "kind",
-            "role",
-            "capability",
-            "needed"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "act": {
-              "$ref": "#/$defs/Act"
-            },
-            "kind": {
-              "const": "act",
-              "type": "string"
-            },
-            "needed": {
-              "$ref": "#/$defs/Decision"
-            },
-            "role": {
-              "$ref": "#/$defs/AgentRole"
-            }
-          },
-          "required": [
-            "kind",
-            "role",
-            "act",
-            "needed"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "control",
-              "type": "string"
-            },
-            "needed": {
-              "$ref": "#/$defs/Control"
-            },
-            "role": {
-              "$ref": "#/$defs/AgentRole"
-            }
-          },
-          "required": [
-            "kind",
-            "role",
-            "needed"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "reach",
-              "type": "string"
-            },
-            "needed": {
-              "$ref": "#/$defs/Reach"
-            },
-            "role": {
-              "$ref": "#/$defs/AgentRole"
-            }
-          },
-          "required": [
-            "kind",
-            "role",
-            "needed"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The preset, for what no matrix loosens.",
-          "properties": {
-            "kind": {
-              "const": "level",
-              "type": "string"
-            },
-            "needed": {
-              "$ref": "#/$defs/Level"
-            }
-          },
-          "required": [
-            "kind",
-            "needed"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "act": {
-              "$ref": "#/$defs/Act"
-            },
-            "kind": {
-              "const": "script",
-              "type": "string"
-            },
-            "needed": {
-              "$ref": "#/$defs/Decision"
-            }
-          },
-          "required": [
-            "kind",
-            "act",
-            "needed"
+            "change",
+            "place"
           ],
           "type": "object"
         },

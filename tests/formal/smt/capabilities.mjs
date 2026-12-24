@@ -22,7 +22,7 @@ export async function capabilities(table = load('caps')) {
   function child(parent, there, asked, starting, off = '') {
     const both = (axis, narrow, a, b) => (off === axis ? b : narrow(a, b));
     const reach = carried(p, on, parent.reach, starting.place);
-    const made = { role: off === 'role' ? Int.val(on('role', 'tab_agent')) : If(parent.role.eq(job), job, Int.val(on('role', 'tab_agent'))) };
+    const made = { role: If(Or(starting.for_job, off === 'role' ? Bool.val(false) : parent.role.eq(job)), job, Int.val(on('role', 'tab_agent'))) };
     for (const axis of LEAST) made[axis] = both(axis, p.min, axis === 'reach' ? reach.to : parent[axis], there[axis]);
     made.confinement = both('confinement', p.max, parent.confinement, there.confinement);
     made.shell = off === 'shell' ? there.shell : And(parent.shell, there.shell);
@@ -59,7 +59,7 @@ export async function capabilities(table = load('caps')) {
     return [And(made.may, ...same, made.shell.eq(found.shell), made.opens_tabs.eq(found.opens_tabs)), true];
   };
   await p.agrees('the model makes the child that the program makes', table.examples.map((example) => alike(
-    child(read(example.parent), read(example.there), read(example.asked), { place: Int.val(on('reach', example.place)), beside: Bool.val(example.beside) }), example.child)));
+    child(read(example.parent), read(example.there), read(example.asked), { place: Int.val(on('reach', example.place)), beside: Bool.val(example.beside), for_job: Bool.val(example.for_job) }), example.child)));
   await p.agrees('the model makes the visitor that the program makes', table.examples.map((example) => alike(visitor(read(example.parent), read(example.there)), example.visitor)));
 
   // -------------------------------------------------------------------------- for all rights, settings and requests
@@ -70,7 +70,7 @@ export async function capabilities(table = load('caps')) {
   }
   const starting = (name) => {
     const [place, bounds] = some('reach', `${name}_place`);
-    return { place, beside: Bool.const(`${name}_beside`), there: bounds };
+    return { place, beside: Bool.const(`${name}_beside`), for_job: Bool.const(`${name}_for_job`), there: bounds };
   };
   const [parent, there, asked] = ['parent', 'there', 'asked'].map(rights);
   const start = starting('start');
@@ -91,8 +91,13 @@ export async function capabilities(table = load('caps')) {
 
   const [thereToo, askedToo] = ['there_too', 'asked_too'].map(rights);
   const again = starting('again');
-  const two = child(one, thereToo, askedToo, again);
+  const next = (off) => child(one, thereToo, askedToo, again, off);
+  const two = next();
   await p.never('nor does a child of a child, and so on', world, thereToo.there, askedToo.there, again.there, one.may, two.may, Not(within(two, parent)));
+
+  const alone = (it) => And(start.for_job, Not(it.role.eq(job)));
+  await p.never('an agent for a job has nobody to ask, whoever starts it, and neither do those it starts', world, thereToo.there, askedToo.there, again.there, Or(And(one.may, alone(one)), And(one.may, two.may, alone(two))));
+  await p.caught('those it starts have nobody to ask, if only the first were looked at', world, thereToo.there, askedToo.there, again.there, one.may, next('role').may, alone(next('role')));
 
   const visits = (off) => visitor(parent, there, off);
   await p.never('on another machine an agent has at most what it has at home', world, visits().may, Not(within(visits(), parent)));

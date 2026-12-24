@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use deckhand_kit::{Button, ButtonVariant, IconButton, IconName, Input, KitThemeExt as _, Tone};
+use deckhand_kit::{Button, ButtonVariant, IconButton, IconName, Input, KitThemeExt as _, Tone, read};
 use deckhand_surfaces::{SurfaceFit, SurfaceLayout};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
@@ -725,12 +725,12 @@ impl BrowserView {
     }
 
     fn bar(&self, id: &'static str, tone: Tone, text: impl Into<SharedString>, cx: &App) -> gpui_kit::Stateful<Div> {
-        self.row(id, cx).child(Self::dot(tone, cx)).child(div().flex_1().min_w_0().truncate().child(text.into()))
+        self.row(id, cx).child(Self::dot(tone, cx)).child(div().flex_1().min_w_0().truncate().child(read(text)))
     }
 
     /// "<origin> wants to …"
     fn wants(&self, id: &'static str, from: &str, asks: String, cx: &App) -> gpui_kit::Stateful<Div> {
-        self.row(id, cx).child(Self::dot(Tone::Warning, cx)).child(div().flex_none().child(tail(from))).child(div().flex_1().min_w_0().truncate().child(asks))
+        self.row(id, cx).child(Self::dot(Tone::Warning, cx)).child(div().flex_none().child(read(tail(from)))).child(div().flex_1().min_w_0().truncate().child(read(asks)))
     }
 
     /// Who wants to send files, and where to: the whole origin, on as many lines as it takes, over the
@@ -752,8 +752,8 @@ impl BrowserView {
                     .w_full()
                     .gap(px(spacing.sm))
                     .child(Self::dot(Tone::Warning, cx))
-                    .child(div().min_w_0().truncate().child(one_line(who)))
-                    .child(div().flex_none().child(format!("wants to upload {count} to"))),
+                    .child(div().min_w_0().truncate().child(read(one_line(who))))
+                    .child(div().flex_none().child(read(format!("wants to upload {count} to")))),
             )
             .child(div().flex_none().w_full().whitespace_normal().font_weight(gpui_kit::FontWeight::BOLD).child(to.clone()).test_text(to))
             .child(
@@ -810,18 +810,18 @@ impl BrowserView {
             });
         let palette = cx.kit().palette().clone();
         if !page.opened_by.is_empty() {
-            bar = bar.child(div().flex_none().text_color(palette.text.secondary.hsla()).child(format!("Opened by mod {}", one_line(&page.opened_by))));
+            bar = bar.child(div().flex_none().text_color(palette.text.secondary.hsla()).child(read(format!("Opened by mod {}", one_line(&page.opened_by)))));
         }
         // (the bar keeps its height: the page is not resized when the mode changes)
         bar = if commenting {
             let hint = if page.overlay.world.is_some() { "Click an element or drag over an area to comment · Esc leaves" } else { "Waiting for the page…" };
-            bar.child(Self::dot(Tone::Accent, cx)).child(div().flex_1().min_w_0().truncate().child(hint))
+            bar.child(Self::dot(Tone::Accent, cx)).child(div().flex_1().min_w_0().truncate().child(read(hint)))
         } else {
             let address = self.fields.as_ref().map(|f| Input::new(&f.address).accessibility_label("Web address").invalid(!self.address_error.is_empty()));
             bar.child(div().flex_1().min_w(px(80.0)).children(address))
         };
         if !self.address_error.is_empty() && !commenting {
-            bar = bar.child(div().min_w_0().truncate().text_color(palette.status.danger.hsla()).child(self.address_error.clone()));
+            bar = bar.child(div().min_w_0().truncate().text_color(palette.status.danger.hsla()).child(read(self.address_error.clone())));
         }
         if let Some(words) = page.strip_text() {
             let taken = page.agent.user_control;
@@ -835,7 +835,7 @@ impl BrowserView {
             }));
             bar = bar
                 .child(Self::dot(if taken { Tone::Warning } else { Tone::Accent }, cx))
-                .child(div().min_w_0().max_w(px(260.0)).truncate().child(words))
+                .child(div().min_w_0().max_w(px(260.0)).truncate().child(read(words)))
                 .child(toggle)
                 .child(Button::new("browser-agent-stop").label("Stop").on_click(cx.listener(|view, _, _, cx| view.command("browser_agent_stop", json!({}), cx))));
         }
@@ -934,7 +934,7 @@ impl BrowserView {
             bars.push(
                 self.row("browser-find", cx)
                     .child(div().w(px(260.0)).child(Input::new(&fields.find).accessibility_label("Find in page")))
-                    .child(div().flex_1().min_w_0().truncate().text_color(cx.kit().palette().text.muted.hsla()).child(count))
+                    .child(div().flex_1().min_w_0().truncate().text_color(cx.kit().palette().text.muted.hsla()).child(read(count)))
                     .child(step("browser-find-previous", IconName::ChevronUp, "Previous match", true, cx))
                     .child(step("browser-find-next", IconName::ChevronDown, "Next match", false, cx))
                     .child(IconButton::new("browser-find-close", IconName::Close, "Close").on_click(cx.listener(|view, _, _, cx| view.command("browser_find_close", json!({}), cx)))),
@@ -944,7 +944,7 @@ impl BrowserView {
             bars.push(
                 self.row("browser-comment", cx)
                     .child(Self::dot(Tone::Accent, cx))
-                    .child(div().flex_none().max_w(px(220.0)).truncate().child(format!("Comment on {}:", draft.pick.head())))
+                    .child(div().flex_none().max_w(px(220.0)).truncate().child(read(format!("Comment on {}:", draft.pick.head()))))
                     .child(div().flex_1().min_w(px(80.0)).child(Input::new(&fields.comment).accessibility_label("Comment")))
                     .child(Button::new("browser-comment-cancel").label("Cancel").on_click(cx.listener(|view, _, window, cx| view.drop_comment(window, cx))))
                     .child(Button::new("browser-comment-add").label("Add").primary().on_click(cx.listener(|view, _, window, cx| view.add_comment(window, cx)))),
@@ -978,9 +978,9 @@ impl BrowserView {
             .text_size(px(typography.md))
             .text_color(palette.text.secondary.hsla())
             .child(gpui_kit::component::Icon::new(IconName::Globe).text_color(palette.text.muted.hsla()))
-            .child(div().text_center().text_color(palette.text.primary.hsla()).child(page.message.clone()))
-            .when(missing && !address.is_empty(), |n| n.child(div().max_w_full().truncate().child(address)))
-            .when(!under.is_empty(), |n| n.child(div().text_center().child(under)));
+            .child(div().text_center().text_color(palette.text.primary.hsla()).child(read(page.message.clone())))
+            .when(missing && !address.is_empty(), |n| n.child(div().max_w_full().truncate().child(read(address))))
+            .when(!under.is_empty(), |n| n.child(div().text_center().child(read(under))));
         let button = if missing {
             external.then(|| self.does("browser-notice-external", "Open in default browser", "browser_external", json!({}), cx))
         } else {
@@ -1012,7 +1012,7 @@ impl BrowserView {
                 .bg(accent)
                 .text_color(palette.text.on_accent.hsla())
                 .font_weight(gpui_kit::FontWeight::BOLD)
-                .child(m.label)
+                .child(read(m.label))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |view, _, _, cx| view.tabs.update(cx, |_, cx| cx.emit(BrowserTabsEvent::EditComment { tab_id, comment_id }))));
             over.push(badge.into_any_element());
@@ -1023,7 +1023,9 @@ impl BrowserView {
             let line = typography.sm * typography.line_height + 2.0;
             let top = if b[1] >= line { b[1] - line } else { b[1] + 1.0 };
             if !words.is_empty() {
-                over.push(label(b[0].clamp(0.0, (width - 24.0).max(0.0)), top).bg(palette.bg.elevated.hsla()).border_1().border_color(palette.border.default.hsla()).child(words).into_any_element());
+                over.push(
+                    label(b[0].clamp(0.0, (width - 24.0).max(0.0)), top).bg(palette.bg.elevated.hsla()).border_1().border_color(palette.border.default.hsla()).child(read(words)).into_any_element(),
+                );
             }
         }
         if let Some((_, (x, y))) = page.mark {
@@ -1036,7 +1038,12 @@ impl BrowserView {
             let y = if y + 44.0 > height { y - 28.0 } else { y + 18.0 };
             let tip = label(x.min(width * 0.6).max(0.0), y).max_w(px((width - 8.0).max(40.0))).truncate();
             over.push(
-                tip.bg(palette.bg.elevated.hsla()).border_1().border_color(palette.border.default.hsla()).text_color(palette.text.primary.hsla()).child(page.bars.tooltip.clone()).into_any_element(),
+                tip.bg(palette.bg.elevated.hsla())
+                    .border_1()
+                    .border_color(palette.border.default.hsla())
+                    .text_color(palette.text.primary.hsla())
+                    .child(read(page.bars.tooltip.clone()))
+                    .into_any_element(),
             );
         }
         over

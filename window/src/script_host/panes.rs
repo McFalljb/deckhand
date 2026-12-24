@@ -163,15 +163,15 @@ impl Desk<'_> {
         HostStep::Done
     }
 
-    fn press_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
+    pub(super) fn press_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
         self.event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false }));
     }
 
-    fn release_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
+    pub(super) fn release_at(&mut self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers, click_count: usize) {
         self.event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count }));
     }
 
-    fn move_to(&mut self, position: Point<Pixels>, pressed_button: Option<MouseButton>, modifiers: Modifiers) {
+    pub(super) fn move_to(&mut self, position: Point<Pixels>, pressed_button: Option<MouseButton>, modifiers: Modifiers) {
         self.event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers }));
     }
 }

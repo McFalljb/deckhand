@@ -3212,6 +3212,11 @@ impl Surfaces {
         apps.view(self.active_tab()).or_else(|| last().map(|(_, view)| view)).cloned()
     }
 
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn script_browsers(&self) -> &Entity<BrowserTabs> {
+        &self.browsers
+    }
+
     /// Where a mounted tab takes the keyboard.
     pub fn focus_handle(&self, tab_id: u64, cx: &App) -> Option<FocusHandle> {
         if let Some(terminal) = self.terminals.get(&tab_id) {

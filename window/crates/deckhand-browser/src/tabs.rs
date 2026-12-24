@@ -229,6 +229,16 @@ impl BrowserTabs {
         self.pages.get(&tab_id)
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn script_pages(&mut self) -> impl Iterator<Item = &mut Page> {
+        self.pages.values_mut()
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn engine(&self) -> &dyn Engine {
+        &*self.engine
+    }
+
     pub(crate) fn places(&self) -> &Places {
         &self.places
     }

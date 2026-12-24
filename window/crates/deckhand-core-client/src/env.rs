@@ -17,6 +17,7 @@ pub enum Hook {
     TestAsid,
     SeparateCore,
     Quiet,
+    GpuLag,
 }
 
 impl Hook {
@@ -33,6 +34,7 @@ impl Hook {
             Hook::TestAsid => "DECKHAND_TEST_ASID",
             Hook::SeparateCore => "DECKHAND_SEPARATE_CORE",
             Hook::Quiet => "DECKHAND_QUIET",
+            Hook::GpuLag => "DECKHAND_TEST_GPU_LAG_MS",
         }
     }
 }
@@ -227,7 +229,7 @@ mod tests {
     #[test]
     fn every_hook_this_window_reads_is_registered() {
         for h in
-            [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs, Hook::TestAsid, Hook::SeparateCore, Hook::Quiet, Hook::FirstRun]
+            [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs, Hook::TestAsid, Hook::SeparateCore, Hook::Quiet, Hook::FirstRun, Hook::GpuLag]
         {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }

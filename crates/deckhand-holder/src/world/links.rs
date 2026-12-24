@@ -9,6 +9,7 @@ use deckhand_holder_wire::io::{Accept, LinkId, Read, Write};
 use deckhand_os::sock;
 use deckhand_trust::kernel::{Peer, peer_allowed, peer_read_token};
 use deckhand_trust::{AuditToken, Decision, own_uid};
+use rustix::fs::FileType;
 
 /// A descriptor that came over a link. Dropping it closes it.
 #[derive(Debug)]
@@ -106,8 +107,13 @@ impl Links {
         self.all.remove(&link);
     }
 
-    pub fn keep_lock(&mut self, lock: Sent) {
-        self.lock = Some(lock.0);
+    /// `false`: that can't be one, and nothing has changed.
+    pub fn keep_lock(&mut self, lock: Sent) -> bool {
+        let is_file = rustix::fs::fstat(&lock.0).is_ok_and(|about| FileType::from_raw_mode(about.st_mode) == FileType::RegularFile);
+        if is_file {
+            self.lock = Some(lock.0);
+        }
+        is_file
     }
     pub fn take_over_lock(&mut self, lock: OwnedFd) {
         self.lock = Some(lock);

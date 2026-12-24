@@ -67,8 +67,8 @@ impl<Io: HolderIo> Holder<Io> {
                 Ok(())
             }
             ToHolder::KeepLock => {
-                io.keep_lock(lock.expect("a message without its lock isn't read"));
-                Ok(())
+                let kept = io.keep_lock(lock.expect("a message without its lock isn't read"));
+                if kept { Ok(()) } else { Err(Fault(Code::Lock, "what came along is no file, so it can't be a lock")) }
             }
         }
     }

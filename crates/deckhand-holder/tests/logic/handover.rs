@@ -135,6 +135,10 @@ fn the_lock_is_kept_through_restarts_and_upgrades() {
         }
     }
     let (core, _) = t.attach();
+    let wrong = t.say_lock(core, NO_FILE);
+    t.settle();
+    assert_eq!(refusals(&t.hear(core)), [(None, Code::Lock)]);
+    assert_eq!((first.copies(), wrong.copies()), (1, 0));
     let second = t.say_lock(core, 2);
     t.settle();
     assert_eq!((first.copies(), second.copies()), (0, 1), "the last one counts");

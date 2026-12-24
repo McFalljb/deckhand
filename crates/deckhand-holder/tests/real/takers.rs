@@ -138,6 +138,9 @@ fn what_isnt_a_holders_state_is_refused() {
     let some_file = std::fs::File::open("/dev/null").unwrap();
     no(&|it| it.give(&good(it), &[some_file.as_fd()]));
     no(&|it| it.give(&good(it), &[it.listener.as_fd(), it.listener.as_fd()]));
+    let with_lock = |it: &Giver, lock: &std::fs::File| it.give(&it.state.write(&[Owner::Listener, Owner::Lock]).unwrap(), &[it.listener.as_fd(), lock.as_fd()]);
+    no(&|it| with_lock(it, &some_file));
+    no(&|it| with_lock(it, &std::fs::File::open(it.folder.path()).unwrap()));
     no(&|it| it.give(b"nothing of the kind", &[it.listener.as_fd()]));
     no(&|it| it.give(&elsewhere(it), &[it.listener.as_fd()]));
     no(&|it| it.say(b"DHG1 of the older", &[]));

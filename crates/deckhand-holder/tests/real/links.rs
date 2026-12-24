@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use deckhand_holder_wire::launch::Role;
 use deckhand_holder_wire::limits::WIRE;
-use deckhand_holder_wire::message::{Leave, ToHolder};
+use deckhand_holder_wire::message::{Code, Leave, ToHolder};
 use deckhand_holder_wire::record::{Process, Step};
 use deckhand_os::{process, sock};
 use rustix::fs::{FlockOperation, flock};
@@ -214,6 +214,12 @@ fn the_lock_is_held_from_core_to_core() {
     core.ping();
     drop(ours);
     assert!(!is_free(), "the holder has it");
+    // only a file can be locked, so this one is a mistake, and costs nobody the right one
+    for wrong in [std::fs::File::open(rig.path("data")).unwrap().into(), rustix::pipe::pipe().unwrap().0] {
+        core.keep_lock(&wrong);
+        assert_eq!(core.refusal().0, Code::Lock);
+    }
+    assert!(!is_free());
     core.leave();
     core.attach(&mut rig);
     let given = |core: &mut Core| std::fs::File::from(core.lock.take().expect("the lock comes along")).metadata().unwrap();

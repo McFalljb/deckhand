@@ -42,7 +42,9 @@ impl<T> fmt::Debug for Aside<T> {
 
 /// A descriptor that came over a link. As long as somebody has a copy, it is open.
 #[derive(Clone, Debug)]
-pub struct Token(#[expect(dead_code, reason = "a state's name has it")] pub u8, Rc<()>);
+pub struct Token(pub u8, Rc<()>);
+/// The name of one that can't be a lock.
+pub const NO_FILE: u8 = 0;
 
 impl Token {
     /// How many others there are of it: this one is the test's.
@@ -358,9 +360,13 @@ impl Links for World {
         self.now = self.now.after(self.pause);
         self.windows.contains(&link)
     }
-    fn keep_lock(&mut self, lock: Token) {
+    fn keep_lock(&mut self, lock: Token) -> bool {
         self.touch();
-        self.lock = Some(lock);
+        let is_file = lock.0 != NO_FILE;
+        if is_file {
+            self.lock = Some(lock);
+        }
+        is_file
     }
     fn has_lock(&self) -> bool {
         self.touch();

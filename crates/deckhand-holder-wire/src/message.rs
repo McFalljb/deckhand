@@ -23,7 +23,7 @@ pub enum Code {
     Busy,
     /// Only the attached core may ask that.
     NotAttached,
-    /// The descriptor that should have come along didn't.
+    /// The descriptor that should have come along didn't, or it is no regular file. The lock that was held stays.
     Lock,
     // about one message, or the child it names
     /// It can't be read, or is of a type this holder doesn't know.

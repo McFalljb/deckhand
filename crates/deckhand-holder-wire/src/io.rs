@@ -116,8 +116,9 @@ pub trait Links {
     /// Whether the other end is Deckhand's window, by its code. Asked before a window's wish is heard. It may wait, for
     /// `limits::CHECK_WAIT`; in doubt it isn't.
     fn is_window(&mut self, link: LinkId) -> bool;
-    /// Holds on to what came with a `KEEP_LOCK`, instead of any other.
-    fn keep_lock(&mut self, lock: Self::Descriptor);
+    /// Holds on to what came with a `KEEP_LOCK`, instead of any other. `false`: it is no regular file, so it can't be a lock.
+    /// It is closed, and the one that was held stays.
+    fn keep_lock(&mut self, lock: Self::Descriptor) -> bool;
     fn has_lock(&self) -> bool;
     /// Writes bytes with a copy of the lock at the first one. The caller begins a frame there.
     fn write_link_with_lock(&mut self, link: LinkId, bytes: &[u8]) -> Write;

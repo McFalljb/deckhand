@@ -115,8 +115,9 @@ impl Links for Scripted {
     fn is_window(&mut self, _: LinkId) -> bool {
         false
     }
-    fn keep_lock(&mut self, lock: Rc<u32>) {
+    fn keep_lock(&mut self, lock: Rc<u32>) -> bool {
         self.lock = Some(lock);
+        true
     }
     fn has_lock(&self) -> bool {
         self.lock.is_some()
@@ -333,7 +334,7 @@ impl<Io: HolderIo> Loop<Io> {
                 self.output.drain(..(offset - self.base) as usize);
                 (self.base, self.sent) = (offset, offset);
             }
-            ToHolder::KeepLock => io.keep_lock(descriptor.expect("it was read, so the lock is there")),
+            ToHolder::KeepLock => assert!(io.keep_lock(descriptor.expect("it was read, so the lock is there"))),
             ToHolder::Front { key, ask } => ToCore::FrontIs { key, ask, front: io.front(key, self.program.unwrap()) }.put(&mut self.out).unwrap(),
             ToHolder::Ping { ask } => ToCore::Pong { ask }.put(&mut self.out).unwrap(),
             ToHolder::Upgrade { wire, program } => match io.upgrade(program, wire, &self.state()) {

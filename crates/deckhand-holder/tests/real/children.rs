@@ -55,7 +55,7 @@ fn a_child_is_given_what_was_asked_for_and_nothing_else() {
         });
     });
     let mut core = Core::new(&mut rig);
-    core.keep_lock(&std::fs::File::open(rig.path("data")).unwrap().into());
+    core.keep_lock(&std::fs::File::create(rig.path("data/lock")).unwrap().into());
     for round in 0..2 {
         // one that has a terminal, and pipes, which are nobody else's
         core.start(&mut rig, 10 * round + 9, agent(Role::Terminal(SIZE), &["numbers", "10000"]));

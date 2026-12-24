@@ -167,7 +167,7 @@ fn is_what_it_is_said_to_be(owner: Owner, fd: &OwnedFd, socket: &str) -> Result<
             let address = rustix::net::getsockname(fd).ok().and_then(|a| rustix::net::SocketAddrUnix::try_from(a).ok());
             address.is_some_and(|a| a.path_bytes() == Some(socket.as_bytes()))
         }
-        Owner::Lock => true, // whoever left it knows what it is
+        Owner::Lock => kind == Ok(FileType::RegularFile),
         Owner::Terminal(_) => rustix::pty::ptsname(fd, vec![]).is_ok(),
         Owner::Input(_) | Owner::Output(_) | Owner::Errors(_) => kind == Ok(FileType::Fifo),
     };
@@ -220,8 +220,8 @@ impl LinksIo for World {
     fn is_window(&mut self, _link: LinkId) -> bool {
         false
     }
-    fn keep_lock(&mut self, lock: Sent) {
-        self.links.keep_lock(lock);
+    fn keep_lock(&mut self, lock: Sent) -> bool {
+        self.links.keep_lock(lock)
     }
     fn has_lock(&self) -> bool {
         self.links.lock().is_some()

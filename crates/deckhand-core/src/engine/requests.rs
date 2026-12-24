@@ -7,7 +7,7 @@
 //! the request itself ends it.
 
 use deckhand_protocol::{
-    authority::{AcceptToken, may_answer},
+    authority::{AcceptToken, may_answer, offers},
     caller::Caller,
     command::{
         Command, CommandName, Replied,
@@ -113,6 +113,12 @@ impl Record {
     fn began(asked: &Asked) -> Self {
         Self { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }
     }
+    /// Without its reply, for whoever couldn't ask for that now: they were given less since. That it was done they may know.
+    fn told_to(&self, model: &Model, who: &Caller) -> Self {
+        let may = || offers(who.asker(&Given(model)), self.command);
+        let end = if matches!(self.end, End::Over(Final::Ok(_))) && !may() { End::Untold } else { self.end.clone() };
+        Self { end, ..self.clone() }
+    }
     fn outcome(&self, see: &See<'_>) -> RequestOutcomeReply {
         let untold = || Replied::Untold(self.command.as_str().into());
         match &self.end {
@@ -194,7 +200,7 @@ impl Core {
         let first = live.map(|it| (&it.caller, it.command.name())).or_else(|| record.map(|record| (&record.by, record.command)));
         match first {
             Some(first) if first != (&asked.caller, asked.command.name()) => Known::Over(Refusal::new(ErrorCode::RequestReused, "Another request had this id.").into()),
-            Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.again())),
+            Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.told_to(&self.model, &asked.caller).again())),
             None if own.never_ran(asked.id) => Known::Not,
             None => Known::Over(nobody_knows("It was sent before, and nobody can tell whether it was done.").into()),
         }
@@ -400,7 +406,7 @@ impl Handle for RequestOutcome {
             return Ok(mine(&request.whole.asked.caller, RequestOutcomeReply::Running(NoAnswer {})).into());
         }
         if let Some(record) = own.requests.get(&self.request) {
-            return Ok(mine(&record.by, record.outcome(&cx.see())).into());
+            return Ok(mine(&record.by, record.told_to(cx.model, cx.caller).outcome(&cx.see())).into());
         }
         Ok(if own.never_ran(self.request) { RequestOutcomeReply::NotRun(NoAnswer {}) } else { unknown }.into())
     }

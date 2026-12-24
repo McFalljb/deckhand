@@ -22,7 +22,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
+    By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
     command::Told,
     io::{LinkId, Peer, ProcessId},
     on,
@@ -120,9 +120,15 @@ pub(super) fn who(cx: &Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Op
 
 /// What is known of the run that a hello names.
 struct Back {
-    caller: Caller,
-    /// Of a run that asked something of an earlier core: none. It gets the one of now.
-    epoch: Option<StoreEpoch>,
+    of: By,
+    epoch: StoreEpoch,
+    newest: Option<LinkId>,
+}
+impl Back {
+    /// Or only an earlier core knew it. Then its request ids begin anew, and none of its answers are here.
+    fn is_of_this_core(&self) -> bool {
+        self.newest.is_some()
+    }
 }
 /// Lets somebody in, if they are who they say, and if this run of a client is theirs.
 fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> Result<(), Refusal> {
@@ -130,11 +136,16 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
     let peer = cx.model.engine.links.get(&link).expect("it said this").peer.clone();
     let (caller, token) = who(cx, &peer, hello)?;
     let client = hello.run.map(|run| run.id.0);
-    if back.is_some_and(|back| back.caller != caller && (back.epoch.is_some() || !is_theirs(&caller, &back.caller))) {
-        return exists("Another client has this run.");
-    }
-    if client.and_then(|client| cx.model.engine.link_of(client)).is_some_and(|other| other > link) {
-        return exists("This client has opened another link since.");
+    let of = By { caller: caller.clone(), token };
+    if let Some(back) = back {
+        // (A run is one start of a program, and that has one token. After a start of the core it can have a new one.)
+        let same = if back.is_of_this_core() { back.of == of } else { is_theirs(&caller, &back.of.caller) };
+        if !same {
+            return exists("Another client has this run.");
+        }
+        if back.newest > Some(link) {
+            return exists("This client has opened another link since.");
+        }
     }
     if let (Caller::UserHere {}, Peer::Program { line, .. }) = (&caller, &peer) {
         let this = line.first().ok_or_else(|| Refusal::new(ErrorCode::NotDeckhand, "Nobody can tell which program this is."))?;
@@ -144,7 +155,7 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
     // One window, and one link for each run of a client.
     let is_older = |it: &Link| client.is_some() && it.client == client || caller == (Caller::UserHere {}) && it.caller.as_ref() == Some(&caller);
     let older: Vec<_> = own.links().filter(|(_, it)| is_older(it)).map(|(id, _)| *id).collect();
-    let epoch = back.and_then(|back| back.epoch).unwrap_or_else(|| own.epoch());
+    let epoch = back.filter(|back| back.is_of_this_core()).map_or_else(|| own.epoch(), |back| back.epoch);
     let it = own.links.change(&link).expect("just seen");
     (it.caller, it.token, it.until, it.client, it.epoch) = (Some(caller), token, None, client, epoch);
     if let Kind::Integration(of) = &hello.client {
@@ -215,7 +226,7 @@ impl Core {
             FirstMessage::Hello { protocol, hello } => (protocol, hello),
             FirstMessage::Refuse(refused) => return self.end_link(link, refused.refusal),
         };
-        let back = hello.run.and_then(|run| self.clients.0.get(&run.id.0)).map(|it| Back { caller: it.caller.clone(), epoch: (!it.is_from_before).then_some(it.epoch) });
+        let back = hello.run.and_then(|run| self.clients.0.get(&run.id.0)).map(|it| Back { of: it.of.clone(), epoch: it.epoch, newest: it.newest });
         let unit = self.attempt(None, None, IfNotStored::Owed, |cx| {
             match accept(cx, link, &hello, back.as_ref()) {
                 Ok(()) => cx.tell(News::Came(link)),
@@ -230,21 +241,20 @@ impl Core {
     }
     /// The welcome, and the answers that come again. Which of them needn't be kept any longer.
     fn welcomes(&mut self, link: LinkId, protocol: u16, run: Option<ClientRun>, back: Option<&Back>) -> Vec<RequestId> {
-        let Some((caller, epoch)) = self.model.engine.links.get(&link).and_then(|link| Some((link.caller.clone()?, link.epoch))) else { return vec![] };
+        let Some((of, epoch)) = self.model.engine.links.get(&link).and_then(|link| Some((By { caller: link.caller.clone()?, token: link.token }, link.epoch))) else { return vec![] };
         let (mut again, mut messages, mut gone) = (None, vec![], vec![]);
         if let Some(ClientRun { id, received }) = run {
-            let client = self.clients.0.entry(id.0).or_insert_with(|| Client::new(caller.clone(), epoch));
-            if client.is_from_before {
-                (client.caller, client.epoch, client.is_from_before) = (caller.clone(), epoch, false);
-            }
-            client.until = None;
-            if back.is_some_and(|back| back.epoch.is_some()) {
+            let client = self.clients.0.entry(id.0).or_insert_with(|| Client::new(of.clone(), epoch));
+            // (they stay as they were, unless only an earlier core knew it)
+            (client.of, client.epoch) = (of.clone(), epoch);
+            (client.newest, client.until) = (Some(link), None);
+            if back.is_some_and(Back::is_of_this_core) {
                 let (from, kept) = client.again(received);
                 (again, messages) = (Some(from), kept.cloned().collect());
                 gone = client.drop_until(received);
             }
         }
-        let welcome = self.welcome(protocol, caller, epoch, again);
+        let welcome = self.welcome(protocol, of.caller, epoch, again);
         self.send(link, CoreMessage::Welcome(welcome));
         messages.iter().for_each(|message: &Arc<[u8]>| self.send_bytes(link, message.to_vec()));
         gone
@@ -355,11 +365,12 @@ impl Kept {
 /// One run of a client. It is there from its first hello until `CLIENT_WAIT` after its last link, if it has anything to come
 /// back for.
 pub(super) struct Client {
-    pub caller: Caller,
+    of: By,
     /// Of the store when it came: its ids have it, also if the store began a new one meanwhile.
     pub epoch: StoreEpoch,
-    /// It asked something of an earlier run of the core, and hasn't come back. All that is known of it is in the store.
-    pub is_from_before: bool,
+    /// The one of its links that was opened last, also when that is gone: no older one is let in any more. `None`: it asked
+    /// something of an earlier run of the core, and hasn't come back. All that is known of it is in the store.
+    newest: Option<LinkId>,
     /// Without a link: how long it can still come back.
     pub until: Option<Moment>,
     serial: Count,
@@ -376,11 +387,11 @@ fn after(count: Count) -> Count {
 }
 
 impl Client {
-    pub fn new(caller: Caller, epoch: StoreEpoch) -> Self {
-        Self { caller, epoch, is_from_before: false, until: None, serial: Count::default(), kept: VecDeque::new(), bytes: 0 }
+    fn new(of: By, epoch: StoreEpoch) -> Self {
+        Self { of, epoch, newest: None, until: None, serial: Count::default(), kept: VecDeque::new(), bytes: 0 }
     }
     pub fn from_before(caller: Caller, epoch: StoreEpoch, until: Moment) -> Self {
-        Self { is_from_before: true, until: Some(until), ..Self::new(caller, epoch) }
+        Self { until: Some(until), ..Self::new(By { caller, token: None }, epoch) }
     }
     /// The next answer's number.
     pub fn next(&mut self) -> Count {
@@ -432,7 +443,7 @@ pub(super) mod tests {
 
     #[test]
     pub fn the_oldest_answers_go_when_all_are_too_large() {
-        let mut client = Client::new(Caller::Script {}, StoreEpoch(1));
+        let mut client = Client::new(By { caller: Caller::Script {}, token: None }, StoreEpoch(1));
         let id = |seq: u64| RequestId { epoch: StoreEpoch(1), client: 1, seq: seq.into() };
         for seq in 1..=3 {
             client.next();
@@ -448,7 +459,7 @@ pub(super) mod tests {
     /// `pending` and the end of a request are two answers. Whoever has only the first needs the record still.
     #[test]
     fn a_request_is_let_go_with_its_last_answer() {
-        let mut client = Client::new(Caller::Script {}, StoreEpoch(1));
+        let mut client = Client::new(By { caller: Caller::Script {}, token: None }, StoreEpoch(1));
         let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
         for _ in 0..2 {
             client.next();

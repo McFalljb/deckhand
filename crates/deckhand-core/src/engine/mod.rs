@@ -132,7 +132,8 @@ pub struct Setup {
 #[derive(Debug)]
 pub struct Broken;
 
-/// Somebody at a link, who tells something.
+/// Somebody at a link, who tells something, and whose run of a client it is.
+#[derive(Debug, Clone, PartialEq)]
 struct By {
     caller: Caller,
     token: Option<Sha256>,

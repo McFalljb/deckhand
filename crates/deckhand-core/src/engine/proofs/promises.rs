@@ -7,6 +7,7 @@ use std::{
 };
 
 use deckhand_protocol::{
+    command::Replied,
     frame::Channel,
     hello::{Again, BrowserHello, Client as Kind, ClientRun, Hello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::ClientId,
@@ -25,18 +26,22 @@ use super::{
 
 // ---- 1. a link is of one run
 
+/// Over the nth link of those on which it can be.
 #[derive(Debug, Clone, Copy)]
 enum Does {
     Opens,
-    /// With how many answers it says to have. So two tabs of a browser, one made from the other, take each other for nobody.
-    Hello(usize, u32),
+    /// With how many answers it says to have, and as which of two scripts. Both are the same caller, and each has a token of
+    /// its own.
+    Hello(usize, u32, usize),
     Sends(usize),
     Ends(usize),
 }
 fn steps() -> impl Strategy<Value = Vec<Does>> {
     let which = 0..4_usize;
-    let hello = (which.clone(), 0..5_u32).prop_map(|(link, received)| Does::Hello(link, received));
-    proptest::collection::vec(prop_oneof![2 => Just(Does::Opens), 3 => hello, 4 => which.clone().prop_map(Does::Sends), 1 => which.prop_map(Does::Ends)], 1..20)
+    let who = prop_oneof![5 => Just(0_usize), 1 => Just(1)];
+    let received = prop_oneof![2 => Just(0), 1 => 0..5_u32];
+    let hello = (which.clone(), received, who).prop_map(|(link, received, who)| Does::Hello(link, received, who));
+    proptest::collection::vec(prop_oneof![2 => Just(Does::Opens), 3 => hello, 4 => which.clone().prop_map(Does::Sends), 2 => which.prop_map(Does::Ends)], 1..24)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,71 +53,142 @@ enum Is {
     /// By the client.
     Closed,
 }
+/// What the core has to know of a run, for as long as there is anything to come back for.
+struct Known {
+    who: usize,
+    newest: usize,
+    /// How many answers it has given, and how many arrived.
+    answers: (u32, u32),
+}
 
+fn the_last_has_it(steps: impl IntoIterator<Item = Does>) -> Result<(), TestCaseError> {
+    let mut desk = Desk::new();
+    let scripts = [1, 2].map(|_| desk.program(Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere }));
+    let (epoch, run) = (scripts[0].epoch, 7);
+    let mut known: Option<Known> = None;
+    let mut links: Vec<(LinkId, Is)> = vec![];
+    let mut hellos = vec![];
+    // (what was sent, over which link, and whether that had the run)
+    let mut sent = BTreeMap::new();
+    for (seq, step) in (1_u64..).zip(steps) {
+        let (which, can): (usize, fn(Is) -> bool) = match step {
+            Does::Opens => (0, |_| false),
+            Does::Hello(n, ..) => (n, |is| is == Is::Silent),
+            Does::Sends(n) => (n, |is| matches!(is, Is::Let | Is::Ended)),
+            Does::Ends(n) => (n, |is| is != Is::Closed),
+        };
+        let on: Vec<_> = (0..links.len()).filter(|n| can(links[*n].1)).collect();
+        let on = on.get(which % on.len().max(1)).copied();
+        match (step, on) {
+            (Does::Opens, _) if links.len() < 4 => links.push((desk.connects(&scripts[0].end().0), Is::Silent)),
+            (Does::Hello(_, received, who), Some(n)) => {
+                desk.says_hello(links[n].0, &scripts[who].end().1, Some(ClientRun { id: ClientId(run), received: received.into() }));
+                hellos.push(links[n].0);
+                if known.as_ref().is_some_and(|it| it.newest > n || it.who != who) {
+                    links[n].1 = Is::Ended;
+                    continue;
+                }
+                let it = known.get_or_insert(Known { who, newest: n, answers: (0, 0) });
+                (it.newest, it.answers.1) = (n, it.answers.1.max(received.min(it.answers.0)));
+                links.iter_mut().filter(|(_, is)| *is == Is::Let).for_each(|(_, is)| *is = Is::Ended);
+                links[n].1 = Is::Let;
+            }
+            (Does::Sends(_), Some(n)) => {
+                let id = RequestId { epoch, client: run, seq: seq.into() };
+                let command = a_script(&format!("set {seq} 1"));
+                desk.turn(Event::Said { link: links[n].0, bytes: write(&ClientMessage::Command(Request { id, command })) });
+                let has_run = links[n].1 == Is::Let;
+                prop_assert_eq!(row(&desk, &seq.to_string()).is_some(), has_run, "command {} on link {}", seq, n);
+                sent.insert(id, (links[n].0, has_run));
+                known.iter_mut().filter(|_| has_run).for_each(|it| it.answers.0 += 1);
+            }
+            (Does::Ends(_), Some(n)) => {
+                desk.turn(Event::Closed { link: links[n].0, by_them: false });
+                if links[n].1 == Is::Let {
+                    known.take_if(|it| it.answers.0 == it.answers.1);
+                }
+                if links[n].1 != Is::Ended {
+                    links[n].1 = Is::Closed;
+                }
+            }
+            _ => {}
+        }
+    }
+    for (link, is) in links {
+        let mut said = desk.reads(link);
+        if is == Is::Ended {
+            let last = said.pop();
+            let why = if let Some(CoreMessage::Refused(it)) = &last { Some(it.refusal.code()) } else { None };
+            prop_assert_eq!(why, Some(ErrorCode::AlreadyExists), "the last on {:?} is {:?}", link, last);
+        }
+        let mut answered = vec![];
+        for message in said {
+            match message {
+                CoreMessage::Result(it) => {
+                    let is_done = matches!(it.result, Said::Final(Finally { answer: Final::Ok(_) }));
+                    // (on the next that says hello it can come again)
+                    let nth = |link| hellos.iter().position(|it| *it == link);
+                    prop_assert!(is_done && sent.get(&it.id).is_some_and(|(over, _)| nth(*over) <= nth(link)), "{:?} on {:?}", it.id, link);
+                    answered.push(it.id);
+                }
+                CoreMessage::Welcome(_) => {}
+                other => prop_assert!(false, "{:?}", other),
+            }
+        }
+        // Each command that it sent while it had the run is answered on it, before its last word.
+        let its: Vec<_> = sent.iter().filter(|(_, (over, has_run))| *has_run && *over == link).map(|(id, _)| *id).collect();
+        prop_assert!(its.iter().all(|id| answered.contains(id)), "{:?} wants {:?}, and has {:?}", link, its, answered);
+    }
+    Ok(())
+}
 proptest! {
-    /// Whatever comes late, over whichever link: the one that was opened last has the run, and every command on it is done.
-    /// Nothing that another sent before its end is lost, and nothing is done that it sends after.
+    /// Whatever comes late, over whichever link, and also if the newer one is gone by then: the one that was opened last has
+    /// the run, and every command on it is done. Nothing that another sent before its end is lost, and nothing is done that it
+    /// sends after. Whoever has another token gets nothing of it.
     #[test]
     fn a_run_has_the_link_that_was_opened_last(steps in steps()) {
-        let mut desk = Desk::new();
-        let browser = desk.browser();
-        let ((peer, kind), epoch, run) = (browser.end(), browser.epoch, 7);
-        let mut links: Vec<(LinkId, Is)> = vec![];
-        let mut hellos = vec![];
-        // (what was sent, over which link, and whether that had the run)
-        let mut sent = BTreeMap::new();
-        for (seq, step) in (1_u64..).zip(steps) {
-            match step {
-                Does::Opens if links.len() < 4 => links.push((desk.connects(&peer), Is::Silent)),
-                Does::Hello(n, received) if links.get(n).is_some_and(|(_, is)| *is == Is::Silent) => {
-                    desk.says_hello(links[n].0, &kind, Some(ClientRun { id: ClientId(run), received: received.into() }));
-                    hellos.push(links[n].0);
-                    let is_late = links[n + 1..].iter().any(|(_, is)| *is == Is::Let);
-                    links.iter_mut().filter(|(_, is)| !is_late && *is == Is::Let).for_each(|(_, is)| *is = Is::Ended);
-                    links[n].1 = if is_late { Is::Ended } else { Is::Let };
-                }
-                Does::Sends(n) if links.get(n).is_some_and(|(_, is)| matches!(is, Is::Let | Is::Ended)) => {
-                    let id = RequestId { epoch, client: run, seq: seq.into() };
-                    let command = a_script(&format!("set {seq} 1"));
-                    desk.turn(Event::Said { link: links[n].0, bytes: write(&ClientMessage::Command(Request { id, command })) });
-                    let has_run = links[n].1 == Is::Let;
-                    prop_assert_eq!(row(&desk, &seq.to_string()).is_some(), has_run, "command {} on link {}", seq, n);
-                    sent.insert(id, (links[n].0, has_run));
-                }
-                Does::Ends(n) if links.get(n).is_some_and(|(_, is)| *is != Is::Closed) => {
-                    desk.turn(Event::Closed { link: links[n].0, by_them: false });
-                    if links[n].1 != Is::Ended {
-                        links[n].1 = Is::Closed;
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (link, is) in links {
-            let mut said = desk.reads(link);
-            if is == Is::Ended {
-                let last = said.pop();
-                let why = if let Some(CoreMessage::Refused(it)) = &last { Some(it.refusal.code()) } else { None };
-                prop_assert_eq!(why, Some(ErrorCode::AlreadyExists), "the last on {:?} is {:?}", link, last);
-            }
-            let mut answered = vec![];
-            for message in said {
-                match message {
-                    CoreMessage::Result(it) => {
-                        let is_done = matches!(it.result, Said::Final(Finally { answer: Final::Ok(_) }));
-                        // (on the next that says hello it can come again, also if that was opened before)
-                        let nth = |link| hellos.iter().position(|it| *it == link);
-                        prop_assert!(is_done && sent.get(&it.id).is_some_and(|(over, _)| nth(*over) <= nth(link)), "{:?} on {:?}", it.id, link);
-                        answered.push(it.id);
-                    }
-                    CoreMessage::Welcome(_) => {}
-                    other => prop_assert!(false, "{:?}", other),
-                }
-            }
-            // Each command that it sent while it had the run is answered on it, before its last word.
-            let its: Vec<_> = sent.iter().filter(|(_, (over, has_run))| *has_run && *over == link).map(|(id, _)| *id).collect();
-            prop_assert!(its.iter().all(|id| answered.contains(id)), "{:?} wants {:?}, and has {:?}", link, its, answered);
-        }
+        the_last_has_it(steps)?;
+    }
+}
+/// The newer link has come, asked something and gone, and only then the hello of the older one arrives.
+#[test]
+fn an_older_link_doesnt_get_the_run_when_the_newer_one_is_gone() {
+    the_last_has_it([Does::Opens, Does::Opens, Does::Hello(1, 0, 0), Does::Sends(0), Does::Ends(1), Does::Hello(0, 0, 0)]).unwrap();
+}
+/// After a start of the core a run goes on for the same caller, also with a new token. A plugin that was given less since isn't
+/// told what it couldn't ask for now, neither by asking what became of a request nor by sending it again: it hears that it was
+/// done. An agent that was resumed is told all.
+#[test]
+fn a_reply_is_told_later_only_to_whoever_may_ask_for_it_now() {
+    let package = Sha256([5; 32]);
+    let plugin = |may: &[PluginCapability], token: &str| Who::Plugin("notes".parse().unwrap(), package, may.into(), Secret::new(token));
+    let agent = |token: &str| Who::Agent(AgentId::here(1), Level::Free, Secret::new(token));
+    let shows = serde_json::json!({ "tabs": {} });
+    let nothing = serde_json::json!({ "projects": [], "sessions": [], "tabs": [], "agents": [], "asks": [], "machines": [] });
+    let done = move |of: CommandName| Then::Done(stand_in::Done::read(of, nothing.clone(), BTreeMap::new()).unwrap());
+    let mut desks = Desks::of(move |_, _, it| stand_in::Does { shows: Shows::read(shows.as_object().unwrap()).unwrap(), then: done(it.name()) });
+    let command: Command = serde_json::from_str(r#"{"type":"state.get"}"#).unwrap();
+    for (before, now, is_told) in [
+        (plugin(&[PluginCapability::ReadState], "p"), plugin(&[PluginCapability::ReadState], "p"), true),
+        (plugin(&[PluginCapability::ReadState], "p"), plugin(&[], "p"), false),
+        (agent("a"), agent("b"), true),
+    ] {
+        let mut first = desks.comes(&before);
+        let said = desks.asks(&mut first, command.clone());
+        let Said::Final(Finally { answer: Final::Ok(_) }) = &said else { panic!("{said:?}") };
+        let id = RequestId { epoch: first.welcome.store_epoch, client: first.run, seq: first.seq.into() };
+        // (nobody but whoever has this very token goes on with the run, until the core is started anew)
+        desks.core.restart(true, None);
+        desks.core.out();
+        let mut again = desks.goes_on(&first, &now);
+        let Said::Final(Finally { answer }) = desks.asks(&mut again, RequestOutcome { request: id }.into()) else { panic!() };
+        let RequestOutcomeReply::Done(it) = answer.read::<RequestOutcome>().unwrap() else { panic!("{now:?}") };
+        assert_eq!(matches!(&*it.answer, Replied::StateGet(_)), is_told, "{:?} for {now:?}", it.answer);
+        let twice = desks.says(again.link, write(&ClientMessage::Command(Request { id, command: command.clone() })));
+        let [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] = &twice[..] else { panic!("{twice:?}") };
+        let code = if let Final::Refused(it) = answer { Some(it.refusal.code()) } else { None };
+        assert_eq!(code, (!is_told).then_some(ErrorCode::AlreadyDone), "{now:?}");
+        desks.core.close(again.link, true).unwrap();
     }
 }
 
@@ -546,11 +622,13 @@ fn the_welcome_and_what_comes_again_are_the_first() {
 /// Everybody at a stand-in core. Each reads at once all that comes.
 struct Desks {
     core: StandIn,
+    links: u64,
     said: BTreeMap<LinkId, Vec<CoreMessage>>,
 }
 struct Visitor {
     who: Who,
     link: LinkId,
+    run: u64,
     welcome: Welcome,
     seq: u64,
     views: Replica,
@@ -558,11 +636,21 @@ struct Visitor {
 impl Desks {
     /// Every command does nothing but say so.
     fn new() -> Self {
-        let asks = |_, _: &Caller, _: &Command| stand_in::Does { shows: Shows::default(), then: Then::Refused(Refusal::new(ErrorCode::Busy, "It was done.")) };
-        Self { core: StandIn::new(None, None, Box::new(asks)).unwrap(), said: BTreeMap::new() }
+        Self::of(|_, _, _| stand_in::Does { shows: Shows::default(), then: Then::Refused(Refusal::new(ErrorCode::Busy, "It was done.")) })
+    }
+    fn of(does: impl FnMut(RequestId, &Caller, &Command) -> stand_in::Does + 'static) -> Self {
+        Self { core: StandIn::new(None, None, Box::new(does)).unwrap(), links: 0, said: BTreeMap::new() }
     }
     fn comes(&mut self, who: &Who) -> Visitor {
-        let link = LinkId(self.said.len() as u64 + 1);
+        self.says_hello(who, None)
+    }
+    /// The same run of a client on a new link.
+    fn goes_on(&mut self, before: &Visitor, who: &Who) -> Visitor {
+        Visitor { seq: before.seq, ..self.says_hello(who, Some(before.run)) }
+    }
+    fn says_hello(&mut self, who: &Who, run: Option<u64>) -> Visitor {
+        self.links += 1;
+        let link = LinkId(self.links);
         self.core.open(link, who.clone()).unwrap();
         let client = match who {
             Who::Browser(_, key) => Kind::Browser(BrowserHello { key: key.clone().unwrap() }),
@@ -570,9 +658,10 @@ impl Desks {
             Who::Agent(_, _, token) | Who::Script(token) => Kind::Program(ProgramHello { token: token.clone() }),
             Who::Plugin(_, package, _, token) => Kind::Plugin(PluginHello { token: token.clone(), package: *package }),
         };
-        let run = ClientRun { id: ClientId(link.0), received: Count::default() };
-        let [CoreMessage::Welcome(welcome)] = &self.says(link, write_hello(&Hello { protocol: PROTOCOL, client, version: None, run: Some(run) }))[..] else { panic!() };
-        Visitor { who: who.clone(), link, welcome: welcome.clone(), seq: 0, views: Replica::default() }
+        let run = run.unwrap_or(link.0);
+        let its = ClientRun { id: ClientId(run), received: Count::default() };
+        let [CoreMessage::Welcome(welcome)] = &self.says(link, write_hello(&Hello { protocol: PROTOCOL, client, version: None, run: Some(its) }))[..] else { panic!() };
+        Visitor { who: who.clone(), link, run, welcome: welcome.clone(), seq: 0, views: Replica::default() }
     }
     fn says(&mut self, link: LinkId, bytes: Vec<u8>) -> Vec<CoreMessage> {
         self.core.say(link, bytes).unwrap();
@@ -589,7 +678,7 @@ impl Desks {
     /// Its views are taken in, and nothing else comes but the answer.
     fn asks(&mut self, of: &mut Visitor, command: Command) -> Said {
         of.seq += 1;
-        let id = RequestId { epoch: of.welcome.store_epoch, client: of.link.0, seq: of.seq.into() };
+        let id = RequestId { epoch: of.welcome.store_epoch, client: of.run, seq: of.seq.into() };
         let said = self.says(of.link, write(&ClientMessage::Command(Request { id, command })));
         let mut answers: Vec<_> = said.into_iter().filter_map(|it| if let CoreMessage::Result(it) = sees(of, it)? { Some(it.result) } else { None }).collect();
         assert_eq!(answers.len(), 1, "{answers:?}");

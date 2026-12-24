@@ -36,25 +36,39 @@ enum Knock {
 }
 
 fn knock(proof: &NotForked, path: &Path) -> Result<Knock, String> {
-    let socket = match sock::connect(path) {
-        Ok(socket) => socket,
-        // (macOS says the same of one that has too much to do. Then another one is started, and finds it)
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(Knock::Nobody),
-        Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(format!("whoever listens on {} lets nobody in any more: it hangs", path.display())),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+    let begin = Instant::now();
+    loop {
+        // (whoever has ended refuses the next one, and whoever is there is seen soon)
+        let socket = match sock::connect(path) {
+            Ok(socket) => socket,
+            // (macOS says the same of one that has too much to do. Then another one is started, and finds it)
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(Knock::Nobody),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(format!("whoever listens on {} lets nobody in any more: it hangs", path.display())),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if let Some(who) = who_is(proof, path, socket) {
+            return Ok(who);
+        }
+        if begin.elapsed() > Duration::from_secs(1) {
+            return Err(format!("whoever listens on {} hangs up at once, so nobody can say who it is", path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// `None`: they have hung up, and macOS doesn't know any more who that was. (Linux does.)
+fn who_is(proof: &NotForked, path: &Path, socket: OwnedFd) -> Option<Knock> {
     let (peer, token) = peer_read_token(socket.as_raw_fd());
     let decision = match peer_allowed(own_uid(), peer) {
         Decision::Allow => check_peer(proof, &token, CORE_IDS).0,
-        // it has ended since
-        Decision::NoPeer => return Ok(Knock::Nobody),
+        Decision::NoPeer => return None,
         other => other,
     };
     if decision != Decision::Allow {
-        return Ok(Knock::Stranger(format!("process {} listens on {}, and isn't Deckhand's ({})", peer.pid, path.display(), decision.odin_name())));
+        return Some(Knock::Stranger(format!("process {} listens on {}, and isn't Deckhand's ({})", peer.pid, path.display(), decision.odin_name())));
     }
-    let Some(pid) = Pid::from_raw(peer.pid) else { return Ok(Knock::Nobody) };
-    Ok(process::born(pid).map_or(Knock::Nobody, |born| Knock::Found(Found { pid, born, token, socket })))
+    let Some(pid) = Pid::from_raw(peer.pid) else { return Some(Knock::Nobody) };
+    Some(process::born(pid).map_or(Knock::Nobody, |born| Knock::Found(Found { pid, born, token, socket })))
 }
 
 /// The core that listens in this folder, if there is one. That it listens is all that is asked.
@@ -162,6 +176,20 @@ mod tests {
         let _ = child.kill();
         child.wait().unwrap();
         assert_eq!((gone, still_runs, ended), (Ok(()), true, Ok(())));
+    }
+
+    #[test]
+    fn somebody_who_hangs_up_at_once_is_there_all_the_same() {
+        let only_ours = std::os::unix::fs::PermissionsExt::from_mode(0o700); // whatever the umask is
+        let folder = tempfile::Builder::new().prefix("dh").permissions(only_ours).tempdir_in("/tmp").unwrap();
+        let path = folder.path().join("a.sock");
+        let listener = sock::listen(&path).unwrap();
+        let proof = NotForked::proof().unwrap();
+        let socket = sock::connect(&path).unwrap();
+        drop(sock::accept(&listener).unwrap());
+        assert!(!matches!(who_is(&proof, &path, socket), Some(Knock::Nobody)));
+        drop(listener);
+        assert!(matches!(knock(&proof, &path), Ok(Knock::Nobody)), "and nobody is there when nobody listens");
     }
 
     /// No descriptor is left to ask the kernel with, so nobody can tell whose number it is.

@@ -654,6 +654,29 @@ fn a_guide_tells_each_reader_what_they_may_use() {
     assert!(shown_to > 400 && hidden_from > 150);
 }
 
+/// A section goes as a whole, so whoever writes a guide could hide with it what somebody needs. Of the agents that there are,
+/// nobody loses a command that they may use.
+#[test]
+fn no_guide_hides_what_its_reader_may_use() {
+    let (mut told, mut hidden) = (0, BTreeSet::new());
+    for (who, _, rights) in each_agent() {
+        for (group, whole) in GUIDES {
+            let may = |named: Named| if let Named::Command(command) = named { offers(Asker::Agent(&rights), command) } else { true };
+            let guide = guide(group, may).unwrap_or_default();
+            // (whoever can't ask an agent something has no question to take back)
+            let for_them = |own: &Named| may(*own) && (*own != Named::Command(AgentMailCancel) || may(Named::Command(AgentSend)));
+            for own in in_group(group).filter(for_them) {
+                let named = |text: &str| names::pieces(text).iter().any(|piece| matches!(piece, names::Piece::Names(names::Names::Named(named) | names::Names::Line(named, _)) if *named == own));
+                if named(whole) && !guide.contains(&names::line(own, "")) {
+                    hidden.insert(format!("{who}: {}", names::line(own, "")));
+                }
+                told += 1;
+            }
+        }
+    }
+    assert!(hidden.is_empty() && told > 1000, "{told}, {} hidden: {hidden:#?}", hidden.len());
+}
+
 /// A guide says it to whoever has everything, and all of it.
 #[test]
 fn whoever_has_everything_is_told_the_whole_guide() {

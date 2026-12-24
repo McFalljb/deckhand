@@ -599,6 +599,24 @@ jobs:
       - uses: ./.github/actions/setup
         if: steps.lanes.outputs.native == 'true'
         with: { cef: "${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef }}", web: "true", rust: "true" }
+      # what Odin compiled, for a commit that changes none of it: build.sh goes by the contents of all that a
+      # program is made of (scripts/odin_build.py) and builds it again whatever this key says
+      - name: Cache the core, the CLI, the mod host and the stand-in
+        if: steps.lanes.outputs.native == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/deckhand-core
+            build/deckhand-core-serve
+            build/deckhand-cli
+            build/deckhand-mod-host
+            build/fake-app
+            build/deckhand-core.stamp
+            build/deckhand-core-serve.stamp
+            build/deckhand-cli.stamp
+            build/deckhand-mod-host.stamp
+            build/fake-app.stamp
+          key: odin-programs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ODIN_VERSION }}-${{ hashFiles('src/**', 'tools/**', 'tests/fake-app/**', 'build.sh', 'scripts/**', 'docs/GUIDE.md', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/quickjs-ng/**', 'web/src/**', 'web/tools/**', 'web/build.mjs', 'web/package*.json', 'web/index.html', 'web/public/**', 'window/defaults/themes/*.json') }}
       - name: Build (debug, with CEF but on a pull request that touches no browser file) and scene stand-in
         if: steps.lanes.outputs.native == 'true'
         env:

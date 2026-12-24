@@ -43,8 +43,8 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
 }
 /// A step of what nobody asked for: `Cx::begin`.
 pub trait Unasked: Step {
-    /// Whether it is still wanted, once it has waited for its place. If not, it never starts. (For a request, its `about` is
-    /// asked instead.)
+    /// Whether it is still wanted, asked just before it leaves: at once, or when it gets its place. If not, it never starts.
+    /// (For a request, its `about` is asked instead.)
     fn still(&self, cx: &Cx<'_>) -> bool;
 }
 

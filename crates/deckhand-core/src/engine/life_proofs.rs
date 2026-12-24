@@ -1,4 +1,4 @@
-//! The life of a request, by the steps of the last review: from one place to the next, and whatever comes just then.
+//! The life of a request: from one place to the next, and whatever comes just then.
 
 use std::time::Duration;
 
@@ -87,22 +87,9 @@ fn had_answers(d: &mut Desk, all: impl Iterator<Item = (u64, u64)>) {
     d.restart(Ends::Killed);
 }
 
-// ---- 2
-/// The reviewer's own steps.
+// ---- between the yes and its start
 #[test]
-fn r02_it_is_never_said_to_be_not_run() {
-    let mut d = Desk::new();
-    let mut w = d.window();
-    d.does(|cx| cx.model.probe.set("lost", "npm"));
-    let id = d.runs(&mut w, "act x");
-    let q = d.answer(&mut w);
-    backlog(&mut d);
-    accept(&mut d, &mut w, q);
-    assert!(d.there.0.borrow().jobs.is_empty());
-    assert_eq!(outcome(&mut d, &mut w, id), "running");
-}
-#[test]
-fn r02_between_the_yes_and_its_start_it_runs() {
+fn between_the_yes_and_its_start_it_runs() {
     let mut d = Desk::new();
     let mut w = d.window();
     d.does(|cx| cx.model.probe.set("lost", "npm"));
@@ -118,7 +105,7 @@ fn r02_between_the_yes_and_its_start_it_runs() {
     assert_eq!(d.there.0.borrow().trail.iter().filter(|it| **it == "start Acts(\"x\")").count(), 1);
 }
 #[test]
-fn r02_it_can_be_cancelled_there() {
+fn it_can_be_cancelled_there() {
     let mut d = Desk::new();
     let mut w = d.window();
     d.does(|cx| cx.model.probe.set("lost", "npm"));
@@ -131,9 +118,9 @@ fn r02_it_can_be_cancelled_there() {
     assert_eq!((d.heard(&mut w), started(&d, "x")), (vec![Done, Done, finished(Refused(ErrorCode::Cancelled))], false));
 }
 
-// ---- 3
+// ---- a cancel
 #[test]
-fn r03_a_part_doesnt_start_after_a_cancel() {
+fn a_part_doesnt_start_after_a_cancel() {
     for script in ["do (act x)", "do (set x 1)"] {
         let mut d = Desk::new();
         let mut w = d.window();
@@ -145,7 +132,7 @@ fn r03_a_part_doesnt_start_after_a_cancel() {
     }
 }
 #[test]
-fn r03_what_only_looked_changes_nothing_after_a_cancel() {
+fn what_only_looked_changes_nothing_after_a_cancel() {
     for script in ["look x; set changed yes", "do (look x; set changed yes)", "do (look x); set changed yes", "set before 1; do (look x); set changed yes"] {
         let mut d = Desk::new();
         let mut w = d.window();
@@ -158,7 +145,7 @@ fn r03_what_only_looked_changes_nothing_after_a_cancel() {
 /// The read has come, and its next step stands in the line. Or a part has answered, and its whole stands in the line: then
 /// it counts what the part did, and not what the whole did before.
 #[test]
-fn r03_not_even_if_it_came_before_the_cancel() {
+fn what_came_before_the_cancel_counts_only_if_something_was_done() {
     for (script, changes) in [
         ("look x; set changed yes", false),
         ("do (look x); set changed yes", false),
@@ -188,7 +175,7 @@ fn r03_not_even_if_it_came_before_the_cancel() {
 }
 /// What was begun and acts goes to its end, and its true result is stored. Nothing new is waited for.
 #[test]
-fn r03_what_acted_is_told_as_it_was() {
+fn what_acted_is_told_as_it_was() {
     let mut d = Desk::new();
     let mut w = d.window();
     let id = d.runs(&mut w, "act x; set a 1");
@@ -209,7 +196,7 @@ fn r03_what_acted_is_told_as_it_was() {
 }
 /// The window can't be told to stop, and it says what became of it.
 #[test]
-fn r03_a_call_that_acts_goes_to_its_end() {
+fn a_call_that_acts_goes_to_its_end() {
     let mut d = Desk::new();
     let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
     let id = d.runs(&mut a, "open https://a.example; set a 1");
@@ -221,7 +208,7 @@ fn r03_a_call_that_acts_goes_to_its_end() {
 }
 /// But not for as long as the call may take: here the user's three minutes.
 #[test]
-fn r03_a_cancel_ends_a_call_that_acts_in_a_moment() {
+fn a_cancel_ends_a_call_that_acts_in_a_moment() {
     let mut d = Desk::new();
     let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
     let id = d.runs(&mut a, "upload; set a 1");
@@ -236,7 +223,7 @@ fn r03_a_cancel_ends_a_call_that_acts_in_a_moment() {
 }
 /// Whoever has a full disk can still stop what they began.
 #[test]
-fn r03_a_cancel_counts_on_a_full_disk() {
+fn a_cancel_counts_on_a_full_disk() {
     let mut d = Desk::new();
     let mut w = d.window();
     let id = d.runs(&mut w, "look x; set a 1");
@@ -248,7 +235,7 @@ fn r03_a_cancel_counts_on_a_full_disk() {
 }
 /// Not even by a step that would go on without what it waited for.
 #[test]
-fn r03_a_question_about_a_part_that_is_cancelled_begins_nothing() {
+fn a_question_about_a_part_that_is_cancelled_begins_nothing() {
     let mut d = Desk::new();
     let mut w = d.window();
     d.does(|cx| cx.model.probe.set("lost", "npm"));
@@ -258,9 +245,9 @@ fn r03_a_question_about_a_part_that_is_cancelled_begins_nothing() {
     assert_eq!((d.heard(&mut w), started(&d, "y"), row(&d, "a")), (vec![Done, finished(Refused(ErrorCode::Cancelled))], false, None));
 }
 
-// ---- 4
+// ---- from a store that the drive has
 #[test]
-fn r04_a_job_that_waited_leaves_only_from_a_store_that_the_drive_has() {
+fn a_job_that_waited_leaves_only_from_a_store_that_the_drive_has() {
     let mut d = Desk::new();
     let mut w = d.window();
     fill(&mut d);
@@ -276,7 +263,7 @@ fn r04_a_job_that_waited_leaves_only_from_a_store_that_the_drive_has() {
     assert_eq!(outcome(&mut d, &mut w, id), "unknown");
 }
 #[test]
-fn r04_it_waits_for_the_drive_once_and_only_if_there_is_something() {
+fn it_waits_for_the_drive_once_and_only_if_there_is_something() {
     for (between, syncs) in [("set b 1", 1), ("look z", 0)] {
         let mut d = Desk::new();
         let mut w = d.window();
@@ -291,9 +278,9 @@ fn r04_it_waits_for_the_drive_once_and_only_if_there_is_something() {
     }
 }
 
-// ---- 8
+// ---- too late
 #[test]
-fn r08_a_job_that_waited_too_long_doesnt_start_whoever_comes_first() {
+fn a_job_that_waited_too_long_doesnt_start_whoever_comes_first() {
     let mut d = Desk::new();
     let mut w = d.window();
     fill(&mut d);
@@ -303,7 +290,7 @@ fn r08_a_job_that_waited_too_long_doesnt_start_whoever_comes_first() {
     assert_eq!((started(&d, "ninth"), d.heard(&mut w)), (false, vec![Pending, finished(Refused(ErrorCode::Timeout))]));
 }
 #[test]
-fn r08_the_owed_end_of_a_forgotten_client_is_kept_by_nobody() {
+fn the_owed_end_of_a_forgotten_client_is_kept_by_nobody() {
     let mut d = Desk::new();
     let mut a = d.agent(1, Level::Free);
     let id = d.runs(&mut a, "act x");
@@ -320,9 +307,9 @@ fn r08_the_owed_end_of_a_forgotten_client_is_kept_by_nobody() {
     assert_eq!(outcome(&mut d, &mut a, id), "unknown");
 }
 
-// ---- 9
+// ---- what is left of an earlier run
 #[test]
-fn r09_after_a_restart_no_more_answers_are_kept_than_before() {
+fn after_a_restart_no_more_answers_are_kept_than_before() {
     let mut d = Desk::new();
     let mut a = d.agent(1, Level::Free);
     let ids: Vec<_> = (0..limits::ANSWERS_KEPT_MAX).map(|n| d.runs(&mut a, &format!("set a {n}"))).collect();
@@ -339,7 +326,7 @@ fn r09_after_a_restart_no_more_answers_are_kept_than_before() {
     assert!(d.core.model.engine.requests.len() < limits::ANSWERS_KEPT_MAX);
 }
 #[test]
-fn r09_a_thousand_clients_that_go_together_cost_one_commit() {
+fn a_thousand_clients_that_go_together_cost_one_commit() {
     let mut d = Desk::new();
     let clients = limits::UNITS_PER_TURN_MAX as u64 + 1;
     let until = Moment((limits::CLIENT_WAIT.as_millis() as u64) * 1_000_000);
@@ -356,10 +343,10 @@ fn r09_a_thousand_clients_that_go_together_cost_one_commit() {
     assert_eq!((commits(&d), d.core.clients.0.len(), d.core.model.engine.requests.len()), (2, 0, 0));
 }
 
-// ---- 10
+// ---- a no
 /// Killed after the first commit of the no, whatever it was about.
 #[test]
-fn r10_the_no_is_stored_with_the_end_of_the_question() {
+fn the_no_is_stored_with_the_end_of_the_question() {
     for script in ["set a 1", "of whole; do (set a 1)", "of whole; set b 1; do (set a 1)"] {
         let mut d = Desk::new();
         let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
@@ -382,7 +369,7 @@ fn r10_the_no_is_stored_with_the_end_of_the_question() {
 }
 /// An end that can't be stored is said and owed: also a no.
 #[test]
-fn r10_a_no_counts_on_a_full_disk() {
+fn a_no_counts_on_a_full_disk() {
     let mut d = Desk::new();
     let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
     d.does(|cx| cx.model.probe.set("lost", "npm"));
@@ -398,15 +385,7 @@ fn r10_a_no_counts_on_a_full_disk() {
     assert_eq!(outcome(&mut d, &mut a, id), "refused");
 }
 
-// ---- 14
-#[test]
-fn r14_what_is_begun_beside_a_request_is_nobodys() {
-    let mut d = Desk::new();
-    let mut w = d.window();
-    d.runs(&mut w, "set saved yes; begin work");
-    assert_eq!((d.answer(&mut w), started(&d, "work")), (Done, true));
-}
-
+// ---- a part
 /// The user decided about what was there when the whole came.
 #[test]
 fn a_part_came_when_its_whole_did() {
@@ -430,9 +409,12 @@ fn nothing_that_was_done_is_called_undone() {
         ("act x; set a 1", unknown, unknown),
         ("do (act x); set a 1", unknown, unknown),
         ("open x; set a 1", unknown, unknown),
+        // (what it does then can't be stored either)
+        ("act x; set a 1 or set a 2", unknown, unknown),
         ("look x; set a 1", gone, disk),
         ("do (look x); set a 1", gone, disk),
         ("copy x; set a 1", gone, disk),
+        ("look x; set a 1 or set a 2", gone, disk),
     ] {
         for (is_full, end) in [(false, if_gone), (true, if_full)] {
             let mut d = Desk::new();

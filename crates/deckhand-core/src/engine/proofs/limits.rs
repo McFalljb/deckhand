@@ -6,13 +6,8 @@ use super::*;
 fn one_client_too_many_is_told_so() {
     let mut desk = Desk::new();
     let mut agent = desk.agent(1, Level::Free);
-    let row = desk.core.model.engine.links.get(&agent.link).unwrap().clone();
-    let more: Vec<_> = (0..crate::limits::LINKS_MAX as u64 - 1).map(|n| LinkId(1000 + n)).collect();
-    desk.does(|cx| {
-        for link in &more {
-            cx.model.engine.links.insert(*link, Link { client: None, ..row.clone() });
-        }
-    });
+    // (they count from the start, whether they have said hello or not)
+    let more: Vec<_> = (1..crate::limits::LINKS_MAX).map(|_| desk.connects(&a_browser().0)).collect();
     let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
     let full = desk.opens(Peer::Program { line: vec![], ours: true }, kind).err().map(|refusal| refusal.code());
     assert_eq!(full, Some(ErrorCode::TooManyLinks));
@@ -116,12 +111,13 @@ fn a_new_epoch_forgets_nobody_who_can_come_back() {
     desk.leaves(&gone);
     desk.later(Duration::from_secs(1));
     desk.leaves(&away);
-    let silent = desk.agent(3, Level::Free);
+    let mut silent = desk.agent(3, Level::Free);
     desk.does(|cx| (0..crate::limits::CLIENTS_KEPT_MAX as u64).for_each(|n| _ = cx.model.engine.let_go.insert(1 << 32 | n, LetGo { up_to: 1 })));
     let epoch = desk.core.model.engine.epoch();
     desk.later(crate::limits::CLIENT_WAIT - Duration::from_secs(1));
     assert_ne!(desk.core.model.engine.epoch(), epoch);
-    assert!(desk.there.0.borrow().dropped.contains(&silent.link), "it could be anybody");
+    desk.runs(&mut silent, "set b 1");
+    assert_eq!(desk.answer(&mut silent), Done, "its hello said which client it is");
     desk.comes_back(&mut away);
     assert_eq!(outcome(&mut desk, &mut away, id), "unknown");
     // One that can't be read counts as everything.

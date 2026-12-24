@@ -133,6 +133,9 @@ pub(crate) fn told<R: Wire>(answer: Answer<R>) -> Told {
 
 /// Commands that a domain doesn't have yet, by the protocol's modules. Whoever builds one takes its name out of the list
 /// and writes its `Handle`.
+///
+/// A domain that has a `stubs!`, an empty one too, is half built: its line in `domains!` can name some that it doesn't use yet.
+/// Without one, `scripts/check-rust-domains.py` wants each of them used.
 macro_rules! stubs {
     ($( $module:ident: $($command:ident)*; )*) => { $( $(
         impl $crate::engine::Handle for deckhand_protocol::command::$module::$command {

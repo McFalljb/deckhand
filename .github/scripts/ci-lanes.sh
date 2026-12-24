@@ -38,7 +38,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in
-        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
+        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
         window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
       esac
       # the core that the web client's tests talk to (`deckhand-sim stand-in`): the crates it is built from, and
@@ -50,7 +50,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
         # a crate that the window is built with too (its lockfile names it) counts as the window's own
         crates/*) crate=${path#crates/}; if grep -qx "name = \"${crate%%/*}\"" window/Cargo.lock; then window=true crates=true native=true; fi ;;
         Cargo.toml|.cargo/*) window=true crates=true ;; # what those crates inherit, and cargo's settings in window/
-        Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|tests/check-rust*) ;;
+        Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|tests/check-rust*|tests/linux-systemd-check.sh) ;;
         docs/GUIDE.md|docs/PROTOCOL.md) native=true core=true ;;
         docs/*|README.md|CONTRIBUTING.md|SECURITY.md|AGENTS.md|CLAUDE.md|LICENSE) ;;
         web/*) web=true ;;

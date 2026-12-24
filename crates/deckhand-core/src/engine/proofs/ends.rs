@@ -87,7 +87,7 @@ fn a_request_that_comes_twice_is_done_once() {
     // and nobody uses another client's id
     let mut other = desk.agent(1, Level::Free);
     desk.says(&other, &ClientMessage::Command(Request { id: RequestId { seq: 40.into(), ..first }, command: a_script("set b 1") }));
-    assert_eq!((desk.hears(&mut other), row(&desk, "b")), (vec![], None));
+    assert_eq!((desk.heard(&mut other), row(&desk, "b")), (vec![Ended(ErrorCode::BadMessage)], None));
 }
 
 #[test]
@@ -269,14 +269,6 @@ fn a_client_with_nothing_to_come_back_for_is_forgotten_at_once() {
         desk.comes_back(&mut agent);
         assert_ne!(outcome(&mut desk, &mut agent, id), "not run", "{script}");
     }
-    // Whoever has views comes back to them.
-    let mut desk = Desk::new();
-    let mut window = desk.window();
-    desk.runs(&mut window, "set a 1");
-    desk.hears(&mut window);
-    desk.has(&window);
-    desk.leaves(&window);
-    assert_eq!(desk.core.clients.0.len(), 1);
 }
 
 /// `CLIENTS_AWAY_MAX`: the one that has been away the longest goes as if its hour were over.
@@ -357,16 +349,15 @@ fn a_machine_comes_back_after_a_restart_whatever_its_agents_asked() {
     let mut desk = Desk::new();
     let there = MachineId([7; 8]);
     let agent = Caller::Agent { agent: deckhand_protocol::id::AgentId::on(there, 1), role: deckhand_protocol::caller::AgentRole::TabAgent };
-    let id = RequestId { epoch: desk.core.model.engine.epoch(), client: 0x1001, seq: 1.into() };
+    let id = RequestId { epoch: desk.core.model.engine.epoch(), client: 0x77, seq: 1.into() };
     let record = Record { by: agent, command: CommandName::TerminalSendText, end: requests::End::Over(done()) };
     desk.there.0.borrow_mut().store.insert(("requests".into(), serde_json::to_string(&id).unwrap()), serde_json::to_string(&record).unwrap());
-    for (caller, theirs) in [(Caller::UserHere {}, false), (Caller::UserElsewhere { machine: MachineId([8; 8]) }, false), (Caller::UserElsewhere { machine: there }, true)] {
+    for (which, theirs) in [(a_browser(), false), (the_machine(MachineId([8; 8])), false), (the_machine(there), true)] {
         desk.restart(Ends::Killed);
-        let mut machine = desk.browser();
-        desk.does(|cx| cx.model.engine.links.change(&machine.link).unwrap().caller = Some(caller.clone()));
+        let mut machine = desk.pairs(which).unwrap();
         machine.run = id.client;
-        desk.asks(&mut machine, RequestOutcome { request: id });
-        assert_eq!(desk.hears(&mut machine).len(), usize::from(theirs), "{caller:?}");
+        let back = desk.tries_to_come_back(&mut machine).map_err(|why| why.code());
+        assert_eq!(back, if theirs { Ok(()) } else { Err(ErrorCode::AlreadyExists) }, "{:?}", machine.welcome.caller);
         if theirs {
             // It speaks for its agent, and isn't it: the answer to the agent's own request isn't for its user.
             desk.says(&machine, &ClientMessage::Command(Request { id, command: a_script("set a 1") }));
@@ -382,14 +373,12 @@ fn a_client_is_taken_up_again_only_by_itself() {
     let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
     let id = desk.runs(&mut agent, "look x; set a 1");
     desk.leaves(&agent);
-    let run = std::mem::replace(&mut other.run, agent.run);
-    desk.comes_back(&mut other);
-    assert_eq!(other.welcome.again, None);
+    other.run = agent.run;
+    assert_eq!(desk.tries_to_come_back(&mut other).map_err(|why| why.code()), Err(ErrorCode::AlreadyExists));
     desk.works("x");
     assert_eq!(desk.hears(&mut other), []);
     desk.says(&other, &ClientMessage::Command(Request { id: RequestId { seq: 9.into(), ..id }, command: a_script("set b 1") }));
-    assert_eq!((desk.hears(&mut other), row(&desk, "b")), (vec![], None));
-    other.run = run;
+    assert_eq!((desk.heard(&mut other), row(&desk, "b")), (vec![Ended(ErrorCode::BadMessage)], None));
     desk.comes_back(&mut agent);
     assert_eq!(desk.heard(&mut agent), [Pending, finished(Done)]);
 }

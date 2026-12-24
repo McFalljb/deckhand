@@ -1,6 +1,9 @@
 //! Claude Code's adapter, over its hooks and plugin.
 
-use crate::model::{Domain, rows::state};
+use crate::{
+    engine::command::stubs,
+    model::{Domain, rows::state},
+};
 
 state! {
     pub struct Claude {}
@@ -8,3 +11,5 @@ state! {
 #[derive(Debug)]
 pub enum News {}
 impl Domain for Claude {}
+
+stubs! {}

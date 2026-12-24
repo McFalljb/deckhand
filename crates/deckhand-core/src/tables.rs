@@ -76,7 +76,8 @@ macro_rules! domains {
     };
 }
 domains! {
-    // Each may call those on its line, and hears their news. They stand above it.
+    // Each may call those on its line, and hears their news. They stand above it. Whoever uses another, or doesn't use one of
+    // them, is refused by `scripts/check-rust-domains.py`.
     settings: Settings [];
     policy: Policy [];
     terminal: Terminals [];
@@ -106,7 +107,7 @@ domains! {
     updates: Updates [Terminals Docs Activity Services Sessions Jobs];
     machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
-    #[cfg(test)]
+    #[cfg(any(test, feature = "sim"))]
     probe: Probe [Activity];
 }
 
@@ -118,7 +119,7 @@ macro_rules! views {
                 into.$field = crate::$($make)::*(see).into();
                 $( $(#[$m])* if let Some(view) = &mut into.$field { crate::$($fill)::*(see, view) } )*
             } )* }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "sim"))]
             crate::probe::comes_or_goes(view, see, into);
         }
         /// Which there are.
@@ -143,7 +144,7 @@ views! {
     recoverable Recoverable: docs::recoverable;
     chat Chat: acp::chat;
     start Start: harness::start + machines::in_start;
-    confirmations Confirmations: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(test)] + probe::in_confirmations;
+    confirmations Confirmations: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications: activity::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
@@ -166,7 +167,7 @@ views! {
 
 /// Whose each command is: the highest domain's that it touches. So one that names a tab or a session stands in `sessions` or
 /// above it. News that comes from above lifts none: `wait` stands where they are kept, and `mail` puts its own there. (The
-/// compiler looks that each is here once, and part 3's check that its handler is in that domain's folder.)
+/// compiler looks that each is here once, and `scripts/check-rust-domains.py` that its handler is in that domain's folder.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
         pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {

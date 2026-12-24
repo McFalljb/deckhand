@@ -31,14 +31,17 @@ pub(super) struct Links {
     path: PathBuf,
     all: BTreeMap<LinkId, Link>,
     last: u64,
+    /// The holder's own. Only with the holder is it closed.
+    own_lock: OwnedFd,
+    /// The one that a core gave it.
     lock: Option<OwnedFd>,
 }
 
 impl Links {
-    pub fn new(listener: OwnedFd, path: &Path) -> io::Result<Self> {
+    pub fn new(listener: OwnedFd, path: &Path, own_lock: OwnedFd) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
         sock::name_writers(&listener)?;
-        Ok(Self { listener: Some(listener), path: path.to_owned(), all: BTreeMap::new(), last: 0, lock: None })
+        Ok(Self { listener: Some(listener), path: path.to_owned(), all: BTreeMap::new(), last: 0, own_lock, lock: None })
     }
 
     pub fn listener(&self) -> Option<BorrowedFd<'_>> {
@@ -107,6 +110,9 @@ impl Links {
         self.all.remove(&link);
     }
 
+    pub fn own_lock(&self) -> BorrowedFd<'_> {
+        self.own_lock.as_fd()
+    }
     /// `false`: that can't be one, and nothing has changed.
     pub fn keep_lock(&mut self, lock: Sent) -> bool {
         let is_file = rustix::fs::fstat(&lock.0).is_ok_and(|about| FileType::from_raw_mode(about.st_mode) == FileType::RegularFile);

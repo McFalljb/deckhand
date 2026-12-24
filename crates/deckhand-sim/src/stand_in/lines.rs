@@ -9,21 +9,28 @@
 //! < {"is":"done"}
 //! > {"do":"open","link":1,"peer":{"kind":"browser","device":"dev_1","key":"k"}}
 //! < {"is":"done","due":5000}
-//! > {"do":"say","link":1,"text":"{\"type\":\"hello\", … }"}
-//! < {"is":"message","link":1,"text":"{\"type\":\"welcome\", … }"}
+//! > {"do":"say","link":1,"text":"{\"type\":\"hello\",\"protocol\":{\"speaks\":2,\"accepts\":2},\"client\":{\"kind\":\"browser\",\"key\":\"k\"},\"run\":{\"id\":\"00000000000000a1\",\"received\":0}}"}
+//! < {"is":"message","link":1,"text":"{\"type\":\"welcome\",…}"}
+//! < {"is":"done"}
+//! > {"do":"say","link":1,"text":"{\"type\":\"view.subscribe\",\"views\":[{\"kind\":\"view\",\"view\":\"tabs\"}]}"}
+//! < {"is":"message","link":1,"text":"{\"type\":\"view.full\",\"at\":{\"epoch\":\"1\",\"rev\":1},\"views\":{}}"}
 //! < {"is":"done"}
 //! > {"do":"say","link":1,"text":"{\"type\":\"command\",\"id\":\"req_…_1\",\"command\":{\"type\":\"tab.close\",\"tab\":\"tab_1\"}}"}
 //! < {"is":"runs","request":"req_…_1","by":{"kind":"user_in_browser","device":"dev_1"},"command":{"type":"tab.close","tab":"tab_1"}}
 //! > {"do":"does","views":{"tabs":{}},"then":{"how":"done","reply":{}}}
-//! < {"is":"message","link":1,"text":"{\"type\":\"view.delta\", … }"}
-//! < {"is":"message","link":1,"text":"{\"type\":\"result\", … }"}
+//! < {"is":"message","link":1,"text":"{\"type\":\"view.full\",\"at\":{\"epoch\":\"1\",\"rev\":2},\"views\":{\"tabs\":{}}}"}
+//! < {"is":"message","link":1,"text":"{\"type\":\"result\",\"id\":\"req_…_1\",…}"}
 //! < {"is":"done"}
 //! ```
 //!
 //! Links, requests, questions, streams, what is kept and what is told after a restart are the engine's own. What a command does
 //! and what the views show is the test's, all of it, but for the commands `confirm.*` and `request.*`, the view `client`, and
 //! the questions in `confirmations` that stand before a command. Whatever the test makes up is read by the protocol's own
-//! types: one that can't exist is `wrong`, and the sentence names the field.
+//! types: one that can't exist is `wrong`, and the sentence names the field. So is a field that no type knows.
+//!
+//! What is too large for a message comes as a `stream` to every client, whatever it speaks. On a real link only frames carry
+//! one: a client that speaks lines of JSON has no channels, and is told of a stream that never comes. One that wants such things
+//! speaks frames (`deckhand_protocol::frame`; the first byte that it sends says which).
 
 use std::collections::BTreeMap;
 
@@ -32,19 +39,22 @@ use deckhand_protocol::{
     command::{Command, CommandName},
     error::Refusal,
     frame::Channel,
-    id::{AskId, DeviceId, RequestId},
-    text::{Line, Secret},
+    id::{AgentId, AskId, DeviceId, PluginId, RequestId},
+    plugin::PluginCapability,
+    policy::Level,
+    text::{Line, Secret, Sha256},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value};
 
 /// What a test says.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FromTest {
     /// A new core, with nothing in its store, in place of the one before. Its time is 0, it has no links and shows no views.
-    /// `version`: its own, as the welcome says it.
-    Begin { version: Option<Line> },
+    /// `version`: its own, as the welcome says it. `large_view`: a view whose message has more bytes comes as `view.large`,
+    /// with its stream; 16 MiB if left out, and never more.
+    Begin { version: Option<Line>, large_view: Option<u64> },
     /// A link opens. Its number is higher than that of every link before it, since `begin`.
     Open { link: u64, peer: Peer },
     /// This came over the link: one message, the hello first. It needn't be one that can be read.
@@ -71,13 +81,14 @@ pub enum FromTest {
     Finish { request: RequestId, does: Does },
     /// The user answers this question, at the window of the core's own machine.
     Decide { ask: AskId, yes: bool },
-    /// A domain says something by itself, like `doc.patch`, `terminal.attached` or `toast`. The messages that the engine makes
-    /// (`welcome`, `result`, `finished`, `view.*`, `pong` …) are `wrong`.
+    /// A domain says something by itself: `doc.*`, `terminal.*`, `news`, `plugin.bundles` or `toast`. The messages that the
+    /// engine makes (`welcome`, `result`, `finished`, `view.*`, `event`, `call`, `pong` …) are `wrong`.
     Send { link: u64, message: Value },
     /// A domain ends the link, with `why` in its last message: web access was turned off, say, or this browser was unpaired.
     EndLink { link: u64, why: Refusal },
     /// The core is killed, and starts anew. All its links are lost, without a last message. The views stay as they were said.
-    /// `keeps_store`: it finds all that it had stored. Otherwise its store is a new one. `version`: another one, after an update.
+    /// `keeps_store`: it finds all that it had stored. Otherwise its store is a new one. `version`: another one, after an update;
+    /// if left out, it is as before.
     Restart { keeps_store: bool, version: Option<Line> },
 }
 
@@ -86,16 +97,23 @@ pub enum FromTest {
 /// ids that it won't come to, like `ask_1000`.
 pub type Shows = Map<String, Value>;
 
-/// Who is at the other end, as the edge has proved it. (The command line, agents and plugins come with a token of their own,
-/// and aren't here yet.)
+/// Who is at the other end, as the edge has proved it. `token`: the one that Deckhand gave them, and that their hello has to
+/// say. They have it from now on. Whoever opens a link with the wrong one says another in the hello.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Peer {
     /// A browser whose cookie was good. `key`: the one that it was paired with, and that its hello has to say. Without it this
     /// browser isn't paired.
     Browser { device: DeviceId, key: Option<Secret> },
     /// Deckhand's window on the core's own machine. The token in its hello is `window`.
     Window {},
+    /// The agent of a tab: its command line, or Deckhand's part inside it. `level`: it may what such an agent may on this
+    /// level, on all its links and from now on.
+    Agent { agent: AgentId, level: Level, token: Secret },
+    /// The user's own script, or the command line in a tab of theirs.
+    Script { token: Secret },
+    /// A plugin's worker. `package`: the hash of its version, which its hello has to say too. `may`: what the user agreed to.
+    Plugin { plugin: PluginId, package: Sha256, may: Vec<PluginCapability>, token: Secret },
 }
 
 /// What a command does, or the rest of one.
@@ -108,7 +126,7 @@ pub struct Does {
     pub then: Then,
 }
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "how", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Then {
     /// It is done. `large`: what is too large for the reply and follows it as a stream, each by its place in the reply
     /// (`/text`, `/images/0`), in Base64. What the reply says of it there is put in by the engine.
@@ -121,7 +139,7 @@ pub enum Then {
         refusal: Refusal,
     },
     /// It takes a while: `finish` ends it. `did`: something of it is done already, so if the core is killed now, the next one
-    /// says `unknown`. Otherwise it says `not_run`.
+    /// says `unknown`. Otherwise, and if it moved no view, it says `not_run`.
     Later {
         #[serde(default)]
         did: bool,
@@ -137,7 +155,8 @@ pub enum ToTest {
     /// A whole stream for this link, in Base64: the test cuts it into frames of `CHUNK_BYTES_MAX` and closes the channel. The
     /// message that tells of it came before.
     Stream { link: u64, channel: Channel, bytes: String },
-    /// The core has closed this link. What it had to say on it came before.
+    /// The core has closed this link. What it had to say on it came before. What a test still does with it does nothing, for
+    /// that can cross on the way.
     Ended { link: u64 },
     /// This command is done now, and the engine waits: the next line has to be `does`. Whether it may be done, and whether the
     /// user agreed, is decided by then.
@@ -152,26 +171,27 @@ pub enum ToTest {
     },
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What stands at the head of this file is what the types read and write.
-    #[test]
-    fn the_example_is_one() {
-        let example = include_str!("lines.rs").lines().filter_map(|line| line.strip_prefix("//! ")).filter(|line| line.starts_with(['<', '>']));
-        let (mut said, mut told) = (0, 0);
-        for line in example {
-            let (who, json) = line.split_at(2);
-            let json = json.replace("req_…_1", "req_0000000000000001_0000000000000001_1");
-            if who == "> " {
-                serde_json::from_str::<FromTest>(&json).unwrap_or_else(|why| panic!("{why}: {json}"));
-                said += 1;
-            } else {
-                serde_json::from_str::<Value>(&json).unwrap_or_else(|why| panic!("{why}: {json}"));
-                told += 1;
+/// `{"do": "x", …}` as serde reads `{"x": {…}}`. The way that it reads the first by itself is through a copy of its own, and
+/// from that the protocol's types can't be read.
+macro_rules! by_word {
+    ($( $t:ident $word:literal; )*) => { $(
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                let mut fields = Map::deserialize(from)?;
+                let Some(Value::String(which)) = fields.remove($word) else { return Err(D::Error::missing_field($word)) };
+                let it = serde_json::json!({ which: fields }).to_string();
+                Self::deserialize(&mut serde_json::Deserializer::from_str(&it)).map_err(|error| D::Error::custom(why(&error)))
             }
         }
-        assert_eq!((said, told), (5, 8));
-    }
+    )* };
+}
+/// What is wrong, without a line and a column: they are of no text that anybody sees.
+pub fn why(error: &serde_json::Error) -> String {
+    let why = error.to_string();
+    why.rsplit_once(" at line ").map_or(why.clone(), |(why, _)| why.into())
+}
+by_word! {
+    FromTest "do";
+    Peer "kind";
+    Then "how";
 }

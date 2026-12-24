@@ -237,6 +237,14 @@ jobs:
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - name: Format, Clippy, tests, the CLI's own build, and what the programs load
         run: scripts/check-rust.sh fmt clippy test cli links
+      # Installed by itself, and then started by the runner's own systemd. Until the core serves (W2-D, part 2), the program that
+      # plays it is installed there, which is one of the tests that were built above
+      - name: The core as a systemd user unit
+        if: runner.os == 'Linux'
+        run: |
+          tests/linux-systemd-check.sh
+          core=$(cargo test --locked --workspace --all-features --test lifecycle --no-run --message-format json | jq -r 'select(.target.name == "lifecycle") | .executable')
+          tests/linux-systemd-check.sh --real "$core"
       # which tests passed where, for scripts/check-parity.py --ran
       - uses: actions/upload-artifact@v4
         if: always()
@@ -649,12 +657,13 @@ jobs:
       - name: Sessions outlive the core (SIGTERM, kill -9)
         if: steps.lanes.outputs.core == 'true'
         run: python3 tests/linux-holder-smoke.py build/deckhand-core-serve
-      - name: The systemd user unit (install, verify; then on demand from connect under the runner's own user manager)
-        if: steps.lanes.outputs.core == 'true'
-        run: tests/linux-systemd-check.sh --real build/deckhand-core-serve
       - name: Sessions outlive systemctl --user stop (the holder in its own scope)
         if: steps.lanes.outputs.core == 'true'
-        run: XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 tests/linux-holder-smoke.py --systemd build/deckhand-core-serve
+        run: |
+          sudo loginctl enable-linger "$(id -un)" # nobody is logged in here, and systemd only has a user's programs for who is
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          timeout 10 bash -c 'until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 0.2; done'
+          python3 tests/linux-holder-smoke.py --systemd build/deckhand-core-serve
 
   # Pushes to main and manual runs: every required scene, in the signed debug CEF app (the optimised
   # one is verified nightly in scenes-full.yml and by release.sh). One job builds it (the Rust window,

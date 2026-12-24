@@ -2,7 +2,6 @@
 
 use std::io;
 use std::os::fd::RawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::process::ExitCode;
@@ -16,7 +15,7 @@ use deckhand_holder_wire::limits::{HANDOFF_WAIT, WIRE};
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::state::State;
 use deckhand_os::wake::{self, Waker, Wakes};
-use deckhand_os::{fd, process, sock};
+use deckhand_os::{fd, lock, places, process, sock};
 
 use super::given::Given;
 use super::kids::Kids;
@@ -26,22 +25,36 @@ use super::{World, folder, upgrade};
 /// At the system's word everything ends within this time: launchd gives a job 20 seconds.
 const END_WAIT: Duration = Duration::from_secs(2);
 
-/// `hold --run DIR --data DIR`.
+/// `hold --run DIR --data DIR`. It listens only once it is sure that no other holder is there.
 pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
     // What was left open for it by mistake: whoever waits for the end of that would wait for as long as this process lives.
     // SAFETY: it has opened nothing yet.
     unsafe { fd::close_all_but(&[]) };
     let given = settle();
-    let place = match prepare(run_dir) {
+    let place = match places::prepare_run(Path::new(run_dir)) {
         Ok(place) => place,
         Err(why) => return failed(&why),
     };
-    let log = Log::new(&place);
+    let mut log = Log::new(&place);
+    let own_lock = match lock::be_the_one(&place) {
+        Ok(Some(own_lock)) => own_lock,
+        Ok(None) => {
+            log.say(format_args!("a session holder runs here already, so this one ends"));
+            return ExitCode::from(lock::THERE_IS_ONE);
+        }
+        Err(why) => return failed(&why),
+    };
+    // It is the only one, so what the others left is in nobody's use. (One that answers all the same stays)
+    for left in places::holder_sockets(Path::new(run_dir)).unwrap_or_default() {
+        if sock::connect(&left).is_err() {
+            let _ = std::fs::remove_file(left);
+        }
+    }
     let mut name = [0; 4];
     // SAFETY: it is writable for its length.
     unsafe { libc::getentropy(name.as_mut_ptr().cast(), name.len()) };
     let socket = place.join(format!("holder-{:08x}.sock", u32::from_ne_bytes(name)));
-    let world = sock::listen(&socket).and_then(|listener| World::new(run_dir, data_dir, &socket, listener, log, given));
+    let world = sock::listen(&socket).and_then(|listener| World::new(run_dir, data_dir, &socket, [listener, own_lock.into()], log, given));
     let mut world = match world {
         Ok(world) => world,
         Err(e) => return failed(&format!("it can't listen on {}: {e}", socket.display())),
@@ -98,29 +111,11 @@ fn failed(why: &str) -> ExitCode {
 /// [`told_to_stop`] can hear it: it may have been said to the older holder, whose place this program took.
 pub(crate) fn settle() -> Given {
     process::reset_signals_but(Some(libc::SIGTERM)); // a child would inherit what is ignored
-    // SAFETY: it needs no code of ours. A write to something closed is an error then, and no end.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    process::ignore_broken_pipes();
     let _ = fd::keep_inherited(); // without a list of what is open, a child still lets go of everything
     let _ = rustix::process::setsid(); // an error: it leads its session already
     let _ = rustix::process::chdir("/"); // no folder is kept from being unmounted
     Given::take()
-}
-
-/// `<run>/v2`, where only this user can go. That is what keeps others out.
-pub(crate) fn prepare(run_dir: &str) -> Result<std::path::PathBuf, String> {
-    let place = folder(run_dir);
-    let made = std::fs::DirBuilder::new().mode(0o700).create(&place);
-    if let Err(e) = made.or_else(|e| if e.kind() == io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }) {
-        return Err(format!("{} can't be made: {e}", place.display()));
-    }
-    for (path, others) in [(Path::new(run_dir), 0o022), (&place, 0o077)] {
-        // not through a link: somebody else could have put it there
-        let about = path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?;
-        if !about.is_dir() || about.uid() != rustix::process::geteuid().as_raw() || about.mode() & others != 0 {
-            return Err(format!("{} isn't a folder of this user's that nobody else can {}", path.display(), if others == 0o022 { "change" } else { "enter" }));
-        }
-    }
-    Ok(place)
 }
 
 fn serve(mut world: World, origin: Origin) -> ExitCode {

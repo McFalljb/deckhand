@@ -9,7 +9,6 @@ use deckhand_protocol::{
     caller::Caller,
     command::CommandName,
     frame::Channel,
-    limits::FRAME_BYTES_MAX,
     message::{CoreMessage, write},
     number::{Count, Serial},
     policy::Reach,
@@ -33,6 +32,8 @@ pub struct To<'a> {
     pub link: LinkId,
     /// Of the core: a revision is of one run.
     pub run: Serial,
+    /// `Setup::large_view`.
+    pub large: usize,
     pub io: &'a mut dyn Io,
     /// What is too large for a message gets one.
     pub channel: &'a dyn Fn() -> Channel,
@@ -160,7 +161,7 @@ impl Shown {
         };
         self.rev = next(after);
         let message = write(&CoreMessage::ViewDelta(ViewDelta { after, at: ViewRev { epoch: to.run, rev: self.rev }, moved }));
-        if message.len() > FRAME_BYTES_MAX as usize {
+        if message.len() > to.large {
             self.send_whole(to);
         } else {
             self.waits = to.io.view(to.link, message, None) == Sent::No;
@@ -169,7 +170,7 @@ impl Shown {
     fn send_whole(&mut self, to: &mut To<'_>) {
         let at = ViewRev { epoch: to.run, rev: self.rev };
         let message = write(&CoreMessage::ViewFull(ViewFull { at, views: self.views.clone() }));
-        if message.len() <= FRAME_BYTES_MAX as usize {
+        if message.len() <= to.large {
             self.waits = to.io.view(to.link, message, None) == Sent::No;
             return;
         }

@@ -3,6 +3,7 @@
 use deckhand_protocol::{id::AgentId, number::Serial, table::Table, view::ChatItem};
 
 use crate::{
+    engine::command::stubs,
     model::{Domain, rows::state},
     views::See,
 };
@@ -17,3 +18,5 @@ impl Domain for Acp {}
 pub fn chat(_: &See<'_>) -> Option<Table<AgentId, Table<Serial, ChatItem>>> {
     None
 }
+
+stubs! {}

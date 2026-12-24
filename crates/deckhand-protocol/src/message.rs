@@ -24,11 +24,13 @@
 //! 3. **Each command has its `result` before anything is answered that came after it:** `final`, `pending` or
 //!    `needs_confirmation`. So a `pong` says that all commands before its `ping` have theirs, and a client can tell when one
 //!    was lost. After `pending` and `needs_confirmation` one `finished` follows, in any order with others. **An id that is sent
-//!    again while its request still runs gets no second `result`.** One that is over gets its answer once more.
-//! 4. **The welcome says which answers come again** (`hello::Again`): after which serial, and up to which. What comes again
-//!    brings its streams no second time. Every answer after that is new, and brings them. Without `again` the core has nothing
-//!    of this run, and counts from 1. A client keeps the serial of the last answer that it has, and says it in `received` and
-//!    in its next hello. The core keeps its answers for an hour without a link.
+//!    again while its request still runs gets no second `result`.** One that is over gets its answer once more, and if it
+//!    changed nothing, it is done anew for that.
+//! 4. **The welcome comes first, and says which answers come again** (`hello::Again`): after which serial, and up to which.
+//!    What comes again brings its streams no second time. Every answer after that is new, and brings them, right behind it.
+//!    Without `again` the core has nothing of this run, and counts from 1. A client keeps the serial of the last answer that it
+//!    has, and says it in `received` and in its next hello. **It sends nothing else before it has read the welcome:** only that
+//!    says from where the core counts now. The core keeps its answers for an hour without a link.
 //! 5. **`Welcome.commands` are those that this caller can do something with,** at once or after the user's yes, as of the
 //!    hello. Whether one can be done to a certain thing, its answer says.
 //! 6. **A link that the core ends says why, in its last message:** `refused`, in place of a welcome or at any time later. A
@@ -36,8 +38,8 @@
 //!    - `switched_off`: the user turned this way in off, web access for example. Stop, keep the pairing, and let the user try
 //!      again;
 //!    - `unknown_token`, `not_accepting`: this client isn't let in any more. Stop, and forget the token or the pairing;
-//!    - `client_outdated`, `core_outdated`, `not_deckhand`: stop, and say so. `bad_message`, `hello_first`: the same, for one
-//!      of the two has a mistake in it;
+//!    - `client_outdated`, `core_outdated`, `not_deckhand`: stop, and say so. `bad_message`, `hello_first`, `too_large`: the
+//!      same, for one of the two has a mistake in it;
 //!    - `already_exists`: another link has this run, or, for the window, a newer window is there. Whoever opened that link
 //!      itself needs this one no more. Everybody else begins a new run, and a window ends;
 //!    - `queue_full`: this client didn't read what it was sent. `too_many_links`, `timeout` and all others: come back, a

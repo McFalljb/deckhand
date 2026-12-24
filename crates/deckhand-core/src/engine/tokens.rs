@@ -62,7 +62,8 @@ impl Good {
     }
 }
 
-pub(super) fn hash(secret: &Secret) -> Sha256 {
+/// What is kept of a token: for `Setup::window`, too.
+pub fn hash(secret: &Secret) -> Sha256 {
     Sha256(sha2::Sha256::digest(secret.reveal()).into())
 }
 

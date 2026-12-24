@@ -7,7 +7,7 @@ What a lane does, in ten lines:
 
 1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). An ordinary domain is two files: `<domain>/mod.rs`, and `stored/<table>.jsonl` for each table that is stored. Only whoever has something in a tab adds a line elsewhere: to `IN_TABS` in `tables.rs` (section 3).
 2. **State:** a table for each kind of thing, in `state!`. `Kept` is stored, `Live` ends with the core. `Loose` is for what can't be copied, like a terminal's screen: only what the world did changes it, never a request.
-3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line.
+3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line. (That holds from the first released v2 on: before it no Deckhand of a user's has written such a store.)
 4. **A command:** take its name out of `stubs!` and write `Handle`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
 5. **`run` changes the model and answers.** It may refuse anywhere: the engine takes back what it did. What the user is told, but for `Refusal`s, is `Words` as soon as a path can be in it.
 6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`. What your job made is there even if your step never hears of it (its thing went, the core was killed): find it again by its id or its place.
@@ -139,6 +139,19 @@ The list, and the four rules for two that seem to need each other, are in plan �
 - **A proposal is a stored command.** `proposal.approve` waits with `on::command(…)`: the engine does it as the caller's own, just as if they had sent it now, by their rights, for what it is about now, and with a question if something would be lost. So `ledger` names none of those whose changes are proposed.
 - **A grant answers in one way:** as a fact in the target. Every command that a grant can cover is about `Is::LibraryItem { granted }` and stands in a domain above `ledger`. Its `about` asks `ledger` whether a grant covers this agent, this act and this item. `decide` can turn an *ask* into a yes with it, and never a *refuse*. A standing approval decides nothing: agents are told it.
 - **Another machine's things.** This side's gate decides about a command that names them, by this side's rights. Only then does `machines` pass it on, and no domain here sees it. A few are done here all the same, because they are about what is shown here: selecting a project, showing a session, copying a selection, a click on a link in a terminal; or because they go from this machine to the other, like a copy of a conversation (`stays_here` in `tables.rs`). They alone may name things of two machines.
+
+**What an agent may do** is in `policy`, and nowhere else. For whoever starts agents or asks what one may:
+
+1. `policy::begins(cx, agent, Origin::new(by, project, confinement, shell))?` comes first, in the unit that makes the agent and before `launch::start`. It writes down where the agent's rights come from. Without it the agent may nothing.
+2. `by` is `StartedBy::User { role }` for the user or Deckhand itself, `Agent { agent, place, beside, for_job, asked }` for another agent, which never gives more than it has, and `Elsewhere { rights }` for one of another machine.
+3. `GivenLess` says that whoever would start it may not start one there. Pass it on: the unit is undone, and nothing is left of the agent.
+4. If the same agent goes on for somebody else, call `begins` again, with the new origin.
+5. `policy::ends(cx, &agent)` when it is over, and `tokens::revoke` for its links. As long as somebody that it started is there, its row stays, so that they never have more than it gave them.
+6. `policy::rights_of(model, &agent)` is what it may do *now*. `None` is nothing. Ask each time and keep no copy, neither in a row nor in a `Step`: the user can change it between any two of them.
+7. **Its token holds no rights.** It is given with `Gets::Nothing`, and the gate asks `rights_of` for each command and before each step after a wait. So a change needs no push, and holds from the next turn on, also for what waits already.
+8. `policy::standing(model, &project, role)` is what the user approves of, to be told to an agent when it starts and after each compaction. It is text and decides nothing.
+9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project.
+10. A test gives an agent its rights with `may(cx, n, level, reach)`, or with `Desk::agent(n, level)`, which gives it a token and a link too.
 
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 

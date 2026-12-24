@@ -20900,6 +20900,7 @@
     },
     "DocState": {
       "additionalProperties": false,
+      "description": "The core has the window answer this (`message::TabCall`). **It answers only after it has sent everything that was\ntyped in the document:** closing, saving and quitting rely on it.",
       "properties": {
         "target": {
           "$ref": "#/$defs/DocTarget"
@@ -44572,7 +44573,7 @@
       "type": "object"
     },
     "TabCall": {
-      "description": "A command for a page, an app or an editor that lives in the window. The core has checked who asks and\nhas had it confirmed.",
+      "description": "A command for a page, an app or an editor that lives in the window. The core has checked who asks and\nhas had it confirmed. `doc.state` is answered only after everything that was typed in the document was sent.",
       "properties": {
         "by": {
           "$ref": "#/$defs/Caller"

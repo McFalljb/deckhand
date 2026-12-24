@@ -1463,6 +1463,10 @@ export type DocScroll = { tab: TabId, anchor?: Line, line?: number, };
  * `text` is cut when it is long.
  */
 export type DocSelection = { from: DocPlace, to: DocPlace, bytes: Count, text: string, };
+/**
+ * The core has the window answer this (`message::TabCall`). **It answers only after it has sent everything that was
+ * typed in the document:** closing, saving and quitting rely on it.
+ */
 export type DocState = { target: DocTarget, };
 /**
  * From `tab` on: of the editor that was asked about, or that the user looked at last.
@@ -2913,7 +2917,7 @@ export type SwitchSetting = { command: CommandName, };
 export type SyntaxSplice = { base: Count, at: number, delete: number, };
 /**
  * A command for a page, an app or an editor that lives in the window. The core has checked who asks and
- * has had it confirmed.
+ * has had it confirmed. `doc.state` is answered only after everything that was typed in the document was sent.
  */
 export type TabCall = { tab: TabId, by: Caller, command: Command, };
 export type TabClose = { tab: TabId, comments?: CommentsFate, unsaved?: Array<DocDecision>, };

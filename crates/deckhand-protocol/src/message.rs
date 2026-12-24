@@ -265,7 +265,7 @@ wire! {
     pub struct Call { call: Count, what: CallWhat }
 
     /// A command for a page, an app or an editor that lives in the window. The core has checked who asks and
-    /// has had it confirmed.
+    /// has had it confirmed. `doc.state` is answered only after everything that was typed in the document was sent.
     pub struct TabCall { tab: TabId, by: Caller, command: Command }
     pub struct CopyText { text: Text }
     /// Marked as hidden. The window clears it again after `clear_ms`, if it is still what it put there.

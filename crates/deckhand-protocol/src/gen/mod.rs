@@ -2,6 +2,7 @@
 //! Every file is made whole from the types of this crate, the same bytes each time, and is committed.
 
 pub mod agent;
+pub mod catalogue;
 mod schema;
 pub mod smt;
 mod typescript;

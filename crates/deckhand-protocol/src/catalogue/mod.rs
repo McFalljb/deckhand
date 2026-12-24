@@ -1,0 +1,339 @@
+//! The catalogue: what an agent gets (`docs/plans/rust-core-rewrite.md` §3.14 B). One entry for each command an agent may
+//! use, and every text and schema an agent reads is made from it: the CLI's commands and help, the native tools of each
+//! harness, skills, next steps. Nothing about a command is said a second time anywhere.
+//!
+//! | To find | Look in |
+//! |---|---|
+//! | what of a command an agent gets | [`offer`], [`Entry`], and the rows in `table` |
+//! | how an agent names and gives the arguments | [`Arg`], [`given`] |
+//! | the native tools, and which of them each harness gets | [`tools`] |
+//! | what the CLI does by itself, without the core | [`Own`] |
+//!
+//! **An agent gives flat arguments:** each has one name and one plain value, the same name as a flag (`--timeout-ms`) and
+//! in a tool's schema (`timeout_ms`). `Arg::into` says where in the command it goes. So no agent has to write
+//! `{"at": {"kind": "selector", "selector": "ref=e12"}}`, and the CLI, MCP and Pi make the same command by one function,
+//! [`given::command`].
+//!
+//! Whether a command can start a program isn't said here but in its row of the authority table, by which the core
+//! refuses it to an agent without a shell. So the tools and the core can't disagree.
+//!
+//! What is left out of an entry fails: a new command without a row in `table` doesn't compile, and `gen::catalogue`
+//! holds each entry against the command's own type, for `deckhand-gen` and for the tests.
+
+pub(crate) mod args;
+pub mod given;
+mod table;
+pub mod tools;
+
+use crate::{
+    authority::{Agents, Effect, Row, row},
+    command::CommandName,
+    error::ErrorCode,
+};
+
+/// What agents get of a command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Offer {
+    Agents(Entry),
+    /// An agent's integration sends it for the agent, which never hears of it.
+    Integration,
+    /// No row of the authority table lets an agent.
+    Never,
+}
+
+/// Everything that is said of a command to agents, besides `CommandName::about`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Entry {
+    pub does: Does,
+    /// In the order in which the help shows them. Those that are given by their place come in that order.
+    pub args: &'static [Arg],
+    /// What stands behind the command's words in an example that works: `tab_7 ref=e12`.
+    pub example: &'static str,
+    /// How many bytes one answer has at most, as text and as JSON. The rest is asked for with a cursor: with the command's
+    /// own `after`, or with that of whoever shows the answer.
+    pub budget: u32,
+    /// It is a tool of its own in every harness, besides being a command.
+    pub native: bool,
+    /// What it is refused with that other commands aren't. What any command can answer is in `EVERYWHERE`.
+    pub errors: &'static [ErrorCode],
+}
+
+/// What a command changes. In order: each does more than the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Does {
+    /// Nothing, whatever its arguments are.
+    Reads,
+    /// Only what is on the user's screen. It closes nothing and leaves the keyboard where it is.
+    Shows,
+    /// Something in a page or an app in a tab, where the user can watch, take over and stop it.
+    ActsInTab,
+    Changes,
+}
+
+impl Does {
+    /// Whether an agent may do it without its harness asking the user each time. Deckhand's own rules hold either way.
+    pub const fn unasked(self) -> bool {
+        !matches!(self, Self::Changes)
+    }
+}
+
+/// What an answer has at most, unless its entry says otherwise.
+pub const ANSWER_BYTES: u32 = 8 << 10;
+/// The same for what an agent asked for to read it: a page, an old chat, a report.
+pub const READING_BYTES: u32 = 24 << 10;
+
+/// What any command can be refused with.
+pub const EVERYWHERE: &[ErrorCode] = {
+    use ErrorCode::*;
+    &[
+        BadArguments,
+        NotFound,
+        WrongKind,
+        Stale,
+        NotPermitted,
+        OutOfReach,
+        UserOnly,
+        GivenLess,
+        Unattended,
+        SwitchedOff,
+        Declined,
+        Timeout,
+        Cancelled,
+        Gone,
+        RateLimited,
+        TooLarge,
+        MachineOffline,
+        Internal,
+    ]
+};
+
+/// One argument, as an agent gives it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arg {
+    pub name: &'static str,
+    pub takes: Takes,
+    pub many: Many,
+    /// The CLI takes it by its place, without its name: `deckhand tab close tab_7`.
+    pub by_place: bool,
+    pub need: Need,
+    /// What it is, as a part of a sentence.
+    pub about: &'static str,
+    /// Where in the command it goes: `text`, `at.selector`, or `any[].task` for one item of a list for each value.
+    pub into: &'static str,
+    /// What is said beside it there: `kind` is `selector`.
+    pub beside: Option<(&'static str, &'static str)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Need {
+    Must,
+    /// It may be left out, and this is what happens then: "your own session".
+    May(&'static str),
+    /// One of several that say the same thing, of which one has to be given. All of them have the same words here, which
+    /// name them: "`selector`, or `x` and `y`".
+    OneOf(&'static str),
+    /// It is this, unless the agent says something else.
+    Usually(&'static str),
+}
+
+/// What kind of value it is, for a command line, on which everything is a text. The command's own type says the rest:
+/// which words there are, what an id looks like.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Takes {
+    /// A short text: an id, a name, one of a few words.
+    Text,
+    /// Of a file or folder. Whoever takes the command from the agent makes it a whole one, from the folder the agent is in.
+    Path,
+    /// A long one. On a command line `-` stands for what is on its standard input.
+    Long,
+    Number,
+    /// A day (`2026-12-24`), or a time (`2026-12-24T09:30:00+01:00`). Without a zone it is UTC.
+    Time,
+    /// Yes or no: `--on`, `--on=false`.
+    Truth,
+    /// It is given or not, and stands for this JSON.
+    Mark(&'static str),
+    /// Any JSON. A text that isn't any stands for itself.
+    Json,
+    /// An object, or only a text for this field of it.
+    TextOr(&'static str),
+    /// Numbers with these names. On a command line with commas between them.
+    Numbers(&'static [&'static str]),
+    /// The path of a picture. Whoever takes the command from the agent reads the file and sends what is in it.
+    Picture,
+    /// The path of a folder, whose files are sent.
+    Folder,
+    /// One of these words. Only for what isn't a command of the core: such a one has a type for it.
+    Word(&'static [&'static str]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Many {
+    One,
+    /// Several ids or words. On a command line with commas between them.
+    Commas,
+    /// Several texts. On a command line each with its flag, or all that are left if it goes by its place.
+    Again,
+    /// One text. By its place on a command line, all words that are left.
+    Rest,
+}
+
+/// Fields of commands that no agent gives, and why. One that isn't here has to have an `Arg`. With a `=`: one kind of it.
+pub const NOT_GIVEN: &[(&str, &str)] = &[
+    ("size", "only a client that shows panes knows it"),
+    ("unsaved", "the user decides that, in the window that shows them the text"),
+    ("losing", "the user decides that, in the window that shows them the text"),
+    ("losing_work", "the user decides that, in the window that shows them the agent"),
+    ("replacing", "the user decides that, in the window that shows them both texts"),
+    ("placement", "nothing can be started in a sandbox yet"),
+    ("rights", "a profile says what an agent started with it may do"),
+    ("launch_revision", "what starts an agent for its integration fills it in"),
+    ("use_default_for_now", "the user decides that, when what their project chose is gone"),
+    ("copy", "it is for the user's clipboard"),
+    ("required_tools", "a profile names them"),
+    ("group", "for a client in which somebody types"),
+    ("seen", "whoever shows the news to the agent fills it in"),
+    ("attach", "for a client that keeps the document's text up to date"),
+    ("interactive", "for a client that keeps the document's text up to date"),
+    ("generated", "for a window, into which the user drops a file"),
+    ("unless", "for a client that keeps the list"),
+    ("set.kind=fallback", "only the user sets it"),
+    ("set.kind=skip_permissions", "only the user sets it"),
+    ("set.kind=use", "only the user sets it"),
+    ("set.on", "only the user sets it"),
+    ("owner.kind=unknown", "nobody gives a note to nobody"),
+];
+
+/// What agents get of this command.
+pub const fn offer(command: CommandName) -> Offer {
+    table::of(command)
+}
+
+impl CommandName {
+    /// The entry, if agents may use it.
+    pub const fn entry(self) -> Option<Entry> {
+        match offer(self) {
+            Offer::Agents(entry) => Some(entry),
+            Offer::Integration | Offer::Never => None,
+        }
+    }
+    /// The words by which the CLI knows it: `agent mail-cancel`. Made from its name, so that there is no second one.
+    pub fn words(self) -> String {
+        match self {
+            Self::StateGet => "state".into(),
+            _ => self.as_str().replace('.', " ").replace('_', "-"),
+        }
+    }
+    /// Its name as a tool: `agent_start`. No name of a command has a `.` where another has a `_`.
+    pub fn tool_name(self) -> String {
+        self.as_str().replace('.', "_")
+    }
+}
+
+impl Row {
+    /// Whether it can start a program that the caller chose. An agent without a shell is refused it, whichever way it asks.
+    pub const fn can_start_programs(&self) -> bool {
+        matches!(self.effect, Effect::Programs | Effect::MayStartPrograms)
+    }
+}
+
+/// What the CLI does by itself: the core has no command for it, and need not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    Do,
+    Shot,
+    Diagnostics,
+}
+
+impl Own {
+    pub const ALL: &'static [Self] = &[Self::Do, Self::Shot, Self::Diagnostics];
+
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Do => "do",
+            Self::Shot => "shot",
+            Self::Diagnostics => "diagnostics",
+        }
+    }
+    pub const fn about(self) -> &'static str {
+        match self {
+            Self::Do => "Run a JavaScript file that uses Deckhand, for many steps in one go.",
+            Self::Shot => "Take a picture of Deckhand's window, or of one panel.",
+            Self::Diagnostics => "Show the last lines of Deckhand's own logs, without secrets.",
+        }
+    }
+    pub const fn starts_programs(self) -> bool {
+        matches!(self, Self::Do)
+    }
+    pub const fn entry(self) -> Entry {
+        table::own(self)
+    }
+}
+
+/// The groups of commands, by the first word of each. `deckhand help` is too long with every command in it, so it shows
+/// these, and the commands of one when that is asked for.
+pub const GROUPS: &[(&str, &str)] = &[
+    ("state", "what is on the desk, and what waits for the user"),
+    ("help", "the commands, and one with its arguments"),
+    ("agent", "start other agents, talk to them, see what they do"),
+    ("wait", "until what you started ends, or an answer comes"),
+    ("ask-user", "ask the user, and wait for the answer"),
+    ("action-item", "leave the user questions, and go on"),
+    ("browser", "web pages in tabs: open, read, act, take pictures"),
+    ("app", "programs that draw into a tab: open, call, watch"),
+    ("comment", "what the user noted on pages, apps and code"),
+    ("file", "show the user a file; find, move and trash files"),
+    ("memory", "notes of earlier agents, and old chats"),
+    ("skill", "the skills agents are offered"),
+    ("job", "work that runs by itself, and its reports"),
+    ("service", "programs that Deckhand keeps running"),
+    ("worktree", "the checkouts of a repository"),
+    ("changes", "what git says has changed"),
+    ("project", "the projects on the desk"),
+    ("session", "the sessions on the desk"),
+    ("conversation", "old and open conversations"),
+    ("tab", "the tabs of a session"),
+    ("pane", "how a session is split"),
+    ("shell", "a shell in a tab"),
+    ("terminal", "what is typed into a shell"),
+    ("view", "what the window shows"),
+    ("file-tree", "the tree of files in the window"),
+    ("doc", "files that are open in an editor"),
+    ("dock", "Dry Docks: folders with files of several places"),
+    ("library", "instructions, tools and templates of all harnesses"),
+    ("ledger", "what was changed, and how to undo it"),
+    ("proposal", "changes that agents propose"),
+    ("plugin", "the plugins"),
+    ("notice", "the bell"),
+    ("atlas", "Deckhand's own agent"),
+    ("setting", "how Deckhand looks"),
+    ("setup", "what Deckhand knows of the login shell"),
+    ("usage", "the limits of each account"),
+    ("request", "your own requests that still run"),
+    ("confirm", "your own requests that wait for the user's yes"),
+    ("quit", "quit Deckhand"),
+    ("do", "many steps in one go"),
+    ("shot", "a picture of Deckhand's window"),
+    ("diagnostics", "Deckhand's own logs"),
+];
+
+/// Checked when this is compiled: every command that a row lets an agent use has an entry, and no other; what is said to
+/// change nothing has a row that says so too; and an entry has a budget.
+const _: () = {
+    let mut i = 0;
+    while i < CommandName::ALL.len() {
+        let command = CommandName::ALL[i];
+        let row = row(command);
+        match offer(command) {
+            Offer::Never => assert!(matches!(row.agents, Agents::Never), "agents may use it, so they get an entry"),
+            Offer::Integration => assert!(!matches!(row.agents, Agents::Never), "no row lets an agent, so its integration can't, either"),
+            Offer::Agents(entry) => {
+                assert!(!matches!(row.agents, Agents::Never), "no row lets an agent use it");
+                assert!(entry.budget >= 1 << 10, "an answer needs some room");
+                let quiet = row.act.is_none() && matches!(row.effect, Effect::None);
+                assert!(matches!(entry.does, Does::Changes) || quiet, "its row says that it changes something");
+            }
+        }
+        i += 1;
+    }
+};

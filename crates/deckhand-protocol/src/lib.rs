@@ -11,6 +11,7 @@
 //! | who asks, what they may, and who decides | [`caller`], [`policy`], [`authority`] |
 //! | what confines a program | [`sandbox`] |
 //! | what agents do and report | [`activity`], [`agent`] |
+//! | what agents get of the commands, and how they give them | [`catalogue`] |
 //!
 //! `deckhand-gen` writes the schema, TypeScript and the plugin SDK's types from these types. That is the feature
 //! `export`. Its derives double the time to build, so while you work test without it: `cargo test -p deckhand-protocol`.
@@ -22,6 +23,7 @@ pub mod activity;
 pub mod agent;
 pub mod authority;
 pub mod caller;
+pub mod catalogue;
 pub mod command;
 pub mod error;
 pub mod frame;

@@ -703,14 +703,15 @@ fn every_change_of_a_harness_is_an_offer_of_its_own() {
     let update = json!({ "state": "up_to_date", "checks": true, "later": false, "signed": true });
     assert_eq!(comes_back_as::<StatusView>(&json!({ "version": "2.0.0", "holder": "connected", "update": update, "offers": offers })), Ok(()));
 
-    let tab = |needs: Value| json!({ "tab": "tab_1", "session": "ses_1", "title": "pi", "mark": "working", "unseen": false, "placement": "host", "preview": false, "pinned": false, "shows": { "kind": "agent", "agent": "agt_1", "needs": needs, "banner": { "kind": "quota", "text": "Its limit is reached.", "until": 9 } } });
-    for (offer, restart) in kinds.iter().flat_map(|offer| [(offer, true), (offer, false)]) {
-        for state in ["open", "queued", "doing", "by_hand"] {
-            assert_eq!(comes_back_as::<TabRow>(&tab(json!([{ "offer": offer, "restart": restart, "state": state }]))), Ok(()));
+    let tab = |tab: &str, needs: Value| json!({ "tab": tab, "session": "ses_1", "title": "pi", "mark": "working", "unseen": false, "placement": "host", "preview": false, "pinned": false, "shows": { "kind": "agent", "agent": "agt_1", "needs": needs, "banner": { "kind": "quota", "text": "Its limit is reached.", "until": 9 } } });
+    for (offer, state) in kinds.iter().flat_map(|offer| ["open", "queued", "doing", "by_hand"].map(|state| (offer, state))) {
+        // the same offer: the first tab takes it with a reload, the second with a restart
+        for (name, restart) in [("tab_1", false), ("tab_2", true)] {
+            assert_eq!(comes_back_as::<TabRow>(&tab(name, json!([{ "offer": offer, "restart": restart, "state": state }]))), Ok(()));
         }
     }
     let both = json!([{ "offer": "files", "restart": false, "state": "queued" }, { "offer": "version", "restart": true, "state": "open", "runs": "0.79.0" }]);
-    assert_eq!(comes_back_as::<TabRow>(&tab(both)), Ok(()));
+    assert_eq!(comes_back_as::<TabRow>(&tab("tab_1", both)), Ok(()));
 
     let changed = |command: &str| json!({ "type": command, "which": { "kind": "changed", "harness": "pi" } });
     for command in [json!({ "type": "agent.reload_later", "harness": "pi" }), changed("agent.restart"), changed("agent.reload")] {

@@ -17,7 +17,8 @@ use std::{
 };
 
 use deckhand_core::{
-    engine::io::{Event, Job, Outside, Pool, Save, Slot},
+    engine::io::{Event, Job, Outside, Pool, ProcessId, Save, Slot},
+    launch::{Look, Looked},
     limits,
     model::place::Place,
 };
@@ -28,7 +29,7 @@ use deckhand_files::{
 use deckhand_os::wake::Waker;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
-use super::files;
+use super::{files, programs};
 
 type Made = Result<Box<dyn Any + Send>, Refusal>;
 
@@ -178,6 +179,13 @@ impl Outside for Worker {
             return Saved::Untouched(Why::Failed(io::Error::other(is_ending().message().to_owned())));
         };
         files::save(save, self.credentials())
+    }
+    fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
+        programs::look(look.launch(), &self.cancelled)
+    }
+    /// (It isn't cancelled: it takes a few seconds, and half of it is worth nothing.)
+    fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
+        programs::end(program)
     }
     fn cancelled(&self) -> bool {
         self.cancelled.load(Relaxed)

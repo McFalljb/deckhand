@@ -1,15 +1,19 @@
 //! What only this run of the core may leave in the runtime folder: `window.token`, by which its window proves that it may read
-//! this user's files, and `core.sock`. Both are there for as long as the core can be asked something. Whoever has the core's lock
-//! writes and removes them, so they go before the lock does.
+//! this user's files, and `core.sock`. Both are there for as long as the core can be asked something.
+//!
+//! Cores with other data folders can have the same runtime folder. So whoever looks whether one is there, or puts something
+//! there or takes it away, has the lock of that folder ([`deckhand_os::lock`]) while it does.
 
 use std::{
     fs::{self, File},
     io::{self, Write},
     os::{
-        fd::{AsFd, BorrowedFd, OwnedFd},
+        fd::OwnedFd,
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use deckhand_os::{places, sock};
@@ -40,15 +44,34 @@ impl Drop for Name {
     }
 }
 
-/// The window's token, where the window finds it.
+/// What a core has in the runtime folder. It is taken away when this is dropped, so then too its lock is needed.
 #[derive(Debug)]
-pub struct Published(#[expect(dead_code, reason = "it is there until this is dropped")] Name);
+pub struct Ours {
+    place: PathBuf,
+    names: Vec<Name>,
+}
 
-impl Published {
-    /// `place`: [`places::prepare_run`]. Whatever was there is replaced and never written into, so a link in its place leads
-    /// nobody's token anywhere.
-    pub fn new(place: &Path, token: &Secret) -> Result<Self, String> {
-        let path = place.join(places::WINDOW_TOKEN);
+impl Ours {
+    /// `place`: [`places::prepare_run`]. Before anything is written there: takes away a dead core's socket. If somebody listens on
+    /// it, everything in the folder is theirs.
+    pub fn new(place: &Path) -> Result<Self, String> {
+        let path = place.join(places::CORE_SOCKET);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+            Ok(about) => {
+                if about.file_type().is_socket() {
+                    is_dead(&path)?;
+                }
+                fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        Ok(Self { place: place.into(), names: vec![] })
+    }
+    /// The window's token, where the window finds it. Whatever was there is replaced and never written into, so a link in its
+    /// place leads nobody's token anywhere.
+    pub fn publish(&mut self, token: &Secret) -> Result<(), String> {
+        let path = self.place.join(places::WINDOW_TOKEN);
         let new = path.with_extension("new");
         let write = || {
             // (of a core that was killed just here)
@@ -58,43 +81,36 @@ impl Published {
             fs::rename(&new, &path)?;
             Name::of(path.clone())
         };
-        write().map(Self).map_err(|e| format!("{} can't be written: {e}", path.display()))
+        self.names.push(write().map_err(|e| format!("{} can't be written: {e}", path.display()))?);
+        Ok(())
+    }
+    /// `core.sock`: from here on clients come.
+    pub fn listen(&mut self) -> Result<OwnedFd, String> {
+        let path = self.place.join(places::CORE_SOCKET);
+        let listens = || Ok((sock::listen(&path)?, Name::of(path.clone())?));
+        let (socket, name) = listens().map_err(|e: io::Error| format!("{}: {e}", path.display()))?;
+        self.names.push(name);
+        Ok(socket)
+    }
+    /// Nobody can say whose they are by now, so they stay. Whoever comes next replaces them.
+    pub fn leave(self) {
+        self.names.into_iter().for_each(std::mem::forget);
     }
 }
 
-/// `core.sock`.
-#[derive(Debug)]
-pub struct Listening {
-    socket: OwnedFd,
-    #[expect(dead_code, reason = "it is there until this is dropped")]
-    name: Name,
-}
-
-impl Listening {
-    /// Before anything is written there: takes away a dead core's socket. If somebody listens on it, another core has this
-    /// runtime folder with another data folder, and everything in it is that one's.
-    pub fn make_room(place: &Path) -> Result<(), String> {
-        let path = place.join(places::CORE_SOCKET);
-        let wrong = |e: io::Error| format!("{}: {e}", path.display());
-        match path.symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(wrong(e)),
-            Ok(about) if about.file_type().is_socket() && sock::connect(&path).map_or_else(|e| e.kind() == io::ErrorKind::WouldBlock, |_| true) => {
-                Err(format!("another core listens on {}", path.display()))
-            }
-            Ok(_) => fs::remove_file(&path).map_err(wrong),
+/// Whether nobody listens there any more. Only a refusal says so: whatever else goes wrong can be this process's own trouble.
+fn is_dead(path: &Path) -> Result<(), String> {
+    // (macOS refuses also if too many wait to be let in, and whoever lives lets them in soon)
+    const ASKED: u32 = if cfg!(target_os = "macos") { 5 } else { 1 };
+    for n in 1..=ASKED {
+        match sock::connect(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && n == ASKED => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => thread::sleep(Duration::from_millis(20)),
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(format!("nobody can tell whether a core listens on {}: {e}", path.display())),
         }
     }
-    /// From here on clients come.
-    pub fn new(place: &Path) -> Result<Self, String> {
-        let path = place.join(places::CORE_SOCKET);
-        let wrong = |e: io::Error| format!("{}: {e}", path.display());
-        let socket = sock::listen(&path).map_err(wrong)?;
-        Ok(Self { socket, name: Name::of(path.clone()).map_err(wrong)? })
-    }
-}
-impl AsFd for Listening {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.socket.as_fd()
-    }
+    Err(format!("another core listens on {}", path.display()))
 }

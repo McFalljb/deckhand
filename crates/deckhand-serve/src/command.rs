@@ -12,6 +12,7 @@ use deckhand_os::{fd, lock, process};
 use deckhand_protocol::version::PROTOCOL;
 use deckhand_release::Target;
 
+use crate::io::logs;
 use crate::launch;
 use crate::launch::system::{Manager, System};
 use crate::launch::systemd::{self, Linger};
@@ -81,7 +82,12 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
         }
         Wish::Serve { run, data } => match serve::serve(system, run, data) {
             Ok(End::ThereIsOne) => return ExitCode::from(lock::THERE_IS_ONE),
-            other => other.map(|_| ()),
+            Ok(End::Over) => Ok(()),
+            // (whoever started it can have stopped reading, and it ends all the same)
+            Err(why) => {
+                logs::say(&format!("deckhand-core-serve serve: {why}"));
+                return ExitCode::FAILURE;
+            }
         },
         Wish::Check => check(),
         Wish::Linger { enable } => linger(system, *enable),

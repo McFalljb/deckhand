@@ -678,7 +678,7 @@ fn nothing_of_a_view_goes_between_the_parts_of_another() {
 fn nobody_but_the_window_speaks_on_its_link() {
     use std::process::{Command, Stdio};
     let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
-    let listening = Listening::new(place.path()).unwrap();
+    let listening = sock::listen(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
     let mut desk = Desk::new();
     let opens = |desk: &mut Desk| {
         let socket = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
@@ -778,7 +778,7 @@ fn without_a_descriptor_nobody_is_let_in_for_a_while() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
     let mut desk = Desk::new();
-    desk.links.listen(Some(Listening::new(place.path()).unwrap()));
+    desk.links.listen(Some(sock::listen(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap()));
     let _somebody = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
     let limit = getrlimit(Resource::Nofile);
     // (the next one gets the lowest number that is free, and there is none below this)

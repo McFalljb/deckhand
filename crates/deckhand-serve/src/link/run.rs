@@ -11,10 +11,7 @@ use deckhand_os::{
 };
 use deckhand_protocol::text::{Secret, Sha256};
 
-use super::{
-    Links,
-    token::{Listening, Published},
-};
+use super::{Links, token::Ours};
 
 /// So many ends of jobs are told in one round.
 const JOBS_A_ROUND: usize = 32;
@@ -91,19 +88,27 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
     Cores::of(data).make()?;
     let Some(lock) = lock::be_the_one(&places::data_v2(data))? else { return Ok(End::ThereIsOne) };
     let place = places::prepare_run(run)?;
-    Listening::make_room(&place)?;
+    // Another core can have this runtime folder, too. From here until this one listens nobody else begins in it.
+    let Some(starts) = lock::be_the_one(run)? else { return Err(format!("another core has been starting in {} for a while. Try again", run.display())) };
+    let ours = Ours::new(&place)?;
     let links = Links::new().map_err(|e| format!("there are no descriptors left: {e}"))?;
     let Parts { mut io, setup, mut around, last } = make(&links)?;
-    let lives = || {
+    // (what is ours goes before the lock does, also if this ends early)
+    let lives = |starts, mut ours: Ours| {
         let token = Secret::new(io.random().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
         let mut core = Core::start(io, setup(tokens::hash(&token)))?;
-        // (from here on somebody can find it, and nothing of it is left when it ends)
-        let _published = Published::new(&place, &token)?;
-        links.listen(Some(Listening::new(&place)?));
+        ours.publish(&token)?;
+        links.listen(Some(ours.listen()?));
+        drop(starts);
         let lived = live(&mut core, &links, &mut around);
+        links.listen(None);
+        match lock::be_the_one(run) {
+            Ok(Some(_lock)) => drop(ours),
+            _ => ours.leave(),
+        }
         lived.and(links.part().map_err(|e| format!("not everybody heard the end: {e}")))
     };
-    let lived = lives();
+    let lived = lives(starts, ours);
     if !last() {
         std::mem::forget(lock);
     }

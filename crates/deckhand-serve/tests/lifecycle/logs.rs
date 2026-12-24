@@ -45,19 +45,28 @@ fn a_cores_words_are_in_its_log_and_no_word_of_the_users() {
         let mistakes: Vec<_> = text.lines().filter(|line| line.contains(" Deckhand: a mistake at ")).collect();
         assert!(mistakes.len() == 2 && mistakes.iter().all(|line| line.contains("lifecycle/logs.rs:")), "{mistakes:?}");
         assert!(mistakes[1].ends_with(": a line of the program's") && !text.contains("of the user's"), "{mistakes:?}");
-        let numbers: Vec<usize> = text.lines().filter_map(|line| line.split_once("Z Deckhand: ")?.1.strip_suffix(&"x".repeat(10_000))?.trim_end().parse().ok()).collect();
-        assert_eq!(numbers, (0..LINES).collect::<Vec<_>>(), "each is one line");
+        let mut next = 0;
+        for line in text.lines().filter_map(|line| Some(line.split_once("Z Deckhand: ")?.1)) {
+            if let Some(missing) = line.strip_suffix(" lines are missing here, for nobody read them") {
+                next += missing.parse::<usize>().unwrap();
+            } else if let Some(n) = line.strip_suffix(&"x".repeat(10_000)) {
+                assert_eq!(n.trim_end().parse::<usize>().unwrap(), next, "each is one line, or was counted");
+                next += 1;
+            }
+        }
         assert!(text.ends_with("the last word\n"));
+        next
     };
     // whoever started it gave it another place for its words
     let elsewhere = core(Stdio::piped());
-    is_whole(&String::from_utf8(elsewhere.stderr).unwrap());
+    // (it waits for nobody who reads more slowly than it writes)
+    assert!(is_whole(&String::from_utf8(elsewhere.stderr).unwrap()) <= LINES);
     assert!(elsewhere.status.success() && !place.join("core.log").exists());
     // its own file, which gets too long
     let log = place.join("core.log");
     assert!(core(places::own_file(&log).unwrap().into()).status.success());
     let (old, new) = (read(&place.join("core.log.1")), read(&log));
-    is_whole(&(old.clone() + &new));
+    assert!(is_whole(&(old.clone() + &new)) == LINES && !old.contains("missing here"), "none is missing in a file");
     assert!(old.len() > 10 << 20 && old.len() < 11 << 20 && new.len() < 10 << 20, "{} and {}", old.len(), new.len());
     // both of them had something to say of what happened
     let commands = |name: &str| read(&places::data_v2(&rig.data).join(name));

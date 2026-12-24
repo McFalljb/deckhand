@@ -145,8 +145,14 @@ struct Home {
     data: PathBuf,
     rows: Arc<Mutex<Rows>>,
     notes: Arc<Mutex<Vec<String>>>,
+    /// How long its core needs for its store.
+    starts_in: Duration,
 }
 impl Home {
+    /// The same place.
+    fn copy(&self) -> Self {
+        Self { root: tempfile::tempdir().unwrap(), run: self.run.clone(), data: self.data.clone(), rows: self.rows.clone(), notes: self.notes.clone(), starts_in: self.starts_in }
+    }
     fn new() -> Self {
         // SAFETY: a system call without conditions. Whatever breaks here, this program ends: no test takes so long.
         unsafe { libc::alarm(80) };
@@ -154,7 +160,7 @@ impl Home {
         let root = tempfile::Builder::new().prefix("dh").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let [run, data] = ["run", "data"].map(|name| root.path().join(name));
         fs::create_dir(&data).unwrap();
-        Self { root, run, data, rows: Arc::default(), notes: Arc::default() }
+        Self { root, run, data, rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO }
     }
     /// Before the core starts, a program was given this.
     fn gives(&self, caller: Caller, gets: Gets, good: Good) -> Secret {
@@ -184,6 +190,7 @@ impl Home {
     fn lives(&self, begun: impl FnOnce(&Links), is_over: Box<dyn Fn() -> bool>) -> Result<End, String> {
         serve(&self.run, &self.data, |links| {
             begun(links);
+            thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
             let ended = Box::new(|| None);
             Ok(Parts {
@@ -209,7 +216,7 @@ impl Home {
         let (to, began) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (is_over, socket) = (stop.clone(), self.socket());
-        let home = Self { root: tempfile::tempdir().unwrap(), run: self.run.clone(), data: self.data.clone(), rows: self.rows.clone(), notes: self.notes.clone() };
+        let home = self.copy();
         let runs = thread::spawn(move || home.lives(|links| to.send((links.door(), links.waker())).unwrap(), Box::new(move || is_over.load(Ordering::SeqCst))));
         let Ok((door, waker)) = began.recv() else { return Err(runs.join().unwrap()) };
         let begin = Instant::now();
@@ -448,7 +455,7 @@ fn played() {
             until_over();
         }
         "core" => {
-            let home = Home { root: tempfile::tempdir().unwrap(), run: path("run"), data: path("data"), rows: Arc::default(), notes: Arc::default() };
+            let home = Home { root: tempfile::tempdir().unwrap(), run: path("run"), data: path("data"), rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO };
             let over = Arc::new(AtomicBool::new(false));
             let is_over = over.clone();
             let ended = home.lives(
@@ -772,6 +779,46 @@ fn whoever_says_nothing_is_told_to_go() {
     other.is_there(1);
 }
 
+/// With as many as there can be, the next one is told so, in whichever way it speaks. Whoever says nothing hears nothing: nobody
+/// knows how to tell them.
+#[test]
+fn one_client_too_many_hears_that_in_its_own_way() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    setrlimit(Resource::Nofile, Rlimit { current: Some(limit.maximum.unwrap_or(u64::MAX).min(4096)), ..limit }).unwrap();
+    let home = Home::new();
+    let token = home.script();
+    let _core = home.core();
+    let mut all: Vec<_> = (0..deckhand_core::limits::LINKS_MAX)
+        .map(|n| {
+            let mut client = Client::at(&home, n % 2 == 0);
+            client.hello(program(&token)).unwrap();
+            client
+        })
+        .collect();
+    let begin = Instant::now();
+    let mut silent = Client::at(&home, true);
+    for has_frames in [true, false] {
+        let mut late = Client::at(&home, has_frames);
+        assert_eq!(late.hello(program(&token)).err(), Some(ErrorCode::TooManyLinks), "in frames: {has_frames}");
+        // (also if its hello comes in pieces)
+        let mut slow = Client::at(&home, has_frames);
+        let mut bytes = vec![];
+        slow.put(&hello(program(&token)), &mut bytes);
+        thread::sleep(Duration::from_millis(20));
+        slow.write(&bytes[..1]);
+        assert_eq!(slow.is_welcome().err(), Some(ErrorCode::TooManyLinks), "in frames: {has_frames}");
+    }
+    assert_eq!((silent.hears(), silent.bytes.len()), (None, 0));
+    assert!(begin.elapsed() < Duration::from_secs(4), "it is let go soon: {:?}", begin.elapsed());
+    all[100].is_there(1);
+    all.pop();
+    let begin = Instant::now();
+    while Client::at(&home, true).hello(program(&token)).is_err() {
+        assert!(begin.elapsed() < SOON, "there is a place again");
+    }
+}
+
 /// On macOS nobody can say any more who it was. It is somebody, who isn't let in, and the core goes on.
 #[test]
 fn whoever_hangs_up_at_once_harms_nobody() {
@@ -935,8 +982,55 @@ fn a_second_core_touches_nothing_of_the_first() {
     // Nobody listens on what a core leaves that is killed.
     drop(sock::listen(&home.socket()).unwrap());
     assert!(home.socket().exists());
-    let _core = home.core();
+    let core = home.core();
     Client::at(&home, true).hello(program(&token)).unwrap();
+    drop(core);
+
+    // Whoever can't find out whether somebody listens takes nobody for dead.
+    let somebody = sock::listen(&home.socket()).unwrap();
+    fs::set_permissions(home.socket(), fs::Permissions::from_mode(0o000)).unwrap();
+    let why = home.tries().err().unwrap().unwrap_err();
+    assert!(why.contains("nobody can tell"), "{why}");
+    fs::set_permissions(home.socket(), fs::Permissions::from_mode(0o600)).unwrap();
+    sock::connect(&home.socket()).unwrap();
+    sock::accept(&somebody).unwrap();
+}
+
+/// Two data folders with one runtime folder, and both start at once. One of them serves, with all that belongs to it. The other
+/// finds it there, and touches nothing.
+#[test]
+fn of_two_that_start_at_once_one_serves_whole() {
+    for n in 0..4 {
+        let home = Home::new();
+        let another = Home { data: home.root.path().join("another"), run: home.run.clone(), ..Home::new() };
+        fs::create_dir(&another.data).unwrap();
+        let token = home.script();
+        another.rows.lock().unwrap().extend(home.rows.lock().unwrap().clone());
+        // The first one takes its time with its store, and the other comes meanwhile.
+        let slow = Home { starts_in: Duration::from_millis(400), ..home.copy() };
+        let first = thread::spawn(move || slow.tries());
+        thread::sleep(Duration::from_millis(100 * n));
+        let second = another.tries();
+        let (mut serving, mut ended) = (vec![], vec![]);
+        for it in [first.join().unwrap(), second] {
+            it.map_or_else(|how| ended.push(how), |core| serving.push(core));
+        }
+        // (whoever connected may have found the other one's socket)
+        let begin = Instant::now();
+        while ended.is_empty() {
+            assert!(begin.elapsed() < Duration::from_secs(10), "after {n}: both go on");
+            let at = serving.iter().position(|core| core.runs.as_ref().unwrap().is_finished());
+            at.into_iter().for_each(|at| ended.push(serving.remove(at).ends()));
+        }
+        assert_eq!((serving.len(), ended.len()), (1, 1), "after {n}");
+        let Some(Err(why)) = ended.pop() else { panic!("it is no failure") };
+        assert!(why.contains("another core listens"), "{why}");
+        Client::at(&home, true).hello(program(&token)).unwrap();
+        // (whoever has its token is asked for a signature next, and nobody else gets as far)
+        assert_eq!(Client::at(&home, true).hello(window(&home.window_token())).err(), Some(ErrorCode::NotDeckhand));
+        drop(serving);
+        assert_eq!(names(&home.place()), Vec::<String>::new());
+    }
 }
 
 // ---- the program
@@ -1008,4 +1102,32 @@ fn the_program_serves_and_goes_on_after_it_was_killed() {
     assert_eq!((next.store_epoch, next.core.machine), (first.store_epoch, first.core.machine), "it is the same store");
     assert!(next.core.epoch > first.core.epoch && home.window_token() != of_window);
     assert_eq!(Client::at(&home, false).hello(window(&of_window)).err(), Some(ErrorCode::UnknownToken), "that was for the core before");
+}
+
+/// Whoever started it reads nothing of what it says of itself, and its error output is full. It goes on.
+#[test]
+fn a_log_that_nobody_reads_stops_nobody() {
+    let home = Home::new();
+    let mut core = Program::new(&home);
+    core.serves(&home);
+    let of_window = home.window_token();
+    // (whoever is refused has been answered)
+    let asks = move |n: usize| {
+        let mut client = Client::at(&home, true);
+        let begin = Instant::now();
+        assert_eq!(client.hello(window(&of_window)).err(), Some(ErrorCode::NotDeckhand));
+        assert!(begin.elapsed() < Duration::from_secs(2), "after {n} lines: {:?}", begin.elapsed());
+        home.socket()
+    };
+    let socket = asks(0);
+    for n in 0..1500 {
+        // What it says is too large, and that is a line in the core's log.
+        let socket = sock::connect(&socket).unwrap();
+        let mut large = Client::new(socket.try_clone().unwrap().into(), socket.into(), true);
+        large.write(&[0, 0, 0, 0, 7, 255, 255, 255, 255]);
+        assert_eq!(large.is_welcome().err(), Some(ErrorCode::TooLarge), "after {n} lines");
+        if n % 100 == 99 {
+            asks(n);
+        }
+    }
 }

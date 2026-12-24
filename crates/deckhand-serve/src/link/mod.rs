@@ -51,7 +51,6 @@ use deckhand_protocol::{
 
 pub use run::{Around, End, Parts, live, serve};
 pub use stream::ByteStream;
-use token::Listening;
 use who::Opener;
 use wire::{Reading, Writing};
 
@@ -276,7 +275,7 @@ struct All {
     /// They have room for a view.
     rooms: Vec<LinkId>,
 
-    listening: Option<Listening>,
+    listening: Option<OwnedFd>,
     /// The core has ended: nobody comes in any more.
     is_over: bool,
     let_in_again: Option<Instant>,
@@ -330,7 +329,7 @@ impl Links {
     pub fn starts_no_window(&self, holder: ProcessId) {
         self.0.borrow_mut().starters.push(holder);
     }
-    fn listen(&self, listening: Option<Listening>) {
+    fn listen(&self, listening: Option<OwnedFd>) {
         self.0.borrow_mut().listening = listening;
     }
 
@@ -356,7 +355,7 @@ impl Links {
     fn part(&self) -> io::Result<()> {
         {
             let all = &mut *self.0.borrow_mut();
-            (all.listening, all.is_over) = (None, true);
+            all.is_over = true;
             for (id, link) in all.links.iter_mut().filter(|(_, link)| link.until.is_none()) {
                 link.ends(*id, &mut all.inbox);
             }

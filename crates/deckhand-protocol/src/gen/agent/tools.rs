@@ -49,15 +49,7 @@ pub struct PiTool {
 
 /// The name of a profile's file.
 pub fn name(profile: Profile) -> String {
-    let harness = match profile.harness {
-        Harness::Pi => "pi",
-        Harness::Claude => "claude",
-        Harness::Codex => "codex",
-        Harness::Antigravity => "antigravity",
-        Harness::Copilot => "copilot",
-        Harness::Other => "other",
-    };
-    if profile.shell { harness.into() } else { format!("{harness}-no-shell") }
+    format!("{}{}", profile.harness.name(), if profile.shell { "" } else { "-no-shell" })
 }
 
 /// Everything that the harness is told, as it is sent.

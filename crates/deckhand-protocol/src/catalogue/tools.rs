@@ -46,15 +46,19 @@ pub enum Harness {
 impl Harness {
     pub const ALL: &'static [Self] = &[Self::Pi, Self::Claude, Self::Codex, Self::Antigravity, Self::Copilot, Self::Other];
 
-    pub fn of(harness: &HarnessId) -> Self {
-        match harness.as_str() {
-            "pi" => Self::Pi,
-            "claude" => Self::Claude,
-            "codex" => Self::Codex,
-            "antigravity" => Self::Antigravity,
-            "copilot" => Self::Copilot,
-            _ => Self::Other,
+    /// Its id, and the beginning of the names of its files.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+            Self::Copilot => "copilot",
+            Self::Other => "other",
         }
+    }
+    pub fn of(harness: &HarnessId) -> Self {
+        Self::ALL.iter().copied().find(|one| one.name() == harness.as_str()).unwrap_or(Self::Other)
     }
     /// What the harness puts before a tool's own name when it shows it to its model. `None`: nobody has seen yet what this
     /// one does, and its adapter finds out.

@@ -25,7 +25,7 @@ const SHELL: Profile = Profile { harness: Harness::Pi, shell: true };
 const NO_SHELL: Profile = Profile { harness: Harness::Pi, shell: false };
 
 /// # Panics
-/// If the text of a tool isn't the same with a shell and without one. `texts` holds them to what is.
+/// If a tool reads differently with a shell and without one. `texts` refuses what would make it so.
 pub fn extension() -> String {
     let mut tools: BTreeMap<String, PiTool> = BTreeMap::new();
     for (tool, profile) in [SHELL, NO_SHELL].into_iter().flat_map(|profile| profile.tools().into_iter().map(move |tool| (tool, profile))) {

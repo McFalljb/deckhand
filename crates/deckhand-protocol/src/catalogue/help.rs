@@ -135,16 +135,10 @@ fn way(arg: &Arg) -> Option<&'static str> {
     }
 }
 
-/// Two columns. The second one of a long first one stands on a line of its own.
+/// Two columns, the first as wide as its longest.
 fn columns(rows: &[(String, String)]) -> String {
-    const WIDEST: usize = 40;
-    let long = |text: &str| text.chars().count();
-    let wide = rows.iter().map(|(first, _)| long(first)).filter(|long| *long <= WIDEST).max().unwrap_or(0);
-    let row = |(first, second): &(String, String)| {
-        let gap = if long(first) > wide { format!("\n  {:wide$}", "") } else { " ".repeat(wide - long(first)) };
-        format!("  {first}{gap}  {second}\n")
-    };
-    rows.iter().map(row).collect()
+    let wide = rows.iter().map(|(first, _)| first.chars().count()).max().unwrap_or(0);
+    rows.iter().map(|(first, second)| format!("  {first:wide$}  {second}\n")).collect()
 }
 
 impl Named {

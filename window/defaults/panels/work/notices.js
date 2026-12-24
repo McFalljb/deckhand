@@ -2,8 +2,9 @@
 // agent read that changed, a newer pi or Claude Code, messages of other agents and comments that wait, and
 // what is wrong with the tab in front. Nothing while there is nothing.
 
+import { div } from "gpui-kit";
 import { Button, IconButton, Row, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
-import { run, store, toast, watch } from "deckhand";
+import { run, setUi, store, toast, watch } from "deckhand";
 import { HARNESSES, bytesText, isAgent, isAway, machineOf } from "./model.js";
 import { shallow } from "../../lib/store.js";
 import { follow, send } from "./send.js";
@@ -43,7 +44,10 @@ export class Notices {
     this.text = TextAreaState.new("Comment");
     this.text.on("change", (_, cx) => cx.notify());
     // a comment's marker on a page was clicked: `n` counts (`ui` is another object after every change)
-    follow((s) => s.ui.comment_ask?.n, (n) => n && cx.spawn((cx) => this.asked(cx)));
+    follow((s) => s.ui.comment_ask?.n, (n) => {
+      const ask = /** @type {any} */ (store.getState().ui.comment_ask);
+      if (n) cx.spawn((cx) => this.asked(cx, ask));
+    });
   }
 
   /** @param {any} session @param {any} tab the tab in front */
@@ -221,10 +225,17 @@ export class Notices {
   comment({ id, text, file, line: at, resolved, redacted }) {
     if (this.editing === id) {
       const typed = this.text.value().trim();
+      const field = div().id("comment-field");
+      field.on_key_down(({ keystroke }, cx) => {
+        if (keystroke === "escape") this.edit(cx, 0);
+        else if (keystroke === "cmd-enter" && typed !== "") this.save(cx, id, typed);
+        else return;
+        cx.stop_propagation();
+      });
       return Stack.new()
         .spacing("xs")
         .inset("sm", "none")
-        .child(TextArea.new(this.text).label("Comment").height(64))
+        .child(field.child(TextArea.new(this.text).label("Comment").height(64)))
         .child(
           Row.new()
             .spacing("xs")
@@ -243,8 +254,7 @@ export class Notices {
   }
 
   /** Opens the comment whose marker was clicked, once its tab is in front. */
-  async asked(cx) {
-    const { tab_id, comment_id } = /** @type {any} */ (store.getState().ui.comment_ask);
+  async asked(cx, { tab_id, comment_id }) {
     if (!(await send({ type: "focus_tab", tab_id })).ok) return;
     const tab = store.getState().tabs?.items?.find((one) => one.id === tab_id);
     const comment = tab?.comment_list?.find((one) => one.id === comment_id);
@@ -252,6 +262,8 @@ export class Notices {
     this.listing = true;
     if (this.editing !== comment_id) this.edit(cx, comment_id, comment.text); // (what is typed for it already stays)
     else this.text.focus();
+    // whoever told of the change is who `cx` goes with, so its `notify` may draw another view: this draws this one
+    setUi({ comment_ask: null });
   }
 
   edit(cx, id, text = "") {

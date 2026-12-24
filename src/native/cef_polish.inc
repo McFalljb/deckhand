@@ -66,7 +66,7 @@ static cef_download_handler_t pol_download;
 static cef_permission_handler_t pol_permission;
 static cef_context_menu_handler_t pol_menu;
 static cef_request_handler_t pol_request;
-static cef_client_t pol_devtools_client; // DevTools' own window: none of our handlers (on_after_created would close it)
+static cef_client_t pol_devtools_client; // DevTools' own window: none of the pages' handlers (on_after_created would close it)
 
 static cef_jsdialog_callback_t* pol_dialog[MAX_BROWSERS + 1];
 static cef_permission_prompt_callback_t* pol_prompt[MAX_BROWSERS + 1];
@@ -537,6 +537,17 @@ static void CEF_CALLBACK pol_on_terminated(cef_request_handler_t* self, cef_brow
 
 // ---- DevTools: Chromium's own, in a window of its own (in process) ----
 
+static cef_life_span_handler_t pol_devtools_life;
+static void CEF_CALLBACK pol_devtools_created(cef_life_span_handler_t* self, cef_browser_t* b) {
+    devtools_windows++;
+    RELEASE(b);
+}
+static void CEF_CALLBACK pol_devtools_closed(cef_life_span_handler_t* self, cef_browser_t* b) {
+    devtools_windows--;
+    RELEASE(b);
+}
+static cef_life_span_handler_t* CEF_CALLBACK pol_get_devtools_life(cef_client_t* self) { return &pol_devtools_life; }
+
 // x, y: inspect the element there (view px); -1: just open.
 int dh_cef_devtools_show(int i, int x, int y) {
     cef_browser_host_t* hst = host_of(i);
@@ -639,6 +650,10 @@ static void polish_install(void) {
     pol_request.on_render_process_terminated = pol_on_terminated;
     pol_request.on_before_browse = pol_on_before_browse;
     INIT_BASE(pol_devtools_client);
+    INIT_BASE(pol_devtools_life);
+    pol_devtools_life.on_after_created = pol_devtools_created;
+    pol_devtools_life.on_before_close = pol_devtools_closed;
+    pol_devtools_client.get_life_span_handler = pol_get_devtools_life;
     INIT_BASE(pol_dialog_handler);
     pol_dialog_handler.on_file_dialog = pol_on_file_dialog;
     client.get_dialog_handler = pol_get_dialog;

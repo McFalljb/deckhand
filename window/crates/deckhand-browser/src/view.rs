@@ -576,7 +576,7 @@ impl BrowserView {
         }
         let open = page.bars.devtools;
         items.push(Item::Separator);
-        items.push(command(if open { "Close DevTools" } else { "DevTools" }, "browser_devtools", json!({ "x": -1, "y": -1, "close": open })));
+        items.push(command(if open { "Close DevTools" } else { "DevTools" }, "browser_devtools", json!({ "close": open })));
         items.push(command("Show downloads folder", "browser_download", json!({ "download_id": 0, "op": "reveal" })));
         self.open_menu(at, items, window, cx);
     }

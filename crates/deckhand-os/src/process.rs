@@ -109,6 +109,18 @@ pub fn reap(child: Pid) -> io::Result<Option<Exit>> {
     }
 }
 
+/// Whether a child of ours has ended, and waits to be reaped. Its number stays its own until then, and its group's. An error is
+/// what it is for [`reap`].
+pub fn has_ended(child: Pid) -> io::Result<bool> {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    loop {
+        match waitid(WaitId::Pid(child), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT) {
+            Err(rustix::io::Errno::INTR) => {}
+            ended => return Ok(ended?.is_some()),
+        }
+    }
+}
+
 /// Some child of this process that has ended and wasn't reaped yet; it is left so. For what the system made our child: in a
 /// container, everybody whose parent has ended.
 pub fn unreaped() -> Option<Pid> {
@@ -301,6 +313,12 @@ pub fn life(process: Pid, born: u64) -> Life {
 /// When it began, as a number that no later process with the same pid has. Only good for comparing.
 pub fn born(process: Pid) -> Option<u64> {
     about(process).ok().map(|it| it.born)
+}
+
+/// Whether a process has this number, also one that waits to be reaped. **As long as somebody is in the group that a process led,
+/// no other process gets its number.** So if one has it that isn't that process, nobody is left in its group.
+pub fn is_taken(number: Pid) -> bool {
+    rustix::process::test_kill_process(number) != Err(rustix::io::Errno::SRCH)
 }
 
 /// The file a process runs: its device and its number there. An exec of another program changes it.

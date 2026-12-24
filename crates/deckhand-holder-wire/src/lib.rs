@@ -23,7 +23,7 @@ pub mod secret;
 pub mod state;
 
 /// A child's name: chosen and stored by the core before the start, and never used again. Never 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ChildKey(std::num::NonZeroU64);
 
 impl ChildKey {
@@ -36,7 +36,7 @@ impl ChildKey {
 }
 
 /// A holder's name: random, and kept through its upgrades. Another one means that the children are gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Instance(pub [u8; 16]);
 
 /// A moment in nanoseconds, on a clock that all processes share, that `execve` doesn't reset and that stands

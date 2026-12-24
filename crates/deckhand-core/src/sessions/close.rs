@@ -114,9 +114,9 @@ impl Step for Saved {
 #[derive(Debug, Clone, PartialEq)]
 struct Stopped(Closing);
 impl Step for Stopped {
-    type Came = Exit;
+    type Came = Option<Exit>;
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Exit, Refusal>) -> Outcome<Done> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Option<Exit>, Refusal>) -> Outcome<Done> {
         came?;
         self.0.go(cx)
     }
@@ -150,7 +150,7 @@ impl Closing {
     }
 }
 
-pub(super) fn program_ended(cx: &mut Cx<'_>, tab: TabId, exit: &Exit) {
+pub(super) fn program_ended(cx: &mut Cx<'_>, tab: TabId, exit: &Option<Exit>) {
     cx.end(exit, |step: &Stopped| step.0.tab == tab);
 }
 pub(super) fn text_saved(cx: &mut Cx<'_>, doc: DocId, how: Result<(), Refusal>) {
@@ -167,10 +167,23 @@ mod tests {
             tokens::{Gets, Good, Token},
         },
         model::place::Place,
+        policy::{self, Origin, StartedBy},
         sessions::Tab,
     };
     use deckhand_holder_wire::ChildKey;
-    use deckhand_protocol::{caller::Caller, command::desk::ConfirmAccept, error::ErrorCode, message::Final, number::Count, text::Line, view::ViewName};
+    use deckhand_protocol::{
+        agent::Confinement,
+        caller::{AgentRole, Caller},
+        command::desk::{ConfirmAccept, PolicySet},
+        error::ErrorCode,
+        id::AgentId,
+        message::Final,
+        number::Count,
+        policy::{Act, Control, Decision, Level, PolicyAct, PolicyChange, PolicyControl, PolicyPreset, PolicyReach},
+        text::Line,
+        view::ViewName,
+        which,
+    };
 
     const TAB: u64 = 1;
     fn child() -> ChildKey {
@@ -244,6 +257,39 @@ mod tests {
             };
             assert_eq!(closes(*own), Refused(ErrorCode::NotNow));
             assert!(closes(tabs[2]) != Refused(ErrorCode::NotNow));
+        }
+    }
+
+    /// It may close tabs, and nobody is there who could agree to a loss. So a tab in which nothing is lost goes, and nothing waits
+    /// for a yes to another.
+    #[test]
+    fn a_job_closes_only_what_nobody_misses() {
+        let role = AgentRole::Job;
+        let allowed = [
+            PolicyChange::Preset(PolicyPreset { preset: Level::Free, role: Some(role) }),
+            PolicyChange::Control(PolicyControl { role, control: Control::Workspace }),
+            PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal }),
+            PolicyChange::Act(PolicyAct { role, act: Act::CloseTab, decision: Decision::Allow }),
+        ];
+        for runs in [false, true] {
+            let mut desk = Desk::new();
+            let mut window = desk.window();
+            for change in allowed.clone() {
+                desk.asks(&mut window, PolicySet { change, place: which::Place::Default(which::Yes) });
+                assert_eq!(desk.answer(&mut window), Done);
+            }
+            desk.does(|cx| {
+                policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
+                cx.model.terminal.put(child(), "npm");
+                cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: runs.then_some(5) });
+            });
+            let mut job = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(1), role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+            desk.asks(&mut job, TabClose { tab: TabId::here(TAB), comments: None, unsaved: None });
+            let said = desk.hears(&mut job);
+            assert!(!runs || format!("{said:?}").contains("npm still runs in site"), "{said:?}");
+            let said: Vec<_> = said.into_iter().map(crate::engine::testing::Heard::of).collect();
+            assert_eq!(said, [if runs { Refused(ErrorCode::UserOnly) } else { Done }]);
+            assert_eq!((desk.question(&mut window).is_some(), is_open(&desk).0), (false, runs));
         }
     }
 

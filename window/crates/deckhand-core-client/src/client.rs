@@ -230,15 +230,15 @@ impl<'a> Dial<'a> {
                     drop(s); // not a core's (yet): no window token
                 }
             }
-            // a core that refused to start says why: told only if no core comes up
-            if let Some(r) = core_refused_take(&self.run) {
-                refused = Some(r);
-            }
             if let Some(launch) = self.launch.as_mut()
                 && last_launch.is_none_or(|t| t.elapsed() >= self.relaunch_every)
             {
                 last_launch = Some(Instant::now());
                 launch().map_err(DialError::new)?;
+            }
+            // a core that refused to start says why: told only if no core comes up
+            if let Some(r) = core_refused_take(&self.run) {
+                refused = Some(r);
             }
             if Instant::now() >= deadline {
                 let mut why = if self.launch.is_some() { "Deckhand's background core did not start within 15 s" } else { "Deckhand's new background core did not start within 15 s" }.to_string();
@@ -704,7 +704,7 @@ mod tests {
                 Ok(())
             };
             let mut d = Dial::new(t.path(), "", Some(&mut launch));
-            d.start_wait = Duration::from_millis(100);
+            d.start_wait = Duration::ZERO; // the launch alone took all of it, and what it says counts all the same
             let e = d.dial().err().unwrap();
             assert_eq!((e.slow, e.runs, e.timed_out), (slow, true, true), "{e:?}");
         }

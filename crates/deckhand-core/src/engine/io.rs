@@ -3,7 +3,7 @@
 use std::{any::Any, fmt::Debug, sync::Arc, time::Duration};
 
 use deckhand_files::save::Saved;
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{Moment, attach::Attached};
 use deckhand_protocol::{
     command::files::OnDisk,
     error::Refusal,
@@ -12,7 +12,10 @@ use deckhand_protocol::{
     text::Wall,
 };
 
-use crate::model::{place::Place, rows::Change};
+use crate::{
+    launch::{Look, Looked},
+    model::{place::Place, rows::Change},
+};
 
 /// Which link. Never used again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,8 +82,25 @@ pub enum Event {
         slot: Slot,
         made: Result<Box<dyn Any + Send>, Refusal>,
     },
+    /// From the session holder.
+    Holder(FromHolder),
     /// It is `next_deadline`.
     Deadline,
+}
+
+/// What the session holder says. Whoever has the link to it says `HELLO`, keeps its times and finds the end of each frame
+/// (`deckhand_holder_wire::attach`); what a frame means is the core's.
+#[derive(Debug)]
+pub enum FromHolder {
+    /// A new link, and all that the holder has. What was told it over an earlier link has been done by now, or never will be:
+    /// so only this list says what became of that. Until it is whole, nothing is said.
+    Attached(Attached),
+    /// One frame, whole, that came after the list.
+    Said(Vec<u8>),
+    /// `Holder::has_room` was no, and is yes again.
+    Room,
+    /// The link is gone, and the holder may live on. Of what was told it last, some may have arrived.
+    Gone,
 }
 
 /// How long something has to last.
@@ -162,6 +182,17 @@ pub trait Process {
     /// For the session holder, after each commit and before anything that follows from it leaves.
     fn stored(&mut self, _: Mark) {}
 }
+/// The session holder: it starts every program that does something, and keeps it when the core ends. With sessions that aren't
+/// kept, something in the core's own program is one, by the same rules: it has a new `Instance` each time.
+pub trait Holder {
+    /// One frame of `deckhand_holder_wire` for it. They arrive in the order of these calls, each after the marks that
+    /// `Process::stored` was given before. It is always taken, and never waits: without a link it is lost, and it can be lost
+    /// with one. What a frame says can be a secret: it is in no log.
+    fn tell_holder(&mut self, frame: Vec<u8>);
+    /// Whether there is a link, and little enough waits on it for something large: a start, or input. If not, it is told
+    /// later: `FromHolder::Attached` or `Room` comes.
+    fn has_room(&self) -> bool;
+}
 pub trait Log {
     /// One line for the core's log. No secrets, no texts of the user's.
     fn note(&mut self, line: &str);
@@ -172,8 +203,8 @@ pub trait Log {
     /// look.
     fn leaves(&mut self, _: Effect, _: Option<RequestId>) {}
 }
-pub trait Io: Clock + Chance + Storage + MessageBus + Process + Log {}
-impl<T: Clock + Chance + Storage + MessageBus + Process + Log> Io for T {}
+pub trait Io: Clock + Chance + Storage + MessageBus + Process + Holder + Log {}
+impl<T: Clock + Chance + Storage + MessageBus + Process + Holder + Log> Io for T {}
 
 /// How much something does, and so what the store has to know before it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -219,6 +250,13 @@ pub trait Outside {
     fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal>;
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced.
     fn save(&mut self, save: &Save) -> Saved;
+    /// Runs a program that only looks, to its end. It is in a process group of its own, and all of that is killed when it has
+    /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and
+    /// the rest is read and thrown away.
+    fn look(&mut self, look: &Look) -> Result<Looked, Refusal>;
+    /// Ends this program and all of its process group: it is asked first, and what is there after 5 s is killed. Is this very
+    /// one not there any more, nothing is done: its number, and its group's, may be anybody's. An error: something is left of it.
+    fn end(&mut self, program: ProcessId) -> Result<(), Refusal>;
     /// Whether it should end: ask often.
     fn cancelled(&self) -> bool;
 }

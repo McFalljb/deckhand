@@ -5,21 +5,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_protocol::{
     authority::{Is, Plugins, row},
     catalogue::{
-        Arg, Does, Entry, Need, Offer, Own,
+        Arg, Does, Entry, Need, Offer, Own, READS_AND_MORE, Takes, commands,
         given::{self, Named},
         mistake,
-        tools::{self, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
+        names::Reader,
+        tools::{self, Agent, Harness, Profile, TOGETHER, TOOLS_MAX, Tool},
     },
     command::{
         CommandName::{self, *},
         agents::ImageData,
     },
     error::{ErrorCode, Then},
-    r#gen::catalogue::{calls, check, definition, of_tools, problems},
+    r#gen::catalogue::{check, of_tools, problems},
+    limits::APP_PARAMS_BYTES_MAX,
     plugin::PluginCapability,
     settings::SettingName,
 };
-use serde_json::Value;
 
 #[test]
 fn the_catalogue_agrees_with_the_commands() {
@@ -28,19 +29,12 @@ fn the_catalogue_agrees_with_the_commands() {
 }
 
 #[test]
-fn every_profile_keeps_its_budget() {
-    let mut most = (0, 0);
-    for profile in Profile::all() {
-        let tools = profile.tools();
-        let bytes: usize = tools.iter().map(|tool| definition(*tool).to_string().len()).sum();
-        println!("{profile:?}: {} tools, {bytes} bytes", tools.len());
-        most = (most.0.max(tools.len()), most.1.max(bytes));
-    }
-    assert!(most.0 <= TOOLS_MAX && most.1 <= DEFINITIONS_BYTES_MAX, "{most:?}");
-    let pi: BTreeSet<_> = Profile { harness: Harness::Pi, shell: true }.tools().into_iter().map(Tool::name).collect();
+fn pi_has_twelve_tools() {
+    let pi: BTreeSet<_> = PI.tools().into_iter().map(Tool::name).collect();
     let nine = ["agent_reply", "agent_send", "agent_start", "agent_status", "agent_stop", "app_screenshot", "ask_user", "browser_screenshot", "wait"];
     assert_eq!(pi, nine.into_iter().chain(["bg_shell", "bg_control", "workflow"]).map(String::from).collect());
 }
+const PI: Profile = Profile { harness: Harness::Pi, shell: true };
 
 fn entry(command: CommandName) -> Entry {
     command.entry().unwrap()
@@ -65,8 +59,26 @@ fn a_mistake_in_an_entry_is_found() {
         args.push(new);
         check(command, &Entry { args: args.leak(), ..entry(command) })
     };
+    // An argument that is there, changed.
+    let other = |command: CommandName, name: &str, change: &dyn Fn(&mut Arg)| {
+        let mut args = entry(command).args.to_vec();
+        change(args.iter_mut().find(|arg| arg.name == name).unwrap());
+        check(command, &Entry { args: args.leak(), ..entry(command) })
+    };
     for (planted, found) in [
-        ("no example", (check(BrowserClick, &Entry { example: "", ..click }), "its example doesn't work: `tab` is missing")),
+        ("one that goes only with a word, and doesn't say so", (other(AgentStart, "reason", &|arg| arg.with = &[]), "`reason` goes with ")),
+        ("one that says another word", (other(AgentStart, "project", &|arg| arg.with = &[("place", "tab")]), "`project` goes with ")),
+        ("one that leaves a word out", (other(AgentRestart, "harness", &|arg| arg.with = &[("all", "")]), "`harness` goes with ")),
+        ("one that is needed there, and doesn't say so", (other(AgentRestart, "harness", &|arg| arg.need = Need::May("one agent")), "`harness` goes with ")),
+        ("one that can't stand there alone", (other(AgentResume, "session", &|arg| (arg.with, arg.beside) = (&[], Some(("kind", "conversation")))), "`session` goes with ")),
+        ("one that goes with everything", (other(AgentStart, "title", &|arg| arg.with = &[("place", "tab")]), "`title` goes with None")),
+        ("one that goes with what isn't there", (other(AgentStart, "reason", &|arg| arg.with = &[("spot", "tab")]), "`reason` goes with what isn't there")),
+        ("one line that isn't said to be one", (other(AgentStart, "title", &|arg| arg.takes = Takes::Text), "`title` is one line")),
+        ("one line that is said to be long", (other(AgentStart, "title", &|arg| arg.takes = Takes::Long), "`title` is one line")),
+        ("a long text that is said to be a line", (other(AgentStart, "prompt", &|arg| arg.takes = Takes::Line), "`prompt` isn't one line")),
+        ("an option without one of its fields", (other(AskUser, "options", &|arg| arg.takes = Takes::TextOr(&["label"])), "`options` has other fields in the command")),
+        ("an option with another needed field", (other(AskUser, "options", &|arg| arg.takes = Takes::TextOr(&["about", "label"])), "`options` has other fields in the command")),
+        ("no example", (check(BrowserClick, &Entry { example: "", ..click }), "its example doesn't work: `<tab>` is missing")),
         ("an example of another command", (check(BrowserClick, &Entry { example: "tab_7 --dy 5", ..click }), "There is no argument `dy`")),
         ("a second name for a tab", (args(&|args| args[at("tab")].name = "window"), "`window` is a TabId, which is called `tab` everywhere else")),
         ("a name that means something else", (args(&|args| args[at("button")].name = "session"), "`session` is a ")),
@@ -129,14 +141,14 @@ fn an_entry_that_contradicts_its_row_doesnt_compile() {
 
 #[test]
 fn a_profile_with_a_mistake_is_found() {
-    let pi = Profile { harness: Harness::Pi, shell: true }.tools();
-    assert_eq!(of_tools("pi", &pi), [""; 0]);
-    let with = |tool: Tool| of_tools("pi", &[&pi[..], &[tool]].concat()).join("\n");
+    let pi = PI.tools();
+    assert_eq!(of_tools(PI, &pi), [""; 0]);
+    let with = |tool: Tool| of_tools(PI, &[&pi[..], &[tool]].concat()).join("\n");
     assert!(with(Tool::Command(BrowserClick)).contains("pi: 13 tools, and 12 are the most"));
     // One that is neither a command that agents have nor one of the harness's own.
     assert!(with(Tool::Command(PolicySet)).contains("policy_set: a tool is a command that agents may use, or one of the harness's own"));
     assert!(with(Tool::Command(PanelSet)).contains("panel_set: a tool is a command that agents may use"));
-    let large = of_tools("pi", &[Tool::Command(AgentStart); TOOLS_MAX]).join("\n");
+    let large = of_tools(PI, &[Tool::Command(AgentStart); TOOLS_MAX]).join("\n");
     assert!(large.contains("bytes of definitions, and 16384 are the most") && large.contains("two tools of one name"), "{large}");
 }
 
@@ -182,19 +194,22 @@ fn a_command_that_can_start_a_program_is_marked() {
 #[test]
 fn a_next_step_is_one_its_reader_can_take() {
     let (mut named, mut asked) = (0, 0);
-    // All that its harness can have, nothing at all, and all but one.
+    let all: Vec<_> = commands().map(|(command, _)| command).collect();
+    // All that its harness can have, nothing at all, and all but one. Each of them may use everything, or nothing that a step names.
     let lists = |profile: Profile| {
-        let all = profile.tools();
-        let but_one = all.iter().map(|without| all.iter().filter(|tool| *tool != without).copied().collect()).collect::<Vec<Vec<Tool>>>();
-        [all, vec![]].into_iter().chain(but_one)
+        let given = profile.tools();
+        let but_one = given.iter().map(|without| profile.offered(|tool| tool != *without)).collect::<Vec<_>>();
+        [given, vec![]].into_iter().chain(but_one).flat_map(|given| [(given.clone(), true), (given, false)])
     };
-    for (code, profile, given) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().flat_map(move |profile| lists(profile).map(move |given| (*code, profile, given)))) {
-        let (step, text) = (code.next_step(), profile.next_step(code, &given));
+    for (code, profile, (given, may)) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().flat_map(move |profile| lists(profile).map(move |given| (*code, profile, given)))) {
+        let step = code.next_step();
+        let may: Vec<_> = all.iter().filter(|command| may || !step.commands().contains(command)).copied().collect();
+        let text = Agent { profile, given: &given, may: &may }.next_step(code);
         for tool in profile.tools() {
             assert!(given.contains(&tool) || !text.contains(&profile.shows(tool)), "{code}, {profile:?}: it wasn't given `{}`: {text}", tool.name());
         }
         assert!(!text.contains(['{', '}']), "{code}: {text}");
-        for command in step.commands {
+        for command in &step.commands() {
             // (as an agent takes it from there: the command after `deckhand`, or the tool)
             let line = format!("deckhand {}", command.words());
             let example = command.entry().map(|entry| format!("{line} {}", entry.example));
@@ -202,7 +217,7 @@ fn a_next_step_is_one_its_reader_can_take() {
             if text.contains(&format!("{line}`")) {
                 let entry = command.entry().unwrap_or_else(|| panic!("{code}: agents don't have {command}: {text}"));
                 let tool = if entry.does == Does::Reads && given.contains(&Tool::Read) { Tool::Read } else { Tool::Run };
-                assert!(profile.shell || text.contains(&tool.name()) && can(tool), "{code}, {profile:?}: it can't do {command}: {text}");
+                assert!(may.contains(command) && (profile.shell || text.contains(&tool.name()) && can(tool)), "{code}, {profile:?}: it can't do {command}: {text}");
                 named += 1;
             } else if text.contains(&format!("{}`", command.tool_name())) {
                 assert!(given.contains(&Tool::Command(*command)), "{code}, {profile:?}: it has no such tool: {text}");
@@ -210,7 +225,7 @@ fn a_next_step_is_one_its_reader_can_take() {
             } else {
                 assert!(text.contains("Ask the user to "), "{code}, {profile:?}: {command} is lost: {text}");
                 let native = command.entry().is_some_and(|entry| entry.native);
-                let itself = if native { given.contains(&Tool::Command(*command)) } else { command.entry().is_some() && (profile.shell || can(Tool::Run) || can(Tool::Read)) };
+                let itself = if native { given.contains(&Tool::Command(*command)) } else { may.contains(command) && (profile.shell || can(Tool::Run) || can(Tool::Read)) };
                 assert!(!itself, "{code}, {profile:?}: it could do {command} itself: {text}");
                 asked += 1;
             }
@@ -219,37 +234,14 @@ fn a_next_step_is_one_its_reader_can_take() {
         }
     }
     println!("{named} named, {asked} asked for");
-    assert!(named > 300 && asked > 20);
-}
-
-/// What a harness has to let through (`tests/formal/smt/tool_calls.mjs` holds each of these against its schema), Deckhand
-/// takes, and under another name of an argument as the same.
-#[test]
-fn every_call_that_is_shown_is_taken() {
-    let shown: BTreeMap<String, Value> = serde_json::from_str(&calls()).unwrap();
-    let (mut names, mut aliased) = (BTreeSet::new(), 0);
-    for tool in Profile::all().flat_map(Profile::tools).filter(|tool| names.insert(tool.name())) {
-        let mut taken = vec![];
-        for call in shown[&tool.name()]["calls"].as_array().unwrap() {
-            let given = given::named(tool.args(), serde_json::from_str(&call.to_string()).unwrap()).unwrap();
-            let all = given.into_iter().map(|(name, value)| (name.to_string(), value.read::<Value>().unwrap()));
-            let all: BTreeMap<_, _> = all.collect();
-            let given = serde_json::from_value(serde_json::to_value(&all).unwrap());
-            match tool {
-                Tool::Command(command) => drop(given::command(command, given.unwrap(), &Nowhere).unwrap()),
-                Tool::Read | Tool::Run => drop(tools::line(tool, all["command"].as_str().unwrap(), all.get("input").and_then(Value::as_str), &Nowhere).unwrap()),
-                Tool::Local(_) => {}
-            }
-            aliased += usize::from(taken.contains(&all));
-            taken.push(all);
-        }
-    }
-    assert_eq!(names, shown.into_keys().collect());
-    assert!(aliased >= 9, "{aliased}");
+    assert!(named > 300 && asked > 300);
 }
 
 struct Nowhere;
 impl given::Edge for Nowhere {
+    fn reader(&self) -> Reader<'_> {
+        Reader::Line
+    }
     fn whole(&self, path: &str) -> String {
         path.into()
     }
@@ -277,14 +269,33 @@ fn stop_isnt_take_over() {
     }
 }
 
-/// `deckhand_read` changes nothing: no command that it takes has a row which says that something lasts, but for one, and
-/// both the tool and that command say what it is.
+/// What reads changes nothing that lasts and nothing that anybody else notices. Four do a little more, for their caller
+/// alone: each says so itself, and no other has a row that says something lasts.
 #[test]
-fn reading_changes_nothing_but_what_counts_as_read() {
-    let reads = CommandName::ALL.iter().copied().filter(|command| command.entry().is_some_and(|entry| entry.does == Does::Reads));
-    let lasting: Vec<_> = reads.filter(|command| row(*command).lasts()).collect();
-    assert_eq!(lasting, [AgentInbox]);
-    assert!([AgentInbox.about(), Tool::Read.about()].iter().all(|text| text.contains("counts as read")));
+fn what_reads_does_nothing_else_but_for_four_that_say_so() {
+    let own = |command: CommandName| [&[command.about()][..], entry(command).advice].concat().join(" ");
+    for (command, says) in [
+        (AgentInbox, "counts as read"),
+        (Wait, "Another {wait} takes the place of the one before"),
+        (BrowserConsole, "Recording starts with the first call"),
+        (BrowserNetwork, "Recording starts with the first call"),
+    ] {
+        assert!(READS_AND_MORE.contains(&command) && own(command).contains(says), "{command}: {}", own(command));
+    }
+    assert_eq!(READS_AND_MORE.len(), 4);
+    for (command, _) in commands().filter(|(_, entry)| entry.does == Does::Reads) {
+        assert!(READS_AND_MORE.contains(&command) || !row(command).lasts() && row(command).act.is_none(), "{command}");
+    }
+    assert!(READS_AND_MORE.iter().all(|command| entry(*command).does == Does::Reads));
+    assert!(Tool::Read.about().contains("It changes nothing that lasts, and nobody else notices it."));
+}
+
+/// What the CLI does by itself has no row that says so: with a path of the caller's it writes there, or runs what is there.
+#[test]
+fn what_takes_a_path_in_the_cli_doesnt_only_read() {
+    let with_path: Vec<_> = Own::ALL.iter().filter(|own| own.entry().args.iter().any(|arg| arg.takes == Takes::Path)).collect();
+    assert_eq!(with_path, [&Own::Do, &Own::Shot]);
+    assert!(with_path.iter().all(|own| own.entry().does == Does::Changes));
 }
 
 /// How many a list has, and how long an answer is, is said as the number that it is.
@@ -306,6 +317,8 @@ fn numbers_are_said() {
             }
         }
     }
+    let app_call = entry(AppCall).args.iter().find(|arg| arg.name == "params").unwrap().about;
+    assert!(app_call.contains(&format!("at most {} KB", APP_PARAMS_BYTES_MAX >> 10)), "{app_call}");
     let usual = [
         ("app events", "100"),
         ("browser console", "100"),
@@ -328,7 +341,10 @@ fn a_tool_that_isnt_allowed_isnt_offered() {
         assert_eq!(profile.offered(|_| false), []);
         assert_eq!(profile.offered(|_| true), profile.tools());
         for tool in profile.tools() {
-            assert!(!profile.offered(|other| other != tool).contains(&tool));
+            let left = profile.offered(|other| other != tool);
+            // (of the two that speak of each other nobody has one alone)
+            let gone: Vec<_> = profile.tools().into_iter().filter(|tool| !left.contains(tool)).collect();
+            assert_eq!(gone, if TOGETHER.contains(&tool) { TOGETHER.to_vec() } else { vec![tool] });
         }
     }
     let live = Own::Shot.entry().args.iter().find(|arg| arg.name == "live").unwrap();
@@ -339,7 +355,7 @@ fn a_tool_that_isnt_allowed_isnt_offered() {
 fn a_command_is_named_as_the_harness_shows_it() {
     let may_say = |harness, shell, command| {
         let profile = Profile { harness, shell };
-        profile.says(command, &profile.tools())
+        Agent { profile, given: &profile.tools(), may: &commands().map(|(command, _)| command).collect::<Vec<_>>() }.says(command)
     };
     let says = |harness, shell, command| may_say(harness, shell, command).unwrap();
     assert_eq!(says(Harness::Pi, true, Wait), "`wait`");

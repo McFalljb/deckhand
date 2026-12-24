@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
 use crate::{
     caller::AgentRole,
     macros::choice,
@@ -51,6 +54,27 @@ impl Settings {
         };
         by_itself.iter().for_each(|class| confirm[Who::Control as usize][*class as usize] = Mode::Auto);
         Self { level, mods: level, atlas_memory: level, atlas_skills: level, confirm }
+    }
+
+    /// `saved`: the `settings` of v1's workspace file. That has only what differs, so the order counts: the level first, then
+    /// the dials, which are older and decide the level, and at last what was set by hand. What v1 couldn't read there, or
+    /// what isn't there, is as the level has it, as in v1.
+    pub fn read(saved: &Value) -> Self {
+        fn word<T: DeserializeOwned>(word: impl Into<Value>) -> Option<T> {
+            serde_json::from_value(word.into()).ok()
+        }
+        let set = |name: &str| word::<Level>(saved[name].clone());
+        let level = set("permission_level").unwrap_or(Level::Balanced);
+        let [mods, atlas_memory, atlas_skills] = ["dial_mods", "dial_atlas_memory", "dial_atlas_skills"].map(|dial| set(dial).unwrap_or(level));
+        let mut all = Self { mods, atlas_memory, atlas_skills, ..Self::level(mods.min(atlas_memory).min(atlas_skills)) };
+        for (who, own) in saved["confirm"].as_object().into_iter().flatten() {
+            for (class, mode) in own.as_object().into_iter().flatten() {
+                if let (Some(who), Some(class), Some(mode)) = (word::<Who>(&**who), word::<Class>(&**class), word(mode.clone())) {
+                    all.confirm[who as usize][class as usize] = mode;
+                }
+            }
+        }
+        all
     }
 
     fn confirms(&self, who: Who, class: Class) -> Decision {

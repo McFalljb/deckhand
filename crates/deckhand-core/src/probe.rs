@@ -3,6 +3,7 @@
 
 use std::{fmt::Debug, marker::PhantomData, time::Duration};
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
@@ -29,6 +30,7 @@ use crate::{
         io::{Effect, LinkId, Outside, Pool, Save, Work},
         on,
     },
+    launch,
     model::{Domain, News as AnyNews, place::Place, rows::state},
     tables,
     views::See,
@@ -57,6 +59,9 @@ impl Probe {
     pub fn unset(&mut self, key: &str) {
         self.rows.remove(&key.into());
     }
+    pub fn forget(&mut self, key: &str) {
+        self.live.remove(&key.into());
+    }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)
     }
@@ -72,9 +77,60 @@ impl Domain for Probe {
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
-        if let AnyNews::Links(news) = news {
-            cx.model.probe.live.insert("links".into(), format!("{news:?}"));
+        match news {
+            AnyNews::Links(news) => drop(cx.model.probe.live.insert("links".into(), format!("{news:?}"))),
+            AnyNews::Terminals(news) => {
+                let before = cx.model.probe.live("holder").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
+            }
+            AnyNews::Launches(news) => launched(cx, news),
+            _ => {}
         }
+    }
+}
+/// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs.
+/// With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is all that was
+/// heard.
+fn launched(cx: &mut Cx<'_>, news: &launch::News) {
+    use launch::News as L;
+    let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
+    let (child, owner, how, came) = match news {
+        L::Runs { child, owner, program } => (*child, owner, format!("runs {} {}", program.pid, program.started), Ok(())),
+        L::Failed { child, owner, why } => (*child, owner, format!("failed {}", why.code()), Err(why.clone())),
+        L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
+    };
+    let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
+    cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
+    cx.end(&came, |step: &Started| step.0 == child);
+
+    let rows = &mut cx.model.probe.rows;
+    let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
+    let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
+        // (what the news before this one said had it let go of)
+        return assert!(cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
+    };
+    let (which, tab) = name.split_once('.').expect("a kind and a number");
+    let tabs = launch::Owner::Tab(TabId::here(tab.parse::<u64>().unwrap()));
+    assert!(*owner == tabs || matches!(owner, launch::Owner::Service(_)), "news for somebody else: {owner:?} instead of {name}");
+    let is_over = matches!(news, L::Over { .. }) && rows.get(&"keeps".into()).is_none();
+    let mut goes = is_over.then_some(child);
+    if is_over || matches!(news, L::Failed { .. }) {
+        rows.remove(&name);
+    } else if which == "next" {
+        rows.remove(&name);
+        goes = rows.insert(format!("child.{tab}"), child.get().to_string()).map(|old| ChildKey::new(old.parse().unwrap()).unwrap());
+    }
+    goes.into_iter().for_each(|child| launch::let_go(cx, child));
+}
+/// Whoever wants to hear how a start went: `start child.1`.
+#[derive(Debug, Clone, PartialEq)]
+struct Started(ChildKey);
+impl Step for Started {
+    type Came = Result<(), Refusal>;
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        came??;
+        Ok(Done {}.into())
     }
 }
 /// A job that nobody asked for, and what is done after it.
@@ -247,6 +303,10 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "panic" => panic!("as the test wants"),
             "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),
             "begin" => begin(cx, with, "")?,
+            "start" => {
+                let child = launch::proofs::begin(cx, with, launch::proofs::plan_of_an_agent())?;
+                return cx.wait(on::word(launch::WAIT), Started(child));
+            }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
             // (somebody else is named, and it must not go there)

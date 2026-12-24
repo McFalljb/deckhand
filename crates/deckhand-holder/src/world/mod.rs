@@ -83,7 +83,7 @@ impl World {
         let mut world = Self::new(&state.run_dir, &state.data_dir, Path::new(&state.socket), [listener, own_lock], log, given)?;
         for child in &state.children {
             let Some(program) = child.program else { continue };
-            if let Err(e) = world.kids.take_over(child.key, program, child.process == Process::Running, ours) {
+            if let Err(e) = world.kids.take_over(child.key, child.kind, program, child.process == Process::Running, ours) {
                 world.log.say(format_args!("the end of child {} isn't told by the system, so it is asked about: {e}", child.key.get()));
             }
         }
@@ -261,8 +261,11 @@ impl Children for World {
     fn signal(&mut self, key: ChildKey, signal: u8, whom: Whom) -> bool {
         self.kids.signal(key, signal, whom)
     }
-    fn ended(&mut self) -> Option<(ChildKey, Exit)> {
+    fn ended(&mut self) -> Option<ChildKey> {
         self.kids.ended()
+    }
+    fn reap(&mut self, key: ChildKey) -> Exit {
+        self.kids.reap(key)
     }
     fn close(&mut self, key: ChildKey) {
         self.kids.close(key);

@@ -7,7 +7,7 @@ What a lane does, in ten lines:
 
 1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). An ordinary domain is two files: `<domain>/mod.rs`, and `stored/<table>.jsonl` for each table that is stored. Only whoever has something in a tab adds a line elsewhere: to `IN_TABS` in `tables.rs` (section 3).
 2. **State:** a table for each kind of thing, in `state!`. `Kept` is stored, `Live` ends with the core. `Loose` is for what can't be copied, like a terminal's screen: only what the world did changes it, never a request.
-3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line.
+3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line. (That holds from the first released v2 on: before it no Deckhand of a user's has written such a store.)
 4. **A command:** take its name out of `stubs!` and write `Handle`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
 5. **`run` changes the model and answers.** It may refuse anywhere: the engine takes back what it did. What the user is told, but for `Refusal`s, is `Words` as soon as a path can be in it.
 6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`. What your job made is there even if your step never hears of it (its thing went, the core was killed): find it again by its id or its place.
@@ -95,6 +95,34 @@ impl Domain for Jobs {
 ```
 `Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
 
+**A program** (`launch`). Whatever does something is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
+```rust
+let plan = LaunchPlan {
+    spec: Spec { program, args, folder, env: Env { is_for: For::User, sets } },  // or `For::Nobody`: a short list, and what was approved
+    role: Role::Terminal(size),
+    placement: Placement::Host,
+    speaks: Some(Speaks { speaker: Speaker::Agent(agent), tab, session }),       // it gets a token of its own
+};
+let child = launch::start(cx, Owner::Tab(tab), plan)?;                           // or it is refused, and nothing was begun
+…child = Some(child);                                                            // its key goes into your row, in the same unit
+cx.wait(on::word(launch::WAIT), Started(tab))                                    // if somebody waits to hear how it went
+
+// in `hear`. The first and the last are said again after each new link to the holder
+launch::News::Runs { child, owner, program } => …
+launch::News::Failed { child, owner, why } => …                                  // it never ran, and nothing of it is left
+launch::News::Over { child, owner, exit } => …                                   // write down how it ended, then `let_go`. `None`: nobody knows how, or whether it ever ran
+
+launch::let_go(cx, child);                                                       // in the very unit in which its owner goes. It ends what still runs
+cx.wait(on::work(launch::look(cx, spec)?), step)                                 // a program that only looks (`claude --version`) is a worker's
+```
+- **A start is never sent twice.** Its record is on the drive before the holder hears of it, and the holder's next list says what became of it. So whoever has waited in vain lets go of the child before starting another. *It isn't on the list* means that it never ran only if the store lacks nothing: after a power cut, or with a store that was put back, such a start is over, and nobody knows how.
+- **News of a child that you don't know is nothing to you.** One list can bring news of two programs, and with the first you may let go of the second.
+- **`let_go` is enough, whatever becomes of the holder.** What a dead one left running is ended by a worker (`launch/to_end.rs`), if it is still that very process. Not a service: it is found again by its lock (W4-F). One can slip through: a program that began in the last moment of its holder, before the core heard which process it is.
+- **What a program without a terminal leaves in its process group ends with it** (the holder does that). Whoever is to go on leads a group of its own.
+- **`start` never waits.** It refuses if the holder is away or full. In the unit of something that has happened it refuses, too, since that can't be undone if the drive doesn't take the record: whoever wants a program by itself starts it in `due`, or in a step.
+- **What an agent may, `policy` says,** each time that somebody asks: before it starts, and at each of its commands. So whoever starts a new one calls `policy::begins` before `start`, in the same unit, and nothing when it ends. Its token only says who it is. It is good as long as its very program is there, and the system is asked that at each command, also of one that waited.
+- **Who still has something to put in.** *W2-E:* all else that the holder is told (`cx.tell_holder` with `terminal::Sole`); `Event::Holder` from the real link, `Gone` too when a frame couldn't be sent whole; and `Exited` only after all that the program printed. *W2-D:* `Setup::installed`, `Setup::socket`, and the real `Outside::look` and `Outside::end`. *W3-C:* `launch::users_environment`, before anything can start. *W3-B:* a new tab goes with `Failed`; one that is started again keeps its old child, and so its screen and how it ended, until the new one `Runs`.
+
 **What isn't about the domain:** 5 lines for a domain with a view, 4 for each command, 7 for each wait. What can be forgotten doesn't build: a command without a handler, one that is about something and has no `about` (`cargo build` and the tests say so, `cargo check` doesn't), a reply of another type, `pending` without a wait.
 
 | `on::` | What comes | How long at most |
@@ -140,6 +168,19 @@ The list, and the four rules for two that seem to need each other, are in plan �
 - **A grant answers in one way:** as a fact in the target. Every command that a grant can cover is about `Is::LibraryItem { granted }` and stands in a domain above `ledger`. Its `about` asks `ledger` whether a grant covers this agent, this act and this item. `decide` can turn an *ask* into a yes with it, and never a *refuse*. A standing approval decides nothing: agents are told it.
 - **Another machine's things.** This side's gate decides about a command that names them, by this side's rights. Only then does `machines` pass it on, and no domain here sees it. A few are done here all the same, because they are about what is shown here: selecting a project, showing a session, copying a selection, a click on a link in a terminal; or because they go from this machine to the other, like a copy of a conversation (`stays_here` in `tables.rs`). They alone may name things of two machines.
 
+**What an agent may do** is in `policy`, and nowhere else. For whoever starts agents or asks what one may:
+
+1. `policy::begins(cx, agent, Origin::new(by, project, confinement, shell))?` comes first, in the unit that makes the agent and before `launch::start`. It writes down where the agent's rights come from. Without it the agent may nothing.
+2. `by` is `StartedBy::User { role }` for the user or Deckhand itself, `Agent { agent, place, beside, for_job, asked }` for another agent, which never gives more than it has, and `Elsewhere { rights }` for one of another machine.
+3. `GivenLess` says that whoever would start it may not start one there. Pass it on: the unit is undone, and nothing is left of the agent.
+4. **When its program ends, say nothing here.** Its token goes, and with that all that it could do. It can go on later, and then it is what it was: its parent's child, with the rights that follow by then. Call `begins` for one that goes on only if it does so in another project or confined otherwise. It stays whose it was, whatever you say.
+5. `policy::forgotten(cx, &agent)` when it can never go on: whoever keeps the agent's record calls it, in the unit in which that goes. As long as somebody that it started is remembered, its row stays, so that they never have more than it gave them.
+6. `policy::rights_of(model, &agent)` is what it may do *now*. `None` is nothing. Ask each time and keep no copy, neither in a row nor in a `Step`: the user can change it between any two of them.
+7. **Its token holds no rights.** It is given with `Gets::Nothing`, and the gate asks `rights_of` for each command and before each step after a wait. So a change needs no push, and holds from the next turn on, also for what waits already.
+8. `policy::standing(model, &project, role)` is what the user approves of, to be told to an agent when it starts and after each compaction. It is text and decides nothing.
+9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project. `policy::import(&settings)` gives the rows that a new store gets for v1's settings, before there is a core.
+10. A test gives an agent its rights with `may(cx, n, level, reach)`, or with `Desk::agent(n, level)`, which gives it a token and a link too.
+
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 
 1. **Name a domain only if it is on your line:** `crate::docs`, `cx.model.docs`, `News::Docs`. One that comes before you in `domains!` you can add to your line, and a review sees it. One that comes after you can't be added: the four rules of plan §3.1 say what to do instead.
@@ -171,6 +212,7 @@ Until then `status` says why, and nothing that does more than look begins by its
 - **Answers are kept** until the client says that it has them, or an hour after its link. A client that has nothing to come back for, like nearly every CLI call, is forgotten at once. A no of the user's is an answer like any other. A secret and an answer over 64 KiB aren't written down: *it was done, and its answer isn't kept*. One small row for each run of a client stays, so that nobody is told `not_run` of what was let go; one that can't be read counts as *up to everything*.
 - **A file of the user's is saved by a worker** (`io::Save`), and only over what it is to replace: what the text began from, or nothing, if there was nothing. `Saved` says what became of it. If another program was there first, nothing is written, and the text stays unsaved.
 - **`folders`** holds what a handle stands for that somebody elsewhere was given. It loses a folder with its project, and that is W3-B's to do. Nothing bounds it before.
+- **What the holder is told waits for that, too.** If the store lacks what led to it, a start and a release stay here, and so does whatever comes later for the same child. A new link clears them: its list is newer.
 - **The holder's mark** (§3.4) is `Process::stored`, after each commit and before anything leaves. W2-E passes it on.
 - **A row that can't be read** stays, and its key stays taken. `unread` names it, and whoever finds no row where one is `unread` allows less, never more.
 

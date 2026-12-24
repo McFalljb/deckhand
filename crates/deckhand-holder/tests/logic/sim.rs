@@ -789,6 +789,7 @@ impl Sim {
             assert!(!kid.got_end || (self.store[&key].closed && input.len() as u64 == self.store[&key].input), "and its end after the last one");
             let given_up = self.store[&key].released || self.cores.iter().any(|c| c.left) || kid.late;
             assert!(kid.signals.is_empty() || given_up, "nobody asked for its end");
+            assert!(!(kid.named && kid.left && kid.kind == Kind::Stdio), "what it left in its group goes on");
         }
         for link in self.cores.iter().filter(|c| c.welcome).map(|c| c.link) {
             let newer = self.cores.iter().any(|c| c.welcome && c.link > link);

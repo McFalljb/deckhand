@@ -31,19 +31,18 @@ fn a_view_can_be_of_several_domains() {
 fn a_view_that_wasnt_there_and_now_is_comes_whole() {
     let mut desk = Desk::new();
     let (window, agent) = (desk.window(), desk.agent(1, Level::Free));
-    let rights = rights(Level::Free, Some(Reach::AllLocal));
     let mut all = [window, agent];
     desk.does(|cx| cx.model.probe.set("recoverable", "no"));
-    // (who sees what is looked at again for the agent, when its rights are written down)
+    // (who sees what is looked at again for the agent, when its rights change)
     for rights_too in [false, true] {
-        desk.does(|cx| tokens::change_rights(cx, &AgentId::here(1), &rights));
+        desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
         all.iter_mut().for_each(|client| desk.watch(client, &[ViewName::Recoverable, ViewName::Notifications]));
         for (is_there, bells) in [("yes", 1), ("yes", 2), ("no", 3), ("yes", 4), ("no", 5)] {
             desk.does(|cx| {
                 cx.model.probe.set("recoverable", is_there);
                 crate::activity::post(cx, NoticeKind::Finished, "x", None);
                 if rights_too {
-                    tokens::change_rights(cx, &AgentId::here(1), &rights);
+                    may(cx, 1, Level::Free, Some([Reach::AllLocal, Reach::PairedMachines][bells as usize % 2]));
                 }
             });
             for client in &mut all {

@@ -1,6 +1,7 @@
 //! The engine's own promises, from frame to frame. What a real domain does with it is proved beside that domain.
 
 mod ends;
+mod holder;
 mod life;
 mod limits;
 mod links;
@@ -19,7 +20,6 @@ use deckhand_protocol::{
         CommandName,
         desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
-    id::AgentId,
     message::NoticePosted,
     policy::{Level, Reach},
     text::Secret,

@@ -71,7 +71,9 @@ impl<'a> Cx<'a> {
         let asked = &task.asked;
         self.asked = Some(asked);
         // (whoever only hung up has theirs still)
-        if asked.token.is_some_and(|token| self.model.engine.tokens.get(&token).is_none()) {
+        let is_good = asked.token.is_none_or(|token| self.model.engine.tokens.get(&token).is_some_and(|it| it.good.is_now(&*self.io, None)));
+        if !is_good {
+            self.turn.ended.extend(asked.token);
             return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
         }
         let whose = Whose::of(&asked.command, self.handlers)?;
@@ -85,6 +87,11 @@ impl<'a> Cx<'a> {
             Verdict::Allow | Verdict::Granted => false,
         };
         let warning = command.warns(self);
+        // (`decide` asks nothing of whoever has nobody to answer, and this is no different. But no setting lifts it, so it isn't
+        // `Unattended`.)
+        if let Some(warning) = warning.as_ref().filter(|_| asked.caller.asker(&Given(self.model)).is_unattended()) {
+            return Err(Refusal::new(ErrorCode::UserOnly, format!("This needs the user's yes, and nobody watches a job. {}", warning.words)));
+        }
         let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()).unwrap_or_default() };
         // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)
         if warning.is_none() && !asks || task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {

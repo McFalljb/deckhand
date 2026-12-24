@@ -184,22 +184,22 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 
   | Domain | Uses | | Domain | Uses |
   |---|---|---|---|---|
-  | `settings` | – | | `acp_harness` | activity harness acp |
-  | `policy` | – | | `sessions` | settings workspace docs terminal activity library harness |
-  | `terminal` | – | | `mail` | workspace activity harness sessions |
+  | `settings` | – | | `claude`, `pi`, `agents` | terminal activity usage memory harness; `agents` also acp |
+  | `policy` | – | | `acp_harness` | activity harness acp |
+  | `terminal` | – | | `sessions` | settings workspace docs terminal launch activity library harness |
+  | `launch` | policy terminal | | `mail` | workspace activity harness sessions |
   | `workspace` | settings policy | | `viewer` | workspace docs sessions |
   | `ledger` | policy workspace | | `tabhost` | workspace terminal activity sessions |
   | `docs` | workspace | | `comments` | docs activity harness sessions tabhost |
   | `activity` | settings terminal | | `web` | docs activity sessions tabhost |
   | `usage` | settings activity | | `atlas` | settings memory ledger harness activity sessions |
-  | `memory` | settings workspace ledger | | `jobs` | settings workspace terminal activity ledger harness sessions viewer atlas |
-  | `library` | workspace ledger | | `plugins` | settings ledger services activity harness sessions tabhost jobs |
-  | `services` | workspace terminal activity ledger | | `updates` | terminal docs activity services sessions jobs |
-  | `harness` | settings policy terminal workspace ledger activity usage memory library | | `machines` | settings terminal activity harness sessions tabhost services plugins updates |
-  | `acp` | terminal activity harness | | `toolset` | nearly all |
-  | `claude`, `pi`, `agents` | terminal activity usage memory harness; `agents` also acp | | | |
+  | `memory` | settings workspace ledger | | `jobs` | settings workspace terminal launch activity ledger harness sessions viewer atlas |
+  | `library` | workspace ledger | | `plugins` | settings launch ledger services activity harness sessions tabhost jobs |
+  | `services` | workspace terminal launch activity ledger | | `updates` | terminal docs activity services sessions jobs |
+  | `harness` | settings policy terminal launch workspace ledger activity usage memory library | | `machines` | settings terminal activity harness sessions tabhost services plugins updates |
+  | `acp` | terminal launch activity harness | | `toolset` | nearly all |
 
-  `launch` has no state and is no domain: everybody may use it.
+  `launch` keeps one stored record for each program that somebody wants, so it is a domain like any other (2026-12-24).
 - **Four rules for two that seem to need each other:**
   - A command stands in the highest domain that it touches. So one that names a tab or a session is in `sessions` or above it.
   - What a lower one has to know of a higher one, the higher one tells it beforehand, as a fact in the lower one's row.
@@ -261,7 +261,7 @@ How it is built, and what a lane writes to add a domain: [`rust-core-engine.md`]
 
   Closing a starting shell asks nothing. Text sent by a command waits for `AtPrompt` as a pending request. On `Unknown` it is sent as v1 does, if the shell itself is in front. If someone types first, or the deadline passes, it is refused. The holder checks the same facts again in the conditional write. It also keeps them, with the launch time, so a restarted core doesn't start the clock again. One function decides, and close, `send_text`, restart and `Activity` all read it.
 - **Slow work uses `Process::start`:** git, ssh, curl, indexing, long scans, child exits. Results return with a slot and generation. A stale payload is discarded, **never its reply**: the requester gets one private failure. A cancelled job keeps its slot until its end arrives. The generation says *which job*, not *whether its rows may still be seen*: that is the domain's stamp.
-- **Programs start one way.** A job, terminal or service that runs a program is built from a `LaunchPlan` ([§3.12](#312-sandbox-seams-issue-625-readiness)). Domains can't spawn directly.
+- **Programs start one way.** A job, terminal or service that runs a program is built from a `LaunchPlan` ([§3.12](#312-sandbox-seams-issue-625-readiness)). Domains can't spawn directly. **Whatever does something is the holder's child,** a job's script and a plugin's program too. Workers run only programs that look (`git status`, `claude --version`), with a time limit and in a group of their own that is killed at its end. So a core that is killed leaves nothing behind that nobody owns.
 - **Projections take `&Model`**, so building a view can't do I/O.
 - **One pipeline per command:** read → authority → confirmation → handler → the domains above hear its news → one commit, only if something durable changed → `view.delta` → what goes to others → `finished` or `result` (final, `pending` or a question). A turn does several of these one after the other if one ends what another waited for, but at most 1,000: then the next turn goes on.
 - **A refused command changes nothing.** The tables remember what was changed, and the engine takes it back. So a handler may refuse at any point of its work.
@@ -319,6 +319,7 @@ A new protocol and state format, keeping v1's hard-won safety rules.
   - **Input:** the core stores input with its byte range before sending it. The holder skips what it already accepted, refuses a gap, and goes on writing what it accepted with no core there. Written doesn't mean read. A prompt that waits for another stays in the store.
   - **Ends:** input closed or broken and process ended are separate facts; the exit status may be unknown. The holder notes where the child's own output ends and passes on nothing after it. A request is settled when the process ended and its output has been handled, even if someone else holds the pipe open.
   - **Children** have a key that the core stores before the start. The holder keeps a child's end, or its failed start, until the core has stored the outcome and releases it. Releasing a child that runs kills it. A terminal is hung up first, so that a shell can end its jobs, and killed if it still runs after 5 s.
+  - **What a stdio child leaves in its process group ends with it,** however it ended and whether or not a core is there. The holder kills the group before it reaps the first process, because the number is the group's until then. So a plugin's program and a job's script leave nothing running, as in v1. Whoever is to outlive its starter leads a group of its own. A child that a keeper adopted is reaped by the system, but no other process gets its number while anybody is in its group: the holder signals nobody if another process has it. Terminals are hung up, and services have their own rules ([§3.11](#311-managed-services)).
   - **Failed means proven never to have run.** A start that isn't settled after 10 s is killed. If the holder can't be certain that the program never ran, it counts as run, and its end is reported.
   - **A terminal's last output:** when its program has ended, the holder reads on until a read finds nothing, at most 64 KiB, and the output ends there. Linux counts only a part of what a terminal holds (4,095 of 12,288 bytes).
   - **Input that a terminal's program doesn't read** is refused when the holder's buffer for it is full, and the core is told. v1 threw it away after 2 s and wrote that in a log.
@@ -568,7 +569,7 @@ Sandboxed agents are a later project. Nine small seams go in now, because each s
 | 3 | `deckhand-protocol` | `Caller::Sandboxed { sandbox, session }` in the authority table | Fail-closed: denied unless a row allows it, and no row does yet | W1-A |
 | 4 | `deckhand-protocol` | `SandboxProfile` → `ResolvedSandbox`: canonical, hashed, versioned | Unknown fields and versions are refused | W1-A |
 | 5 | `deckhand-core` | Pure `CapSet::is_subset_of`, `Isolation`, `PolicySnapshot` and `decide` | A child's capabilities never exceed its parent's, proved in Z3 | W2-A |
-| 6 | `deckhand-core` | One `LaunchPlan { spec, placement, caps }` for every spawn | Only the `launch` module turns a plan into a job, holder request or `__pty` start | W2-A builds it; W2-E and every Wave 3–4 domain use it |
+| 6 | `deckhand-core` | One `LaunchPlan { spec, role, placement, speaks }` for every spawn. What its agent may isn't in it: `policy` says that when it starts, and again when it runs | Only the `launch` domain turns a plan into a holder request, and only it makes what a worker may run | W2-A builds it; W2-E and every Wave 3–4 domain use it |
 | 7 | `deckhand-holder-wire` | Extensible child kinds: `Pty`, `Service`, `Stdio`, and a reserved number for `SandboxHelper` | An unknown or reserved kind, or an unknown confinement field, is **refused, never ignored** | W1-B; enforced in W2-B |
 | 8 | `deckhand-serve` | Links run over any `ByteStream`, not only Unix sockets | A new stream type is refused until the hello matrix has a row for it | W2-D |
 | 9 | `deckhand-files` | One hardened `git` launcher and one copy-out helper | See below | W1-C; used by W3-A |
@@ -681,14 +682,16 @@ pub enum Outcome { Done { warnings: Vec<Warning> }, Failed { code: ErrorCode }, 
 | CLI commands, flags and `deckhand help` | `tools/deckhand-cli/{args,api}.odin`, `manual.md` |
 | Pi tool registrations (`*.gen.ts`) | The hand-written tools in `integrations/pi/extensions/*/index.ts` |
 | MCP tool schemas, one list per profile | `MCP_TOOLS` in `tools/deckhand-cli/mcp.odin` |
-| Skills, Claude's `deckhand` and Pi's `deckhand-desk` included, with Claude's `allowed-tools` list. That list holds only commands marked read-only or display-only, as today, so Claude still asks before the others | `integrations/claude-code/skills/deckhand/SKILL.md`, `integrations/pi/skills/deckhand-desk/SKILL.md` |
+| Skills, Claude's `deckhand` and Pi's `deckhand-desk` included, with Claude's `allowed-tools` list. That list holds what an ordinary tab's agent can be allowed and what `Does::unasked` says yes to: commands that read, that only show, and that act in a page or an app, where the user can watch, take over and stop. As today, Claude still asks before the others | `integrations/claude-code/skills/deckhand/SKILL.md`, `integrations/pi/skills/deckhand-desk/SKILL.md` |
 | Error hints | `browser_hint` and `app_hint` in `tools/deckhand-cli/format.odin` |
 | Command reference and TypeScript types | Hand-kept docs, `integrations/pi/lib/protocol.ts` |
 
 - **Skills keep hand-written guidance** (when to use what) in templates. Every command, flag and tool name in them is a reference that the generator resolves, so a renamed or missing one fails the build.
 - **One name per idea (D12):** `tab`, `id`, `text`, `command`. Ids carry their kind (`tab_`, `ses_`, `conv_`, `run_`), and passing the wrong kind says so.
 - **Old names are gone.** A short fixed table of argument aliases seen in the audit (`tab_id` and `tabId` for `tab`, `cmd` for `command`, `content` for `text`) is applied at the agent edge only: the CLI's parser, `deckhand mcp` and the Pi registration. The core never sees an alias. Sending both names with different values is refused. **Pi and MCP clients check arguments against the schema before Deckhand sees them,** so a strict schema would reject the alias first. A tool with an aliased argument therefore lists that argument as optional and allows extra ones, and Deckhand checks for missing and unknown arguments itself, after applying the aliases.
-- **Generated texts name a tool as that harness shows it,** prefix included, so an agent never has to guess one. **A next step is made for its reader:** what this agent can't do, because it is the user's, because its shell is off or because it wasn't given that tool, is said as "Ask the user to …".
+- **Generated texts name a tool as that harness shows it,** prefix included, so an agent never has to guess one.
+- **What an agent is told is made for what it has, when it is told.** Two lists decide what can be named: its tools as they are registered, and the commands it may use, which the core says to each caller in its welcome. A description and an argument's text name only the tool itself and lines that it takes. Whatever names another tool or command is a sentence by itself, and is left out for an agent that hasn't got that one. In a next step it becomes "Ask the user to …". The generated lists are what an agent with everything is told, made by the function that the MCP server uses; Pi's file has each sentence with what it needs.
+- **A tool's schema and Deckhand mean the same.** What the schema lets through is taken, or refused for a reason that no schema can say, such as an id that isn't one. What Deckhand takes besides, like `"3"` for 3, is a kindness for a harness that doesn't check, and no schema promises it. What goes only with something else, like a `reason` with `place` `tab`, is such a reason too: some harnesses flatten or drop conditions between arguments, so no schema has them, and the argument's own text and the refusal say it instead.
 - **Panels keep one command, `panel.set`.** Pi already sends it at most once a second and only on a change, and a panel is small. Its share of the command log is fixed by leaving routine updates out of the log, not by a second protocol.
 
 **C. CLI first, a small native set second**
@@ -727,7 +730,7 @@ The `deckhand` CLI is the default interface in **every** harness. Claude Code ta
 - **Agents are offered only what they may use.** The native list a session gets is its harness's profile, narrowed by the authority table and its policy ([§3.13](#313-configurable-agent-policy--scope)). The core still checks every call. If a permission changes mid-session, harnesses that can refresh their list do so, and elsewhere the refusal explains it.
 - **Budgets in CI:** at most 12 tools and 16 KB of definitions per profile, Pi's own extras included. That is half of the 32 KB that v1 allows itself for Antigravity.
 - **An agent whose shell the user turned off gets two more native tools** (decided by the user, 2026-12-22), so it keeps what it can do today: `deckhand_read` for commands that change nothing, and `deckhand_run` for the rest. Each runs one CLI command, with the same text, budgets and authority as the CLI.
-  - **`deckhand_read` changes nothing but what counts as read:** `agent inbox` with a message is the one such command, so an agent without a shell can read its mail without being asked.
+  - **`deckhand_read` changes nothing that lasts, and nothing that anybody else notices.** Four of its commands do a little more, for the caller alone: a message that `agent inbox` shows whole counts as read, a `wait` takes the place of the caller's earlier one, and from the first `browser console` or `browser network` on, what the page says is kept. Each says so in its own text.
   - **Neither can start a program:** no shell, script, job run or service start, no `deckhand do`, and no app that isn't open yet. The catalogue marks those commands, and the core refuses them for this caller, not just the tool. Otherwise the two tools would be a way around the switch the user turned off.
   - Only such an agent gets them, and a sandboxed Codex, unless W4-B shows that its shell can reach Deckhand's socket (D15). A Pi agent then doesn't get `bg_shell` and `bg_control`, so it still has at most 12 tools.
   - Deckhand's own helpers and read-only jobs don't get them, as today.
@@ -743,8 +746,9 @@ Deckhand can only tell agents apart when they are separate processes. Many subag
 | Subagents that Claude Code, Codex or Copilot start themselves | Inside their parent | The parent's. Deckhand can't narrow them and **never shows them as narrower** |
 
 - **Asking for less than can be enforced is refused.** `agent_start` with narrower rights on a harness that can't separate them fails with that reason.
-- **A token is bound after the process starts.** `agent_start` returns an unbound one, the spawner reports the pid, and only then does it work. An agent with two processes, such as a Codex terminal beside its app-server (D16), may have both bound.
-- **Tokens outlive the core.** Terminals, stdio agents and background runners keep working while the core restarts, so the core stores each token's hash with its rights, its processes (pid and start time) and its holder child. At start it keeps those whose process still checks out and drops the rest.
+- **Whoever starts an agent makes its token,** and gives it to that process alone. For what Deckhand starts, that is the core. An agent that a harness starts itself, such as the fork's runner, gets it from the harness, which tells the core only the token's **hash** and the process. So no answer of the core ever holds a secret, and the child still gets what the core worked out for it.
+- **A token is bound after the process starts,** and does nothing before. It belongs to that one start: an agent with two processes, such as a Codex terminal beside its app-server (D16), has two starts and two tokens.
+- **Tokens outlive the core.** Terminals, stdio agents and background runners keep working while the core restarts, so the core stores each token's hash with its processes (pid and start time) and its holder child, but not its rights: the gate asks `policy` for those each time. At start it keeps those whose process still checks out and drops the rest. After that the system is asked at each command whether that very process is still there, because nobody tells the core of its end while the holder's link is away.
 - **What a token is for:** knowing which agent is calling, and holding a well-behaved agent to its limits. It doesn't stop a hostile program that already runs as the user.
 
 **D. One `wait`, one notice stream**

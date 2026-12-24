@@ -475,10 +475,10 @@ test("each link says once that it is live, and a terminal's channel is dead with
 });
 
 test("a page that is disposed leaves nothing behind", async () => {
-  const { core, page } = await connected();
+  const { core, browser, page } = await connected();
   const run = page.run("tab.close", { tab: "tab_1" });
   page.dispose();
   assert.equal((await run).end, "unknown");
   await core.clock.pass(100_000);
-  assert.equal(core.clock.waiting, 0);
+  assert.equal(browser.timers, 0);
 });

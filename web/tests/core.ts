@@ -13,18 +13,11 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { Core } from "../src/net/core.ts";
 import { readFrame, textOf, writeFrame, writeMessage, type StreamFrame } from "../src/net/frames.ts";
 import { CHUNK_BYTES_MAX, type Again, type AskId, type AskRow, type ClientMessage, type Command, type CommandName, type Commands, type CoreMessage, type ErrorCode, type Final, type Hello, type Refusal, type RequestId, type Said, type Streamed, type ViewName, type ViewRev, type Views, type ViewsDelta } from "../src/net/protocol.ts";
 import { SHAPES, VIEW_NAMES, type Shape } from "../src/net/replica.ts";
-import type { OnSocket, Socket, World } from "../src/net/world.ts";
-
-/** What the core takes from a browser: the same table that the core decides by. */
-const TABLE: { commands: { [name: string]: { users: { browser: "allow" | "ask" | "refuse" } } } } = JSON.parse(readFileSync(join(import.meta.dirname, "../../schema/smt/authority.json"), "utf8"));
-export const inBrowser = (command: string): "allow" | "ask" | "refuse" => TABLE.commands[command].users.browser;
-export const BROWSERS_COMMANDS = Object.keys(TABLE.commands).filter((name) => inBrowser(name) !== "refuse") as CommandName[];
+import { Browser, BROWSERS_COMMANDS, Clock, inBrowser, Judge, type Edge, type Wire } from "./browser.ts";
 
 /** A command's answer comes later: `core.finish`. */
 export const LATER = Symbol("later");
@@ -47,265 +40,6 @@ export type Does<C extends CommandName> = (args: Commands[C]["arguments"]) => Co
 
 const json = (value: unknown) => JSON.stringify(value);
 const copy = <T>(value: T): T => structuredClone(value);
-
-// ---- time
-
-/** Time passes only here. What is due happens in its order, and promises get their turn after each. */
-export class Clock {
-  now = 0;
-  private due: { at: number; then: () => void }[] = [];
-  after(ms: number, then: () => void): () => void {
-    const it = { at: this.now + ms, then };
-    const place = this.due.findIndex((other) => other.at > it.at);
-    this.due.splice(place < 0 ? this.due.length : place, 0, it);
-    return () => void (this.due = this.due.filter((other) => other !== it));
-  }
-  async pass(ms: number): Promise<void> {
-    const end = this.now + ms;
-    await turn();
-    while (this.due.length && this.due[0].at <= end) {
-      const it = this.due.shift()!;
-      this.now = it.at;
-      it.then();
-      await turn();
-    }
-    this.now = end;
-  }
-  /** What waits for its time. */
-  get waiting(): number {
-    return this.due.length;
-  }
-}
-const turn = () => new Promise<void>((done) => setImmediate(done));
-
-// ---- the judge
-
-/** Whether a page keeps to the protocol. It knows only what goes by on the wires and what the core did, and no state of
- *  either end. So it says the same whatever core is at the other end. */
-class Judge {
-  /** What a page did that it may not. */
-  readonly wrong: string[] = [];
-  private readonly links = new Map<Wire, { run: string; isIn: boolean; terminals: Set<number> }>();
-  /** Of each run of a page: the serials of the answers that arrived. */
-  private readonly answers = new Map<string, Set<number>>();
-  private readonly commands = new Map<RequestId, { said: string; outcomeOf: RequestId | null; mayRepeat: boolean; times: number }>();
-
-  private expect(ok: boolean, what: string): void {
-    if (!ok) this.wrong.push(what);
-  }
-  /** Something leaves the page. */
-  sent(wire: Wire, bytes: Uint8Array): void {
-    const frame = readFrame(bytes), link = this.links.get(wire);
-    if (!frame || frame.kind === "unknown") return this.expect(false, "something that isn't a frame");
-    if (frame.kind !== "message") {
-      this.expect(["data", "credit", "resize", "focus"].includes(frame.kind), `a frame ${frame.kind}`);
-      return this.expect(link?.terminals.has(frame.channel) ?? false, `a frame for channel ${frame.channel}, where no terminal is`);
-    }
-    const message: ClientMessage | ({ type: "hello" } & Hello) = JSON.parse(textOf(frame.bytes));
-    if (message.type === "hello") {
-      this.expect(!link && message.client.kind === "browser", "a second hello, or not a browser's");
-      const { id: run, received } = message.run!;
-      this.links.set(wire, { run, isIn: false, terminals: new Set() });
-      return this.acknowledged(run, received, "a hello");
-    }
-    if (!link?.isIn) return this.expect(false, `${message.type} before the welcome`);
-    if (message.type === "received") this.acknowledged(link.run, message.serial, "received");
-    if (message.type === "command") this.command(link.run, message.id, message.command);
-    this.expect(!["agent_command", "tab.report", "news.seen"].includes(message.type), `${message.type} isn't for a browser to say`);
-  }
-  private acknowledged(run: string, serial: number, by: string): void {
-    const arrived = this.answers.get(run);
-    for (let each = 1; each <= serial; each++) this.expect(arrived?.has(each) ?? false, `${by} says that answer ${serial} is here, and ${each} never came`);
-  }
-  private command(run: string, id: RequestId, command: Command): void {
-    const said = json(command), before = this.commands.get(id);
-    this.expect(inBrowser(command.type) !== "refuse", `${command.type} isn't for a browser`);
-    this.expect(id.split("_")[2] === run, `${id} on a link of ${run}`);
-    this.expect(!before || before.said === said, `${id} was another command before`);
-    this.expect(!before || before.mayRepeat, `${id} came again, and nobody had said that it didn't run`);
-    this.commands.set(id, { said, outcomeOf: command.type === "request.outcome" ? command.request : null, mayRepeat: false, times: before?.times ?? 0 });
-  }
-  /** Something reaches the page. */
-  arrived(wire: Wire, bytes: Uint8Array): void {
-    const frame = readFrame(bytes), link = this.links.get(wire);
-    if (!link || !frame) return;
-    if (frame.kind === "close") link.terminals.delete(frame.channel);
-    if (frame.kind !== "message") return;
-    const message: CoreMessage = JSON.parse(textOf(frame.bytes));
-    if (message.type === "welcome") {
-      link.isIn = true;
-      // (what is said to be gone needn't come; without this the core counts from 1 again)
-      const gone = message.again?.after ?? 0;
-      const before = message.again ? (this.answers.get(link.run) ?? []) : [];
-      this.answers.set(link.run, new Set([...before, ...Array.from({ length: gone }, (_, n) => n + 1)]));
-    }
-    if (message.type === "terminal.attached") link.terminals.add(message.channel);
-    if (message.type !== "result" && message.type !== "finished") return;
-    this.answers.get(link.run)?.add(message.serial);
-    const about = this.commands.get(message.id)?.outcomeOf;
-    const it = about ? this.commands.get(about) : undefined;
-    const final = message.type === "result" && message.result.state === "final" ? message.result.answer : null;
-    if (it && final?.end === "ok" && (final.reply as { state?: string }).state === "not_run") it.mayRepeat = true;
-  }
-  /** The core does a command. */
-  does(id: RequestId): void {
-    const it = this.commands.get(id);
-    if (!it) return this.expect(false, `${id} was done, and nobody sent it`);
-    it.times++;
-    this.expect(it.times === 1, `${id} was done ${it.times} times: ${it.said}`);
-  }
-}
-
-// ---- the wire
-
-const LATENCY = 1; // ms for each message, each way
-
-/** One WebSocket. Messages go before the pieces of streams, as the core sends them. */
-class Wire implements Socket {
-  private state: "connecting" | "open" | "closed" = "connecting";
-  private toCore: Uint8Array[] = [];
-  private messages: Sent[] = [];
-  private pieces: Sent[] = [];
-  private ticks = { core: false, page: false };
-  /** ms that what the page sends takes longer. */
-  delay = 0;
-  private readonly clock: Clock;
-  private readonly core: ScriptedCore;
-  private readonly page: OnSocket;
-  /** The core's end. */
-  end: End | null = null;
-  constructor(core: ScriptedCore, browser: Browser, page: OnSocket) {
-    [this.core, this.clock, this.page] = [core, browser.clock, page];
-    this.clock.after(LATENCY, () => {
-      if (this.state !== "connecting") return;
-      if (core.isDown || !browser.hasCookie) return this.lose();
-      this.state = "open";
-      this.end = core.opened(this, browser);
-      this.page.open();
-    });
-  }
-  isOpen = () => this.state === "open";
-  waiting = () => this.toCore.reduce((n, bytes) => n + bytes.length, 0);
-  send(bytes: Uint8Array): void {
-    assert.ok(this.state === "open" || this.state === "closed", "a socket that isn't open yet takes nothing");
-    if (this.state !== "open") return;
-    this.core.judge.sent(this, bytes);
-    this.toCore.push(bytes.slice());
-    this.tickCore();
-  }
-  private tickCore(): void {
-    if (this.ticks.core || !this.toCore.length) return;
-    this.ticks.core = true;
-    this.clock.after(LATENCY + this.delay, () => {
-      this.ticks.core = false;
-      const bytes = this.toCore.shift();
-      if (bytes && this.end) this.core.heardFrom(this.end, bytes);
-      this.tickCore();
-    });
-  }
-  /** The page closed it. What it had sent still arrives. */
-  close(): void {
-    this.state = "closed";
-    this.messages = this.pieces = [];
-  }
-
-  reply(sent: Sent, piece: boolean): void {
-    if (this.state !== "open") return;
-    // (no other view comes between the pieces of one)
-    (piece || (sent.isView && this.pieces.some((it) => it.isView)) ? this.pieces : this.messages).push(sent);
-    this.tickPage();
-  }
-  private tickPage(): void {
-    if (this.ticks.page || !(this.messages.length || this.pieces.length)) return;
-    this.ticks.page = true;
-    this.clock.after(LATENCY, () => {
-      this.ticks.page = false;
-      const sent = this.messages.shift() ?? this.pieces.shift();
-      if (sent) {
-        this.core.judge.arrived(this, sent.bytes);
-        this.page.message(sent.bytes.buffer);
-      }
-      this.tickPage();
-    });
-  }
-  /** Both ways, with all that is under way. `silently`: the page isn't told, and what it sends goes nowhere. */
-  lose({ silently = false } = {}): void {
-    this.toCore = [];
-    this.messages = this.pieces = [];
-    if (this.end) this.core.closed(this.end);
-    this.end = null;
-    if (this.state === "closed" || silently) return;
-    this.state = "closed";
-    this.clock.after(LATENCY, () => this.page.close());
-  }
-  /** The core closes it, after what it sent. */
-  finish(): void {
-    const wait = () => (this.messages.length ? this.clock.after(LATENCY, wait) : this.lose());
-    wait();
-  }
-}
-interface Sent {
-  bytes: Uint8Array<ArrayBuffer>;
-  isView?: boolean;
-}
-
-// ---- the browser
-
-/** One tab of a browser: the world that the page's link lives in. */
-export class Browser implements World {
-  readonly clock: Clock;
-  /** The page's half of the pairing, in the browser's storage. */
-  stored: string | null = "1".repeat(64);
-  /** The other half. */
-  hasCookie = true;
-  visible = true;
-  reloads = 0;
-  readonly wires: Wire[] = [];
-  private reloaded = false;
-  private readonly sights = new Set<(what: "wake" | "sleep") => void>();
-  private randoms = 0;
-  private readonly core: ScriptedCore;
-  readonly number: number;
-  constructor(core: ScriptedCore, number: number) {
-    [this.core, this.clock, this.number] = [core, core.clock, number];
-  }
-  dial = (on: OnSocket): Socket => {
-    const wire = new Wire(this.core, this, on);
-    this.wires.push(wire);
-    return wire;
-  };
-  after = (ms: number, then: () => void) => this.clock.after(ms, then);
-  now = () => this.clock.now;
-  random = () => `${this.number}`.padStart(8, "0") + `${++this.randoms}`.padStart(8, "0");
-  key = () => this.stored;
-  forgetKey = () => void (this.stored = null);
-  whoami = async () => (this.core.isDown ? null : { paired: this.hasCookie });
-  isVisible = () => this.visible;
-  onSight = (listener: (what: "wake" | "sleep") => void) => {
-    this.sights.add(listener);
-    return () => void this.sights.delete(listener);
-  };
-  reload = () => void this.reloads++;
-  wasReloaded = () => this.reloaded;
-  setReloaded = (on: boolean) => ((this.reloaded = on), true);
-
-  /** Out of sight, or in front again. */
-  look(visible: boolean): void {
-    this.visible = visible;
-    for (const listener of this.sights) listener(visible ? "wake" : "sleep");
-  }
-  get wire(): Wire {
-    return this.wires.at(-1)!;
-  }
-  /** Loses the link here, with all that is under way in both directions. `silently`: the page isn't told. */
-  cut({ silently = false } = {}): void {
-    this.wire.lose({ silently });
-  }
-  /** From now on what the page sends over this link takes so much longer. */
-  stall(ms: number): void {
-    this.wire.delay = ms;
-  }
-}
 
 // ---- the core
 
@@ -336,7 +70,7 @@ interface Request {
   state: "asks" | "running" | { final: Final; streams: boolean } | "lost";
 }
 
-export class ScriptedCore {
+export class ScriptedCore implements Edge {
   readonly clock = new Clock();
   readonly browsers: Browser[] = [];
   /** What every page is shown, of the views that it asked for. */
@@ -360,6 +94,7 @@ export class ScriptedCore {
   readonly frames: StreamFrame[] = [];
   readonly judge = new Judge();
   private ends = new Set<End>();
+  private readonly endOf = new Map<Wire, End>();
   private clients = new Map<string, Client>();
   private requests = new Map<RequestId, Request>();
   /** Up to which number of a page's requests nobody can say any more what became of them. */
@@ -462,12 +197,16 @@ export class ScriptedCore {
 
   // ---- links
 
-  opened(wire: Wire, browser: Browser): End {
-    const end = new End(wire, browser);
+  opened(wire: Wire): void {
+    const end = new End(wire, wire.browser);
     this.ends.add(end);
-    return end;
+    this.endOf.set(wire, end);
   }
-  closed(end: End): void {
+  came(wire: Wire, bytes: Uint8Array): void {
+    this.heardFrom(this.endOf.get(wire)!, bytes);
+  }
+  closed(wire: Wire): void {
+    const end = this.endOf.get(wire)!;
     this.ends.delete(end);
     const client = this.clientOf(end);
     if (client?.end !== end) return;
@@ -477,7 +216,7 @@ export class ScriptedCore {
     return end.client === null ? undefined : this.clients.get(end.client);
   }
 
-  heardFrom(end: End, bytes: Uint8Array): void {
+  private heardFrom(end: End, bytes: Uint8Array): void {
     const frame = readFrame(bytes);
     if (!frame || frame.kind === "unknown") return end.wire.lose();
     if (frame.kind !== "message") return void this.frames.push(frame);
@@ -519,7 +258,7 @@ export class ScriptedCore {
     for (const end of this.ends) this.endLink(end, refusal);
   }
   private send(end: End, message: CoreMessage): void {
-    end.wire.reply({ bytes: writeMessage(message), isView: message.type.startsWith("view.") }, false);
+    end.wire.reply({ bytes: writeMessage(message), type: message.type, isView: message.type.startsWith("view.") }, false);
   }
 
   private message(end: End, message: ClientMessage): void {

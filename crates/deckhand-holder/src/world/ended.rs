@@ -82,8 +82,8 @@ impl Ended {
     /// After each wait. Whether there is anybody to be asked about.
     pub fn look(&mut self) -> io::Result<bool> {
         for (process, exit) in self.ends.read()? {
-            if let Some(key) = self.watched.remove(&process.as_raw_nonzero().get()) {
-                self.told.insert(key, exit);
+            if let Some(key) = self.watched.get(&process.as_raw_nonzero().get()) {
+                self.told.insert(*key, exit);
             }
         }
         self.ask.clear();
@@ -107,13 +107,15 @@ impl Ended {
         self.told.get(&key).copied().flatten().unwrap_or_default()
     }
 
-    /// Reaches a watched one, and nobody who got its number since. `None`: it isn't watched, or this system can't do that.
+    /// Reaches a watched one, or its group until it is forgotten, and nobody who got its number since. `None`: it isn't watched,
+    /// or this system can't do that.
     #[cfg(target_os = "linux")]
-    pub fn signal(&self, process: Pid, signal: i32, group: bool) -> Option<io::Result<()>> {
+    pub fn signal(&self, key: ChildKey, process: Pid, signal: i32, group: bool) -> Option<io::Result<()>> {
+        self.watched.get(&process.as_raw_nonzero().get()).filter(|its| **its == key)?;
         self.ends.signal(process, signal, group)
     }
     #[cfg(not(target_os = "linux"))]
-    pub fn signal(&self, _process: Pid, _signal: i32, _group: bool) -> Option<io::Result<()>> {
+    pub fn signal(&self, _key: ChildKey, _process: Pid, _signal: i32, _group: bool) -> Option<io::Result<()>> {
         None
     }
 }
@@ -133,5 +135,15 @@ mod tests {
         ends.forget(key, Some(pid));
         assert!(!ends.look().unwrap());
         assert_eq!(ends.look_after(), None);
+    }
+
+    /// The number of one that has ended can be a new child's before the old one is forgotten.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signal_for_one_never_reaches_another_with_its_number() {
+        let (mut ends, [old, new]) = (Ended::new().unwrap(), [1, 2].map(|n| ChildKey::new(n).unwrap()));
+        let this = rustix::process::getpid();
+        [old, new].iter().for_each(|key| ends.watch(*key, this).unwrap());
+        assert_eq!([old, new].map(|key| ends.signal(key, this, 0, false).is_some()), [false, true]);
     }
 }

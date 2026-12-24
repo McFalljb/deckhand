@@ -20111,6 +20111,22 @@
       ],
       "type": "string"
     },
+    "DialogOpenedFact": {
+      "additionalProperties": false,
+      "properties": {
+        "dialog": {
+          "$ref": "#/$defs/Line"
+        },
+        "question": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "dialog",
+        "question"
+      ],
+      "type": "object"
+    },
     "DiffView": {
       "description": "`note`: why it isn't all of it.",
       "properties": {
@@ -21881,6 +21897,16 @@
           "type": "string"
         },
         {
+          "const": "no_result",
+          "description": "What it was started for never came.",
+          "type": "string"
+        },
+        {
+          "const": "program_failed",
+          "description": "A program ended by itself, and not well.",
+          "type": "string"
+        },
+        {
           "const": "wait_cycle",
           "description": "Two agents would wait for each other.",
           "type": "string"
@@ -22294,6 +22320,38 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Everything as it is now. An integration with a link says it first, each time the link is made: until then\nnothing is claimed of its agent, since nobody knows what happened meanwhile.",
+          "properties": {
+            "dialogs": {
+              "items": {
+                "$ref": "#/$defs/DialogOpenedFact"
+              },
+              "type": "array"
+            },
+            "fact": {
+              "const": "now",
+              "type": "string"
+            },
+            "running": {
+              "items": {
+                "$ref": "#/$defs/TaskBeganFact"
+              },
+              "type": "array"
+            },
+            "turn": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "fact",
+            "turn",
+            "running",
+            "dialogs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Which conversation runs in it now.",
           "properties": {
             "conversation": {
@@ -22408,6 +22466,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "`result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever\nhappens to its program afterwards.",
           "properties": {
             "fact": {
               "const": "turn_ended",
@@ -22420,6 +22479,16 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
                 },
                 {
                   "type": "null"
@@ -22467,7 +22536,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.",
+          "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.",
           "properties": {
             "agent_type": {
               "anyOf": [
@@ -22497,6 +22566,12 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "elsewhere": {
+              "type": [
+                "boolean",
+                "null"
               ]
             },
             "fact": {
@@ -22587,7 +22662,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "`file`: a subagent's own conversation.",
+          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.",
           "properties": {
             "exit": {
               "anyOf": [
@@ -22629,8 +22704,33 @@
                 }
               ]
             },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stopped": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "task": {
               "$ref": "#/$defs/Line"
+            },
+            "warnings": {
+              "items": {
+                "$ref": "#/$defs/Line"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           "required": [
@@ -25420,13 +25520,22 @@
     },
     "Integration": {
       "additionalProperties": false,
-      "description": "What an integration says of itself when it connects: which it is, and the tools it really\nregistered. The core compares them with what it ships, and shows a session that needs a restart.",
+      "description": "What an integration says of itself when it connects: which it is, and the tools its agent really has, by the\nnames they were registered with. `failed`: those that couldn't be registered. The core compares it with what\nDeckhand counts on (`Integration::fit`).",
       "properties": {
         "abilities": {
           "items": {
             "$ref": "#/$defs/IntegrationAbility"
           },
           "type": "array"
+        },
+        "failed": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -29039,6 +29148,19 @@
           "properties": {
             "kind": {
               "const": "time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StalledNews",
+          "properties": {
+            "kind": {
+              "const": "stalled",
               "type": "string"
             }
           },
@@ -43906,6 +44028,22 @@
       ],
       "type": "string"
     },
+    "StalledNews": {
+      "description": "Since then nothing was seen of a task that runs: it printed nothing and used no computing time.",
+      "properties": {
+        "since": {
+          "$ref": "#/$defs/Wall"
+        },
+        "task": {
+          "$ref": "#/$defs/TaskRow"
+        }
+      },
+      "required": [
+        "task",
+        "since"
+      ],
+      "type": "object"
+    },
     "StandingApproval": {
       "description": "Tells agents what the user approves, in their own words: \"merge and push without asking\". It doesn't change\ntheir permissions. Every session of the project is told when it starts and after a compaction. It is an\ninstruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every\nagent of the project is told.",
       "properties": {
@@ -45224,7 +45362,7 @@
     },
     "TaskBeganFact": {
       "additionalProperties": false,
-      "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.",
+      "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.",
       "properties": {
         "agent_type": {
           "anyOf": [
@@ -45254,6 +45392,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "elsewhere": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "kind": {
@@ -45314,14 +45458,26 @@
       "type": "string"
     },
     "TaskKind": {
-      "enum": [
-        "command",
-        "watch",
-        "timer",
-        "subagent",
-        "detached"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "command",
+            "watch",
+            "subagent"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "timer",
+          "description": "It only starts a turn later.",
+          "type": "string"
+        },
+        {
+          "const": "detached",
+          "description": "A server that is to go on: declared so when it is started.",
+          "type": "string"
+        }
+      ]
     },
     "TaskNews": {
       "properties": {
@@ -52334,6 +52490,13 @@
       "say": "Load a page in the tab first: {0}.",
       "then": "change"
     },
+    "no_result": {
+      "commands": [
+        "agent.status"
+      ],
+      "say": "See how far it got with {0}. Send it what is missing, or start it again.",
+      "then": "change"
+    },
     "no_room": {
       "commands": [],
       "say": "Shorten it, or remove something first.",
@@ -52447,6 +52610,11 @@
       "commands": [],
       "say": "Agents can't use this kind of page.",
       "then": "stop"
+    },
+    "program_failed": {
+      "commands": [],
+      "say": "Read the last lines it printed, and put right what they say.",
+      "then": "change"
     },
     "project_choice_gone": {
       "commands": [],

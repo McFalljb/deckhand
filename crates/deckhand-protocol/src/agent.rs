@@ -81,11 +81,26 @@ choice! {
     /// What confines an agent, as its adapter knows from how it was started. Not known counts as
     /// `ReadOnly` wherever that matters.
     pub enum Confinement { None, Sandboxed, ReadOnly, NotKnown }
-    pub enum TaskKind { Command, Watch, Timer, Subagent, Detached }
+    pub enum TaskKind {
+        Command, Watch, Subagent,
+        /// It only starts a turn later.
+        Timer,
+        /// A server that is to go on: declared so when it is started.
+        Detached,
+    }
     pub enum TodoState { Pending, Working, Done }
     pub enum TurnEnd { Finished, Question, Failed, Interrupted }
     /// What an integration can do for Deckhand beyond reporting.
     pub enum IntegrationAbility { Prompt, Notices, Reload, Rename, Panels, Images }
+}
+impl TaskKind {
+    /// Whether it wakes its agent when it ends or matches, so that the agent isn't idle while it runs.
+    pub const fn holds(self) -> bool {
+        match self {
+            Self::Command | Self::Watch | Self::Subagent => true,
+            Self::Timer | Self::Detached => false,
+        }
+    }
 }
 
 wire! {
@@ -100,25 +115,33 @@ wire! {
 }
 
 args! {
-    /// What an integration says of itself when it connects: which it is, and the tools it really
-    /// registered. The core compares them with what it ships, and shows a session that needs a restart.
-    pub struct Integration { harness: HarnessId, version: Line, tools: Vec<Line>, abilities: Vec<IntegrationAbility> }
+    /// What an integration says of itself when it connects: which it is, and the tools its agent really has, by the
+    /// names they were registered with. `failed`: those that couldn't be registered. The core compares it with what
+    /// Deckhand counts on (`Integration::fit`).
+    pub struct Integration { harness: HarnessId, version: Line, tools: Vec<Line>, abilities: Vec<IntegrationAbility> ; failed: Vec<Line> }
 
     pub struct ConversationFact { conversation: ConversationId ; file: HostPath, folder: HostPath, resumed: bool, permission_mode: Line }
     pub struct ModelFact { model: Line ; provider: Line, thinking: Line }
     pub struct TurnBeganFact { ; prompt: Line }
-    pub struct TurnEndedFact { how: TurnEnd ; message: Line }
+    /// `result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever
+    /// happens to its program afterwards.
+    pub struct TurnEndedFact { how: TurnEnd ; message: Line, result: Text }
     /// The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
-    pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: Count, schedule: Line, recurring: bool }
+    /// `elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.
+    pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: Count, schedule: Line, recurring: bool, elsewhere: bool }
     /// A subagent is asked for and has no id yet: what is said here is of the next task of this type to begin, or
     /// of the one that just did.
     pub struct SubagentAskedFact { agent_type: Line, title: Line ; model: Line }
     /// It did something. `tool`: what a subagent is using.
     pub struct TaskOutputFact { task: Line ; tool: Line }
-    /// `file`: a subagent's own conversation.
-    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, message: Line, file: HostPath }
+    /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
+    /// `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
+    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, warnings: Vec<Line>, file: HostPath }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     pub struct TasksFact { running: Vec<TaskBeganFact> }
+    /// Everything as it is now. An integration with a link says it first, each time the link is made: until then
+    /// nothing is claimed of its agent, since nobody knows what happened meanwhile.
+    pub struct NowFact { turn: bool, running: Vec<TaskBeganFact>, dialogs: Vec<DialogOpenedFact> }
     pub struct DialogOpenedFact { dialog: Line, question: Line }
     pub struct DialogClosedFact { dialog: Line }
     pub struct TodosFact { todos: Vec<Todo> ; subagent: Line }
@@ -139,6 +162,7 @@ union! {
     "fact"
     /// What happened, as an integration saw it. Never a state: that is worked out in the core.
     pub enum Fact {
+        Now(NowFact) = "now",
         /// Which conversation runs in it now.
         Conversation(ConversationFact) = "conversation",
         Model(ModelFact) = "model",
@@ -186,6 +210,8 @@ wire! {
     pub struct MailNews { mail: MailId, from: AgentId, title: Line, text: Text, expects_reply: bool }
     pub struct AnswerNews { ask: AskId, answer: Text }
     pub struct TimeNews {}
+    /// Since then nothing was seen of a task that runs: it printed nothing and used no computing time.
+    pub struct StalledNews { task: TaskRow, since: Wall }
     /// Of an agent the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
     /// that agent any more. A new run of the core goes on with every watch, or says this of it.
     pub struct WatchNews { agent: AgentId, title: Line ; happened: WatchedFor, result: Text }
@@ -203,9 +229,56 @@ union! {
         Mail(MailNews) = "mail",
         Answer(AnswerNews) = "answer",
         Time(TimeNews) = "time",
+        Stalled(StalledNews) = "stalled",
         Watch(WatchNews) = "watch",
     }
 }
+impl WaitFor {
+    /// Whether this is what was waited for. `who`: which agent the waiting one means.
+    pub fn is_ended_by(&self, news: &NewsItem, who: impl Fn(AgentRef) -> Option<AgentId>) -> bool {
+        match (self, news) {
+            (Self::Task(wait), NewsItem::Task(news)) => wait.task == news.task.task,
+            (Self::Task(wait), NewsItem::Stalled(news)) => wait.task == news.task.task,
+            (Self::Agent(wait), NewsItem::Agent(AgentNews { agent, .. }) | NewsItem::Watch(WatchNews { agent, .. })) => who(wait.agent) == Some(*agent),
+            (Self::Reply(wait), NewsItem::Reply(news)) => wait.mail == news.mail,
+            (Self::Time(_), NewsItem::Time(_)) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Whether an integration is the one that Deckhand counts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fit {
+    Fits,
+    /// Deckhand has another version by now. Restarting its session brings it. `missing`: what texts for its agent name
+    /// and it doesn't have.
+    Restart {
+        missing: Vec<Line>,
+    },
+    /// It is the right one and lacks these all the same, so a restart brings nothing: they have to be shown by name.
+    Lacks {
+        missing: Vec<Line>,
+    },
+}
+impl Integration {
+    /// `version`: of the integration that Deckhand has for this harness now. `tools`: every tool that this agent is
+    /// offered, and that its profile and its prompts name.
+    pub fn fit<'a>(&self, version: &Line, tools: impl IntoIterator<Item = &'a Line>) -> Fit {
+        let mut missing = vec![];
+        for tool in tools {
+            if !self.tools.contains(tool) && !missing.contains(tool) {
+                missing.push(tool.clone());
+            }
+        }
+        match (self.version == *version, missing.is_empty()) {
+            (false, _) => Fit::Restart { missing },
+            (true, false) => Fit::Lacks { missing },
+            (true, true) => Fit::Fits,
+        }
+    }
+}
+
 choice! {
     /// What an agent is watched for.
     pub enum WatchedFor { Finished, NeedsUser, Exited }

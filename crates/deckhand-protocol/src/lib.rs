@@ -10,7 +10,7 @@
 //! | what a client is shown | [`view`], [`table`] |
 //! | who asks, what they may, and who decides | [`caller`], [`policy`], [`authority`] |
 //! | what confines a program | [`sandbox`] |
-//! | what agents do and report | [`activity`], [`agent`] |
+//! | what agents do and report, and what they are told | [`activity`], [`agent`], [`news`] |
 //! | what agents get of the commands, and how they give them | [`catalogue`] |
 //!
 //! `deckhand-gen` writes the schema, TypeScript and the plugin SDK's types from these types. That is the feature
@@ -37,6 +37,7 @@ pub mod limits;
 mod macros;
 pub mod memory;
 pub mod message;
+pub mod news;
 pub mod number;
 pub mod plugin;
 pub mod policy;

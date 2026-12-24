@@ -1519,7 +1519,7 @@ export type EntryKind = "file" | "folder" | "link";
 /**
  * Why something was refused.
  */
-export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "no_result" | "program_failed" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
 /**
  * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
  */
@@ -1553,7 +1553,7 @@ export type ExtensionRow = { harness: HarnessId, extension: Line, on: boolean, }
 /**
  * What happened, as an integration saw it. Never a state: that is worked out in the core.
  */
-export type Fact = { "fact": "conversation" } & ConversationFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "subagent_asked" } & SubagentAskedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "todo" } & TodoFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
+export type Fact = { "fact": "now" } & NowFact | { "fact": "conversation" } & ConversationFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "subagent_asked" } & SubagentAskedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "todo" } & TodoFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
 /**
  * What only this client knows of itself, whenever it changes. A hint, too.
  */
@@ -1759,10 +1759,11 @@ export type InstructionTarget = { "kind": "everyone" } & ForEveryHarness | { "ki
 export type InstructionWarning = "cut_off" | "too_long" | "said_twice";
 export type InstructionsReply = { files: Array<InstructionRow>, native: Array<NativeRow>, };
 /**
- * What an integration says of itself when it connects: which it is, and the tools it really
- * registered. The core compares them with what it ships, and shows a session that needs a restart.
+ * What an integration says of itself when it connects: which it is, and the tools its agent really has, by the
+ * names they were registered with. `failed`: those that couldn't be registered. The core compares it with what
+ * Deckhand counts on (`Integration::fit`).
  */
-export type Integration = { harness: HarnessId, version: Line, tools: Array<Line>, abilities: Array<IntegrationAbility>, };
+export type Integration = { harness: HarnessId, version: Line, tools: Array<Line>, abilities: Array<IntegrationAbility>, failed?: Array<Line>, };
 /**
  * What an integration can do for Deckhand beyond reporting.
  */
@@ -2045,7 +2046,7 @@ export type News = { seq: Count, at: Wall, news: NewsItem, };
 /**
  * Something an agent is told, by `wait` or as a notice, never both.
  */
-export type NewsItem = { "kind": "task" } & TaskNews | { "kind": "agent" } & AgentNews | { "kind": "reply" } & ReplyNews | { "kind": "mail" } & MailNews | { "kind": "answer" } & AnswerNews | { "kind": "time" } & TimeNews | { "kind": "watch" } & WatchNews;
+export type NewsItem = { "kind": "task" } & TaskNews | { "kind": "agent" } & AgentNews | { "kind": "reply" } & ReplyNews | { "kind": "mail" } & MailNews | { "kind": "answer" } & AnswerNews | { "kind": "time" } & TimeNews | { "kind": "stalled" } & StalledNews | { "kind": "watch" } & WatchNews;
 export type NewsMessage = { news: Array<News>, };
 /**
  * The agent was shown all news up to this one.
@@ -2102,6 +2103,11 @@ export type NotifyBy = { bell: boolean, system: NotifyWhen, sound: NoticeSound, 
  * When a notice is one of the system's, too.
  */
 export type NotifyWhen = "never" | "background" | "always";
+/**
+ * Everything as it is now. An integration with a link says it first, each time the link is made: until then
+ * nothing is claimed of its agent, since nobody knows what happened meanwhile.
+ */
+export type NowFact = { turn: boolean, running: Array<TaskBeganFact>, dialogs: Array<DialogOpenedFact>, };
 /**
  * What is where the document's file should be.
  */
@@ -2834,6 +2840,10 @@ export type SplitId = `split_${number}` | `split_${number}@${string}`;
 export type SqlReply = { columns: Array<string>, rows: Array<Array<Cell>>, truncated: boolean, tables?: { [key in string]: Array<string> }, };
 export type Staged = "none" | "partly" | "all";
 /**
+ * Since then nothing was seen of a task that runs: it printed nothing and used no computing time.
+ */
+export type StalledNews = { task: TaskRow, since: Wall, };
+/**
  * Tells agents what the user approves, in their own words: "merge and push without asking". It doesn't change
  * their permissions. Every session of the project is told when it starts and after a compaction. It is an
  * instruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every
@@ -2955,14 +2965,16 @@ export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & Ag
 export type Target = { "kind": "selector" } & AtSelector | { "kind": "point" } & Point;
 /**
  * The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
+ * `elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.
  */
-export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, };
+export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, elsewhere?: boolean, };
 /**
- * `file`: a subagent's own conversation.
+ * `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
+ * `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
  */
-export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, message?: Line, file?: HostPath, };
+export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, warnings?: Array<Line>, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;
-export type TaskKind = "command" | "watch" | "timer" | "subagent" | "detached";
+export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
 export type TaskNews = { task: TaskRow, };
 /**
  * It did something. `tool`: what a subagent is using.
@@ -3069,7 +3081,11 @@ export type TrashId = `trash_${number}` | `trash_${number}@${string}`;
 export type TrashedFile = { trash: TrashId, path: FileArg, };
 export type TurnBeganFact = { prompt?: Line, };
 export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
-export type TurnEndedFact = { how: TurnEnd, message?: Line, };
+/**
+ * `result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever
+ * happens to its program afterwards.
+ */
+export type TurnEndedFact = { how: TurnEnd, message?: Line, result?: Text, };
 export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
 export type TurnRow = { turn: number, speaker: Speaker, first_line: string, };
 export type TypeReply = { page: PageAfter, chars: Count, submitted: boolean, };

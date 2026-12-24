@@ -160,6 +160,10 @@ errors! {
     MissingTools = "missing_tools" Change "Choose a harness or profile that has them: {0}." [AgentCapabilities];
     /// The account or harness its project chose isn't there.
     ProjectChoiceGone = "project_choice_gone" AskUser "Ask the user to choose another one for this project." [];
+    /// What it was started for never came.
+    NoResult = "no_result" Change "See how far it got with {0}. Send it what is missing, or start it again." [AgentStatus];
+    /// A program ended by itself, and not well.
+    ProgramFailed = "program_failed" Change "Read the last lines it printed, and put right what they say." [];
     /// Two agents would wait for each other.
     WaitCycle = "wait_cycle" Change "Answer the other agent first: {0}." [AgentReply];
     Muted = "muted" Stop "The user muted that agent. Leave it alone." [];

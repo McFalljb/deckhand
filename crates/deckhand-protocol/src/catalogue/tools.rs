@@ -182,6 +182,7 @@ impl Tool {
                         may("watch", Text, "tell you of each line that matches this pattern", "only its end is told"),
                         on("detached", "it is a server that is to go on: you don't wait for its end", "you count as working until it ends"),
                         may("folder", Path, "where it runs", "your own folder"),
+                        on("elsewhere", "another program does the work, like Docker or a build on a server, so it may be quiet here for long", "you are told when nothing happens in it any more"),
                         may("timeout_ms", Number, "it is stopped after so many milliseconds", "it runs until it ends"),
                     ]
                 }

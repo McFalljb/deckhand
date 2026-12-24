@@ -57,6 +57,12 @@ impl Ended {
         }
     }
 
+    /// What has that number is somebody else, so the child has ended. It isn't watched, and gets no signal meant for the child.
+    pub fn is_another(&mut self, key: ChildKey, process: Pid) {
+        self.forget(key, Some(process));
+        self.told.insert(key, None);
+    }
+
     /// Nothing more is to be heard of it, also not that it has ended: that would wait for ever for somebody to ask.
     pub fn forget(&mut self, key: ChildKey, process: Option<Pid>) {
         if let Some(process) = process.filter(|p| self.watched.get(&p.as_raw_nonzero().get()) == Some(&key)) {

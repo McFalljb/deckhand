@@ -90,7 +90,15 @@ impl Kids {
     pub fn take_over(&mut self, key: ChildKey, program: Program, runs: bool, ours: bool) -> io::Result<()> {
         let pid = Pid::from_raw(program.pid).ok_or(io::ErrorKind::InvalidInput)?;
         self.all.insert(key, Kid { process: Some(pid), born: program.born, ours, gone: !runs, stage: Stage::Ran(program), streams: Streams::default() });
-        if runs { self.ended.watch(key, pid) } else { Ok(()) }
+        if !runs {
+            return Ok(());
+        }
+        let watched = self.ended.watch(key, pid);
+        // One that isn't ours may have ended before it was watched, and its number may be anybody's by now
+        if !ours && program.born != 0 && process::born(pid).is_some_and(|born| born != program.born) {
+            self.ended.is_another(key, pid);
+        }
+        watched
     }
     /// `None`: there is no such child.
     pub fn give_stream(&mut self, owner: Owner, fd: OwnedFd) -> Option<()> {
@@ -336,5 +344,31 @@ fn read(from: Option<BorrowedFd<'_>>, into: &mut [u8]) -> Read {
             Err(rustix::io::Errno::AGAIN) => Read::Nothing,
             Err(_) => Read::End, // Linux says EIO when nobody has a terminal's other end any more
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    /// It ended before this holder could watch it, and its number was given to somebody else.
+    #[test]
+    fn a_stranger_with_the_number_of_an_adopted_child_is_left_alone() {
+        let mut stranger = Command::new("/bin/cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = Pid::from_child(&stranger);
+        let (mut kids, key) = (Kids::new().unwrap(), ChildKey::new(1).unwrap());
+        let born = process::born(pid).unwrap() - 1;
+        kids.take_over(key, Program { pid: stranger.id() as i32, born, file: None }, true, false).unwrap();
+        kids.signal(key, libc::SIGKILL as u8, Whom::Process);
+        kids.signal(key, libc::SIGKILL as u8, Whom::Group);
+        assert!(kids.look().unwrap());
+        assert_eq!(kids.ended(), Some((key, Exit::default())), "our child's end, of which nothing is known");
+        assert_eq!((kids.ended(), kids.look().unwrap(), kids.look_after()), (None, false, None));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(stranger.try_wait().unwrap(), None);
+        drop(stranger.stdin.take());
+        assert!(stranger.wait().unwrap().success());
     }
 }

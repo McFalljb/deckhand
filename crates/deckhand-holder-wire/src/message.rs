@@ -223,7 +223,8 @@ pub enum ToHolder<'a> {
     },
     /// `SUPERVISION` answers.
     Supervise(Supervise<'a>),
-    /// `BYE` answers, and is the last frame.
+    /// `BYE` answers, and is the last frame. **A core waits for it before it ends:** on macOS nothing counts that a process
+    /// left unread when it ended, and then its goodbye is taken for a crash, and a core is started again.
     Goodbye(Leave),
     /// The descriptor that comes with this frame's first byte is to be held, through upgrades too, and given to the
     /// next core. No child gets it.

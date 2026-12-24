@@ -105,83 +105,20 @@ fn a_copy_of_many_files_waits_as_often_as_one_of_a_single_file() {
 #[cfg(feature = "sqlite")]
 mod databases {
     use super::*;
-    use crate::sqlite::{Schema, open};
-    use rusqlite::{Connection, ffi};
-    use std::{
-        cell::RefCell,
-        ffi::{c_char, c_int},
-        path::Path,
-        sync::OnceLock,
-        time::Duration,
+    use crate::sqlite::{
+        Schema,
+        drive::{self, syncs},
+        open,
+        rows::Rows,
     };
-
-    type SyncFn = unsafe extern "C" fn(*mut ffi::sqlite3_file, c_int) -> c_int;
-
-    struct Original(*mut ffi::sqlite3_vfs);
-    // SAFETY: SQLite's own table of functions, which is there for as long as the program and never changes
-    unsafe impl Send for Original {}
-    // SAFETY: the same
-    unsafe impl std::marker::Sync for Original {}
-
-    static ORIGINAL: OnceLock<Original> = OnceLock::new();
-    static SYNC: OnceLock<SyncFn> = OnceLock::new();
-
-    thread_local! {
-        /// The syncs of SQLite's files in this thread: whether each asked for a full flush.
-        static FULL: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
-    }
-
-    unsafe extern "C" fn sync(file: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
-        FULL.with_borrow_mut(|all| all.push(flags & 0x0f == ffi::SQLITE_SYNC_FULL));
-        // SAFETY: SQLite's own call, handed on
-        unsafe { SYNC.get().unwrap()(file, flags) }
-    }
-
-    unsafe extern "C" fn open_file(_: *mut ffi::sqlite3_vfs, name: *const c_char, file: *mut ffi::sqlite3_file, flags: c_int, out: *mut c_int) -> c_int {
-        let original = ORIGINAL.get().unwrap().0;
-        // SAFETY: SQLite's own call, handed on to the functions it is meant for. A file that was opened has a table of
-        // functions, and gets a copy that is never freed, as SQLite expects of one
-        unsafe {
-            let result = (*original).xOpen.unwrap()(original, name, file, flags, out);
-            if let Some(methods) = (*file).pMethods.as_ref()
-                && result == ffi::SQLITE_OK
-            {
-                SYNC.get_or_init(|| methods.xSync.unwrap());
-                (*file).pMethods = Box::leak(Box::new(ffi::sqlite3_io_methods { xSync: Some(sync), ..*methods }));
-            }
-            result
-        }
-    }
-
-    /// From here on SQLite opens its files through [`open_file`].
-    fn count_syncs() {
-        ORIGINAL.get_or_init(|| {
-            // SAFETY: the default functions are there after the first call that needs them. The copy is never freed
-            unsafe {
-                let original = ffi::sqlite3_vfs_find(std::ptr::null());
-                let counting = Box::leak(Box::new(ffi::sqlite3_vfs { xOpen: Some(open_file), pNext: std::ptr::null_mut(), zName: c"counting".as_ptr(), ..*original }));
-                assert_eq!(ffi::sqlite3_vfs_register(counting, 1), ffi::SQLITE_OK);
-                Original(original)
-            }
-        });
-    }
-
-    /// Full flushes, with those of our own, and the other syncs.
-    fn syncs<T>(operation: impl FnOnce() -> T) -> ((usize, usize), T) {
-        FULL.take();
-        take();
-        let result = operation();
-        let (full, own) = (FULL.take(), take());
-        assert!(own.iter().all(|did| *did == Sync(Kept)));
-        let flushes = full.iter().filter(|full| **full).count();
-        ((flushes + own.len(), full.len() - flushes), result)
-    }
+    use rusqlite::Connection;
+    use std::{path::Path, time::Duration};
 
     const SCHEMA: Schema = Schema { id: 7, steps: &["CREATE TABLE a (n INTEGER) STRICT"] };
 
     #[test]
     fn a_commit_waits_once_if_it_must_and_never_if_it_need_not() {
-        count_syncs();
+        drive::begin();
         let folder = tempfile::tempdir().unwrap();
         let commit = |connection: &Connection| syncs(|| connection.execute("INSERT INTO a VALUES (1)", []).unwrap()).0;
         // each as (full flushes, others). A commit after a checkpoint starts the log again, which SQLite puts in order
@@ -209,5 +146,26 @@ mod databases {
             let (again, connection) = syncs(|| open(&path));
             assert_eq!((again, syncs(|| drop(connection)).0), (row.open, (0, 0)), "{lasts:?}");
         }
+    }
+    /// The core's store, whose commits say themselves what they have to survive.
+    #[test]
+    fn the_cores_store_waits_once_for_a_commit_that_has_to_survive_a_power_cut() {
+        drive::begin();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("core.db");
+        let (new, mut rows) = syncs(|| Rows::open(&path, "1").unwrap());
+        assert_eq!(new, (5, 5), "once in its life");
+        let mut commit = |lasts, bytes: usize| syncs(|| rows.commit([("a", "1", Some(&*"x".repeat(bytes)))], lasts).unwrap()).0;
+        // (the first one of a log puts its beginning in order, with a flush)
+        assert_eq!([commit(Lasts::Crash, 1), commit(Lasts::Crash, 1), commit(Lasts::Crash, 9000)], [(1, 0), (0, 0), (0, 0)]);
+        assert_eq!([commit(Lasts::PowerCut, 1), commit(Lasts::PowerCut, 9000), commit(Lasts::Crash, 1)], [(1, 0), (1, 0), (0, 0)]);
+        // a long log goes into the file with a commit that waits, and with no other
+        assert_eq!([commit(Lasts::Crash, 5 << 20), commit(Lasts::Crash, 1), commit(Lasts::PowerCut, 1)], [(0, 0), (0, 0), (4, 0)]);
+        assert_eq!([commit(Lasts::PowerCut, 1), commit(Lasts::Crash, 1)], [(1, 0), (0, 0)]);
+        // but it isn't as long as anybody likes
+        assert_eq!([commit(Lasts::Crash, 33 << 20), commit(Lasts::Crash, 1), commit(Lasts::Crash, 1)], [(0, 0), (3, 0), (0, 0)]);
+        assert_eq!(syncs(|| rows.commit([], Lasts::PowerCut).unwrap()).0, (1, 0), "without a change, too");
+        assert_eq!(syncs(|| drop(rows)).0, (2, 0));
+        assert_eq!(syncs(|| Rows::open(&path, "1").unwrap()).0, (1, 0));
     }
 }

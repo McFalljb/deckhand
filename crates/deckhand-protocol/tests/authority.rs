@@ -25,7 +25,7 @@ use deckhand_protocol::{
     which::{OneRole, OrAll, Place, Yes},
 };
 use proptest::prelude::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const BOTH: [bool; 2] = [false, true];
 
@@ -65,6 +65,7 @@ fn all_facts(about: About) -> Vec<Is> {
         About::JobText => two(&|beyond_author| Is::JobText { beyond_author }),
         About::App => two(&|listed| Is::App { listed }),
         About::Setting => (0..4).map(|n| Is::Setting { guarded: n & 1 > 0, window: n & 2 > 0 }).collect(),
+        About::HarnessSetting => (0..4).map(|n| Is::HarnessSetting { guarded: n & 1 > 0, weakens: n & 2 > 0 }).collect(),
         About::Extent => two(&|wide| Is::Extent { wide }),
     }
 }
@@ -296,7 +297,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
     for command in kinds() {
         // The facts that no setting lifts have tests of their own.
         let fixed = |is: &Is| {
-            matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. })
+            matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. })
                 || matches!(is, Is::Agent { taken_over, muted, other_account, .. } if *taken_over || *muted || *other_account)
         };
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
@@ -329,7 +330,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
                     in_both += usize::from(at_projects > 0 && at_projects < settings.len());
                     let presets = settings.iter().any(|it| matches!(it, SettingRef::Policy(PolicySet { change: PolicyChange::Preset(_), .. })));
                     let near = target.at == Reach::OwnSession && settings.iter().any(|it| matches!(it, SettingRef::Policy(PolicySet { change: PolicyChange::Reach(_), .. })));
-                    placed_again += usize::from(presets && near && !matches!(target.is, Is::Deckhand | Is::Setting { .. } | Is::Extent { .. }));
+                    placed_again += usize::from(presets && near && !matches!(target.is, Is::Deckhand | Is::Setting { .. } | Is::HarnessSetting { .. } | Is::Extent { .. }));
                     if turn % 5 == 0 {
                         let needless = (0..settings.len()).find(|left_out| with(Some(*left_out)));
                         assert_eq!(needless, None, "{command} {target:?} {who}: {settings:?}");
@@ -787,10 +788,8 @@ fn a_service_s_row_doesnt_say_what_it_runs() {
 fn only_the_user_changes_what_isnt_about_looks() {
     let target = |guarded| Target::new(Reach::AllLocal, Is::Setting { guarded, window: false });
     for level in Level::ALL {
-        for command in [SettingSet, AgentConfigure] {
-            assert_eq!(ask(&everything(AgentRole::Atlas, *level), command, target(false)), Verdict::Allow);
-            assert_eq!(code(&ask(&everything(AgentRole::Atlas, *level), command, target(true))), Some(ErrorCode::UserOnly));
-        }
+        assert_eq!(ask(&everything(AgentRole::Atlas, *level), SettingSet, target(false)), Verdict::Allow);
+        assert_eq!(code(&ask(&everything(AgentRole::Atlas, *level), SettingSet, target(true))), Some(ErrorCode::UserOnly));
     }
     assert_eq!(code(&decide(Asker::Script(&policy()), SettingSet, &target(true))), Some(ErrorCode::UserOnly));
     assert_eq!(code(&decide(Asker::Plugin(PluginCapability::ALL), SettingSet, &target(true))), Some(ErrorCode::UserOnly));
@@ -803,16 +802,39 @@ fn only_the_user_changes_what_isnt_about_looks() {
     }
 }
 
-/// §3.7: v1 had a command for each kind of these, and only the one for the model was for Atlas in every place.
+/// `agent.configure`, as v1's commands for it: for one project Atlas could choose the flags and the account, too, once the user
+/// agreed. Flags with which the harness asks less are asked about whatever is set, and nobody is there to agree for a job.
 #[test]
-fn atlas_chooses_a_harness_s_model_and_nothing_else_of_it() {
-    use deckhand_protocol::command::agents::HarnessSetting;
-    let of = |json| Is::harness_setting(&serde_json::from_value::<HarnessSetting>(json).unwrap());
-    let atlas = everything(AgentRole::Atlas, Level::Free);
-    for kind in ["model", "flags", "account", "fallback", "skip_permissions", "use"] {
-        let target = Target::new(Reach::AllLocal, of(serde_json::json!({ "kind": kind })));
-        assert_eq!(ask(&atlas, AgentConfigure, target) == Verdict::Allow, kind == "model", "{kind}");
-        assert_eq!(decide(Asker::UserHere, AgentConfigure, &target), Verdict::Allow, "{kind}");
+fn what_atlas_chooses_of_a_harness_and_what_the_user_is_always_asked() {
+    let of = |kind: &str, place: Value, weakens: bool| {
+        let to = serde_json::from_value(json!({ "harness": "claude", "set": { "kind": kind }, "place": place })).unwrap();
+        Target::new(Reach::AllLocal, Is::harness_setting(&to, weakens))
+    };
+    let (everywhere, one_project) = (json!({ "default": true }), json!({ "project": project(1) }));
+    let set_to = |level, act| started(&same_everywhere(level, Decision::Allow, act, Control::Deckhand, Reach::AllLocal), AgentRole::Atlas);
+    for (kind, for_all, for_one) in [("model", true, true), ("flags", false, true), ("account", false, true), ("fallback", false, false), ("skip_permissions", false, false), ("use", false, false)] {
+        for (place, may) in [(&everywhere, for_all), (&one_project, for_one)] {
+            let target = of(kind, place.clone(), false);
+            let answers = [Decision::Allow, Decision::Ask, Decision::Deny].map(|act| ask(&set_to(Level::Free, act), AgentConfigure, target));
+            if may {
+                assert_eq!((&answers[..2], code(&answers[2])), (&[Verdict::Allow, Verdict::Ask][..], Some(ErrorCode::NotPermitted)), "{kind} {place}");
+            } else {
+                assert_eq!(answers.each_ref().map(code), [Some(ErrorCode::UserOnly); 3], "{kind} {place}");
+            }
+            for weakens in BOTH {
+                let target = of(kind, place.clone(), weakens);
+                assert_eq!(decide(Asker::UserHere, AgentConfigure, &target), Verdict::Allow, "{kind} {place}");
+                let others = [Asker::UserInBrowser, Asker::UserElsewhere, Asker::Script(&all_allowed(Level::Free)), Asker::Plugin(PluginCapability::ALL)];
+                assert_eq!(others.map(|asker| code(&decide(asker, AgentConfigure, &target))), [Some(ErrorCode::UserOnly); 4], "{kind} {place}");
+            }
+        }
+    }
+    let unasked = of("flags", one_project, true);
+    for level in Level::ALL {
+        assert_eq!([Decision::Allow, Decision::Ask].map(|act| ask(&set_to(*level, act), AgentConfigure, unasked)), [Verdict::Ask, Verdict::Ask], "{level:?}");
+        assert_eq!(code(&ask(&set_to(*level, Decision::Deny), AgentConfigure, unasked)), Some(ErrorCode::NotPermitted));
+        assert_eq!(code(&ask(&everything(AgentRole::Job, *level), AgentConfigure, unasked)), Some(ErrorCode::UserOnly));
+        assert_eq!(code(&ask(&everything(AgentRole::Atlas, *level), AgentConfigure, of("flags", everywhere.clone(), true))), Some(ErrorCode::UserOnly));
     }
 }
 

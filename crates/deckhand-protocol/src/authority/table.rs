@@ -206,7 +206,7 @@ pub const fn of(command: CommandName) -> Row {
         AgentAccountAdd | AgentAccountSetDefault => trust_root(HERE),
         AgentAccountRemove | AgentAccountRename => user(ALL),
         AgentInstall => trust_root(HERE),
-        AgentConfigure => deckhand(HERE, Agents, Setting).act(ChangeSettings),
+        AgentConfigure => deckhand(HERE, Agents, HarnessSetting).act(ChangeSettings),
         AgentConfigureReset => user(HERE),
         AgentExtension => trust_root(HERE),
         AgentCapabilities => own(Agents, Itself).plugin(ReadState),

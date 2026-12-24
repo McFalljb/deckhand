@@ -18,7 +18,11 @@ pub mod v1;
 use crate::{
     agent::Confinement,
     caller::{AgentRole, Caller},
-    command::{CommandName, agents::HarnessSetting, desk::PolicySet},
+    command::{
+        CommandName,
+        agents::{AgentConfigure, HarnessSetting},
+        desk::PolicySet,
+    },
     error::{ErrorCode, Liftable, Refusal},
     id::{AgentId, PluginId},
     macros::choice,
@@ -74,6 +78,8 @@ choice! {
         App,
         /// A setting, or what the user has before them: Atlas's drawer, and what has the keyboard.
         Setting,
+        /// What `agent.configure` sets of a harness.
+        HarnessSetting,
         /// Deckhand as a whole, in a narrow or a wide form.
         Extent,
     }
@@ -122,7 +128,7 @@ pub enum Asks {
     ByAct,
     /// Its outcome reaches further than the agent itself does (§3.16 B, D19).
     UnlessFree,
-    /// It stops the work of several agents, and only the user can tell what that costs.
+    /// It stops the work of several agents, and only the user can tell what that costs. Or a harness asks less from then on.
     Always,
 }
 
@@ -174,6 +180,8 @@ impl Row {
         match self.asks {
             // It will run outside its author's limits (D19).
             Asks::ByAct if target.is == (Is::JobText { beyond_author: true }) => Asks::UnlessFree,
+            // Who agrees to this isn't asked by the harness any more.
+            _ if matches!(target.is, Is::HarnessSetting { weakens: true, .. }) => Asks::Always,
             asks => asks,
         }
     }
@@ -274,13 +282,18 @@ pub enum Is {
     App {
         listed: bool,
     },
-    /// `guarded`: one that only the user may change. `window`: and only at this machine's window. See `Is::setting` and
-    /// `Is::harness_setting`.
+    /// `guarded`: one that only the user may change. `window`: and only at this machine's window. See `Is::setting`.
     /// `atlas.show`: guarded when it closes Atlas's drawer, and when Atlas itself asks. `view.focus`: guarded for
     /// whatever takes the user's keys (the palette, Settings, a sheet, a picker, the prompt of Atlas).
     Setting {
         guarded: bool,
         window: bool,
+    },
+    /// `guarded`: the same. `weakens`: with it the harness does something without asking the user. See
+    /// `Is::harness_setting`.
+    HarnessSetting {
+        guarded: bool,
+        weakens: bool,
     },
     /// `wide`: only for the user at this machine's window, among the user's places. To let all plugins go on, to
     /// undo everything since some time, to give an agent access from a browser that was paired long ago, to open a
@@ -304,6 +317,7 @@ impl Is {
             Self::JobText { .. } => About::JobText,
             Self::App { .. } => About::App,
             Self::Setting { .. } => About::Setting,
+            Self::HarnessSetting { .. } => About::HarnessSetting,
             Self::Extent { .. } => About::Extent,
         }
     }
@@ -417,7 +431,7 @@ fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
         return Err(users_only("On another machine only the user can do this."));
     }
     match target.is {
-        Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } => Err(users_only("Only the user does this.")),
+        Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. } => Err(users_only("Only the user does this.")),
         Is::Agent { other_account: true, .. } => Err(Refusal::new(ErrorCode::NotFound, "There is no such agent.")),
         Is::Agent { muted: true, .. } if row.act == Some(Act::MessageAgent) => Err(Refusal::new(ErrorCode::Muted, "The user muted this agent.")),
         Is::Agent { taken_over: true, .. } | Is::Thing { taken_over: true, .. } if row.act == Some(Act::CloseTab) => {
@@ -436,7 +450,7 @@ fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(
         if row.act == Some(Act::Delete) {
             return Err(users_only("A job never deletes anything: nobody is there to agree."));
         }
-        if row.asks == Asks::Always {
+        if row.asks_about(target) == Asks::Always {
             return Err(users_only("This always needs the user's yes, and nobody watches a job."));
         }
     }
@@ -587,7 +601,7 @@ fn distance(row: &Row, target: &Target) -> Reach {
         About::Itself | About::LibraryItem if target.at < Reach::PairedMachines => Reach::OwnSession,
         // Atlas works for every project, so every agent has it near.
         About::Agent if target.is.atlas() && target.at < Reach::PairedMachines => Reach::OwnSession,
-        About::Deckhand | About::Setting | About::Extent => target.at.max(Reach::AllLocal),
+        About::Deckhand | About::Setting | About::HarnessSetting | About::Extent => target.at.max(Reach::AllLocal),
         _ => target.at,
     }
 }
@@ -681,14 +695,17 @@ impl Is {
         use SettingName::*;
         Self::Setting { guarded: !matches!(name, Theme | Appearance | TextSize | TerminalTextSize | ReduceMotion | DimPanes), window: matches!(name, AtlasNotifications | Notifications) }
     }
-    /// The same for `agent.configure`: Atlas chooses a model and how it thinks. How a harness is started, on which account,
-    /// what it goes on with at a limit, and whether a project uses it at all, only the user does.
-    pub const fn harness_setting(setting: &HarnessSetting) -> Self {
+    /// The same for `agent.configure`: Atlas chooses a model and how it thinks, and for one project its flags and its account,
+    /// too. What counts everywhere of these, what a harness goes on with at a limit, that it never asks, and whether a
+    /// project uses it at all, only the user does. `weakens`: the harness's adapter says that it does something without
+    /// asking with these flags. When in doubt, true.
+    pub const fn harness_setting(to: &AgentConfigure, weakens: bool) -> Self {
         use HarnessSetting::*;
-        let guarded = match setting {
+        let guarded = match to.set {
             Model(_) => false,
-            Flags(_) | Account(_) | Fallback(_) | SkipPermissions(_) | Use(_) => true,
+            Flags(_) | Account(_) => matches!(to.place, Place::Default(_)),
+            Fallback(_) | SkipPermissions(_) | Use(_) => true,
         };
-        Self::Setting { guarded, window: false }
+        Self::HarnessSetting { guarded, weakens }
     }
 }

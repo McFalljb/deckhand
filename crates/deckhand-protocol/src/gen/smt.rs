@@ -101,6 +101,7 @@ fn facts(is: Is) -> Vec<(&'static str, bool)> {
         Is::JobText { beyond_author } => vec![("beyond_author", beyond_author)],
         Is::App { listed } => vec![("listed", listed)],
         Is::Setting { guarded, window } => vec![("guarded", guarded), ("window", window)],
+        Is::HarnessSetting { guarded, weakens } => vec![("guarded", guarded), ("weakens", weakens)],
         Is::Extent { wide } => vec![("wide", wide)],
     }
 }
@@ -119,6 +120,7 @@ fn all_facts(about: About) -> Vec<Is> {
             About::JobText => Is::JobText { beyond_author: bit(0) },
             About::App => Is::App { listed: bit(0) },
             About::Setting => Is::Setting { guarded: bit(0), window: bit(1) },
+            About::HarnessSetting => Is::HarnessSetting { guarded: bit(0), weakens: bit(1) },
             About::Extent => Is::Extent { wide: bit(0) },
         }
     };
@@ -187,22 +189,31 @@ fn authority() -> String {
     let mut choices = Choices(5);
     let may: Vec<_> = CommandName::ALL.iter().copied().filter(|command| matches!(row(*command).agents, Agents::May { .. })).collect();
     let often = [Decision::Allow, Decision::Allow, Decision::Allow, Decision::Ask, Decision::Deny];
-    let examples: Vec<_> = (0..800)
-        .map(|_| {
-            let command = choices.of(&may);
-            let (capability, act) = (choices.of(&often), choices.of(&often));
-            let (role, level) = (choices.of(AgentRole::ALL), choices.of(Level::ALL));
-            let (control, reach) = (choices.of(Control::ALL).max(choices.of(Control::ALL)), choices.of(Reach::ALL).max(choices.of(Reach::ALL)));
-            let (confinement, shell) = (choices.of(CONFINEMENTS).min(choices.of(CONFINEMENTS)), choices.yes() || choices.yes());
-            let rights = AgentRights { opens_tabs: choices.yes(), ..rights(role, &Bounds { confinement, shell, ..all_of(level, control, reach, capability, act) }) };
-            let target = Target { harmless: choices.yes(), ..Target::new(choices.of(Reach::ALL).min(choices.of(Reach::ALL)), choices.of(&all_facts(row(command).about))) };
-            let mut is: Vec<_> = facts(target.is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
-            let flags = [("harmless", target.harmless), ("shell", shell), ("opens_tabs", rights.opens_tabs)];
-            is.extend(flags.into_iter().filter(|(_, there)| *there).map(|(name, _)| name));
-            let scales = json!([role, level, control, reach, capability, act, confinement, target.at]);
-            json!([command, scales, is, answer(&decide(Asker::Agent(&rights), command, &target))]).to_string()
-        })
-        .collect();
+    let example = |command: CommandName, role: AgentRole, opens_tabs: bool, to: &Bounds, target: Target| {
+        let rights = AgentRights { opens_tabs, ..rights(role, to) };
+        let mut is: Vec<_> = facts(target.is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
+        let flags = [("harmless", target.harmless), ("shell", to.shell), ("opens_tabs", opens_tabs)];
+        is.extend(flags.into_iter().filter(|(_, there)| *there).map(|(name, _)| name));
+        // (the same decision for every area and act)
+        let scales = json!([role, to.level, to.control, to.reach, to.capability(Capability::Files), to.act(Act::Delete), to.confinement, target.at]);
+        json!([command, scales, is, answer(&decide(Asker::Agent(&rights), command, &target))]).to_string()
+    };
+    let by_chance = (0..800).map(|_| {
+        let command = choices.of(&may);
+        let (capability, act) = (choices.of(&often), choices.of(&often));
+        let (role, level) = (choices.of(AgentRole::ALL), choices.of(Level::ALL));
+        let (control, reach) = (choices.of(Control::ALL).max(choices.of(Control::ALL)), choices.of(Reach::ALL).max(choices.of(Reach::ALL)));
+        let (confinement, shell) = (choices.of(CONFINEMENTS).min(choices.of(CONFINEMENTS)), choices.yes() || choices.yes());
+        let opens_tabs = choices.yes();
+        let target = Target { harmless: choices.yes(), ..Target::new(choices.of(Reach::ALL).min(choices.of(Reach::ALL)), choices.of(&all_facts(row(command).about))) };
+        example(command, role, opens_tabs, &Bounds { confinement, shell, ..all_of(level, control, reach, capability, act) }, target)
+    });
+    let mut examples: Vec<_> = by_chance.collect();
+    // One command has a rule of its own, and chance doesn't get there.
+    for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(move |level| (*role, *level))) {
+        let to = all_of(level, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow);
+        examples.extend(all_facts(About::HarnessSetting).into_iter().map(|is| example(CommandName::AgentConfigure, role, false, &to, Target::new(Reach::AllLocal, is))));
+    }
     lines(json!({ "scales": scales() }), &[("commands", commands.collect()), ("examples", examples), ("users", user_examples())])
 }
 

@@ -35,6 +35,7 @@ const FACTS = {
   job_text: ['beyond_author'],
   app: ['listed'],
   setting: ['guarded', 'window'],
+  harness_setting: ['guarded', 'weakens'],
   extent: ['wide'],
 };
 /** The acts that change something which is still there when the agent is gone: §3.16 C, and v1's read-only sessions. */
@@ -98,7 +99,7 @@ export async function authority(table = load('authority')) {
     const free = r.level.eq(on('level', 'free'));
     const strict = r.level.eq(on('level', 'strict'));
 
-    const reach = { itself: 'near', library_item: 'near', deckhand: 'all', setting: 'all', extent: 'all' }[row.about];
+    const reach = { itself: 'near', library_item: 'near', deckhand: 'all', setting: 'all', harness_setting: 'all', extent: 'all' }[row.about];
     const at = row.about === 'agent' ? If(And(fact('atlas'), Not(far)), Int.val(0), t.at) : { near: If(far, t.at, Int.val(0)), all: p.max(t.at, Int.val(on('reach', 'all_local'))) }[reach] ?? t.at;
 
     const programs = And(r.shell, Or(r.confinement.eq(on('confinement', 'none')), And(fact('listed'), r.confinement.le(on('confinement', 'sandboxed')))));
@@ -106,13 +107,14 @@ export async function authority(table = load('authority')) {
       files: Or(r.confinement.eq(on('confinement', 'none')), (off === 'distance' ? t.at : at).eq(on('reach', 'own_session'))),
     }[row.effect];
     const fits = And(may, Or(row.lasts ? no : yes, r.confinement.le(on('confinement', 'sandboxed'))));
+    const always = Or(row.asks === 'always' ? yes : no, when('weakens', fact('weakens')));
     const whatever = [
       And(row.local_only ? yes : no, far),
       when('settings', Or(fact('guarded'), fact('window'))),
       fact('other_account'),
       And(fact('muted'), act('message_agent')),
       when('taken_over', And(fact('taken_over'), act('close_tab'))),
-      when('jobs', And(job, Or(row.about === 'job' || row.about === 'job_text' ? yes : no, act('delete'), row.asks === 'always' ? yes : no))),
+      when('jobs', And(job, Or(row.about === 'job' || row.about === 'job_text' ? yes : no, act('delete'), always))),
       when('confined', Not(fits)),
       And(fact('beside'), Not(r.opens_tabs)),
       when('atlas', And(fact('atlas'), act('message_agent'), strict)),
@@ -138,7 +140,7 @@ export async function authority(table = load('authority')) {
 
     const refused = Or(...whatever, off === 'grant' ? And(denied, Not(granted)) : denied, unattended, takes.gt(r.control), at.gt(r.reach));
     const answered = off === 'grant' ? granted : And(asks, granted);
-    return If(refused, Int.val(REFUSE), If(row.asks === 'always' ? yes : no, Int.val(ASK), If(And(asks, Not(answered)), Int.val(ASK), Int.val(ALLOW))));
+    return If(refused, Int.val(REFUSE), If(always, Int.val(ASK), If(And(asks, Not(answered)), Int.val(ASK), Int.val(ALLOW))));
   }
 
   function user(row, place, t, off = '') {
@@ -242,9 +244,15 @@ export async function authority(table = load('authority')) {
   const closes = (off) => among('to close a tab', (row) => row.act === 'close_tab' && FACTS[row.about].includes('taken_over'), (row) => And(t.taken_over, agent(row, r, t, off).gt(REFUSE)));
   await p.never('a tab the user has typed in is only theirs to close', world, closes());
   await p.caught('a tab the user has typed in, without that rule', world, closes('taken_over'));
-  const sets = (off) => among('about a setting', (row) => row.about === 'setting', (row) => And(Or(t.guarded, t.window), agent(row, r, t, off).gt(REFUSE)));
+  const sets = (off) => among('about a setting', (row) => FACTS[row.about].includes('guarded'), (row) => And(Or(t.guarded, FACTS[row.about].includes('window') ? t.window : no), agent(row, r, t, off).gt(REFUSE)));
   await p.never('only the user changes a guarded setting', world, sets());
   await p.caught('only the user changes a guarded setting, without that rule', world, sets('settings'));
+  const ofHarness = (test) => among('about a harness', (row) => row.about === 'harness_setting', test);
+  const weakens = (off) => ofHarness((row) => And(t.weakens, Or(agent(row, r, t, off).eq(ALLOW), And(job, agent(row, r, t, off).gt(REFUSE)))));
+  await p.never('a harness never asks less without the user\'s yes, not on Free either, and not for a job', world, weakens());
+  await p.caught('a harness asks less without a yes, without that rule', world, weakens('weakens'));
+  await p.sometimes('the user is asked whether a harness may ask less, on Free', world, r.level.eq(on('level', 'free')), ofHarness((row) => And(t.weakens, agent(row, r, t).eq(ASK))));
+  await p.sometimes('the rest of what a harness is started with is set without a question', world, ofHarness((row) => agent(row, r, t).eq(ALLOW)));
 
   const notes = (off) => And(at.gt(on('reach', 'same_project')), r.control.lt(on('control', 'deckhand')),
     among('a change of what is shared', (row) => row.about === 'shared' && row.act !== null, (row) => agent(row, r, t, off).gt(REFUSE)));

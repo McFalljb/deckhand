@@ -978,6 +978,7 @@ args.flags = "set.flags"
 args.model = "set.model"
 args.thinking = "set.thinking"
 [set_project_harness]
+args.project_id = "place.project"
 args.field = "set.kind"
 args.value = "set.account"
 ["pi.session"]
@@ -1780,7 +1781,7 @@ answer."skills.scope_projects" = "skills.scope.projects"
 answer."skills.scope_projects_other" = "skills.other_projects"
 answer."skills.scope_harnesses" = "skills.scope.harnesses"
 answer."skills.scope_models" = "skills.scope.models"
-answer."skills.scope_invalid" = "skills.scope_unreadable"
+answer."skills.scope_invalid" = "skills.scope" # none: it can't be read
 answer.active_count = "gone: rest"
 answer.draft_count = "atlas.overview: drafts"
 answer.total = "gone: rest"
@@ -1789,7 +1790,7 @@ answer."edit.name" = "skills.skill"
 answer."edit.project_roots" = "skills.scope.projects"
 answer."edit.harnesses" = "skills.scope.harnesses"
 answer."edit.projects" = "skills.scope.projects"
-answer."edit.scope_invalid" = "skills.scope_unreadable"
+answer."edit.scope_invalid" = "skills.scope" # none: it can't be read
 [skills_inventory]
 answer.scope = "gone: echo"
 answer.project = "gone: echo"
@@ -1805,7 +1806,7 @@ answer."deckhand_skills.scope_harnesses" = "skills.scope.harnesses"
 answer."deckhand_skills.scope_projects" = "skills.scope.projects"
 answer."deckhand_skills.scope_projects_other" = "skills.other_projects"
 answer."deckhand_skills.scope_models" = "skills.scope.models"
-answer."deckhand_skills.scope_invalid" = "skills.scope_unreadable"
+answer."deckhand_skills.scope_invalid" = "skills.scope" # none: it can't be read
 answer."deckhand_skills.assets" = "skills.files"
 answer."deckhand_skills.assets.file_count" = "skills.files.count"
 answer."deckhand_skills.assets.total_bytes" = "skills.files.bytes"
@@ -2253,6 +2254,7 @@ answer.restored_symlinks = "library.adoptions: backups.links"
 args.id = "backup"
 answer.id = "gone: echo"
 [catalog_set_activation]
+args.project_id = "choices.place.project" # `place.default` for v1's 0
 args.tool_id = "choices.tool"
 args.mode = "choices.set"
 answer.workspace = "gone: echo"
@@ -2265,7 +2267,7 @@ answer."resolution.runtime" = "library.tools: tools.state"
 answer."resolution.apply" = "library.tools: tools.applies"
 answer."resolution.next_action" = "library.tools: tools.next_step"
 [catalog_set_activations]
-args.changes = "choices"
+args.changes = "choices" # each with its place, tool and mode, as in v1's `0/skill:review=off`
 answer.workspace = "gone: echo"
 answer.resolution = "library.tools: tools"
 answer."resolution.id" = "library.tools: tools.tool"
@@ -2276,6 +2278,7 @@ answer."resolution.runtime" = "library.tools: tools.state"
 answer."resolution.apply" = "library.tools: tools.applies"
 answer."resolution.next_action" = "library.tools: tools.next_step"
 [catalog_set_policy]
+args.project_id = "place.project" # `place.default` for v1's 0
 answer.workspace = "gone: echo"
 answer.managed_only_default = "library.tools: managed_only.everywhere"
 answer.managed_only_here = "library.tools: managed_only.here"

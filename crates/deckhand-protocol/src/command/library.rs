@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 
 use super::agents::Applies;
 use crate::{
+    activity::NonEmpty,
     caller::Caller,
     id::{AdoptionId, AgentId, ChangeId, ConversationId, GrantId, NoteId, PluginId, ProjectId, ProposalId, RejectionId, SkillId, TemplateId},
-    macros::{args, choice, union, wire},
+    macros::{args, checked, choice, union, wire},
     memory::{MemoryRef, NoteRef},
     number::Count,
     text::{FileArg, HarnessId, HostPath, Line, Sha256, Text, Wall},
-    which::{ForOneHarness, FromSource, OneSkill, OrAll},
+    which::{ForOneHarness, FromSource, OneSkill, OrAll, Place},
 };
 
 // ---- memory
@@ -18,7 +19,8 @@ args! {
     /// Without words: chats, newest first.
     pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, until: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: u32 }
     pub struct MemoryOpen { what: MemoryRef ; tools: bool, after: Line }
-    /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays.
+    /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
+    /// is the caller's own project's, and never everyone's.
     pub struct MemoryNote { text: Text ; replace: NoteRef, keep_both: bool, error: Text, pin: bool, owner: NoteOwner }
     pub struct MemoryForget { note: NoteRef }
     pub struct MemoryPin { note: NoteRef, pinned: bool }
@@ -101,11 +103,10 @@ impl crate::sample::Sample for Cell {
 // ---- skills
 args! {
     pub struct SkillList { ; status: SkillStatus, project: ProjectId, native: bool, edit: SkillId }
-    /// `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed.
-    pub struct SkillWrite { skill: SkillId, op: SkillOp ; description: Line, body: Text, version: u32, hash: Sha256, scope: ToolScope, locked: bool, evidence: Text, why: Line }
     pub struct SkillLint { text: Text }
     pub struct SkillGraduate { skill: SkillId ; version: u32, pinned: bool, why: Line }
-    pub struct SkillScope { skill: SkillId, scope: ToolScope ; version: u32, hash: Sha256, atlas_may_change: bool }
+    /// `scope`: all of it, instead of the one there is.
+    pub struct SkillScope { skill: SkillId, scope: OrAll<ToolScope> ; version: u32, hash: Sha256, atlas_may_change: bool }
     /// `files`: the hash of the other files as the user saw them, of that skill or of all of them.
     pub struct SkillTrust { which: OrAll<OneSkill> ; files: Sha256 }
     pub struct SkillVerify { skill: SkillId ; project: ProjectId, run: bool, checks: Sha256 }
@@ -113,9 +114,27 @@ args! {
     pub struct SkillPurge { skill: SkillId ; version: u32 }
     pub struct SkillRecordUse { skill: SkillId ; version: u32, asked_by_user: bool }
     /// Without `digest`: what it would do. `all`: every one that isn't in Deckhand yet, but for those in `except`.
-    pub struct SkillAdopt { which: OrAll<FromSource> ; digest: Sha256, name: SkillId, scope: ToolScope, archive_source: bool, links_too: bool, except: Vec<SkillId> }
-    /// Everywhere, if nothing is named.
-    pub struct ToolScope { ; projects: Vec<ProjectId>, harnesses: Vec<HarnessId>, models: Vec<Line> }
+    /// `scope`: where it is offered from then on.
+    pub struct SkillAdopt { which: OrAll<FromSource>, scope: OrAll<ToolScope> ; digest: Sha256, name: SkillId, archive_source: bool, links_too: bool, except: Vec<SkillId> }
+}
+checked! {
+    /// `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed. `scope`: where it is
+    /// offered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.
+    pub struct SkillWrite { skill: SkillId, op: SkillOp ; description: Line, body: Text, version: u32, hash: Sha256, scope: OrAll<ToolScope>, locked: bool, evidence: Text, why: Line }
+    /// Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
+    /// one of them is. Everywhere is `{"all": true}`.
+    pub struct ToolScope { ; projects: NonEmpty<ProjectId>, harnesses: NonEmpty<HarnessId>, models: NonEmpty<Line> }
+}
+impl SkillWrite {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.op == SkillOp::Add && self.scope.is_none() { Err("say where a new skill is offered: a `scope`") } else { Ok(()) }
+    }
+}
+impl ToolScope {
+    pub fn check(&self) -> Result<(), &'static str> {
+        let named = self.projects.is_some() || self.harnesses.is_some() || self.models.is_some();
+        if named { Ok(()) } else { Err("name `projects`, `harnesses` or `models`, or say `all`: true") }
+    }
 }
 choice! {
     pub enum SkillStatus { Draft, Active, Stale, Archived }
@@ -124,9 +143,11 @@ choice! {
 }
 wire! {
     pub struct SkillListReply { skills: Vec<SkillRow>, native: Vec<NativeRow> }
+    /// Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many
+    /// more there are in it.
     pub struct SkillRow {
-        skill: SkillId, description: Line, version: u32, status: SkillStatus, by_agent: bool, locked: bool, pinned: bool, uses: Count, scope: ToolScope, files: SkillFiles, atlas_may_change: bool
-        ; last_used: Wall, path: HostPath, hash: Sha256, text: Text, evidence: Text, other_projects: u32, scope_unreadable: bool, for_this_project: bool, shadowed_by: Vec<Shadow>
+        skill: SkillId, description: Line, version: u32, status: SkillStatus, by_agent: bool, locked: bool, pinned: bool, uses: Count, files: SkillFiles, atlas_may_change: bool
+        ; scope: OrAll<ToolScope>, last_used: Wall, path: HostPath, hash: Sha256, text: Text, evidence: Text, other_projects: u32, for_this_project: bool, shadowed_by: Vec<Shadow>
     }
     /// The files beside a skill. `changed`: since they were trusted.
     pub struct SkillFiles { count: u32, bytes: Count, trusted: bool, changed: bool ; hash: Sha256 }
@@ -197,12 +218,14 @@ args! {
     pub struct LibraryInstructions {}
     pub struct LibraryInstructionsSet { harness: InstructionTarget ; text: Text, mode: InstructionMode, hash: Sha256 }
     pub struct LibraryInstructionsAdopt { source: FileArg, harness: InstructionTarget ; mode: InstructionMode, archive_source: bool, digest: Sha256, links_too: bool }
-    /// Without `harness`: each one's.
+    /// Without `harness`: each one's. Without `project`: what is told where there is none.
     pub struct LibraryInstructionPlan { ; project: ProjectId, harness: HarnessId }
-    pub struct LibraryInstructionApply { which: OrAll<ForOneHarness> ; project: ProjectId }
+    pub struct LibraryInstructionApply { which: OrAll<ForOneHarness>, place: Place }
     pub struct LibraryTools { ; project: ProjectId, harness: HarnessId, model: Line, kind: Line, trace: Line, compare: bool }
-    pub struct LibraryToolActivate { choices: Vec<ToolChoice> ; project: ProjectId }
-    pub struct LibraryToolPolicy { managed_only: Inherited ; project: ProjectId }
+    /// One change with one undo: if one of the choices can't be made, none is. The defaults are made first, whatever
+    /// their place in the list, so that a project's choice is measured by the new one.
+    pub struct LibraryToolActivate { choices: NonEmpty<PlacedChoice> }
+    pub struct LibraryToolPolicy { managed_only: Inherited, place: Place }
     pub struct LibraryPromptCreate { harness: HarnessId, name: Line, scope: ProfileScope ; from: Line }
     pub struct LibraryTemplateSave { name: Line, harness: HarnessId ; template: TemplateId, model: Line, choices: Vec<ToolChoice>, created_from: ProjectId, sync: bool }
     pub struct LibraryTemplateApply { template: TemplateId, project: ProjectId ; pinned: bool, preview: bool }
@@ -212,7 +235,9 @@ args! {
     pub struct LibraryAdoptionRestore { backup: AdoptionId ; remove_copy: bool, overwrite: bool }
     pub struct LibraryAdoptionPurge { backup: AdoptionId }
 
+    /// Of a template or a recipe, which says elsewhere what it is used in.
     pub struct ToolChoice { tool: Line, set: Inherited }
+    pub struct PlacedChoice { tool: Line, set: Inherited, place: Place }
     pub struct ForEveryHarness {}
 }
 choice! {
@@ -282,16 +307,18 @@ args! {
     pub struct LedgerRecord { kind: LedgerKind, path: FileArg ; why: Line, summary: Line }
     pub struct LedgerUndo { what: UndoWhat }
     pub struct ProposalList { ; limit: u32 }
-    pub struct ProposalApprove { proposal: ProposalId ; scope: ToolScope }
+    /// `scope`: all of it, instead of the one it was proposed with. Without it, that one.
+    pub struct ProposalApprove { proposal: ProposalId ; scope: OrAll<ToolScope> }
     pub struct ProposalDismiss { proposal: ProposalId ; remember: bool, reason: Line }
     pub struct ProposalRejected {}
     pub struct ProposalRestore { rejection: RejectionId }
-    pub struct GrantCreate { harness: HarnessId, profile: Line, actions: Vec<GrantAction>, targets: Vec<Line>, lasts: GrantLasts }
+    pub struct GrantCreate { harness: HarnessId, profile: Line, actions: NonEmpty<GrantAction>, targets: NonEmpty<Line>, lasts: GrantLasts }
     pub struct GrantList { ; ended_too: bool }
     pub struct GrantPause { grant: GrantId }
     pub struct GrantResume { grant: GrantId }
     pub struct GrantRevoke { grant: GrantId }
-    pub struct GrantNarrow { grant: GrantId ; actions: Vec<GrantAction>, targets: Vec<Line> }
+    /// What is kept, out of what there is. Of what is left out, everything.
+    pub struct GrantNarrow { grant: GrantId ; actions: NonEmpty<GrantAction>, targets: NonEmpty<Line> }
     pub struct GrantUndoGroup { group: ChangeId }
 
     pub struct UndoChange { change: ChangeId }
@@ -324,7 +351,7 @@ wire! {
     pub struct UndoReply { undone: Vec<ChangeId>, skipped: Vec<Line> ; conflict: UndoConflict, suspended: GrantId }
     pub struct UndoConflict { target: Line, why: Line, before: Sha256, by_agent: Sha256, now: Sha256 }
     pub struct ProposalsReply { proposals: Vec<ProposalRow> }
-    pub struct ProposalRow { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope ; why: Line, preview: Text, target: Line, sessions: u32, similar_to: ProposalId, conflict: Line, room: Line, locked: bool, conversation: ConversationId, agent: AgentId, plugin: PluginId }
+    pub struct ProposalRow { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope> ; why: Line, preview: Text, target: Line, sessions: u32, similar_to: ProposalId, conflict: Line, room: Line, locked: bool, conversation: ConversationId, agent: AgentId, plugin: PluginId }
     pub struct ProposalReply { proposal: ProposalId ; change: ChangeId, rejection: RejectionId, warning: Line }
     pub struct RejectedReply { rejected: Vec<RejectedRow> }
     pub struct RejectedRow { rejection: RejectionId, target: Line, summary: Line, at: Wall ; reason: Line }

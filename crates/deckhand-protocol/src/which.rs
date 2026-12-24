@@ -1,9 +1,12 @@
-//! Which ones a command is about. **Leaving something out never makes a command do more**, so one that can be about
-//! all of something names them: `{"which": {"job": "job_3"}}` or `{"which": {"all": true}}`, and neither is refused.
+//! Which ones a command is about, and where it counts. **Leaving something out never makes a command do more**, so one
+//! that can be about all of something names them: `{"which": {"job": "job_3"}}` or `{"which": {"all": true}}`, and
+//! neither is refused. One that can count everywhere says so in the same way: `{"place": {"default": true}}`. Nor does
+//! an empty list ever stand for everything.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
+    caller::AgentRole,
     id::{HasIds, JobId, NoticeId, PluginId, ProjectId, SeeId, SessionId, SkillId, TabId, no_ids},
     json::{Fields, Object},
     macros::{args, by_fields, one_of},
@@ -24,11 +27,18 @@ args! {
     pub struct OnePlugin { plugin: PluginId }
     pub struct OneSkill { skill: SkillId }
     pub struct OneTab { tab: TabId }
+    pub struct OneRole { role: AgentRole }
     pub struct ForOneHarness { harness: HarnessId }
     pub struct FromSource { source: FileArg }
     pub struct TheseProjects { projects: crate::activity::NonEmpty<ProjectId> }
 }
 one_of! {
+    /// Where a choice counts.
+    pub enum Place {
+        /// In every project that didn't choose for itself, and where there is no project.
+        Default(Yes) = "default",
+        Project(ProjectId) = "project",
+    }
     pub enum NoticesOf {
         Notice(NoticeId) = "notice",
         Session(SessionId) = "session",
@@ -157,6 +167,7 @@ mod tests {
             ProjectForgetMissing,
             PaneSplit,
             NoticeMarkRead,
+            StandingApprovalAdd,
             AgentUnwatch,
             CommentSend,
             DocClose,

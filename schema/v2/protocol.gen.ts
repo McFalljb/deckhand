@@ -785,9 +785,9 @@ export type AgentCapabilities = { harness?: HarnessId, };
 export type AgentCapabilitiesReply = { harnesses: Array<HarnessRow>, };
 export type AgentChanged = { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState, tab?: TabId, session?: SessionId, };
 /**
- * Without a value the setting is the default again. `project`: only there.
+ * Without a value the setting is the default again.
  */
-export type AgentConfigure = { harness: HarnessId, set: HarnessSetting, project?: ProjectId, };
+export type AgentConfigure = { harness: HarnessId, set: HarnessSetting, place: Place, };
 /**
  * Every project's own choices go back to the defaults.
  */
@@ -885,7 +885,8 @@ export type AgentRuleRow = { rule: Line, harness: HarnessId, pending: boolean, s
 export type AgentRuleSet = { harness: HarnessId, rule: Line, min_version?: Line, install?: Line, update?: Line, status?: Array<StatusRule>, why?: Line, };
 /**
  * `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
- * `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent.
+ * `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
+ * expects a reply waits two minutes for it.
  */
 export type AgentSend = { to: AgentRef, text: Text, wake?: boolean, expects_reply?: boolean, expires_ms?: Count, images?: Array<ImageData>, conversation?: ConversationId, folder?: HostPath, };
 /**
@@ -1627,13 +1628,16 @@ export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | 
 export type GivePrompt = { text: Text, wake: boolean, steer: boolean, images?: Array<ImageData>, from?: MailId, };
 export type GoTo = { tab: TabId, line?: number, column?: number, anchor?: Line, };
 export type GrantAction = "layout" | "theme" | "keybinding" | "plugin_source" | "skill" | "agent_profile" | "instructions" | "memory";
-export type GrantCreate = { harness: HarnessId, profile: Line, actions: Array<GrantAction>, targets: Array<Line>, lasts: GrantLasts, };
+export type GrantCreate = { harness: HarnessId, profile: Line, actions: [GrantAction, ...Array<GrantAction>], targets: [Line, ...Array<Line>], lasts: GrantLasts, };
 export type GrantGroupRow = { group: ChangeId, grant: GrantId, target: Line, opened: Wall, last: Wall, changes: number, state: GrantGroupState, };
 export type GrantGroupState = "open" | "closed" | "undone" | "conflict";
 export type GrantId = `grant_${string}` | `grant_${string}@${string}`;
 export type GrantLasts = "once" | "session" | "until_revoked";
 export type GrantList = { ended_too?: boolean, };
-export type GrantNarrow = { grant: GrantId, actions?: Array<GrantAction>, targets?: Array<Line>, };
+/**
+ * What is kept, out of what there is. Of what is left out, everything.
+ */
+export type GrantNarrow = { grant: GrantId, actions?: [GrantAction, ...Array<GrantAction>], targets?: [Line, ...Array<Line>], };
 export type GrantPause = { grant: GrantId, };
 export type GrantReply = { grant: GrantId, };
 export type GrantResume = { grant: GrantId, };
@@ -1789,7 +1793,8 @@ export type JobRunsReply = { runs: Array<RunRow>, };
 export type JobSave = { text: Text, job?: JobId, hash?: Sha256, };
 export type JobSetEnabled = { job: JobId, on: boolean, };
 /**
- * 0 switches one off. The last three stop a job that went wrong, and can't be switched off.
+ * 0 switches one off, and what is left out stays as it is. The last three stop a job that went wrong, and can't be
+ * switched off.
  */
 export type JobSetLimits = { run_usd?: number, run_seconds?: number, run_turns?: number, day_usd?: number, week_usd?: number, month_usd?: number, at_once?: number, same_call?: number, silent_seconds?: number, failures?: number, };
 export type JobSetOwner = { job: JobId, owner?: JobOwner, };
@@ -1824,9 +1829,9 @@ export type LevelSetting = { needed: Level, };
 export type LibraryAdoptionPurge = { backup: AdoptionId, };
 export type LibraryAdoptionRestore = { backup: AdoptionId, remove_copy?: boolean, overwrite?: boolean, };
 export type LibraryAdoptions = Record<symbol, never>;
-export type LibraryInstructionApply = { which: OrAll<ForOneHarness>, project?: ProjectId, };
+export type LibraryInstructionApply = { which: OrAll<ForOneHarness>, place: Place, };
 /**
- * Without `harness`: each one's.
+ * Without `harness`: each one's. Without `project`: what is told where there is none.
  */
 export type LibraryInstructionPlan = { project?: ProjectId, harness?: HarnessId, };
 export type LibraryInstructions = Record<symbol, never>;
@@ -1841,8 +1846,12 @@ export type LibraryTemplateApply = { template: TemplateId, project: ProjectId, p
 export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, sync?: boolean, };
 export type LibraryTemplateSync = { template: TemplateId, preview?: boolean, };
 export type LibraryTemplateUnlink = { project: ProjectId, };
-export type LibraryToolActivate = { choices: Array<ToolChoice>, project?: ProjectId, };
-export type LibraryToolPolicy = { managed_only: Inherited, project?: ProjectId, };
+/**
+ * One change with one undo: if one of the choices can't be made, none is. The defaults are made first, whatever
+ * their place in the list, so that a project's choice is measured by the new one.
+ */
+export type LibraryToolActivate = { choices: [PlacedChoice, ...Array<PlacedChoice>], };
+export type LibraryToolPolicy = { managed_only: Inherited, place: Place, };
 export type LibraryTools = { project?: ProjectId, harness?: HarnessId, model?: Line, kind?: Line, trace?: Line, compare?: boolean, };
 export type LibraryView = { skills: Array<SkillRow>, profiles: Array<ProfileRow>, native: Array<NativeRow>, loading: boolean, };
 /**
@@ -1928,7 +1937,8 @@ export type MemoryLinkProjects = { project: ProjectId, other: ProjectId, linked:
 export type MemoryLock = { note: NoteRef, locked: boolean, };
 export type MemoryMove = { note: NoteRef, owner: NoteOwner, };
 /**
- * `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays.
+ * `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
+ * is the caller's own project's, and never everyone's.
  */
 export type MemoryNote = { text: Text, replace?: NoteRef, keep_both?: boolean, error?: Text, pin?: boolean, owner?: NoteOwner, };
 export type MemoryOpen = { what: MemoryRef, tools?: boolean, after?: Line, };
@@ -2057,6 +2067,7 @@ export type OneAgent = { agent: AgentRef, };
 export type OneJob = { job: JobId, };
 export type OneOffApp = { argv: Array<string>, folder?: FileArg, };
 export type OnePlugin = { plugin: PluginId, };
+export type OneRole = { role: AgentRole, };
 export type OneSkill = { skill: SkillId, };
 export type OneTab = { tab: TabId, };
 export type OneView = { view: ViewName, };
@@ -2192,6 +2203,11 @@ export type Ping = { n: Count, };
  */
 export type Pinnable = { "kind": "project" } & PinProject | { "kind": "session" } & PinSession | { "kind": "conversation" } & PinConversation;
 /**
+ * Where a choice counts.
+ */
+export type Place = { "default": Yes } | { "project": ProjectId };
+export type PlacedChoice = { tool: Line, set: Inherited, place: Place, };
+/**
  * Where something runs. Always said, never assumed.
  */
 export type Placement = "host" | { "sandbox": SandboxId };
@@ -2234,6 +2250,9 @@ export type PluginDisable = { which: OrAll<OnePlugin>, };
  * `warnings`: what of it couldn't be put away or written down. It is off either way.
  */
 export type PluginDisableReply = { warnings: Array<Line>, };
+/**
+ * Without `timeout_ms`: ten minutes. The longest is a day.
+ */
 export type PluginExec = { command: ExecCommand, folder?: HostPath, stdin?: Text, env?: { [key in string]: string }, timeout_ms?: Count, };
 export type PluginExecCancel = { exec: ExecId, };
 export type PluginExecDone = { plugin: PluginId, status: ExecStatusReply, };
@@ -2263,6 +2282,9 @@ export type PluginPauseAll = { paused: boolean, };
  * What it is meant to make better, by which number, and that number before it and now.
  */
 export type PluginPromise = { claim: Line, metric: Line, before?: number, now?: number, };
+/**
+ * Without `timeout_ms`: half a minute. The longest is a minute.
+ */
 export type PluginPrompt = { question: Line, kind: PromptKind, placeholder?: Line, items?: Array<Line>, timeout_ms?: number, };
 /**
  * `accepted`: otherwise the user closed it. Whoever couldn't be asked is a refusal: `no_window`, `busy`, `timeout`.
@@ -2329,7 +2351,7 @@ export type Policy = { level: Level, roles: { [key in AgentRole]?: RolePolicy },
 export type PolicyAct = { role: AgentRole, act: Act, decision: Decision, };
 export type PolicyCapability = { role: AgentRole, capability: Capability, decision: Decision, };
 /**
- * One change of what agents may do: everywhere, or in the project the command names.
+ * One change of what agents may do, at the place the command names.
  */
 export type PolicyChange = { "kind": "preset" } & PolicyPreset | { "kind": "capability" } & PolicyCapability | { "kind": "act" } & PolicyAct | { "kind": "control" } & PolicyControl | { "kind": "reach" } & PolicyReach | { "kind": "script" } & PolicyScript | { "kind": "follow" } & PolicyFollow;
 export type PolicyControl = { role: AgentRole, control: Control, };
@@ -2343,7 +2365,7 @@ export type PolicyReach = { role: AgentRole, reach: Reach, };
  * Scripts belong to no project.
  */
 export type PolicyScript = { act: Act, decision: Decision, };
-export type PolicySet = { change: PolicyChange, project?: ProjectId, };
+export type PolicySet = { change: PolicyChange, place: Place, };
 /**
  * `name`: what to call `set.everywhere`.
  */
@@ -2410,14 +2432,17 @@ export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
 export type PromptKind = "text" | "confirm" | "choice";
 export type PromptReply = { path: HostPath, change: ChangeId, };
 export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
-export type ProposalApprove = { proposal: ProposalId, scope?: ToolScope, };
+/**
+ * `scope`: all of it, instead of the one it was proposed with. Without it, that one.
+ */
+export type ProposalApprove = { proposal: ProposalId, scope?: OrAll<ToolScope>, };
 export type ProposalDismiss = { proposal: ProposalId, remember?: boolean, reason?: Line, };
 export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
 export type ProposalList = { limit?: number, };
 export type ProposalRejected = Record<symbol, never>;
 export type ProposalReply = { proposal: ProposalId, change?: ChangeId, rejection?: RejectionId, warning?: Line, };
 export type ProposalRestore = { rejection: RejectionId, };
-export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
+export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope>, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
 export type ProposalsReply = { proposals: Array<ProposalRow>, };
 /**
  * The newest protocol a side speaks and the oldest it still understands.
@@ -2690,8 +2715,9 @@ export type SidebarView = "projects" | "attention";
 export type SignIn = { method: Line, cloud_project?: Line, cloud_location?: Line, };
 /**
  * Without `digest`: what it would do. `all`: every one that isn't in Deckhand yet, but for those in `except`.
+ * `scope`: where it is offered from then on.
  */
-export type SkillAdopt = { which: OrAll<FromSource>, digest?: Sha256, name?: SkillId, scope?: ToolScope, archive_source?: boolean, links_too?: boolean, except?: Array<SkillId>, };
+export type SkillAdopt = { which: OrAll<FromSource>, scope: OrAll<ToolScope>, digest?: Sha256, name?: SkillId, archive_source?: boolean, links_too?: boolean, except?: Array<SkillId>, };
 /**
  * The files beside a skill. `changed`: since they were trusted.
  */
@@ -2707,8 +2733,15 @@ export type SkillPurge = { skill: SkillId, version?: number, };
 export type SkillRecordUse = { skill: SkillId, version?: number, asked_by_user?: boolean, };
 export type SkillRemove = { skill: SkillId, native?: FileArg, version?: number, links_too?: boolean, };
 export type SkillReply = { skill: SkillId, version: number, status: SkillStatus, change?: ChangeId, proposal?: ProposalId, };
-export type SkillRow = { skill: SkillId, description: Line, version: number, status: SkillStatus, by_agent: boolean, locked: boolean, pinned: boolean, uses: Count, scope: ToolScope, files: SkillFiles, atlas_may_change: boolean, last_used?: Wall, path?: HostPath, hash?: Sha256, text?: Text, evidence?: Text, other_projects?: number, scope_unreadable?: boolean, for_this_project?: boolean, shadowed_by?: Array<Shadow>, };
-export type SkillScope = { skill: SkillId, scope: ToolScope, version?: number, hash?: Sha256, atlas_may_change?: boolean, };
+/**
+ * Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many
+ * more there are in it.
+ */
+export type SkillRow = { skill: SkillId, description: Line, version: number, status: SkillStatus, by_agent: boolean, locked: boolean, pinned: boolean, uses: Count, files: SkillFiles, atlas_may_change: boolean, scope?: OrAll<ToolScope>, last_used?: Wall, path?: HostPath, hash?: Sha256, text?: Text, evidence?: Text, other_projects?: number, for_this_project?: boolean, shadowed_by?: Array<Shadow>, };
+/**
+ * `scope`: all of it, instead of the one there is.
+ */
+export type SkillScope = { skill: SkillId, scope: OrAll<ToolScope>, version?: number, hash?: Sha256, atlas_may_change?: boolean, };
 export type SkillStatus = "draft" | "active" | "stale" | "archived";
 /**
  * `files`: the hash of the other files as the user saw them, of that skill or of all of them.
@@ -2717,9 +2750,10 @@ export type SkillTrust = { which: OrAll<OneSkill>, files?: Sha256, };
 export type SkillVerify = { skill: SkillId, project?: ProjectId, run?: boolean, checks?: Sha256, };
 export type SkillVerifyReply = { problems: Array<Line>, checks: Array<Array<string>>, digest: Sha256, state: CheckState, found?: Array<Line>, missing?: Array<Line>, last?: CheckRun, };
 /**
- * `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed.
+ * `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed. `scope`: where it is
+ * offered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.
  */
-export type SkillWrite = { skill: SkillId, op: SkillOp, description?: Line, body?: Text, version?: number, hash?: Sha256, scope?: ToolScope, locked?: boolean, evidence?: Text, why?: Line, };
+export type SkillWrite = { skill: SkillId, op: SkillOp, description?: Line, body?: Text, version?: number, hash?: Sha256, scope?: OrAll<ToolScope>, locked?: boolean, evidence?: Text, why?: Line, };
 export type SkillsTrusted = { trusted: Array<SkillId>, failed: Array<SkillProblem>, proposal?: ProposalId, };
 /**
  * Starts without the harness's own permission questions.
@@ -2734,13 +2768,14 @@ export type Staged = "none" | "partly" | "all";
 /**
  * Tells agents what the user approves, in their own words: "merge and push without asking". It doesn't change
  * their permissions. Every session of the project is told when it starts and after a compaction. It is an
- * instruction to agents and no permission: nothing that decides about a command ever reads it.
+ * instruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every
+ * agent of the project is told.
  */
 export type StandingApproval = { id: Count, project: ProjectId, text: Line, granted_at: Wall, role?: AgentRole, };
 /**
- * `role`: only for agents of that role.
+ * `which`: the agents that are told, by their role.
  */
-export type StandingApprovalAdd = { project: ProjectId, text: Line, role?: AgentRole, };
+export type StandingApprovalAdd = { project: ProjectId, text: Line, which: OrAll<OneRole>, };
 export type StandingApprovalRevoke = { approval: Count, };
 export type StartPolicy = "login" | "deckhand" | "manual";
 /**
@@ -2929,6 +2964,9 @@ export type TodoState = "pending" | "working" | "done";
 export type TodosFact = { todos: Array<Todo>, subagent?: Line, };
 export type TokenCopyControl = Record<symbol, never>;
 export type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
+/**
+ * Of a template or a recipe, which says elsewhere what it is used in.
+ */
 export type ToolChoice = { tool: Line, set: Inherited, };
 /**
  * How a tool is in one project, or everywhere without one.
@@ -2940,9 +2978,10 @@ export type ToolElsewhere = { tool: Line, on: boolean, why: ToolRule, project?: 
 export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, everywhere: Inherited, here: Inherited, applies: Applies, owner?: Line, origin?: Line, version?: Line, harnesses?: Array<HarnessId>, why?: ToolRule, reason?: Line, next_step?: Line, project?: ProjectId, steps?: Array<ToolStep>, };
 export type ToolRule = "missing" | "unsupported" | "external" | "restricted" | "lock" | "project" | "template" | "global";
 /**
- * Everywhere, if nothing is named.
+ * Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
+ * one of them is. Everywhere is `{"all": true}`.
  */
-export type ToolScope = { projects?: Array<ProjectId>, harnesses?: Array<HarnessId>, models?: Array<Line>, };
+export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], harnesses?: [HarnessId, ...Array<HarnessId>], models?: [Line, ...Array<Line>], };
 export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
 export type ToolStep = { step: Line, outcome: Line, };
 export type ToolsReply = { tools: Array<ToolRow>, managed_only: ManagedOnly, trace?: Array<ToolElsewhere>, compare?: Array<ToolElsewhere>, };
@@ -3002,7 +3041,8 @@ export type UsageReply = { items: Array<UsageRow>, };
 export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, provider?: Line, plan?: Line, limits?: Array<UsageLimit>, credits?: Line, today?: UsageSum, week?: UsageSum, month?: UsageSum, models?: Array<ModelUsage>, context?: ContextUse, problem?: Line, };
 /**
  * `status_line`: from what the harness tells its status line, for tabs that are started from now on.
- * `background`: Deckhand asks for it now and then. What the harness has no way for is refused.
+ * `background`: Deckhand asks for it now and then. What the harness has no way for is refused. What is left out
+ * stays as it is.
  */
 export type UsageSetSources = { harness: HarnessId, status_line?: boolean, background?: boolean, };
 /**

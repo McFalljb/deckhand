@@ -22,6 +22,7 @@ use deckhand_protocol::{
     },
     settings::SettingName,
     text::{Line, Secret, Wall},
+    which::{OneRole, OrAll},
 };
 use proptest::prelude::*;
 
@@ -953,7 +954,8 @@ fn a_refused_change_changes_nothing() {
 }
 
 fn approval(n: u64, text: &str, role: Option<AgentRole>) -> Approval {
-    Approval { project: project(n), text: Line::new(text).unwrap(), role }
+    let which = role.map_or(OrAll::ALL, |role| OrAll::This(OneRole { role }));
+    Approval { project: project(n), text: Line::new(text).unwrap(), which }
 }
 
 #[test]

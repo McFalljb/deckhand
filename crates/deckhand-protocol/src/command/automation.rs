@@ -37,7 +37,8 @@ args! {
     pub struct JobSetOwner { job: JobId ; owner: JobOwner }
     pub struct JobOpen { job: JobId, what: JobPart }
     pub struct JobSetPiPath { ; path: HostPath }
-    /// 0 switches one off. The last three stop a job that went wrong, and can't be switched off.
+    /// 0 switches one off, and what is left out stays as it is. The last three stop a job that went wrong, and can't be
+    /// switched off.
     pub struct JobSetLimits { ; run_usd: f64, run_seconds: u32, run_turns: u32, day_usd: f64, week_usd: f64, month_usd: f64, at_once: u32, same_call: u32, silent_seconds: u32, failures: u32 }
 
     pub struct OwnedByAtlas {}
@@ -195,8 +196,10 @@ args! {
     pub struct PluginAllowHideRows { on: bool }
     pub struct PluginRegisterAction { action: Line, title: Line ; subtitle: Line }
     pub struct PluginReportError { error: Text ; kind: Line, plugin: PluginId }
+    /// Without `timeout_ms`: half a minute. The longest is a minute.
     pub struct PluginPrompt { question: Line, kind: PromptKind ; placeholder: Line, items: Vec<Line>, timeout_ms: u32 }
     pub struct PluginPromptReply { prompt: crate::id::AskId, accepted: bool ; value: Line }
+    /// Without `timeout_ms`: ten minutes. The longest is a day.
     pub struct PluginExec { command: ExecCommand ; folder: HostPath, stdin: Text, env: BTreeMap<String, String>, timeout_ms: Count }
     pub struct PluginExecStatus { exec: ExecId }
     pub struct PluginExecCancel { exec: ExecId }

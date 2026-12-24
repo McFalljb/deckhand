@@ -175,7 +175,7 @@ impl Schema {
     fn example(&self, of: &Value, turn: usize, depth: usize) -> Value {
         let mut made = Value::Null;
         if let Some(name) = name_in(of) {
-            const RULES: [&str; 6] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch"];
+            const RULES: [&str; 7] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch", "ToolScope"];
             let named = &self.whole["$defs"][name];
             let as_seen = named["type"] == "string" && named.get("enum").is_none() || depth > 12 || RULES.contains(&name) || name.ends_with("Id") || name.ends_with("Ref");
             made = match self.seen.get(name) {
@@ -292,7 +292,11 @@ fn what_is_sent_is_what_is_generated() {
         assert!(matches!(read_hello(&write(&example)), FirstMessage::Hello { .. }), "{:?}\n{example}", read_hello(&write(&example)));
     }
     let mut commands = BTreeSet::new();
-    for example in schema.examples(&client) {
+    for mut example in schema.examples(&client) {
+        // (what no schema says: `SkillWrite::check`)
+        if example["command"]["op"] == "add" && example["command"]["scope"].is_null() {
+            example["command"]["scope"] = json!({ "all": true });
+        }
         commands.extend(example["command"]["type"].as_str().map(String::from));
         read_client(&write(&example)).unwrap_or_else(|why| panic!("{why:?}\n{example}"));
     }

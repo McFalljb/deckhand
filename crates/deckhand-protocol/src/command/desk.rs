@@ -6,7 +6,6 @@ use super::automation::JobOwner;
 use crate::{
     agent::AgentRow,
     authority::AcceptToken,
-    caller::AgentRole,
     error::Refusal,
     frame::Grid,
     id::{AskId, ConversationId, DeviceId, DocId, DockId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, StoreEpoch, TabId},
@@ -18,7 +17,7 @@ use crate::{
     text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall},
     version::OrNew,
     view::{AskRow, MachineRow, ProjectRow, SessionPanes, SessionRow, TabRow, UsageRow},
-    which::{NoticesOf, OrAll, TheseProjects, Yes},
+    which::{NoticesOf, OneRole, OrAll, Place, TheseProjects, Yes},
 };
 
 wire! {
@@ -324,9 +323,9 @@ wire! {
 // ---- settings
 args! {
     pub struct SettingSet { setting: Setting }
-    pub struct PolicySet { change: PolicyChange ; project: ProjectId }
-    /// `role`: only for agents of that role.
-    pub struct StandingApprovalAdd { project: ProjectId, text: Line ; role: AgentRole }
+    pub struct PolicySet { change: PolicyChange, place: Place }
+    /// `which`: the agents that are told, by their role.
+    pub struct StandingApprovalAdd { project: ProjectId, text: Line, which: OrAll<OneRole> }
     pub struct StandingApprovalRevoke { approval: Count }
     pub struct SetupOpen { open: bool }
     pub struct SetupRefreshShellEnv {}
@@ -349,7 +348,8 @@ args! {
     pub struct HolderRestart {}
     pub struct UsageRefresh {}
     /// `status_line`: from what the harness tells its status line, for tabs that are started from now on.
-    /// `background`: Deckhand asks for it now and then. What the harness has no way for is refused.
+    /// `background`: Deckhand asks for it now and then. What the harness has no way for is refused. What is left out
+    /// stays as it is.
     pub struct UsageSetSources { harness: HarnessId ; status_line: bool, background: bool }
 }
 wire! {

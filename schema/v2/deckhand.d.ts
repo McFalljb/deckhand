@@ -234,6 +234,7 @@ declare module "deckhand" {
    * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
    */
   export type Event = { seq: Count, at: Wall, what: Happened, };
+  export type Everything = { all: Yes, };
   export type ExecId = `exec_${number}` | `exec_${number}@${string}`;
   export type ExecState = "queued" | "running" | "done";
   /**
@@ -310,7 +311,8 @@ declare module "deckhand" {
    */
   export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
   /**
-   * 0 switches one off. The last three stop a job that went wrong, and can't be switched off.
+   * 0 switches one off, and what is left out stays as it is. The last three stop a job that went wrong, and can't be
+   * switched off.
    */
   export type JobSetLimits = { run_usd?: number, run_seconds?: number, run_turns?: number, day_usd?: number, week_usd?: number, month_usd?: number, at_once?: number, same_call?: number, silent_seconds?: number, failures?: number, };
   export type JobsView = { jobs: Array<JobRow>, paused: boolean, unread: Count, limits: JobSetLimits, no_folder?: boolean, limit_reached?: boolean, };
@@ -402,6 +404,10 @@ declare module "deckhand" {
    */
   export type OpenedByRun = { folder: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
   /**
+   * This one, or all there are.
+   */
+  export type OrAll<T> = T | Everything;
+  /**
    * How work ended. Done with warnings is done.
    */
   export type Outcome = { "result": "done" } & Succeeded | { "result": "failed" } & Failed | { "result": "stopped" } & Stopped | { "result": "lost" } & Lost;
@@ -482,7 +488,7 @@ declare module "deckhand" {
   export type PolicyAct = { role: AgentRole, act: Act, decision: Decision, };
   export type PolicyCapability = { role: AgentRole, capability: Capability, decision: Decision, };
   /**
-   * One change of what agents may do: everywhere, or in the project the command names.
+   * One change of what agents may do, at the place the command names.
    */
   export type PolicyChange = { "kind": "preset" } & PolicyPreset | { "kind": "capability" } & PolicyCapability | { "kind": "act" } & PolicyAct | { "kind": "control" } & PolicyControl | { "kind": "reach" } & PolicyReach | { "kind": "script" } & PolicyScript | { "kind": "follow" } & PolicyFollow;
   export type PolicyControl = { role: AgentRole, control: Control, };
@@ -528,7 +534,7 @@ declare module "deckhand" {
   export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
   export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
   export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
-  export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
+  export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope>, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
   export type Quota = { harness: HarnessId, account?: Line, };
   export type QuotaDetail = { harness: HarnessId, account?: Line, resets_at?: Wall, };
   /**
@@ -648,7 +654,8 @@ declare module "deckhand" {
   /**
    * Tells agents what the user approves, in their own words: "merge and push without asking". It doesn't change
    * their permissions. Every session of the project is told when it starts and after a compaction. It is an
-   * instruction to agents and no permission: nothing that decides about a command ever reads it.
+   * instruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every
+   * agent of the project is told.
    */
   export type StandingApproval = { id: Count, project: ProjectId, text: Line, granted_at: Wall, role?: AgentRole, };
   export type StartPolicy = "login" | "deckhand" | "manual";
@@ -701,6 +708,9 @@ declare module "deckhand" {
   export type Todo = { text: Line, state: TodoState, doing?: Line, };
   export type TodoState = "pending" | "working" | "done";
   export type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
+  /**
+   * Of a template or a recipe, which says elsewhere what it is used in.
+   */
   export type ToolChoice = { tool: Line, set: Inherited, };
   /**
    * `why`: the first rule that decided it, and `steps`: every one that was asked.
@@ -708,9 +718,10 @@ declare module "deckhand" {
   export type ToolRow = { tool: Line, name: Line, kind: Line, on: boolean, managed: boolean, locked: boolean, state: ToolState, everywhere: Inherited, here: Inherited, applies: Applies, owner?: Line, origin?: Line, version?: Line, harnesses?: Array<HarnessId>, why?: ToolRule, reason?: Line, next_step?: Line, project?: ProjectId, steps?: Array<ToolStep>, };
   export type ToolRule = "missing" | "unsupported" | "external" | "restricted" | "lock" | "project" | "template" | "global";
   /**
-   * Everywhere, if nothing is named.
+   * Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
+   * one of them is. Everywhere is `{"all": true}`.
    */
-  export type ToolScope = { projects?: Array<ProjectId>, harnesses?: Array<HarnessId>, models?: Array<Line>, };
+  export type ToolScope = { projects?: [ProjectId, ...Array<ProjectId>], harnesses?: [HarnessId, ...Array<HarnessId>], models?: [Line, ...Array<Line>], };
   export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
   export type ToolStep = { step: Line, outcome: Line, };
   export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, project?: ProjectId, };
@@ -758,4 +769,8 @@ declare module "deckhand" {
    * `order`: how the projects are sorted, those of every machine.
    */
   export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<FileArg>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
+  /**
+   * `true`, for what is said by saying it. There is no `false` of it: that would be to say nothing.
+   */
+  export type Yes = true;
 }

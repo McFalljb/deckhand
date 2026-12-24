@@ -303,6 +303,72 @@ fn an_agents_command_is_never_read_as_the_users() {
     }
 }
 
+/// Whether a client can send this command.
+fn taken(command: Value) -> Result<(), String> {
+    serde_json::from_value::<Command>(command).map(drop).map_err(|why| why.to_string())
+}
+
+/// v1's window switches a tool in several places at once, which is one change and one undo.
+#[test]
+fn each_choice_about_a_tool_says_where() {
+    let activate = |places: &[Value]| {
+        let choices: Vec<_> = places.iter().map(|place| json!({ "tool": "skill:review", "set": "off", "place": place })).collect();
+        taken(json!({ "type": "library.tool_activate", "choices": choices }))
+    };
+    let (default, project) = (json!({ "default": true }), |n: u32| json!({ "project": format!("prj_{n}") }));
+    // *Everywhere off* where a template has it on in one project, and where no default is
+    assert_eq!(activate(&[default.clone(), project(2)]), Ok(()));
+    assert_eq!(activate(&[project(1), project(3), project(2)]), Ok(()));
+    assert!(activate(&[]).is_err(), "a change of nothing");
+
+    let nowhere = [json!(null), json!({}), json!({ "default": false }), json!({ "project": null }), json!({ "project": "" }), json!({ "default": true, "project": "prj_1" }), json!("default")];
+    for nowhere in &nowhere {
+        assert!(activate(&[default.clone(), nowhere.clone()]).is_err(), "{nowhere}");
+    }
+    let mut commands = vec![
+        json!({ "type": "library.tool_policy", "managed_only": "on" }),
+        json!({ "type": "library.instruction_apply", "which": { "harness": "pi" } }),
+        json!({ "type": "agent.configure", "harness": "pi", "set": { "kind": "model", "model": "m" } }),
+        json!({ "type": "policy.set", "change": { "kind": "preset", "preset": "free" } }),
+    ];
+    for command in &mut commands {
+        assert!(taken(command.clone()).unwrap_err().contains("missing field `place`"), "{command}");
+        for (place, fits) in nowhere.iter().map(|place| (place, false)).chain([(&default, true), (&project(2), true)]) {
+            command["place"] = place.clone();
+            assert_eq!(taken(command.clone()).is_ok(), fits, "{command}");
+        }
+    }
+}
+
+/// Where a skill is offered is said. Left out, it is never everywhere.
+#[test]
+fn a_scope_says_everywhere_or_names_something() {
+    let nothing = [json!({}), json!({ "all": false }), json!({ "projects": [] }), json!({ "projects": ["prj_2"], "models": [] }), json!({ "all": true, "projects": ["prj_2"] }), json!({ "projects": null })];
+    let something = [json!({ "all": true }), json!({ "projects": ["prj_2"] }), json!({ "harnesses": ["pi"], "models": ["m"] })];
+    // whether it can be left out
+    for (command, without) in [
+        (json!({ "type": "skill.scope", "skill": "review" }), false),
+        (json!({ "type": "skill.adopt", "which": { "source": "/x" } }), false),
+        (json!({ "type": "skill.adopt", "which": { "all": true } }), false),
+        (json!({ "type": "skill.write", "skill": "review", "op": "add" }), false),
+        (json!({ "type": "skill.write", "skill": "review", "op": "update" }), true),
+        (json!({ "type": "proposal.approve", "proposal": "prop_1" }), true),
+    ] {
+        assert_eq!(taken(command.clone()).is_ok(), without, "{command}");
+        let with = |scope: &Value| {
+            let mut command = command.clone();
+            command["scope"] = scope.clone();
+            taken(command)
+        };
+        for scope in &nothing {
+            assert!(with(scope).is_err(), "{command} with {scope}");
+        }
+        for scope in &something {
+            assert_eq!(with(scope), Ok(()), "{command} with {scope}");
+        }
+    }
+}
+
 /// A later build's reply goes through one that doesn't know its command, and comes to one that does. It is still said
 /// that it was done.
 #[test]

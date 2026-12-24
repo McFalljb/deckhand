@@ -26,6 +26,7 @@ use crate::{
     number::Count,
     settings::SettingName,
     text::{Line, Wall},
+    which::OrAll,
 };
 
 /// Every session of a project reads all its approvals, so they are few and short.
@@ -180,7 +181,7 @@ args! {
 }
 union! {
     "kind"
-    /// One change of what agents may do: everywhere, or in the project the command names.
+    /// One change of what agents may do, at the place the command names.
     pub enum PolicyChange {
         Preset(PolicyPreset) = "preset",
         Capability(PolicyCapability) = "capability",
@@ -195,7 +196,8 @@ union! {
 wire! {
     /// Tells agents what the user approves, in their own words: "merge and push without asking". It doesn't change
     /// their permissions. Every session of the project is told when it starts and after a compaction. It is an
-    /// instruction to agents and no permission: nothing that decides about a command ever reads it.
+    /// instruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every
+    /// agent of the project is told.
     pub struct StandingApproval { id: Count, project: ProjectId, text: Line, granted_at: Wall ; role: AgentRole }
     /// Where a project chose otherwise: the changes, in order, on top of what holds everywhere.
     pub struct ProjectPolicy { project: ProjectId, changes: Vec<PolicyChange> }
@@ -274,7 +276,7 @@ impl Policies {
         let unfit = |why| Err(Refusal::new(ErrorCode::BadArguments, why));
         match (change, project) {
             (PolicyChange::Follow(_), None) => return unfit("Say for which project."),
-            (PolicyChange::Script(_), Some(_)) => return unfit("Scripts belong to no project. Leave the project out."),
+            (PolicyChange::Script(_), Some(_)) => return unfit("Scripts belong to no project, so this can only be said for everywhere: `default`."),
             (PolicyChange::Follow(_), Some(project)) => self.projects.retain(|own| own.project != *project),
             (change, None) => self.everywhere.change(&change),
             (change, Some(project)) => {
@@ -293,7 +295,11 @@ impl Policies {
 
     /// `standing_approval.add`. A refusal changes nothing.
     pub fn approve(&mut self, asked: StandingApprovalAdd, now: Wall) -> Result<(), Refusal> {
-        let StandingApprovalAdd { project, text, role } = asked;
+        let StandingApprovalAdd { project, text, which } = asked;
+        let role = match which {
+            OrAll::This(of) => Some(of.role),
+            OrAll::All(_) => None,
+        };
         if text.as_str().trim().is_empty() || text.as_str().chars().count() > APPROVAL_CHARS_MAX {
             return Err(Refusal::new(ErrorCode::BadArguments, "An approval is one short sentence of at most 200 characters."));
         }

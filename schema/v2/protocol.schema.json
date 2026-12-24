@@ -851,20 +851,13 @@
     },
     "AgentConfigure": {
       "additionalProperties": false,
-      "description": "Without a value the setting is the default again. `project`: only there.",
+      "description": "Without a value the setting is the default again.",
       "properties": {
         "harness": {
           "$ref": "#/$defs/HarnessId"
         },
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "place": {
+          "$ref": "#/$defs/Place"
         },
         "set": {
           "$ref": "#/$defs/HarnessSetting"
@@ -872,7 +865,8 @@
       },
       "required": [
         "harness",
-        "set"
+        "set",
+        "place"
       ],
       "type": "object"
     },
@@ -1235,7 +1229,7 @@
           "$ref": "#/$defs/ProfileScope"
         },
         "which": {
-          "$ref": "#/$defs/OrAll6"
+          "$ref": "#/$defs/OrAll8"
         }
       },
       "required": [
@@ -2060,7 +2054,7 @@
     },
     "AgentSend": {
       "additionalProperties": false,
-      "description": "`wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and\n`folder`: what the sender takes it to be at; if it isn't any more, nothing is sent.",
+      "description": "`wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and\n`folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that\nexpects a reply waits two minutes for it.",
       "properties": {
         "conversation": {
           "anyOf": [
@@ -2610,7 +2604,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll3"
+          "$ref": "#/$defs/OrAll5"
         }
       },
       "required": [
@@ -8628,15 +8622,8 @@
             "change": {
               "$ref": "#/$defs/PolicyChange"
             },
-            "project": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ProjectId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "place": {
+              "$ref": "#/$defs/Place"
             },
             "type": {
               "const": "policy.set",
@@ -8645,7 +8632,8 @@
           },
           "required": [
             "type",
-            "change"
+            "change",
+            "place"
           ],
           "type": "object"
         },
@@ -8656,28 +8644,22 @@
             "project": {
               "$ref": "#/$defs/ProjectId"
             },
-            "role": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AgentRole"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "text": {
               "$ref": "#/$defs/Line"
             },
             "type": {
               "const": "standing_approval.add",
               "type": "string"
+            },
+            "which": {
+              "$ref": "#/$defs/OrAll4"
             }
           },
           "required": [
             "type",
             "project",
-            "text"
+            "text",
+            "which"
           ],
           "type": "object"
         },
@@ -9748,7 +9730,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll3"
+              "$ref": "#/$defs/OrAll5"
             }
           },
           "required": [
@@ -10134,15 +10116,8 @@
             "harness": {
               "$ref": "#/$defs/HarnessId"
             },
-            "project": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ProjectId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "place": {
+              "$ref": "#/$defs/Place"
             },
             "set": {
               "$ref": "#/$defs/HarnessSetting"
@@ -10155,7 +10130,8 @@
           "required": [
             "type",
             "harness",
-            "set"
+            "set",
+            "place"
           ],
           "type": "object"
         },
@@ -10688,7 +10664,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll4"
+              "$ref": "#/$defs/OrAll6"
             }
           },
           "required": [
@@ -11519,7 +11495,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll4"
+              "$ref": "#/$defs/OrAll6"
             }
           },
           "required": [
@@ -13809,7 +13785,7 @@
             "scope": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ToolScope"
+                  "$ref": "#/$defs/OrAll3"
                 },
                 {
                   "type": "null"
@@ -13930,7 +13906,7 @@
               ]
             },
             "scope": {
-              "$ref": "#/$defs/ToolScope"
+              "$ref": "#/$defs/OrAll3"
             },
             "skill": {
               "$ref": "#/$defs/SkillId"
@@ -13974,7 +13950,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll5"
+              "$ref": "#/$defs/OrAll7"
             }
           },
           "required": [
@@ -14173,26 +14149,20 @@
               ]
             },
             "scope": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ToolScope"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/OrAll3"
             },
             "type": {
               "const": "skill.adopt",
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll6"
+              "$ref": "#/$defs/OrAll8"
             }
           },
           "required": [
             "type",
-            "which"
+            "which",
+            "scope"
           ],
           "type": "object"
         },
@@ -14478,7 +14448,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll6"
+              "$ref": "#/$defs/OrAll8"
             }
           },
           "required": [
@@ -14642,27 +14612,21 @@
           "additionalProperties": false,
           "description": "Write what a harness, or every one, is told in a project where it reads it.",
           "properties": {
-            "project": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ProjectId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "place": {
+              "$ref": "#/$defs/Place"
             },
             "type": {
               "const": "library.instruction_apply",
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll7"
+              "$ref": "#/$defs/OrAll9"
             }
           },
           "required": [
             "type",
-            "which"
+            "which",
+            "place"
           ],
           "type": "object"
         },
@@ -14742,19 +14706,10 @@
           "properties": {
             "choices": {
               "items": {
-                "$ref": "#/$defs/ToolChoice"
+                "$ref": "#/$defs/PlacedChoice"
               },
+              "minItems": 1,
               "type": "array"
-            },
-            "project": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ProjectId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
             },
             "type": {
               "const": "library.tool_activate",
@@ -14774,15 +14729,8 @@
             "managed_only": {
               "$ref": "#/$defs/Inherited"
             },
-            "project": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ProjectId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "place": {
+              "$ref": "#/$defs/Place"
             },
             "type": {
               "const": "library.tool_policy",
@@ -14791,7 +14739,8 @@
           },
           "required": [
             "type",
-            "managed_only"
+            "managed_only",
+            "place"
           ],
           "type": "object"
         },
@@ -15204,7 +15153,7 @@
             "scope": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ToolScope"
+                  "$ref": "#/$defs/OrAll3"
                 },
                 {
                   "type": "null"
@@ -15296,6 +15245,7 @@
               "items": {
                 "$ref": "#/$defs/GrantAction"
               },
+              "minItems": 1,
               "type": "array"
             },
             "harness": {
@@ -15311,6 +15261,7 @@
               "items": {
                 "$ref": "#/$defs/Line"
               },
+              "minItems": 1,
               "type": "array"
             },
             "type": {
@@ -15410,6 +15361,7 @@
               "items": {
                 "$ref": "#/$defs/GrantAction"
               },
+              "minItems": 1,
               "type": [
                 "array",
                 "null"
@@ -15422,6 +15374,7 @@
               "items": {
                 "$ref": "#/$defs/Line"
               },
+              "minItems": 1,
               "type": [
                 "array",
                 "null"
@@ -15585,7 +15538,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
@@ -15603,7 +15556,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
@@ -15621,7 +15574,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
@@ -15757,7 +15710,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
@@ -16187,7 +16140,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll9"
+              "$ref": "#/$defs/OrAll11"
             }
           },
           "required": [
@@ -16316,7 +16269,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll9"
+              "$ref": "#/$defs/OrAll11"
             }
           },
           "required": [
@@ -16784,7 +16737,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -19106,7 +19059,7 @@
           "$ref": "#/$defs/SessionId"
         },
         "which": {
-          "$ref": "#/$defs/OrAll4"
+          "$ref": "#/$defs/OrAll6"
         }
       },
       "required": [
@@ -20231,7 +20184,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll4"
+          "$ref": "#/$defs/OrAll6"
         }
       },
       "required": [
@@ -23962,6 +23915,7 @@
           "items": {
             "$ref": "#/$defs/GrantAction"
           },
+          "minItems": 1,
           "type": "array"
         },
         "harness": {
@@ -23977,6 +23931,7 @@
           "items": {
             "$ref": "#/$defs/Line"
           },
+          "minItems": 1,
           "type": "array"
         }
       },
@@ -24061,11 +24016,13 @@
     },
     "GrantNarrow": {
       "additionalProperties": false,
+      "description": "What is kept, out of what there is. Of what is left out, everything.",
       "properties": {
         "actions": {
           "items": {
             "$ref": "#/$defs/GrantAction"
           },
+          "minItems": 1,
           "type": [
             "array",
             "null"
@@ -24078,6 +24035,7 @@
           "items": {
             "$ref": "#/$defs/Line"
           },
+          "minItems": 1,
           "type": [
             "array",
             "null"
@@ -25643,7 +25601,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -25801,7 +25759,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -25886,7 +25844,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -26179,7 +26137,7 @@
     },
     "JobSetLimits": {
       "additionalProperties": false,
-      "description": "0 switches one off. The last three stop a job that went wrong, and can't be switched off.",
+      "description": "0 switches one off, and what is left out stays as it is. The last three stop a job that went wrong, and can't be\nswitched off.",
       "properties": {
         "at_once": {
           "format": "uint32",
@@ -26302,7 +26260,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -26709,28 +26667,22 @@
     "LibraryInstructionApply": {
       "additionalProperties": false,
       "properties": {
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "place": {
+          "$ref": "#/$defs/Place"
         },
         "which": {
-          "$ref": "#/$defs/OrAll7"
+          "$ref": "#/$defs/OrAll9"
         }
       },
       "required": [
-        "which"
+        "which",
+        "place"
       ],
       "type": "object"
     },
     "LibraryInstructionPlan": {
       "additionalProperties": false,
-      "description": "Without `harness`: each one's.",
+      "description": "Without `harness`: each one's. Without `project`: what is told where there is none.",
       "properties": {
         "harness": {
           "anyOf": [
@@ -27037,22 +26989,14 @@
     },
     "LibraryToolActivate": {
       "additionalProperties": false,
+      "description": "One change with one undo: if one of the choices can't be made, none is. The defaults are made first, whatever\ntheir place in the list, so that a project's choice is measured by the new one.",
       "properties": {
         "choices": {
           "items": {
-            "$ref": "#/$defs/ToolChoice"
+            "$ref": "#/$defs/PlacedChoice"
           },
+          "minItems": 1,
           "type": "array"
-        },
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -27066,19 +27010,13 @@
         "managed_only": {
           "$ref": "#/$defs/Inherited"
         },
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "place": {
+          "$ref": "#/$defs/Place"
         }
       },
       "required": [
-        "managed_only"
+        "managed_only",
+        "place"
       ],
       "type": "object"
     },
@@ -28092,7 +28030,7 @@
     },
     "MemoryNote": {
       "additionalProperties": false,
-      "description": "`error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays.",
+      "description": "`error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it\nis the caller's own project's, and never everyone's.",
       "properties": {
         "error": {
           "anyOf": [
@@ -29786,6 +29724,18 @@
       ],
       "type": "object"
     },
+    "OneRole": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/AgentRole"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
     "OneSkill": {
       "additionalProperties": false,
       "properties": {
@@ -29893,6 +29843,28 @@
     "OrAll10": {
       "anyOf": [
         {
+          "$ref": "#/$defs/OneJob"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll11": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OnePlugin"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll12": {
+      "anyOf": [
+        {
           "$ref": "#/$defs/TheseStyles"
         },
         {
@@ -29915,7 +29887,7 @@
     "OrAll3": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneAgent"
+          "$ref": "#/$defs/ToolScope"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29926,7 +29898,7 @@
     "OrAll4": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneTab"
+          "$ref": "#/$defs/OneRole"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29937,7 +29909,7 @@
     "OrAll5": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneSkill"
+          "$ref": "#/$defs/OneAgent"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29948,7 +29920,7 @@
     "OrAll6": {
       "anyOf": [
         {
-          "$ref": "#/$defs/FromSource"
+          "$ref": "#/$defs/OneTab"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29959,7 +29931,7 @@
     "OrAll7": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ForOneHarness"
+          "$ref": "#/$defs/OneSkill"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29970,7 +29942,7 @@
     "OrAll8": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneJob"
+          "$ref": "#/$defs/FromSource"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29981,7 +29953,7 @@
     "OrAll9": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OnePlugin"
+          "$ref": "#/$defs/ForOneHarness"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -31462,6 +31434,57 @@
         }
       ]
     },
+    "Place": {
+      "description": "Where a choice counts.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "In every project that didn't choose for itself, and where there is no project.",
+          "properties": {
+            "default": {
+              "const": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "default"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "project"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PlacedChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "place": {
+          "$ref": "#/$defs/Place"
+        },
+        "set": {
+          "$ref": "#/$defs/Inherited"
+        },
+        "tool": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "tool",
+        "set",
+        "place"
+      ],
+      "type": "object"
+    },
     "Placement": {
       "description": "Where something runs. Always said, never assumed.",
       "oneOf": [
@@ -31848,7 +31871,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll9"
+          "$ref": "#/$defs/OrAll11"
         }
       },
       "required": [
@@ -31873,6 +31896,7 @@
     },
     "PluginExec": {
       "additionalProperties": false,
+      "description": "Without `timeout_ms`: ten minutes. The longest is a day.",
       "properties": {
         "command": {
           "$ref": "#/$defs/ExecCommand"
@@ -32203,6 +32227,7 @@
     },
     "PluginPrompt": {
       "additionalProperties": false,
+      "description": "Without `timeout_ms`: half a minute. The longest is a minute.",
       "properties": {
         "items": {
           "items": {
@@ -32362,7 +32387,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll9"
+          "$ref": "#/$defs/OrAll11"
         }
       },
       "required": [
@@ -32817,7 +32842,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -33023,7 +33048,7 @@
       "type": "object"
     },
     "PolicyChange": {
-      "description": "One change of what agents may do: everywhere, or in the project the command names.",
+      "description": "One change of what agents may do, at the place the command names.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -33178,19 +33203,13 @@
         "change": {
           "$ref": "#/$defs/PolicyChange"
         },
-        "project": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ProjectId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "place": {
+          "$ref": "#/$defs/Place"
         }
       },
       "required": [
-        "change"
+        "change",
+        "place"
       ],
       "type": "object"
     },
@@ -33914,6 +33933,7 @@
     },
     "ProposalApprove": {
       "additionalProperties": false,
+      "description": "`scope`: all of it, instead of the one it was proposed with. Without it, that one.",
       "properties": {
         "proposal": {
           "$ref": "#/$defs/ProposalId"
@@ -33921,7 +33941,7 @@
         "scope": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ToolScope"
+              "$ref": "#/$defs/OrAll3"
             },
             {
               "type": "null"
@@ -34115,7 +34135,7 @@
           ]
         },
         "scope": {
-          "$ref": "#/$defs/ToolScope"
+          "$ref": "#/$defs/OrAll3"
         },
         "sessions": {
           "format": "uint32",
@@ -42936,7 +42956,7 @@
     },
     "SkillAdopt": {
       "additionalProperties": false,
-      "description": "Without `digest`: what it would do. `all`: every one that isn't in Deckhand yet, but for those in `except`.",
+      "description": "Without `digest`: what it would do. `all`: every one that isn't in Deckhand yet, but for those in `except`.\n`scope`: where it is offered from then on.",
       "properties": {
         "archive_source": {
           "type": [
@@ -42980,21 +43000,15 @@
           ]
         },
         "scope": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolScope"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OrAll3"
         },
         "which": {
-          "$ref": "#/$defs/OrAll6"
+          "$ref": "#/$defs/OrAll8"
         }
       },
       "required": [
-        "which"
+        "which",
+        "scope"
       ],
       "type": "object"
     },
@@ -43297,6 +43311,7 @@
       "type": "object"
     },
     "SkillRow": {
+      "description": "Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many\nmore there are in it.",
       "properties": {
         "atlas_may_change": {
           "type": "boolean"
@@ -43371,12 +43386,13 @@
           "type": "boolean"
         },
         "scope": {
-          "$ref": "#/$defs/ToolScope"
-        },
-        "scope_unreadable": {
-          "type": [
-            "boolean",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrAll3"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "shadowed_by": {
@@ -43422,7 +43438,6 @@
         "locked",
         "pinned",
         "uses",
-        "scope",
         "files",
         "atlas_may_change"
       ],
@@ -43430,6 +43445,7 @@
     },
     "SkillScope": {
       "additionalProperties": false,
+      "description": "`scope`: all of it, instead of the one there is.",
       "properties": {
         "atlas_may_change": {
           "type": [
@@ -43448,7 +43464,7 @@
           ]
         },
         "scope": {
-          "$ref": "#/$defs/ToolScope"
+          "$ref": "#/$defs/OrAll3"
         },
         "skill": {
           "$ref": "#/$defs/SkillId"
@@ -43492,7 +43508,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll5"
+          "$ref": "#/$defs/OrAll7"
         }
       },
       "required": [
@@ -43600,7 +43616,7 @@
     },
     "SkillWrite": {
       "additionalProperties": false,
-      "description": "`version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed.",
+      "description": "`version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed. `scope`: where it is\noffered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.",
       "properties": {
         "body": {
           "anyOf": [
@@ -43654,7 +43670,7 @@
         "scope": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ToolScope"
+              "$ref": "#/$defs/OrAll3"
             },
             {
               "type": "null"
@@ -43794,7 +43810,7 @@
       "type": "string"
     },
     "StandingApproval": {
-      "description": "Tells agents what the user approves, in their own words: \"merge and push without asking\". It doesn't change\ntheir permissions. Every session of the project is told when it starts and after a compaction. It is an\ninstruction to agents and no permission: nothing that decides about a command ever reads it.",
+      "description": "Tells agents what the user approves, in their own words: \"merge and push without asking\". It doesn't change\ntheir permissions. Every session of the project is told when it starts and after a compaction. It is an\ninstruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every\nagent of the project is told.",
       "properties": {
         "granted_at": {
           "$ref": "#/$defs/Wall"
@@ -43829,28 +43845,22 @@
     },
     "StandingApprovalAdd": {
       "additionalProperties": false,
-      "description": "`role`: only for agents of that role.",
+      "description": "`which`: the agents that are told, by their role.",
       "properties": {
         "project": {
           "$ref": "#/$defs/ProjectId"
         },
-        "role": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentRole"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "text": {
           "$ref": "#/$defs/Line"
+        },
+        "which": {
+          "$ref": "#/$defs/OrAll4"
         }
       },
       "required": [
         "project",
-        "text"
+        "text",
+        "which"
       ],
       "type": "object"
     },
@@ -45639,6 +45649,7 @@
     },
     "ToolChoice": {
       "additionalProperties": false,
+      "description": "Of a template or a recipe, which says elsewhere what it is used in.",
       "properties": {
         "set": {
           "$ref": "#/$defs/Inherited"
@@ -45844,12 +45855,13 @@
     },
     "ToolScope": {
       "additionalProperties": false,
-      "description": "Everywhere, if nothing is named.",
+      "description": "Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least\none of them is. Everywhere is `{\"all\": true}`.",
       "properties": {
         "harnesses": {
           "items": {
             "$ref": "#/$defs/HarnessId"
           },
+          "minItems": 1,
           "type": [
             "array",
             "null"
@@ -45859,6 +45871,7 @@
           "items": {
             "$ref": "#/$defs/Line"
           },
+          "minItems": 1,
           "type": [
             "array",
             "null"
@@ -45868,6 +45881,7 @@
           "items": {
             "$ref": "#/$defs/ProjectId"
           },
+          "minItems": 1,
           "type": [
             "array",
             "null"
@@ -46521,7 +46535,7 @@
     },
     "UsageSetSources": {
       "additionalProperties": false,
-      "description": "`status_line`: from what the harness tells its status line, for tabs that are started from now on.\n`background`: Deckhand asks for it now and then. What the harness has no way for is refused.",
+      "description": "`status_line`: from what the harness tells its status line, for tabs that are started from now on.\n`background`: Deckhand asks for it now and then. What the harness has no way for is refused. What is left out\nstays as it is.",
       "properties": {
         "background": {
           "type": [

@@ -13,7 +13,7 @@ use crate::{
     number::{Count, Serial},
     policy::Bounds,
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
-    which::{OneTab, OrAll},
+    which::{OneTab, OrAll, Place},
 };
 
 // ---- starting and ending
@@ -70,7 +70,8 @@ wire! {
 // ---- talking
 args! {
     /// `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
-    /// `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent.
+    /// `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
+    /// expects a reply waits two minutes for it.
     pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: HostPath }
     pub struct AgentReply { mail: MailId, text: Text }
     pub struct AgentStatus { agent: AgentRef }
@@ -125,8 +126,8 @@ args! {
     pub struct AgentAccountSetDefault { harness: HarnessId ; account: AccountName }
     /// `command`: the one the user was shown, so nothing else runs.
     pub struct AgentInstall { harness: HarnessId, action: InstallAction ; command: Line }
-    /// Without a value the setting is the default again. `project`: only there.
-    pub struct AgentConfigure { harness: HarnessId, set: HarnessSetting ; project: ProjectId }
+    /// Without a value the setting is the default again.
+    pub struct AgentConfigure { harness: HarnessId, set: HarnessSetting, place: Place }
     /// Every project's own choices go back to the defaults.
     pub struct AgentConfigureReset {}
     pub struct AgentExtension { harness: HarnessId, extension: Line, on: bool }

@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 
 use crate::{
+    activity::NonEmpty,
     command::{
         automation::{ServiceSave, StyleMatch},
         files::{DocEdit, DocImage},
+        library::{SkillOp, SkillWrite, ToolScope},
         pages::AppCall,
     },
     frame::Grid,
@@ -16,6 +18,7 @@ use crate::{
     number::{Count, Serial},
     plugin::{ServiceSpec, StyledKind},
     text::{AccountName, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, SocketAddress, Text, Wall},
+    which::OrAll,
 };
 
 pub trait Sample {
@@ -55,6 +58,19 @@ impl StyleMatch {
     pub fn mended(self) -> Self {
         let kind = self.kind.or(self.id.is_none().then_some(StyledKind::File));
         Self { kind, ..self }
+    }
+}
+impl SkillWrite {
+    pub fn mended(self) -> Self {
+        let scope = self.scope.or((self.op == SkillOp::Add).then_some(OrAll::ALL));
+        Self { scope, ..self }
+    }
+}
+impl ToolScope {
+    pub fn mended(self) -> Self {
+        let named = self.check().is_ok();
+        let harnesses = if named { self.harnesses } else { NonEmpty::new(vec![HarnessId::new("pi").unwrap()]) };
+        Self { harnesses, ..self }
     }
 }
 impl ServiceSave {

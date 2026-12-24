@@ -4,6 +4,7 @@
 //! ```text
 //! sign-dr-check mode            our own kind of signature: "SelfSigned", …
 //! sign-dr-check req ID          the requirement that a peer with identifier ID must meet
+//! sign-dr-check file ID FILE    the decision on the code in a file, or a bundle
 //! sign-dr-check peer ID PEER    runs PEER, whose input is the socket: the decision on its code, and its version
 //! sign-dr-check exec ID PEER    the same, then PEER becomes /bin/cat and the token from before is asked about again:
 //!                               that decision, and its status
@@ -33,7 +34,7 @@ fn main() {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
 
-    use deckhand_trust::secframework::{NotForked, check_peer, own_signature};
+    use deckhand_trust::secframework::{NotForked, check_file, check_peer, own_signature};
     use deckhand_trust::{Decision, peer_read, peer_read_token, peer_requirement, peer_still};
 
     let proof = NotForked::proof().expect("this program was started, not forked");
@@ -45,10 +46,11 @@ fn main() {
             return if own.ok { println!("{:?}", own.mode) } else { println!("unreadable") };
         }
         ["req", id] => return println!("{}", peer_requirement(&own_signature(&proof), &[id]).expect("a requirement")),
+        ["file", id, file] => return println!("{}", check_file(&proof, file.as_ref(), &[id]).odin_name()),
         ["peer", id, peer] => (&[][..], id, peer),
         ["exec", id, peer] => (&["/bin/cat"][..], id, peer),
         _ => {
-            eprintln!("usage: sign-dr-check mode | req ID | peer ID PEER | exec ID PEER");
+            eprintln!("usage: sign-dr-check mode | req ID | file ID FILE | peer ID PEER | exec ID PEER");
             std::process::exit(2);
         }
     };

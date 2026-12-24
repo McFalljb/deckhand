@@ -11,11 +11,12 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    command::{Command, CommandArgs, CommandName, EachCommand, Replied, each_command},
+    command::{Command, CommandArgs, CommandName, EachCommand, Replied, each_command, files::unsaved},
     hello::{FirstMessage, FirstWords, read_hello},
     json::{self, Typed},
     limits::{APP_PARAMS_BYTES_MAX, JSON, JSON_BYTES_MAX},
     message::{AgentRequest, Call, CallWhat, ClientMessage, CoreMessage, Final, Finished, FromCore, Request, TabCall, WithReply, read_client, read_core, read_passed_on, write},
+    number::Count,
     sample::{Sample, Source},
     version::PROTOCOL,
 };
@@ -417,6 +418,32 @@ fn what_ends_a_document_names_what_was_agreed() {
     assert_eq!(taking, ["worktree.remove", "session.close", "tab.close", "quit", "update.install", "file.open"]);
 }
 
+/// What a script prints that is given `lines`.
+fn javascript(script: &str, lines: String) -> String {
+    let start = |program| Program::new(program).args(["-e", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+    let mut running = start("node").or_else(|_| start("bun")).expect("node, or devbox's bun");
+    let mut to = running.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || to.write_all(lines.as_bytes()).unwrap());
+    let out = running.wait_with_output().unwrap();
+    writer.join().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A document is saved when its file has the very revision there is now. Both sides say so alike.
+#[test]
+fn a_document_is_unsaved_unless_its_file_has_this_revision() {
+    let (rule, _) = include_str!("../../../schema/v2/protocol.gen.ts").split_once("export const unsaved = ").unwrap().1.split_once('\n').unwrap();
+    let (_, rule) = rule.split_once("=> ").unwrap();
+    let count = |n| Count::new(n).unwrap();
+    let cases = [(4, Some(4), false), (4, Some(3), true), (4, None, true), (0, Some(0), false), (0, None, true)];
+    for (rev, saved, is) in cases {
+        assert_eq!(unsaved(count(rev), saved.map(count)), is, "{rev} {saved:?}");
+    }
+    let docs = json!(cases.map(|(rev, saved, _)| saved.map_or(json!({ "rev": rev }), |saved| json!({ "rev": rev, "saved": saved }))));
+    let said = javascript(&format!("console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map((doc) => {})))", rule.trim_end_matches(';')), docs.to_string());
+    assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!(cases.map(|(.., is)| is)));
+}
+
 /// `JSON.parse` keeps every number we send. What somebody else wrote is a number of JavaScript's afterwards, whatever
 /// it was, and the same one for whoever reads it there.
 #[test]
@@ -424,14 +451,9 @@ fn javascript_changes_nothing() {
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     let sent: Vec<String> = made::<ClientMessage>(4000).map(|message| text(write(&message))).chain(made::<CoreMessage>(4000).map(|message| text(write(&message)))).collect();
     let script = "for (const line of require('fs').readFileSync(0, 'utf8').split('\\n')) console.log(JSON.stringify(JSON.parse(line)))";
-    let start = |program| Program::new(program).args(["-e", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
-    let mut javascript = start("node").or_else(|_| start("bun")).expect("node, or devbox's bun");
-    let (mut to, lines) = (javascript.stdin.take().unwrap(), sent.join("\n"));
-    let writer = std::thread::spawn(move || to.write_all(lines.as_bytes()).unwrap());
-    let out = javascript.wait_with_output().unwrap();
-    writer.join().unwrap();
+    let out = javascript(script, sent.join("\n"));
     // (the one number in somebody else's JSON that isn't exact there, and only that one: `sample`)
-    let back = text(out.stdout).replace("18446744073709552000", "18446744073709551617");
+    let back = out.replace("18446744073709552000", "18446744073709551617");
     assert_eq!(back.lines().count(), sent.len());
     for (sent, back) in sent.iter().zip(back.lines()) {
         let same = match read_client(sent.as_bytes()) {

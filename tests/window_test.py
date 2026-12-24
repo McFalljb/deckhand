@@ -130,7 +130,7 @@ class Window(unittest.TestCase):
                 self.assertIsNone(named, f"{path.relative_to(top)} reads the window's files: ci-lanes.sh must start the core's jobs for them")
 
     def test_the_proofs_run_when_what_they_read_changed(self):
-        for changed, formal in {"schema/smt/authority.json": "true", "tests/formal/smt/run.mjs": "true", "schema/v2/protocol.gen.ts": "false"}.items():
+        for changed, formal in {"schema/smt/authority.json": "true", "tests/formal/smt/run.mjs": "true", "schema/v2/protocol.gen.ts": "true", "schema/v2/agent/pi.gen.ts": "true", "schema/released-v1.json": "false"}.items():
             self.assertEqual(self.lanes(changed)["formal"], formal, changed)
 
     def test_the_web_clients_tests_run_when_the_core_that_they_talk_to_changed(self):

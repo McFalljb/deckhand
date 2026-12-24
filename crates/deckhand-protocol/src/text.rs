@@ -6,7 +6,7 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
-    id::{as_text, export_as, export_text, hex, no_ids},
+    id::{as_text, export_as, hex, no_ids},
     limits::{LINE_CHARS_MAX, PATH_BYTES_MAX, TEXT_BYTES_MAX},
     number::Count,
 };
@@ -23,7 +23,7 @@ impl fmt::Display for BadText {
 impl std::error::Error for BadText {}
 
 macro_rules! texts {
-    ($( $(#[$m:meta])* $name:ident $check:ident $typescript:literal $pattern:literal; )*) => { $(
+    ($( $(#[$m:meta])* $name:ident $check:ident $typescript:literal $pattern:literal $(at most $max:ident)?; )*) => { $(
         $(#[$m])*
         #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
@@ -51,14 +51,14 @@ macro_rules! texts {
                 Self::new(String::deserialize(from)?).map_err(D::Error::custom)
             }
         }
-        export_text!($name, stringify!($name), $typescript, $pattern);
+        export_as!($name, stringify!($name), $typescript, { "type": "string", "pattern": $pattern $(, "maxLength": $max)? });
         no_ids!($name);
     )* };
 }
 
 texts! {
     /// A name, title or label: one line without control or invisible characters.
-    Line line "string" "^[^\\x00-\\x1f\\x7f]*$";
+    Line line "string" "^[^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
     /// A prompt, a message, a file's text.
     Text text "string" "";
     /// Where something is on the machine Deckhand runs on. Never what a sandbox calls it: that is a `GuestPath`, and neither
@@ -73,7 +73,7 @@ texts! {
     /// `kind` tells them apart, so that a handle is never taken for a relative path.
     FileArg file_arg "string" "^[^\\x00]+$";
     /// An account of a harness, by the name the user gave it. Never its folder or e-mail address.
-    AccountName line "string" "^[^\\x00-\\x1f\\x7f]*$";
+    AccountName line "string" "^[^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
     /// Where a program listens: an address and a port, `127.0.0.1:7433` or `[::1]:7433`.
     SocketAddress socket_address "string" "^[^ ]+:[0-9]{1,5}$";
     /// Which harness: `pi`, `claude`, `codex`, `antigravity`, `copilot`, or another one that speaks ACP.
@@ -158,12 +158,20 @@ impl Text {
     }
 }
 
+/// Unseen characters go, and white space and control characters are one space.
+fn one_line(text: &str) -> String {
+    let spaced: String = text.chars().map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl Line {
-    /// What another program or machine calls something, made to fit: unseen characters go, white space and
-    /// control characters are one space, and a long one is cut with an ellipsis.
+    /// What somebody wrote, as one line. One that is a line already stays as it is, and nothing is cut: too long is refused.
+    pub fn of(text: &str) -> Result<Self, BadText> {
+        Self::new(if text.chars().any(unseen) { one_line(text) } else { text.into() })
+    }
+    /// What another program or machine calls something, made to fit: one line, and a long one is cut with an ellipsis.
     pub fn cleaned(text: &str) -> Self {
-        let spaced: String = text.chars().map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
-        let mut words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut words = one_line(text);
         if let Some((cut, _)) = words.char_indices().nth(LINE_CHARS_MAX) {
             let (before, _) = words[..cut].char_indices().next_back().expect("the limit isn't 0");
             words.truncate(before);
@@ -297,6 +305,9 @@ mod tests {
         }
         assert_eq!(Line::cleaned("  Fix\n\tthe\u{202e}  build \u{1b}[0m").as_str(), "Fix the build [0m");
         assert_eq!(Line::cleaned("a\u{7}b\u{200b}c").as_str(), "a bc");
+        // What was written for it is never cut, and stays as it is if it fits.
+        assert_eq!((Line::of("one\n two\u{200b}").unwrap().as_str(), Line::of(" a  b ").unwrap().as_str()), ("one two", " a  b "));
+        assert!(Line::of(&"a".repeat(LINE_CHARS_MAX)).is_ok() && Line::of(&"a\n".repeat(LINE_CHARS_MAX)).is_err());
     }
 
     #[test]

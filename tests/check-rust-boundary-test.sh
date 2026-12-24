@@ -69,6 +69,8 @@ docs/mod.rs@// crate::sessions, cx.model.sessions /* " */@
 docs/mod.rs@const SAID: &str = "\"crate::sessions"; const RAW: &str = r#"crate::activity"#; const MARK: char = '"'; fn f<'a>(_: &'a str) {}@
 docs/mod.rs@#[cfg(test)] mod tests { use crate::sessions; fn f(cx: &Cx<'_>) { cx.model.activity.post() } }@
 docs/mod.rs@#[cfg(test)] pub(crate) fn f() -> [u8; 2] { crate::sessions::two() }@
+docs/mod.rs@#[cfg(any(test, feature = "sim"))] pub(crate) mod tests { use crate::sessions; }@
+docs/mod.rs@#[cfg(any(test, feature = "web"))] mod more { use crate::sessions; }@domains: docs uses sessions
 docs/mod.rs@fn f(view: &View) { let sessions = view.sessions.len(); activity::seen(sessions, view.activity) }@
 docs/mod.rs@use deckhand_protocol::{activity::Exit, view::sessions, news::News::Sessions};@
 docs/mod.rs@pub enum News { Sessions } fn f() { News::Sessions; }@

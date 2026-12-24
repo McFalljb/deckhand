@@ -67,6 +67,9 @@ fn whoever_isnt_here_is_told_no_folders() {
     let agent = an_agent();
     let told = |who| (see(who).here(1), see(who).only_here(1).map(|it| *it.get()));
     assert_eq!([&here, &agent, &there].map(told), [(Some(1), Some(1)), (Some(1), None), (None, None)]);
+    // Nor by a refusal with a setting that only a later build knows.
+    let later: Refusal = serde_json::from_str(r#"{"code":"not_permitted","message":"/srv/e.md is locked","lift":{"setting":7}}"#).unwrap();
+    assert_eq!(see(&there).refusal(later).message(), "e.md is locked");
     let root = handle.as_str().strip_suffix("/src/b.md").unwrap();
     for no in ["/home/ada/work/src/b.md".into(), "~/work/src/b.md".into(), format!("{root}/../private.md"), format!("@{}/a", "0".repeat(32)), "src/b.md".into()] {
         assert_eq!(see(&there).place(&no.parse().unwrap(), None).map_err(|refusal| refusal.code()), Err(ErrorCode::NotFound), "{no}");

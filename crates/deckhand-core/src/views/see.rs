@@ -108,8 +108,8 @@ impl See<'_> {
         if !self.is_elsewhere() || refusal.lift().is_some() {
             return refusal;
         }
-        let said = Refusal::new(refusal.code(), self.text(refusal.message()));
-        refusal.detail().cloned().into_iter().fold(said, Refusal::with)
+        let said = self.text(refusal.message());
+        refusal.in_words(said)
     }
     /// What the reader named: a path here, or what they were given in place of one. `base`: the folder of their session,
     /// for a path that begins nowhere.

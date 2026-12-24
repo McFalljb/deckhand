@@ -757,6 +757,22 @@
       ],
       "type": "object"
     },
+    "Again": {
+      "description": "The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same\nnumber twice: none.) The client takes `after` as its own, whatever it is. If it is more than the `received` of its\nhello, the ones between are gone: it asks what became of those requests. If it is less, the core counts anew, and all\nthat comes now is new. What comes again names its streams, and they don't come a second time. Every answer after `up_to`\nis a new one, and brings them. (All of it: `message`, 4.)",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/Count"
+        },
+        "up_to": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "after",
+        "up_to"
+      ],
+      "type": "object"
+    },
     "AgentAccountAdd": {
       "additionalProperties": false,
       "properties": {
@@ -3634,7 +3650,7 @@
       "type": "object"
     },
     "AskedToConfirm": {
-      "description": "Whoever has the token may accept. It is there only for a client that may.",
+      "description": "What its reader may answer: whoever has the token may say yes, and it is there only for them. `may_cancel`: they may\nsay no. Neither: it is the user's to answer, somewhere else.",
       "properties": {
         "command": {
           "$ref": "#/$defs/OrNew"
@@ -3648,6 +3664,9 @@
               "type": "null"
             }
           ]
+        },
+        "may_cancel": {
+          "type": "boolean"
         },
         "summary": {
           "$ref": "#/$defs/Text"
@@ -3665,7 +3684,8 @@
       },
       "required": [
         "command",
-        "summary"
+        "summary",
+        "may_cancel"
       ],
       "type": "object"
     },
@@ -6563,6 +6583,10 @@
         }
       ]
     },
+    "ClientId": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    },
     "ClientMessage": {
       "description": "What a client sends once its hello was accepted.",
       "oneOf": [
@@ -6852,7 +6876,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Every answer up to this serial arrived, and needn't be kept.",
+          "description": "Every answer up to this serial arrived, none is missing, and they needn't be kept.",
           "properties": {
             "serial": {
               "$ref": "#/$defs/Count"
@@ -6944,6 +6968,23 @@
           "type": "object"
         }
       ]
+    },
+    "ClientRun": {
+      "additionalProperties": false,
+      "description": "Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ClientId"
+        },
+        "received": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "id",
+        "received"
+      ],
+      "type": "object"
     },
     "ClientView": {
       "properties": {
@@ -24310,7 +24351,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "`version`: of the client's own program; a development build has none.",
+          "description": "`version`: of the client's own program; a development build has none. `run`: from everybody who sends commands, on\nthe first link and on each later one. A link without it can send none.",
           "properties": {
             "client": {
               "$ref": "#/$defs/Client"
@@ -24318,10 +24359,10 @@
             "protocol": {
               "$ref": "#/$defs/Protocol"
             },
-            "resume": {
+            "run": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Resume"
+                  "$ref": "#/$defs/ClientRun"
                 },
                 {
                   "type": "null"
@@ -29858,7 +29899,7 @@
       "type": "object"
     },
     "NeedsConfirmation": {
-      "description": "The user has to agree first. A client that may ask them has the token, and sends `confirm.accept`\nwith it. Then, or when they don't, `finished` follows.",
+      "description": "The user has to agree first. A client that may ask them has the token, and sends `confirm.accept`\nwith it. Then, or when they don't, `finished` follows. `may_cancel`: whether this client may say no, as in\n`view::AskedToConfirm`.",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
@@ -29872,6 +29913,9 @@
               "type": "null"
             }
           ]
+        },
+        "may_cancel": {
+          "type": "boolean"
         },
         "summary": {
           "$ref": "#/$defs/Text"
@@ -29889,7 +29933,8 @@
       },
       "required": [
         "ask",
-        "summary"
+        "summary",
+        "may_cancel"
       ],
       "type": "object"
     },
@@ -35893,7 +35938,7 @@
       "type": "object"
     },
     "Refusal": {
-      "description": "A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift\ncan't be made without naming it, and no other can name one. Whoever reads one always gets the code and the\nsentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail\nis cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.",
+      "description": "A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift can't be made without\nnaming it, and no other can name one. Only somebody who may not hear more is told such a code by itself (`only_code`).\nWhoever reads one always gets the code and the sentence: a setting or a detail of a later build is left out. It is never\nlarge: a longer sentence or detail is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.",
       "properties": {
         "code": {
           "$ref": "#/$defs/ErrorCode"
@@ -35929,7 +35974,7 @@
       "type": "object"
     },
     "Refused": {
-      "description": "Why not. The link closes after it.",
+      "description": "Why the core ends this link: the last message on it, instead of a welcome or at any time later.",
       "properties": {
         "protocol": {
           "$ref": "#/$defs/Protocol"
@@ -42014,23 +42059,6 @@
         "serial",
         "needs",
         "result"
-      ],
-      "type": "object"
-    },
-    "Resume": {
-      "additionalProperties": false,
-      "description": "A link that was lost, taken up again. `run`: the client's own part of its request ids. `received`: the\nserial of the last answer it has.",
-      "properties": {
-        "received": {
-          "$ref": "#/$defs/Count"
-        },
-        "run": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "run",
-        "received"
       ],
       "type": "object"
     },
@@ -49203,7 +49231,7 @@
       "type": "object"
     },
     "ViewRev": {
-      "description": "Which state a view shows: the core's run, and a number that goes up with each change sent on this link.\nA result names the one it needs, and nobody is given the result before they have it.\n`epoch` goes up with every start of the core. (It is first, since it counts first.)",
+      "description": "Which state a view shows: the core's run, and a number that goes up with each change sent on this link.\nA result names the one it needs, and nobody is given the result before they have it.\n`epoch` goes up with every start of the core, but for one case: `message`, 9. (It is first, since it counts first.)",
       "properties": {
         "epoch": {
           "$ref": "#/$defs/Serial"
@@ -50367,12 +50395,12 @@
       "type": "object"
     },
     "Welcome": {
-      "description": "The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a\nresumed link gets again what came after that serial. `door`: for the program of an app tab, once its window has\nsaid it.",
+      "description": "The core knows who this is. `store_epoch`: what every request id of this link begins with. `commands`: those that\nthis caller can do something with, as of now. `again`: the core knows this run, and has answers for it. Without it,\nit has none, and the next answer has the serial 1. `door`: for the program of an app tab, once its window has said\nit.",
       "properties": {
-        "answers_from": {
+        "again": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Count"
+              "$ref": "#/$defs/Again"
             },
             {
               "type": "null"

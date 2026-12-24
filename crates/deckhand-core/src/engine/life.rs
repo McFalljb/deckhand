@@ -19,7 +19,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AskId, RequestId},
     message::{CallWhat, Final},
-    number::{Count, Serial},
+    number::Count,
 };
 
 use super::{
@@ -162,10 +162,11 @@ pub(super) struct Life {
 
 // ---- requests
 impl Life {
-    /// No two runs of the core give a call the same number, so an answer to the run before isn't taken for one to this run. (A run
-    /// has at least the milliseconds of its start for its number, and begins fewer than a thousand things in each.)
-    pub fn of(run: Serial) -> Self {
-        Self { last: (run.get() << 10) & (Count::MAX.get() >> 1), ..Self::default() }
+    /// It counts from anywhere, by random bits. So no two runs of the core give a call the same number, and an answer to the run
+    /// before isn't taken for one to this run, whatever became of the clock and the store.
+    pub fn of(random: [u8; 32]) -> Self {
+        let from = u64::from_be_bytes(random[..8].try_into().expect("eight bytes"));
+        Self { last: from & (Count::MAX.get() >> 1), ..Self::default() }
     }
     /// It is done at once, before what stands in the line.
     pub fn let_in(&mut self, asked: Asked) {

@@ -217,7 +217,7 @@ impl Core {
 
     fn first_units(&mut self, may_lack: bool) -> Ran {
         self.news(None, |cx| begin_run(cx, may_lack))?;
-        (self.life, self.events) = (Life::of(self.run()), Events::of(self.run()));
+        (self.life, self.events) = (Life::of(self.io.random()), Events::of(self.run()));
         for start in tables::STARTS {
             self.news(None, start)?;
         }

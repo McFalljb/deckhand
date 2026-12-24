@@ -184,7 +184,13 @@ mod tests {
         let title = deckhand_protocol::text::Line::cleaned(&"x".repeat(500));
         for seq in 1..=(WAIT_MAX as u64) {
             events.bytes += 8 << 10; // (as if each had an output beside it)
-            let what = Happened::NoticePosted(deckhand_protocol::message::NoticePosted { kind: deckhand_protocol::command::desk::NoticeKind::Job, title: title.clone(), summary: None, session: None, tab: None });
+            let what = Happened::NoticePosted(deckhand_protocol::message::NoticePosted {
+                kind: deckhand_protocol::command::desk::NoticeKind::Job,
+                title: title.clone(),
+                summary: None,
+                session: None,
+                tab: None,
+            });
             events.came(Event { what, ..event(1, seq) });
         }
         assert!(events.is_behind && events.waits.len() < WAIT_MAX / 2, "{}", events.waits.len());

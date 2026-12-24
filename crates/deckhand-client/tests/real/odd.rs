@@ -298,7 +298,8 @@ fn a_reply_of_many_megabytes_is_looked_at_once() {
         let mut peer = next();
         peer.welcomes(script());
         let asked = peer.hears().unwrap();
-        let message = json!({ "type": "result", "id": asked["id"], "serial": 1, "needs": { "epoch": "1", "rev": 1 }, "result": { "state": "final", "answer": { "end": "ok", "reply": { "x": its } } } }).to_string();
+        let result = json!({ "state": "final", "answer": { "end": "ok", "reply": { "x": its } } });
+        let message = json!({ "type": "result", "id": asked["id"], "serial": 1, "needs": { "epoch": "1", "rev": 1 }, "result": result }).to_string();
         let mut bytes = vec![];
         Frame::Message(message.as_bytes()).write(&mut bytes);
         bytes.chunks(4 << 10).for_each(|piece| peer.link.write_all(piece).unwrap());

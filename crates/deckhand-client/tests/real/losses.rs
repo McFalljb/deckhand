@@ -83,7 +83,8 @@ fn a_link_that_was_lost_long_ago_costs_nobody_an_answer() {
     let mut core = Core::new();
     let mut client = core.client();
     core.plans(CLOSE, done());
-    for (tab, line) in [(1, json!({ "do": "restart", "keeps_store": true })), (2, json!({ "do": "cuts" })), (3, json!({ "do": "end_link", "link": 3, "why": { "code": "queue_full", "message": "x" } }))] {
+    let ended = json!({ "do": "end_link", "link": 3, "why": { "code": "queue_full", "message": "x" } });
+    for (tab, line) in [(1, json!({ "do": "restart", "keeps_store": true })), (2, json!({ "do": "cuts" })), (3, ended)] {
         core.does(line);
         assert!(is_done(&client.call(close(tab), soon())), "{tab}");
     }
@@ -127,10 +128,9 @@ fn a_question_outlives_its_link() {
 /// What each of its codes means for whoever is told (`message`, promise 6).
 #[test]
 fn a_core_that_ends_the_link_says_what_to_do_then() {
-    // `None`: come back. Else nobody comes back, and this is all that is said from now on.
-    let stops = |code: &'static str| (code, Some(Fate::Unknown));
-    let all = [stops("switched_off"), stops("unknown_token"), stops("not_accepting"), stops("client_outdated"), stops("core_outdated"), stops("not_deckhand"), stops("bad_message"), stops("hello_first"), stops("too_large")];
-    for (code, fate) in all.into_iter().chain([("queue_full", None), ("too_many_links", None), ("timeout", None), ("internal", None)]) {
+    let stops = ["switched_off", "unknown_token", "not_accepting", "client_outdated", "core_outdated", "not_deckhand", "bad_message", "hello_first", "too_large"];
+    let comes_back = ["queue_full", "too_many_links", "timeout", "internal"];
+    for (code, comes_back) in stops.iter().map(|code| (code, false)).chain(comes_back.iter().map(|code| (code, true))) {
         let mut core = Core::new();
         let mut client = core.client();
         core.plans(CLOSE, later());
@@ -140,15 +140,15 @@ fn a_core_that_ends_the_link_says_what_to_do_then() {
             core.does(json!({ "do": "end_link", "link": 1, "why": { "code": code, "message": "It is so." } }));
             core.does(json!({ "do": "finish", "request": request, "does": { "then": done() } }));
             let answer = waits.join().unwrap();
-            match fate {
-                None => assert!(is_done(&answer), "{code}: {answer:?}"),
-                Some(fate) => assert!(matches!(&answer, Err(it) if it.fate == fate && it.why.to_string() == "It is so."), "{code}: {answer:?}"),
-            }
+            let is_told = matches!(&answer, Err(it) if it.fate == Fate::Unknown && it.why.to_string() == "It is so.");
+            assert!(if comes_back { is_done(&answer) } else { is_told }, "{code}: {answer:?}");
         });
+        // Nobody who isn't let in any more comes again, and this is all that is said from now on.
         core.plans(CLOSE, done());
         let next = client.call(close(2), soon());
-        assert_eq!((is_done(&next), links(&mut core)), if fate.is_none() { (true, 2) } else { (false, 1) }, "{code}");
-        assert!(is_done(&next) || matches!(&next, Err(it) if it.fate == Fate::NotRun && matches!(&it.why, Why::Refused(why) if why.message() == "It is so.")), "{code}: {next:?}");
+        let is_told = matches!(&next, Err(it) if it.fate == Fate::NotRun && matches!(&it.why, Why::Refused(why) if why.message() == "It is so."));
+        assert!(if comes_back { is_done(&next) } else { is_told }, "{code}: {next:?}");
+        assert_eq!(links(&mut core), 1 + usize::from(comes_back), "{code}");
     }
 }
 

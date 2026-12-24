@@ -151,7 +151,10 @@ fn each_ends_once_and_nothing_is_done_twice() {
             let count = |all: &[String]| all.iter().filter(|tab| **tab == format!("tab_{n}")).count();
             match judge(step, ended, count(&sent), count(&ran)) {
                 Ok(what) => *seen.borrow_mut().entry(what).or_default() += 1,
-                Err(why) => return Err(TestCaseError::fail(format!("command {n}: {why}\n{ended:?}\n{:#?}", core.said.iter().map(|it| it.to_string().chars().take(300).collect::<String>()).collect::<Vec<_>>()))),
+                Err(why) => {
+                    let said: Vec<_> = core.said.iter().map(|it| it.to_string().chars().take(300).collect::<String>()).collect();
+                    return Err(TestCaseError::fail(format!("command {n}: {why}\n{ended:?}\n{said:#?}")));
+                }
             }
         }
         Ok(())

@@ -1,5 +1,5 @@
 # Claude-only sessions, run 3 (tests/scripts/claude-sessions.sh): no Claude Code anywhere. The
-# restored Claude session does not start (its tab says why); the picker omits Claude;
+# restored Claude session does not start (its tab says why); New session… says it is missing;
 # the row still lists; pi works as ever.
 wait 1500
 assert_state claude_installed false
@@ -7,30 +7,22 @@ assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
 waitstate 5000 open_sessions.0.tabs.0.status exited
 assert_screen Claude Code is not installed
-assert_rows sessions Parser design,Tidy the README
-wait 300
+eventually
+assert_node sessions/"Parser design*" Parser design|proj
+assert_drawn Claude Code isn't installed (or not on your login PATH)
 shot claude-sessions/missing-restored
-# the menus have no Claude rows (a one-harness user sees only pi's: New session with flags…)
-clicknode open:projects
+# its project offers the agents there are: pi alone
+clicknode "Projects, 1"
 eventually
-rclicknode row:*/project:$project
+assert_node projects-start-pi pi
+assert_no_node projects-start-claude
+shot claude-sessions/missing-project
+# New session… says that it is missing, and a click there chooses nothing: pi is what starts
+clicknode projects-new
 eventually
-assert_node project_menu Pin|New session|New session with flags…|New job for this project…|Rename…|Sessions by recent activity|Sessions by name|Sessions by created|Sessions by attention|Reveal in Finder|Copy path|Hide
-shot claude-sessions/missing-menu
-key escape
-wait 300
-# The picker excludes the missing harness. Start with pi instead.
-clicknode launch/modes/options
-eventually
-assert_state focus.id picker
-assert_node launch/actions/start Start pi in proj
-assert_node options/flags_toggle Extra flags
-assert_no_node harnesses/harness:claude
-assert_state open_sessions.# 1
-clicknode harnesses/harness:pi
-eventually
-assert_no_node options/missing
-clicknode launch/actions/start
+assert_node form-body/"Claude Code" Claude Code|Missing
+assert_node form-submit Start pi
+clicknode form-submit
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.agent pi
@@ -43,13 +35,11 @@ assert_state open_sessions.0.agent claude
 # a closed Claude row: the same message, no session
 ui_command {"type":"close_session","session":$session}
 assert_result ok true
-wait 300
-clicknode open:projects
 eventually
-assert_state focus.id picker
-assert_node resume:5e551011-1111-4222-8333-444455556666/copy/title Parser design
+assert_state open_sessions.# 0
 toast_clear
-clicknode resume:5e551011-1111-4222-8333-444455556666
+clicknode "Projects, 1"
+clicknode projects-detail/"Resume Parser design*"
 eventually
 assert_toast Claude Code is not installed
 assert_state open_sessions.# 0

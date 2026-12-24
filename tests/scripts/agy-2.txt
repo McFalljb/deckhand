@@ -3,7 +3,7 @@
 # starts again at once (a new conversation: Deckhand knows no id yet). The Antigravity-only session
 # of run 1 is not saved (no conversation id).
 wait 1500
-window_active on
+window front
 assert_state open_sessions.# 1
 assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.harness agy

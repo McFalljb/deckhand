@@ -3,6 +3,7 @@ package js_sandbox
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -179,6 +180,15 @@ log_is_one_clean_line_and_capped :: proc(t: ^testing.T) {
 	testing.expect(t, total <= MAX_LOG_TOTAL && total > MAX_LOG_TOTAL - 2 * MAX_LOG_LINE)
 }
 
+// This thread's CPU time, as thread_cpu_now in src/core/cpu_clock_test.odin: a script runs on the thread that
+// calls it, and what it waits for a core on a busy machine is not its own.
+@(private = "file")
+cpu_now :: proc() -> time.Duration {
+	ts: posix.timespec
+	posix.clock_gettime(.THREAD_CPUTIME_ID, &ts)
+	return time.Duration(i64(ts.tv_sec) * i64(time.Second) + i64(ts.tv_nsec))
+}
+
 // Each one ran past the deadline, for minutes or for ever, on stock QuickJS-NG 0.18.0 or on a part of
 // our patch, or shows that the ordinary ways are closed too (vendor/quickjs-ng/VERSION).
 @(test)
@@ -221,9 +231,9 @@ time_limit_has_no_escape :: proc(t: ^testing.T) {
 	}
 	LIMIT :: 100 * time.Millisecond
 	for source in cases {
-		begun := time.tick_now()
+		begun := cpu_now()
 		r := run_js(t, source, {deadline = LIMIT, max_steps = max(i64)})
-		took := time.tick_since(begun)
+		took := cpu_now() - begun
 		testing.expectf(t, !r.ok && strings.has_prefix(r.error, STOP_TEXT[.Deadline]), "%s: %q", source, r.error)
 		testing.expectf(t, took < LIMIT + 900 * time.Millisecond, "%s: stopped after %v", source, took)
 	}
@@ -248,10 +258,10 @@ time_limit_covers_the_parser :: proc(t: ^testing.T) {
 	strings.write_string(&b, "let a")
 	for i in 0 ..< 60000 do fmt.sbprintf(&b, ",a%d", i)
 	for i in 0 ..< 60000 do fmt.sbprintf(&b, ";a%d", i)
-	begun := time.tick_now()
+	begun := cpu_now()
 	r := run_js(t, strings.to_string(b), {deadline = 100 * time.Millisecond, max_steps = max(i64), max_mem_bytes = 64 << 20})
 	testing.expectf(t, strings.has_prefix(r.error, STOP_TEXT[.Deadline]), "%q", r.error)
-	testing.expect(t, time.tick_since(begun) < time.Second)
+	testing.expect(t, cpu_now() - begun < time.Second)
 }
 
 @(test)

@@ -2,7 +2,7 @@
 # its tab starts again on its conversation (codex resume <id>, its hooks trusted again); closed, its
 # row (marked Codex) resumes it.
 wait 1500
-window_active on
+window front
 assert_state open_sessions.# 1
 assert_state open_sessions.0.tabs.0.harness codex
 assert_state open_sessions.0.claude_session_id 01a1d0d6-5353-7ff3-9308-ff91070ad530
@@ -23,14 +23,12 @@ ui_command {"type":"close_session","session":$session}
 ui_command {"type":"close_session","session":$session,"confirm":"$token"}
 eventually
 assert_state open_sessions.# 0
-assert_rows sessions tidy the README,Untitled session · 2026-10-30 10:00
-clicknode open:projects
+clicknode "Projects, 1"
 eventually
-assert_state focus.id picker
-assert_node resume:01a1d0d6-5353-7ff3-9308-ff91070ad530/copy/title tidy the README
-assert_node resume:01a1d0d6-5353-7ff3-9308-ff91070ad530/copy/secondary Codex · Resume
+assert_state focus.id picker:projects
+assert_drawn tidy the README
 shot codex/row
-clicknode resume:01a1d0d6-5353-7ff3-9308-ff91070ad530
+clicknode projects-detail/"Resume tidy the README, Codex"
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.claude_session_id 01a1d0d6-5353-7ff3-9308-ff91070ad530

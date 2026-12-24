@@ -258,10 +258,10 @@ export class Explorer {
     const by = steps[extend ? key.slice(6) : key];
     if (by !== undefined) this.step(Number.isFinite(by) ? by : Math.sign(by) * this.rows().length, extend);
     else if (key === "left") {
-      if (row?.expanded) void this.tree.expand(row.path, false);
+      if (row?.expanded) void this.unfold(row, false);
       else if (row && folderOf(row.path) !== this.root) this.choose(folderOf(row.path));
     } else if (key === "right") {
-      if (row?.dir && !row.expanded) void this.tree.expand(row.path, true);
+      if (row?.dir && !row.expanded) void this.unfold(row, true);
       else if (row?.expanded) this.step(1, false);
     } else if (key === "enter" || key === "cmd-down") void this.open(row, true);
     else if (key === "space") void this.open(row, false);
@@ -301,9 +301,19 @@ export class Explorer {
   /** `keep`: it stays open, and has the keyboard. Else it is a look at it, and the tree keeps the keyboard. */
   async open(file, keep) {
     if (!file) return;
-    if (file.dir) return this.tree.expand(file.path, !file.expanded);
-    const { ok } = await this.ide.send({ type: "open_file", path: file.path, ...(!keep && { preview: true }) });
+    if (file.dir) return this.unfold(file, !file.expanded);
+    // the core has a tab only once its file is read: before that, the second of two clicks would open it again
+    if (keep) await this.looking;
+    const own = this.ide.send({ type: "open_file", path: file.path, ...(!keep && { preview: true }) });
+    if (!keep) this.looking = own;
+    const { ok } = await own;
     if (ok && keep) this.list.leave();
+  }
+
+  /** A folder that stays shut says why. */
+  async unfold({ path, name }, expanded) {
+    const why = await this.tree.expand(path, expanded);
+    if (why) toast(`${name}: ${why}`, "warning");
   }
 
   /** In the pane beside, or in a new one. */

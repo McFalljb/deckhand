@@ -65,7 +65,8 @@ tempfile = "3"
 # - gpui-fast-macos: menu bar: disabled items stay disabled, set_menus frees the actions it replaces,
 #   and "enter" is a key equivalent. Notifications: an action that takes text, and threads.
 # - gpui-fast & gpui-pre-macros: Rust 1.98.1 compat (drop once devbox pins rustc >= 1.99); gpui-fast's
-#   HeadlessAppContext can also simulate a visibility change and a display's refresh rate (tests), and
+#   HeadlessAppContext can also simulate a visibility change and a display's refresh rate (tests), a scene's
+#   window can be as if it had the keyboard (simulate_activation), and
 #   its SystemNotification has the text field and the thread that gpui-fast-macos shows.
 # - tree-sitter: syntax errors take little memory; the core's copy (vendor/tree-sitter/VERSIONS says when it can go).
 # - gpui-fast, gpui-fast-apple & gpui-fast-macos: `image` with the formats the window shows, and `test-support`

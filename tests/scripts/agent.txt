@@ -41,29 +41,28 @@ assert_screen id: demo-1
 assert_screen title: Fix the demo build
 assert_screen project: demo
 shot agent/send-to-atlas
-# Atlas top bar & tab bar: no Model button in tab bar; palette opens pi's selector in Atlas's terminal
+# Atlas's own bar has Inspect UI, and its session's actions can restart it
 eventually
-assert_no_node tab_bar/model_picker
-assert_node header/inspect_ui Inspect UI · point at an element or region
-assert_node tab_bar/sections/list/restart Restart Atlas
+assert_node inspect-ui Inspect UI
+clicknode session-menu
+eventually
+assert_node palette-results/restart Restart session
+key escape
+eventually
+assert_no_node overlay-0/*
 # the palette opens pi's model selector (its title is the setting's, "Atlas's model…", since #124)
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused overlay-0/*
 type atlas model
 eventually
-assert_palette 0 action:agent_model
+assert_node palette-results/* 0 Atlas's model…
 key enter
-# The palette can still cover the terminal after core focus has cleared.
-# Check the actual dismissal before clicking through to Atlas.
 eventually
-assert_no_node deckhand.palette/query
+assert_no_node overlay-0/*
 waitfor [model selector] 5000
 assert_state focus.id <missing>
 shot agent/model-selector
-clickid terminal
-eventually
-assert_state focus.id <missing>
 # a run that ends while the drawer is shut: unread, read on opening
 type go
 key enter
@@ -92,27 +91,30 @@ assert_state agent.needs_user false
 assert_screen answered: main
 # toggle the right sidebar on Atlas (⌥⌘B)
 key b cmd alt
-wait 200
+eventually
+assert_state layout.right_open false
 shot agent/inspector-hidden
 key b cmd alt
-wait 200
+eventually
+assert_state layout.right_open true
 # the Settings page's Atlas & jobs: the prompt file, the model
 key comma cmd
-wait 300
-clicknode rail/section:atlas
+clicknode list/"Atlas & Jobs"
 eventually
-assert_drawn ATLAS.md
-assert_drawn Atlas's model
+assert_drawn ATLAS.md: what Atlas is told at each start.
+assert_node atlas-prompt-edit Edit Atlas's prompt
+assert_drawn opencode-go/deepseek-v4.1-flash
 shot agent/settings-group
 key escape
-wait 300
+eventually
+assert_state focus.id <missing>
 # the palette's "edit prompt": opens ATLAS.md as an editor tab inside Atlas
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused overlay-0/*
 type edit prompt
 eventually
-assert_palette 0 action:agent_prompt
+assert_node palette-results/* 0 Atlas: edit prompt|ATLAS.md
 key enter
 eventually
 # Atlas now pins four tabs, so the first dynamic tab is number five.

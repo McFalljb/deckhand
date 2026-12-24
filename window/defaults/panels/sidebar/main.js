@@ -105,8 +105,7 @@ export default class Sidebar extends View {
     this.expanded = new Set(); // projects, by id
     this.git = new Map(); // the checkouts of a project that was looked at, by its id
     this.limit = PAGE;
-    /** By project: with other machines they are until it is said, and without they are not. @type {boolean | null} */
-    this.grouped = null;
+    this.grouped = false; // by project
     this.dense = false;
     /** What Enter in the search does. @type {((cx?: any) => void) | null} */
     this.first = null;
@@ -196,7 +195,7 @@ export default class Sidebar extends View {
       enabled: machines_enabled,
       machines: linked,
       alone: linked.size === 0,
-      grouped: this.grouped ?? linked.size > 0,
+      grouped: this.grouped,
       host: host || "this Mac",
       branches: new Map(known.map((one) => [one.path, branchOf(one)])),
       may: (type) => allowed[type] !== false,
@@ -877,7 +876,7 @@ export default class Sidebar extends View {
       .child(
         Row.new()
           .spacing("xs")
-          .child(BrandMark.new())
+          .child(BrandMark.new().size("md"))
           .child(Text.new("Deckhand").weight("semibold").flex_1())
           .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
           .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))

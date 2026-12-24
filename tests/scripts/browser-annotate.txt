@@ -3,6 +3,7 @@
 # following scroll, a page JS cannot reach Deckhand's binding, navigation away and back.
 # Page coordinates are CSS px from the page's top-left (tests/web/annotate.html).
 wait 1500
+window key
 assert_state open_sessions.# 1
 web_open tests/web/annotate.html
 web_waitpaint 10000
@@ -13,21 +14,21 @@ assert_state open_sessions.0.tabs.1.markers.# 0
 # browse mode with no markers: a scroll sends Deckhand nothing
 web_js window.scrollTo(0, 50)
 wait 300
-annot_assert layouts 0
+web_assert said:layout 0
 web_js window.scrollTo(0, 0)
 # 1. Annotate (the bar's button): hovering outlines the element under the pointer
-clickid annot_toggle
+clicknode browser-annotate
 assert_state open_sessions.0.tabs.1.mode comment
 annot_move 100 40
 wait 300
-annot_assert hover yes
-annot_assert label button#save
+eventually
+assert_drawn button#save
 shot browser/annotate-hover
 # a click picks it: the comment bar opens with the keyboard; the page got no click
 web_click 100 40
-wait 400
+eventually
 assert_state focus.id comment_new
-annot_assert bar button "Save"
+eventually
 assert_drawn Comment on button "Save":
 shot browser/annotate-bar
 type Make this match Cancel
@@ -54,34 +55,38 @@ web_title clicks=0
 web_js document.title = window.probe
 web_title b=undefined p=element forged=0 cdp=false
 # the Runtime domain stays off (a bot check's tell; every console message would come through)
-annot_assert sent Runtime.enable 0
+web_assert sent:Runtime.enable 0
 web_js document.title = 'Annotate fixture'
 web_title Annotate fixture
 # 3. Esc leaves; ⇧⌘. comes back
-annot_key escape
+key escape
 assert_state open_sessions.0.tabs.1.mode browse
-annot_key cmd_shift_period
+key period cmd shift
 assert_state open_sessions.0.tabs.1.mode comment
 # 4. a second element, lower on the page
 web_click 100 450
 wait 400
-annot_assert bar div "A card"
+eventually
+assert_drawn Comment on div "A card"
 type The card
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 waitstate 3000 open_sessions.0.tabs.1.markers.1.where on
 assert_state open_sessions.0.tabs.1.markers.1.n 2
 assert_state open_sessions.0.tabs.1.markers.1.box 20,400 300x100
 assert_state open_sessions.0.tabs.1.markers.1.badge 20,400
 # 5. an area drag: what it covers is named; it keeps document coordinates
 annot_drag 400 30 600 120
-wait 400
+eventually
 assert_state focus.id comment_new
-annot_assert bar area 400,30 200×90
+eventually
+assert_drawn Comment on area 400,30 200×90
 shot browser/annotate-area
 type This corner
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 assert_state open_sessions.0.comments.# 3
 assert_state open_sessions.0.comments.2.what area at 400,30 200×90 covering "div#box2" on "Annotate fixture" ("file://$cwd/tests/web/annotate.html")
 assert_state open_sessions.0.tabs.1.markers.2.kind area
@@ -102,7 +107,7 @@ shot browser/annotate-scrolled
 web_js window.scrollTo(0, 0)
 waitstate 3000 open_sessions.0.tabs.1.markers.1.badge 20,400
 # 7. another page: the markers hide, the comments stay; back: they show again
-annot_key escape
+key escape
 web_js location.href = 'annotate2.html'
 web_title Second page 5000
 waitstate 5000 open_sessions.0.tabs.1.markers.0.where other_page
@@ -126,14 +131,14 @@ wait 300
 shot browser/annotate-back
 web_click 24 24
 eventually
-assert_focused comment_list_rows/comment:*/text
-assert_node comment_list_rows/comment:*/text Make this match Cancel
+assert_focused comment-field/*
+assert_drawn Make this match Cancel
 web_assert focused no
 key escape
 eventually
-assert_no_node comment_list_rows/comment:*/save
-assert_node comment_list_rows/comment:*/text Make this match Cancel
-clicknode comment_list_rows/comment:*/delete
+assert_no_node comment-save
+assert_drawn Make this match Cancel
+clicknode comment-delete-*
 eventually
 assert_state open_sessions.0.comments.# 2
 waitstate 3000 open_sessions.0.tabs.1.markers.# 2
@@ -145,60 +150,72 @@ wait 200
 web_js document.title = 'clicks=' + window.clicks
 web_title clicks=1
 # 10. a form's values never reach pi: a password shown as text, a one-time code, a textarea, a select
-annot_key cmd_shift_period
+key period cmd shift
 web_click 500 215
-wait 400
+eventually
+assert_state focus.id comment_new
 type pw
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 annot_assert what 3 [value hidden]
 annot_assert what 3 "Password"
 annot_assert what_not 3 hunter2
 web_click 500 255
-wait 400
+eventually
+assert_state focus.id comment_new
 type otp
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 annot_assert what 4 [value hidden]
 annot_assert what_not 4 482913
 web_click 500 300
-wait 400
+eventually
+assert_state focus.id comment_new
 type note
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 annot_assert what 5 [value hidden]
 annot_assert what_not 5 private
 web_click 500 345
-wait 400
+eventually
+assert_state focus.id comment_new
 type card
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 annot_assert what 6 [value hidden]
 annot_assert what_not 6 4111
 assert_state open_sessions.0.comments.# 6
 # 11. Esc right after a click: the late answer opens nothing
 web_click 100 40
-annot_key escape
+key escape
 wait 400
 assert_state open_sessions.0.tabs.1.mode browse
-annot_assert bar -
+assert_no_node browser-comment
 assert_state focus.id <missing>
 # 12. a click elsewhere while a comment is being typed keeps it
-annot_key cmd_shift_period
+key period cmd shift
 web_click 100 40
-wait 400
+eventually
+assert_state focus.id comment_new
 type keep me
 # Pick the upper box: the list of six pending comments shortens the page.
 web_click 450 75
 wait 400
-annot_assert bar button "Save"
+eventually
+assert_drawn Comment on button "Save"
 # the click took the keyboard from the field; the text is still there
 assert_state focus.id <missing>
-clickid annot_draft_box
+clicknode browser-comment/"Comment"
+eventually
 assert_state focus.id comment_new
 wait 100
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 assert_state open_sessions.0.comments.# 7
 assert_state open_sessions.0.comments.6.text keep me
 annot_assert what 7 button "Save"
@@ -207,19 +224,23 @@ annot_assert what 7 button "Save"
 web_js window.scrollTo(0, 400)
 wait 300
 web_click 30 190
-wait 400
+eventually
+assert_state focus.id comment_new
 type shadow
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 annot_assert what 8 [value hidden]
 annot_assert what_not 8 secret
 web_click 30 260
-wait 400
+eventually
+assert_state focus.id comment_new
 type css
 key enter
-wait 250
+eventually
+assert_state focus.id <missing>
 annot_assert what 9 [value hidden]
 annot_assert what_not 9 secret
 assert_state open_sessions.0.comments.# 9
-web_assert overwrites 0
+web_assert inflight_writes 0
 quit

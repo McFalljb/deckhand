@@ -1275,7 +1275,8 @@ describe("the notices", () => {
       expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Rename it"]);
       // the same again leaves what is typed; anything else of `ui` asks for nothing
       work.notices.text.set_value("Rename it to site");
-      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 1 }, ide_open: true });
+      expect(store.getState().ui.comment_ask).toBeFalsy(); // that it goes is what draws the list with the field
+      setUi({ ide_open: true });
       await settle();
       expect(took()).toEqual([]);
       setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 2 } });
@@ -1343,6 +1344,19 @@ describe("the notices", () => {
       await press("comment-save");
       expect(took()).toEqual(Array(2).fill({ type: "comment_edit", comment_id: 6, text: "Rename both" }));
       expect(has("comment-save")).toBe(false);
+    });
+
+    test("Esc leaves it as it was, and Command-Enter saves", async () => {
+      const key = (keystroke: string) => last(box("comment-field"), "on_key_down")({ keystroke }, { ...cx, stop_propagation() {} });
+      await press("comments-show");
+      await press("comment-edit-6");
+      work.notices.text.set_value("Rename both");
+      key("escape");
+      expect([has("comment-save"), took()]).toEqual([false, []]);
+      await press("comment-edit-6");
+      work.notices.text.set_value("Rename both");
+      key("cmd-enter");
+      expect(took()).toEqual([{ type: "comment_edit", comment_id: 6, text: "Rename both" }]);
     });
 
     test("an answer to one that was left does not close the one after it", async () => {

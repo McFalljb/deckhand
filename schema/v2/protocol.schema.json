@@ -1,6 +1,14 @@
 {
   "$comment": "Made by deckhand-gen from crates/deckhand-protocol. Don't edit.",
   "$defs": {
+    "AcceptToken": {
+      "$ref": "#/$defs/Secret",
+      "description": "What `confirm.accept` takes: whoever has it may say yes. Only somebody who `may_answer` is told it."
+    },
+    "AccountFolder": {
+      "$ref": "#/$defs/HostPath",
+      "description": "The folder an account of a harness is in. A browser, another machine and an agent are never told it."
+    },
     "AccountName": {
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "type": "string"
@@ -27,15 +35,44 @@
       "type": "object"
     },
     "AccountRow": {
+      "description": "`folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.",
       "properties": {
         "account": {
           "$ref": "#/$defs/AccountName"
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountFolder"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
         },
         "is_default": {
           "type": "boolean"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "models": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "problem": {
           "anyOf": [
@@ -263,8 +300,21 @@
       "type": "object"
     },
     "ActivityState": {
-      "description": "When several fit an agent, the first of `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,\n`WaitingOnBackground`, `Idle` is the one told.",
+      "description": "When several fit an agent, the first of `NotStarted`, `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,\n`WaitingOnBackground`, `Idle` is the one told.",
       "oneOf": [
+        {
+          "$ref": "#/$defs/NotStarted",
+          "properties": {
+            "state": {
+              "const": "not_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
         {
           "$ref": "#/$defs/Working",
           "properties": {
@@ -2480,6 +2530,7 @@
       "type": "object"
     },
     "AgentTab": {
+      "description": "`held_why`: what the texts in `held` wait for, and one that came now would.",
       "properties": {
         "action_items": {
           "items": {
@@ -2510,6 +2561,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "held_why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeldWhy"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "panels": {
@@ -2994,11 +3055,14 @@
           },
           "type": "array"
         },
-        "exit_code": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "inspected": {
@@ -3390,7 +3454,7 @@
         "token": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Secret"
+              "$ref": "#/$defs/AcceptToken"
             },
             {
               "type": "null"
@@ -3746,8 +3810,18 @@
       "type": "object"
     },
     "Banner": {
-      "description": "A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.",
+      "description": "A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.\n`files`: those whose change it is about.",
       "properties": {
+        "files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangedFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "kind": {
           "$ref": "#/$defs/BannerKind"
         },
@@ -4574,7 +4648,7 @@
     },
     "BrowserTab": {
       "additionalProperties": false,
-      "description": "The window says it of a page in `tab.report`, and the core everybody else.",
+      "description": "The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,\nwhile it does it.",
       "properties": {
         "agent": {
           "anyOf": [
@@ -4612,6 +4686,16 @@
           "type": [
             "boolean",
             "null"
+          ]
+        },
+        "doing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "downloads": {
@@ -5470,6 +5554,27 @@
       "required": [
         "path",
         "state"
+      ],
+      "type": "object"
+    },
+    "ChangedFiles": {
+      "description": "`more`: how many there are besides.",
+      "properties": {
+        "more": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "names": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "names",
+        "more"
       ],
       "type": "object"
     },
@@ -6841,7 +6946,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Choose where Deckhand keeps notes, chats, jobs or memory.",
+          "description": "Choose where Deckhand keeps notes, chats, jobs, memory or Atlas's instructions.",
           "properties": {
             "create": {
               "type": [
@@ -6853,7 +6958,14 @@
               "$ref": "#/$defs/FolderKind"
             },
             "path": {
-              "$ref": "#/$defs/HostPath"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HostPath"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": {
               "const": "folder.set",
@@ -6862,8 +6974,7 @@
           },
           "required": [
             "type",
-            "folder",
-            "path"
+            "folder"
           ],
           "type": "object"
         },
@@ -8355,7 +8466,7 @@
               "$ref": "#/$defs/AskId"
             },
             "token": {
-              "$ref": "#/$defs/Secret"
+              "$ref": "#/$defs/AcceptToken"
             },
             "type": {
               "const": "confirm.accept",
@@ -16781,7 +16892,7 @@
         },
         {
           "const": "folder.set",
-          "description": "Choose where Deckhand keeps notes, chats, jobs or memory.",
+          "description": "Choose where Deckhand keeps notes, chats, jobs, memory or Atlas's instructions.",
           "type": "string"
         },
         {
@@ -18873,13 +18984,31 @@
       "type": "object"
     },
     "CommentRow": {
-      "description": "`number`: as the user sees it. `source`: what it is on.",
+      "description": "`number`: as the user sees it. `source`: what it is on. `end_line`: the last of several lines. `hunk`: of the\nchange it is on.",
       "properties": {
         "comment": {
           "$ref": "#/$defs/CommentId"
         },
+        "end_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "has_crop": {
           "type": "boolean"
+        },
+        "hunk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "line": {
           "format": "uint32",
@@ -19060,7 +19189,7 @@
           "$ref": "#/$defs/AskId"
         },
         "token": {
-          "$ref": "#/$defs/Secret"
+          "$ref": "#/$defs/AcceptToken"
         }
       },
       "required": [
@@ -19174,6 +19303,9 @@
         "folder": {
           "$ref": "#/$defs/HostPath"
         },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
         "model": {
           "anyOf": [
             {
@@ -19203,6 +19335,7 @@
       },
       "required": [
         "conversation",
+        "harness",
         "title",
         "folder",
         "text"
@@ -19317,6 +19450,7 @@
       "type": "object"
     },
     "ConversationRow": {
+      "description": "`gone`: its file isn't there any more.",
       "properties": {
         "account": {
           "anyOf": [
@@ -19343,6 +19477,9 @@
               "type": "null"
             }
           ]
+        },
+        "gone": {
+          "type": "boolean"
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -19383,7 +19520,8 @@
         "title",
         "changed",
         "pinned",
-        "hidden"
+        "hidden",
+        "gone"
       ],
       "type": "object"
     },
@@ -21253,10 +21391,20 @@
       "type": "object"
     },
     "DockReply": {
-      "description": "`missing`: tools of its recipe that aren't here.",
+      "description": "`folder`: of a new one. `missing`: tools of its recipe that aren't here.",
       "properties": {
         "dock": {
           "$ref": "#/$defs/DockId"
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "missing": {
           "items": {
@@ -21459,6 +21607,7 @@
     },
     "DownloadRow": {
       "additionalProperties": false,
+      "description": "`path`: where it is saved. The core says it to the user here, and to an agent that may use the tab.",
       "properties": {
         "asks_first": {
           "type": [
@@ -21484,6 +21633,16 @@
         },
         "name": {
           "$ref": "#/$defs/Line"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "received": {
           "$ref": "#/$defs/Count"
@@ -21976,17 +22135,11 @@
       "type": "string"
     },
     "ExecStatusReply": {
+      "description": "`refusal`: why the program couldn't be started.",
       "properties": {
         "cancelled": {
           "type": [
             "boolean",
-            "null"
-          ]
-        },
-        "code": {
-          "format": "int32",
-          "type": [
-            "integer",
             "null"
           ]
         },
@@ -22003,11 +22156,24 @@
         "exec": {
           "$ref": "#/$defs/ExecId"
         },
-        "signal": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refusal"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "state": {
@@ -22044,6 +22210,38 @@
       ],
       "type": "object"
     },
+    "Exit": {
+      "description": "How a program ended, by what the system says of it: whether that was good or bad is for an `Outcome`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It was killed by this signal, and has no code.",
+          "properties": {
+            "signal": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "signal"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Exited": {
       "properties": {
         "outcome": {
@@ -22052,6 +22250,26 @@
       },
       "required": [
         "outcome"
+      ],
+      "type": "object"
+    },
+    "ExtensionRow": {
+      "description": "One of Deckhand's own for a harness, for `agent.extension`.",
+      "properties": {
+        "extension": {
+          "$ref": "#/$defs/Line"
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "harness",
+        "extension",
+        "on"
       ],
       "type": "object"
     },
@@ -22355,11 +22573,14 @@
           "additionalProperties": false,
           "description": "`file`: a subagent's own conversation.",
           "properties": {
-            "exit_code": {
-              "format": "int32",
-              "type": [
-                "integer",
-                "null"
+            "exit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Exit"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "fact": {
@@ -23492,17 +23713,39 @@
       ]
     },
     "FolderKind": {
-      "description": "The folders Deckhand keeps the user's things in.",
+      "description": "The folders Deckhand keeps the user's things in. `Atlas`: its instructions.",
       "enum": [
         "main",
         "chats",
         "jobs",
-        "memory"
+        "memory",
+        "atlas"
       ],
       "type": "string"
     },
+    "FolderRow": {
+      "description": "Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)",
+      "properties": {
+        "chosen": {
+          "type": "boolean"
+        },
+        "folder": {
+          "$ref": "#/$defs/FolderKind"
+        },
+        "path": {
+          "$ref": "#/$defs/FileArg"
+        }
+      },
+      "required": [
+        "folder",
+        "path",
+        "chosen"
+      ],
+      "type": "object"
+    },
     "FolderSet": {
       "additionalProperties": false,
+      "description": "Without `path`: where it is by itself again, in the main folder. There is no main folder then, if it was that.",
       "properties": {
         "create": {
           "type": [
@@ -23514,12 +23757,18 @@
           "$ref": "#/$defs/FolderKind"
         },
         "path": {
-          "$ref": "#/$defs/HostPath"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "folder",
-        "path"
+        "folder"
       ],
       "type": "object"
     },
@@ -24555,6 +24804,39 @@
       ],
       "type": "object"
     },
+    "HeldWhy": {
+      "description": "Why a text for an agent isn't given to it now.",
+      "oneOf": [
+        {
+          "enum": [
+            "not_running",
+            "starting",
+            "working"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "sending",
+          "description": "Another one is on its way.",
+          "type": "string"
+        },
+        {
+          "const": "waiting_for_user",
+          "description": "Its own screen asks the user something.",
+          "type": "string"
+        },
+        {
+          "const": "user_typing",
+          "description": "The user has begun to type there.",
+          "type": "string"
+        },
+        {
+          "const": "no_paste",
+          "description": "Its program takes no pasted text now.",
+          "type": "string"
+        }
+      ]
+    },
     "Help": {
       "additionalProperties": false,
       "properties": {
@@ -24724,6 +25006,26 @@
         "dismiss"
       ],
       "type": "string"
+    },
+    "InstallOffer": {
+      "description": "`update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/Line"
+        },
+        "runs_here": {
+          "type": "boolean"
+        },
+        "update": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "command",
+        "update",
+        "runs_here"
+      ],
+      "type": "object"
     },
     "InstructionLayer": {
       "properties": {
@@ -24943,6 +25245,7 @@
       "type": "object"
     },
     "InstructionRow": {
+      "description": "`warnings`: about what a harness gets in the end, the shared text included.",
       "properties": {
         "hash": {
           "$ref": "#/$defs/Sha256"
@@ -24974,6 +25277,12 @@
         },
         "tokens": {
           "$ref": "#/$defs/Count"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/InstructionWarning"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -24983,7 +25292,8 @@
         "text",
         "hash",
         "tokens",
-        "read_only"
+        "read_only",
+        "warnings"
       ],
       "type": "object"
     },
@@ -25018,6 +25328,25 @@
             "harness"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "InstructionWarning": {
+      "oneOf": [
+        {
+          "const": "cut_off",
+          "description": "It is too long, so its end never reaches the harness.",
+          "type": "string"
+        },
+        {
+          "const": "too_long",
+          "description": "Longer than what this harness is known to take.",
+          "type": "string"
+        },
+        {
+          "const": "said_twice",
+          "description": "The harness's own file isn't empty, and may say the same again.",
+          "type": "string"
         }
       ]
     },
@@ -25088,6 +25417,26 @@
     "InterruptTurn": {
       "type": "object"
     },
+    "JobAccess": {
+      "oneOf": [
+        {
+          "enum": [
+            "full"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "It changes nothing.",
+          "type": "string"
+        },
+        {
+          "const": "workspace",
+          "description": "Only in its folder. Not possible yet: `broken` says so.",
+          "type": "string"
+        }
+      ]
+    },
     "JobCreate": {
       "additionalProperties": false,
       "properties": {
@@ -25143,6 +25492,14 @@
         }
       },
       "type": "object"
+    },
+    "JobEnd": {
+      "enum": [
+        "finished",
+        "needs_user",
+        "failed"
+      ],
+      "type": "string"
     },
     "JobFinished": {
       "properties": {
@@ -25261,6 +25618,81 @@
         "which"
       ],
       "type": "object"
+    },
+    "JobNote": {
+      "description": "What its note says of a run, if it can be read. `run_seconds` and `run_turns`: the most it may take, if that isn't\nwhat `job.set_limits` says. `prompt`: of its first step that has one, on one line, at most 240 bytes and without\nsecrets. The steps themselves are in the note.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/JobAccess"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notify": {
+          "$ref": "#/$defs/JobNotify"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "run_turns": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "steps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "access",
+        "notify",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "JobNotify": {
+      "description": "When a run is told of outside the list of jobs.",
+      "oneOf": [
+        {
+          "enum": [
+            "always",
+            "never"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "attention",
+          "description": "When it needs the user, or failed.",
+          "type": "string"
+        }
+      ]
     },
     "JobOpen": {
       "additionalProperties": false,
@@ -25476,6 +25908,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobNote"
             },
             {
               "type": "null"
@@ -26058,6 +26500,7 @@
       "type": "object"
     },
     "LedgerRow": {
+      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -26080,6 +26523,16 @@
         },
         "change": {
           "$ref": "#/$defs/ChangeId"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "hash": {
           "anyOf": [
@@ -26983,9 +27436,20 @@
       "type": "object"
     },
     "MachineReply": {
+      "description": "`tab`: where SSH asks for a password, or something else that only the user can say.",
       "properties": {
         "machine": {
           "$ref": "#/$defs/MachineId"
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -27973,6 +28437,45 @@
       ],
       "type": "object"
     },
+    "ModelSum": {
+      "properties": {
+        "tokens": {
+          "$ref": "#/$defs/Count"
+        },
+        "usd": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tokens",
+        "usd"
+      ],
+      "type": "object"
+    },
+    "ModelUsage": {
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/Line"
+        },
+        "month": {
+          "$ref": "#/$defs/ModelSum"
+        },
+        "today": {
+          "$ref": "#/$defs/ModelSum"
+        },
+        "week": {
+          "$ref": "#/$defs/ModelSum"
+        }
+      },
+      "required": [
+        "model",
+        "today",
+        "week",
+        "month"
+      ],
+      "type": "object"
+    },
     "Modifier": {
       "enum": [
         "alt",
@@ -28120,6 +28623,7 @@
       "type": "object"
     },
     "NavigationView": {
+      "description": "`drawer`: Atlas's.",
       "properties": {
         "collapsed_panels": {
           "items": {
@@ -28129,6 +28633,14 @@
             "array",
             "null"
           ]
+        },
+        "drawer_pinned": {
+          "type": "boolean"
+        },
+        "drawer_width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "expanded": {
           "items": {
@@ -28250,6 +28762,8 @@
         "right_open",
         "left_width",
         "right_width",
+        "drawer_width",
+        "drawer_pinned",
         "sidebar",
         "folded",
         "sort"
@@ -28303,7 +28817,7 @@
         "token": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Secret"
+              "$ref": "#/$defs/AcceptToken"
             },
             {
               "type": "null"
@@ -28524,6 +29038,10 @@
       "type": "object"
     },
     "NoAnswer": {
+      "type": "object"
+    },
+    "NotStarted": {
+      "description": "Its tab is there again after a restart, and it starts when it is shown.",
       "type": "object"
     },
     "NoteId": {
@@ -28862,9 +29380,30 @@
       "type": "object"
     },
     "NoticeRow": {
+      "description": "`ended`: how the job did that it is about. `conversation`: to open it when its session isn't.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Wall"
+        },
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "job": {
           "anyOf": [
@@ -28948,6 +29487,21 @@
       ],
       "type": "object"
     },
+    "NoticeSound": {
+      "description": "One of macOS's own, by its name.",
+      "enum": [
+        "none",
+        "tink",
+        "glass",
+        "pop",
+        "ping",
+        "purr",
+        "hero",
+        "bottle",
+        "basso"
+      ],
+      "type": "string"
+    },
     "NoticesOf": {
       "oneOf": [
         {
@@ -28978,6 +29532,7 @@
     },
     "NotificationSettings": {
       "additionalProperties": false,
+      "description": "What is left out stays as it is.",
       "properties": {
         "dock_badge": {
           "type": [
@@ -29047,7 +29602,7 @@
       "type": "object"
     },
     "Notify": {
-      "description": "The system's notification, with its sound.",
+      "description": "A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the\nsystem. Otherwise only its sound is played.",
       "properties": {
         "body": {
           "$ref": "#/$defs/Line"
@@ -29062,8 +29617,11 @@
             }
           ]
         },
-        "sound": {
+        "shown": {
           "type": "boolean"
+        },
+        "sound": {
+          "$ref": "#/$defs/NoticeSound"
         },
         "tab": {
           "anyOf": [
@@ -29082,22 +29640,23 @@
       "required": [
         "title",
         "body",
+        "shown",
         "sound"
       ],
       "type": "object"
     },
     "NotifyBy": {
       "additionalProperties": false,
-      "description": "How one kind of notice reaches the user besides the bell.",
+      "description": "How one kind of notice reaches the user. `sound`: while Deckhand isn't in front, and with `system` as `always`\nalso when it is. (Of a job that finished only the bell tells: the rest is up to the job's own `notify`.)",
       "properties": {
         "bell": {
           "type": "boolean"
         },
         "sound": {
-          "type": "boolean"
+          "$ref": "#/$defs/NoticeSound"
         },
         "system": {
-          "type": "boolean"
+          "$ref": "#/$defs/NotifyWhen"
         }
       },
       "required": [
@@ -29106,6 +29665,23 @@
         "sound"
       ],
       "type": "object"
+    },
+    "NotifyWhen": {
+      "description": "When a notice is one of the system's, too.",
+      "oneOf": [
+        {
+          "enum": [
+            "never",
+            "always"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "background",
+          "description": "While Deckhand isn't in front.",
+          "type": "string"
+        }
+      ]
     },
     "OnDisk": {
       "description": "What is where the document's file should be.",
@@ -29253,6 +29829,22 @@
       "required": [
         "folder"
       ],
+      "type": "object"
+    },
+    "OpenedReply": {
+      "description": "`tab`: the one it opened, if it opened one.",
+      "properties": {
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "OrAll": {
@@ -30357,11 +30949,14 @@
             }
           ]
         },
-        "exit_code": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "folder": {
@@ -30903,6 +31498,49 @@
       ],
       "type": "object"
     },
+    "PluginAdds": {
+      "description": "What of Deckhand's a version adds to, as its manifest has it.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ManifestAction"
+          },
+          "type": "array"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/ManifestEvent"
+          },
+          "type": "array"
+        },
+        "link_handlers": {
+          "items": {
+            "$ref": "#/$defs/ManifestLinkHandler"
+          },
+          "type": "array"
+        },
+        "panes": {
+          "items": {
+            "$ref": "#/$defs/ManifestPane"
+          },
+          "type": "array"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/$defs/ServiceSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions",
+        "events",
+        "panes",
+        "link_handlers",
+        "services"
+      ],
+      "type": "object"
+    },
     "PluginAllowHideRows": {
       "additionalProperties": false,
       "properties": {
@@ -31183,6 +31821,21 @@
       },
       "required": [
         "which"
+      ],
+      "type": "object"
+    },
+    "PluginDisableReply": {
+      "description": "`warnings`: what of it couldn't be put away or written down. It is off either way.",
+      "properties": {
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "warnings"
       ],
       "type": "object"
     },
@@ -31560,6 +32213,7 @@
       "type": "object"
     },
     "PluginPromptAnswer": {
+      "description": "`accepted`: otherwise the user closed it. Whoever couldn't be asked is a refusal: `no_window`, `busy`, `timeout`.",
       "properties": {
         "accepted": {
           "type": "boolean"
@@ -31794,6 +32448,30 @@
       ],
       "type": "object"
     },
+    "PluginRevertReply": {
+      "description": "`went_back`: the version before is there again, and waits to be approved. Without one the plugin was only\nswitched off.",
+      "properties": {
+        "package": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "state": {
+          "$ref": "#/$defs/PluginState"
+        },
+        "went_back": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "plugin",
+        "package",
+        "state",
+        "went_back"
+      ],
+      "type": "object"
+    },
     "PluginRevokeRemotePanel": {
       "additionalProperties": false,
       "properties": {
@@ -31807,6 +32485,7 @@
       "type": "object"
     },
     "PluginRow": {
+      "description": "`capabilities` and `adds`: of the approved version. `asks_for` and `would_add`: of the one that waits for the\nuser's review. `actions`: those that were registered while it ran.",
       "properties": {
         "actions": {
           "items": {
@@ -31815,6 +32494,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "adds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginAdds"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "approved": {
@@ -31939,6 +32628,16 @@
         },
         "version": {
           "$ref": "#/$defs/Line"
+        },
+        "would_add": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginAdds"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -32793,7 +33492,7 @@
         },
         "shadowed_by": {
           "items": {
-            "$ref": "#/$defs/Line"
+            "$ref": "#/$defs/Shadow"
           },
           "type": [
             "array",
@@ -32969,6 +33668,7 @@
       "type": "object"
     },
     "ProjectRow": {
+      "description": "`repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,\nwith `/`.",
       "properties": {
         "branch": {
           "anyOf": [
@@ -33050,6 +33750,9 @@
         "project": {
           "$ref": "#/$defs/ProjectId"
         },
+        "repository": {
+          "type": "boolean"
+        },
         "temporary": {
           "type": "boolean"
         },
@@ -33068,6 +33771,7 @@
         "project",
         "name",
         "folder",
+        "repository",
         "mark",
         "missing",
         "temporary",
@@ -35903,7 +36607,7 @@
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/Done"
+              "$ref": "#/$defs/OpenedReply"
             }
           },
           "required": [
@@ -36895,7 +37599,7 @@
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/Done"
+              "$ref": "#/$defs/OpenedReply"
             }
           },
           "required": [
@@ -39007,7 +39711,7 @@
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/Done"
+              "$ref": "#/$defs/OpenedReply"
             }
           },
           "required": [
@@ -39279,7 +39983,7 @@
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/Done"
+              "$ref": "#/$defs/PluginDisableReply"
             }
           },
           "required": [
@@ -39295,7 +39999,7 @@
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/PluginReply"
+              "$ref": "#/$defs/PluginRevertReply"
             }
           },
           "required": [
@@ -39855,6 +40559,66 @@
       ],
       "type": "object"
     },
+    "RoleSum": {
+      "properties": {
+        "runs": {
+          "$ref": "#/$defs/Count"
+        },
+        "tokens": {
+          "$ref": "#/$defs/Count"
+        },
+        "usd": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "runs",
+        "tokens",
+        "usd"
+      ],
+      "type": "object"
+    },
+    "RoleUsage": {
+      "description": "Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.",
+      "properties": {
+        "average_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "month": {
+          "$ref": "#/$defs/RoleSum"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "today": {
+          "$ref": "#/$defs/RoleSum"
+        },
+        "week": {
+          "$ref": "#/$defs/RoleSum"
+        }
+      },
+      "required": [
+        "today",
+        "week",
+        "month"
+      ],
+      "type": "object"
+    },
     "RoomDetail": {
       "description": "How much there is, how much this would make it, and how much there may be.",
       "properties": {
@@ -39908,11 +40672,14 @@
             }
           ]
         },
-        "exit_code": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "handled": {
@@ -40575,11 +41342,14 @@
             "null"
           ]
         },
-        "exit_code": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "hash": {
@@ -40659,13 +41429,6 @@
         },
         "service": {
           "$ref": "#/$defs/ServiceId"
-        },
-        "signal": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "since": {
           "anyOf": [
@@ -41127,6 +41890,28 @@
       },
       "required": [
         "session"
+      ],
+      "type": "object"
+    },
+    "SessionPanes": {
+      "description": "Where its tabs are. `files`: those that show files and changes have panes of their own, once there are any.\nThe user sees the ones that the session's active tab is in.",
+      "properties": {
+        "files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaneLayout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "main": {
+          "$ref": "#/$defs/PaneLayout"
+        }
+      },
+      "required": [
+        "main"
       ],
       "type": "object"
     },
@@ -41733,10 +42518,23 @@
       "type": "array"
     },
     "SettingsView": {
+      "description": "`setup_done`: the user has seen Setup, so it doesn't open by itself.",
       "properties": {
         "accounts": {
           "items": {
             "$ref": "#/$defs/AccountRow"
+          },
+          "type": "array"
+        },
+        "extensions": {
+          "items": {
+            "$ref": "#/$defs/ExtensionRow"
+          },
+          "type": "array"
+        },
+        "folders": {
+          "items": {
+            "$ref": "#/$defs/FolderRow"
           },
           "type": "array"
         },
@@ -41761,6 +42559,9 @@
         "memory_on": {
           "type": "boolean"
         },
+        "plugins_hide_rows": {
+          "type": "boolean"
+        },
         "plugins_on": {
           "type": "boolean"
         },
@@ -41779,6 +42580,15 @@
         "settings": {
           "$ref": "#/$defs/Settings"
         },
+        "setup_done": {
+          "type": "boolean"
+        },
+        "usage_sources": {
+          "items": {
+            "$ref": "#/$defs/UsageSourceRow"
+          },
+          "type": "array"
+        },
         "web": {
           "$ref": "#/$defs/WebView"
         }
@@ -41787,13 +42597,18 @@
         "settings",
         "policy",
         "accounts",
+        "folders",
+        "extensions",
+        "usage_sources",
         "web",
         "reachable",
         "machines_on",
         "memory_on",
         "memory_days",
         "plugins_on",
-        "remote_panels"
+        "plugins_hide_rows",
+        "remote_panels",
+        "setup_done"
       ],
       "type": "object"
     },
@@ -41902,6 +42717,11 @@
           "type": "string"
         },
         {
+          "const": "not_started",
+          "description": "Its tab is there again after a restart, and it starts when it is shown.",
+          "type": "string"
+        },
+        {
           "const": "at_prompt",
           "description": "Only on evidence.",
           "type": "string"
@@ -41910,11 +42730,14 @@
     },
     "ShellTab": {
       "properties": {
-        "exit_code": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "folder": {
@@ -43014,7 +43837,7 @@
       ]
     },
     "StartRow": {
-      "description": "`needs`: what is missing before it can start.",
+      "description": "`needs`: what is missing before it can start. `install`: what `agent.install` would do.",
       "properties": {
         "account": {
           "anyOf": [
@@ -43037,6 +43860,16 @@
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
+        },
+        "install": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstallOffer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "model": {
           "anyOf": [
@@ -43061,20 +43894,20 @@
             }
           ]
         },
-        "ready": {
-          "type": "boolean"
-        },
         "skips_permissions": {
           "type": [
             "boolean",
             "null"
           ]
+        },
+        "state": {
+          "$ref": "#/$defs/StartState"
         }
       },
       "required": [
         "harness",
         "name",
-        "ready"
+        "state"
       ],
       "type": "object"
     },
@@ -43097,6 +43930,23 @@
         {
           "const": "not_laid_out",
           "description": "The pane comes with this tab: the start waits a moment for its first `panes` message.",
+          "type": "string"
+        }
+      ]
+    },
+    "StartState": {
+      "oneOf": [
+        {
+          "enum": [
+            "ready",
+            "missing",
+            "too_old"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "looking",
+          "description": "Deckhand still looks for it.",
           "type": "string"
         }
       ]
@@ -43159,6 +44009,7 @@
       "type": "object"
     },
     "StateGetReply": {
+      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project`: the one that is chosen. `panes`: only if one session is asked for.",
       "properties": {
         "after": {
           "anyOf": [
@@ -43175,6 +44026,38 @@
             "$ref": "#/$defs/AgentRow"
           },
           "type": "array"
+        },
+        "asks": {
+          "items": {
+            "$ref": "#/$defs/AskRow"
+          },
+          "type": "array"
+        },
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/MachineRow"
+          },
+          "type": "array"
+        },
+        "panes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPanes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "projects": {
           "items": {
@@ -43199,7 +44082,9 @@
         "projects",
         "sessions",
         "tabs",
-        "agents"
+        "agents",
+        "asks",
+        "machines"
       ],
       "type": "object"
     },
@@ -43577,11 +44462,14 @@
     },
     "TabExited": {
       "properties": {
-        "exit_code": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "outcome": {
@@ -43838,6 +44726,7 @@
       "type": "object"
     },
     "TabRow": {
+      "description": "`pinned`: one of Atlas's own, which can't be closed.",
       "properties": {
         "mark": {
           "$ref": "#/$defs/Mark"
@@ -43851,6 +44740,19 @@
               "type": "null"
             }
           ]
+        },
+        "opened_by_plugin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
         },
         "placement": {
           "$ref": "#/$defs/Placement"
@@ -43888,6 +44790,7 @@
         "mark",
         "placement",
         "preview",
+        "pinned",
         "shows"
       ],
       "type": "object"
@@ -43949,7 +44852,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The window says it of a page in `tab.report`, and the core everybody else.",
+          "description": "The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,\nwhile it does it.",
           "properties": {
             "agent": {
               "anyOf": [
@@ -43987,6 +44890,16 @@
               "type": [
                 "boolean",
                 "null"
+              ]
+            },
+            "doing": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "downloads": {
@@ -44259,11 +45172,14 @@
             }
           ]
         },
-        "exit_code": {
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "kind": {
@@ -44307,11 +45223,38 @@
       ],
       "type": "object"
     },
+    "TemplateChange": {
+      "description": "`set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.",
+      "properties": {
+        "set": {
+          "$ref": "#/$defs/Inherited"
+        },
+        "tool": {
+          "$ref": "#/$defs/Line"
+        },
+        "why_not": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tool",
+        "set"
+      ],
+      "type": "object"
+    },
     "TemplateId": {
       "pattern": "^tpl_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
       "type": "string"
     },
     "TemplateProjectRow": {
+      "description": "`changes`: what isn't there as the template has it, or wasn't.",
       "properties": {
         "applied": {
           "items": {
@@ -44322,6 +45265,12 @@
         "blocked": {
           "items": {
             "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/TemplateChange"
           },
           "type": "array"
         },
@@ -44339,11 +45288,13 @@
         "project",
         "applied",
         "blocked",
-        "overridden"
+        "overridden",
+        "changes"
       ],
       "type": "object"
     },
     "TemplateReply": {
+      "description": "`projects`: those that follow it, or the one it is used in.",
       "properties": {
         "change": {
           "anyOf": [
@@ -45252,6 +46203,7 @@
       "type": "string"
     },
     "UpdateView": {
+      "description": "`checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.",
       "properties": {
         "checked": {
           "anyOf": [
@@ -45262,6 +46214,9 @@
               "type": "null"
             }
           ]
+        },
+        "checks": {
+          "type": "boolean"
         },
         "notes": {
           "anyOf": [
@@ -45307,7 +46262,8 @@
         }
       },
       "required": [
-        "state"
+        "state",
+        "checks"
       ],
       "type": "object"
     },
@@ -45331,7 +46287,16 @@
       "type": "object"
     },
     "UsageLimit": {
+      "description": "`minutes`: how long it runs, like five hours or a week.",
       "properties": {
+        "minutes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "name": {
           "$ref": "#/$defs/Line"
         },
@@ -45364,6 +46329,7 @@
       "type": "object"
     },
     "UsageRow": {
+      "description": "`provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent\nbesides the plan, in the harness's words.",
       "properties": {
         "account": {
           "anyOf": [
@@ -45388,12 +46354,31 @@
             }
           ]
         },
+        "credits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "harness": {
           "$ref": "#/$defs/HarnessId"
         },
         "limits": {
           "items": {
             "$ref": "#/$defs/UsageLimit"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelUsage"
           },
           "type": [
             "array",
@@ -45421,6 +46406,16 @@
           ]
         },
         "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
           "anyOf": [
             {
               "$ref": "#/$defs/Line"
@@ -45482,6 +46477,26 @@
       ],
       "type": "object"
     },
+    "UsageSourceRow": {
+      "description": "Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.",
+      "properties": {
+        "background": {
+          "type": "boolean"
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "status_line": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "harness",
+        "status_line",
+        "background"
+      ],
+      "type": "object"
+    },
     "UsageSum": {
       "properties": {
         "tokens": {
@@ -45503,9 +46518,16 @@
       "type": "object"
     },
     "UsageView": {
+      "description": "`roles`: what subagents and the others used, on every account.",
       "properties": {
         "refreshing": {
           "type": "boolean"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/RoleUsage"
+          },
+          "type": "array"
         },
         "rows": {
           "items": {
@@ -45516,6 +46538,7 @@
       },
       "required": [
         "rows",
+        "roles",
         "refreshing"
       ],
       "type": "object"
@@ -46210,7 +47233,7 @@
         },
         "panes": {
           "additionalProperties": {
-            "$ref": "#/$defs/PaneLayout"
+            "$ref": "#/$defs/SessionPanes"
           },
           "description": "How each session's tabs are laid out.",
           "type": [
@@ -46555,7 +47578,7 @@
           "additionalProperties": {
             "anyOf": [
               {
-                "$ref": "#/$defs/PaneLayout"
+                "$ref": "#/$defs/SessionPanes"
               },
               {
                 "type": "null"
@@ -47620,7 +48643,7 @@
         "$ref": "#/$defs/AgentInstall"
       },
       "reply": {
-        "$ref": "#/$defs/Done"
+        "$ref": "#/$defs/OpenedReply"
       }
     },
     "agent.list": {
@@ -48583,7 +49606,7 @@
         "$ref": "#/$defs/DocFollowLink"
       },
       "reply": {
-        "$ref": "#/$defs/Done"
+        "$ref": "#/$defs/OpenedReply"
       }
     },
     "doc.goto": {
@@ -48947,7 +49970,7 @@
       }
     },
     "folder.set": {
-      "about": "Choose where Deckhand keeps notes, chats, jobs or memory.",
+      "about": "Choose where Deckhand keeps notes, chats, jobs, memory or Atlas's instructions.",
       "arguments": {
         "$ref": "#/$defs/FolderSet"
       },
@@ -49096,7 +50119,7 @@
         "$ref": "#/$defs/JobOpen"
       },
       "reply": {
-        "$ref": "#/$defs/Done"
+        "$ref": "#/$defs/OpenedReply"
       }
     },
     "job.pause": {
@@ -49762,7 +50785,7 @@
         "$ref": "#/$defs/PluginDisable"
       },
       "reply": {
-        "$ref": "#/$defs/Done"
+        "$ref": "#/$defs/PluginDisableReply"
       }
     },
     "plugin.exec": {
@@ -49879,7 +50902,7 @@
         "$ref": "#/$defs/PluginRevert"
       },
       "reply": {
-        "$ref": "#/$defs/PluginReply"
+        "$ref": "#/$defs/PluginRevertReply"
       }
     },
     "plugin.revoke_remote_panel": {

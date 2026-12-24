@@ -186,7 +186,7 @@ wire! {
     pub struct ProfileTemplate { template: Line, title: Line, fields: ProfileFields }
     pub struct ProfileRow {
         role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, path: HostPath, tokens: Count
-        ; title: Line, archived: Wall, hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Line>
+        ; title: Line, archived: Wall, hash: Sha256, text: Text, default_text: Text, shadowed_by: Vec<Shadow>
     }
     pub struct ProfileReply { role: Line, path: HostPath ; hash: Sha256, change: ChangeId }
 }
@@ -217,6 +217,14 @@ args! {
 choice! {
     pub enum InstructionMode { Inherit, Append, Replace }
     pub enum Inherited { Inherit, On, Off }
+    pub enum InstructionWarning {
+        /// It is too long, so its end never reaches the harness.
+        CutOff,
+        /// Longer than what this harness is known to take.
+        TooLong,
+        /// The harness's own file isn't empty, and may say the same again.
+        SaidTwice,
+    }
 }
 union! {
     "kind"
@@ -227,7 +235,8 @@ union! {
 }
 wire! {
     pub struct InstructionsReply { files: Vec<InstructionRow>, native: Vec<NativeRow> }
-    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: bool ; note: Line }
+    /// `warnings`: about what a harness gets in the end, the shared text included.
+    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: bool, warnings: Vec<InstructionWarning> ; note: Line }
     /// What is in force now: `bytes` and `hash` of the file, which has none of the two if there is no such file, and
     /// `mode` of a harness's own, also when only the other one was changed.
     pub struct InstructionReply { path: HostPath, bytes: Count ; hash: Sha256, mode: InstructionMode, change: ChangeId, proposal: ProposalId, backup: AdoptionId }
@@ -247,8 +256,12 @@ wire! {
     /// How a tool is in one project, or everywhere without one.
     pub struct ToolElsewhere { tool: Line, on: bool, why: ToolRule ; project: ProjectId, reason: Line }
     pub struct PromptReply { path: HostPath, change: ChangeId }
+    /// `projects`: those that follow it, or the one it is used in.
     pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, synced: ChangeId, projects: Vec<TemplateProjectRow> }
-    pub struct TemplateProjectRow { project: ProjectId, applied: Vec<Line>, blocked: Vec<Line>, overridden: Vec<Line> }
+    /// `changes`: what isn't there as the template has it, or wasn't.
+    pub struct TemplateProjectRow { project: ProjectId, applied: Vec<Line>, blocked: Vec<Line>, overridden: Vec<Line>, changes: Vec<TemplateChange> }
+    /// `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
+    pub struct TemplateChange { tool: Line, set: Inherited ; why_not: Line }
     pub struct AdoptionsReply { backups: Vec<AdoptionRow> }
     pub struct AdoptionRow { backup: AdoptionId, kind: Line, source: HostPath, to: HostPath, at: Wall, archived: bool ; harness: HarnessId, account: Line, restored: Wall, links: Vec<LinkRow> }
     pub struct LinkRow { link: HostPath, to: HostPath }
@@ -301,7 +314,8 @@ union! {
 wire! {
     /// `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
     pub struct LedgerReply { changes: Vec<LedgerRow> ; unreadable: Line, recovered: Line }
-    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; hash: Sha256, before: Sha256, why: Line, summary: Line }
+    /// `group`: with others that were made under the same grant, for `grant.undo_group`.
+    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; hash: Sha256, before: Sha256, why: Line, summary: Line, group: ChangeId }
     pub struct LedgerCheckReply { checked: Count, changed_outside: Vec<ChangedOutside> }
     /// Without `now` the file is gone.
     pub struct ChangedOutside { path: Line, kind: LedgerKind, expected: Sha256 ; now: Sha256 }

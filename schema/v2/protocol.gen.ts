@@ -33,7 +33,7 @@ export interface Commands {
   "workspace.open": { arguments: WorkspaceOpen; reply: SessionReply };
   /** Drop a folder from the recent ones. */
   "workspace.forget": { arguments: WorkspaceForget; reply: Done };
-  /** Choose where Deckhand keeps notes, chats, jobs or memory. */
+  /** Choose where Deckhand keeps notes, chats, jobs, memory or Atlas's instructions. */
   "folder.set": { arguments: FolderSet; reply: Done };
   /** List a repository's checkouts and branches. */
   "worktree.list": { arguments: WorktreeList; reply: WorktreeListReply };
@@ -270,7 +270,7 @@ export interface Commands {
   /** Choose the account new agents start with. */
   "agent.account.set_default": { arguments: AgentAccountSetDefault; reply: Done };
   /** Install or update a harness. */
-  "agent.install": { arguments: AgentInstall; reply: Done };
+  "agent.install": { arguments: AgentInstall; reply: OpenedReply };
   /** Choose a harness's model, flags or account, everywhere or in one project. */
   "agent.configure": { arguments: AgentConfigure; reply: ChangeReply };
   /** Take back every project's own choices. */
@@ -394,7 +394,7 @@ export interface Commands {
   /** Scroll a Markdown tab to a heading or line. */
   "doc.scroll": { arguments: DocScroll; reply: Done };
   /** Follow a link of a Markdown tab. */
-  "doc.follow_link": { arguments: DocFollowLink; reply: Done };
+  "doc.follow_link": { arguments: DocFollowLink; reply: OpenedReply };
   /** Open the changes of a checkout in a tab. */
   "changes.open": { arguments: ChangesOpen; reply: TabReply };
   /** List a checkout's changed files. Paths and counts, no contents. */
@@ -658,7 +658,7 @@ export interface Commands {
   /** Give a job to a project, Atlas or the chats. */
   "job.set_owner": { arguments: JobSetOwner; reply: Done };
   /** Open a job's note, last report or run folder. */
-  "job.open": { arguments: JobOpen; reply: Done };
+  "job.open": { arguments: JobOpen; reply: OpenedReply };
   /** Choose the Pi that jobs start. */
   "job.set_pi_path": { arguments: JobSetPiPath; reply: Done };
   /** Set what a job may cost and how long it may run. */
@@ -692,9 +692,9 @@ export interface Commands {
   /** Take back that another machine's plugin may draw its panel here. */
   "plugin.revoke_remote_panel": { arguments: PluginRevokeRemotePanel; reply: Done };
   /** Stop a plugin, or every one, until you approve it again. */
-  "plugin.disable": { arguments: PluginDisable; reply: Done };
+  "plugin.disable": { arguments: PluginDisable; reply: PluginDisableReply };
   /** Go back to a plugin's previous version. */
-  "plugin.revert": { arguments: PluginRevert; reply: PluginReply };
+  "plugin.revert": { arguments: PluginRevert; reply: PluginRevertReply };
   /** Do what a click on a plugin does. */
   "plugin.open": { arguments: PluginOpen; reply: PluginOpenReply };
   /** Switch plugins on or off altogether. This is the switch in Settings. */
@@ -731,9 +731,20 @@ export interface Commands {
   "plugin.store": { arguments: PluginStore; reply: StoreReply };
 }
 
+/**
+ * What `confirm.accept` takes: whoever has it may say yes. Only somebody who `may_answer` is told it.
+ */
+export type AcceptToken = Secret;
+/**
+ * The folder an account of a harness is in. A browser, another machine and an agent are never told it.
+ */
+export type AccountFolder = HostPath;
 export type AccountName = string;
 export type AccountReply = { account: AccountName, tab?: TabId, };
-export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, problem?: Line, };
+/**
+ * `folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.
+ */
+export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: AccountFolder, problem?: Line, };
 export type AccountSetting = { account?: AccountName, };
 /**
  * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
@@ -752,10 +763,10 @@ export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: Count, chose
 export type ActionItemSet = { items: Array<ActionItem>, };
 export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
 /**
- * When several fit an agent, the first of `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
+ * When several fit an agent, the first of `NotStarted`, `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
  * `WaitingOnBackground`, `Idle` is the one told.
  */
-export type ActivityState = { "state": "working" } & Working | { "state": "waiting_on_background" } & WaitingOnBackground | { "state": "needs_user" } & NeedsUser | { "state": "parked" } & Parked | { "state": "idle" } & Idle | { "state": "unknown" } & Unknown | { "state": "exited" } & Exited;
+export type ActivityState = { "state": "not_started" } & NotStarted | { "state": "working" } & Working | { "state": "waiting_on_background" } & WaitingOnBackground | { "state": "needs_user" } & NeedsUser | { "state": "parked" } & Parked | { "state": "idle" } & Idle | { "state": "unknown" } & Unknown | { "state": "exited" } & Exited;
 export type AdoptReply = { items: Array<AdoptRow>, digest: Sha256, done: boolean, change?: ChangeId, proposal?: ProposalId, };
 /**
  * `skipped`, `failed`: why. `links_kept`: they lead there and weren't ours to remove.
@@ -895,7 +906,10 @@ export type AgentStarted = { agent: AgentId, tab?: TabId, session?: SessionId, c
 export type AgentStatus = { agent: AgentRef, };
 export type AgentStatusReply = { agent: AgentRow, result?: Text, };
 export type AgentStop = { agent: AgentRef, };
-export type AgentTab = { agent: AgentId, held?: Array<HeldText>, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+/**
+ * `held_why`: what the texts in `held` wait for, and one that came now would.
+ */
+export type AgentTab = { agent: AgentId, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
 export type AgentUnwatch = { which: OrAll<OneAgent>, };
 export type AgentUpload = { ask: AskId, files: Array<HostPath>, by: Line, origin: Line, };
 /**
@@ -956,7 +970,7 @@ export type AppScreenshot = { tab: TabId, rect?: Rect, };
  */
 export type AppScreenshotReply = { picture: ScreenshotReply, seq: Count, tick: Count, };
 export type AppState = "starting" | "running" | "not_responding" | "exited" | "failed_to_start";
-export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit_code?: number, };
+export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit?: Exit, };
 export type Appearance = "system" | "light" | "dark";
 export type Applies = "never" | "live" | "on_reload" | "on_restart" | "next_start";
 /**
@@ -990,7 +1004,7 @@ export type AskedInTerminal = { question: Line, };
 /**
  * Whoever has the token may accept. It is there only for a client that may.
  */
-export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, token?: Secret, detail?: Text, };
+export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, token?: AcceptToken, detail?: Text, };
 export type AtSelector = { selector: Line, };
 /**
  * Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.
@@ -1019,8 +1033,9 @@ export type AttentionRow = { mark: Mark, title: Line, at: Wall, ask?: AskId, ses
 export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail: number, };
 /**
  * A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
+ * `files`: those whose change it is about.
  */
-export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
+export type Banner = { kind: BannerKind, text: Line, until?: Wall, files?: ChangedFiles, };
 export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
 /**
  * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
@@ -1077,9 +1092,10 @@ export type BrowserStop = { tab: TabId, };
  */
 export type BrowserStopAgent = { tab: TabId, };
 /**
- * The window says it of a page in `tab.report`, and the core everybody else.
+ * The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
+ * while it does it.
  */
-export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
+export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, doing?: Line, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
 export type BrowserTabRow = { tab: TabId, session: SessionId, title: string, url: string, loading: boolean, page: PageState, on_screen: boolean, comments: number, recording: boolean, };
 export type BrowserTabs = { session?: SessionId, };
 export type BrowserTabsReply = { tabs: Array<BrowserTabRow>, };
@@ -1127,6 +1143,10 @@ export type ChangedAgents = { harness?: HarnessId, updates_only?: boolean, };
  * A change goes by its path and what it is: one deleted in the index and there again is two.
  */
 export type ChangedFile = { path: string, state: GitState, };
+/**
+ * `more`: how many there are besides.
+ */
+export type ChangedFiles = { names: Array<Line>, more: number, };
 /**
  * Without `now` the file is gone.
  */
@@ -1219,9 +1239,10 @@ export type CommentOnWindow = { component: Line, drawn_by?: Line, file?: Line, p
 export type CommentReply = { comment: CommentId, };
 export type CommentResolve = { comment: CommentId, resolved: boolean, };
 /**
- * `number`: as the user sees it. `source`: what it is on.
+ * `number`: as the user sees it. `source`: what it is on. `end_line`: the last of several lines. `hunk`: of the
+ * change it is on.
  */
-export type CommentRow = { comment: CommentId, number: number, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: boolean, has_crop: boolean, tab?: TabId, path?: string, line?: number, };
+export type CommentRow = { comment: CommentId, number: number, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: boolean, has_crop: boolean, tab?: TabId, path?: string, line?: number, end_line?: number, hunk?: Text, };
 export type CommentSend = { session: SessionId, which: OrAll<OneTab>, };
 export type CommentSource = "page" | "app" | "code" | "window";
 /**
@@ -1245,7 +1266,7 @@ export type Confinement = "none" | "sandboxed" | "read_only" | "not_known";
  * The user agrees, with the token that only a client gets which may ask them. What runs is the command as
  * it was asked about, for whoever sent it.
  */
-export type ConfirmAccept = { ask: AskId, token: Secret, };
+export type ConfirmAccept = { ask: AskId, token: AcceptToken, };
 export type ConfirmCancel = { ask: AskId, };
 export type ContextFact = { used: Count, window: Count, };
 /**
@@ -1260,7 +1281,7 @@ export type ControlSetting = { role: AgentRole, needed: Control, };
 export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
 export type ConversationInfo = { conversation: ConversationId, copy?: boolean, };
-export type ConversationInfoReply = { conversation: ConversationId, title: Line, folder: HostPath, text: Text, file?: HostPath, project?: ProjectId, created?: Wall, changed?: Wall, model?: Line, };
+export type ConversationInfoReply = { conversation: ConversationId, harness: HarnessId, title: Line, folder: HostPath, text: Text, file?: HostPath, project?: ProjectId, created?: Wall, changed?: Wall, model?: Line, };
 /**
  * The conversation itself, from the machine it is on to the one its copy goes to. A piece in base64 at a time,
  * in order: the same one again is no mistake. The answer to the last has the session.
@@ -1272,7 +1293,10 @@ export type ConversationRename = { conversation: ConversationId, title: Line, };
  * The copy goes on in a project of another machine, as its row was shown. The original stays here.
  */
 export type ConversationResumeCopy = { conversation: ConversationId, to: MachineId, project: ProjectId, core?: Line, folder?: HostPath, };
-export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
+/**
+ * `gone`: its file isn't there any more.
+ */
+export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, gone: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
 /**
  * What is typed into the search of old chats. `serial` counts up, so that a late answer is known.
  */
@@ -1443,9 +1467,9 @@ export type DockRecipeDelete = { recipe: RecipeId, };
 export type DockRecipeSave = { name: Line, resources: Array<DockResource>, recipe?: RecipeId, description?: Line, tools?: Array<ToolChoice>, };
 export type DockRemoveResource = { dock: DockId, alias: Line, };
 /**
- * `missing`: tools of its recipe that aren't here.
+ * `folder`: of a new one. `missing`: tools of its recipe that aren't here.
  */
-export type DockReply = { dock: DockId, project?: ProjectId, session?: SessionId, tools?: Array<Line>, missing?: Array<Line>, tools_problem?: Line, };
+export type DockReply = { dock: DockId, folder?: HostPath, project?: ProjectId, session?: SessionId, tools?: Array<Line>, missing?: Array<Line>, tools_problem?: Line, };
 export type DockResource = { alias: Line, method: DockMethod, source: FileArg, branch?: Line, };
 export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockedResource>, opened?: Wall, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
 /**
@@ -1458,7 +1482,10 @@ export type DockedResource = { resource: DockResource, at: HostPath, live: boole
 export type Done = Record<symbol, never>;
 export type DownloadAction = "accept" | "refuse" | "cancel" | "open" | "reveal" | "clear";
 export type DownloadId = `dl_${number}` | `dl_${number}@${string}`;
-export type DownloadRow = { download: DownloadId, name: Line, received: Count, done: boolean, total?: Count, failed?: Line, asks_first?: boolean, };
+/**
+ * `path`: where it is saved. The core says it to the user here, and to an agent that may use the tab.
+ */
+export type DownloadRow = { download: DownloadId, name: Line, received: Count, done: boolean, path?: HostPath, total?: Count, failed?: Line, asks_first?: boolean, };
 export type EditAction = "undo" | "redo" | "cut" | "copy" | "paste" | "select_all";
 export type EntryKind = "file" | "folder" | "link";
 /**
@@ -1482,8 +1509,19 @@ export type ExecId = `exec_${number}` | `exec_${number}@${string}`;
 export type ExecReply = { exec: ExecId, state: ExecState, };
 export type ExecShell = { line: Text, };
 export type ExecState = "queued" | "running" | "done";
-export type ExecStatusReply = { exec: ExecId, state: ExecState, code?: number, signal?: number, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: Count, stdout?: string, stderr?: string, };
+/**
+ * `refusal`: why the program couldn't be started.
+ */
+export type ExecStatusReply = { exec: ExecId, state: ExecState, refusal?: Refusal, exit?: Exit, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: Count, stdout?: string, stderr?: string, };
+/**
+ * How a program ended, by what the system says of it: whether that was good or bad is for an `Outcome`.
+ */
+export type Exit = { "code": number } | { "signal": number };
 export type Exited = { outcome: Outcome, };
+/**
+ * One of Deckhand's own for a harness, for `agent.extension`.
+ */
+export type ExtensionRow = { harness: HarnessId, extension: Line, on: boolean, };
 /**
  * What happened, as an integration saw it. Never a state: that is worked out in the core.
  */
@@ -1556,11 +1594,18 @@ export type Finished = { id: RequestId, serial: Count, needs: ViewRev, answer: F
 export type FirstWords = { "type": "hello" } & Hello;
 export type FlagsSetting = { flags?: Line, };
 /**
- * The folders Deckhand keeps the user's things in.
+ * The folders Deckhand keeps the user's things in. `Atlas`: its instructions.
  */
-export type FolderKind = "main" | "chats" | "jobs" | "memory";
+export type FolderKind = "main" | "chats" | "jobs" | "memory" | "atlas";
 export type FolderProject = { folder: FileArg, machine?: MachineId, };
-export type FolderSet = { folder: FolderKind, path: HostPath, create?: boolean, };
+/**
+ * Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)
+ */
+export type FolderRow = { folder: FolderKind, path: FileArg, chosen: boolean, };
+/**
+ * Without `path`: where it is by itself again, in the main folder. There is no main folder then, if it was that.
+ */
+export type FolderSet = { folder: FolderKind, path?: HostPath, create?: boolean, };
 export type ForEveryHarness = Record<symbol, never>;
 export type ForOneHarness = { harness: HarnessId, };
 /**
@@ -1615,6 +1660,10 @@ export type HarnessSetting = { "kind": "model" } & ModelSetting | { "kind": "fla
 export type HeldAction = "send_first" | "drop_all";
 export type HeldText = { text: Text, at: Wall, from?: AgentId, };
 /**
+ * Why a text for an agent isn't given to it now.
+ */
+export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
+/**
  * `version`: of the client's own program; a development build has none.
  */
 export type Hello = { protocol: Protocol, client: Client, version?: Line, resume?: Resume, };
@@ -1647,6 +1696,10 @@ export type ImageData = { mime: Line, data: string, };
 export type ImageKind = "png" | "jpeg" | "gif" | "bmp" | "webp";
 export type Inherited = "inherit" | "on" | "off";
 export type InstallAction = "install" | "update" | "dismiss";
+/**
+ * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
+ */
+export type InstallOffer = { command: Line, update: boolean, runs_here: boolean, };
 export type InstructionLayer = { kind: LayerKind, delivery: Delivery, path: HostPath, hash: Sha256, bytes: Count, reason?: Line, };
 export type InstructionMode = "inherit" | "append" | "replace";
 export type InstructionPlanReply = { plans: Array<InstructionPlanRow>, };
@@ -1660,8 +1713,12 @@ export type InstructionPlanRow = { harness: HarnessId, layers: Array<Instruction
  * `mode` of a harness's own, also when only the other one was changed.
  */
 export type InstructionReply = { path: HostPath, bytes: Count, hash?: Sha256, mode?: InstructionMode, change?: ChangeId, proposal?: ProposalId, backup?: AdoptionId, };
-export type InstructionRow = { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: boolean, note?: Line, };
+/**
+ * `warnings`: about what a harness gets in the end, the shared text included.
+ */
+export type InstructionRow = { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: boolean, warnings: Array<InstructionWarning>, note?: Line, };
 export type InstructionTarget = { "kind": "everyone" } & ForEveryHarness | { "kind": "harness" } & ForOneHarness;
+export type InstructionWarning = "cut_off" | "too_long" | "said_twice";
 export type InstructionsReply = { files: Array<InstructionRow>, native: Array<NativeRow>, };
 /**
  * What an integration says of itself when it connects: which it is, and the tools it really
@@ -1677,7 +1734,9 @@ export type IntegrationAbility = "prompt" | "notices" | "reload" | "rename" | "p
  */
 export type IntegrationHello = { token: Secret, integration: Integration, };
 export type InterruptTurn = Record<symbol, never>;
+export type JobAccess = "read" | "workspace" | "full";
 export type JobCreate = { name?: Line, schedule?: Line, prompt?: Text, folder?: FileArg, owner?: JobOwner, };
+export type JobEnd = "finished" | "needs_user" | "failed";
 export type JobFinished = { job: JobId, name: Line, run: RunRow, };
 export type JobFollowUp = { job: JobId, run?: RunId, };
 export type JobId = string;
@@ -1687,6 +1746,16 @@ export type JobListReply = { jobs: Array<JobRow>, paused: boolean, unread: Count
  * `run`: only that one. `handled`: the open points, too.
  */
 export type JobMarkRead = { which: OrAll<OneJob>, run?: RunId, handled?: boolean, };
+/**
+ * What its note says of a run, if it can be read. `run_seconds` and `run_turns`: the most it may take, if that isn't
+ * what `job.set_limits` says. `prompt`: of its first step that has one, on one line, at most 240 bytes and without
+ * secrets. The steps themselves are in the note.
+ */
+export type JobNote = { access: JobAccess, notify: JobNotify, steps: number, model?: Line, run_seconds?: number, run_turns?: number, prompt?: Line, };
+/**
+ * When a run is told of outside the list of jobs.
+ */
+export type JobNotify = "always" | "attention" | "never";
 export type JobOfProject = { project: ProjectId, };
 export type JobOpen = { job: JobId, what: JobPart, };
 export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats;
@@ -1703,7 +1772,7 @@ export type JobResume = { which: OrAll<OneJob>, };
  * `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
  * `progress`: the step it is at. `recent`: its last runs, a line each.
  */
-export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, };
+export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
 export type JobRun = { job: JobId, };
 export type JobRuns = { job: JobId, limit?: number, };
 export type JobRunsReply = { runs: Array<RunRow>, };
@@ -1732,7 +1801,10 @@ export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summar
  * `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
  */
 export type LedgerReply = { changes: Array<LedgerRow>, unreadable?: Line, recovered?: Line, };
-export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, };
+/**
+ * `group`: with others that were made under the same grant, for `grant.undo_group`.
+ */
+export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, };
 export type LedgerState = "active" | "pending" | "reverted" | "changed_outside";
 export type LedgerUndo = { what: UndoWhat, };
 export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
@@ -1807,7 +1879,10 @@ export type MachineRename = { machine: MachineId, name: Line, };
  * Over SSH again, when nothing else reaches it.
  */
 export type MachineRepair = { machine: MachineId, cancel?: boolean, };
-export type MachineReply = { machine: MachineId, };
+/**
+ * `tab`: where SSH asks for a password, or something else that only the user can say.
+ */
+export type MachineReply = { machine: MachineId, tab?: TabId, };
 /**
  * Of another machine's words only what was cleaned.
  */
@@ -1878,6 +1953,8 @@ export type MemorySql = { query?: Text, limit?: number, };
 export type Missed = { from: Count, to: Count, };
 export type ModelFact = { model: Line, provider?: Line, thinking?: Line, };
 export type ModelSetting = { model?: Line, thinking?: Line, };
+export type ModelSum = { tokens: Count, usd: number, };
+export type ModelUsage = { model: Line, today: ModelSum, week: ModelSum, month: ModelSum, };
 export type Modifier = "alt" | "control" | "meta" | "shift";
 export type MouseButton = "left" | "middle" | "right";
 export type NamedSetting = { name: SettingName, };
@@ -1886,13 +1963,16 @@ export type NamedSetting = { name: SettingName, };
  * one. `links`: other paths that lead to it. `under_link`: so it can't be archived.
  */
 export type NativeRow = { name: Line, harness: HarnessId, path: HostPath, in_deckhand: boolean, can_archive: boolean, description?: Line, account?: Line, is_link?: boolean, under_link?: boolean, can_remove?: boolean, also?: Array<HarnessId>, files?: Array<string>, links?: Array<HostPath>, format?: Line, project?: ProjectId, shadows?: boolean, tokens?: Count, };
-export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
+/**
+ * `drawer`: Atlas's.
+ */
+export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, drawer_width: number, drawer_pinned: boolean, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
 export type NeedingYouReply = { session?: SessionId, tab?: TabId, };
 /**
  * The user has to agree first. A client that may ask them has the token, and sends `confirm.accept`
  * with it. Then, or when they don't, `finished` follows.
  */
-export type NeedsConfirmation = { ask: AskId, summary: Text, token?: Secret, detail?: Text, };
+export type NeedsConfirmation = { ask: AskId, summary: Text, token?: AcceptToken, detail?: Text, };
 export type NeedsUser = { ask: AskId, };
 /**
  * What becomes a project.
@@ -1914,6 +1994,10 @@ export type NewsMessage = { news: Array<News>, };
  */
 export type NewsSeen = { seq: Count, };
 export type NoAnswer = Record<symbol, never>;
+/**
+ * Its tab is there again after a restart, and it starts when it is shown.
+ */
+export type NotStarted = Record<symbol, never>;
 export type NoteId = `note_${string}` | `note_${string}@${string}`;
 /**
  * Whose a note is, and so who finds it.
@@ -1930,18 +2014,34 @@ export type NoticeListReply = { unread: Count, notices: Array<NoticeRow>, next?:
 export type NoticeMarkRead = { which: OrAll<NoticesOf>, };
 export type NoticePost = { title: Line, summary?: Line, kind?: NoticeKind, session?: SessionId, };
 export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
-export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, plugin?: PluginId, };
+/**
+ * `ended`: how the job did that it is about. `conversation`: to open it when its session isn't.
+ */
+export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, };
+/**
+ * One of macOS's own, by its name.
+ */
+export type NoticeSound = "none" | "tink" | "glass" | "pop" | "ping" | "purr" | "hero" | "bottle" | "basso";
 export type NoticesOf = { "notice": NoticeId } | { "session": SessionId };
+/**
+ * What is left out stays as it is.
+ */
 export type NotificationSettings = { finished?: NotifyBy, waiting?: NotifyBy, errors?: NotifyBy, jobs?: NotifyBy, dock_badge?: boolean, };
 export type NotificationsView = { unread: Count, rows: Array<NoticeRow>, };
 /**
- * The system's notification, with its sound.
+ * A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the
+ * system. Otherwise only its sound is played.
  */
-export type Notify = { title: Line, body: Line, sound: boolean, session?: SessionId, tab?: TabId, };
+export type Notify = { title: Line, body: Line, shown: boolean, sound: NoticeSound, session?: SessionId, tab?: TabId, };
 /**
- * How one kind of notice reaches the user besides the bell.
+ * How one kind of notice reaches the user. `sound`: while Deckhand isn't in front, and with `system` as `always`
+ * also when it is. (Of a job that finished only the bell tells: the rest is up to the job's own `notify`.)
  */
-export type NotifyBy = { bell: boolean, system: boolean, sound: boolean, };
+export type NotifyBy = { bell: boolean, system: NotifyWhen, sound: NoticeSound, };
+/**
+ * When a notice is one of the system's, too.
+ */
+export type NotifyWhen = "never" | "background" | "always";
 /**
  * What is where the document's file should be.
  */
@@ -1958,6 +2058,10 @@ export type OpenOutside = { url: Line, };
  * A project or a session that a run opened.
  */
 export type OpenedByRun = { folder: HostPath, project?: ProjectId, session?: SessionId, conversation?: ConversationId, };
+/**
+ * `tab`: the one it opened, if it opened one.
+ */
+export type OpenedReply = { tab?: TabId, };
 /**
  * By the text a person reads, or by the value the page gives it.
  */
@@ -2047,7 +2151,7 @@ export type PanelChip = { label: Line, tone?: Tone, };
 /**
  * What a subagent's card shows when it is opened.
  */
-export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit_code?: number, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
+export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit?: Exit, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
 export type PanelRemove = { panel: Line, };
 /**
  * `copy`: what a click copies. `opens`: a click on it is an action, too. `group`: the row it folds away with.
@@ -2085,6 +2189,10 @@ export type Pinnable = { "kind": "project" } & PinProject | { "kind": "session" 
  */
 export type Placement = "host" | { "sandbox": SandboxId };
 export type PluginActionEvent = { plugin: PluginId, action: Line, args?: Json, session?: SessionId, project?: ProjectId, };
+/**
+ * What of Deckhand's a version adds to, as its manifest has it.
+ */
+export type PluginAdds = { actions: Array<ManifestAction>, events: Array<ManifestEvent>, panes: Array<ManifestPane>, link_handlers: Array<ManifestLinkHandler>, services: Array<ServiceSpec>, };
 export type PluginAllowHideRows = { on: boolean, };
 export type PluginApprove = { plugin: PluginId, package: Sha256, };
 /**
@@ -2115,6 +2223,10 @@ export type PluginCapability = "display" | "read_state" | "focus" | "send_text" 
  */
 export type PluginCheck = Record<symbol, never>;
 export type PluginDisable = { which: OrAll<OnePlugin>, };
+/**
+ * `warnings`: what of it couldn't be put away or written down. It is off either way.
+ */
+export type PluginDisableReply = { warnings: Array<Line>, };
 export type PluginExec = { command: ExecCommand, folder?: HostPath, stdin?: Text, env?: { [key in string]: string }, timeout_ms?: Count, };
 export type PluginExecCancel = { exec: ExecId, };
 export type PluginExecDone = { plugin: PluginId, status: ExecStatusReply, };
@@ -2145,6 +2257,9 @@ export type PluginPauseAll = { paused: boolean, };
  */
 export type PluginPromise = { claim: Line, metric: Line, before?: number, now?: number, };
 export type PluginPrompt = { question: Line, kind: PromptKind, placeholder?: Line, items?: Array<Line>, timeout_ms?: number, };
+/**
+ * `accepted`: otherwise the user closed it. Whoever couldn't be asked is a refusal: `no_window`, `busy`, `timeout`.
+ */
 export type PluginPromptAnswer = { accepted: boolean, value?: Line, };
 export type PluginPromptReply = { prompt: AskId, accepted: boolean, value?: Line, };
 /**
@@ -2160,8 +2275,17 @@ export type PluginReload = { which: OrAll<OnePlugin>, };
 export type PluginReply = { plugin: PluginId, package: Sha256, state: PluginState, why?: Line, current?: Sha256, grant?: GrantId, group?: ChangeId, };
 export type PluginReportError = { error: Text, kind?: Line, plugin?: PluginId, };
 export type PluginRevert = { plugin: PluginId, restore_data?: boolean, };
+/**
+ * `went_back`: the version before is there again, and waits to be approved. Without one the plugin was only
+ * switched off.
+ */
+export type PluginRevertReply = { plugin: PluginId, package: Sha256, state: PluginState, went_back: boolean, };
 export type PluginRevokeRemotePanel = { package: Sha256, };
-export type PluginRow = { plugin: PluginId, name: Line, version: Line, state: PluginState, package: Sha256, capabilities: Array<PluginCapability>, errors: number, description?: Line, icon?: Line, open?: Line, approved?: Sha256, asks_for?: Array<PluginCapability>, last_error?: Line, actions?: Array<ManifestAction>, can_revert?: boolean, by_agent?: boolean, archived?: boolean, promise?: PluginPromise, used?: PluginUse, };
+/**
+ * `capabilities` and `adds`: of the approved version. `asks_for` and `would_add`: of the one that waits for the
+ * user's review. `actions`: those that were registered while it ran.
+ */
+export type PluginRow = { plugin: PluginId, name: Line, version: Line, state: PluginState, package: Sha256, capabilities: Array<PluginCapability>, errors: number, description?: Line, icon?: Line, open?: Line, approved?: Sha256, asks_for?: Array<PluginCapability>, adds?: PluginAdds, would_add?: PluginAdds, last_error?: Line, actions?: Array<ManifestAction>, can_revert?: boolean, by_agent?: boolean, archived?: boolean, promise?: PluginPromise, used?: PluginUse, };
 export type PluginSetEnabled = { on: boolean, };
 /**
  * What a plugin shows outside its own panel. Deckhand draws it.
@@ -2243,7 +2367,7 @@ export type ProfileEverywhere = Record<symbol, never>;
 export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: Array<Line>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: Array<HarnessId>, projects?: Array<ProjectId>, background?: boolean, timeout_ms?: Count, };
 export type ProfileInProject = { project: ProjectId, };
 export type ProfileReply = { role: Line, path: HostPath, hash?: Sha256, change?: ChangeId, };
-export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, path: HostPath, tokens: Count, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Line>, };
+export type ProfileRow = { role: Line, scope: ProfileScope, builtin: boolean, customized: boolean, read_only: boolean, fields: ProfileFields, path: HostPath, tokens: Count, title?: Line, archived?: Wall, hash?: Sha256, text?: Text, default_text?: Text, shadowed_by?: Array<Shadow>, };
 export type ProfileScope = { "kind": "everywhere" } & ProfileEverywhere | { "kind": "project" } & ProfileInProject;
 export type ProfileTemplate = { template: Line, title: Line, fields: ProfileFields, };
 /**
@@ -2263,7 +2387,11 @@ export type ProjectPolicy = { project: ProjectId, changes: Array<PolicyChange>, 
 export type ProjectRename = { project: ProjectId, name: Line, };
 export type ProjectReply = { project: ProjectId, };
 export type ProjectRescan = Record<symbol, never>;
-export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
+/**
+ * `repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,
+ * with `/`.
+ */
+export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, repository: boolean, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
 export type ProjectSelect = { project: ProjectId, };
 /**
  * Where a project chose otherwise.
@@ -2336,7 +2464,7 @@ export type Removing = "checking" | "removing";
  * A reply with the name of its command, for one that travels inside something else: so it is read as
  * what it is, and its ids are seen like those of any other answer.
  */
-export type Replied = { "command": "state.get", "reply": StateGetReply } | { "command": "help", "reply": HelpReply } | { "command": "project.add", "reply": ProjectReply } | { "command": "project.select", "reply": Done } | { "command": "project.rename", "reply": Done } | { "command": "project.forget_missing", "reply": CountReply } | { "command": "project.rescan", "reply": Done } | { "command": "workspace.open", "reply": SessionReply } | { "command": "workspace.forget", "reply": Done } | { "command": "folder.set", "reply": Done } | { "command": "worktree.list", "reply": WorktreeListReply } | { "command": "worktree.remove", "reply": Done } | { "command": "worktree.session", "reply": SessionReply } | { "command": "session.open", "reply": SessionReply } | { "command": "session.focus", "reply": Done } | { "command": "session.show_none", "reply": Done } | { "command": "session.next_needing_you", "reply": NeedingYouReply } | { "command": "session.close", "reply": Done } | { "command": "session.hide", "reply": Done } | { "command": "session.pin", "reply": Done } | { "command": "session.mark_unread", "reply": Done } | { "command": "session.mark_all_read", "reply": CountReply } | { "command": "conversation.search", "reply": ConversationSearchReply } | { "command": "conversation.info", "reply": ConversationInfoReply } | { "command": "conversation.rename", "reply": Done } | { "command": "conversation.resume_copy", "reply": SessionReply } | { "command": "conversation.receive_copy", "reply": ConversationReceiveCopyReply } | { "command": "shell.open", "reply": TabReply } | { "command": "tab.close", "reply": Done } | { "command": "tab.focus", "reply": Done } | { "command": "tab.keep", "reply": Done } | { "command": "tab.move", "reply": Done } | { "command": "pane.split", "reply": PaneReply } | { "command": "pane.close", "reply": Done } | { "command": "pane.focus", "reply": Done } | { "command": "pane.resize", "reply": Done } | { "command": "pane.equalize", "reply": Done } | { "command": "pane.zoom", "reply": Done } | { "command": "terminal.copy_selection", "reply": Done } | { "command": "terminal.open_link", "reply": Done } | { "command": "terminal.send_text", "reply": Done } | { "command": "view.focus", "reply": Done } | { "command": "view.layout", "reply": Done } | { "command": "view.panel", "reply": Done } | { "command": "view.panel_collapse", "reply": Done } | { "command": "view.sidebar", "reply": Done } | { "command": "view.fold", "reply": Done } | { "command": "view.expand_row", "reply": Done } | { "command": "view.sort", "reply": Done } | { "command": "view.filter", "reply": Done } | { "command": "view.left_tab", "reply": Done } | { "command": "view.page_detail", "reply": Done } | { "command": "view.job_form", "reply": Done } | { "command": "atlas.show", "reply": Done } | { "command": "atlas.start", "reply": SessionReply } | { "command": "atlas.pick_model", "reply": Done } | { "command": "atlas.set_model", "reply": Done } | { "command": "atlas.set_name", "reply": Done } | { "command": "atlas.overview", "reply": AtlasOverviewReply } | { "command": "atlas.draft", "reply": AtlasDraftReply } | { "command": "notice.list", "reply": NoticeListReply } | { "command": "notice.mark_read", "reply": Done } | { "command": "notice.clear", "reply": Done } | { "command": "notice.post", "reply": Done } | { "command": "confirm.accept", "reply": Done } | { "command": "confirm.cancel", "reply": Done } | { "command": "ask.answer", "reply": Done } | { "command": "request.cancel", "reply": Done } | { "command": "request.outcome", "reply": RequestOutcomeReply } | { "command": "setting.set", "reply": Done } | { "command": "policy.set", "reply": Done } | { "command": "standing_approval.add", "reply": Done } | { "command": "standing_approval.revoke", "reply": Done } | { "command": "setup.open", "reply": Done } | { "command": "setup.refresh_shell_env", "reply": Done } | { "command": "quit", "reply": Done } | { "command": "token.copy_control", "reply": Done } | { "command": "update.check", "reply": Done } | { "command": "update.skip", "reply": Done } | { "command": "update.later", "reply": Done } | { "command": "update.download", "reply": Done } | { "command": "update.install", "reply": Done } | { "command": "update.set_check", "reply": Done } | { "command": "holder.replace", "reply": Done } | { "command": "holder.recover", "reply": Done } | { "command": "holder.restart", "reply": Done } | { "command": "usage.refresh", "reply": UsageReply } | { "command": "usage.set_sources", "reply": Done } | { "command": "web.set_access", "reply": Done } | { "command": "web.set_listen", "reply": Done } | { "command": "web.pair", "reply": WebPairReply } | { "command": "web.devices", "reply": WebDevicesReply } | { "command": "web.revoke", "reply": Done } | { "command": "machine.set_enabled", "reply": Done } | { "command": "machine.set_reachable", "reply": Done } | { "command": "machine.pair", "reply": MachineReply } | { "command": "machine.update", "reply": Done } | { "command": "machine.repair", "reply": Done } | { "command": "machine.remove", "reply": Done } | { "command": "machine.rename", "reply": Done } | { "command": "machine.connect", "reply": Done } | { "command": "machine.open_page", "reply": TabReply } | { "command": "agent.start", "reply": AgentStarted } | { "command": "agent.resume", "reply": AgentStarted } | { "command": "agent.stop", "reply": Done } | { "command": "agent.restart", "reply": AgentSetReply } | { "command": "agent.reload", "reply": AgentSetReply } | { "command": "agent.reload_later", "reply": Done } | { "command": "agent.dismiss_banner", "reply": Done } | { "command": "agent.send", "reply": AgentSendReply } | { "command": "agent.reply", "reply": Done } | { "command": "agent.status", "reply": AgentStatusReply } | { "command": "agent.list", "reply": AgentListReply } | { "command": "agent.watch", "reply": WatchReply } | { "command": "agent.unwatch", "reply": WatchReply } | { "command": "agent.inbox", "reply": AgentInboxReply } | { "command": "agent.mail_approve", "reply": Done } | { "command": "agent.mail_cancel", "reply": Done } | { "command": "agent.mail_drop", "reply": Done } | { "command": "agent.mute", "reply": Done } | { "command": "agent.held", "reply": Done } | { "command": "wait", "reply": WaitReply } | { "command": "ask_user", "reply": AskUserReply } | { "command": "agent.account.add", "reply": AccountReply } | { "command": "agent.account.remove", "reply": Done } | { "command": "agent.account.rename", "reply": Done } | { "command": "agent.account.set_default", "reply": Done } | { "command": "agent.install", "reply": Done } | { "command": "agent.configure", "reply": ChangeReply } | { "command": "agent.configure_reset", "reply": ChangeReply } | { "command": "agent.extension", "reply": Done } | { "command": "agent.capabilities", "reply": AgentCapabilitiesReply } | { "command": "agent.rule.list", "reply": AgentRuleListReply } | { "command": "agent.rule.set", "reply": AgentRuleListReply } | { "command": "agent.rule.approve", "reply": Done } | { "command": "agent.rule.reject", "reply": Done } | { "command": "agent.rule.remove", "reply": Done } | { "command": "agent.report", "reply": ReportReply } | { "command": "panel.set", "reply": Done } | { "command": "panel.remove", "reply": Done } | { "command": "panel.action", "reply": PanelActionReply } | { "command": "action_item.set", "reply": Done } | { "command": "action_item.answer", "reply": Done } | { "command": "comment.add", "reply": CommentReply } | { "command": "comment.edit", "reply": Done } | { "command": "comment.delete", "reply": Done } | { "command": "comment.resolve", "reply": Done } | { "command": "comment.clear", "reply": Done } | { "command": "comment.send", "reply": Done } | { "command": "comment.keep", "reply": Done } | { "command": "comment.list", "reply": CommentListReply } | { "command": "comment.take", "reply": CommentTakeReply } | { "command": "file.list", "reply": FileListReply } | { "command": "file.find", "reply": FileFindReply } | { "command": "file.search", "reply": Done } | { "command": "file.create", "reply": PathReply } | { "command": "file.create_folder", "reply": PathReply } | { "command": "file.move", "reply": PathReply } | { "command": "file.copy", "reply": FileCopyReply } | { "command": "file.trash", "reply": FileTrashReply } | { "command": "file.restore", "reply": PathReply } | { "command": "file.reveal_outside", "reply": Done } | { "command": "file.copy_path", "reply": Done } | { "command": "file.open", "reply": TabReply } | { "command": "file.show", "reply": FileShowReply } | { "command": "file_tree.expand", "reply": Done } | { "command": "file_tree.collapse_all", "reply": Done } | { "command": "file_tree.reveal", "reply": Done } | { "command": "file_tree.set_root", "reply": Done } | { "command": "file_tree.filter", "reply": Done } | { "command": "file_tree.hide_ignored", "reply": Done } | { "command": "file_tree.page", "reply": Done } | { "command": "doc.open", "reply": DocOpenReply } | { "command": "doc.edit", "reply": DocEditReply } | { "command": "doc.save", "reply": DocSaveReply } | { "command": "doc.reload", "reply": DocRevReply } | { "command": "doc.keep", "reply": Done } | { "command": "doc.compare", "reply": DocCompareReply } | { "command": "doc.undo", "reply": DocRevReply } | { "command": "doc.redo", "reply": DocRevReply } | { "command": "doc.close", "reply": DocCloseReply } | { "command": "doc.recover", "reply": DocRecoverReply } | { "command": "doc.image", "reply": DocImageReply } | { "command": "doc.state", "reply": DocStateReply } | { "command": "doc.goto", "reply": Done } | { "command": "doc.wrap", "reply": Done } | { "command": "doc.open_markdown", "reply": TabReply } | { "command": "doc.view_source", "reply": Done } | { "command": "doc.scroll", "reply": Done } | { "command": "doc.follow_link", "reply": Done } | { "command": "changes.open", "reply": TabReply } | { "command": "changes.list", "reply": ChangesListReply } | { "command": "changes.select", "reply": Done } | { "command": "changes.stage", "reply": Done } | { "command": "changes.unstage", "reply": Done } | { "command": "changes.discard", "reply": Done } | { "command": "changes.commit", "reply": Done } | { "command": "changes.diff_file", "reply": TabReply } | { "command": "dock.create", "reply": DockReply } | { "command": "dock.list", "reply": DockListReply } | { "command": "dock.add_resource", "reply": DockReply } | { "command": "dock.remove_resource", "reply": DockReply } | { "command": "dock.recipe_save", "reply": RecipeReply } | { "command": "dock.recipe_delete", "reply": Done } | { "command": "browser.open", "reply": TabReply } | { "command": "browser.navigate", "reply": Done } | { "command": "browser.back", "reply": Done } | { "command": "browser.forward", "reply": Done } | { "command": "browser.reload", "reply": Done } | { "command": "browser.stop", "reply": Done } | { "command": "browser.tabs", "reply": BrowserTabsReply } | { "command": "browser.read", "reply": BrowserReadReply } | { "command": "browser.screenshot", "reply": ScreenshotReply } | { "command": "browser.wait", "reply": BrowserWaitReply } | { "command": "browser.console", "reply": PageLogReply } | { "command": "browser.network", "reply": PageNetworkReply } | { "command": "browser.click", "reply": PointerReply } | { "command": "browser.hover", "reply": PointerReply } | { "command": "browser.type", "reply": TypeReply } | { "command": "browser.press", "reply": PressReply } | { "command": "browser.scroll", "reply": ScrollReply } | { "command": "browser.select", "reply": SelectReply } | { "command": "browser.upload", "reply": UploadReply } | { "command": "browser.zoom", "reply": Done } | { "command": "browser.find", "reply": Done } | { "command": "browser.find_close", "reply": Done } | { "command": "browser.edit", "reply": Done } | { "command": "browser.devtools", "reply": Done } | { "command": "browser.open_outside", "reply": Done } | { "command": "browser.download", "reply": Done } | { "command": "browser.answer_dialog", "reply": Done } | { "command": "browser.answer_permission", "reply": Done } | { "command": "browser.answer_popup", "reply": PopupReply } | { "command": "browser.answer_upload", "reply": Done } | { "command": "browser.stop_agent", "reply": Done } | { "command": "browser.take_over", "reply": Done } | { "command": "app.open", "reply": TabReply } | { "command": "app.list", "reply": AppListReply } | { "command": "app.restart", "reply": Done } | { "command": "app.input", "reply": CountReply } | { "command": "app.events", "reply": AppEventsReply } | { "command": "app.call", "reply": AppCallReply } | { "command": "app.screenshot", "reply": AppScreenshotReply } | { "command": "app.inspect", "reply": Done } | { "command": "memory.search", "reply": MemorySearchReply } | { "command": "memory.open", "reply": MemoryOpenReply } | { "command": "memory.note", "reply": NoteReply } | { "command": "memory.forget", "reply": ForgetReply } | { "command": "memory.pin", "reply": NoteReply } | { "command": "memory.lock", "reply": NoteReply } | { "command": "memory.move", "reply": NoteReply } | { "command": "memory.sql", "reply": SqlReply } | { "command": "memory.rebuild", "reply": Done } | { "command": "memory.set_enabled", "reply": Done } | { "command": "memory.set_retention", "reply": Done } | { "command": "memory.link_projects", "reply": Done } | { "command": "skill.list", "reply": SkillListReply } | { "command": "skill.write", "reply": SkillReply } | { "command": "skill.lint", "reply": LintReply } | { "command": "skill.graduate", "reply": SkillReply } | { "command": "skill.scope", "reply": SkillReply } | { "command": "skill.trust", "reply": SkillsTrusted } | { "command": "skill.verify", "reply": SkillVerifyReply } | { "command": "skill.remove", "reply": AdoptReply } | { "command": "skill.purge", "reply": Done } | { "command": "skill.record_use", "reply": Done } | { "command": "skill.adopt", "reply": AdoptReply } | { "command": "agent.profile.list", "reply": AgentProfileListReply } | { "command": "agent.profile.set", "reply": ProfileReply } | { "command": "agent.profile.create", "reply": ProfileReply } | { "command": "agent.profile.clone", "reply": ProfileReply } | { "command": "agent.profile.remove", "reply": ProfileReply } | { "command": "agent.profile.archive", "reply": ProfileReply } | { "command": "agent.profile.purge", "reply": Done } | { "command": "agent.profile.adopt", "reply": AdoptReply } | { "command": "library.instructions", "reply": InstructionsReply } | { "command": "library.instructions_set", "reply": InstructionReply } | { "command": "library.instructions_adopt", "reply": AdoptReply } | { "command": "library.instruction_plan", "reply": InstructionPlanReply } | { "command": "library.instruction_apply", "reply": InstructionPlanReply } | { "command": "library.tools", "reply": ToolsReply } | { "command": "library.tool_activate", "reply": ChangeReply } | { "command": "library.tool_policy", "reply": ChangeReply } | { "command": "library.prompt_create", "reply": PromptReply } | { "command": "library.template_save", "reply": TemplateReply } | { "command": "library.template_apply", "reply": TemplateReply } | { "command": "library.template_sync", "reply": TemplateReply } | { "command": "library.template_unlink", "reply": ChangeReply } | { "command": "library.adoptions", "reply": AdoptionsReply } | { "command": "library.adoption_restore", "reply": Done } | { "command": "library.adoption_purge", "reply": Done } | { "command": "ledger.list", "reply": LedgerReply } | { "command": "ledger.check", "reply": LedgerCheckReply } | { "command": "ledger.record", "reply": ChangeReply } | { "command": "ledger.undo", "reply": UndoReply } | { "command": "proposal.list", "reply": ProposalsReply } | { "command": "proposal.approve", "reply": ProposalReply } | { "command": "proposal.dismiss", "reply": ProposalReply } | { "command": "proposal.rejected", "reply": RejectedReply } | { "command": "proposal.restore", "reply": Done } | { "command": "grant.create", "reply": GrantReply } | { "command": "grant.list", "reply": GrantsReply } | { "command": "grant.pause", "reply": Done } | { "command": "grant.resume", "reply": Done } | { "command": "grant.revoke", "reply": Done } | { "command": "grant.narrow", "reply": Done } | { "command": "grant.undo_group", "reply": UndoReply } | { "command": "job.list", "reply": JobListReply } | { "command": "job.runs", "reply": JobRunsReply } | { "command": "job.report", "reply": JobReportReply } | { "command": "job.follow_up", "reply": Done } | { "command": "job.run", "reply": JobReply } | { "command": "job.stop", "reply": CountReply } | { "command": "job.pause", "reply": Done } | { "command": "job.resume", "reply": Done } | { "command": "job.save", "reply": JobReply } | { "command": "job.create", "reply": JobReply } | { "command": "job.mark_read", "reply": Done } | { "command": "job.set_enabled", "reply": Done } | { "command": "job.trash", "reply": Done } | { "command": "job.set_owner", "reply": Done } | { "command": "job.open", "reply": Done } | { "command": "job.set_pi_path", "reply": Done } | { "command": "job.set_limits", "reply": Done } | { "command": "service.list", "reply": ServiceListReply } | { "command": "service.logs", "reply": ServiceLogsReply } | { "command": "service.start", "reply": ServiceStateReply } | { "command": "service.stop", "reply": ServiceStateReply } | { "command": "service.restart", "reply": ServiceStateReply } | { "command": "service.save", "reply": ServiceReply } | { "command": "service.delete", "reply": Done } | { "command": "plugin.list", "reply": PluginListReply } | { "command": "plugin.check", "reply": PluginListReply } | { "command": "plugin.reload", "reply": PluginListReply } | { "command": "plugin.propose", "reply": PluginReply } | { "command": "plugin.approve", "reply": PluginReply } | { "command": "plugin.approve_remote_panel", "reply": Done } | { "command": "plugin.revoke_remote_panel", "reply": Done } | { "command": "plugin.disable", "reply": Done } | { "command": "plugin.revert", "reply": PluginReply } | { "command": "plugin.open", "reply": PluginOpenReply } | { "command": "plugin.set_enabled", "reply": Done } | { "command": "plugin.pause_all", "reply": Done } | { "command": "plugin.allow_hide_rows", "reply": Done } | { "command": "plugin.action", "reply": Done } | { "command": "plugin.register_action", "reply": Done } | { "command": "plugin.report_error", "reply": Done } | { "command": "plugin.prompt", "reply": PluginPromptAnswer } | { "command": "plugin.prompt_reply", "reply": Done } | { "command": "plugin.exec", "reply": ExecReply } | { "command": "plugin.exec_status", "reply": ExecStatusReply } | { "command": "plugin.exec_cancel", "reply": Done } | { "command": "plugin.bar_set", "reply": Done } | { "command": "plugin.bar_remove", "reply": Done } | { "command": "plugin.style_set", "reply": Done } | { "command": "plugin.style_clear", "reply": Done } | { "command": "plugin.store", "reply": StoreReply };
+export type Replied = { "command": "state.get", "reply": StateGetReply } | { "command": "help", "reply": HelpReply } | { "command": "project.add", "reply": ProjectReply } | { "command": "project.select", "reply": Done } | { "command": "project.rename", "reply": Done } | { "command": "project.forget_missing", "reply": CountReply } | { "command": "project.rescan", "reply": Done } | { "command": "workspace.open", "reply": SessionReply } | { "command": "workspace.forget", "reply": Done } | { "command": "folder.set", "reply": Done } | { "command": "worktree.list", "reply": WorktreeListReply } | { "command": "worktree.remove", "reply": Done } | { "command": "worktree.session", "reply": SessionReply } | { "command": "session.open", "reply": SessionReply } | { "command": "session.focus", "reply": Done } | { "command": "session.show_none", "reply": Done } | { "command": "session.next_needing_you", "reply": NeedingYouReply } | { "command": "session.close", "reply": Done } | { "command": "session.hide", "reply": Done } | { "command": "session.pin", "reply": Done } | { "command": "session.mark_unread", "reply": Done } | { "command": "session.mark_all_read", "reply": CountReply } | { "command": "conversation.search", "reply": ConversationSearchReply } | { "command": "conversation.info", "reply": ConversationInfoReply } | { "command": "conversation.rename", "reply": Done } | { "command": "conversation.resume_copy", "reply": SessionReply } | { "command": "conversation.receive_copy", "reply": ConversationReceiveCopyReply } | { "command": "shell.open", "reply": TabReply } | { "command": "tab.close", "reply": Done } | { "command": "tab.focus", "reply": Done } | { "command": "tab.keep", "reply": Done } | { "command": "tab.move", "reply": Done } | { "command": "pane.split", "reply": PaneReply } | { "command": "pane.close", "reply": Done } | { "command": "pane.focus", "reply": Done } | { "command": "pane.resize", "reply": Done } | { "command": "pane.equalize", "reply": Done } | { "command": "pane.zoom", "reply": Done } | { "command": "terminal.copy_selection", "reply": Done } | { "command": "terminal.open_link", "reply": Done } | { "command": "terminal.send_text", "reply": Done } | { "command": "view.focus", "reply": Done } | { "command": "view.layout", "reply": Done } | { "command": "view.panel", "reply": Done } | { "command": "view.panel_collapse", "reply": Done } | { "command": "view.sidebar", "reply": Done } | { "command": "view.fold", "reply": Done } | { "command": "view.expand_row", "reply": Done } | { "command": "view.sort", "reply": Done } | { "command": "view.filter", "reply": Done } | { "command": "view.left_tab", "reply": Done } | { "command": "view.page_detail", "reply": Done } | { "command": "view.job_form", "reply": Done } | { "command": "atlas.show", "reply": Done } | { "command": "atlas.start", "reply": SessionReply } | { "command": "atlas.pick_model", "reply": Done } | { "command": "atlas.set_model", "reply": Done } | { "command": "atlas.set_name", "reply": Done } | { "command": "atlas.overview", "reply": AtlasOverviewReply } | { "command": "atlas.draft", "reply": AtlasDraftReply } | { "command": "notice.list", "reply": NoticeListReply } | { "command": "notice.mark_read", "reply": Done } | { "command": "notice.clear", "reply": Done } | { "command": "notice.post", "reply": Done } | { "command": "confirm.accept", "reply": Done } | { "command": "confirm.cancel", "reply": Done } | { "command": "ask.answer", "reply": Done } | { "command": "request.cancel", "reply": Done } | { "command": "request.outcome", "reply": RequestOutcomeReply } | { "command": "setting.set", "reply": Done } | { "command": "policy.set", "reply": Done } | { "command": "standing_approval.add", "reply": Done } | { "command": "standing_approval.revoke", "reply": Done } | { "command": "setup.open", "reply": Done } | { "command": "setup.refresh_shell_env", "reply": Done } | { "command": "quit", "reply": Done } | { "command": "token.copy_control", "reply": Done } | { "command": "update.check", "reply": Done } | { "command": "update.skip", "reply": Done } | { "command": "update.later", "reply": Done } | { "command": "update.download", "reply": Done } | { "command": "update.install", "reply": Done } | { "command": "update.set_check", "reply": Done } | { "command": "holder.replace", "reply": Done } | { "command": "holder.recover", "reply": Done } | { "command": "holder.restart", "reply": Done } | { "command": "usage.refresh", "reply": UsageReply } | { "command": "usage.set_sources", "reply": Done } | { "command": "web.set_access", "reply": Done } | { "command": "web.set_listen", "reply": Done } | { "command": "web.pair", "reply": WebPairReply } | { "command": "web.devices", "reply": WebDevicesReply } | { "command": "web.revoke", "reply": Done } | { "command": "machine.set_enabled", "reply": Done } | { "command": "machine.set_reachable", "reply": Done } | { "command": "machine.pair", "reply": MachineReply } | { "command": "machine.update", "reply": Done } | { "command": "machine.repair", "reply": Done } | { "command": "machine.remove", "reply": Done } | { "command": "machine.rename", "reply": Done } | { "command": "machine.connect", "reply": Done } | { "command": "machine.open_page", "reply": TabReply } | { "command": "agent.start", "reply": AgentStarted } | { "command": "agent.resume", "reply": AgentStarted } | { "command": "agent.stop", "reply": Done } | { "command": "agent.restart", "reply": AgentSetReply } | { "command": "agent.reload", "reply": AgentSetReply } | { "command": "agent.reload_later", "reply": Done } | { "command": "agent.dismiss_banner", "reply": Done } | { "command": "agent.send", "reply": AgentSendReply } | { "command": "agent.reply", "reply": Done } | { "command": "agent.status", "reply": AgentStatusReply } | { "command": "agent.list", "reply": AgentListReply } | { "command": "agent.watch", "reply": WatchReply } | { "command": "agent.unwatch", "reply": WatchReply } | { "command": "agent.inbox", "reply": AgentInboxReply } | { "command": "agent.mail_approve", "reply": Done } | { "command": "agent.mail_cancel", "reply": Done } | { "command": "agent.mail_drop", "reply": Done } | { "command": "agent.mute", "reply": Done } | { "command": "agent.held", "reply": Done } | { "command": "wait", "reply": WaitReply } | { "command": "ask_user", "reply": AskUserReply } | { "command": "agent.account.add", "reply": AccountReply } | { "command": "agent.account.remove", "reply": Done } | { "command": "agent.account.rename", "reply": Done } | { "command": "agent.account.set_default", "reply": Done } | { "command": "agent.install", "reply": OpenedReply } | { "command": "agent.configure", "reply": ChangeReply } | { "command": "agent.configure_reset", "reply": ChangeReply } | { "command": "agent.extension", "reply": Done } | { "command": "agent.capabilities", "reply": AgentCapabilitiesReply } | { "command": "agent.rule.list", "reply": AgentRuleListReply } | { "command": "agent.rule.set", "reply": AgentRuleListReply } | { "command": "agent.rule.approve", "reply": Done } | { "command": "agent.rule.reject", "reply": Done } | { "command": "agent.rule.remove", "reply": Done } | { "command": "agent.report", "reply": ReportReply } | { "command": "panel.set", "reply": Done } | { "command": "panel.remove", "reply": Done } | { "command": "panel.action", "reply": PanelActionReply } | { "command": "action_item.set", "reply": Done } | { "command": "action_item.answer", "reply": Done } | { "command": "comment.add", "reply": CommentReply } | { "command": "comment.edit", "reply": Done } | { "command": "comment.delete", "reply": Done } | { "command": "comment.resolve", "reply": Done } | { "command": "comment.clear", "reply": Done } | { "command": "comment.send", "reply": Done } | { "command": "comment.keep", "reply": Done } | { "command": "comment.list", "reply": CommentListReply } | { "command": "comment.take", "reply": CommentTakeReply } | { "command": "file.list", "reply": FileListReply } | { "command": "file.find", "reply": FileFindReply } | { "command": "file.search", "reply": Done } | { "command": "file.create", "reply": PathReply } | { "command": "file.create_folder", "reply": PathReply } | { "command": "file.move", "reply": PathReply } | { "command": "file.copy", "reply": FileCopyReply } | { "command": "file.trash", "reply": FileTrashReply } | { "command": "file.restore", "reply": PathReply } | { "command": "file.reveal_outside", "reply": Done } | { "command": "file.copy_path", "reply": Done } | { "command": "file.open", "reply": TabReply } | { "command": "file.show", "reply": FileShowReply } | { "command": "file_tree.expand", "reply": Done } | { "command": "file_tree.collapse_all", "reply": Done } | { "command": "file_tree.reveal", "reply": Done } | { "command": "file_tree.set_root", "reply": Done } | { "command": "file_tree.filter", "reply": Done } | { "command": "file_tree.hide_ignored", "reply": Done } | { "command": "file_tree.page", "reply": Done } | { "command": "doc.open", "reply": DocOpenReply } | { "command": "doc.edit", "reply": DocEditReply } | { "command": "doc.save", "reply": DocSaveReply } | { "command": "doc.reload", "reply": DocRevReply } | { "command": "doc.keep", "reply": Done } | { "command": "doc.compare", "reply": DocCompareReply } | { "command": "doc.undo", "reply": DocRevReply } | { "command": "doc.redo", "reply": DocRevReply } | { "command": "doc.close", "reply": DocCloseReply } | { "command": "doc.recover", "reply": DocRecoverReply } | { "command": "doc.image", "reply": DocImageReply } | { "command": "doc.state", "reply": DocStateReply } | { "command": "doc.goto", "reply": Done } | { "command": "doc.wrap", "reply": Done } | { "command": "doc.open_markdown", "reply": TabReply } | { "command": "doc.view_source", "reply": Done } | { "command": "doc.scroll", "reply": Done } | { "command": "doc.follow_link", "reply": OpenedReply } | { "command": "changes.open", "reply": TabReply } | { "command": "changes.list", "reply": ChangesListReply } | { "command": "changes.select", "reply": Done } | { "command": "changes.stage", "reply": Done } | { "command": "changes.unstage", "reply": Done } | { "command": "changes.discard", "reply": Done } | { "command": "changes.commit", "reply": Done } | { "command": "changes.diff_file", "reply": TabReply } | { "command": "dock.create", "reply": DockReply } | { "command": "dock.list", "reply": DockListReply } | { "command": "dock.add_resource", "reply": DockReply } | { "command": "dock.remove_resource", "reply": DockReply } | { "command": "dock.recipe_save", "reply": RecipeReply } | { "command": "dock.recipe_delete", "reply": Done } | { "command": "browser.open", "reply": TabReply } | { "command": "browser.navigate", "reply": Done } | { "command": "browser.back", "reply": Done } | { "command": "browser.forward", "reply": Done } | { "command": "browser.reload", "reply": Done } | { "command": "browser.stop", "reply": Done } | { "command": "browser.tabs", "reply": BrowserTabsReply } | { "command": "browser.read", "reply": BrowserReadReply } | { "command": "browser.screenshot", "reply": ScreenshotReply } | { "command": "browser.wait", "reply": BrowserWaitReply } | { "command": "browser.console", "reply": PageLogReply } | { "command": "browser.network", "reply": PageNetworkReply } | { "command": "browser.click", "reply": PointerReply } | { "command": "browser.hover", "reply": PointerReply } | { "command": "browser.type", "reply": TypeReply } | { "command": "browser.press", "reply": PressReply } | { "command": "browser.scroll", "reply": ScrollReply } | { "command": "browser.select", "reply": SelectReply } | { "command": "browser.upload", "reply": UploadReply } | { "command": "browser.zoom", "reply": Done } | { "command": "browser.find", "reply": Done } | { "command": "browser.find_close", "reply": Done } | { "command": "browser.edit", "reply": Done } | { "command": "browser.devtools", "reply": Done } | { "command": "browser.open_outside", "reply": Done } | { "command": "browser.download", "reply": Done } | { "command": "browser.answer_dialog", "reply": Done } | { "command": "browser.answer_permission", "reply": Done } | { "command": "browser.answer_popup", "reply": PopupReply } | { "command": "browser.answer_upload", "reply": Done } | { "command": "browser.stop_agent", "reply": Done } | { "command": "browser.take_over", "reply": Done } | { "command": "app.open", "reply": TabReply } | { "command": "app.list", "reply": AppListReply } | { "command": "app.restart", "reply": Done } | { "command": "app.input", "reply": CountReply } | { "command": "app.events", "reply": AppEventsReply } | { "command": "app.call", "reply": AppCallReply } | { "command": "app.screenshot", "reply": AppScreenshotReply } | { "command": "app.inspect", "reply": Done } | { "command": "memory.search", "reply": MemorySearchReply } | { "command": "memory.open", "reply": MemoryOpenReply } | { "command": "memory.note", "reply": NoteReply } | { "command": "memory.forget", "reply": ForgetReply } | { "command": "memory.pin", "reply": NoteReply } | { "command": "memory.lock", "reply": NoteReply } | { "command": "memory.move", "reply": NoteReply } | { "command": "memory.sql", "reply": SqlReply } | { "command": "memory.rebuild", "reply": Done } | { "command": "memory.set_enabled", "reply": Done } | { "command": "memory.set_retention", "reply": Done } | { "command": "memory.link_projects", "reply": Done } | { "command": "skill.list", "reply": SkillListReply } | { "command": "skill.write", "reply": SkillReply } | { "command": "skill.lint", "reply": LintReply } | { "command": "skill.graduate", "reply": SkillReply } | { "command": "skill.scope", "reply": SkillReply } | { "command": "skill.trust", "reply": SkillsTrusted } | { "command": "skill.verify", "reply": SkillVerifyReply } | { "command": "skill.remove", "reply": AdoptReply } | { "command": "skill.purge", "reply": Done } | { "command": "skill.record_use", "reply": Done } | { "command": "skill.adopt", "reply": AdoptReply } | { "command": "agent.profile.list", "reply": AgentProfileListReply } | { "command": "agent.profile.set", "reply": ProfileReply } | { "command": "agent.profile.create", "reply": ProfileReply } | { "command": "agent.profile.clone", "reply": ProfileReply } | { "command": "agent.profile.remove", "reply": ProfileReply } | { "command": "agent.profile.archive", "reply": ProfileReply } | { "command": "agent.profile.purge", "reply": Done } | { "command": "agent.profile.adopt", "reply": AdoptReply } | { "command": "library.instructions", "reply": InstructionsReply } | { "command": "library.instructions_set", "reply": InstructionReply } | { "command": "library.instructions_adopt", "reply": AdoptReply } | { "command": "library.instruction_plan", "reply": InstructionPlanReply } | { "command": "library.instruction_apply", "reply": InstructionPlanReply } | { "command": "library.tools", "reply": ToolsReply } | { "command": "library.tool_activate", "reply": ChangeReply } | { "command": "library.tool_policy", "reply": ChangeReply } | { "command": "library.prompt_create", "reply": PromptReply } | { "command": "library.template_save", "reply": TemplateReply } | { "command": "library.template_apply", "reply": TemplateReply } | { "command": "library.template_sync", "reply": TemplateReply } | { "command": "library.template_unlink", "reply": ChangeReply } | { "command": "library.adoptions", "reply": AdoptionsReply } | { "command": "library.adoption_restore", "reply": Done } | { "command": "library.adoption_purge", "reply": Done } | { "command": "ledger.list", "reply": LedgerReply } | { "command": "ledger.check", "reply": LedgerCheckReply } | { "command": "ledger.record", "reply": ChangeReply } | { "command": "ledger.undo", "reply": UndoReply } | { "command": "proposal.list", "reply": ProposalsReply } | { "command": "proposal.approve", "reply": ProposalReply } | { "command": "proposal.dismiss", "reply": ProposalReply } | { "command": "proposal.rejected", "reply": RejectedReply } | { "command": "proposal.restore", "reply": Done } | { "command": "grant.create", "reply": GrantReply } | { "command": "grant.list", "reply": GrantsReply } | { "command": "grant.pause", "reply": Done } | { "command": "grant.resume", "reply": Done } | { "command": "grant.revoke", "reply": Done } | { "command": "grant.narrow", "reply": Done } | { "command": "grant.undo_group", "reply": UndoReply } | { "command": "job.list", "reply": JobListReply } | { "command": "job.runs", "reply": JobRunsReply } | { "command": "job.report", "reply": JobReportReply } | { "command": "job.follow_up", "reply": Done } | { "command": "job.run", "reply": JobReply } | { "command": "job.stop", "reply": CountReply } | { "command": "job.pause", "reply": Done } | { "command": "job.resume", "reply": Done } | { "command": "job.save", "reply": JobReply } | { "command": "job.create", "reply": JobReply } | { "command": "job.mark_read", "reply": Done } | { "command": "job.set_enabled", "reply": Done } | { "command": "job.trash", "reply": Done } | { "command": "job.set_owner", "reply": Done } | { "command": "job.open", "reply": OpenedReply } | { "command": "job.set_pi_path", "reply": Done } | { "command": "job.set_limits", "reply": Done } | { "command": "service.list", "reply": ServiceListReply } | { "command": "service.logs", "reply": ServiceLogsReply } | { "command": "service.start", "reply": ServiceStateReply } | { "command": "service.stop", "reply": ServiceStateReply } | { "command": "service.restart", "reply": ServiceStateReply } | { "command": "service.save", "reply": ServiceReply } | { "command": "service.delete", "reply": Done } | { "command": "plugin.list", "reply": PluginListReply } | { "command": "plugin.check", "reply": PluginListReply } | { "command": "plugin.reload", "reply": PluginListReply } | { "command": "plugin.propose", "reply": PluginReply } | { "command": "plugin.approve", "reply": PluginReply } | { "command": "plugin.approve_remote_panel", "reply": Done } | { "command": "plugin.revoke_remote_panel", "reply": Done } | { "command": "plugin.disable", "reply": PluginDisableReply } | { "command": "plugin.revert", "reply": PluginRevertReply } | { "command": "plugin.open", "reply": PluginOpenReply } | { "command": "plugin.set_enabled", "reply": Done } | { "command": "plugin.pause_all", "reply": Done } | { "command": "plugin.allow_hide_rows", "reply": Done } | { "command": "plugin.action", "reply": Done } | { "command": "plugin.register_action", "reply": Done } | { "command": "plugin.report_error", "reply": Done } | { "command": "plugin.prompt", "reply": PluginPromptAnswer } | { "command": "plugin.prompt_reply", "reply": Done } | { "command": "plugin.exec", "reply": ExecReply } | { "command": "plugin.exec_status", "reply": ExecStatusReply } | { "command": "plugin.exec_cancel", "reply": Done } | { "command": "plugin.bar_set", "reply": Done } | { "command": "plugin.bar_remove", "reply": Done } | { "command": "plugin.style_set", "reply": Done } | { "command": "plugin.style_clear", "reply": Done } | { "command": "plugin.store", "reply": StoreReply };
 export type ReplyNews = { mail: MailId, from: AgentId, text: Text, };
 /**
  * For the integration that told it: the title the user gave the conversation, and the status line of their
@@ -2376,6 +2504,11 @@ export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key 
  * so they reach less far from here (`Reach::carried_to`).
  */
 export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, };
+export type RoleSum = { runs: Count, tokens: Count, usd: number, };
+/**
+ * Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.
+ */
+export type RoleUsage = { today: RoleSum, week: RoleSum, month: RoleSum, role?: Line, average_ms?: Count, };
 /**
  * How much there is, how much this would make it, and how much there may be.
  */
@@ -2384,7 +2517,7 @@ export type RunId = `run_${string}` | `run_${string}@${string}`;
 /**
  * `scheduled`: when it was due.
  */
-export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit_code?: number, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
+export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit?: Exit, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
 export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown" | "quiet" | "unchanged" | "check_failed" | "stopped_by_pause" | "stopped_by_quit" | "stopped_by_update";
 /**
  * Without `status` the run ended before it.
@@ -2453,7 +2586,7 @@ export type ServiceRestart = { service: ServiceId, };
 /**
  * `changed`: the file isn't what was approved. What runs is what was, `spec`.
  */
-export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
+export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit?: Exit, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
 /**
  * Saving is approving. Without `service`: a new one.
  */
@@ -2488,6 +2621,11 @@ export type SessionMarkUnread = { session: SessionId, unread: boolean, tab?: Tab
 export type SessionNextNeedingYou = { back?: boolean, };
 export type SessionOpen = { conversation: ConversationId, project?: ProjectId, size?: StartSize, };
 export type SessionOpened = { session: SessionId, project?: ProjectId, harness?: HarnessId, conversation?: ConversationId, };
+/**
+ * Where its tabs are. `files`: those that show files and changes have panes of their own, once there are any.
+ * The user sees the ones that the session's active tab is in.
+ */
+export type SessionPanes = { main: PaneLayout, files?: PaneLayout, };
 export type SessionPin = { what: Pinnable, pinned: boolean, index?: number, };
 export type SessionReply = { session: SessionId, tab?: TabId, };
 /**
@@ -2514,7 +2652,10 @@ export type SettingSet = { setting: Setting, };
  * All of them, as they are. One of a later build is left out.
  */
 export type Settings = Array<Setting>;
-export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, remote_panels: Array<RemoteUiApproved>, job_pi?: FileArg, };
+/**
+ * `setup_done`: the user has seen Setup, so it doesn't open by itself.
+ */
+export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
 export type SetupOpen = { open: boolean, };
 export type SetupRefreshShellEnv = Record<symbol, never>;
 export type Sha256 = string;
@@ -2526,8 +2667,8 @@ export type ShellOpen = { session: SessionId, folder?: FileArg, pane?: PaneId, s
 /**
  * What a shell is at. One function in the core decides it.
  */
-export type ShellState = "starting" | "at_prompt" | "running" | "unknown" | "exited";
-export type ShellTab = { state: ShellState, folder?: FileArg, program?: Line, exit_code?: number, };
+export type ShellState = "not_started" | "starting" | "at_prompt" | "running" | "unknown" | "exited";
+export type ShellTab = { state: ShellState, folder?: FileArg, program?: Line, exit?: Exit, };
 /**
  * The form for a job, filled in.
  */
@@ -2593,20 +2734,25 @@ export type StandingApprovalAdd = { project: ProjectId, text: Line, role?: Agent
 export type StandingApprovalRevoke = { approval: Count, };
 export type StartPolicy = "login" | "deckhand" | "manual";
 /**
- * `needs`: what is missing before it can start.
+ * `needs`: what is missing before it can start. `install`: what `agent.install` would do.
  */
-export type StartRow = { harness: HarnessId, name: Line, ready: boolean, account?: AccountName, accounts?: Array<AccountName>, model?: Line, needs?: Line, skips_permissions?: boolean, };
+export type StartRow = { harness: HarnessId, name: Line, state: StartState, account?: AccountName, accounts?: Array<AccountName>, model?: Line, needs?: Line, skips_permissions?: boolean, install?: InstallOffer, };
 /**
  * The size of the pane a new terminal will fill, from a client that shows it. Left out by a caller that
  * shows nothing: then the terminal starts at the last known size.
  */
 export type StartSize = { "pane": Grid } | "not_laid_out";
+export type StartState = "ready" | "looking" | "missing" | "too_old";
 export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, };
 /**
  * Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.
  */
 export type StateGet = { select?: StateSelect, after?: Line, };
-export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, after?: Line, };
+/**
+ * The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
+ * `machines`: the other ones. `project`: the one that is chosen. `panes`: only if one session is asked for.
+ */
+export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, asks: Array<AskRow>, machines: Array<MachineRow>, project?: ProjectId, panes?: SessionPanes, after?: Line, };
 /**
  * What of the desk is asked for. There is no "everything".
  */
@@ -2661,7 +2807,7 @@ export type SyntaxSplice = { base: Count, at: number, delete: number, };
  */
 export type TabCall = { tab: TabId, by: Caller, command: Command, };
 export type TabClose = { tab: TabId, comments?: CommentsFate, unsaved?: Array<DocDecision>, };
-export type TabExited = { tab: TabId, session: SessionId, outcome: Outcome, exit_code?: number, };
+export type TabExited = { tab: TabId, session: SessionId, outcome: Outcome, exit?: Exit, };
 export type TabFocus = { tab: TabId, };
 export type TabId = `tab_${number}` | `tab_${number}@${string}`;
 /**
@@ -2681,7 +2827,10 @@ export type TabReport = { by: Line, at: Wall, message?: Line, per_cent?: number,
  * what is shown of that tab, and nothing else.
  */
 export type TabReportMessage = { what: TabNews, };
-export type TabRow = { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: boolean, shows: TabShows, opened_by?: AgentId, report?: TabReport, };
+/**
+ * `pinned`: one of Atlas's own, which can't be closed.
+ */
+export type TabRow = { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: boolean, pinned: boolean, shows: TabShows, opened_by?: AgentId, opened_by_plugin?: PluginId, report?: TabReport, };
 /**
  * What is in a tab.
  */
@@ -2697,7 +2846,7 @@ export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?:
 /**
  * `file`: a subagent's own conversation.
  */
-export type TaskEndedFact = { task: Line, exit_code?: number, failed?: boolean, message?: Line, file?: HostPath, };
+export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, message?: Line, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;
 export type TaskKind = "command" | "watch" | "timer" | "subagent" | "detached";
 export type TaskNews = { task: TaskRow, };
@@ -2705,13 +2854,23 @@ export type TaskNews = { task: TaskRow, };
  * It did something. `tool`: what a subagent is using.
  */
 export type TaskOutputFact = { task: Line, tool?: Line, };
-export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit_code?: number, outcome?: Outcome, last_output?: Text, };
+export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
 /**
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
  */
 export type TasksFact = { running: Array<TaskBeganFact>, };
+/**
+ * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
+ */
+export type TemplateChange = { tool: Line, set: Inherited, why_not?: Line, };
 export type TemplateId = `tpl_${string}` | `tpl_${string}@${string}`;
-export type TemplateProjectRow = { project: ProjectId, applied: Array<Line>, blocked: Array<Line>, overridden: Array<Line>, };
+/**
+ * `changes`: what isn't there as the template has it, or wasn't.
+ */
+export type TemplateProjectRow = { project: ProjectId, applied: Array<Line>, blocked: Array<Line>, overridden: Array<Line>, changes: Array<TemplateChange>, };
+/**
+ * `projects`: those that follow it, or the one it is used in.
+ */
 export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, synced?: ChangeId, projects?: Array<TemplateProjectRow>, };
 /**
  * Shows a terminal on this client. `have`: what it still has of it.
@@ -2809,24 +2968,41 @@ export type UpdateLater = Record<symbol, never>;
 export type UpdateSetCheck = { on: boolean, };
 export type UpdateSkip = Record<symbol, never>;
 export type UpdateState = "up_to_date" | "available" | "downloading" | "ready" | "installing" | "failed";
-export type UpdateView = { state: UpdateState, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
+/**
+ * `checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.
+ */
+export type UpdateView = { state: UpdateState, checks: boolean, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
 /**
  * `files`: by their names.
  */
 export type UploadReply = { page: PageAfter, files: Array<string>, };
 export type UrlEvent = { url: Line, };
 export type UsageFact = { five_hour?: LimitUse, seven_day?: LimitUse, spend?: LimitUse, spent_usd?: number, limit_usd?: number, };
-export type UsageLimit = { name: Line, used: LimitUse, };
+/**
+ * `minutes`: how long it runs, like five hours or a week.
+ */
+export type UsageLimit = { name: Line, used: LimitUse, minutes?: number, };
 export type UsageRefresh = Record<symbol, never>;
 export type UsageReply = { items: Array<UsageRow>, };
-export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, plan?: Line, limits?: Array<UsageLimit>, today?: UsageSum, week?: UsageSum, month?: UsageSum, context?: ContextUse, problem?: Line, };
+/**
+ * `provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent
+ * besides the plan, in the harness's words.
+ */
+export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, provider?: Line, plan?: Line, limits?: Array<UsageLimit>, credits?: Line, today?: UsageSum, week?: UsageSum, month?: UsageSum, models?: Array<ModelUsage>, context?: ContextUse, problem?: Line, };
 /**
  * `status_line`: from what the harness tells its status line, for tabs that are started from now on.
  * `background`: Deckhand asks for it now and then. What the harness has no way for is refused.
  */
 export type UsageSetSources = { harness: HarnessId, status_line?: boolean, background?: boolean, };
+/**
+ * Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.
+ */
+export type UsageSourceRow = { harness: HarnessId, status_line: boolean, background: boolean, };
 export type UsageSum = { tokens: Count, turns: Count, usd: number, };
-export type UsageView = { rows: Array<UsageRow>, refreshing: boolean, };
+/**
+ * `roles`: what subagents and the others used, on every account.
+ */
+export type UsageView = { rows: Array<UsageRow>, roles: Array<RoleUsage>, refreshing: boolean, };
 export type UsePanel = { panel: Line, row: Line, action?: Line, text?: Text, };
 /**
  * Whether the project uses this harness for new sessions.
@@ -2892,7 +3068,7 @@ tabs?: { readonly [key in TabId]?: TabRow },
 /**
  *How each session's tabs are laid out.
  */
-panes?: { readonly [key in SessionId]?: PaneLayout },
+panes?: { readonly [key in SessionId]?: SessionPanes },
 /**
  *Every agent, in a tab or not.
  */
@@ -3008,7 +3184,7 @@ tabs?: { readonly [key in TabId]?: TabRow | null },
 /**
  *How each session's tabs are laid out.
  */
-panes?: { readonly [key in SessionId]?: PaneLayout | null },
+panes?: { readonly [key in SessionId]?: SessionPanes | null },
 /**
  *Every agent, in a tab or not.
  */

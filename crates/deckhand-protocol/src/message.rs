@@ -12,8 +12,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    activity::{ActivityState, Outcome},
+    activity::{ActivityState, Exit, Outcome},
     agent::{News, TurnEnd},
+    authority::AcceptToken,
     caller::Caller,
     command::{
         Command, CommandArgs, CommandName,
@@ -32,6 +33,7 @@ use crate::{
     number::{Count, Serial},
     plugin::PluginBundle,
     policy::AgentRights,
+    settings::NoticeSound,
     text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
     version::OrNew,
     view::{AppState, BrowserTab, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
@@ -146,7 +148,7 @@ wire! {
     pub struct Pending {}
     /// The user has to agree first. A client that may ask them has the token, and sends `confirm.accept`
     /// with it. Then, or when they don't, `finished` follows.
-    pub struct NeedsConfirmation { ask: AskId, summary: Text ; token: Secret, detail: Text }
+    pub struct NeedsConfirmation { ask: AskId, summary: Text ; token: AcceptToken, detail: Text }
 
     /// `needs`: the view this speaks of. Whoever reads both a view stream and results that can overtake it
     /// waits until `Replica::covers` says so. It may name something that is gone again by then.
@@ -236,7 +238,7 @@ wire! {
     pub struct SessionOpened { session: SessionId ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId }
     pub struct SessionFocused { session: SessionId, title: Line }
-    pub struct TabExited { tab: TabId, session: SessionId, outcome: Outcome ; exit_code: i32 }
+    pub struct TabExited { tab: TabId, session: SessionId, outcome: Outcome ; exit: Exit }
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
     pub struct TurnFinished { agent: AgentId, harness: HarnessId, how: TurnEnd ; tab: TabId, session: SessionId, message: Line }
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }
@@ -272,8 +274,9 @@ wire! {
     pub struct OpenOutside { url: Line }
     pub struct RevealPath { path: HostPath }
     pub struct GoTo { tab: TabId ; line: u32, column: u32, anchor: Line }
-    /// The system's notification, with its sound.
-    pub struct Notify { title: Line, body: Line, sound: bool ; session: SessionId, tab: TabId }
+    /// A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the
+    /// system. Otherwise only its sound is played.
+    pub struct Notify { title: Line, body: Line, shown: bool, sound: NoticeSound ; session: SessionId, tab: TabId }
     /// Deckhand's own commands changed something in these folders: look again now.
     pub struct LookAgain { paths: Vec<HostPath> }
     pub struct ShowSetup { open: bool }

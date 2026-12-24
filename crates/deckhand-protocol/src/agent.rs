@@ -5,7 +5,7 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
-    activity::{ActivityState, Outcome},
+    activity::{ActivityState, Exit, Outcome},
     caller::{AgentRole, Placement},
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
     macros::{args, choice, union, wire},
@@ -94,7 +94,7 @@ wire! {
         ; tab: TabId, session: SessionId, conversation: ConversationId, parent: AgentId, title: Line, folder: HostPath, model: Line, thinking: Line,
           account: Line, muted: bool, context: ContextUse, tasks: Vec<TaskRow>, last_message: Line
     }
-    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit_code: i32, outcome: Outcome, last_output: Text }
+    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit: Exit, outcome: Outcome, last_output: Text }
     /// `estimated`: Deckhand counted, the harness didn't say.
     pub struct ContextUse { used: Count, window: Count, estimated: bool, at: Wall }
 }
@@ -116,7 +116,7 @@ args! {
     /// It did something. `tool`: what a subagent is using.
     pub struct TaskOutputFact { task: Line ; tool: Line }
     /// `file`: a subagent's own conversation.
-    pub struct TaskEndedFact { task: Line ; exit_code: i32, failed: bool, message: Line, file: HostPath }
+    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, message: Line, file: HostPath }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     pub struct TasksFact { running: Vec<TaskBeganFact> }
     pub struct DialogOpenedFact { dialog: Line, question: Line }

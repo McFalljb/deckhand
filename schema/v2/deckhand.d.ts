@@ -11,7 +11,7 @@ declare module "deckhand" {
     /** Their tabs. */
     readonly tabs?: { readonly [key in TabId]?: TabRow };
     /** How each session's tabs are laid out. */
-    readonly panes?: { readonly [key in SessionId]?: PaneLayout };
+    readonly panes?: { readonly [key in SessionId]?: SessionPanes };
     /** Every agent, in a tab or not. */
     readonly agents?: { readonly [key in AgentId]?: AgentRow };
     /** Conversations that aren't open. */
@@ -52,12 +52,20 @@ declare module "deckhand" {
     readonly actions?: ActionsView;
   }
 
+  /**
+   * The folder an account of a harness is in. A browser, another machine and an agent are never told it.
+   */
+  export type AccountFolder = HostPath;
   export type AccountName = string;
-  export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, problem?: Line, };
+  /**
+   * `folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.
+   */
+  export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: AccountFolder, problem?: Line, };
   /**
    * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
    */
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
+  export type ActSetting = { role: AgentRole, act: Act, needed: Decision, };
   /**
    * `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
    * has it.
@@ -65,10 +73,10 @@ declare module "deckhand" {
   export type ActionItem = { id: Line, rev: Count, title: Line, options: Array<AskOption>, free_text: boolean, several: boolean, context?: Text, otherwise?: Text, chosen?: Array<Line>, text?: Text, };
   export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
   /**
-   * When several fit an agent, the first of `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
+   * When several fit an agent, the first of `NotStarted`, `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
    * `WaitingOnBackground`, `Idle` is the one told.
    */
-  export type ActivityState = { "state": "working" } & Working | { "state": "waiting_on_background" } & WaitingOnBackground | { "state": "needs_user" } & NeedsUser | { "state": "parked" } & Parked | { "state": "idle" } & Idle | { "state": "unknown" } & Unknown | { "state": "exited" } & Exited;
+  export type ActivityState = { "state": "not_started" } & NotStarted | { "state": "working" } & Working | { "state": "waiting_on_background" } & WaitingOnBackground | { "state": "needs_user" } & NeedsUser | { "state": "parked" } & Parked | { "state": "idle" } & Idle | { "state": "unknown" } & Unknown | { "state": "exited" } & Exited;
   export type AgentChanged = { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState, tab?: TabId, session?: SessionId, };
   export type AgentId = `agt_${number}` | `agt_${number}@${string}`;
   export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
@@ -77,10 +85,18 @@ declare module "deckhand" {
    */
   export type AgentRole = "atlas" | "tab_agent" | "job";
   export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
-  export type AgentTab = { agent: AgentId, held?: Array<HeldText>, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+  /**
+   * `held_why`: what the texts in `held` wait for, and one that came now would.
+   */
+  export type AgentTab = { agent: AgentId, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
   export type AgentUpload = { ask: AskId, files: Array<HostPath>, by: Line, origin: Line, };
+  export type AnsweredDetail = { mail: MailId, text: Text, };
+  /**
+   * The `data` of an app's error, as the app wrote it: its own code, a traceback.
+   */
+  export type AppErrorDetail = { data: Json, };
   export type AppState = "starting" | "running" | "not_responding" | "exited" | "failed_to_start";
-  export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit_code?: number, };
+  export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit?: Exit, };
   export type Appearance = "system" | "light" | "dark";
   export type Applies = "never" | "live" | "on_reload" | "on_restart" | "next_start";
   export type AskId = `ask_${number}` | `ask_${number}@${string}`;
@@ -90,8 +106,9 @@ declare module "deckhand" {
   export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail: number, };
   /**
    * A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
+   * `files`: those whose change it is about.
    */
-  export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
+  export type Banner = { kind: BannerKind, text: Line, until?: Wall, files?: ChangedFiles, };
   export type BannerKind = "reload" | "restart" | "update" | "quota" | "signed_out";
   /**
    * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
@@ -103,9 +120,10 @@ declare module "deckhand" {
   export type BlockedPopup = { ask: AskId, url: string, };
   export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, connected?: boolean, this_one?: boolean, };
   /**
-   * The window says it of a page in `tab.report`, and the core everybody else.
+   * The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
+   * while it does it.
    */
-  export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
+  export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, doing?: Line, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
   /**
    * Who asks. There is no "nobody yet" and no default: a link has no caller until its hello was accepted,
    * and until then nothing can be asked.
@@ -115,14 +133,26 @@ declare module "deckhand" {
    * A group of things an agent can be allowed.
    */
   export type Capability = "app_tabs" | "workspace" | "browser" | "agents" | "files" | "git" | "memory" | "library" | "jobs" | "services";
+  /**
+   * `needed`, here and below: the least that would do.
+   */
+  export type CapabilitySetting = { role: AgentRole, capability: Capability, needed: Decision, };
   export type ChangeRow = { file: ChangedFile, scope: ChangeScope, staged: Staged, binary: boolean, credential: boolean, added?: Count, removed?: Count, from?: string, };
   export type ChangeScope = "uncommitted" | "committed";
   /**
    * A change goes by its path and what it is: one deleted in the index and there again is two.
    */
   export type ChangedFile = { path: string, state: GitState, };
+  /**
+   * `more`: how many there are besides.
+   */
+  export type ChangedFiles = { names: Array<Line>, more: number, };
   export type ChangesTab = { root: FileArg, };
   export type CheckoutRow = { path: FileArg, main: boolean, dirty: boolean, branch?: Line, ahead?: Count, behind?: Count, };
+  /**
+   * What a project chose and doesn't have.
+   */
+  export type ChoiceDetail = { project: ProjectId, harness: HarnessId, account?: Line, };
   export type ClientView = { caller: Caller, };
   export type CloseConfirm = { kind: TabKind, rule: CloseRule, };
   /**
@@ -151,14 +181,22 @@ declare module "deckhand" {
    * What an agent may handle. In order: each includes those before it.
    */
   export type Control = "own_work" | "workspace" | "deckhand";
+  export type ControlSetting = { role: AgentRole, needed: Control, };
   export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
-  export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
+  /**
+   * `gone`: its file isn't there any more.
+   */
+  export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, gone: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
   export type Count = number;
   /**
    * What happens when an agent uses a capability. In order: a later one allows more.
    */
   export type Decision = "deny" | "ask" | "allow";
   export type DeskView = { atlas_open: boolean, left_tab: LeftTab, project?: ProjectId, session?: SessionId, tab?: TabId, back_to?: SessionId, };
+  /**
+   * What a client needs besides the sentence, to offer a way on.
+   */
+  export type Detail = { "kind": "quota" } & QuotaDetail | { "kind": "room" } & RoomDetail | { "kind": "present" } & PresentDetail | { "kind": "choice" } & ChoiceDetail | { "kind": "answered" } & AnsweredDetail | { "kind": "app" } & AppErrorDetail;
   export type DetailPage = "plugins" | "services";
   export type DeviceId = `dev_${string}` | `dev_${string}@${string}`;
   export type DialogKind = "alert" | "confirm" | "prompt" | "before_unload";
@@ -184,7 +222,10 @@ declare module "deckhand" {
    */
   export type DockedResource = { resource: DockResource, at: HostPath, live: boolean, warning?: Line, };
   export type DownloadId = `dl_${number}` | `dl_${number}@${string}`;
-  export type DownloadRow = { download: DownloadId, name: Line, received: Count, done: boolean, total?: Count, failed?: Line, asks_first?: boolean, };
+  /**
+   * `path`: where it is saved. The core says it to the user here, and to an agent that may use the tab.
+   */
+  export type DownloadRow = { download: DownloadId, name: Line, received: Count, done: boolean, path?: HostPath, total?: Count, failed?: Line, asks_first?: boolean, };
   /**
    * Why something was refused.
    */
@@ -195,11 +236,30 @@ declare module "deckhand" {
   export type Event = { seq: Count, at: Wall, what: Happened, };
   export type ExecId = `exec_${number}` | `exec_${number}@${string}`;
   export type ExecState = "queued" | "running" | "done";
-  export type ExecStatusReply = { exec: ExecId, state: ExecState, code?: number, signal?: number, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: Count, stdout?: string, stderr?: string, };
+  /**
+   * `refusal`: why the program couldn't be started.
+   */
+  export type ExecStatusReply = { exec: ExecId, state: ExecState, refusal?: Refusal, exit?: Exit, timed_out?: boolean, cancelled?: boolean, truncated?: boolean, duration_ms?: Count, stdout?: string, stderr?: string, };
+  /**
+   * How a program ended, by what the system says of it: whether that was good or bad is for an `Outcome`.
+   */
+  export type Exit = { "code": number } | { "signal": number };
   export type Exited = { outcome: Outcome, };
+  /**
+   * One of Deckhand's own for a harness, for `agent.extension`.
+   */
+  export type ExtensionRow = { harness: HarnessId, extension: Line, on: boolean, };
   export type Failed = { code: ErrorCode, message?: Line, };
   export type FileArg = string;
   export type FileTreeView = { root: FileArg, checkouts: Array<CheckoutRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, default_branch?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
+  /**
+   * The folders Deckhand keeps the user's things in. `Atlas`: its instructions.
+   */
+  export type FolderKind = "main" | "chats" | "jobs" | "memory" | "atlas";
+  /**
+   * Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)
+   */
+  export type FolderRow = { folder: FolderKind, path: FileArg, chosen: boolean, };
   export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
   /**
    * One item handed to a session of its own. `key`: the job's own name for it.
@@ -216,19 +276,39 @@ declare module "deckhand" {
    */
   export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, };
   export type HeldText = { text: Text, at: Wall, from?: AgentId, };
+  /**
+   * Why a text for an agent isn't given to it now.
+   */
+  export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
   export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
   export type HostPath = string;
   export type Idle = Record<symbol, never>;
   export type Inherited = "inherit" | "on" | "off";
+  /**
+   * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
+   */
+  export type InstallOffer = { command: Line, update: boolean, runs_here: boolean, };
+  export type JobAccess = "read" | "workspace" | "full";
+  export type JobEnd = "finished" | "needs_user" | "failed";
   export type JobFinished = { job: JobId, name: Line, run: RunRow, };
   export type JobId = string;
+  /**
+   * What its note says of a run, if it can be read. `run_seconds` and `run_turns`: the most it may take, if that isn't
+   * what `job.set_limits` says. `prompt`: of its first step that has one, on one line, at most 240 bytes and without
+   * secrets. The steps themselves are in the note.
+   */
+  export type JobNote = { access: JobAccess, notify: JobNotify, steps: number, model?: Line, run_seconds?: number, run_turns?: number, prompt?: Line, };
+  /**
+   * When a run is told of outside the list of jobs.
+   */
+  export type JobNotify = "always" | "attention" | "never";
   export type JobOfProject = { project: ProjectId, };
   export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats;
   /**
    * `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
    * `progress`: the step it is at. `recent`: its last runs, a line each.
    */
-  export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, };
+  export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
   /**
    * 0 switches one off. The last three stop a job that went wrong, and can't be switched off.
    */
@@ -241,10 +321,16 @@ declare module "deckhand" {
    * by hand, for the rules that no matrix loosens.
    */
   export type Level = "strict" | "balanced" | "free";
+  export type LevelSetting = { needed: Level, };
   /**
    * What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
    */
   export type LibrarySupport = { kind: Line, can: Array<Line>, applies: Applies, managed_elsewhere: boolean, note?: Line, };
+  /**
+   * What it would take to allow what was refused: `setting` and every one in `also`, in this order, since a
+   * preset sets the others anew.
+   */
+  export type Lift = { setting: SettingRef, also: Array<SettingRef>, capability?: Capability, };
   export type LimitUse = { percent: number, resets?: Wall, };
   export type Line = string;
   export type LineEnd = "lf" | "crlf";
@@ -274,18 +360,43 @@ declare module "deckhand" {
    * The dot of a tab, session or project: the strongest of what is inside. In order, strongest first.
    */
   export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "exited" | "quiet";
-  export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
+  export type ModelSum = { tokens: Count, usd: number, };
+  export type ModelUsage = { model: Line, today: ModelSum, week: ModelSum, month: ModelSum, };
+  export type NamedSetting = { name: SettingName, };
+  /**
+   * `drawer`: Atlas's.
+   */
+  export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, drawer_width: number, drawer_pinned: boolean, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
   export type NeedsUser = { ask: AskId, };
+  /**
+   * Its tab is there again after a restart, and it starts when it is shown.
+   */
+  export type NotStarted = Record<symbol, never>;
   export type NoticeId = `ntc_${number}` | `ntc_${number}@${string}`;
   export type NoticeKind = "finished" | "waiting" | "error" | "exited" | "job" | "service" | "plugin" | "agent";
   export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
-  export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, tab?: TabId, job?: JobId, service?: ServiceId, plugin?: PluginId, };
+  /**
+   * `ended`: how the job did that it is about. `conversation`: to open it when its session isn't.
+   */
+  export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, };
+  /**
+   * One of macOS's own, by its name.
+   */
+  export type NoticeSound = "none" | "tink" | "glass" | "pop" | "ping" | "purr" | "hero" | "bottle" | "basso";
+  /**
+   * What is left out stays as it is.
+   */
   export type NotificationSettings = { finished?: NotifyBy, waiting?: NotifyBy, errors?: NotifyBy, jobs?: NotifyBy, dock_badge?: boolean, };
   export type NotificationsView = { unread: Count, rows: Array<NoticeRow>, };
   /**
-   * How one kind of notice reaches the user besides the bell.
+   * How one kind of notice reaches the user. `sound`: while Deckhand isn't in front, and with `system` as `always`
+   * also when it is. (Of a job that finished only the bell tells: the rest is up to the job's own `notify`.)
    */
-  export type NotifyBy = { bell: boolean, system: boolean, sound: boolean, };
+  export type NotifyBy = { bell: boolean, system: NotifyWhen, sound: NoticeSound, };
+  /**
+   * When a notice is one of the system's, too.
+   */
+  export type NotifyWhen = "never" | "background" | "always";
   /**
    * A project or a session that a run opened.
    */
@@ -325,7 +436,7 @@ declare module "deckhand" {
   /**
    * What a subagent's card shows when it is opened.
    */
-  export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit_code?: number, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
+  export type PanelDetails = { task?: Text, output?: Text, folder?: HostPath, worktree?: HostPath, exit?: Exit, skills?: Array<Line>, thinking?: Line, tokens_in?: Count, tokens_out?: Count, tokens_cached?: Count, context_used?: Count, context_window?: Count, };
   /**
    * `copy`: what a click copies. `opens`: a click on it is an action, too. `group`: the row it folds away with.
    * `progress`: per cent. From `started` on a clock runs until `ended`.
@@ -394,6 +505,10 @@ declare module "deckhand" {
    */
   export type PolicyWithin = { project: ProjectId, name: Preset, policy: Policy, };
   /**
+   * What is there now, for a caller that saw something older.
+   */
+  export type PresentDetail = { text: Text, };
+  /**
    * The name of a policy as it is now. `Custom` is what a level is called once something was changed.
    */
   export type Preset = "strict" | "balanced" | "free" | "custom";
@@ -402,7 +517,11 @@ declare module "deckhand" {
    * Where a project chose otherwise: the changes, in order, on top of what holds everywhere.
    */
   export type ProjectPolicy = { project: ProjectId, changes: Array<PolicyChange>, };
-  export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
+  /**
+   * `repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,
+   * with `/`.
+   */
+  export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, repository: boolean, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
   /**
    * Where a project chose otherwise.
    */
@@ -411,13 +530,22 @@ declare module "deckhand" {
   export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
   export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: ToolScope, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
   export type Quota = { harness: HarnessId, account?: Line, };
+  export type QuotaDetail = { harness: HarnessId, account?: Line, resets_at?: Wall, };
   /**
    * How far an agent reaches. In order: each includes those before it.
    */
   export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
+  export type ReachSetting = { role: AgentRole, needed: Reach, };
   export type RecipeId = `recipe_${string}` | `recipe_${string}@${string}`;
   export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, tools?: Array<ToolChoice>, };
   export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
+  /**
+   * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
+   * can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
+   * sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
+   * is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
+   */
+  export type Refusal = { code: ErrorCode, message: string, lift?: Lift, detail?: Detail, };
   /**
    * The user reviewed a plugin of another machine: its panel may be drawn here, for that machine's
    * plugin. Nothing of it runs here, and the same package installed here still needs its own approval.
@@ -428,11 +556,20 @@ declare module "deckhand" {
    * What agents of one role may do. A capability or act that isn't there is denied.
    */
   export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key in Capability]?: Decision }, acts: { [key in Act]?: Decision }, };
+  export type RoleSum = { runs: Count, tokens: Count, usd: number, };
+  /**
+   * Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.
+   */
+  export type RoleUsage = { today: RoleSum, week: RoleSum, month: RoleSum, role?: Line, average_ms?: Count, };
+  /**
+   * How much there is, how much this would make it, and how much there may be.
+   */
+  export type RoomDetail = { used: Count, would_be: Count, limit: Count, };
   export type RunId = `run_${string}` | `run_${string}@${string}`;
   /**
    * `scheduled`: when it was due.
    */
-  export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit_code?: number, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
+  export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit?: Exit, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
   export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown" | "quiet" | "unchanged" | "check_failed" | "stopped_by_pause" | "stopped_by_quit" | "stopped_by_update";
   /**
    * Without `status` the run ended before it.
@@ -443,6 +580,7 @@ declare module "deckhand" {
    * What a script with a control token may do besides the commands for scripts. An act that isn't there is denied.
    */
   export type ScriptPolicy = { acts: { [key in Act]?: Decision }, };
+  export type ScriptSetting = { act: Act, needed: Decision, };
   export type SearchHit = { path: string, line: number, text: string, };
   export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
@@ -452,7 +590,7 @@ declare module "deckhand" {
   /**
    * `changed`: the file isn't what was approved. What runs is what was, `spec`.
    */
-  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit_code?: number, signal?: number, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
+  export type ServiceRow = { service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: number, stopped_by_user: boolean, changed: boolean, spec: ServiceSpec, hash: Sha256, placement: Placement, program?: HostPath, since?: Wall, pid?: number, last_exit?: Outcome, exit?: Exit, note?: Line, open?: Line, plugin?: PluginId, every_interface?: boolean, };
   /**
    * `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
    * login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is
@@ -466,6 +604,11 @@ declare module "deckhand" {
   export type SessionId = `ses_${number}` | `ses_${number}@${string}`;
   export type SessionOpened = { session: SessionId, project?: ProjectId, harness?: HarnessId, conversation?: ConversationId, };
   /**
+   * Where its tabs are. `files`: those that show files and changes have panes of their own, once there are any.
+   * The user sees the ones that the session's active tab is in.
+   */
+  export type SessionPanes = { main: PaneLayout, files?: PaneLayout, };
+  /**
    * Without a project: a chat.
    */
   export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, pinned: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, folder?: FileArg, used?: Wall, };
@@ -474,16 +617,28 @@ declare module "deckhand" {
    */
   export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm };
   /**
+   * The settings that `setting.set` changes.
+   */
+  export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm";
+  /**
+   * A setting that can lift a refusal. Each names something that exists, so a client can offer it as a
+   * button. All but the last two are changed by `policy.set`.
+   */
+  export type SettingRef = { "kind": "capability" } & CapabilitySetting | { "kind": "act" } & ActSetting | { "kind": "control" } & ControlSetting | { "kind": "reach" } & ReachSetting | { "kind": "level" } & LevelSetting | { "kind": "script" } & ScriptSetting | { "kind": "setting" } & NamedSetting | { "kind": "switch" } & SwitchSetting;
+  /**
    * All of them, as they are. One of a later build is left out.
    */
   export type Settings = Array<Setting>;
-  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, remote_panels: Array<RemoteUiApproved>, job_pi?: FileArg, };
+  /**
+   * `setup_done`: the user has seen Setup, so it doesn't open by itself.
+   */
+  export type SettingsView = { settings: Settings, policy: PolicyView, accounts: Array<AccountRow>, folders: Array<FolderRow>, extensions: Array<ExtensionRow>, usage_sources: Array<UsageSourceRow>, web: WebView, reachable: boolean, machines_on: boolean, memory_on: boolean, memory_days: number, plugins_on: boolean, plugins_hide_rows: boolean, remote_panels: Array<RemoteUiApproved>, setup_done: boolean, job_pi?: FileArg, };
   export type Sha256 = string;
   /**
    * What a shell is at. One function in the core decides it.
    */
-  export type ShellState = "starting" | "at_prompt" | "running" | "unknown" | "exited";
-  export type ShellTab = { state: ShellState, folder?: FileArg, program?: Line, exit_code?: number, };
+  export type ShellState = "not_started" | "starting" | "at_prompt" | "running" | "unknown" | "exited";
+  export type ShellTab = { state: ShellState, folder?: FileArg, program?: Line, exit?: Exit, };
   export type SidebarFilter = { text: Line, running: boolean, waiting: boolean, pinned: boolean, show_hidden: boolean, };
   export type SidebarSection = "open" | "projects" | "sessions" | "chats" | "this_mac";
   export type SidebarView = "projects" | "attention";
@@ -498,9 +653,10 @@ declare module "deckhand" {
   export type StandingApproval = { id: Count, project: ProjectId, text: Line, granted_at: Wall, role?: AgentRole, };
   export type StartPolicy = "login" | "deckhand" | "manual";
   /**
-   * `needs`: what is missing before it can start.
+   * `needs`: what is missing before it can start. `install`: what `agent.install` would do.
    */
-  export type StartRow = { harness: HarnessId, name: Line, ready: boolean, account?: AccountName, accounts?: Array<AccountName>, model?: Line, needs?: Line, skips_permissions?: boolean, };
+  export type StartRow = { harness: HarnessId, name: Line, state: StartState, account?: AccountName, accounts?: Array<AccountName>, model?: Line, needs?: Line, skips_permissions?: boolean, install?: InstallOffer, };
+  export type StartState = "ready" | "looking" | "missing" | "too_old";
   export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, };
   /**
    * `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
@@ -517,21 +673,25 @@ declare module "deckhand" {
   export type StyledSession = { session: SessionId, };
   export type Succeeded = { warnings: Array<Line>, };
   export type Support = "yes" | "no" | "partly";
-  export type TabExited = { tab: TabId, session: SessionId, outcome: Outcome, exit_code?: number, };
+  export type SwitchSetting = { command: CommandName, };
+  export type TabExited = { tab: TabId, session: SessionId, outcome: Outcome, exit?: Exit, };
   export type TabId = `tab_${number}` | `tab_${number}@${string}`;
   export type TabKind = "agent" | "shell" | "editor" | "diff" | "markdown" | "image" | "browser" | "app" | "changes";
   /**
    * What the program in a tab said of itself, by OSC 7501.
    */
   export type TabReport = { by: Line, at: Wall, message?: Line, per_cent?: number, };
-  export type TabRow = { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: boolean, shows: TabShows, opened_by?: AgentId, report?: TabReport, };
+  /**
+   * `pinned`: one of Atlas's own, which can't be closed.
+   */
+  export type TabRow = { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: boolean, pinned: boolean, shows: TabShows, opened_by?: AgentId, opened_by_plugin?: PluginId, report?: TabReport, };
   /**
    * What is in a tab.
    */
   export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & AgentTab | { "kind": "doc" } & DocTab | { "kind": "changes" } & ChangesTab | { "kind": "browser" } & BrowserTab | { "kind": "app" } & AppTab;
   export type TaskId = `task_${number}` | `task_${number}@${string}`;
   export type TaskKind = "command" | "watch" | "timer" | "subagent" | "detached";
-  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit_code?: number, outcome?: Outcome, last_output?: Text, };
+  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
   export type Text = string;
   export type TextSize = "small" | "medium" | "default" | "large";
   export type Tick = Record<symbol, never>;
@@ -562,11 +722,28 @@ declare module "deckhand" {
    */
   export type Unknown = { since: Wall, };
   export type UpdateState = "up_to_date" | "available" | "downloading" | "ready" | "installing" | "failed";
-  export type UpdateView = { state: UpdateState, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
-  export type UsageLimit = { name: Line, used: LimitUse, };
-  export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, plan?: Line, limits?: Array<UsageLimit>, today?: UsageSum, week?: UsageSum, month?: UsageSum, context?: ContextUse, problem?: Line, };
+  /**
+   * `checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.
+   */
+  export type UpdateView = { state: UpdateState, checks: boolean, version?: Line, notes?: Text, per_cent?: number, problem?: Line, checked?: Wall, };
+  /**
+   * `minutes`: how long it runs, like five hours or a week.
+   */
+  export type UsageLimit = { name: Line, used: LimitUse, minutes?: number, };
+  /**
+   * `provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent
+   * besides the plan, in the harness's words.
+   */
+  export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, provider?: Line, plan?: Line, limits?: Array<UsageLimit>, credits?: Line, today?: UsageSum, week?: UsageSum, month?: UsageSum, models?: Array<ModelUsage>, context?: ContextUse, problem?: Line, };
+  /**
+   * Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.
+   */
+  export type UsageSourceRow = { harness: HarnessId, status_line: boolean, background: boolean, };
   export type UsageSum = { tokens: Count, turns: Count, usd: number, };
-  export type UsageView = { rows: Array<UsageRow>, refreshing: boolean, };
+  /**
+   * `roles`: what subagents and the others used, on every account.
+   */
+  export type UsageView = { rows: Array<UsageRow>, roles: Array<RoleUsage>, refreshing: boolean, };
   /**
    * Its turn is over, and work it will be woken by still runs.
    */

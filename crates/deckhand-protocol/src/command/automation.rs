@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    activity::Outcome,
+    activity::{Exit, Outcome},
     caller::Placement,
+    error::Refusal,
     id::{ChangeId, ConversationId, ExecId, GrantId, JobId, MachineId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
     limits::SERVICE_TOML_BYTES_MAX,
     macros::{args, checked, choice, one_of, union, wire},
     message::StreamPlace,
     number::Count,
-    plugin::{LogStream, ManifestAction, PluginCall, PluginCapability, PluginStyle, StoredValue, StyledKind},
+    plugin::{LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, ServiceSpec, StoredValue, StyledKind},
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
     which::{OneJob, OnePlugin, OrAll},
 };
@@ -55,6 +56,20 @@ choice! {
         CheckFailed,
         StoppedByPause, StoppedByQuit, StoppedByUpdate,
     }
+    pub enum JobAccess {
+        /// It changes nothing.
+        Read,
+        /// Only in its folder. Not possible yet: `broken` says so.
+        Workspace,
+        Full,
+    }
+    /// When a run is told of outside the list of jobs.
+    pub enum JobNotify {
+        Always,
+        /// When it needs the user, or failed.
+        Attention,
+        Never,
+    }
     pub enum StepKind { Script, Prompt, FollowUp, Handoff }
     pub enum HandoffStatus {
         Opened,
@@ -80,12 +95,16 @@ wire! {
     pub struct JobRow {
         job: JobId, name: Line, schedule: Line, enabled: bool, paused: bool, running: bool, queued: bool, unread: Count, placement: Placement
         ; owner: JobOwner, owner_name: Line, owner_folder: HostPath, owner_unknown: bool, next: Wall, last: RunRow, recent: Vec<Line>, progress: Line, paused_why: Line, broken: Line, warnings: Vec<Line>,
-          path: HostPath, folder: Line, project: ProjectId
+          path: HostPath, folder: Line, project: ProjectId, note: JobNote
     }
+    /// What its note says of a run, if it can be read. `run_seconds` and `run_turns`: the most it may take, if that isn't
+    /// what `job.set_limits` says. `prompt`: of its first step that has one, on one line, at most 240 bytes and without
+    /// secrets. The steps themselves are in the note.
+    pub struct JobNote { access: JobAccess, notify: JobNotify, steps: u32 ; model: Line, run_seconds: u32, run_turns: u32, prompt: Line }
     /// `scheduled`: when it was due.
     pub struct RunRow {
         run: RunId, status: RunStatus, started: Wall, read: bool
-        ; scheduled: Wall, ended: Wall, headline: Line, needs_you: Vec<Line>, handled: bool, cost_usd: f64, turns: u32, tokens: Count, exit_code: i32,
+        ; scheduled: Wall, ended: Wall, headline: Line, needs_you: Vec<Line>, handled: bool, cost_usd: f64, turns: u32, tokens: Count, exit: Exit,
           blocked: Vec<BlockedAction>, opened: Vec<OpenedByRun>, handoff: Vec<HandedOff>, steps: Vec<RunStep>
     }
     /// What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it.
@@ -143,8 +162,8 @@ wire! {
     pub struct ServiceText { approved: Text ; file: Text }
     /// `changed`: the file isn't what was approved. What runs is what was, `spec`.
     pub struct ServiceRow {
-        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, changed: bool, spec: crate::plugin::ServiceSpec, hash: Sha256, placement: Placement
-        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit_code: i32, signal: i32, note: Line, open: Line, plugin: PluginId, every_interface: bool
+        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, changed: bool, spec: ServiceSpec, hash: Sha256, placement: Placement
+        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit: Exit, note: Line, open: Line, plugin: PluginId, every_interface: bool
     }
     pub struct ServiceStateReply { service: ServiceId, status: ServiceStatus }
     /// `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
@@ -224,22 +243,33 @@ choice! {
 }
 wire! {
     pub struct PluginListReply { plugins: Vec<PluginRow>, enabled: bool, paused: bool }
+    /// `capabilities` and `adds`: of the approved version. `asks_for` and `would_add`: of the one that waits for the
+    /// user's review. `actions`: those that were registered while it ran.
     pub struct PluginRow {
         plugin: PluginId, name: Line, version: Line, state: PluginState, package: Sha256, capabilities: Vec<PluginCapability>, errors: u32
-        ; description: Line, icon: Line, open: Line, approved: Sha256, asks_for: Vec<PluginCapability>, last_error: Line, actions: Vec<ManifestAction>, can_revert: bool, by_agent: bool, archived: bool, promise: PluginPromise, used: PluginUse
+        ; description: Line, icon: Line, open: Line, approved: Sha256, asks_for: Vec<PluginCapability>, adds: PluginAdds, would_add: PluginAdds, last_error: Line, actions: Vec<ManifestAction>, can_revert: bool, by_agent: bool, archived: bool, promise: PluginPromise, used: PluginUse
     }
+    /// What of Deckhand's a version adds to, as its manifest has it.
+    pub struct PluginAdds { actions: Vec<ManifestAction>, events: Vec<ManifestEvent>, panes: Vec<ManifestPane>, link_handlers: Vec<ManifestLinkHandler>, services: Vec<ServiceSpec> }
     /// What it is meant to make better, by which number, and that number before it and now.
     pub struct PluginPromise { claim: Line, metric: Line ; before: f64, now: f64 }
     pub struct PluginUse { runs: Count, errors: Count, ms: Count, first: Wall ; last: Wall }
     /// `why`: it waits for the user. `current`: the version there is, for `instead_of`. `group`: with others
     /// changed under the same grant.
     pub struct PluginReply { plugin: PluginId, package: Sha256, state: PluginState ; why: Line, current: Sha256, grant: GrantId, group: ChangeId }
+    /// `went_back`: the version before is there again, and waits to be approved. Without one the plugin was only
+    /// switched off.
+    pub struct PluginRevertReply { plugin: PluginId, package: Sha256, state: PluginState, went_back: bool }
+    /// `warnings`: what of it couldn't be put away or written down. It is off either way.
+    pub struct PluginDisableReply { warnings: Vec<Line> }
     pub struct PluginOpenReply { opened: PluginOpened ; tab: TabId, note: Line }
+    /// `accepted`: otherwise the user closed it. Whoever couldn't be asked is a refusal: `no_window`, `busy`, `timeout`.
     pub struct PluginPromptAnswer { accepted: bool ; value: Line }
     pub struct ExecReply { exec: ExecId, state: ExecState }
+    /// `refusal`: why the program couldn't be started.
     pub struct ExecStatusReply {
         exec: ExecId, state: ExecState
-        ; code: i32, signal: i32, timed_out: bool, cancelled: bool, truncated: bool, duration_ms: Count, stdout: String, stderr: String
+        ; refusal: Refusal, exit: Exit, timed_out: bool, cancelled: bool, truncated: bool, duration_ms: Count, stdout: String, stderr: String
     }
     pub struct StoreReply { values: BTreeMap<String, StoredValue> }
 }

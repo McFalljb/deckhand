@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::desk::StartSize;
 use crate::{
-    activity::NonEmpty,
+    activity::{Exit, NonEmpty},
     agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, WatchedFor},
     caller::Placement,
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, SessionId, TabId},
@@ -207,7 +207,7 @@ args! {
     pub struct PanelRowAction { id: Line, label: Line ; tone: Tone, asks_first: bool, prompt: Line }
     /// What a subagent's card shows when it is opened.
     pub struct PanelDetails {
-        ; task: Text, output: Text, folder: HostPath, worktree: HostPath, exit_code: i32, skills: Vec<Line>, thinking: Line,
+        ; task: Text, output: Text, folder: HostPath, worktree: HostPath, exit: Exit, skills: Vec<Line>, thinking: Line,
           tokens_in: Count, tokens_out: Count, tokens_cached: Count, context_used: Count, context_window: Count
     }
     pub struct ActionItemSet { items: Vec<ActionItem> }
@@ -262,8 +262,9 @@ union! {
 wire! {
     pub struct CommentReply { comment: CommentId }
     pub struct CommentListReply { comments: Vec<CommentRow> }
-    /// `number`: as the user sees it. `source`: what it is on.
-    pub struct CommentRow { comment: CommentId, number: u32, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32 }
+    /// `number`: as the user sees it. `source`: what it is on. `end_line`: the last of several lines. `hunk`: of the
+    /// change it is on.
+    pub struct CommentRow { comment: CommentId, number: u32, source: CommentSource, session: SessionId, what: Line, text: Text, resolved: bool, has_crop: bool ; tab: TabId, path: String, line: u32, end_line: u32, hunk: Text }
     pub struct CommentTakeReply { count: u32, more: u32 ; attachment: AttachmentId, text: Text, images: Vec<CommentImage> }
     /// `number`: by which the text names it.
     pub struct CommentImage { number: u32, path: HostPath }

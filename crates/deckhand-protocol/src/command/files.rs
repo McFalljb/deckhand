@@ -215,8 +215,8 @@ choice! {
     }
 }
 wire! {
-    /// `missing`: tools of its recipe that aren't here.
-    pub struct DockReply { dock: DockId ; project: ProjectId, session: SessionId, tools: Vec<Line>, missing: Vec<Line>, tools_problem: Line }
+    /// `folder`: of a new one. `missing`: tools of its recipe that aren't here.
+    pub struct DockReply { dock: DockId ; folder: HostPath, project: ProjectId, session: SessionId, tools: Vec<Line>, missing: Vec<Line>, tools_problem: Line }
     pub struct DockListReply { docks: Vec<DockRow>, recipes: Vec<RecipeRow> }
     pub struct DockRow { dock: DockId, name: Line, created: Wall, resources: Vec<DockedResource> ; opened: Wall, project: ProjectId, recipe: RecipeId, folder: HostPath }
     /// `live`: an edit in the dock changes the original, and `warning` says so.

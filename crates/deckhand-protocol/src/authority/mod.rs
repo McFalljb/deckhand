@@ -27,6 +27,7 @@ use crate::{
         Act, ActSetting, AgentRights, Capability, CapabilitySetting, Control, ControlSetting, Decision, Level, LevelSetting, Lift, Policy, Reach, RoleRights, ScriptSetting, SettingRef, SwitchSetting,
     },
     settings::SettingName,
+    text::Secret,
 };
 
 /// From which of their places the user may send a command.
@@ -368,6 +369,30 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
 /// it. So a browser can't agree to what is for this machine's window.
 pub fn may_answer(user: Asker<'_>, command: CommandName, target: &Target) -> bool {
     matches!(user, Asker::UserHere | Asker::UserInBrowser | Asker::UserElsewhere) && decide(user, command, target) == Verdict::Allow
+}
+
+/// What `confirm.accept` takes: whoever has it may say yes. Only somebody who `may_answer` is told it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct AcceptToken(Secret);
+
+impl AcceptToken {
+    /// `command` and `target`: what the question is about.
+    pub fn told_to(reader: Asker<'_>, command: CommandName, target: &Target, token: Secret) -> Option<Self> {
+        may_answer(reader, command, target).then_some(Self(token))
+    }
+    /// To compare in constant time. Never to print.
+    pub fn reveal(&self) -> &str {
+        self.0.reveal()
+    }
+}
+crate::id::no_ids!(AcceptToken);
+#[cfg(test)]
+impl crate::sample::Sample for AcceptToken {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        Self(crate::sample::Sample::sample(from))
+    }
 }
 
 type Outcome = Result<Verdict, Refusal>;

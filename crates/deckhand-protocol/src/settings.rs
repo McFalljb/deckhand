@@ -108,11 +108,55 @@ choice! {
         Never,
     }
     pub enum TabKind { Agent, Shell, Editor, Diff, Markdown, Image, Browser, App, Changes }
+    /// When a notice is one of the system's, too.
+    pub enum NotifyWhen {
+        Never,
+        /// While Deckhand isn't in front.
+        Background,
+        Always,
+    }
+    /// One of macOS's own, by its name.
+    pub enum NoticeSound { None, Tink, Glass, Pop, Ping, Purr, Hero, Bottle, Basso }
 }
 
 args! {
+    /// What is left out stays as it is.
     pub struct NotificationSettings { ; finished: NotifyBy, waiting: NotifyBy, errors: NotifyBy, jobs: NotifyBy, dock_badge: bool }
-    /// How one kind of notice reaches the user besides the bell.
-    pub struct NotifyBy { bell: bool, system: bool, sound: bool }
+    /// How one kind of notice reaches the user. `sound`: while Deckhand isn't in front, and with `system` as `always`
+    /// also when it is. (Of a job that finished only the bell tells: the rest is up to the job's own `notify`.)
+    pub struct NotifyBy { bell: bool, system: NotifyWhen, sound: NoticeSound }
     pub struct CloseConfirm { kind: TabKind, rule: CloseRule }
+}
+
+impl NotificationSettings {
+    /// As they are until the user changes them.
+    pub fn at_first() -> Self {
+        let by = |system, sound| Some(NotifyBy { bell: true, system, sound });
+        Self {
+            finished: by(NotifyWhen::Never, NoticeSound::None),
+            waiting: by(NotifyWhen::Background, NoticeSound::Tink),
+            errors: by(NotifyWhen::Background, NoticeSound::None),
+            jobs: by(NotifyWhen::Background, NoticeSound::None),
+            dock_badge: Some(true),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever comes from v1 with nothing changed hears and sees the same.
+    #[test]
+    fn notices_begin_as_in_v1() {
+        let silent = |system| serde_json::json!({ "bell": true, "system": system, "sound": "none" });
+        let at_first = serde_json::json!({
+            "finished": silent("never"),
+            "waiting": { "bell": true, "system": "background", "sound": "tink" },
+            "errors": silent("background"),
+            "jobs": silent("background"),
+            "dock_badge": true,
+        });
+        assert_eq!(serde_json::to_value(NotificationSettings::at_first()).unwrap(), at_first);
+    }
 }

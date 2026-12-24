@@ -7,7 +7,7 @@ use std::{
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, may_answer, row, v1::Settings},
+    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, may_answer, row, v1::Settings},
     caller::{AgentRole, Caller},
     command::{
         CommandName::{self, *},
@@ -21,7 +21,7 @@ use deckhand_protocol::{
         PolicyScript, Preset, Reach, RolePolicy, SettingRef, Starting,
     },
     settings::SettingName,
-    text::{Line, Wall},
+    text::{Line, Secret, Wall},
 };
 use proptest::prelude::*;
 
@@ -611,6 +611,27 @@ fn a_question_is_answered_where_the_command_could_have_come_from() {
     assert!(may_answer(Asker::UserInBrowser, Quit, &service));
     assert!(!may_answer(Asker::Agent(&everything(AgentRole::Atlas, Level::Free)), Quit, &service), "an agent never confirms");
     assert!(!may_answer(Asker::Core, Quit, &service));
+}
+
+/// The token of a question goes to those places of the user that may say yes, and to nobody else, whatever it is about
+/// and whatever they were given.
+#[test]
+fn only_who_may_answer_is_told_the_token() {
+    let atlas = everything(AgentRole::Atlas, Level::Free);
+    let policy = all_allowed(Level::Free);
+    let never = [Asker::Agent(&atlas), Asker::Script(&policy), Asker::Plugin(PluginCapability::ALL), Asker::Sandboxed, Asker::Content, Asker::Core, Asker::Nobody];
+    let mut told = [0; 3];
+    for command in CommandName::ALL.iter().copied() {
+        for target in targets(command, Reach::ALL) {
+            let tells = |reader| AcceptToken::told_to(reader, command, &target, Secret::new("a word")).is_some();
+            assert!(!never.iter().any(|reader| tells(*reader)), "{command} {target:?}");
+            for (told, reader) in told.iter_mut().zip([Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere]) {
+                assert_eq!(tells(reader), may_answer(reader, command, &target), "{command} {target:?}");
+                *told += usize::from(tells(reader));
+            }
+        }
+    }
+    assert!(told[0] > told[1] && told[0] > told[2] && told[1] > 0 && told[2] > 0, "{told:?}");
 }
 
 /// Nowhere has the user more than at the window: for every command, fact and distance by itself.

@@ -196,7 +196,7 @@ commands! {
     "workspace.open" WorkspaceOpen -> SessionReply;
     #[doc = "Drop a folder from the recent ones."]
     "workspace.forget" WorkspaceForget -> Done;
-    #[doc = "Choose where Deckhand keeps notes, chats, jobs or memory."]
+    #[doc = "Choose where Deckhand keeps notes, chats, jobs, memory or Atlas's instructions."]
     "folder.set" FolderSet -> Done;
     #[doc = "List a repository's checkouts and branches."]
     "worktree.list" WorktreeList -> WorktreeListReply;
@@ -447,7 +447,7 @@ commands! {
     #[doc = "Choose the account new agents start with."]
     "agent.account.set_default" AgentAccountSetDefault -> Done;
     #[doc = "Install or update a harness."]
-    "agent.install" AgentInstall -> Done;
+    "agent.install" AgentInstall -> OpenedReply;
     #[doc = "Choose a harness's model, flags or account, everywhere or in one project."]
     "agent.configure" AgentConfigure -> ChangeReply;
     #[doc = "Take back every project's own choices."]
@@ -576,7 +576,7 @@ commands! {
     #[doc = "Scroll a Markdown tab to a heading or line."]
     "doc.scroll" DocScroll -> Done;
     #[doc = "Follow a link of a Markdown tab."]
-    "doc.follow_link" DocFollowLink -> Done;
+    "doc.follow_link" DocFollowLink -> OpenedReply;
 
     #[doc = "Open the changes of a checkout in a tab."]
     "changes.open" ChangesOpen -> TabReply;
@@ -852,7 +852,7 @@ commands! {
     #[doc = "Give a job to a project, Atlas or the chats."]
     "job.set_owner" JobSetOwner -> Done;
     #[doc = "Open a job's note, last report or run folder."]
-    "job.open" JobOpen -> Done;
+    "job.open" JobOpen -> OpenedReply;
     #[doc = "Choose the Pi that jobs start."]
     "job.set_pi_path" JobSetPiPath -> Done;
     #[doc = "Set what a job may cost and how long it may run."]
@@ -888,9 +888,9 @@ commands! {
     #[doc = "Take back that another machine's plugin may draw its panel here."]
     "plugin.revoke_remote_panel" PluginRevokeRemotePanel -> Done;
     #[doc = "Stop a plugin, or every one, until you approve it again."]
-    "plugin.disable" PluginDisable -> Done;
+    "plugin.disable" PluginDisable -> PluginDisableReply;
     #[doc = "Go back to a plugin's previous version."]
-    "plugin.revert" PluginRevert -> PluginReply;
+    "plugin.revert" PluginRevert -> PluginRevertReply;
     #[doc = "Do what a click on a plugin does."]
     "plugin.open" PluginOpen -> PluginOpenReply;
     #[doc = "Switch plugins on or off altogether. This is the switch in Settings."]

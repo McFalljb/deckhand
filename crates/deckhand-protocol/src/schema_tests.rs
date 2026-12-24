@@ -22,8 +22,10 @@ use crate::{
     number::Count,
     policy::{AgentRights, Level, Policy, RoleRights},
     sample::{Sample, Source},
+    table::Table,
     text::Text,
     version::PROTOCOL,
+    view::{ViewDelta, Views},
 };
 
 struct Schema {
@@ -373,7 +375,10 @@ fn whatever_is_taken_can_be_passed_on() {
         }
     });
     let core = schema.whole["core"].clone();
-    let sent = made(6000).chain(each().0.into_iter().map(call)).chain(made(4000).map(CoreMessage::ViewDelta));
+    // (what a plugin stored is a small part of all the views, so it is sent by itself, too)
+    let plugins = |all| Views { plugins: Some(all), ..Views::default() };
+    let stored = made(100).filter_map(|all| plugins(Table(BTreeMap::new())).diff(&plugins(all))).map(|moved| CoreMessage::ViewDelta(ViewDelta { moved, ..sample_of(7) }));
+    let sent = made(6000).chain(each().0.into_iter().map(call)).chain(stored);
     schema.at_every_place(&core, sent.map(|message| write(&message)), &mut |within, with| {
         assert!(matches!(read_core(&with(nested(JSON.depth))), Ok(FromCore::Message(_))), "{within}");
     });

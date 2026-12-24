@@ -6,7 +6,7 @@ use crate::{
     caller::Caller,
     error::ErrorCode,
     id::{AskId, HasIds, SeeId, TaskId},
-    macros::{union, wire},
+    macros::{one_of, union, wire},
     text::{HarnessId, Line, Wall},
 };
 
@@ -78,6 +78,8 @@ impl<T: crate::sample::Sample> crate::sample::Sample for NonEmpty<T> {
 }
 
 wire! {
+    /// Its tab is there again after a restart, and it starts when it is shown.
+    pub struct NotStarted {}
     pub struct Working {}
     /// Its turn is over, and work it will be woken by still runs.
     pub struct WaitingOnBackground { what: NonEmpty<TaskId> }
@@ -97,9 +99,10 @@ wire! {
 
 union! {
     "state"
-    /// When several fit an agent, the first of `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
+    /// When several fit an agent, the first of `NotStarted`, `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`,
     /// `WaitingOnBackground`, `Idle` is the one told.
     pub enum ActivityState {
+        NotStarted(NotStarted) = "not_started",
         Working(Working) = "working",
         WaitingOnBackground(WaitingOnBackground) = "waiting_on_background",
         NeedsUser(NeedsUser) = "needs_user",
@@ -116,5 +119,14 @@ union! {
         Stopped(Stopped) = "stopped",
         /// Nobody knows: whoever held it went away with it.
         Lost(Lost) = "lost",
+    }
+}
+
+one_of! {
+    /// How a program ended, by what the system says of it: whether that was good or bad is for an `Outcome`.
+    pub enum Exit {
+        Code(i32) = "code",
+        /// It was killed by this signal, and has no code.
+        Signal(i32) = "signal",
     }
 }

@@ -5,6 +5,7 @@ use std::num::NonZeroU16;
 use super::automation::JobOwner;
 use crate::{
     agent::AgentRow,
+    authority::AcceptToken,
     caller::AgentRole,
     error::Refusal,
     frame::Grid,
@@ -16,7 +17,7 @@ use crate::{
     settings::Setting,
     text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall},
     version::OrNew,
-    view::{ProjectRow, SessionRow, TabRow, UsageRow},
+    view::{AskRow, MachineRow, ProjectRow, SessionPanes, SessionRow, TabRow, UsageRow},
     which::{NoticesOf, OrAll, TheseProjects, Yes},
 };
 
@@ -27,6 +28,8 @@ wire! {
     pub struct SessionReply { session: SessionId ; tab: TabId }
     pub struct TabReply { tab: TabId, session: SessionId }
     pub struct PaneReply { pane: PaneId ; tab: TabId }
+    /// `tab`: the one it opened, if it opened one.
+    pub struct OpenedReply { ; tab: TabId }
     pub struct CountReply { count: Count }
     pub struct PathReply { path: HostPath }
     pub struct TextReply { text: Text }
@@ -79,7 +82,8 @@ args! {
     pub struct ProjectRescan {}
     pub struct WorkspaceOpen { path: FileArg }
     pub struct WorkspaceForget { path: FileArg }
-    pub struct FolderSet { folder: FolderKind, path: HostPath ; create: bool }
+    /// Without `path`: where it is by itself again, in the main folder. There is no main folder then, if it was that.
+    pub struct FolderSet { folder: FolderKind ; path: HostPath, create: bool }
     pub struct WorktreeList { ; path: FileArg }
     pub struct WorktreeRemove { path: FileArg ; unsaved: Vec<DocDecision> }
     pub struct WorktreeSession { project: ProjectId, path: FileArg ; harness: HarnessId, use_default_for_now: bool, size: StartSize }
@@ -93,8 +97,8 @@ union! {
     }
 }
 choice! {
-    /// The folders Deckhand keeps the user's things in.
-    pub enum FolderKind { Main, Chats, Jobs, Memory }
+    /// The folders Deckhand keeps the user's things in. `Atlas`: its instructions.
+    pub enum FolderKind { Main, Chats, Jobs, Memory, Atlas }
 }
 wire! {
     /// `root`: what the Files tree shows. Branches are those without a checkout.
@@ -154,7 +158,7 @@ args! {
     pub struct ConversationReceiveCopy { project: ProjectId, harness: HarnessId, conversation: Line, offset: Count, data: String ; last: bool }
 }
 wire! {
-    pub struct ConversationInfoReply { conversation: ConversationId, title: Line, folder: HostPath, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
+    pub struct ConversationInfoReply { conversation: ConversationId, harness: HarnessId, title: Line, folder: HostPath, text: Text ; file: HostPath, project: ProjectId, created: Wall, changed: Wall, model: Line }
     pub struct ConversationSearchReply { serial: Count, hits: Vec<ConversationId> }
     pub struct ConversationReceiveCopyReply { ; session: SessionId }
 }
@@ -243,7 +247,7 @@ args! {
     pub struct NoticePost { title: Line ; summary: Line, kind: NoticeKind, session: SessionId }
     /// The user agrees, with the token that only a client gets which may ask them. What runs is the command as
     /// it was asked about, for whoever sent it.
-    pub struct ConfirmAccept { ask: AskId, token: Secret }
+    pub struct ConfirmAccept { ask: AskId, token: AcceptToken }
     pub struct ConfirmCancel { ask: AskId }
     /// What the user says to an agent's `ask_user`.
     pub struct AskAnswer { ask: AskId ; chosen: Vec<Line>, text: Text }
@@ -304,7 +308,12 @@ union! {
     }
 }
 wire! {
-    pub struct StateGetReply { projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow> ; after: Line }
+    /// The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
+    /// `machines`: the other ones. `project`: the one that is chosen. `panes`: only if one session is asked for.
+    pub struct StateGetReply {
+        projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow>, asks: Vec<AskRow>, machines: Vec<MachineRow>
+        ; project: ProjectId, panes: SessionPanes, after: Line
+    }
     pub struct HelpReply { commands: Vec<HelpRow> }
     /// A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
     /// and an example.
@@ -376,5 +385,6 @@ one_of! {
 wire! {
     pub struct WebPairReply { code: Secret, until: Wall, address: Line }
     pub struct WebDevicesReply { devices: Vec<crate::view::BrowserRow> }
-    pub struct MachineReply { machine: MachineId }
+    /// `tab`: where SSH asks for a password, or something else that only the user can say.
+    pub struct MachineReply { machine: MachineId ; tab: TabId }
 }

@@ -3,19 +3,22 @@
 //! (`view.delta`).
 //!
 //! A view is for the client it is sent to: what that one may not see isn't there, and no field says
-//! otherwise. Tokens, account folders and harness flags are in none of them.
+//! otherwise. Harness flags are in none of them. Two things have a type that asks who it is for, so that nobody
+//! else can be sent them: the token of a question (`AcceptToken`), and the folder of an account (`AccountFolder`).
 //! A path is a `FileArg`: for a browser it is a handle, to be sent back as it is.
 
 use std::collections::BTreeMap;
 
 use crate::{
+    activity::Exit,
     agent::{AgentRow, ContextUse, LimitUse, Todo},
+    authority::AcceptToken,
     caller::{Caller, Placement},
     command::{
         Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, PanelRow},
         automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
-        desk::{DetailPage, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy},
+        desk::{DetailPage, FolderKind, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy},
         files::{ChangeRow, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
         library::{NativeRow, ProfileRow, ProposalRow, SkillRow, ToolRow},
         pages::PageState,
@@ -31,7 +34,7 @@ use crate::{
     settings::{Settings, TabKind},
     stream::Streamed,
     table::{OutOfStep, Part, Table, whole},
-    text::{AccountName, FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
+    text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
     version::OrNew,
 };
 
@@ -119,7 +122,7 @@ views! {
     #[doc = "Their tabs."]
     tabs Tabs "tabs": Table<TabId, TabRow>;
     #[doc = "How each session's tabs are laid out."]
-    panes Panes "panes": Table<SessionId, PaneLayout>;
+    panes Panes "panes": Table<SessionId, SessionPanes>;
     #[doc = "Every agent, in a tab or not."]
     agents Agents "agents": Table<AgentId, AgentRow>;
     #[doc = "Conversations that aren't open."]
@@ -270,7 +273,7 @@ impl Replica {
 }
 
 whole! {
-    ProjectRow, SessionRow, TabRow, PaneLayout, AgentRow, ConversationRow, DocRow, RecoverableRow, ChatItem, StartView, AskRow, AttentionView, NotificationsView, WorkspacesView, FileTreeView,
+    ProjectRow, SessionRow, TabRow, SessionPanes, AgentRow, ConversationRow, DocRow, RecoverableRow, ChatItem, StartView, AskRow, AttentionView, NotificationsView, WorkspacesView, FileTreeView,
     JobsView, ServiceRow, PluginRow, PluginShown, StoredValue, AtlasView, LibraryView, ToolsView, UsageView, SettingsView, StatusView, DeskView, NavigationView, ClientView, ActionsView,
 }
 
@@ -290,6 +293,8 @@ choice! {
     }
     /// What a shell is at. One function in the core decides it.
     pub enum ShellState {
+        /// Its tab is there again after a restart, and it starts when it is shown.
+        NotStarted,
         Starting,
         /// Only on evidence.
         AtPrompt,
@@ -297,11 +302,26 @@ choice! {
         Unknown,
         Exited,
     }
+    /// Why a text for an agent isn't given to it now.
+    pub enum HeldWhy {
+        NotRunning, Starting,
+        /// Another one is on its way.
+        Sending,
+        Working,
+        /// Its own screen asks the user something.
+        WaitingForUser,
+        /// The user has begun to type there.
+        UserTyping,
+        /// Its program takes no pasted text now.
+        NoPaste,
+    }
 }
 
 wire! {
+    /// `repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,
+    /// with `/`.
     pub struct ProjectRow {
-        project: ProjectId, name: Line, folder: FileArg, mark: Mark, missing: bool, temporary: bool, pinned: bool, hidden: bool
+        project: ProjectId, name: Line, folder: FileArg, repository: bool, mark: Mark, missing: bool, temporary: bool, pinned: bool, hidden: bool
         ; parent: ProjectId, group: Line, branch: Line, used: Wall, created: Wall, dock: DockId, linked: Vec<ProjectId>
     }
     /// Without a project: a chat.
@@ -309,28 +329,36 @@ wire! {
         session: SessionId, title: Line, mark: Mark, placement: Placement, pinned: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
         ; project: ProjectId, active: TabId, conversation: ConversationId, folder: FileArg, used: Wall
     }
-    pub struct ConversationRow { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: bool, hidden: bool ; project: ProjectId, folder: FileArg, account: AccountName, model: Line }
-    pub struct TabRow { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: bool, shows: TabShows ; opened_by: AgentId, report: TabReport }
+    /// `gone`: its file isn't there any more.
+    pub struct ConversationRow { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: bool, hidden: bool, gone: bool ; project: ProjectId, folder: FileArg, account: AccountName, model: Line }
+    /// `pinned`: one of Atlas's own, which can't be closed.
+    pub struct TabRow { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: bool, pinned: bool, shows: TabShows ; opened_by: AgentId, opened_by_plugin: PluginId, report: TabReport }
     /// What the program in a tab said of itself, by OSC 7501.
     pub struct TabReport { by: Line, at: Wall ; message: Line, per_cent: u8 }
 
-    pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit_code: i32 }
-    pub struct AgentTab { agent: AgentId ; held: Vec<HeldText>, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
+    pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit: Exit }
+    /// `held_why`: what the texts in `held` wait for, and one that came now would.
+    pub struct AgentTab { agent: AgentId ; held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
     pub struct DocTab { view: DocView, path: FileArg ; doc: DocId }
     pub struct ChangesTab { root: FileArg }
-    pub struct AppTab { state: AppState, argv: Vec<String> ; message: Line, inspected: bool, exit_code: i32 }
+    pub struct AppTab { state: AppState, argv: Vec<String> ; message: Line, inspected: bool, exit: Exit }
     pub struct HeldText { text: Text, at: Wall ; from: AgentId }
     pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
     /// A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
-    pub struct Banner { kind: BannerKind, text: Line ; until: Wall }
+    /// `files`: those whose change it is about.
+    pub struct Banner { kind: BannerKind, text: Line ; until: Wall, files: ChangedFiles }
+    /// `more`: how many there are besides.
+    pub struct ChangedFiles { names: Vec<Line>, more: u32 }
 }
 args! {
-    /// The window says it of a page in `tab.report`, and the core everybody else.
+    /// The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
+    /// while it does it.
     pub struct BrowserTab {
         url: String, loading: bool, page: PageState, private_page: bool, per_cent_zoom: u16
-        ; error: Line, can_go_back: bool, can_go_forward: bool, downloads: Vec<DownloadRow>, agent: AgentId, taken_over: bool, asks: PageAsks, popup: BlockedPopup, popups_blocked: u32, find: PageFind, devtools: bool
+        ; error: Line, can_go_back: bool, can_go_forward: bool, downloads: Vec<DownloadRow>, agent: AgentId, doing: Line, taken_over: bool, asks: PageAsks, popup: BlockedPopup, popups_blocked: u32, find: PageFind, devtools: bool
     }
-    pub struct DownloadRow { download: DownloadId, name: Line, received: Count, done: bool ; total: Count, failed: Line, asks_first: bool }
+    /// `path`: where it is saved. The core says it to the user here, and to an agent that may use the tab.
+    pub struct DownloadRow { download: DownloadId, name: Line, received: Count, done: bool ; path: HostPath, total: Count, failed: Line, asks_first: bool }
     pub struct PageFind { text: Line, matches: u32, active: u32 }
     /// `ask`: each question gets one of its own, at random, from the window that has the page. The answer names it, so
     /// that it never goes to a question that came after. `origin`: whose page asks.
@@ -399,6 +427,9 @@ impl TabShows {
 }
 
 wire! {
+    /// Where its tabs are. `files`: those that show files and changes have panes of their own, once there are any.
+    /// The user sees the ones that the session's active tab is in.
+    pub struct SessionPanes { main: PaneLayout ; files: PaneLayout }
     /// A tree as a list, however deep it is: each node names the split it is in, and comes after it. Of the two in
     /// a split the first comes first. `check` says whether it is one.
     pub struct PaneLayout { nodes: Vec<PaneNode>, focused: PaneId ; zoomed: PaneId }
@@ -411,6 +442,21 @@ union! {
     pub enum PaneNode {
         Pane(PaneLeaf) = "pane",
         Split(PaneSplitNode) = "split",
+    }
+}
+
+impl SessionPanes {
+    /// Both are trees, and nothing is in both.
+    pub fn check(&self) -> Result<(), &'static str> {
+        self.main.check()?;
+        let Some(files) = &self.files else { return Ok(()) };
+        files.check()?;
+        let main = &self.main.nodes;
+        let twice = files.nodes.iter().any(|node| match node {
+            PaneNode::Pane(leaf) => main.iter().any(|other| matches!(other, PaneNode::Pane(other) if other.pane == leaf.pane || other.tabs.iter().any(|tab| leaf.tabs.contains(tab)))),
+            PaneNode::Split(split) => main.iter().any(|other| matches!(other, PaneNode::Split(other) if other.split == split.split)),
+        });
+        if twice { Err("a pane, tab or split is among the files and the others") } else { Ok(()) }
     }
 }
 
@@ -485,15 +531,26 @@ wire! {
     /// Where a project chose otherwise.
     pub struct ProjectStart { project: ProjectId, rows: Vec<StartRow> }
     pub struct MachineStart { machine: MachineId, rows: Vec<StartRow> }
-    /// `needs`: what is missing before it can start.
-    pub struct StartRow { harness: HarnessId, name: Line, ready: bool ; account: AccountName, accounts: Vec<AccountName>, model: Line, needs: Line, skips_permissions: bool }
+    /// `needs`: what is missing before it can start. `install`: what `agent.install` would do.
+    pub struct StartRow { harness: HarnessId, name: Line, state: StartState ; account: AccountName, accounts: Vec<AccountName>, model: Line, needs: Line, skips_permissions: bool, install: InstallOffer }
+    /// `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
+    pub struct InstallOffer { command: Line, update: bool, runs_here: bool }
+}
+choice! {
+    pub enum StartState {
+        Ready,
+        /// Deckhand still looks for it.
+        Looking,
+        Missing,
+        TooOld,
+    }
 }
 
 // ---- what waits for the user
 wire! {
     pub struct AskRow { ask: AskId, by: Caller, at: Wall, asked: Asked ; until: Wall, project: ProjectId, session: SessionId, tab: TabId }
     /// Whoever has the token may accept. It is there only for a client that may.
-    pub struct AskedToConfirm { command: OrNew<CommandName>, summary: Text ; token: Secret, detail: Text }
+    pub struct AskedToConfirm { command: OrNew<CommandName>, summary: Text ; token: AcceptToken, detail: Text }
     pub struct AskedByAgent { question: Text, options: Vec<AskOption>, several: bool, free_text: bool }
     /// It stands in the agent's own terminal, and is answered there.
     pub struct AskedInTerminal { question: Line }
@@ -502,7 +559,8 @@ wire! {
     pub struct AttentionView { rows: Vec<AttentionRow>, proposals: u32, mail: u32 }
     pub struct AttentionRow { mark: Mark, title: Line, at: Wall ; ask: AskId, session: SessionId, tab: TabId, job: JobId, service: ServiceId }
     pub struct NotificationsView { unread: Count, rows: Vec<NoticeRow> }
-    pub struct NoticeRow { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: bool ; summary: Line, session: SessionId, tab: TabId, job: JobId, service: ServiceId, plugin: PluginId }
+    /// `ended`: how the job did that it is about. `conversation`: to open it when its session isn't.
+    pub struct NoticeRow { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: bool ; summary: Line, session: SessionId, conversation: ConversationId, tab: TabId, job: JobId, ended: JobEnd, service: ServiceId, plugin: PluginId }
 }
 union! {
     "kind"
@@ -515,6 +573,9 @@ union! {
         /// `plugin.prompt_reply`.
         Plugin(AskedByPlugin) = "plugin",
     }
+}
+choice! {
+    pub enum JobEnd { Finished, NeedsUser, Failed }
 }
 
 // ---- the parts of Deckhand
@@ -541,24 +602,49 @@ wire! {
     pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
     pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow> ; project: ProjectId }
 
-    pub struct UsageView { rows: Vec<UsageRow>, refreshing: bool }
-    pub struct UsageRow { harness: HarnessId, at: Wall ; account: AccountName, plan: Line, limits: Vec<UsageLimit>, today: UsageSum, week: UsageSum, month: UsageSum, context: ContextUse, problem: Line }
-    pub struct UsageLimit { name: Line, used: LimitUse }
+    /// `roles`: what subagents and the others used, on every account.
+    pub struct UsageView { rows: Vec<UsageRow>, roles: Vec<RoleUsage>, refreshing: bool }
+    /// `provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent
+    /// besides the plan, in the harness's words.
+    pub struct UsageRow {
+        harness: HarnessId, at: Wall
+        ; account: AccountName, provider: Line, plan: Line, limits: Vec<UsageLimit>, credits: Line, today: UsageSum, week: UsageSum, month: UsageSum, models: Vec<ModelUsage>, context: ContextUse, problem: Line
+    }
+    /// `minutes`: how long it runs, like five hours or a week.
+    pub struct UsageLimit { name: Line, used: LimitUse ; minutes: u32 }
     pub struct UsageSum { tokens: Count, turns: Count, usd: f64 }
+    pub struct ModelUsage { model: Line, today: ModelSum, week: ModelSum, month: ModelSum }
+    pub struct ModelSum { tokens: Count, usd: f64 }
+    /// Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.
+    pub struct RoleUsage { today: RoleSum, week: RoleSum, month: RoleSum ; role: Line, average_ms: Count }
+    pub struct RoleSum { runs: Count, tokens: Count, usd: f64 }
 
-    pub struct SettingsView { settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool, remote_panels: Vec<RemoteUiApproved> ; job_pi: FileArg }
+    /// `setup_done`: the user has seen Setup, so it doesn't open by itself.
+    pub struct SettingsView {
+        settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, folders: Vec<FolderRow>, extensions: Vec<ExtensionRow>, usage_sources: Vec<UsageSourceRow>, web: WebView, reachable: bool, machines_on: bool,
+        memory_on: bool, memory_days: u32, plugins_on: bool, plugins_hide_rows: bool, remote_panels: Vec<RemoteUiApproved>, setup_done: bool
+        ; job_pi: FileArg
+    }
+    /// Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)
+    pub struct FolderRow { folder: FolderKind, path: FileArg, chosen: bool }
+    /// One of Deckhand's own for a harness, for `agent.extension`.
+    pub struct ExtensionRow { harness: HarnessId, extension: Line, on: bool }
+    /// Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.
+    pub struct UsageSourceRow { harness: HarnessId, status_line: bool, background: bool }
     /// `name`: what to call `set.everywhere`.
     pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
     /// What it comes to in a project that chose otherwise.
     pub struct PolicyWithin { project: ProjectId, name: Preset, policy: Policy }
-    pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool ; signed_in: bool, problem: Line }
+    /// `folder`: only for the user at this machine. `method`: how it signs in. `models`: how many it offers.
+    pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool ; signed_in: bool, method: Line, models: u32, folder: AccountFolder, problem: Line }
     /// `pairing`: until when a code is good. Never the code.
     pub struct WebView { on: bool, listening: bool, address: Line, browsers: Vec<BrowserRow> ; pairing: Wall, problem: Line }
     pub struct BrowserRow { device: DeviceId, name: Line, paired: Wall ; seen: Wall, connected: bool, this_one: bool }
 
     /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
     pub struct StatusView { version: Line, holder: HolderState, update: UpdateView ; not_saved: Line, shell_env_problem: Line }
-    pub struct UpdateView { state: UpdateState ; version: Line, notes: Text, per_cent: u8, problem: Line, checked: Wall }
+    /// `checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.
+    pub struct UpdateView { state: UpdateState, checks: bool ; version: Line, notes: Text, per_cent: u8, problem: Line, checked: Wall }
 }
 choice! {
     pub enum MachineState { Here, Connecting, Online, Stale, Reconnecting, Offline, NeedsLogin, NeedsUpdate, NotInstalled, Refused, Unsupported, Updating }
@@ -569,8 +655,9 @@ choice! {
 // ---- one client's own
 wire! {
     pub struct DeskView { atlas_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId }
+    /// `drawer`: Atlas's.
     pub struct NavigationView {
-        left_open: bool, right_open: bool, left_width: u32, right_width: u32, sidebar: SidebarView, folded: Vec<SidebarSection>, sort: BTreeMap<SidebarSection, SortBy>
+        left_open: bool, right_open: bool, left_width: u32, right_width: u32, drawer_width: u32, drawer_pinned: bool, sidebar: SidebarView, folded: Vec<SidebarSection>, sort: BTreeMap<SidebarSection, SortBy>
         ; focus: Line, filter: SidebarFilter, panels: Vec<Line>, collapsed_panels: Vec<Line>, expanded: Vec<FileArg>, page: DetailPage, plugin: PluginId, service: ServiceId
     }
     pub struct SidebarFilter { text: Line, running: bool, waiting: bool, pinned: bool, show_hidden: bool }
@@ -585,6 +672,28 @@ wire! {
 }
 delta! {
     pub struct PluginViewDelta { about: PluginRow, shown: PluginShown, data: <Table<String, StoredValue> as Part>::Delta }
+}
+
+/// The folder an account of a harness is in. A browser, another machine and an agent are never told it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct AccountFolder(HostPath);
+
+impl AccountFolder {
+    pub fn told_to(reader: &Caller, folder: HostPath) -> Option<Self> {
+        matches!(reader, Caller::UserHere {}).then_some(Self(folder))
+    }
+    pub fn path(&self) -> &HostPath {
+        &self.0
+    }
+}
+crate::id::no_ids!(AccountFolder);
+#[cfg(test)]
+impl crate::sample::Sample for AccountFolder {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        Self(crate::sample::Sample::sample(from))
+    }
 }
 
 impl Part for PluginView {
@@ -711,7 +820,7 @@ mod tests {
         nodes.push(pane(SPLITS + 1, Some(SplitId::here(SPLITS))));
         let layout = PaneLayout { nodes, focused: PaneId::here(3), zoomed: None };
         assert_eq!(layout.check(), Ok(()));
-        let views = Views { panes: Some(Table([(SessionId::here(1), layout.clone())].into())), ..Views::default() };
+        let views = Views { panes: Some(Table([(SessionId::here(1), SessionPanes { main: layout.clone(), files: None })].into())), ..Views::default() };
         let sent = CoreMessage::ViewFull(ViewFull { at: rev(1, 1), views });
         assert_eq!(read_core(&write(&sent)), Ok(FromCore::Message(sent)));
 
@@ -731,6 +840,36 @@ mod tests {
         ] {
             assert!(broken.is_err(), "{what}");
         }
+
+        let beside = |files| SessionPanes { main: layout.clone(), files: Some(files) }.check();
+        let one = |node| PaneLayout { nodes: vec![node], focused: PaneId::here(9000), zoomed: None };
+        let tab = |leaf| PaneLeaf { tabs: vec![TabId::here(1)], ..leaf };
+        let leaf = PaneLeaf { pane: PaneId::here(9000), tabs: vec![], within: None, active: None };
+        assert_eq!(beside(one(PaneNode::Pane(leaf.clone()))), Ok(()));
+        assert!(beside(PaneLayout { nodes: vec![], ..one(PaneNode::Pane(leaf.clone())) }).is_err(), "the files are no tree");
+        assert!(beside(layout.clone()).is_err(), "the same panes and splits");
+        assert!(beside(PaneLayout { nodes: vec![pane(3, None)], focused: PaneId::here(3), zoomed: None }).is_err(), "the same pane");
+        let main = one(PaneNode::Pane(PaneLeaf { pane: PaneId::here(1), ..tab(leaf.clone()) }));
+        let main = PaneLayout { focused: PaneId::here(1), ..main };
+        assert!(SessionPanes { main, files: Some(one(PaneNode::Pane(tab(leaf)))) }.check().is_err(), "the same tab");
+    }
+
+    /// Who is told where an account is: nobody but the user at this machine's own window.
+    #[test]
+    fn an_account_s_folder_stays_here() {
+        let told = |reader: &Caller| AccountFolder::told_to(reader, HostPath::new("/home/ada/.claude-work").unwrap()).is_some();
+        assert!(told(&Caller::UserHere {}));
+        let mut others = BTreeMap::new();
+        for byte in 0..=255u8 {
+            for next in 0..=9 {
+                let reader = Caller::sample(&mut Source::new(vec![byte, next, 0]));
+                if reader != (Caller::UserHere {}) {
+                    assert!(!told(&reader), "{reader:?}");
+                    others.insert(serde_json::to_value(&reader).unwrap()["kind"].to_string(), ());
+                }
+            }
+        }
+        assert_eq!(others.len(), 9, "every other kind of caller: {others:?}");
     }
 
     /// Views of more than a frame holds come in pieces, and count when the last is there.

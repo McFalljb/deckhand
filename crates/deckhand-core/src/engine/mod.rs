@@ -57,7 +57,7 @@ use crate::{
     activity,
     limits::{CLIENT_WAIT, CLIENTS_KEPT_MAX, HELLO_WAIT, LINKS_MAX, WRITE_AGAIN},
     machines,
-    model::{Domain, Model, News, place::Place, rows::state},
+    model::{Domain, Model, place::Place, rows::state},
     tabhost,
     tables::{self, handlers},
     terminal,

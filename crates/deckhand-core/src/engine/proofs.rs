@@ -739,3 +739,284 @@ fn only_what_moved_is_built_again() {
     assert_eq!(moved, [Some(ViewName::Notifications)]);
     desk.hears(&mut window);
 }
+
+// ---- limits: each when it is full
+#[test]
+fn one_client_too_many_is_told_so() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let row = desk.core.model.engine.links.get(&agent.link).unwrap().clone();
+    let more: Vec<_> = (0..crate::limits::LINKS_MAX as u64 - 1).map(|n| LinkId(1000 + n)).collect();
+    desk.does(|cx| {
+        for link in &more {
+            cx.model.engine.links.insert(*link, Link { client: None, ..row.clone() });
+        }
+    });
+    let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
+    let full = desk.opens(Peer::Program { line: vec![], ours: true }, kind).err().map(|refusal| refusal.code());
+    assert_eq!(full, Some(ErrorCode::TooManyLinks));
+    desk.turn(Event::Closed { link: more[0] });
+    desk.window();
+    desk.runs(&mut agent, "set a 1");
+    assert_eq!(desk.answer(&mut agent), Done);
+}
+
+#[test]
+fn a_client_and_a_caller_have_so_many_things_open_at_once() {
+    use crate::limits::{ASKS_PER_CALLER_MAX, PENDING_PER_CLIENT_MAX};
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    let id = desk.runs(&mut agent, "wait");
+    (1..PENDING_PER_CLIENT_MAX).for_each(|_| drop(desk.runs(&mut agent, "wait")));
+    assert_eq!(all(&mut desk, &mut agent), vec![Pending; PENDING_PER_CLIENT_MAX]);
+    desk.runs(&mut agent, "set a 1; wait");
+    assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (Refused(ErrorCode::QueueFull), None));
+    desk.runs(&mut other, "wait");
+    assert_eq!(desk.answer(&mut other), Pending, "it is each client's own");
+    desk.asks(&mut agent, RequestCancel { request: id });
+    desk.runs(&mut agent, "wait");
+    assert_eq!(all(&mut desk, &mut agent), [Done, finished(Refused(ErrorCode::Cancelled)), Pending]);
+
+    // A caller that comes with new clients doesn't get more questions to the user by that.
+    desk.does(|cx| cx.model.probe.set("lost", "x"));
+    let mut first = desk.agent(3, Level::Free);
+    (0..ASKS_PER_CALLER_MAX).for_each(|_| drop(desk.runs(&mut first, "set a 1")));
+    assert!(all(&mut desk, &mut first).iter().all(|it| matches!(it, Asks(..))));
+    let mut second = desk.agent(3, Level::Free);
+    desk.runs(&mut second, "set a 1");
+    assert_eq!(desk.answer(&mut second), Refused(ErrorCode::QueueFull));
+    (0..=ASKS_PER_CALLER_MAX).for_each(|_| drop(desk.runs(&mut window, "set a 1")));
+    assert!(all(&mut desk, &mut window).iter().all(|it| matches!(it, Asks(..))), "the user may ask themselves");
+}
+
+#[test]
+fn answers_are_kept_for_so_long_and_no_longer() {
+    use crate::limits::{ANSWER_STORED_BYTES_MAX, ANSWERS_KEPT_MAX};
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let ids: Vec<_> = (0..=ANSWERS_KEPT_MAX).map(|_| desk.runs(&mut agent, "set a 1")).collect();
+    let client = |desk: &Desk| desk.core.clients.0[&agent.run].again(Count::default()).1.count();
+    assert_eq!(client(&desk), ANSWERS_KEPT_MAX);
+    let mut away = agent.clone();
+    desk.comes_back(&mut away);
+    assert_eq!(away.welcome.answers_from, Some(1.into()), "the first one is gone, and it is told so");
+    assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
+
+    // One that is too large for the store is said once, and later only that it was done.
+    let asked = |id| Asked { id, caller: agent.welcome.caller.clone(), command: Rc::new(a_script("x")), agreed: None, cancelled: false };
+    let answer = |bytes: usize| Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"x".repeat(bytes)) });
+    let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
+    for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {
+        let record = Record::over(&asked(id), &answer(bytes), true);
+        assert_eq!((record.end == requests::End::Untold, matches!(record.again(), Some(Final::Refused(it)) if it.refusal.code() == ErrorCode::AlreadyDone)), (end, end));
+    }
+}
+fn outcome_of(desk: &Desk, client: &Someone, id: RequestId) -> &'static str {
+    match desk.core.model.engine.requests.get(&id).map(|record| (&record.by == &client.welcome.caller, &record.end)) {
+        Some((true, requests::End::Over(Final::Ok(_)))) => "done",
+        None if !desk.core.model.engine.never_ran(id) => "unknown",
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn of_too_many_clients_the_store_forgets_the_old_ones_and_says_so() {
+    let mut desk = Desk::new();
+    let (mut agent, mut old) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+    let before = desk.runs(&mut old, "set a 1");
+    let mine = desk.runs(&mut agent, "set a 1");
+    desk.hears(&mut agent);
+    desk.leaves(&old);
+    desk.does(|cx| {
+        for client in 0..crate::limits::CLIENTS_KEPT_MAX as u64 {
+            cx.model.engine.let_go.insert(1 << 32 | client, LetGo { up_to: 1 });
+        }
+    });
+    desk.later(crate::limits::CLIENT_WAIT);
+    assert!(desk.core.model.engine.let_go.len() < 2);
+    desk.runs(&mut agent, "set a 2");
+    assert_eq!((desk.answer(&mut agent), outcome(&mut desk, &mut agent, mine)), (Done, "done"), "whoever is here goes on as before");
+    desk.comes_back(&mut old);
+    assert_eq!(outcome(&mut desk, &mut old, before), "unknown");
+}
+
+/// Whoever adds a limit says in a test what happens when it is full.
+#[test]
+fn every_limit_has_its_proof() {
+    let proofs = [include_str!("proofs.rs"), include_str!("inbox.rs"), include_str!("outbox.rs"), include_str!("events.rs"), include_str!("links.rs")];
+    // (these are waited for by their length: 20 s for a job, and then 5 more; 10 for a call; 5 after a failed write)
+    let by_length = ["CALL_WAIT", "CANCEL_WAIT", "WRITE_AGAIN"];
+    for limit in crate::limits::ALL {
+        let proved = proofs.iter().any(|text| text.split("#[cfg(test)]\nmod tests").last().is_some_and(|tests| tests.contains(limit.name)));
+        assert!(proved || by_length.contains(&limit.name), "nothing shows what {} does when it is full", limit.name);
+    }
+}
+
+// ---- all of it, again and again
+/// The same events give the same bytes.
+#[test]
+fn a_run_can_be_repeated() {
+    let run = || {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        let mut agent = desk.agent(1, Level::Free);
+        desk.runs(&mut agent, "set lost x; look a; set b 1; save /w/a.md x; act c");
+        desk.works("a");
+        desk.runs(&mut window, "open https://a.example; bell x");
+        let asks = desk.hears(&mut window);
+        desk.later(Duration::from_secs(40));
+        desk.restart(Ends::Killed);
+        desk.comes_back(&mut agent);
+        let world = desk.there.0.borrow();
+        format!("{asks:?} {:?} {:?} {:?} {:?}", world.trail, world.store, world.files, agent.welcome)
+    };
+    assert_eq!(run(), run());
+}
+
+/// Two links, three requests, and everything that can come between, in every order.
+mod every_order {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Then {
+        LookEnds,
+        WindowAnswers,
+        ActEnds,
+        CancelLook,
+        CancelCall,
+        CancelAct,
+        AllLate,
+        TargetGone,
+        WindowLeaves,
+        AgentLeaves,
+        Killed,
+    }
+    use Then::*;
+    const ALL: [Then; 11] = [LookEnds, WindowAnswers, ActEnds, CancelLook, CancelCall, CancelAct, AllLate, TargetGone, WindowLeaves, AgentLeaves, Killed];
+    /// What each does, and what is there once it is done.
+    const REQUESTS: [(&str, &str); 3] = [("look a; set x 1", "x"), ("copy b; set y 1", "y"), ("act c; set z 1", "z")];
+
+    struct Seen {
+        desk: Desk,
+        window: Someone,
+        agent: Someone,
+        ids: [RequestId; 3],
+        call: Count,
+        /// The last answer to each. There is never another one.
+        ends: [Option<Final>; 3],
+    }
+    impl Seen {
+        fn new() -> Self {
+            let mut desk = Desk::new();
+            let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+            let ids = REQUESTS.map(|(script, _)| desk.runs(&mut agent, script));
+            let Called(call) = desk.answer(&mut window) else { panic!() };
+            Self { desk, window, agent, ids, call, ends: [const { None }; 3] }
+        }
+        fn hears(&mut self) {
+            for message in self.desk.hears(&mut self.agent) {
+                let (id, answer) = match message {
+                    CoreMessage::Result(ResultMessage { id, result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(super::super::Finished { id, answer, .. }) => (id, answer),
+                    CoreMessage::Result(_) => continue,
+                    other => panic!("{other:?}"),
+                };
+                if let Some(n) = self.ids.iter().position(|it| *it == id) {
+                    assert!(self.ends[n].replace(answer).is_none(), "it ended twice");
+                }
+            }
+        }
+        fn does(&mut self, then: Then) {
+            let runs = |desk: &Desk, job: &str| desk.there.0.borrow().jobs.values().any(|it| format!("{it:?}").contains(job));
+            let desk = &mut self.desk;
+            match then {
+                LookEnds if runs(desk, "Looks") => desk.works("Looks"),
+                ActEnds if runs(desk, "Acts") => desk.works("Acts"),
+                LookEnds | ActEnds => {}
+                WindowAnswers => desk.answers(&self.window, self.call, done()),
+                CancelLook | CancelCall | CancelAct => drop(desk.asks(&mut self.agent, RequestCancel { request: self.ids[then as usize - CancelLook as usize] })),
+                AllLate => desk.later(Duration::from_secs(60)),
+                TargetGone => desk.does(|cx| cx.model.probe.set("gone", "1")),
+                WindowLeaves => desk.leaves(&self.window),
+                AgentLeaves => {
+                    desk.leaves(&self.agent);
+                    desk.comes_back(&mut self.agent);
+                }
+                Killed => {
+                    desk.restart(Ends::Killed);
+                    desk.comes_back(&mut self.window);
+                    desk.comes_back(&mut self.agent);
+                }
+            }
+            self.hears();
+        }
+    }
+
+    fn holds(then: &[Then]) -> [&'static str; 3] {
+        let mut seen = Seen::new();
+        seen.hears();
+        then.iter().for_each(|it| seen.does(*it));
+        // Everything comes to an end by itself.
+        [AllLate, LookEnds, ActEnds].into_iter().for_each(|it| seen.does(it));
+        assert!(seen.desk.core.waits.of_requests().next().is_none(), "something waits for ever");
+        let killed = then.contains(&Killed);
+        let outcomes = seen.ids.map(|id| outcome(&mut seen.desk, &mut seen.agent, id));
+        for (n, outcome) in outcomes.iter().enumerate() {
+            let there = row(&seen.desk, REQUESTS[n].1).is_some();
+            let said = seen.ends[n].as_ref().map(|end| if let Final::Refused(it) = end { it.refusal.code().as_str() } else { "done" });
+            let fits = match (*outcome, said) {
+                ("done", None | Some("done")) => there,
+                // it has its answer, and said so: nobody keeps it any longer
+                ("unknown", Some("done")) => there && then.iter().any(|it| [AgentLeaves, Killed].contains(it)),
+                ("unknown", Some(_)) => !there,
+                ("unknown", None) => !there && killed,
+                ("refused" | "not run", Some(said)) => !there && said != "interrupted" && said != "done",
+                ("refused" | "not run", None) => !there && killed,
+                _ => false,
+            };
+            assert!(fits, "request {n} is {outcome}, was told {said:?}, and did something: {there}");
+            // What may have been done is never called undone.
+            assert!(n != 2 || *outcome != "not run", "it had begun");
+        }
+        outcomes
+    }
+
+    /// How many things come between. (With 4 it takes half a minute, and is for whoever changes the engine.)
+    const MOST: usize = 3;
+
+    fn each(first: usize) {
+        fn look(then: &mut Vec<Then>, ends: &mut std::collections::BTreeSet<(usize, &'static str)>) {
+            let ended = std::panic::catch_unwind(|| holds(then)).unwrap_or_else(|_| panic!("in this order: {then:?}"));
+            ends.extend(ended.into_iter().enumerate());
+            for next in ALL {
+                if then.len() < MOST && !then.contains(&next) {
+                    then.push(next);
+                    look(then, ends);
+                    then.pop();
+                }
+            }
+        }
+        let mut ends = Default::default();
+        ALL.into_iter().skip(first).step_by(4).for_each(|it| look(&mut vec![it], &mut ends));
+        // It got to every end that there is.
+        for end in [(0, "done"), (0, "not run"), (1, "done"), (1, "not run"), (2, "done"), (2, "unknown")] {
+            assert!(ends.contains(&end), "{end:?} never came: {ends:?}");
+        }
+    }
+    #[test]
+    fn a() {
+        each(0);
+    }
+    #[test]
+    fn b() {
+        each(1);
+    }
+    #[test]
+    fn c() {
+        each(2);
+    }
+    #[test]
+    fn d() {
+        each(3);
+    }
+}

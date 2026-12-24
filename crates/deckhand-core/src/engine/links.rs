@@ -177,3 +177,35 @@ impl Client {
         (from, self.kept.iter().filter(move |kept| kept.serial > from).map(|kept| &kept.message))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_answers_go_when_all_are_too_large() {
+        let mut client = Client::new(Caller::Script {}, StoreEpoch(1), Count::default());
+        let id = |seq: u64| RequestId { epoch: StoreEpoch(1), client: 1, seq: seq.into() };
+        for seq in 1..=3 {
+            client.next();
+            client.keep(id(seq), &vec![0; ANSWERS_KEPT_BYTES_MAX / 2]);
+        }
+        assert!(client.has_too_many());
+        assert_eq!(client.drop_until(Count::default()), [id(1)]);
+        assert!(!client.has_too_many());
+        let (from, rest) = client.again(Count::default());
+        assert_eq!((from, rest.count()), (1.into(), 2));
+    }
+
+    /// `pending` and the end of a request are two answers. Whoever has only the first needs the record still.
+    #[test]
+    fn a_request_is_let_go_with_its_last_answer() {
+        let mut client = Client::new(Caller::Script {}, StoreEpoch(1), Count::default());
+        let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
+        for _ in 0..2 {
+            client.next();
+            client.keep(id, b"x");
+        }
+        assert_eq!((client.drop_until(1.into()), client.drop_until(2.into())), (vec![], vec![id]));
+    }
+}

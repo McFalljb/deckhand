@@ -184,4 +184,26 @@ mod tests {
         assert_eq!(ask(0), (Some((1, 2)), EVENTS_KEPT_MAX));
         assert_eq!(ask(last + 1), (Some((1, 2)), EVENTS_KEPT_MAX), "of an earlier run of the core");
     }
+
+    #[test]
+    fn many_large_ones_push_each_other_out() {
+        let mut events = Events::default();
+        let title = deckhand_protocol::text::Line::cleaned(&"🛟".repeat(900));
+        let mut added = 0;
+        while added == events.kept.len() {
+            events.add(
+                Wall::at(0),
+                Happened::NoticePosted(deckhand_protocol::message::NoticePosted {
+                    kind: deckhand_protocol::command::desk::NoticeKind::Finished,
+                    title: title.clone(),
+                    summary: Some(title.clone()),
+                    tab: None,
+                    session: None,
+                }),
+            );
+            added += 1;
+        }
+        let bytes = events.kept.iter().map(|(_, bytes)| bytes).sum::<usize>();
+        assert!(bytes == events.bytes && bytes <= EVENTS_KEPT_BYTES_MAX, "{bytes} in {added}");
+    }
 }

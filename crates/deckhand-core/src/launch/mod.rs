@@ -11,17 +11,18 @@
 //! | it is over | nothing new | nothing new | nothing new |
 //! | there is none | nobody wants it: the holder lets it go | | |
 //!
-//! So a start is never sent twice, and no program is left without an owner.
+//! So a start is never sent twice, and no program is left without an owner: `to_end` has those that a holder left running.
 
 mod env;
 mod plan;
 #[cfg(test)]
 pub(crate) mod proofs;
+mod to_end;
 mod why;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use deckhand_holder_wire::{ChildKey, Instance, launch::Role, message::Fault};
+use deckhand_holder_wire::{ChildKey, Instance, Moment, launch::Role, message::Fault};
 use deckhand_protocol::{
     activity::Exit,
     caller::{Caller, Placement},
@@ -36,7 +37,7 @@ pub use plan::{LaunchPlan, Look, Looked, Speaker, Speaks, Spec};
 
 use crate::{
     engine::{
-        Cx,
+        Cx, Now,
         io::ProcessId,
         tokens::{self, Gets, Good, Token},
     },
@@ -48,6 +49,10 @@ state! {
     pub struct Launches {
         /// Every start that somebody wants.
         starts: Kept<ChildKey, Start> = "starts",
+        /// What ran when nobody wanted it any more, or when its holder was gone: `to_end`.
+        to_end: Kept<ChildKey, ProcessId> = "to_end",
+        /// When each of those is looked at next, if not at once.
+        looked_at: Live<ChildKey, Moment>,
         /// The user's environment: `users_environment`.
         users: Live<(), Arc<UsersOwn>>,
     }
@@ -168,12 +173,15 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
     cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, token });
     Ok(child)
 }
-/// Whoever it was for doesn't want it any more: in the unit in which that goes. If it runs, it is ended.
+/// Whoever it was for doesn't want it any more: in the unit in which that goes. If it runs, it is ended, also if no holder is
+/// there that could do it.
 pub fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
     let Some(start) = forget(cx, child) else { return };
-    if cx.model.terminal.holder() == Some(start.holder) {
+    let is_there = cx.model.terminal.holder() == Some(start.holder);
+    if is_there {
         cx.release_child(Sole(()), child);
     }
+    to_end::add(cx, child, &start, is_there);
 }
 /// For `cx.wait(on::work(launch::look(cx, spec)?), …)`: a worker runs a program that only looks.
 pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
@@ -200,6 +208,12 @@ fn forget(cx: &mut Cx<'_>, child: ChildKey) -> Option<Start> {
 }
 
 impl Domain for Launches {
+    fn next(&self, now: Now) -> Option<Moment> {
+        to_end::next(self, now)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        to_end::due(cx);
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         use terminal::News as T;
         let model::News::Terminals(news) = news else { return };
@@ -249,7 +263,10 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, termi
             (How::Runs(program), Some(_)) => cx.tell(News::Runs { child, owner: start.owner, program }),
             (_, Some(fate)) => answered(cx, child, *fate),
             (How::Sent, None) if is_its => failed(cx, child, why::never_arrived()),
-            (_, None) => over(cx, child, None),
+            (_, None) => {
+                to_end::add(cx, child, &start, false);
+                over(cx, child, None);
+            }
         }
     }
 }

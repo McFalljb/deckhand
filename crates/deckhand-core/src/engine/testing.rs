@@ -254,6 +254,10 @@ impl Outside for Worker {
         let said = look.launch().argv.join(" ");
         Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
     }
+    fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
+        self.there.0.borrow_mut().holder.is_killed(program);
+        Ok(())
+    }
     fn cancelled(&self) -> bool {
         self.cancelled
     }
@@ -434,6 +438,11 @@ impl Desk {
     /// The link goes, and so many of the frames on it still arrive.
     pub fn cuts(&mut self, arrive: usize) {
         self.there.0.borrow_mut().holder.cut(arrive);
+        self.turn(Event::Holder(FromHolder::Gone));
+    }
+    /// It ends without a word: `Scripted::dies`.
+    pub fn holder_dies(&mut self) {
+        self.there.0.borrow_mut().holder.dies();
         self.turn(Event::Holder(FromHolder::Gone));
     }
     /// The holder does something, and the core hears each of its frames.

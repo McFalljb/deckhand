@@ -254,6 +254,9 @@ pub trait Outside {
     /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and
     /// the rest is read and thrown away.
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal>;
+    /// Ends this program and all of its process group: it is asked first, and what is there after 5 s is killed. Is this very
+    /// one not there any more, nothing is done: its number, and its group's, may be anybody's. An error: something is left of it.
+    fn end(&mut self, program: ProcessId) -> Result<(), Refusal>;
     /// Whether it should end: ask often.
     fn cancelled(&self) -> bool;
 }

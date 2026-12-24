@@ -107,7 +107,8 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
     let name = rows.iter().find(has).expect("news of a program that nobody has").0.clone();
     let (which, tab) = name.split_once('.').expect("a kind and a number");
-    assert_eq!(*owner, launch::Owner::Tab(TabId::here(tab.parse::<u64>().unwrap())), "news for somebody else");
+    let tabs = launch::Owner::Tab(TabId::here(tab.parse::<u64>().unwrap()));
+    assert!(*owner == tabs || matches!(owner, launch::Owner::Service(_)), "news for somebody else: {owner:?} instead of {name}");
     let is_over = matches!(news, L::Over { .. }) && rows.get(&"keeps".into()).is_none();
     let mut goes = is_over.then_some(child);
     if is_over || matches!(news, L::Failed { .. }) {

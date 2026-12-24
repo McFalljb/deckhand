@@ -8,7 +8,7 @@ use deckhand_protocol::{
     command::desk::Done,
     error::{ErrorCode, Refusal},
     hello::{Client, ProgramHello},
-    id::{AgentId, SandboxId, SessionId, TabId},
+    id::{AgentId, SandboxId, ServiceId, SessionId, TabId},
     policy::Level,
     text::Secret,
 };
@@ -442,6 +442,82 @@ fn a_child_is_let_go_of_once() {
     desk.there.0.borrow_mut().holder.fails(child, At::Program, 2);
     desk.attaches();
     assert_eq!((heard(&mut desk), desk.there.0.borrow().holder.on_its_way()), (vec![says(child, "failed not_found")], vec![Asked::Release(child)]));
+}
+
+/// A holder that dies takes its terminals along. Whatever has none goes on in a group of its own, and is nobody's child. The core
+/// has written down which process it is, and has that ended: whoever wanted it, and also if a holder was told to let go of it
+/// and never heard that. It is gone about that until it is done, over its own end too. A service is found again by its lock.
+#[test]
+fn what_a_dead_holder_left_running_is_ended() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Way {
+        Wanted,
+        ClosedJustBefore,
+        ClosedMeanwhile,
+        EndedItself,
+        Service,
+    }
+    use Way::*;
+    let ways = [Wanted, ClosedJustBefore, ClosedMeanwhile, EndedItself, Service];
+    for (way, core_dies) in ways.into_iter().flat_map(|way| [false, true].map(|dies| (way, dies))) {
+        let mut desk = desk();
+        let child = if way == Service {
+            let mut child = None;
+            desk.does(|cx| {
+                child = Some(start(cx, Owner::Service(ServiceId::named("u/web").unwrap()), plan(Speaker::Script)).unwrap());
+                cx.model.probe.set("child.1", &child.unwrap().get().to_string());
+            });
+            desk.holder(|holder| holder.reads_all());
+            desk.holder(|holder| vec![holder.starts(child.unwrap())]);
+            child.unwrap()
+        } else {
+            running(&mut desk, 1, Speaker::Script)
+        };
+        let ran = last(&desk).1;
+        heard(&mut desk);
+        if way == ClosedJustBefore {
+            closes(&mut desk, 1, child);
+        }
+        desk.holder_dies();
+        if way == ClosedMeanwhile {
+            closes(&mut desk, 1, child);
+        }
+        if way == EndedItself {
+            let mut world = desk.there.0.borrow_mut();
+            world.holder.is_killed(ran);
+            world.runs.insert(ProcessId { started: ran.started + 1, ..ran });
+        }
+        desk.attaches();
+        let is_wanted = !matches!(way, ClosedJustBefore | ClosedMeanwhile);
+        assert_eq!(heard(&mut desk), if is_wanted { vec![says(child, "over None")] } else { vec![] }, "{way:?}");
+        let is_ended = |desk: &Desk| !desk.there.0.borrow().holder.is_there(ran);
+        assert_eq!(is_ended(&desk), way == EndedItself, "{way:?}");
+        desk.later(Duration::from_secs(10));
+        if core_dies {
+            desk.restart(Ends::Killed);
+            desk.later(Duration::ZERO);
+        }
+        if way != EndedItself && way != Service {
+            desk.works(&format!("End({ran:?})"));
+        }
+        assert_eq!(is_ended(&desk), way != Service, "{way:?}");
+        desk.later(Duration::from_secs(60));
+        let world = desk.there.0.borrow();
+        assert_eq!((world.jobs.len(), world.store.keys().filter(|(table, _)| table == "to_end").count()), (0, 0), "nothing is left to do: {way:?}");
+        assert!(!world.trail.iter().any(|it| it.contains("End(")) || !matches!(way, EndedItself | Service), "it is never a guess");
+    }
+}
+/// And if the holder does what it is told, nobody else does anything.
+#[test]
+fn what_the_holder_ends_is_left_to_it() {
+    let mut desk = desk();
+    let child = running(&mut desk, 1, Speaker::Script);
+    closes(&mut desk, 1, child);
+    desk.holder(|holder| holder.reads_all());
+    desk.later(Duration::from_secs(60));
+    let world = desk.there.0.borrow();
+    assert!(!world.holder.is_there(world.holder.ran[0].id()) && !world.trail.iter().any(|it| it.contains("End(")));
+    assert_eq!(world.store.keys().filter(|(table, _)| table == "to_end").count(), 0);
 }
 
 /// The store is older than what the holder has: nobody owns what was started since, and nothing new gets its name.

@@ -8,7 +8,9 @@
 # Only the trunk changes this list. Once the catalogue is generated (W1-A), it is the catalogue's.
 known = [
   "action_item.answer",
+  "action_item.list",
   "action_item.set",
+  "action_item.withdraw",
   "agent.account.add",
   "agent.account.remove",
   "agent.account.rename",
@@ -632,7 +634,7 @@ row = [
   { id = "agent_tool:mcp:peer_write", status = "merged", lane = "W2-C", into = "agent_send, agent_reply, agent.mail_cancel", note = "cancelling a question is agent.mail_cancel; the native tools have no such call (rust-core-proposals.md)", fp = "820dc1aa94a44268" },
   { id = "agent_tool:mcp:show_file", status = "kept", lane = "W2-C", v2 = "deckhand file show (CLI)", fp = "c7c4a22a6de0003f" },
   { id = "agent_tool:mcp:state", status = "changed by plan", lane = "W2-C", v2 = "deckhand state (CLI, with selectors)", plan = "§3.14, D14", fp = "c84a9cdc7fa8d780" },
-  { id = "agent_tool:pi:action-items:action_item", status = "merged", lane = "W5-D", into = "ask_user, action_item.set", note = "ask_user waits; action_item.set leaves the question and goes on", fp = "1e3c445d8f2fa080" },
+  { id = "agent_tool:pi:action-items:action_item", status = "merged", lane = "W5-D", into = "ask_user, action_item.set, action_item.withdraw, action_item.list", note = "ask_user waits; action_item.set leaves one question and goes on. v1 took the whole list each time, so whoever forgot a question took it back (§3.14 C)", fp = "1e3c445d8f2fa080" },
   { id = "agent_tool:pi:antigravity:antigravity", status = "merged", lane = "W5-D", into = "agent_start", note = "harness: \"antigravity\"", fp = "7d6d3f909d1ca357" },
   { id = "agent_tool:pi:antigravity:antigravity_deferred_tool", status = "legacy", lane = "W5-D", reason = "the hidden half of v1's Antigravity gateway, which goes (§3.14 E). No agent was shown it", fp = "a141c63821bf78f6" },
   { id = "agent_tool:pi:app-tools:app_call", status = "kept", lane = "W5-D", v2 = "deckhand app call (CLI)", fp = "d9734b1ec8147c69" },
@@ -647,7 +649,7 @@ row = [
   { id = "agent_tool:pi:browser:app_close", status = "merged", lane = "W5-D", into = "tab.close", fp = "eeef0153ee2040c5" },
   { id = "agent_tool:pi:browser:app_open", status = "changed by plan", lane = "W5-D", v2 = "deckhand app open (CLI)", plan = "§3.15, D18", fp = "4d095d273a5bd20c" },
   { id = "agent_tool:pi:browser:app_restart", status = "kept", lane = "W5-D", v2 = "deckhand app restart (CLI)", fp = "f38ca5cc81e2c3ed" },
-  { id = "agent_tool:pi:browser:app_tabs", status = "kept", lane = "W5-D", v2 = "deckhand tab list and deckhand app list (CLI)", note = "lists the open app tabs as well as the declared apps; only where the declared ones are looked up changes (D18: agent_tool:mcp:app_list_declared)", fp = "b3a61d45de4cfa86" },
+  { id = "agent_tool:pi:browser:app_tabs", status = "kept", lane = "W5-D", v2 = "deckhand state and deckhand app list (CLI)", note = "the first has the open app tabs, the second the declared apps; only where the declared ones are looked up changes (D18: agent_tool:mcp:app_list_declared)", fp = "b3a61d45de4cfa86" },
   { id = "agent_tool:pi:browser:browser_click", status = "kept", lane = "W5-D", v2 = "deckhand browser click (CLI)", fp = "8c08a741ced5acfb" },
   { id = "agent_tool:pi:browser:browser_comments", status = "kept", lane = "W5-D", v2 = "deckhand comment list (CLI)", fp = "cce4c0f563580394" },
   { id = "agent_tool:pi:browser:browser_console", status = "kept", lane = "W5-D", v2 = "deckhand browser console (CLI)", fp = "02fbe57409e1036b" },

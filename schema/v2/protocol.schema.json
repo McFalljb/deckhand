@@ -1830,7 +1830,7 @@
       "additionalProperties": false,
       "properties": {
         "rule": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/RuleId"
         }
       },
       "required": [
@@ -1860,7 +1860,7 @@
       "additionalProperties": false,
       "properties": {
         "rule": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/RuleId"
         }
       },
       "required": [
@@ -1872,7 +1872,7 @@
       "additionalProperties": false,
       "properties": {
         "rule": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/RuleId"
         }
       },
       "required": [
@@ -1880,8 +1880,24 @@
       ],
       "type": "object"
     },
+    "AgentRuleReply": {
+      "description": "`pending`: it waits for the user's approval.",
+      "properties": {
+        "pending": {
+          "type": "boolean"
+        },
+        "rule": {
+          "$ref": "#/$defs/RuleId"
+        }
+      },
+      "required": [
+        "rule",
+        "pending"
+      ],
+      "type": "object"
+    },
     "AgentRuleRow": {
-      "description": "`runs_install`, `runs_update`: the commands with everything filled in, as they would run.",
+      "description": "`row`: what it is for. `plugin`: whose it is, if it isn't the user's own. `runs_install`, `runs_update`: the\ncommands with everything filled in, as they would run.",
       "properties": {
         "created": {
           "anyOf": [
@@ -1929,8 +1945,11 @@
             }
           ]
         },
-        "rule": {
+        "row": {
           "$ref": "#/$defs/Line"
+        },
+        "rule": {
+          "$ref": "#/$defs/RuleId"
         },
         "runs_install": {
           "anyOf": [
@@ -1982,6 +2001,7 @@
       "required": [
         "rule",
         "harness",
+        "row",
         "pending",
         "status"
       ],
@@ -1989,6 +2009,7 @@
     },
     "AgentRuleSet": {
       "additionalProperties": false,
+      "description": "One more rule, also if there is one for this row already. `row`: which part of the harness's setup it changes, like\n`pi-subagents`.",
       "properties": {
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -2013,7 +2034,7 @@
             }
           ]
         },
-        "rule": {
+        "row": {
           "$ref": "#/$defs/Line"
         },
         "status": {
@@ -2048,7 +2069,7 @@
       },
       "required": [
         "harness",
-        "rule"
+        "row"
       ],
       "type": "object"
     },
@@ -10201,7 +10222,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "List the rules plugins brought for harnesses.",
+          "description": "List the rules for harnesses: the user's own, and those of plugins.",
           "properties": {
             "type": {
               "const": "agent.rule.list",
@@ -10215,7 +10236,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Set a rule for a harness. A plugin's waits for the user's approval.",
+          "description": "Save one more rule for a harness. A plugin's waits for the user's approval.",
           "properties": {
             "harness": {
               "$ref": "#/$defs/HarnessId"
@@ -10240,7 +10261,7 @@
                 }
               ]
             },
-            "rule": {
+            "row": {
               "$ref": "#/$defs/Line"
             },
             "status": {
@@ -10280,7 +10301,7 @@
           "required": [
             "type",
             "harness",
-            "rule"
+            "row"
           ],
           "type": "object"
         },
@@ -10289,7 +10310,7 @@
           "description": "Approve a rule that a plugin proposes.",
           "properties": {
             "rule": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/RuleId"
             },
             "type": {
               "const": "agent.rule.approve",
@@ -10307,7 +10328,7 @@
           "description": "Turn down a rule that a plugin proposes.",
           "properties": {
             "rule": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/RuleId"
             },
             "type": {
               "const": "agent.rule.reject",
@@ -10322,10 +10343,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Remove a rule for a harness.",
+          "description": "Remove a rule for a harness. Others for the same part stay.",
           "properties": {
             "rule": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/RuleId"
             },
             "type": {
               "const": "agent.rule.remove",
@@ -17492,12 +17513,12 @@
         },
         {
           "const": "agent.rule.list",
-          "description": "List the rules plugins brought for harnesses.",
+          "description": "List the rules for harnesses: the user's own, and those of plugins.",
           "type": "string"
         },
         {
           "const": "agent.rule.set",
-          "description": "Set a rule for a harness. A plugin's waits for the user's approval.",
+          "description": "Save one more rule for a harness. A plugin's waits for the user's approval.",
           "type": "string"
         },
         {
@@ -17512,7 +17533,7 @@
         },
         {
           "const": "agent.rule.remove",
-          "description": "Remove a rule for a harness.",
+          "description": "Remove a rule for a harness. Others for the same part stay.",
           "type": "string"
         },
         {
@@ -25018,6 +25039,7 @@
       "type": "object"
     },
     "InstructionLayer": {
+      "description": "There is no `hash` if the file isn't there.",
       "properties": {
         "bytes": {
           "$ref": "#/$defs/Count"
@@ -25026,7 +25048,14 @@
           "$ref": "#/$defs/Delivery"
         },
         "hash": {
-          "$ref": "#/$defs/Sha256"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "kind": {
           "$ref": "#/$defs/LayerKind"
@@ -25049,7 +25078,6 @@
         "kind",
         "delivery",
         "path",
-        "hash",
         "bytes"
       ],
       "type": "object"
@@ -25235,10 +25263,17 @@
       "type": "object"
     },
     "InstructionRow": {
-      "description": "`warnings`: about what a harness gets in the end, the shared text included.",
+      "description": "`path`: where the file is, or would be. There is no `hash` if it isn't there. An empty one has one.\n`warnings`: about what a harness gets in the end, the shared text included.",
       "properties": {
         "hash": {
-          "$ref": "#/$defs/Sha256"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "mode": {
           "$ref": "#/$defs/InstructionMode"
@@ -25280,7 +25315,6 @@
         "mode",
         "path",
         "text",
-        "hash",
         "tokens",
         "read_only",
         "warnings"
@@ -29010,6 +29044,17 @@
     "NoAnswer": {
       "type": "object"
     },
+    "NoPlanLimits": {
+      "properties": {
+        "paid_by": {
+          "$ref": "#/$defs/PaidBy"
+        }
+      },
+      "required": [
+        "paid_by"
+      ],
+      "type": "object"
+    },
     "NotStarted": {
       "description": "Its tab is there again after a restart, and it starts when it is shown.",
       "type": "object"
@@ -29175,6 +29220,9 @@
         "pinned",
         "locked"
       ],
+      "type": "object"
+    },
+    "NothingMore": {
       "type": "object"
     },
     "NoticeClear": {
@@ -30502,6 +30550,18 @@
           "type": "string"
         }
       ]
+    },
+    "PaidBy": {
+      "description": "What an account without a plan goes through.",
+      "enum": [
+        "api_key",
+        "bedrock",
+        "vertex",
+        "foundry",
+        "gateway",
+        "other"
+      ],
+      "type": "string"
     },
     "PaneClose": {
       "additionalProperties": false,
@@ -36756,7 +36816,7 @@
               "type": "string"
             },
             "reply": {
-              "$ref": "#/$defs/AgentRuleListReply"
+              "$ref": "#/$defs/AgentRuleReply"
             }
           },
           "required": [
@@ -40705,6 +40765,10 @@
       ],
       "type": "object"
     },
+    "RuleId": {
+      "pattern": "^rule_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
+      "type": "string"
+    },
     "RunId": {
       "pattern": "^run_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
       "type": "string"
@@ -42027,7 +42091,7 @@
       "type": "object"
     },
     "SessionRow": {
-      "description": "Without a project: a chat.",
+      "description": "Without a project: a chat. `missing`: its conversation or its folder was there and is gone, so nothing can be\nopened in it. One whose conversation was never written isn't missing.",
       "properties": {
         "active": {
           "anyOf": [
@@ -42067,6 +42131,9 @@
         },
         "mark": {
           "$ref": "#/$defs/Mark"
+        },
+        "missing": {
+          "type": "boolean"
         },
         "pinned": {
           "type": "boolean"
@@ -42117,6 +42184,7 @@
         "title",
         "mark",
         "placement",
+        "missing",
         "pinned",
         "hidden",
         "tabs",
@@ -46410,7 +46478,7 @@
       "type": "object"
     },
     "UsageRow": {
-      "description": "`provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent\nbesides the plan, in the harness's words.",
+      "description": "One account. `refreshing`: it is being read now. `limit_reached`: the harness says so, whatever `limits` are.\n`at`: when it was last read. `problem`: why the last try failed; what was read before is still here.\n`provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent\nbesides the plan, in the harness's words.",
       "properties": {
         "account": {
           "anyOf": [
@@ -46423,7 +46491,14 @@
           ]
         },
         "at": {
-          "$ref": "#/$defs/Wall"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "context": {
           "anyOf": [
@@ -46447,6 +46522,9 @@
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
+        },
+        "limit_reached": {
+          "type": "boolean"
         },
         "limits": {
           "items": {
@@ -46506,6 +46584,12 @@
             }
           ]
         },
+        "refreshing": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/UsageState"
+        },
         "today": {
           "anyOf": [
             {
@@ -46529,7 +46613,9 @@
       },
       "required": [
         "harness",
-        "at"
+        "state",
+        "refreshing",
+        "limit_reached"
       ],
       "type": "object"
     },
@@ -46578,6 +46664,65 @@
       ],
       "type": "object"
     },
+    "UsageState": {
+      "description": "How an account is, as it was last read.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/NothingMore",
+          "description": "No try has worked yet.",
+          "properties": {
+            "kind": {
+              "const": "not_read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/NothingMore",
+          "properties": {
+            "kind": {
+              "const": "read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/NothingMore",
+          "properties": {
+            "kind": {
+              "const": "signed_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/NoPlanLimits",
+          "description": "It is used without a plan, so there are no limits to show.",
+          "properties": {
+            "kind": {
+              "const": "no_limits",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "UsageSum": {
       "properties": {
         "tokens": {
@@ -46601,9 +46746,6 @@
     "UsageView": {
       "description": "`roles`: what subagents and the others used, on every account.",
       "properties": {
-        "refreshing": {
-          "type": "boolean"
-        },
         "roles": {
           "items": {
             "$ref": "#/$defs/RoleUsage"
@@ -46619,8 +46761,7 @@
       },
       "required": [
         "rows",
-        "roles",
-        "refreshing"
+        "roles"
       ],
       "type": "object"
     },
@@ -48918,7 +49059,7 @@
       }
     },
     "agent.rule.list": {
-      "about": "List the rules plugins brought for harnesses.",
+      "about": "List the rules for harnesses: the user's own, and those of plugins.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleList"
       },
@@ -48936,7 +49077,7 @@
       }
     },
     "agent.rule.remove": {
-      "about": "Remove a rule for a harness.",
+      "about": "Remove a rule for a harness. Others for the same part stay.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleRemove"
       },
@@ -48945,12 +49086,12 @@
       }
     },
     "agent.rule.set": {
-      "about": "Set a rule for a harness. A plugin's waits for the user's approval.",
+      "about": "Save one more rule for a harness. A plugin's waits for the user's approval.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleSet"
       },
       "reply": {
-        "$ref": "#/$defs/AgentRuleListReply"
+        "$ref": "#/$defs/AgentRuleReply"
       }
     },
     "agent.send": {

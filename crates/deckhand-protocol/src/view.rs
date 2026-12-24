@@ -324,9 +324,10 @@ wire! {
         project: ProjectId, name: Line, folder: FileArg, repository: bool, mark: Mark, missing: bool, temporary: bool, pinned: bool, hidden: bool
         ; parent: ProjectId, group: Line, branch: Line, used: Wall, created: Wall, dock: DockId, linked: Vec<ProjectId>
     }
-    /// Without a project: a chat.
+    /// Without a project: a chat. `missing`: its conversation or its folder was there and is gone, so nothing can be
+    /// opened in it. One whose conversation was never written isn't missing.
     pub struct SessionRow {
-        session: SessionId, title: Line, mark: Mark, placement: Placement, pinned: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
+        session: SessionId, title: Line, mark: Mark, placement: Placement, missing: bool, pinned: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
         ; project: ProjectId, active: TabId, conversation: ConversationId, folder: FileArg, used: Wall
     }
     /// `gone`: its file isn't there any more.
@@ -603,13 +604,17 @@ wire! {
     pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow> ; project: ProjectId }
 
     /// `roles`: what subagents and the others used, on every account.
-    pub struct UsageView { rows: Vec<UsageRow>, roles: Vec<RoleUsage>, refreshing: bool }
+    pub struct UsageView { rows: Vec<UsageRow>, roles: Vec<RoleUsage> }
+    /// One account. `refreshing`: it is being read now. `limit_reached`: the harness says so, whatever `limits` are.
+    /// `at`: when it was last read. `problem`: why the last try failed; what was read before is still here.
     /// `provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent
     /// besides the plan, in the harness's words.
     pub struct UsageRow {
-        harness: HarnessId, at: Wall
-        ; account: AccountName, provider: Line, plan: Line, limits: Vec<UsageLimit>, credits: Line, today: UsageSum, week: UsageSum, month: UsageSum, models: Vec<ModelUsage>, context: ContextUse, problem: Line
+        harness: HarnessId, state: UsageState, refreshing: bool, limit_reached: bool
+        ; at: Wall, account: AccountName, provider: Line, plan: Line, limits: Vec<UsageLimit>, credits: Line, today: UsageSum, week: UsageSum, month: UsageSum, models: Vec<ModelUsage>, context: ContextUse, problem: Line
     }
+    pub struct NothingMore {}
+    pub struct NoPlanLimits { paid_by: PaidBy }
     /// `minutes`: how long it runs, like five hours or a week.
     pub struct UsageLimit { name: Line, used: LimitUse ; minutes: u32 }
     pub struct UsageSum { tokens: Count, turns: Count, usd: f64 }
@@ -646,7 +651,21 @@ wire! {
     /// `checks`: Deckhand looks for one by itself. `problem`: why it didn't work, or why this copy can't be replaced.
     pub struct UpdateView { state: UpdateState, checks: bool ; version: Line, notes: Text, per_cent: u8, problem: Line, checked: Wall }
 }
+union! {
+    "kind"
+    /// How an account is, as it was last read.
+    pub enum UsageState {
+        /// No try has worked yet.
+        NotRead(NothingMore) = "not_read",
+        Read(NothingMore) = "read",
+        SignedOut(NothingMore) = "signed_out",
+        /// It is used without a plan, so there are no limits to show.
+        NoLimits(NoPlanLimits) = "no_limits",
+    }
+}
 choice! {
+    /// What an account without a plan goes through.
+    pub enum PaidBy { ApiKey, Bedrock, Vertex, Foundry, Gateway, Other }
     pub enum MachineState { Here, Connecting, Online, Stale, Reconnecting, Offline, NeedsLogin, NeedsUpdate, NotInstalled, Refused, Unsupported, Updating }
     pub enum HolderState { Connected, Connecting, Lost, FromAnotherBuild }
     pub enum UpdateState { UpToDate, Available, Downloading, Ready, Installing, Failed }

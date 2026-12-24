@@ -261,8 +261,9 @@ union! {
 }
 wire! {
     pub struct InstructionsReply { files: Vec<InstructionRow>, native: Vec<NativeRow> }
+    /// `path`: where the file is, or would be. There is no `hash` if it isn't there. An empty one has one.
     /// `warnings`: about what a harness gets in the end, the shared text included.
-    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: bool, warnings: Vec<InstructionWarning> ; note: Line }
+    pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, tokens: Count, read_only: bool, warnings: Vec<InstructionWarning> ; hash: Sha256, note: Line }
     /// What is in force now: `bytes` and `hash` of the file, which has none of the two if there is no such file, and
     /// `mode` of a harness's own, also when only the other one was changed.
     pub struct InstructionReply { path: HostPath, bytes: Count ; hash: Sha256, mode: InstructionMode, change: ChangeId, proposal: ProposalId, backup: AdoptionId }
@@ -270,7 +271,8 @@ wire! {
     /// `to`: where it was written, and `written`, `change`: when and by which change. `stale`: why that isn't what it
     /// would be now.
     pub struct InstructionPlanRow { harness: HarnessId, layers: Vec<InstructionLayer>, conflicts: Vec<Line>, applies: Applies, text: Text, digest: Sha256, up_to_date: bool ; to: HostPath, written: Wall, change: ChangeId, stale: Line, failed: Line }
-    pub struct InstructionLayer { kind: LayerKind, delivery: Delivery, path: HostPath, hash: Sha256, bytes: Count ; reason: Line }
+    /// There is no `hash` if the file isn't there.
+    pub struct InstructionLayer { kind: LayerKind, delivery: Delivery, path: HostPath, bytes: Count ; hash: Sha256, reason: Line }
     pub struct ToolsReply { tools: Vec<ToolRow>, managed_only: ManagedOnly ; trace: Vec<ToolElsewhere>, compare: Vec<ToolElsewhere> }
     pub struct ManagedOnly { everywhere: bool, here: Inherited, on: bool }
     /// `why`: the first rule that decided it, and `steps`: every one that was asked.

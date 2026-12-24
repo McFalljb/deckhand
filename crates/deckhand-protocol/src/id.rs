@@ -299,6 +299,8 @@ kinds! {
     DockId = Dock "dock_" "a Dry Dock" Name;
     RecipeId = Recipe "recipe_" "a Dry Dock recipe" Name;
     TemplateId = Template "tpl_" "a setup template" Name;
+    /// A rule for a harness that somebody saved. The row it is for can have several.
+    RuleId = Rule "rule_" "a rule" Name;
     /// What was put away when something was taken over from a harness.
     AdoptionId = Adoption "adopt_" "a backup" Name;
     /// A paired browser.

@@ -7,7 +7,7 @@ use crate::{
     activity::{Exit, NonEmpty},
     agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, WatchedFor},
     caller::Placement,
-    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, SessionId, TabId},
+    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, RuleId, SessionId, TabId},
     json::Json,
     macros::{args, choice, union, wire},
     number::{Count, Serial},
@@ -172,20 +172,25 @@ wire! {
     pub struct LibrarySupport { kind: Line, can: Vec<Line>, applies: Applies, managed_elsewhere: bool ; note: Line }
 }
 
-// ---- rules other packages bring for a harness
+// ---- rules for a harness: the user's own, and those that plugins bring
 args! {
     pub struct AgentRuleList {}
-    pub struct AgentRuleSet { harness: HarnessId, rule: Line ; min_version: Line, install: Line, update: Line, status: Vec<StatusRule>, why: Line }
-    pub struct AgentRuleApprove { rule: Line }
-    pub struct AgentRuleReject { rule: Line }
-    pub struct AgentRuleRemove { rule: Line }
+    /// One more rule, also if there is one for this row already. `row`: which part of the harness's setup it changes, like
+    /// `pi-subagents`.
+    pub struct AgentRuleSet { harness: HarnessId, row: Line ; min_version: Line, install: Line, update: Line, status: Vec<StatusRule>, why: Line }
+    pub struct AgentRuleApprove { rule: RuleId }
+    pub struct AgentRuleReject { rule: RuleId }
+    pub struct AgentRuleRemove { rule: RuleId }
     /// What a harness prints, and what it means.
     pub struct StatusRule { pattern: Line, means: Line }
 }
 wire! {
     pub struct AgentRuleListReply { rules: Vec<AgentRuleRow> }
-    /// `runs_install`, `runs_update`: the commands with everything filled in, as they would run.
-    pub struct AgentRuleRow { rule: Line, harness: HarnessId, pending: bool, status: Vec<StatusRule> ; plugin: PluginId, min_version: Line, install: Line, update: Line, runs_install: Line, runs_update: Line, why: Line, created: Wall }
+    /// `pending`: it waits for the user's approval.
+    pub struct AgentRuleReply { rule: RuleId, pending: bool }
+    /// `row`: what it is for. `plugin`: whose it is, if it isn't the user's own. `runs_install`, `runs_update`: the
+    /// commands with everything filled in, as they would run.
+    pub struct AgentRuleRow { rule: RuleId, harness: HarnessId, row: Line, pending: bool, status: Vec<StatusRule> ; plugin: PluginId, min_version: Line, install: Line, update: Line, runs_install: Line, runs_update: Line, why: Line, created: Wall }
 }
 
 // ---- what an integration says and shows

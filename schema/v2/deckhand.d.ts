@@ -370,10 +370,12 @@ declare module "deckhand" {
    */
   export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, drawer_width: number, drawer_pinned: boolean, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
   export type NeedsUser = { ask: AskId, };
+  export type NoPlanLimits = { paid_by: PaidBy, };
   /**
    * Its tab is there again after a restart, and it starts when it is shown.
    */
   export type NotStarted = Record<symbol, never>;
+  export type NothingMore = Record<symbol, never>;
   export type NoticeId = `ntc_${number}` | `ntc_${number}@${string}`;
   export type NoticeKind = "finished" | "waiting" | "error" | "exited" | "job" | "service" | "plugin" | "agent";
   export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
@@ -425,6 +427,10 @@ declare module "deckhand" {
   export type PageFind = { text: Line, matches: number, active: number, };
   export type PagePermission = { ask: AskId, what: Array<Line>, origin: Line, };
   export type PageState = "open" | "opening" | "waiting" | "unloaded" | "closed" | "crashed";
+  /**
+   * What an account without a plan goes through.
+   */
+  export type PaidBy = "api_key" | "bedrock" | "vertex" | "foundry" | "gateway" | "other";
   export type PaneId = `pane_${number}` | `pane_${number}@${string}`;
   export type PaneKind = "panel" | "terminal";
   /**
@@ -615,9 +621,10 @@ declare module "deckhand" {
    */
   export type SessionPanes = { main: PaneLayout, files?: PaneLayout, };
   /**
-   * Without a project: a chat.
+   * Without a project: a chat. `missing`: its conversation or its folder was there and is gone, so nothing can be
+   * opened in it. One whose conversation was never written isn't missing.
    */
-  export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, pinned: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, folder?: FileArg, used?: Wall, };
+  export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, missing: boolean, pinned: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, folder?: FileArg, used?: Wall, };
   /**
    * A setting and its new value.
    */
@@ -742,19 +749,25 @@ declare module "deckhand" {
    */
   export type UsageLimit = { name: Line, used: LimitUse, minutes?: number, };
   /**
+   * One account. `refreshing`: it is being read now. `limit_reached`: the harness says so, whatever `limits` are.
+   * `at`: when it was last read. `problem`: why the last try failed; what was read before is still here.
    * `provider`: which one, for a harness that has several. `credits`: what is left of them, or what was spent
    * besides the plan, in the harness's words.
    */
-  export type UsageRow = { harness: HarnessId, at: Wall, account?: AccountName, provider?: Line, plan?: Line, limits?: Array<UsageLimit>, credits?: Line, today?: UsageSum, week?: UsageSum, month?: UsageSum, models?: Array<ModelUsage>, context?: ContextUse, problem?: Line, };
+  export type UsageRow = { harness: HarnessId, state: UsageState, refreshing: boolean, limit_reached: boolean, at?: Wall, account?: AccountName, provider?: Line, plan?: Line, limits?: Array<UsageLimit>, credits?: Line, today?: UsageSum, week?: UsageSum, month?: UsageSum, models?: Array<ModelUsage>, context?: ContextUse, problem?: Line, };
   /**
    * Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.
    */
   export type UsageSourceRow = { harness: HarnessId, status_line: boolean, background: boolean, };
+  /**
+   * How an account is, as it was last read.
+   */
+  export type UsageState = { "kind": "not_read" } & NothingMore | { "kind": "read" } & NothingMore | { "kind": "signed_out" } & NothingMore | { "kind": "no_limits" } & NoPlanLimits;
   export type UsageSum = { tokens: Count, turns: Count, usd: number, };
   /**
    * `roles`: what subagents and the others used, on every account.
    */
-  export type UsageView = { rows: Array<UsageRow>, roles: Array<RoleUsage>, refreshing: boolean, };
+  export type UsageView = { rows: Array<UsageRow>, roles: Array<RoleUsage>, };
   /**
    * Its turn is over, and work it will be woken by still runs.
    */

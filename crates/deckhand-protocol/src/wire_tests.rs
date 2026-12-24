@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 use crate::{
     command::{
         Command, CommandArgs, CommandName, EachCommand, Replied,
+        agents::AgentRuleListReply,
         desk::{AnsweredRequest, RequestOutcomeReply},
         each_command,
         files::{DocChange, DocEdit, DocImage},
+        library::InstructionRow,
         pages::AppCall,
     },
     error::ErrorCode,
@@ -21,6 +23,7 @@ use crate::{
     message::{ClientMessage, CoreMessage, Final, FromCore, WithReply, read_client, read_core, write},
     number::Count,
     sample::{Sample, Source},
+    view::{SessionRow, UsageView},
 };
 
 const THERE: MachineId = MachineId([0x3f, 0x9a, 0x0c, 0x11, 0xd2, 0xe4, 0xb5, 0xa6]);
@@ -57,7 +60,7 @@ fn without_machine(json: &Value) -> Vec<String> {
     let bare = |text: &String| {
         let kinds = [
             "prj_", "ses_", "tab_", "pane_", "split_", "doc_", "com_", "ask_", "dl_", "ntc_", "trash_", "att_", "agt_", "task_", "mail_", "exec_", "chg_", "conv_", "run_", "note_", "grant_", "prop_",
-            "rej_", "dock_", "recipe_", "tpl_", "adopt_", "dev_",
+            "rej_", "dock_", "recipe_", "tpl_", "rule_", "adopt_", "dev_",
         ];
         kinds.iter().filter_map(|kind| text.strip_prefix(kind)).any(|own| own.starts_with(|c: char| c.is_ascii_digit())) && !text.contains('@')
     };
@@ -384,6 +387,69 @@ fn done_is_still_said_where_the_answer_got_lost() {
         assert_eq!(read(passed_on.clone()).map(|outcome| serde_json::to_value(outcome).unwrap()), Ok(passed_on), "{known}");
     }
     assert!(read(done(json!({ "command": "tab.close", "reply": 1 }))).is_err(), "an answer that is there is read as what it is");
+}
+
+/// What the core sends, read and written again.
+fn comes_back_as<T: Serialize + DeserializeOwned>(value: &Value) -> Result<(), String> {
+    let read = serde_json::from_value::<T>(value.clone()).map_err(|why| why.to_string())?;
+    let again = serde_json::to_value(read).unwrap();
+    holds(again == *value, || format!("{value}\ncame back as\n{again}"))
+}
+
+/// A harness's own instructions have a mode and a place before there is a file.
+#[test]
+fn a_file_that_isnt_there_has_no_hash() {
+    let row = json!({ "target": { "kind": "harness", "harness": "pi" }, "mode": "append", "path": "/example/pi.md", "text": "", "tokens": 0, "read_only": false, "warnings": [] });
+    assert_eq!(comes_back_as::<InstructionRow>(&row), Ok(()));
+    let mut empty = row.clone();
+    empty["hash"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into();
+    assert_eq!(comes_back_as::<InstructionRow>(&empty), Ok(()));
+}
+
+/// Two rules for one part of a harness's setup are two, and one of them can be removed.
+#[test]
+fn a_rule_is_not_the_row_it_is_for() {
+    let rule = |rule: &str| json!({ "rule": rule, "harness": "pi", "row": "pi-subagents", "pending": false, "status": [] });
+    assert_eq!(comes_back_as::<AgentRuleListReply>(&json!({ "rules": [rule("rule_1"), rule("rule_2")] })), Ok(()));
+    let set = json!({ "type": "agent.rule.set", "harness": "pi", "row": "pi-subagents", "min_version": "1.2" });
+    assert_eq!(taken(set), Ok(()));
+    for command in ["agent.rule.approve", "agent.rule.reject", "agent.rule.remove"] {
+        let with = |rule: &str| taken(json!({ "type": command, "rule": rule }));
+        assert_eq!(with("rule_1"), Ok(()), "{command}");
+        assert!(with("pi-subagents").is_err(), "{command} by the row, of which there can be several");
+    }
+}
+
+/// Of each account by itself: whether it is read just now, whether its limit is reached whatever the numbers are, and
+/// how it is.
+#[test]
+fn each_account_says_how_it_is() {
+    let row = |state: Value, more: Value| {
+        let mut row = json!({ "harness": "claude", "state": state, "refreshing": false, "limit_reached": false });
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        row
+    };
+    let limit = json!([{ "name": "", "used": { "percent": 40.0 } }]);
+    let rows = [
+        row(json!({ "kind": "not_read" }), json!({ "refreshing": true })),
+        row(json!({ "kind": "read" }), json!({ "at": 5, "limits": limit })),
+        row(json!({ "kind": "read" }), json!({ "at": 5, "limits": limit, "limit_reached": true })),
+        row(json!({ "kind": "signed_out" }), json!({})),
+        row(json!({ "kind": "no_limits", "paid_by": "bedrock" }), json!({ "at": 5 })),
+        row(json!({ "kind": "not_read" }), json!({ "problem": "It didn't answer." })),
+    ];
+    assert_eq!(comes_back_as::<UsageView>(&json!({ "rows": rows, "roles": [] })), Ok(()));
+}
+
+/// v1's window opens no shell and no page in a session whose chat or folder is gone.
+#[test]
+fn a_session_says_that_it_is_missing() {
+    for missing in [true, false] {
+        let row = json!({
+            "session": "ses_1", "title": "One", "mark": "working", "placement": "host", "missing": missing, "pinned": false, "hidden": false, "tabs": [], "created": 1, "unsent_comments": 0, "project": "prj_1"
+        });
+        assert_eq!(comes_back_as::<SessionRow>(&row), Ok(()));
+    }
 }
 
 proptest! {

@@ -105,11 +105,11 @@ fn a_long_chain_of_operators_is_refused_where_they_nest() {
     for operator in "!#$%&*+-.:<=>?@^|~".chars() {
         assert_eq!(read("javascript", &operator.to_string().repeat(20_001)), Err(Refused::TooDeep), "{operator}");
     }
-    for end in [";", ",", ")", "]", "}", "a\n"] {
+    for end in [";", ",", ")", "}"] {
         assert_eq!(read("javascript", &format!("{}{end}-", chain(20_000))), Ok(()), "{end:?}");
     }
-    for line in ["-\r\n", "a = \n", "\n- // a\n", "'-' -\n"] {
-        assert_eq!(read("javascript", &line.repeat(20_001)), Err(Refused::TooDeep), "a line that goes on: {line:?}");
+    for on in ["-a\n", "- // a;\n", "';' -", "[]-"] {
+        assert_eq!(read("javascript", &on.repeat(20_001)), Err(Refused::TooDeep), "nothing ends it: {on:?}");
     }
     for plain in ["// -\n", "'-'", "\"-\"", "`-`", "'\\'-'"] {
         assert_eq!(read("javascript", &plain.replace('-', &chain(20_001))), Ok(()), "no operators: {plain:?}");

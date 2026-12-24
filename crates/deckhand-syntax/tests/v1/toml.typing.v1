@@ -10,5 +10,6 @@
 15..16 Punctuation ,
 17..22 String "c d"
 23..24 Operator =
+25..34 String """\nx\n"""
 outline
 1-1 0 key t

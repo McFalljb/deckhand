@@ -239,42 +239,35 @@ impl Code {
     }
 }
 
-/// Operators that wait for what follows them nest, and an error after them makes Tree-sitter go through them all many
-/// times without asking whether to go on. In 198,000 files of packages at most 4,449 waited.
+/// Operators in one expression nest, and an error after them makes Tree-sitter go through them all many times without
+/// asking whether to go on. In 75,000 files of packages in these languages at most 3,505 followed each other.
 const MAX_OPERATORS: usize = 20_000;
 
-/// Whether more operators wait at once, in a language of [`Language::operators_nest`]. What is in a comment up to the
-/// line's end, or in a string that ends on its line, is no operator.
+/// Whether more operators follow each other, in a language of [`Language::operators_nest`]. The end of a line ends no
+/// expression for sure. What is in a comment up to the line's end, or in a string that ends on its line, is no operator.
 fn too_deep(text: &[u8]) -> bool {
-    let (mut operators, mut operand, mut at) = (0, false, 0);
+    let (mut operators, mut at) = (0, 0);
     let mut unclosed = 0; // a quote before this isn't closed on its line
-    while at < text.len() {
+    while at < text.len() && operators <= MAX_OPERATORS {
         let rest = &text[at..];
-        let mut length = 1;
-        match rest[0] {
-            b'\n' => (operators, operand) = (if operand { 0 } else { operators }, false),
-            b' ' | b'\t' | b'\r' => {}
-            b'/' if rest.starts_with(b"//") => length = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len()),
-            b'"' | b'\'' | b'`' => {
-                operand = true;
-                if at >= unclosed {
-                    match string(rest) {
-                        Ok(string) => length = string,
-                        Err(line) => unclosed = at + line,
-                    }
-                }
+        at += match rest[0] {
+            b'/' if rest.starts_with(b"//") => rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len()),
+            b'"' | b'\'' | b'`' if at >= unclosed => string(rest).unwrap_or_else(|line| {
+                unclosed = at + line;
+                1
+            }),
+            b';' | b',' | b')' | b'}' => {
+                operators = 0;
+                1
             }
-            b';' | b',' | b')' | b']' | b'}' => (operators, operand) = (0, true),
-            b'(' | b'[' | b'{' | b'_' | b'\\' => operand = true,
-            operator if operator.is_ascii_punctuation() => (operators, operand) = (operators + 1, false),
-            _ => operand = true,
+            b'"' | b'\'' | b'`' | b'(' | b'[' | b']' | b'{' | b'_' | b'\\' => 1,
+            other => {
+                operators += usize::from(other.is_ascii_punctuation());
+                1
+            }
         }
-        if operators > MAX_OPERATORS {
-            return true;
-        }
-        at += length;
     }
-    false
+    operators > MAX_OPERATORS
 }
 
 /// The length of the string that `rest` begins with, or that of the rest of the line when it doesn't end there.

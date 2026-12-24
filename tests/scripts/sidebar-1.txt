@@ -1,317 +1,336 @@
-# The Bridge and Projects, run 1 (tests/scripts/sidebar.sh). Fake pi prints "ARGS: ...".
-wait 800
-# recent activity: bravo (2h), charlie (10h), alpha (30h)
-assert_rows projects ~/code/bravo,~/code/charlie,~/code/alpha
-assert_rows open -
-assert_rows chats -
-# ---- Add project… is now the last row, not a toolbar shortcut. Open in IDE… only opens the IDE.
-clicknode open:projects
-clicknode projects/list/folder
+# The Bridge and the projects, run 1 (tests/scripts/sidebar.sh). Fake pi prints "ARGS: ...". A folder becomes a
+# project and nothing starts by itself; looking at projects leaves the session on screen alone; what is pinned,
+# sorted, filtered or hidden is so in the lists alone, and is kept (run 2).
+window key
+resize 1440 900
+waitstate 15000 projects.# 4
+# ---- the projects by what happened last in each: bravo (2h), charlie (10h), alpha (30h)
+clicknode "Projects, 3"
 eventually
-assert_node body/browse Choose folder…
-pick_folder $homedir/code/brand-new
-clicknode body/browse
+assert_node overlay-0/*/projects-pin-* 0 Pin bravo
+assert_node overlay-0/*/projects-pin-* 1 Pin charlie
+assert_node overlay-0/*/projects-pin-* 2 Pin alpha
+# ---- a folder that is typed becomes a project, the one that is selected, and nothing starts; a typo is refused
+clicknode overlay-0/*/"Add project…"
 eventually
+assert_node overlay-1/*/form-submit Add project
+type ~/code/no-such-folder
+key enter
+eventually
+assert_toast no such folder
+assert_node overlay-1/*/form-submit Add project
+assert_state projects.# 4
+toast_clear
+key a cmd
+type ~/code/brand-new
+key enter
+eventually
+assert_no_node overlay-1/*
 assert_state projects.0.cwd $homedir/code/brand-new
-assert_state selected_project $projrow0
-assert_rows projects ~/code/brand-new,~/code/bravo,~/code/charlie,~/code/alpha
-assert_rows sessions -
-assert_state focus.id picker
-assert_drawn Projects
-assert_node detail/project/copy/name brand-new
-assert_node detail/empty_history No recent sessions
+assert_state projects.0.id $project
+assert_node overlay-0/*/projects-pin-* 0 Pin brand-new
+assert_no_node overlay-0/*/"Resume *"
 assert_state open_sessions.# 0
 shot sidebar/new-project
-clicknode launch/modes/options
+clicknode projects-new
 eventually
-assert_node launch/actions/start Start pi in brand-new
+assert_node form-submit Start pi
 assert_state open_sessions.# 0
-clicknode launch/actions/start
+clicknode form-submit
 waitfor ARGS: --session-id 15000
 assert_state open_sessions.0.session_dir
 assert_state open_sessions.0.cwd $homedir/code/brand-new
-assert_rows open Untitled session
-# The library's own folder picker also leaves the running terminal alone.
-clicknode open:projects
-clicknode projects/list/folder
 eventually
-assert_node body/browse Choose folder…
-pick_folder $homedir/code/dropped
-clicknode body/browse
+assert_node sessions/"Untitled session, pi*" Untitled session|brand-new
+# another one leaves the terminal that runs alone
+clicknode "Projects, *"
+clicknode overlay-0/*/"Add project…"
+eventually
+assert_node overlay-1/*/form-submit Add project
+type ~/code/dropped
+key enter
 eventually
 assert_state projects.0.cwd $homedir/code/dropped
-assert_node detail/project/copy/name dropped
-assert_rows projects ~/code/dropped,~/code/brand-new,~/code/bravo,~/code/charlie,~/code/alpha
+eventually
+assert_no_node overlay-1/*
+assert_node overlay-0/*/projects-pin-* 0 Pin dropped
+assert_node overlay-0/*/projects-pin-* 1 Pin brand-new
+assert_node overlay-0/*/projects-pin-* 2 Pin bravo
 assert_state open_sessions.# 1
 assert_state current_session $open0
-# ---- browsing projects never changes what the centre shows
-clicknode project:$projrow2
+# ---- looking at projects never changes what is on screen; a saved session is resumed from there
+clicknode overlay-0/*/list/"bravo"
 eventually
-assert_node detail/project/copy/name bravo
-assert_rows open Untitled session
-assert_rows sessions Fix the flaky test
-assert_node resume:b1/copy/title Fix the flaky test
-assert_node resume:b1/copy/secondary pi · Resume
-sweep projects/list/row:* 0 80
-sweep projects/list/row:* 2 80
-sweep resume:b1 80
-# open bravo's session: two open now, the current one first
-clicknode resume:b1
+assert_node projects-detail/"Resume *" Fix the flaky test|pi · 2h
+assert_state current_session $open0
+clicknode projects-detail/"Resume Fix the flaky test*"
+waitstate 15000 open_sessions.# 2
 waitfor ARGS: --session 15000
 assert_state open_sessions.1.pi_session_id b1
-assert_rows open Fix the flaky test,Untitled session
-clicknode open:projects
-clicknode project:$projrow4
+assert_state current_session $open1
 eventually
-assert_node detail/project/copy/name alpha
-assert_node resume:a1/copy/title Write the release notes
-assert_rows open Fix the flaky test,Untitled session
-# Bravo's running session now offers Open, not a second Resume.
-clicknode project:$projrow2
+assert_no_node overlay-0/*
+assert_node sessions/"Untitled session*" Untitled session|brand-new
+assert_node sessions/"Fix the flaky test*" Fix the flaky test|bravo
+clicknode "Projects, *"
 eventually
-assert_node open:$open1/copy/secondary pi · Open
-assert_no_node resume:b1
-clicknode open:$open1
+assert_node overlay-0/*/projects-pin-* 2 Pin bravo
+clicknode overlay-0/*/list/"alpha"
 eventually
+assert_node projects-detail/"Resume Write*" Write the release notes|pi · 1d
+assert_state current_session $open1
+# bravo's session runs now: it is shown, not resumed again
+clicknode overlay-0/*/list/"bravo"
+eventually
+assert_node projects-detail/"Focus *" Fix the flaky test|pi · now|Idle
+assert_no_node projects-detail/"Resume *"
+clicknode projects-detail/"Focus *"
+eventually
+assert_no_node overlay-0/*
 assert_state current_session $open1
 assert_state open_sessions.# 2
-clicknode group:*/row:*/session:$open0
+clicknode sessions/"Untitled session*"
 eventually
-assert_rows open Untitled session,Fix the flaky test
-sweep group:*/row:$open0 80
-sweep group:*/row:$open1 80
-hovernode search/filter
-wait 200
+assert_state current_session $open0
 shot sidebar/open-group
-# ---- the Bridge's ⓘ and context menu: header only, no transcript sent
-clicknode group:*/row:*/session:$open1
+# ---- what a session is: read from its row or its menu, and copied; no conversation is sent
+clicknode sessions/"Session info of Fix the flaky test"
 eventually
-assert_state current_session $open1
-assert_rows sessions Fix the flaky test
-hovernode group:*/row:*/info:$open1
-eventually
-assert_tip Session info: copy it, or send it to Atlas
-clicknode group:*/row:*/info:$open1
-eventually
-assert_drawn id: b1
-assert_drawn title: Fix the flaky test
-assert_drawn project: bravo
-assert_node session_info/actions/copy_info Copy session info
-assert_node session_info/actions/send Send to Atlas
+assert_drawn Session info
+assert_drawn b1
+assert_drawn Fix the flaky test
+assert_node info-send Send to Atlas
 shot sidebar/session-info
 key escape
 eventually
-assert_no_node session_info
-rclicknode group:*/row:*/session:$open1
+assert_no_node overlay-0/*
+rclicknode sessions/"Fix the flaky test*"
 eventually
+assert_node palette-results/info Session info…
 shot sidebar/session-menu
-clicknode row_menu/info
+clicknode palette-results/info
 eventually
-clicknode session_info/actions/copy_info
+assert_drawn b1
+clicknode form-submit
 eventually
 assert_clipboard id: b1
 assert_clipboard title: Fix the flaky test
 assert_clipboard project: bravo
-# The read-only script caller can inspect the same header but cannot send it.
+toast_clear
+eventually
+assert_no_node overlay-0/*
+# a script reads the same, and may not send it
+clicknode sessions/"Fix the flaky test*"
+eventually
+assert_state current_session $open1
 command {"type":"session_info","project_id":$project,"pi_session_id":"b1"}
 assert_result ok true
 assert_result data.id b1
 assert_result data.project bravo
 command {"type":"session_info","project_id":$project,"pi_session_id":"b1","to":"agent"}
 assert_result error only the user sends to the agent
-clicknode group:*/row:*/session:$open0
+clicknode sessions/"Untitled session*"
 eventually
-assert_rows open Untitled session,Fix the flaky test
-# ---- ⌥⇧⌘F filters the Bridge by project as well as title. Esc restores both rows.
+assert_state current_session $open0
+# ---- ⌥⇧⌘F searches sessions by project as well as by title. Esc gives the keyboard back.
 key f cmd shift alt
 eventually
-assert_focused deckhand.sidebar/search/filter
+assert_node search-results/"Untitled session*" Untitled session|brand-new
 type brav
 eventually
-assert_node deckhand.sidebar/search/filter brav
-assert_node session:$open1/copy/title Fix the flaky test
-assert_no_node session:$open0
+assert_no_node search-results/"Untitled session*"
+assert_node search-results/"Fix the flaky test*" Fix the flaky test|bravo
+assert_node search-results/"bravo" bravo|$homedir/code/bravo · 1 open
+assert_no_node search-results/"charlie"
 shot sidebar/filter
 key escape
 eventually
-assert_focused -
-assert_state focus.kind terminal
+assert_no_node overlay-0/*
 assert_state sidebar.filter.text
-assert_node session:$open0/copy/title Untitled session
-assert_node session:$open1/copy/title Fix the flaky test
-# ---- pin charlie with its star, then sort by name: pinned stays first
-clicknode open:projects
-clicknode pin:$projrow3
+assert_state focus.kind terminal
+assert_node sessions/"Fix the flaky test*" Fix the flaky test|bravo
+# ---- a pinned project is first, in whatever order; a scope and words narrow the list
+clicknode "Projects, *"
 eventually
-assert_rows projects ~/code/charlie,~/code/dropped,~/code/brand-new,~/code/bravo,~/code/alpha
+assert_node overlay-0/*/projects-pin-* 3 Pin charlie
+clicknode overlay-0/*/projects-pin-* 3
+eventually
 assert_state sidebar.pinned_projects.# 1
-# Check the star independently of the optional Unpin tooltip.
-assert_node projects/list/row:*/pin:$projrow0/star ★
-clicknode projects/filters/sort
 eventually
-assert_node project_sort Recent activity|Name|Created|Needs you first|Show hidden
-clicknode project_sort/name
+assert_node overlay-0/*/projects-pin-* 0 Unpin charlie
+clicknode projects-scope/*/"Pinned"
 eventually
-assert_state sidebar.sort.projects name
-assert_rows projects ~/code/charlie,~/code/alpha,~/code/brand-new,~/code/bravo,~/code/dropped
-# ---- the project under the pointer, not the selected project, is hidden
-rclicknode project:$projrow1
+assert_node overlay-0/*/projects-pin-* 0 Unpin charlie
+assert_no_node overlay-0/*/list/"bravo"
+clicknode projects-scope/*/"All"
 eventually
-assert_node project_menu/hide Hide
-shot sidebar/context-menu
-clicknode project_menu/hide
-eventually
-assert_state sidebar.hidden_projects.# 1
-assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
-clicknode projects/filters/sort
-clicknode project_sort/show_hidden
-eventually
-assert_state sidebar.show_hidden true
-assert_rows projects ~/code/charlie,~/code/alpha,~/code/brand-new,~/code/bravo,~/code/dropped
-assert_node project:$projrow1/copy/title alpha
-clicknode projects/filters/sort
-eventually
-assert_node project_sort/show_hidden Hide hidden
-clicknode project_sort/show_hidden
-eventually
-assert_state sidebar.show_hidden false
-assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
-# Finder and clipboard are captured by the scene harness.
-rclicknode project:$projrow0
-clicknode project_menu/reveal
-eventually
-assert_revealed /code/charlie
-rclicknode project:$projrow0
-clicknode project_menu/copy_path
-eventually
-assert_clipboard /code/charlie
-# ---- Projects has its own filter and Pinned scope, independent of the Bridge.
-clicknode projects/filters/scope/Pinned
-eventually
-assert_node projects/filters/count 1
-assert_node projects/list/row:*/project:*/copy/title charlie
-clicknode projects/filters/scope/All
-eventually
-assert_node projects/filters/count 4
-clicknode projects/filter
+assert_node overlay-0/*/list/"bravo" bravo|$homedir/code/bravo|1
+clicknode "Search projects"
 type brav
 eventually
-assert_node projects/filter brav
-assert_node projects/filters/count 1
-assert_node projects/list/row:*/project:*/copy/title bravo
+assert_node overlay-0/*/projects-pin-* 0 Pin bravo
+assert_no_node overlay-0/*/list/"charlie"
 key a cmd
 type zzzz
 eventually
-assert_node projects/filter zzzz
-assert_node projects/filters/count 0
-assert_node projects/list/no_projects No matching projects|Clear filters
-assert_no_node projects/list/row:*
-assert_node projects/list/folder + Add project…
-assert_no_node launch
+assert_drawn No matching projects
+assert_no_node overlay-0/*/projects-pin-*
+assert_node overlay-0/*/"Add project…" Add project…
+assert_no_node projects-new
 shot sidebar/filter-empty
 key a cmd
 key backspace
 eventually
-assert_node projects/filters/count 4
-clicknode project:$projrow3
+assert_node overlay-0/*/list/"bravo" bravo|$homedir/code/bravo|1
+# ---- the one that is shown is taken out of the list, not the one that is selected on the left; its files stay
+clicknode overlay-0/*/list/"alpha"
 eventually
-assert_node detail/project/copy/name dropped
-assert_no_node open:$open1
-clicknode project:$projrow2
+assert_node projects-detail/"Resume Write*" Write the release notes|pi · 1d
+clicknode projects-remove
 eventually
-assert_node detail/project/copy/name bravo
-assert_node open:$open1/copy/title Fix the flaky test
+assert_state sidebar.hidden_projects.# 1
+eventually
+assert_no_node overlay-0/*/list/"alpha"
+assert_node overlay-0/*/projects-pin-* 0 Unpin charlie
+assert_state open_sessions.# 2
+clicknode projects-close
+eventually
+assert_no_node overlay-0/*
+# ---- it is found again with "Hidden" in the search
+clicknode search-open
+eventually
+assert_node search-filter-hidden Hidden
+type alph
+eventually
+assert_no_node search-results/"charlie"
+assert_no_node search-results/"alpha"
+clicknode search-filter-hidden
+eventually
+assert_node search-results/"alpha" alpha|$homedir/code/alpha
 key escape
 eventually
-assert_state focus.kind terminal
-# ---- Group by project: fold and reopen bravo without hiding either project.
-clicknode view_bar/header/sort
-clicknode sort_menu/group
+assert_no_node overlay-0/*
+# ---- by name: the pinned one stays first
+key k cmd
 eventually
-assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
-assert_node group:project:$projrow2/heading/fold bravo|1
-assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
+assert_focused overlay-0/*
+type sort projects
+eventually
+assert_node palette-results/* 0 Sort projects (next order)
+key enter
+eventually
+assert_state sidebar.sort.projects name
+clicknode "Projects, *"
+eventually
+assert_node overlay-0/*/projects-pin-* 0 Unpin charlie
+assert_node overlay-0/*/projects-pin-* 1 Pin brand-new
+assert_node overlay-0/*/projects-pin-* 2 Pin bravo
+assert_node overlay-0/*/projects-pin-* 3 Pin dropped
+key escape
+eventually
+assert_no_node overlay-0/*
+# ---- by project: each under its heading, which folds
+clicknode filter-sessions
+eventually
+assert_focused overlay-0/*
+type group
+eventually
+assert_node palette-results/* 0 Group by project
+key enter
+eventually
+assert_node sessions/"bravo, 1" bravo|1
+assert_node sessions/"brand-new, 1" brand-new|1
+assert_node sessions/"Fix the flaky test*" Fix the flaky test|pi
 shot sidebar/tree
-clicknode group:project:$projrow2/heading/fold
+clicknode sessions/"bravo, 1"
 eventually
-assert_no_node group:project:$projrow2/row:*
-assert_node group:project:$projrow2/heading/fold bravo|1
-assert_node group:project:$projrow1/row:*/session:$open0/copy/title Untitled session
-clicknode group:project:$projrow2/heading/fold
+assert_no_node sessions/"Fix the flaky test*"
+assert_node sessions/"bravo, 1" bravo|1
+assert_node sessions/"Untitled session*" Untitled session|pi
+clicknode sessions/"bravo, 1"
 eventually
-assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
-# ---- Go from Projects to Chats and start a new conversation.
-clicknode open:projects
-# Projects now links to Chats, which owns the New chat footer.
-clicknode footer/chats
+assert_node sessions/"Fix the flaky test*" Fix the flaky test|pi
+# ---- the menu is of the project under the pointer, not of the one that is selected
+rclicknode sessions/"bravo, 1"
 eventually
-assert_state focus.id picker:chats
-clicknode deckhand.chats/footer/new_chat
+assert_node palette-results/hide Remove from the list|Its files stay
+shot sidebar/context-menu
+clicknode palette-results/reveal
 eventually
-assert_node chat_launch/actions/start Start pi chat
-assert_no_node deckhand.picker/projects
+assert_revealed /code/bravo
+rclicknode sessions/"bravo, 1"
+eventually
+assert_node palette-results/path Copy path
+clicknode palette-results/path
+eventually
+assert_clipboard /code/bravo
+toast_clear
+# ---- a chat is outside of the projects, in the Chats folder; nothing starts before it is asked for
+clicknode "Chats*"
+eventually
+assert_node chats-new New chat
 assert_state open_sessions.# 2
-clicknode chat_launch/actions/start
-waitfor ARGS: --session-id 15000
-assert_rows open Untitled chat,Untitled session,Fix the flaky test
-assert_state open_sessions.2.session_dir
-assert_state open_sessions.2.cwd $homedir/Chats
-# ⌘N now opens New…; ⌘2 starts the standalone chat with the only harness.
-key n cmd
+clicknode chats-new
 eventually
-assert_node results/chat New chat
-key 2 cmd
+assert_state open_sessions.# 3
+assert_state open_sessions.2.cwd $homedir/Chats
+assert_state open_sessions.2.session_dir
+assert_state current_session $open2
+eventually
+assert_no_node overlay-0/*
+clicknode "Chats, 1" 1
+eventually
+assert_node chats-list/"Focus *" Untitled session|pi · now|Idle
+key escape
+eventually
+assert_no_node overlay-0/*
+clicknode "New…"
+eventually
+assert_node palette-results/chat New chat|Outside your projects
+clicknode palette-results/chat
 eventually
 assert_state open_sessions.# 4
 assert_state open_sessions.3.cwd $homedir/Chats
-# Even one harness opens the same dialog; Enter launches the highlighted project.
+# ---- ⇧⌘N asks, on the project that is selected, and Enter starts what it shows
+clicknode "Projects, *"
+eventually
+assert_node overlay-0/*/projects-pin-* 2 Pin bravo
+clicknode overlay-0/*/list/"bravo"
+eventually
+assert_node projects-detail/"Focus *" Fix the flaky test|pi · now|Idle
+key escape
+eventually
+assert_no_node overlay-0/*
 key n cmd shift
 eventually
-assert_state focus.id picker:new_session
-assert_focused deckhand.picker/projects/filter
-assert_node launch/actions/start Start pi in bravo
+assert_node form-submit Start pi
 assert_state open_sessions.# 4
+shot sidebar/new-session
 key enter
 eventually
 assert_state open_sessions.# 5
 assert_state open_sessions.4.project_id $project
 assert_state open_sessions.4.cwd $homedir/code/bravo
-clicknode open:chats
-eventually
-assert_drawn Chats
-assert_node open:$open2/copy/secondary pi · Open
-clicknode deckhand.chats/footer/new_chat
-eventually
-assert_node chat_launch/actions/start Start pi chat
-clicknode chat_launch/actions/start
-eventually
-assert_state open_sessions.# 6
-assert_state open_sessions.5.cwd $homedir/Chats
-# ---- idle on a row and after a divider press
-hovernode group:*/row:*/session:$open0
+# ---- the columns' edges: a press alone, or the pointer on a row, draws nothing; a drag is kept; two clicks undo it
+hovernode sessions/"Fix the flaky test*"
 wait 500
-cpu_begin
-wait 3000
-cpu_end idle, pointer on a row
-hovernode view_bar/header/collapse
-divider rail:left 0
+idle 2500
+drag 300 400 300 400 held
 wait 500
-cpu_begin
-wait 3000
-cpu_end idle, after a divider press
-# ---- dividers: both drags must update the saved widths; double-click resets
-divider rail:left 60
+idle 2500
+drag 300 400 360 400 held
 eventually
 assert_state layout.left_width 360
-divider rail:right -40
+drag 1119 400 1080 400 held
 eventually
 assert_state layout.right_width 360
 shot sidebar/resized
-divider rail:left clicks 2
+wait 600
+clicks 2 360 400
 eventually
-assert_state layout.left_width 300
+assert_state layout.left_width 280
 wait 700
-divider rail:left -300
+drag 280 400 20 400 held
 eventually
 assert_state layout.left_width 200
 quit

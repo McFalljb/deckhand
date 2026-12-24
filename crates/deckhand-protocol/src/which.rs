@@ -66,7 +66,7 @@ impl<T: HasIds> HasIds for OrAll<T> {
 #[cfg(test)]
 impl<T: crate::sample::Sample> crate::sample::Sample for OrAll<T> {
     fn sample(from: &mut crate::sample::Source) -> Self {
-        if from.byte() % 4 == 0 { Self::ALL } else { Self::This(T::sample(from)) }
+        if from.byte().is_multiple_of(4) { Self::ALL } else { Self::This(T::sample(from)) }
     }
 }
 

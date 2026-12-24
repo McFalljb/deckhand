@@ -522,14 +522,7 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
         let lift = |it: &RoleRights| (it.allows.control < takes).then_some(SettingRef::Control(ControlSetting { role: it.role, needed: takes }));
         way.add(Liftable::NotPermitted, rights.lifts(rights.bounds.control >= takes, lift));
     }
-    let at = match row.about {
-        // Nothing near is out of reach. On another machine it is that machine's.
-        About::Itself | About::LibraryItem if target.at < Reach::PairedMachines => Reach::OwnSession,
-        // Atlas works for every project, so every agent has it near.
-        About::Agent if target.is.atlas() && target.at < Reach::PairedMachines => Reach::OwnSession,
-        About::Deckhand | About::Setting | About::Extent => target.at.max(Reach::AllLocal),
-        _ => target.at,
-    };
+    let at = distance(row, target);
     if at > rights.reach() {
         way.add(Liftable::OutOfReach, rights.lifts_reach(at));
     }
@@ -537,16 +530,7 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
     if way.given_less {
         return Err(Refusal::new(ErrorCode::GivenLess, "Whoever started this agent, or its own machine, gave it fewer rights than this takes."));
     }
-    let message = match way.settings.first() {
-        Some((Liftable::SwitchedOff, _)) => "The user switched this off.",
-        Some((Liftable::OutOfReach, _)) => "This is farther than the agent may reach.",
-        Some((Liftable::Unattended, _)) => "This needs the user's yes, and nobody watches a job.",
-        Some((Liftable::NotPermitted, SettingRef::Capability(_))) => "Agents may not do this kind of work here.",
-        Some((Liftable::NotPermitted, SettingRef::Control(_))) => "This is beyond what the agent may handle.",
-        Some((Liftable::NotPermitted, SettingRef::Level(_))) => "On Strict, agents can't write to Atlas.",
-        Some((Liftable::NotPermitted, _)) => "Agents may not make this kind of change here.",
-        None => "",
-    };
+    let message = way.settings.first().map_or("", why_not);
     if let Some(refusal) = way.refusal(message, Some(capability)) {
         return Err(refusal);
     }
@@ -556,6 +540,31 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
         (_, true) if granted => Verdict::Granted,
         (_, true) => Verdict::Ask,
     })
+}
+
+/// What an agent is told about the first thing in its way.
+const fn why_not(first: &(Liftable, SettingRef)) -> &'static str {
+    match first {
+        (Liftable::SwitchedOff, _) => "The user switched this off.",
+        (Liftable::OutOfReach, _) => "This is farther than the agent may reach.",
+        (Liftable::Unattended, _) => "This needs the user's yes, and nobody watches a job.",
+        (Liftable::NotPermitted, SettingRef::Capability(_)) => "Agents may not do this kind of work here.",
+        (Liftable::NotPermitted, SettingRef::Control(_)) => "This is beyond what the agent may handle.",
+        (Liftable::NotPermitted, SettingRef::Level(_)) => "On Strict, agents can't write to Atlas.",
+        (Liftable::NotPermitted, _) => "Agents may not make this kind of change here.",
+    }
+}
+
+/// How far an agent has to reach for it.
+fn distance(row: &Row, target: &Target) -> Reach {
+    match row.about {
+        // Nothing near is out of reach. On another machine it is that machine's.
+        About::Itself | About::LibraryItem if target.at < Reach::PairedMachines => Reach::OwnSession,
+        // Atlas works for every project, so every agent has it near.
+        About::Agent if target.is.atlas() && target.at < Reach::PairedMachines => Reach::OwnSession,
+        About::Deckhand | About::Setting | About::Extent => target.at.max(Reach::AllLocal),
+        _ => target.at,
+    }
 }
 
 /// The control it takes: `row` says how much, and where the target is can make it more.

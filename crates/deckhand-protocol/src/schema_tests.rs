@@ -198,7 +198,7 @@ impl Schema {
 
     /// Shows `check` each place in what was `sent` where one of `wanted` stands: in which type, and how it is with
     /// something else there. Each such type that `of` leads to has to come up.
-    fn at_every_place(&mut self, of: &Value, sent: impl IntoIterator<Item = Vec<u8>>, check: &mut dyn FnMut(&str, &dyn Fn(Value) -> Vec<u8>)) {
+    fn at_every_place(&mut self, of: &Value, sent: impl IntoIterator<Item = Vec<u8>>, check: &mut dyn FnMut(&str, With)) {
         let (mut reached, mut there) = (BTreeSet::new(), BTreeSet::new());
         self.naming(of, "", &mut BTreeSet::new(), &mut there);
         for sent in sent {
@@ -226,6 +226,9 @@ impl Schema {
         choices(of).unwrap().iter().flat_map(|message| (0..900).map(|turn| self.example(message, turn, 0))).collect()
     }
 }
+
+/// What was sent, with something else in one place.
+type With<'a> = &'a dyn Fn(Value) -> Vec<u8>;
 
 fn schema(wanted: Wanted) -> Schema {
     Schema {

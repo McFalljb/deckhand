@@ -29,6 +29,8 @@ pub mod model;
 pub mod pi;
 pub mod plugins;
 pub mod policy;
+#[cfg(test)]
+mod probe;
 pub mod services;
 pub mod sessions;
 pub mod settings;

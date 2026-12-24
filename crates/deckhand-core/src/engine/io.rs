@@ -97,11 +97,18 @@ pub enum Sent {
     No,
 }
 
+/// A row, as it is in a store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    pub table: String,
+    pub key: String,
+    pub row: String,
+}
 /// What a store holds, and how it was found.
 #[derive(Debug, Default)]
 pub struct Found {
     /// Every row, as `commit` was given it.
-    pub rows: Vec<Change>,
+    pub rows: Vec<Stored>,
     /// Commits can be missing at its end: the machine was started anew since the last one, or the store was put back.
     pub may_lack: bool,
 }

@@ -7,13 +7,12 @@ use deckhand_protocol::{
     command::Wire,
     error::{ErrorCode, Refusal},
     id::{Id, Kind, Seq, SessionId, TabId},
-    json::Typed,
-    message::{CallWhat, CoreMessage, Final, Happened, WithReply},
+    message::{CallWhat, CoreMessage, Happened},
     text::{FileArg, Secret, Sha256},
 };
 
 use super::{
-    command::{Answer, Later, Outcome, Told},
+    command::{Answer, Later, Outcome, Told, told},
     hex,
     io::{Effect, Io, LinkId, Now, ProcessId},
     on::{On, To, What},
@@ -44,10 +43,7 @@ pub(super) trait AnyStep: Debug {
 impl<S: Step> AnyStep for S {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
-        Step::go_on(self.clone(), cx, came).map(|answer| match answer {
-            Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply: Typed::of(&reply) })),
-            Answer::Later(_) => Told::Later,
-        })
+        Step::go_on(self.clone(), cx, came).map(told)
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -120,6 +116,13 @@ impl Cx<'_> {
     /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
+    }
+    #[cfg(test)]
+    pub(crate) fn command_text(&self) -> String {
+        match self.asked.map(|asked| &*asked.command) {
+            Some(deckhand_protocol::command::Command::TerminalSendText(it)) => it.text.as_str().into(),
+            other => panic!("{other:?} isn't a script"),
+        }
     }
     /// The tab and the session that the caller is in itself.
     pub fn at(&self) -> (Option<TabId>, Option<SessionId>) {

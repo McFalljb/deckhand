@@ -1,0 +1,194 @@
+//! A domain for the engine's own tests, so that they don't change with a real one. What it does is written in the text of
+//! a `terminal.send_text`: `set a 1; act build; set a 2`. After whatever waits, the rest is done in the next step.
+
+use std::{fmt::Debug, marker::PhantomData, time::Duration};
+
+use deckhand_protocol::{
+    authority::{Is, Target},
+    command::{
+        Command,
+        desk::{Done, NoticeKind},
+    },
+    error::{ErrorCode, Refusal},
+    message::{CallWhat, CopyText, OpenOutside},
+    policy::Reach,
+    text::{Line, Text},
+};
+
+use crate::{
+    activity,
+    engine::{
+        Cx, On, Outcome, Step, Warning,
+        command::{AnyCommand, Told, told},
+        io::{Effect, Outside, Pool, Work},
+        on,
+    },
+    model::{Domain, News as AnyNews, place::Place, rows::state},
+    tables,
+};
+
+state! {
+    pub struct Probe {
+        rows: Kept<String, String> = "probe",
+        live: Live<String, String>,
+        loose: Loose<String, String>,
+    }
+}
+#[derive(Debug)]
+pub enum News {}
+
+impl Probe {
+    pub fn row(&self, key: &str) -> Option<&str> {
+        self.rows.get(&key.into()).map(|row| &**row)
+    }
+    pub fn live(&self, key: &str) -> Option<&str> {
+        self.live.get(&key.into()).map(|row| &**row)
+    }
+    pub fn set(&mut self, key: &str, row: &str) {
+        self.rows.insert(key.into(), row.into());
+    }
+    pub fn unset(&mut self, key: &str) {
+        self.rows.remove(&key.into());
+    }
+    pub fn loose(&self, key: &str) -> Option<&str> {
+        self.loose.get(key).map(|row| &**row)
+    }
+}
+impl Domain for Probe {
+    /// Work of its own: `live["due"]` is a job that it wants to begin.
+    fn next(&self, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
+        self.rows.get(&"due".into()).map(|_| now.mono)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        if let Some(script) = cx.model.probe.rows.remove(&"due".into()) {
+            script_of_nobody(cx, &script);
+        }
+    }
+    fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
+        if let AnyNews::Links(news) = news {
+            cx.model.probe.live.insert("links".into(), format!("{news:?}"));
+        }
+    }
+}
+/// A job that nobody asked for, and what is done after it.
+pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
+    cx.begin(on::work(Acts(job.into())), Rest::<String>(then.into(), PhantomData))
+}
+fn script_of_nobody(cx: &mut Cx<'_>, script: &str) {
+    if let Err(refusal) = run(cx, script) {
+        cx.model.probe.rows.insert("trouble".into(), refusal.message().into());
+    }
+}
+
+/// Every command as it is, but for the one that is a script.
+pub fn handlers(command: &Command) -> &dyn AnyCommand {
+    match command {
+        Command::TerminalSendText(_) => &Script,
+        other => tables::handlers(other),
+    }
+}
+/// (Its text is in the command that is run.)
+struct Script;
+impl AnyCommand for Script {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        if cx.model.probe.row("gone").is_some() {
+            return Err(Refusal::new(ErrorCode::NotFound, "There is no such thing any more."));
+        }
+        let at = if cx.model.probe.row("far").is_some() { Reach::AllLocal } else { Reach::OwnSession };
+        Ok(Target::new(at, Is::Thing { started: true, taken_over: false }))
+    }
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
+        // `lost` is what would be lost, and `title` what it is called just now
+        let lost = cx.model.probe.row("lost")?;
+        Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or("It"))))
+    }
+    fn asks(&self, _: &Cx<'_>) -> String {
+        "Do it?".into()
+    }
+    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        let script = cx.command_text();
+        run(cx, &script).map(told)
+    }
+}
+
+/// The rest of a script, once a `C` came.
+struct Rest<C>(String, PhantomData<fn() -> C>);
+impl<C> Clone for Rest<C> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), PhantomData)
+    }
+}
+impl<C> Debug for Rest<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl<C: Debug + 'static> Step for Rest<C> {
+    type Came = C;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<C, Refusal>) -> Outcome<Done> {
+        // `or`: it goes on with this if it didn't come
+        match (came, self.0.split_once(" or ")) {
+            (Ok(_), Some((rest, _))) => run(cx, rest),
+            (Ok(_), None) => run(cx, &self.0),
+            (Err(_), Some((_, rest))) => run(cx, rest),
+            (Err(refusal), None) => Err(refusal),
+        }
+    }
+}
+
+fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
+    let mut rest = script;
+    while !rest.is_empty() {
+        let (this, after) = rest.split_once(';').unwrap_or((rest, ""));
+        rest = after.trim_start();
+        let (what, with) = this.trim().split_once(' ').unwrap_or((this.trim(), ""));
+        let two = || with.split_once(' ').unwrap_or((with, ""));
+        match what {
+            "set" => drop(cx.model.probe.rows.insert(two().0.into(), two().1.into())),
+            "unset" => drop(cx.model.probe.rows.remove(&with.into())),
+            "live" => drop(cx.model.probe.live.insert(two().0.into(), two().1.into())),
+            "loose" => drop(cx.model.probe.loose.insert(two().0.into(), two().1.into())),
+            "bell" => activity::post(cx, NoticeKind::Finished, Line::cleaned(with), None),
+            "see" => drop(cx.see().file(&Place::new(with).unwrap())),
+            "refuse" => return Err(Refusal::new(ErrorCode::NotNow, with)),
+            "panic" => panic!("as the test wants"),
+            "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),
+            "begin" => begin(cx, with, "")?,
+            "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
+            "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
+            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(with).unwrap() })), rest),
+            "look" => return go_on(cx, on::work(Looks(with.into())), rest),
+            "act" => return go_on(cx, on::work(Acts(with.into())), rest),
+            "save" => return go_on(cx, on::save(&Place::new(two().0).unwrap(), two().1.to_string()), rest),
+            other => panic!("a script can't {other}"),
+        }
+    }
+    Ok(Done {}.into())
+}
+fn go_on<C: Debug + 'static>(cx: &mut Cx<'_>, on: On<C>, rest: &str) -> Outcome<Done> {
+    cx.wait(on, Rest::<C>(rest.into(), PhantomData))
+}
+
+#[derive(Debug)]
+struct Looks(String);
+impl Work for Looks {
+    type Made = String;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(20);
+    fn work(self, _: &mut dyn Outside) -> Result<String, Refusal> {
+        Ok(self.0)
+    }
+}
+#[derive(Debug)]
+struct Acts(String);
+impl Work for Acts {
+    type Made = String;
+    const POOL: Pool = Pool::Programs;
+    const EFFECT: Effect = Effect::Acts;
+    const AT_MOST: Duration = Duration::from_secs(20);
+    fn work(self, outside: &mut dyn Outside) -> Result<String, Refusal> {
+        if outside.cancelled() { Err(Refusal::new(ErrorCode::Interrupted, "It was stopped half way.")) } else { Ok(self.0) }
+    }
+}

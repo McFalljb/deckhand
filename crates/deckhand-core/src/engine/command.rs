@@ -2,9 +2,10 @@
 
 use deckhand_protocol::{
     authority::{About, Is, Target, row},
-    command::{Command, CommandArgs, CommandName},
+    command::{Command, CommandArgs, CommandName, Wire},
     error::{ErrorCode, Refusal},
     id::MachineId,
+    json::Typed,
     message::{Final, WithReply},
     policy::Reach,
 };
@@ -86,10 +87,13 @@ impl<C: Handle> AnyCommand for C {
         Handle::asks(self, cx)
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        Handle::run(self.clone(), cx).map(|answer| match answer {
-            Answer::Now(reply) => Told::Reply(Final::ok::<C>(&reply)),
-            Answer::Later(_) => Told::Later,
-        })
+        Handle::run(self.clone(), cx).map(told)
+    }
+}
+pub(crate) fn told<R: Wire>(answer: Answer<R>) -> Told {
+    match answer {
+        Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply: Typed::of(&reply) })),
+        Answer::Later(_) => Told::Later,
     }
 }
 
@@ -144,10 +148,7 @@ impl AnyCommand for Elsewhere {
         self.command.name().about().into()
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        machines::pass_on(cx, self.machine, &self.command).map(|answer| match answer {
-            Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply })),
-            Answer::Later(_) => Told::Later,
-        })
+        machines::pass_on(cx, self.machine, &self.command).map(told)
     }
 }
 

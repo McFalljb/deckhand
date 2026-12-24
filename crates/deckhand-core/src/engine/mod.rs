@@ -13,6 +13,11 @@ mod requests;
 pub mod tokens;
 mod waits;
 
+#[cfg(test)]
+mod proofs;
+#[cfg(test)]
+pub(crate) mod testing;
+
 use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},
@@ -148,8 +153,8 @@ impl Core {
         let Found { rows, may_lack } = io.load()?;
         let mut model = Model::default();
         for row in rows {
-            let table = model.tables_mut().into_iter().find(|table| table.kept() == Some(row.table.as_ref()));
-            let read = table.is_none_or(|table| table.load(&row.key, row.row.as_deref().expect("a row that is there")));
+            let table = model.tables_mut().into_iter().find(|table| table.kept() == Some(&row.table));
+            let read = table.is_none_or(|table| table.load(&row.key, &row.row));
             if !read {
                 io.note(&format!("the store has a row of {} that this Deckhand can't read, and leaves it: {}", row.table, row.key));
             }

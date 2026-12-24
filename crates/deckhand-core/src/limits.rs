@@ -46,7 +46,7 @@ pub struct Limit {
 macro_rules! limits {
     ($( $(#[doc = $about:literal])* $name:ident: $t:ty = $value:expr, $class:ident $full:ident; )*) => {
         $( $(#[doc = $about])* pub const $name: $t = $value; )*
-        /// Which limit. Every test that shows one full is named beside it, in `engine::proofs`.
+        /// Which limit. Every test that shows one full is named beside it, in `engine::proofs::limits`.
         #[cfg(test)]
         #[allow(non_camel_case_types, reason = "the names of the limits")]
         pub enum Which { $($name),* }

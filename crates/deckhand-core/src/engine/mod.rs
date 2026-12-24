@@ -15,8 +15,6 @@ mod requests;
 pub mod tokens;
 
 #[cfg(test)]
-mod life_proofs;
-#[cfg(test)]
 mod proofs;
 #[cfg(test)]
 pub(crate) mod testing;

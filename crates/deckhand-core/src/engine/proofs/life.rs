@@ -1,17 +1,9 @@
 //! The life of a request: from one place to the next, and whatever comes just then.
 
-use std::time::Duration;
+use deckhand_protocol::command::desk::Done as Did;
 
-use deckhand_protocol::{
-    command::desk::{ConfirmAccept, ConfirmCancel, Done as Did, RequestCancel, RequestOutcome, RequestOutcomeReply},
-    policy::Level,
-};
-
-use super::{
-    testing::{Heard::*, *},
-    *,
-};
-use crate::{limits, probe};
+use super::*;
+use crate::limits;
 
 /// Nobody's, and it does nothing: for a long line of what goes on next.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,30 +32,6 @@ fn wake(d: &mut Desk, half: u8) {
 fn backlog(d: &mut Desk) {
     sleepers(d);
     wake(d, 0);
-}
-fn row(d: &Desk, key: &str) -> Option<String> {
-    d.core.model.probe.row(key).map(String::from)
-}
-fn full() -> Refusal {
-    Refusal::new(ErrorCode::DiskFull, "The disk is full.")
-}
-fn outcome(d: &mut Desk, client: &mut Someone, of: RequestId) -> &'static str {
-    let asks = d.asks(client, RequestOutcome { request: of });
-    let said = d.hears(client).into_iter().find_map(|it| match it {
-        CoreMessage::Result(ResultMessage { id, result: Said::Final(Finally { answer }), .. }) if id == asks => Some(answer),
-        _ => None,
-    });
-    match said.unwrap().read::<RequestOutcome>().unwrap() {
-        RequestOutcomeReply::Running(_) => "running",
-        RequestOutcomeReply::Done(_) => "done",
-        RequestOutcomeReply::Refused(_) => "refused",
-        RequestOutcomeReply::NotRun(_) => "not run",
-        RequestOutcomeReply::Unknown(_) => "unknown",
-    }
-}
-fn accept(d: &mut Desk, w: &mut Someone, asks: Heard) {
-    let Asks(ask, _, Some(token)) = asks else { panic!("{asks:?}") };
-    d.asks(w, ConfirmAccept { ask, token });
 }
 fn started(d: &Desk, job: &str) -> bool {
     d.there.0.borrow().trail.iter().any(|it| *it == format!("start Acts(\"{job}\")") || *it == format!("start Looks(\"{job}\")"))

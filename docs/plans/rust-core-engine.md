@@ -1,6 +1,6 @@
 # The engine of the new core
 
-How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces-15-crates)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs.rs`.
+How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces-15-crates)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs/`.
 
 ## 1. Adding a domain
 What a lane does, in ten lines:
@@ -177,7 +177,7 @@ A view is built for one reader. Tables note who looks at them, so the engine kno
 **What it costs** (Linux desktop, release build, 24 threads): a turn that no view shows takes 4 µs. With its message read, 100 requests waiting and 10,000 answers in the store, a command that changes something takes 12 µs, and one that looks first 18 µs, in two turns. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
 
 ## 6. Limits
-Every one is in `limits.rs`, with its class and what happens when it is full. Whoever adds one names the test that shows it full, or the tests don't build (`engine/proofs.rs`).
+Every one is in `limits.rs`, with its class and what happens when it is full. Whoever adds one names the test that shows it full, or the tests don't build (`engine/proofs/limits.rs`).
 
 | Limit | | When it is full |
 |---|---:|---|

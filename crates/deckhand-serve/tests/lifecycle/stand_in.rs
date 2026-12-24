@@ -38,7 +38,10 @@ pub fn play(words: &[&str]) -> ! {
         ["copy", ..] => {
             let (data, from) = (after("--data").unwrap(), after("--from").unwrap());
             match deckhand_serve::versions::install(&system(&data), &data, &from) {
-                Ok(installed) => println!("{}", installed.version),
+                Ok(installed) => {
+                    installed.notes.iter().for_each(|note| eprintln!("{note}"));
+                    println!("{}", installed.version);
+                }
                 Err(why) => {
                     eprintln!("{why}");
                     exit(1)

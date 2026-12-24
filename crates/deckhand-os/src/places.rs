@@ -6,9 +6,9 @@
 
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sock;
@@ -139,9 +139,10 @@ pub fn prepare_run(run: &Path) -> Result<PathBuf, String> {
     Ok(place)
 }
 
-/// What others may not do with a folder of ours.
-const CHANGE: (u32, &str) = (0o022, "change");
-const ENTER: (u32, &str) = (0o077, "enter");
+/// What others may not do with a folder of ours. Below the data folder that is as the user has it.
+const CHANGE: (u32, &str) = (0o022, " that nobody else can change");
+const ENTER: (u32, &str) = (0o077, " that nobody else can enter");
+const ANYTHING: (u32, &str) = (0, "");
 
 /// Makes a folder where there is none. Says whether it did, or why the one that is there is none of ours.
 fn make_ours(path: &Path, others: (u32, &str)) -> Result<bool, String> {
@@ -160,7 +161,7 @@ fn make_ours(path: &Path, others: (u32, &str)) -> Result<bool, String> {
 fn is_ours(path: &Path, (others, what): (u32, &str)) -> Result<(), String> {
     let about = path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?;
     if !about.is_dir() || about.uid() != rustix::process::geteuid().as_raw() || about.mode() & others != 0 {
-        return Err(format!("{} has to be a folder of yours that nobody else can {what}, and no link", path.display()));
+        return Err(format!("{} has to be a folder of yours{what}, and no link", path.display()));
     }
     Ok(())
 }
@@ -176,22 +177,34 @@ const PROGRAMS: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Content
 /// A link to a version's folder, beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
+    /// **The one that is started, always.** Nobody who starts a core looks at anything else.
     Current,
-    /// The one that was current before.
+    /// The other one that is kept.
     Previous,
+    /// The one that the user turned away from: an install of it leaves the current one alone.
+    TurnedAway,
 }
 
 impl Which {
+    pub const ALL: [Self; 3] = [Self::Current, Self::Previous, Self::TurnedAway];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Current => "current",
             Self::Previous => "previous",
+            Self::TurnedAway => "turned-away",
         }
     }
 }
 
-/// `<data>/v2/core`: a folder for each installed version, the two links, and what the user wants of them. Whoever installs
-/// a core keeps the links; whoever starts one goes by [`Self::chosen`].
+/// `<version>-<12 hex digits>`: how the folder of an installed version is called.
+pub fn is_version(name: &str) -> bool {
+    let hex = |hash: &str| hash.len() == 12 && hash.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'));
+    name.rsplit_once('-').is_some_and(|(version, hash)| !version.is_empty() && !version.starts_with('.') && !version.contains('/') && hex(hash))
+}
+
+/// `<data>/v2/core`: a folder for each installed version, and the links. `deckhand-core-serve` changes them, by `install` and
+/// `use-previous`; everybody else reads them here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cores {
     folder: PathBuf,
@@ -218,7 +231,7 @@ impl Cores {
         let [data, v2, folder] = self.way();
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(data).map_err(|e| format!("{} can't be made: {e}", data.display()))?;
         for (path, above) in [(v2, data), (folder, v2)] {
-            if make_ours(path, CHANGE)? {
+            if make_ours(path, ANYTHING)? {
                 let _ = File::open(above).map(rustix::fs::fsync); // (not every disk can)
             }
         }
@@ -232,15 +245,23 @@ impl Cores {
             if path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
                 return Ok(false);
             }
-            is_ours(path, CHANGE)?;
+            is_ours(path, ANYTHING)?;
         }
         Ok(true)
     }
 
-    /// The name of the version that a link leads to. A link to anywhere else than beside it counts for nothing.
-    pub fn version(&self, which: Which) -> Option<OsString> {
-        let to = std::fs::read_link(self.folder.join(which.name())).ok()?;
-        (to.file_name() == Some(to.as_os_str())).then(|| to.into_os_string())
+    /// The version that a link leads to, whose folder may be gone. `None`: there is no such link. An error: it leads to no
+    /// version beside it, or [the folder](Self::is_there) isn't ours, so nobody can tell what is meant.
+    pub fn version(&self, which: Which) -> Result<Option<String>, String> {
+        if !self.is_there()? {
+            return Ok(None);
+        }
+        let link = self.folder.join(which.name());
+        let to = match std::fs::read_link(&link) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            to => to.ok().and_then(|to| to.into_os_string().into_string().ok()),
+        };
+        to.filter(|to| is_version(to)).map(Some).ok_or_else(|| format!("{} isn't a link to a version beside it", link.display()))
     }
 
     /// Where a program of a version is. `version` can be a link's name.
@@ -248,38 +269,10 @@ impl Cores {
         self.folder.join(version.as_ref()).join(PROGRAMS).join(name)
     }
 
-    /// The file that holds the name of the version that the user turned away from.
-    pub fn use_previous_mark(&self) -> PathBuf {
-        self.folder.join("use-previous")
-    }
-
-    /// The version that the user turned away from, if they ever did. Whatever else is there says nothing: a named pipe would
-    /// keep us waiting.
-    pub fn turned_away_from(&self) -> Option<OsString> {
-        let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(self.use_previous_mark()).ok()?;
-        let mut name = vec![];
-        file.metadata().ok()?.is_file().then(|| file.take(4096).read_to_end(&mut name))?.ok()?;
-        Some(OsStr::from_bytes(name.trim_ascii()).to_owned())
-    }
-
-    /// Which core is to be started, if any is installed: the current one, or the one before it if the user turned away from
-    /// this very one. Another version made current ends that by itself.
-    pub fn chosen(&self) -> Option<Which> {
-        let is_there = |which: Which| self.version(which).is_some_and(|version| self.program(version, CORE).is_file());
-        let turned_away = || self.turned_away_from().is_some_and(|name| self.version(Which::Current) == Some(name));
-        if is_there(Which::Previous) && turned_away() { Some(Which::Previous) } else { Some(Which::Current).filter(|current| is_there(*current)) }
-    }
-
-    /// The user turns away from the current core. From now on the one before it is started, until another version is
-    /// installed. Nothing is stopped or started by this.
-    pub fn use_previous(&self) -> Result<(), String> {
-        let current = self.version(Which::Current).ok_or("no core is installed")?;
-        if !self.version(Which::Previous).is_some_and(|previous| previous != current && self.program(previous, CORE).is_file()) {
-            return Err("no core from before this one is installed".into());
-        }
-        let mark = self.use_previous_mark();
-        // (cut short, it names no version, and the current one goes on being started)
-        std::fs::write(&mark, current.as_bytes()).map_err(|e| format!("{} can't be written: {e}", mark.display()))
+    /// Whether there is another core that the user can go back to.
+    pub fn has_previous(&self) -> bool {
+        let [Ok(Some(current)), Ok(Some(previous))] = [Which::Current, Which::Previous].map(|which| self.version(which)) else { return false };
+        previous != current && self.program(previous, CORE).is_file()
     }
 }
 

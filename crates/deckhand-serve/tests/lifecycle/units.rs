@@ -21,7 +21,7 @@ use crate::stand_in::system;
 
 pub const TESTS: &[(&str, fn())] = &[
     ("the_unit_is_for_the_accounts_own_folder_only", the_unit_is_for_the_accounts_own_folder_only),
-    ("the_core_is_the_unit_if_that_is_ours_and_meant", the_core_is_the_unit_if_that_is_ours_and_meant),
+    ("the_core_is_the_unit_if_that_is_ours", the_core_is_the_unit_if_that_is_ours),
     ("what_systemd_refuses_is_started_in_another_way", what_systemd_refuses_is_started_in_another_way),
     ("a_program_is_in_a_scope_of_its_own_or_started_directly", a_program_is_in_a_scope_of_its_own_or_started_directly),
     ("systemd_reads_any_path_as_it_is", systemd_reads_any_path_as_it_is),
@@ -49,7 +49,7 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
         }
         ("systemctl", ["--user", "--no-ask-password", rest @ ..]) => match rest {
             _ if is("unit", "no manager") => fails("Failed to connect to bus: No medium found"),
-            ["daemon-reload"] | ["stop", _] => ExitCode::SUCCESS,
+            ["daemon-reload"] => ExitCode::SUCCESS,
             ["start", _] if is("unit", "fails") || is("unit", "comes later") => {
                 if is("unit", "comes later") {
                     start_the_unit(data);
@@ -161,7 +161,7 @@ fn the_unit_is_for_the_accounts_own_folder_only() {
     assert!(calls(&other).iter().all(|call| call.starts_with("systemd-run ")), "nothing is asked about a unit");
 }
 
-fn the_core_is_the_unit_if_that_is_ours_and_meant() {
+fn the_core_is_the_unit_if_that_is_ours() {
     let rig = with_tools(Rig::at_home());
     let one = rig.install(&rig.package("one"));
     rig.install(&rig.package("two"));
@@ -175,18 +175,15 @@ fn the_core_is_the_unit_if_that_is_ours_and_meant() {
     assert_eq!(asked[1..], [start]);
     assert_eq!(rig.starts()[0]["environment"]["BY"], json!("the unit"));
 
-    // the one before is meant: the unit would start the other one
-    rig.cores().use_previous().unwrap();
+    // the user goes back to the one before. The unit starts whatever is current
+    assert_eq!(rig.use_previous().unwrap(), one);
     rig.kill(rig.core());
     let starts = rig.wait_for_starts(2);
     rig.check_one_of_each();
-    assert!(starts[1]["program"].as_str().unwrap().contains(&one) && starts[1]["environment"].get("BY").is_none(), "{}", starts[1]);
-    let asked = calls(&rig);
-    assert_eq!(asked[0], "systemctl --user --no-ask-password stop OURS.unit.service");
-    assert!(asked[1].starts_with("systemd-run --user --scope --quiet --collect --unit OURS.core-") && asked.len() == 2, "{asked:?}");
+    assert!(starts[1]["program"].as_str().unwrap().contains(&one) && starts[1]["environment"]["BY"] == json!("the unit"), "{}", starts[1]);
+    assert_eq!(calls(&rig), [start]);
 
     // a unit that somebody else wrote stays, and isn't asked for
-    fs::remove_file(rig.cores().use_previous_mark()).unwrap();
     let theirs = text(&rig).replace("Restart=on-failure", "Restart=no");
     fs::write(unit(&rig), &theirs).unwrap();
     rig.kill(rig.core());

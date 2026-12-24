@@ -7,7 +7,7 @@ use std::os::unix::net::UnixListener;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use deckhand_os::places::{self, Which};
+use deckhand_os::places;
 use deckhand_os::process;
 use serde_json::json;
 
@@ -85,12 +85,13 @@ fn a_core_that_crashed_is_started_again_with_what_it_had() {
     assert_ne!(starts[1]["parent"], json!(holder.as_raw_nonzero().get()));
     assert!(starts[1]["program"].as_str().unwrap().contains(&two));
 
-    rig.cores().use_previous().unwrap();
+    assert_eq!(rig.use_previous().unwrap(), one);
+    assert_eq!(rig.starts().len(), 2, "nothing is started or stopped by that");
     rig.kill(rig.core());
     let starts = rig.wait_for_starts(3);
     rig.check_one_of_each();
     assert!(starts[2]["program"].as_str().unwrap().contains(&one), "{}", starts[2]);
-    assert_eq!((rig.links(), rig.cores().chosen()), ([Some(two), Some(one)], Some(Which::Previous)), "the links stay: the next one is the user's choice still");
+    assert_eq!(rig.links(), [Some(one), Some(two.clone()), Some(two)]);
     assert_eq!(rig.holder(), holder);
 }
 
@@ -295,7 +296,8 @@ fn the_first_version_of_deckhand_stays_as_it_is() {
     rig.kill(rig.core());
     rig.wait_for_starts(2);
     rig.check_one_of_each();
-    rig.cores().use_previous().unwrap();
+    assert_eq!(rig.use_previous().unwrap(), one);
+    assert_eq!(rig.use_previous().unwrap(), two);
     rig.install(&rig.package("three"));
     deckhand_serve::versions::remove_unused(&rig.data, &deckhand_serve::versions::Users { processes: &[rig.holder(), rig.core()], children: &[] }).unwrap();
     assert_eq!(rig.links()[1], Some(two));

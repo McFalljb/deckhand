@@ -91,11 +91,6 @@ pub(super) fn start_unit(system: &System, systemctl: &Path, until: Instant) -> R
     if matches!(state(system, systemctl, until).as_deref(), Some("active" | "activating" | "reloading")) { Ok(()) } else { Err(why) }
 }
 
-/// So that systemd doesn't start the unit's core again beside another one.
-pub(super) fn stop_unit(system: &System, systemctl: &Path, until: Instant) -> Result<(), String> {
-    systemctl_user(system, systemctl, &["stop", system.names.unit], until).map(drop)
-}
-
 /// systemd's word for how the unit is.
 pub(super) fn state(system: &System, systemctl: &Path, until: Instant) -> Option<String> {
     let said = systemctl_user(system, systemctl, &["show", "--property=ActiveState", "--value", system.names.unit], until).ok()?;

@@ -49,7 +49,7 @@ pub fn remove_unused(data: &Path, users: &Users) -> Result<Vec<String>, String> 
         .map_err(|e| format!("{}: {e}", folder.display()))?
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| entry.file_name().into_string().ok().filter(|name| is_version(name)))
+        .filter_map(|entry| entry.file_name().into_string().ok().filter(|name| places::is_version(name)))
         .collect();
     let of_process = |pid: &Pid| {
         let runs = process::program(*pid)?;
@@ -58,7 +58,8 @@ pub fn remove_unused(data: &Path, users: &Users) -> Result<Vec<String>, String> 
         installed.iter().find(has_it).cloned()
     };
     let running: Vec<_> = users.processes.iter().map(of_process).chain(users.children.iter().map(|version| version.map(str::to_owned))).collect();
-    let linked = [Which::Current, Which::Previous].map(|which| cores.version(which).and_then(|name| name.into_string().ok()));
+    // (an error for one of them ends this: it may be meant to lead to any of these)
+    let linked = Which::ALL.iter().map(|which| cores.version(*which)).collect::<Result<Vec<_>, _>>()?;
     if linked[0].is_none() {
         return Ok(vec![]); // whatever happened here, this isn't the time to remove something
     }
@@ -68,11 +69,6 @@ pub fn remove_unused(data: &Path, users: &Users) -> Result<Vec<String>, String> 
         removed.push(version.clone());
     }
     Ok(removed)
-}
-
-/// `<version>-<12 hex digits>`.
-fn is_version(name: &str) -> bool {
-    name.rsplit_once('-').is_some_and(|(version, hash)| !version.is_empty() && !version.starts_with('.') && hash.len() == 12 && hash.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 #[cfg(test)]
@@ -87,24 +83,15 @@ mod tests {
         let some = |n: usize| names.get(n).map(|name| name.to_string());
         let (mut went, mut stayed) = (0, 0);
         // 3: there is no such link, or it isn't known what runs
-        for (current, previous, holder, child) in (0..256).map(|n| (n % 4, n / 4 % 4, n / 16 % 4, n / 64)) {
-            let gone = unused(&installed, &[some(current), some(previous)], &[some(holder), some(child)]);
+        for all in (0..1024).map(|n| [n % 4, n / 4 % 4, n / 16 % 4, n / 64 % 4, n / 256]) {
+            let [current, previous, turned_away, holder, child] = all;
+            let gone = unused(&installed, &[current, previous, turned_away].map(some), &[holder, child].map(some));
             for (n, name) in names.iter().enumerate() {
-                let is_free = ![current, previous, holder, child].contains(&n) && holder != 3 && child != 3;
-                assert_eq!(gone.iter().any(|version| version == name), is_free, "{name}: {current} {previous} {holder} {child}");
+                let is_free = !all.contains(&n) && holder != 3 && child != 3;
+                assert_eq!(gone.iter().any(|version| version == name), is_free, "{name}: {all:?}");
                 if is_free { went += 1 } else { stayed += 1 }
             }
         }
         assert!(went > 50 && stayed > 50);
-    }
-
-    #[test]
-    fn only_what_is_named_as_a_version_is_one() {
-        for name in ["0.1.0-0123456789ab", "1.2.3-beta-0123456789ab"] {
-            assert!(is_version(name), "{name}");
-        }
-        for name in ["", "current", "notes", "-0123456789ab", "0.1.0", "0.1.0-0123456789AB", "0.1.0-0123456789abc", ".tmp-0123456789ab", "0.1.0-0123456789a/"] {
-            assert!(!is_version(name), "{name}");
-        }
     }
 }

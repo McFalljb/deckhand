@@ -1,7 +1,6 @@
 //! Where the folders are: v1's rule for the data folder, and which core is meant.
 #![cfg(unix)]
 
-use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
@@ -176,72 +175,88 @@ fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
     for data in [home.join("link/where/data"), home.join("data link")] {
         assert_eq!((Cores::of(&data).is_there(), Cores::of(&data).make()), (Ok(true), Ok(())), "{data:?}");
     }
-    let refused = |what: &str, sentence: &str| {
-        for why in [cores.is_there().unwrap_err(), cores.make().unwrap_err()] {
-            assert!(why.contains(sentence) && why.contains(data.to_str().unwrap()), "{what}: {why}");
-        }
-    };
-    fs::set_permissions(cores.folder(), fs::Permissions::from_mode(0o770)).unwrap();
-    refused("others can put a core there", "nobody else can change");
+    // whoever made it first may have given their group more
+    fs::set_permissions(cores.folder(), fs::Permissions::from_mode(0o775)).unwrap();
+    assert_eq!((cores.is_there(), cores.make(), mode(cores.folder())), (Ok(true), Ok(()), 0o775));
     for (path, to) in [(cores.folder().to_owned(), "../core"), (data.join("v2"), "."), (data.join("v2"), "gone")] {
         fs::create_dir_all(data.join("core")).unwrap();
         fs::rename(&path, home.join(format!("away {to}").replace('/', " "))).unwrap();
         symlink(to, &path).unwrap();
-        refused(to, "no link");
+        for why in [cores.is_there().unwrap_err(), cores.make().unwrap_err()] {
+            assert!(why.contains("a folder of yours, and no link") && why.contains(data.to_str().unwrap()), "{to}: {why}");
+        }
         assert_eq!(fs::read_dir(data.join("core")).unwrap().count(), 0, "{to}: nothing is made behind a link");
         fs::remove_file(&path).unwrap();
         fs::create_dir_all(cores.folder()).unwrap();
     }
 }
 
+const ONE: &str = "1.0-00000000000a";
+const TWO: &str = "2.0-beta-00000000000b";
+
 #[test]
-fn use_previous_core_holds_until_another_version_is_current() {
+fn a_link_leads_to_a_version_beside_it_or_nobody_knows_where() {
     let (_guard, data) = home();
     let cores = Cores::of(&data);
     assert_eq!(cores.folder(), data.join("v2/core"));
-    let install = |version: &str| {
-        let program = cores.program(version, CORE);
-        fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::write(program, "").unwrap();
-    };
+    assert_eq!(Which::ALL.map(Which::name), ["current", "previous", "turned-away"]);
+    for which in Which::ALL {
+        assert_eq!(cores.version(which), Ok(None), "nothing was ever installed");
+    }
+    cores.make().unwrap();
     let link = |which: Which, to: &str| {
         let _ = fs::remove_file(cores.folder().join(which.name()));
         symlink(to, cores.folder().join(which.name())).unwrap();
     };
-    assert_eq!((cores.chosen(), cores.version(Which::Current)), (None, None));
-    assert_eq!(cores.use_previous().unwrap_err(), "no core is installed");
-    ["1.0-a", "2.0-b", "3.0-c"].into_iter().for_each(install);
-    link(Which::Current, "2.0-b");
-    assert_eq!(cores.chosen(), Some(Which::Current));
-    assert!(cores.use_previous().unwrap_err().contains("before this one"));
-    link(Which::Previous, "2.0-b");
-    assert!(cores.use_previous().unwrap_err().contains("before this one"), "it is the same one");
-    link(Which::Previous, "1.0-a");
-    assert_eq!(cores.chosen(), Some(Which::Current), "nobody asked for it");
-
-    cores.use_previous().unwrap();
-    assert_eq!(cores.chosen(), Some(Which::Previous));
-    fs::write(cores.use_previous_mark(), " 2.0-b\n").unwrap();
-    assert_eq!(cores.chosen(), Some(Which::Previous));
-    for cut_short in ["", "2.0", "2.0-bb"] {
-        fs::write(cores.use_previous_mark(), cut_short).unwrap();
-        assert_eq!(cores.chosen(), Some(Which::Current), "{cut_short:?} names no version that is current");
+    for which in Which::ALL {
+        let path = cores.folder().join(which.name());
+        assert_eq!(cores.version(which), Ok(None));
+        link(which, ONE);
+        assert_eq!(cores.version(which), Ok(Some(ONE.into())), "its folder can be gone");
+        let absolute = cores.folder().join(ONE);
+        let odd = [
+            absolute.to_str().unwrap(),
+            "/etc",
+            "../core/1.0-00000000000a",
+            "1.0-00000000000a/",
+            "..",
+            "current",
+            "notes",
+            ".x-00000000000a",
+            "1.0-00000000000A",
+            "-00000000000a",
+            "1.0-00000000000",
+            "1.0",
+        ];
+        for elsewhere in odd {
+            link(which, elsewhere);
+            assert!(cores.version(which).unwrap_err().contains(path.to_str().unwrap()), "{elsewhere}");
+        }
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, ONE).unwrap();
+        assert!(cores.version(which).is_err(), "a file");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(cores.version(which).is_err(), "a folder");
+        fs::remove_dir(&path).unwrap();
     }
-    // nobody waits for a pipe to say something
-    fs::remove_file(cores.use_previous_mark()).unwrap();
-    rustix::fs::mknodat(rustix::fs::CWD, cores.use_previous_mark(), rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
-    assert_eq!((cores.chosen(), cores.turned_away_from()), (Some(Which::Current), None));
-    fs::remove_file(cores.use_previous_mark()).unwrap();
-    cores.use_previous().unwrap();
-    assert_eq!(cores.turned_away_from(), Some("2.0-b".into()));
-    link(Which::Previous, "2.0-b");
-    link(Which::Current, "3.0-c");
-    assert_eq!(cores.chosen(), Some(Which::Current), "the user turned away from another one");
 
-    // whatever isn't a version beside the link isn't one
-    for elsewhere in ["/etc", "../core/1.0-a", "1.0-a/x", "..", "gone"] {
-        link(Which::Current, elsewhere);
-        assert_eq!(cores.chosen(), None, "{elsewhere}");
-        assert_eq!(cores.version(Which::Current), (elsewhere == "gone").then(|| OsString::from("gone")), "{elsewhere}");
+    // whether there is one to go back to
+    assert!(!cores.has_previous());
+    for version in [ONE, TWO] {
+        let program = cores.program(version, CORE);
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(program, "").unwrap();
     }
+    for (current, previous, has) in [(TWO, ONE, true), (ONE, ONE, false), (TWO, "3.0-00000000000c", false), (TWO, "/etc", false), ("/etc", ONE, false)] {
+        link(Which::Current, current);
+        link(Which::Previous, previous);
+        assert_eq!(cores.has_previous(), has, "{current} {previous}");
+    }
+
+    // behind a link in a folder's place there is nothing to read
+    let elsewhere = data.join("elsewhere");
+    fs::rename(cores.folder(), &elsewhere).unwrap();
+    symlink(&elsewhere, cores.folder()).unwrap();
+    assert!(Which::ALL.iter().all(|which| cores.version(*which).unwrap_err().contains("no link")) && !cores.has_previous());
 }

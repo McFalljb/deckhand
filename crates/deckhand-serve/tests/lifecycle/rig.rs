@@ -130,13 +130,20 @@ impl Rig {
     pub fn cores(&self) -> Cores {
         Cores::of(&self.data)
     }
-    /// `current` and `previous`.
-    pub fn links(&self) -> [Option<String>; 2] {
-        [Which::Current, Which::Previous].map(|which| self.cores().version(which).map(|name| name.into_string().unwrap()))
+    /// `current`, `previous` and `turned-away`.
+    pub fn links(&self) -> [Option<String>; 3] {
+        Which::ALL.map(|which| self.cores().version(which).unwrap())
     }
-    /// What is in the folder of the versions, but for the lock.
+    /// Asks for the core before the current one, and gets the version that is current now.
+    pub fn use_previous(&self) -> Result<String, String> {
+        let path = crate::installs::said(self.ask(&std::env::current_exe().unwrap(), &["use-previous"]))?;
+        let version = self.links()[0].clone().unwrap();
+        assert_eq!(Path::new(&path), self.cores().program(&version, places::CORE));
+        Ok(version)
+    }
+    /// What is in the folder of the versions, but for the links and the lock.
     pub fn versions(&self) -> Vec<String> {
-        names(self.cores().folder()).into_iter().filter(|name| !["current", "previous", ".install.lock"].contains(&name.as_str())).collect()
+        names(self.cores().folder()).into_iter().filter(|name| name != ".install.lock" && !Which::ALL.iter().any(|which| which.name() == name)).collect()
     }
     /// [`Self::launch`] with this limit, which it may only pass by what a slow machine needs to end.
     pub fn launch_within(&self, limit: Duration) -> Result<String, String> {

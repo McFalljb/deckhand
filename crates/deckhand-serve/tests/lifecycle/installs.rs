@@ -15,6 +15,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_program_says_what_it_is_and_how_it_is_asked", the_program_says_what_it_is_and_how_it_is_asked),
     ("an_install_is_whole_and_the_current_one", an_install_is_whole_and_the_current_one),
     ("the_core_before_the_current_one_is_kept_and_can_be_chosen", the_core_before_the_current_one_is_kept_and_can_be_chosen),
+    ("a_choice_that_was_damaged_is_over", a_choice_that_was_damaged_is_over),
     ("a_version_that_was_changed_is_made_whole_again", a_version_that_was_changed_is_made_whole_again),
     ("what_is_not_whole_is_refused_and_named", what_is_not_whole_is_refused_and_named),
     ("installs_at_once_end_as_one_after_the_other", installs_at_once_end_as_one_after_the_other),
@@ -41,8 +42,14 @@ pub fn said(done: Output) -> Result<String, String> {
     let text = |bytes| String::from_utf8(bytes).unwrap().trim_end().to_owned();
     if done.status.success() { Ok(text(done.stdout)) } else { Err(text(done.stderr)) }
 }
-fn put(rig: &Rig, package: &Path) -> Result<String, String> {
+pub fn put(rig: &Rig, package: &Path) -> Result<String, String> {
     said(copy(rig, package).output().unwrap())
+}
+/// Also what a person is told.
+fn put_and_notes(rig: &Rig, package: &Path) -> (String, String) {
+    let done = copy(rig, package).output().unwrap();
+    let notes = String::from_utf8(done.stderr.clone()).unwrap();
+    (said(done).unwrap(), notes)
 }
 
 /// The real program, with what touches nothing.
@@ -68,7 +75,7 @@ fn an_install_is_whole_and_the_current_one() {
     let from = rig.package("one");
     let version = rig.install(&from);
     assert!(version.starts_with(&format!("{VERSION}-")), "{version}");
-    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version.clone()]));
+    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None, None], vec![version.clone()]));
     assert_eq!(names(rig.cores().folder()), [".install.lock", &version, "current"]);
     check(&rig.cores(), &version).unwrap();
 
@@ -89,33 +96,81 @@ fn an_install_is_whole_and_the_current_one() {
     // the installed one is a core like any other, and is there already
     let again = rig.ask(&rig.cores().program(&version, places::CORE), &["install"]);
     assert_eq!(said(again).unwrap(), rig.cores().program(&version, places::CORE).to_str().unwrap());
-    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version]));
+    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None, None], vec![version]));
 }
 
 fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
     let rig = Rig::new();
+    let some = |versions: [&str; 3]| versions.map(|version| Some(version.to_owned()).filter(|version| !version.is_empty()));
+    assert!(rig.use_previous().unwrap_err().contains("no core is installed"));
     let packages = ["one", "two", "three"].map(|mark| small(&rig, mark));
-    let one = put(&rig, &packages[0]).unwrap();
-    let two = put(&rig, &packages[1]).unwrap();
-    assert_eq!(rig.links(), [Some(two.clone()), Some(one.clone())]);
+    let one = &put(&rig, &packages[0]).unwrap();
+    assert!(rig.use_previous().unwrap_err().contains(&format!("no other core than {one}")));
+    let two = &put(&rig, &packages[1]).unwrap();
+    assert_eq!(rig.links(), some([two, one, ""]));
     let before = picture(rig.cores().folder());
-    assert_eq!(put(&rig, &packages[1]).unwrap(), two);
+    assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
     assert_eq!(picture(rig.cores().folder()), before, "the same one again changes nothing at all");
 
-    rig.cores().use_previous().unwrap();
-    assert_eq!(rig.cores().chosen(), Some(Which::Previous));
+    assert_eq!(&rig.use_previous().unwrap(), one);
+    assert_eq!(rig.links(), some([one, two, two]));
+    // Deckhand installs its own core at every start
+    let before = picture(rig.cores().folder());
+    let (version, note) = put_and_notes(&rig, &packages[1]);
+    assert!(&version == two && note.contains(&format!("{one} stays the current one")), "{note}");
+    assert_eq!(picture(rig.cores().folder()), before, "the user has decided");
+    fs::remove_dir_all(rig.cores().folder().join(two)).unwrap();
     put(&rig, &packages[1]).unwrap();
-    assert_eq!(rig.cores().chosen(), Some(Which::Previous), "the user's choice lasts as long as that core is the current one");
-    let three = put(&rig, &packages[2]).unwrap();
-    assert_eq!((rig.links(), rig.cores().chosen()), ([Some(three.clone()), Some(two.clone())], Some(Which::Current)));
-    assert_eq!(put(&rig, &packages[1]).unwrap(), two);
-    assert_eq!((rig.links(), rig.cores().chosen()), ([Some(two.clone()), Some(three.clone())], Some(Which::Current)), "what was said of it long ago is over");
+    assert_eq!(rig.links(), some([one, two, two]));
+    check(&rig.cores(), two).unwrap();
+
+    assert_eq!(&rig.use_previous().unwrap(), two);
+    assert_eq!(rig.links(), some([two, one, one]), "and back");
+    assert_eq!(&rig.use_previous().unwrap(), one);
+    let three = &put(&rig, &packages[2]).unwrap();
+    assert_eq!(rig.links(), some([three, one, ""]), "another version ends it, and what was current is the one before");
+    assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
+    assert_eq!(rig.links(), some([two, three, ""]), "what was said of it long ago is over");
     assert_eq!(rig.versions().len(), 3, "an install removes nothing");
 
-    // somebody has removed the current one by hand. It is nothing to go back to
-    fs::remove_dir_all(rig.cores().folder().join(&two)).unwrap();
-    assert_eq!(put(&rig, &packages[0]).unwrap(), one);
-    assert_eq!(rig.links(), [Some(one), Some(three)]);
+    // one that isn't whole is nothing to go back to, and stays nobody's previous one
+    damage(&rig, three);
+    let before = picture(rig.cores().folder());
+    let why = rig.use_previous().unwrap_err();
+    assert!(why.contains(three.as_str()) && why.contains("was changed") && why.contains(&format!("{two} stays")), "{why}");
+    assert_eq!(picture(rig.cores().folder()), before);
+    fs::remove_dir_all(rig.cores().folder().join(two)).unwrap();
+    assert_eq!(&put(&rig, &packages[0]).unwrap(), one);
+    assert_eq!(rig.links(), some([one, three, ""]));
+}
+
+/// Else installing Deckhand again would never help, though that is what a person is told to do.
+fn a_choice_that_was_damaged_is_over() {
+    let rig = Rig::new();
+    let packages = ["one", "two"].map(|mark| small(&rig, mark));
+    let [one, two] = [0, 1].map(|n| put(&rig, &packages[n]).unwrap());
+    for damaged in [true, false] {
+        assert_eq!(rig.use_previous().unwrap(), one);
+        if damaged {
+            damage(&rig, &one)
+        } else {
+            fs::remove_dir_all(rig.cores().folder().join(&one)).unwrap()
+        }
+        let (version, note) = put_and_notes(&rig, &packages[1]);
+        assert!(version == two && note.contains(&format!("{two} is the current one again, since {one} was damaged")), "{note}");
+        assert_eq!(rig.links(), [Some(two.clone()), Some(two.clone()), None]);
+        assert!(!rig.cores().has_previous() && rig.use_previous().unwrap_err().contains(&format!("no other core than {two}")));
+        // (and all is as it was)
+        put(&rig, &packages[0]).unwrap();
+        put(&rig, &packages[1]).unwrap();
+        assert_eq!(rig.links(), [Some(two.clone()), Some(one.clone()), None]);
+    }
+}
+
+/// Another text in a file that no program is.
+pub fn damage(rig: &Rig, version: &str) {
+    let mark = picture(&rig.cores().folder().join(version)).into_keys().find(|path| path.ends_with("copilot/mark")).unwrap();
+    fs::remove_file(&mark).and_then(|()| fs::write(&mark, "somebody else's")).unwrap();
 }
 
 fn a_version_that_was_changed_is_made_whole_again() {
@@ -141,7 +196,7 @@ fn a_version_that_was_changed_is_made_whole_again() {
         assert_eq!(put(&rig, &package).unwrap(), version, "{what}");
         check(&rig.cores(), &version).unwrap();
         assert_eq!(picture(&there).into_keys().collect::<Vec<_>>(), whole, "{what}");
-        assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version.clone()]), "{what}");
+        assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None, None], vec![version.clone()]), "{what}");
     }
 }
 
@@ -180,7 +235,7 @@ fn what_is_not_whole_is_refused_and_named() {
         }
         refused("linked", &|programs| symlink("/etc", programs.join("copilot/linked")).unwrap());
     }
-    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None], vec![version]));
+    assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None, None], vec![version]));
 }
 
 fn installs_at_once_end_as_one_after_the_other() {
@@ -190,7 +245,7 @@ fn installs_at_once_end_as_one_after_the_other() {
     for round in 0..if cfg!(target_os = "macos") { 1 } else { 4 } {
         let all: Vec<_> = (0..8).map(|n| copy(&rig, &packages[n % 2]).stdout(std::process::Stdio::piped()).spawn().unwrap()).collect();
         let versions: Vec<_> = all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect();
-        let [current, previous] = rig.links().map(Option::unwrap);
+        let [Some(current), Some(previous), None] = rig.links() else { panic!("round {round}: {:?}", rig.links()) };
         assert!(current != previous && versions.contains(&current) && versions.contains(&previous), "round {round}: {versions:?} {current} {previous}");
         assert_eq!(rig.versions().len(), 2, "round {round}: {:?}", rig.versions());
         [current, previous].iter().for_each(|version| check(&rig.cores(), version).unwrap());
@@ -220,7 +275,7 @@ fn an_install_that_is_killed_leaves_the_old_state_or_the_new_one() {
         let new = put(&rig, &package).unwrap();
         assert!([&old[0], &Some(new.clone())].contains(&&links[0]) && [&old[1], &old[0]].contains(&&links[1]), "{old:?} {links:?} {new}");
         println!("killed after {}/256: {}", random[0], if links[0] == old[0] { "the old one" } else { "the new one" });
-        assert_eq!((rig.links(), rig.versions().len()), ([Some(new), old[0].clone()], round + 2));
+        assert_eq!((rig.links(), rig.versions().len()), ([Some(new), old[0].clone(), None], round + 2));
     }
 }
 
@@ -238,7 +293,7 @@ fn a_disk_that_takes_no_more_leaves_what_was_there() {
     assert!(why.contains("can't be copied to") && why.contains("large"), "{why}");
     assert_eq!(picture(rig.cores().folder()), before);
     let two = put(&rig, &two).unwrap();
-    assert_eq!(rig.links(), [Some(two), Some(version)]);
+    assert_eq!(rig.links(), [Some(two), Some(version), None]);
 }
 
 /// Versions one to four: the fourth is current, the third the one before. A holder runs from the first, and a child names the
@@ -288,9 +343,26 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     assert_eq!(rig.versions(), left);
     assert!(elsewhere.is_dir());
 
-    // without a link nobody knows what is meant
+    // Each of the three keeps what it leads to. If one can't be read, or there is no current one, nobody knows what is meant
+    let link = |which: Which, to: &Path| {
+        let _ = fs::remove_file(rig.cores().folder().join(which.name()));
+        symlink(to, rig.cores().folder().join(which.name())).unwrap();
+    };
+    link(Which::TurnedAway, versions[2].as_ref());
+    link(Which::Previous, versions[3].as_ref());
+    assert_eq!(removed(&[], &[]), <[String; 0]>::default());
+    for which in Which::ALL {
+        let links = rig.links();
+        link(which, &rig.cores().folder().join(&versions[2]));
+        let why = remove_unused(&rig.data, &Users { processes: &[], children: &[] }).unwrap_err();
+        assert!(why.contains(which.name()), "{why}");
+        link(which, links.into_iter().zip(Which::ALL).find(|(_, there)| *there == which).unwrap().0.unwrap().as_ref());
+    }
+    fs::remove_file(rig.cores().folder().join("turned-away")).unwrap();
     fs::remove_file(rig.cores().folder().join("current")).unwrap();
     assert_eq!(removed(&[], &[]), <[String; 0]>::default());
+    link(Which::Current, versions[3].as_ref());
+    assert_eq!(removed(&[], &[]), versions[2..3]);
 }
 
 /// The first version has its cores in `<data>/core`, in folders and links with the names that ours have. Here they are cores
@@ -327,6 +399,15 @@ fn no_link_leads_into_the_first_versions_folder() {
         refused("install", said(rig.ask(&packages[2], &["install"])));
         refused("launch", said(rig.ask(&packages[2], &["launch"])));
         assert_eq!(rig.starts().len(), usize::from(works), "{link}");
+        refused(
+            "use-previous",
+            if works {
+                rig.install(&packages[0]);
+                rig.use_previous()
+            } else {
+                said(rig.ask(&packages[2], &["use-previous"]))
+            },
+        );
         refused("remove", remove_unused(&rig.data, &Users { processes: &[], children: &[] }).map(|removed| removed.join(" ")));
         if !works {
             assert_eq!((rig.processes(), picture(rig.root.path().join(link).parent().unwrap()).contains_key(&rig.root.path().join(link))), (vec![], true));

@@ -21,7 +21,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deckhand_os::places::{self, Which};
+use deckhand_os::places;
 use deckhand_os::process::{self, Exit};
 use deckhand_os::start::Start;
 use deckhand_trust::secframework::NotForked;
@@ -241,13 +241,9 @@ impl Launch<'_> {
             }
             Manager::Systemd { systemctl, systemd_run, .. } => {
                 if part == Part::Core && systemd::has_unit(self.system, self.run, self.data) {
-                    if chosen.which == Some(Which::Current) {
-                        match systemd::start_unit(self.system, systemctl, self.until) {
-                            Ok(()) => return Ok(Started::Unit),
-                            Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
-                        }
-                    } else if let Err(why) = systemd::stop_unit(self.system, systemctl, self.until) {
-                        (self.say)(format!("systemd doesn't stop {}, which is for another version: {why}", names.unit));
+                    match systemd::start_unit(self.system, systemctl, self.until) {
+                        Ok(()) => return Ok(Started::Unit),
+                        Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
                     }
                 }
                 let name = format!("{}{}", if part == Part::Holder { names.holder_scopes } else { names.core_scopes }, random()?);

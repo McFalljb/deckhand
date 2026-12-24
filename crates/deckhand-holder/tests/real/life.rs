@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::launch::Role;
 use deckhand_holder_wire::message::{Leave, Supervise, ToHolder};
+use deckhand_os::places::{self, Cores, Which};
 use deckhand_os::process::{self, Life};
 use rustix::process::Pid;
 
@@ -144,11 +145,12 @@ fn its_log_is_bounded_and_goes_on_if_somebody_takes_it_away() {
     rig.wait_until("there is a new one", |rig| rig.log().contains("a core attached"));
 }
 
-/// Below `<data>/v2/core`, as an installer leaves it.
-const PLACE: &str = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/MacOS/deckhand-core-serve" } else { "deckhand-core-serve" };
+const ONE: &str = "1.0-00000000000a";
+const TWO: &str = "2.0-00000000000b";
 
+/// As an installer leaves it.
 fn install(rig: &Rig, version: &str, name: &str) -> std::path::PathBuf {
-    let program = rig.path("data/v2/core").join(version).join(PLACE);
+    let program = Cores::of(&rig.path("data")).program(version, places::CORE);
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     copy_signed(&std::env::current_exe().unwrap(), &program, name)
 }
@@ -160,11 +162,15 @@ fn watch(core: &mut Core, program: &str) -> deckhand_holder_wire::record::Superv
 fn a_crashed_core_is_started_again_and_is_nobodys_child() {
     let mut rig = Rig::new();
     let mut core = Core::new(&mut rig);
-    for version in ["1.0", "2.0"] {
+    for version in [ONE, TWO] {
         install(&rig, version, "dev.deckhand.core");
     }
-    let cores = rig.path("data/v2/core");
-    std::os::unix::fs::symlink("2.0", cores.join("current")).unwrap();
+    let cores = Cores::of(&rig.path("data"));
+    let link = |which: Which, to: &str| {
+        let _ = std::fs::remove_file(cores.folder().join(which.name()));
+        std::os::unix::fs::symlink(to, cores.folder().join(which.name())).unwrap();
+    };
+    link(Which::Current, TWO);
     assert!(!watch(&mut core, "/no/longer/there/deckhand-core-serve").previous);
     let launched = |rig: &mut Rig, times: usize| {
         rig.wait_until("a core is started", |rig| std::fs::read_to_string(rig.path("data/launched")).unwrap_or_default().lines().count() >= times);
@@ -174,7 +180,7 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
     core.leave();
     let line = launched(&mut rig, 1);
     assert!((1000..2500).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
-    let program = cores.join("current").join(PLACE);
+    let program = cores.program(TWO, places::CORE);
     let rest = line.strip_prefix(&format!("{} parent=", program.display())).unwrap_or_else(|| panic!("{line}"));
     let (parent, rest) = rest.split_once(' ').unwrap();
     assert_ne!(parent.parse::<i32>().unwrap(), rig.pid(), "it isn't the holder's child");
@@ -182,14 +188,16 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
     assert_eq!(rig.children(), Vec::<i32>::new());
     assert_eq!(rig.read("run/v2/core.log"), "a core's own words\n");
 
-    // the user wants the one before, for as long as this one is installed
-    std::os::unix::fs::symlink("1.0", cores.join("previous")).unwrap();
-    std::fs::write(cores.join("use-previous"), "2.0\n").unwrap();
+    // the user goes back to the one before, while the holder runs
+    link(Which::Previous, ONE);
     core.attach(&mut rig);
     assert!(watch(&mut core, "/no/longer/there/deckhand-core-serve").previous);
+    link(Which::TurnedAway, TWO);
+    link(Which::Current, ONE);
+    link(Which::Previous, TWO);
     core.leave();
     let line = launched(&mut rig, 2);
-    assert!(line.starts_with(&cores.join("previous").join(PLACE).display().to_string()), "{line}");
+    assert!(line.starts_with(&cores.program(ONE, places::CORE).display().to_string()), "{line}");
 }
 
 /// Its start hangs, and is over as soon as it is told to end.
@@ -223,7 +231,7 @@ fn a_core_that_couldnt_be_forked_is_tried_again() {
         });
     });
     let mut core = Core::new(&mut rig);
-    let program = install(&rig, "1.0", "dev.deckhand.core");
+    let program = install(&rig, ONE, "dev.deckhand.core");
     watch(&mut core, program.to_str().unwrap());
     let start = Instant::now();
     core.leave();
@@ -236,7 +244,7 @@ fn a_program_that_is_no_core_is_never_started() {
     let mut rig = Rig::new();
     let mut core = Core::new(&mut rig);
     // right by its name, and wrong by what it is
-    let program = install(&rig, "1.0", "dev.deckhand.other");
+    let program = install(&rig, ONE, "dev.deckhand.other");
     if cfg!(target_os = "linux") {
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap(); // anybody could have written it
     }

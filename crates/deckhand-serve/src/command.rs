@@ -14,9 +14,10 @@ use deckhand_release::Target;
 use crate::launch;
 use crate::launch::system::{Manager, System};
 use crate::launch::systemd::{self, Linger};
-use crate::versions::{self, VERSION};
+use crate::versions::{self, Installed, VERSION};
 
 pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR           install this core and make it the current one
+       deckhand-core-serve use-previous --data DIR      make the core before this one the current one; again, and it is this one
        deckhand-core-serve launch --run DIR --data DIR  have a session holder and a core run
        deckhand-core-serve check                        what this core is, as JSON
        deckhand-core-serve linger [--enable]            whether programs go on after a logout (Linux)";
@@ -24,6 +25,7 @@ pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR          
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wish {
     Install { data: PathBuf },
+    UsePrevious { data: PathBuf },
     Launch { run: PathBuf, data: PathBuf },
     Check,
     Linger { enable: bool },
@@ -35,6 +37,7 @@ impl Wish {
         let (what, rest) = arguments.split_first()?;
         match (what.to_str()?, rest) {
             ("install", _) => folders(rest, ["--data"]).map(|[data]| Self::Install { data }),
+            ("use-previous", _) => folders(rest, ["--data"]).map(|[data]| Self::UsePrevious { data }),
             ("launch", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { run, data }),
             ("check", []) => Some(Self::Check),
             ("linger", []) => Some(Self::Linger { enable: false }),
@@ -56,7 +59,8 @@ fn folders<const N: usize>(arguments: &[OsString], names: [&str; N]) -> Option<[
 /// Does it, and says how it went by how it ends: 0, 1 with a sentence for a person, or 2 if it was asked wrongly.
 pub fn obey(wish: &Wish, system: &System) -> ExitCode {
     let done = match wish {
-        Wish::Install { data } => install(system, data),
+        Wish::Install { data } => install(system, data).map(|installed| tell("install", &installed)),
+        Wish::UsePrevious { data } => versions::use_previous(data).map(|installed| tell("use-previous", &installed)),
         Wish::Launch { run, data } => {
             process::reset_signals();
             let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
@@ -70,6 +74,7 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
     };
     let word = match wish {
         Wish::Install { .. } => "install",
+        Wish::UsePrevious { .. } => "use-previous",
         Wish::Launch { .. } => "launch",
         Wish::Check => "check",
         Wish::Linger { .. } => "linger",
@@ -83,13 +88,15 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
     )
 }
 
-/// Prints the path of the installed core's program.
-fn install(system: &System, data: &Path) -> Result<(), String> {
+fn install(system: &System, data: &Path) -> Result<Installed, String> {
     let program = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?;
-    let installed = versions::install(system, data, &program)?;
-    installed.notes.iter().for_each(|note| eprintln!("deckhand-core-serve install: {note}"));
+    versions::install(system, data, &program)
+}
+
+/// Prints the path of that core's program. What a person should know is no output.
+fn tell(word: &str, installed: &Installed) {
+    installed.notes.iter().for_each(|note| eprintln!("deckhand-core-serve {word}: {note}"));
     println!("{}", installed.core.display());
-    Ok(())
 }
 
 /// For whoever wants to know before this core is started: another core that is about to hand over to it, or a release's checks.
@@ -134,6 +141,7 @@ mod tests {
             let Some(Wish::Launch { run, data }) = read(words) else { panic!("{words}") };
             assert_eq!((run.to_str(), data.to_str()), (Some("/r"), Some("/d")));
         }
+        assert_eq!(read("use-previous --data /d"), Some(Wish::UsePrevious { data: "/d".into() }));
         assert_eq!((read("check"), read("linger"), read("linger --enable")), (Some(Wish::Check), Some(Wish::Linger { enable: false }), Some(Wish::Linger { enable: true })));
         for wrong in [
             "",
@@ -142,6 +150,7 @@ mod tests {
             "install --data d",
             "install --data /d --run /r",
             "install --data /d x",
+            "use-previous",
             "launch --run /r",
             "launch --run /r --run /r",
             "launch --run /r --data /d --ready x",

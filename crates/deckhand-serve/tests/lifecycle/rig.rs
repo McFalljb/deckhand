@@ -282,7 +282,11 @@ impl Drop for Rig {
 /// The real session holder, built beside this program.
 pub fn holder() -> PathBuf {
     let holder = Path::new(env!("CARGO_BIN_EXE_deckhand-core-serve")).with_file_name("deckhand-core");
-    assert!(holder.is_file(), "build it first: cargo build -p deckhand-holder");
+    // (cargo writes down beside it what it was built from. Nothing builds it anew for these tests alone)
+    let sources = fs::read_to_string(holder.with_extension("d")).unwrap_or_default();
+    let changed = |path: &Path| fs::metadata(path).and_then(|about| about.modified()).ok();
+    let is_old = sources.split_whitespace().skip(1).any(|source| changed(Path::new(source)) > changed(&holder));
+    assert!(!sources.is_empty() && !is_old, "the session holder is missing or older than its sources: cargo build -p deckhand-holder");
     holder
 }
 

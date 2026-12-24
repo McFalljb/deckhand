@@ -153,7 +153,7 @@ mod databases {
         drive::begin();
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("core.db");
-        let (new, mut rows) = syncs(|| Rows::open(&path, "1").unwrap());
+        let (new, (mut rows, _)) = syncs(|| Rows::open(&path, "1").unwrap());
         assert_eq!(new, (5, 5), "once in its life");
         let mut commit = |lasts, bytes: usize| syncs(|| rows.commit([("a", "1", Some(&*"x".repeat(bytes)))], lasts).unwrap()).0;
         // (the first one of a log puts its beginning in order, with a flush)
@@ -166,6 +166,13 @@ mod databases {
         assert_eq!([commit(Lasts::Crash, 33 << 20), commit(Lasts::Crash, 1), commit(Lasts::Crash, 1)], [(0, 0), (3, 0), (0, 0)]);
         assert_eq!(syncs(|| rows.commit([], Lasts::PowerCut).unwrap()).0, (1, 0), "without a change, too");
         assert_eq!(syncs(|| drop(rows)).0, (2, 0));
-        assert_eq!(syncs(|| Rows::open(&path, "1").unwrap()).0, (1, 0));
+        let (again, (mut rows, _)) = syncs(|| Rows::open(&path, "1").unwrap());
+        assert_eq!(again, (1, 0));
+        // after a program that was killed the drive gets the log again, and nobody waits longer for that
+        rows.commit([], Lasts::Crash).unwrap();
+        let _ = drive::with(0, drive::Trouble::Killed, || drop(rows));
+        let (mut rows, _) = Rows::open(&path, "1").unwrap();
+        let mut commit = |lasts| syncs(|| rows.commit([], lasts).unwrap()).0;
+        assert_eq!([commit(Lasts::Crash), commit(Lasts::PowerCut), commit(Lasts::PowerCut)], [(0, 0), (1, 0), (1, 0)]);
     }
 }

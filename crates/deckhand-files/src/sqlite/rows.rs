@@ -13,19 +13,27 @@
 //! - if the file is a copy: each commit also names the file that it is in, by its number and the time when it was made.
 //!
 //! It doesn't see an older text that was written over the file in place while no log was there, nor the store's own file moved
-//! away and back while another one was used, nor a machine that was put back as a whole while it ran. For those somebody else
-//! has to know the last revision: the session holder does.
+//! away and back while another one was used, nor a machine that was put back as a whole while it ran, nor a snapshot of the whole
+//! disk that was put back. On a disk that doesn't know when a file was made it doesn't see a copy that got the number of the one
+//! before it. For those somebody else has to know the last revision: the session holder does.
 //!
 //! **A file and a log that don't belong together are refused.** That is what is left if somebody puts a copy of the file back
-//! beside the log of a program that was killed. SQLite would read it as one, with some rows of each.
+//! beside the log of a program that was killed, or another store's log. SQLite would read it as one, with some rows of each.
+//!
+//! **A drive that couldn't take something says so once** (Linux), and lost it, and the next time it says that all is well. So
+//! after that it is given the whole log once more before anybody waits for it, and before it goes into the file: a power cut on
+//! the way would leave a broken file, and a log with a hole. Whoever opens a store with a log beside it doesn't know what the
+//! drive told the program before it, and does the same.
+//!
+//! SQLite has no checksums in the file. Damage that leaves a text a text isn't seen here.
 
-use super::{OpenError, Schema, beside, open_foreign, open_with, remove};
-use crate::write::{Lasts, rename};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use super::{OpenError, Schema, beside, is_full, open_foreign, open_with, remove, without_links};
+use crate::write::{Lasts, Moved, rename, rename_new};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params};
 use std::{
     fs::File,
     io,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -45,6 +53,7 @@ CREATE TABLE rows (
 -- What the last commit says of the store itself. Each one writes it.
 CREATE TABLE store (
   one      INTEGER PRIMARY KEY CHECK (one = 1),
+  id       TEXT NOT NULL, -- which store this is: a random text, made with it. Its log has it too
   revision INTEGER NOT NULL CHECK (revision >= since),
   since    INTEGER NOT NULL CHECK (since >= 0), -- the revision that was in the file when its log was begun
   start    TEXT NOT NULL, -- the start of the machine in which this was committed
@@ -71,18 +80,21 @@ pub struct Rows {
     start: String,
     file: String,
     may_lack: bool,
-    /// The drive failed to take the log. It may say next time that it has it, and not have all of it.
+    /// The drive may lack some of the log, and say that it has it. Until it was given it again, nobody moves it into the file, a
+    /// close neither.
     is_doubted: bool,
 }
 
 impl Rows {
-    /// Opens the store, and makes it if there is none. `start`: this start of the machine, by a name that no other one has.
+    /// Opens the store, and makes it if there is none, and gives all its rows: each its table, its key and its text, by table and
+    /// key. `start`: this start of the machine, by a name that no other one has.
     ///
-    /// A store that is there is opened on a full disk, too. One that can't be read is refused, and keeps every byte. It never
-    /// counts as none.
-    pub fn open(path: &Path, start: &str) -> Result<Self, OpenError> {
+    /// A store that is there is opened on a full disk, too. One that can't be read as a whole is refused, and keeps every byte,
+    /// its log too. It never counts as none.
+    pub fn open(path: &Path, start: &str) -> Result<(Self, Vec<[String; 3]>), OpenError> {
         let log = beside(path, "-wal");
-        let has_log = length(&log)?.is_some_and(|length| length > 0);
+        let log_length = length(&log)?;
+        let has_log = log_length.is_some_and(|length| length > 0);
         match length(path)? {
             None if !has_log => make(path, start)?,
             // (it gets its name once it is whole. And SQLite would take it for a new one, and delete the log)
@@ -91,19 +103,25 @@ impl Rows {
             Some(_) => drop(File::options().read(true).write(true).open(path)?),
         }
         // (before it is open, and only then: whoever closes the file gives up all locks that this program has on it)
-        let in_file = if has_log { revision_without_log(path) } else { None };
-        let connection = open_with(path, &SCHEMA, Lasts::PowerCut, WAIT, true, || {})?;
+        let in_file = if has_log { without_log(path) } else { None };
+        // (one without a table isn't a new one either)
+        let is_ours = |version| if version == Some(0) { Err(OpenError::Damaged) } else { Ok(()) };
+        let connection = open_with(path, &SCHEMA, Lasts::PowerCut, WAIT, true, is_ours)?;
+        // (what is refused below keeps its log)
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, log_length.is_some())?;
         connection.pragma_update_and_check(None, "wal_autocheckpoint", 0, |_| Ok(()))?;
-        let said = connection.query_row("SELECT revision, since, start, file FROM store", [], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))).optional()?;
-        let Some((revision, since, last_start, last_file)) = said else { return Err(OpenError::Damaged) };
-        if in_file.is_some_and(|in_file| !(since..=revision).contains(&in_file)) {
-            // (as it was found: what is in the log stays there)
-            connection.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        let said = connection
+            .query_row("SELECT id, revision, since, start, file FROM store", [], |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)));
+        let (id, revision, since, last_start, last_file) = said.map_err(unreadable)?;
+        if in_file.is_some_and(|(its, in_file)| its != id || !(since..=revision).contains(&in_file)) {
             return Err(OpenError::NotItsLog);
         }
         let file = name_of(path)?;
         let may_lack = last_start != start || last_file != file;
-        Ok(Self { connection, log, revision, since, start: start.into(), file, may_lack, is_doubted: false })
+        let mut rows = Self { connection, log, revision, since, start: start.into(), file, may_lack, is_doubted: true };
+        let all = rows.load().map_err(unreadable)?;
+        rows.doubt(has_log)?;
+        Ok((rows, all))
     }
 
     /// Whether commits can be missing at its end that somebody has seen.
@@ -116,8 +134,7 @@ impl Rows {
         self.revision as u64 // (its table holds nothing below 0)
     }
 
-    /// Every row: its table, its key and its text, by table and key.
-    pub fn load(&self) -> rusqlite::Result<Vec<[String; 3]>> {
+    fn load(&self) -> rusqlite::Result<Vec<[String; 3]>> {
         let mut rows = self.connection.prepare(r#"SELECT "table", key, row FROM rows"#)?;
         rows.query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?.collect()
     }
@@ -132,12 +149,12 @@ impl Rows {
         self.make_room(lasts)?;
         let done = self.write(changes, if lasts == Lasts::PowerCut { "full" } else { "normal" });
         if done.is_err() {
-            self.is_doubted = true;
+            self.doubt(true)?;
             // If only the drive failed, all of it is in the log, and the next program would take it for done. So another commit
             // is written over it, for which nobody waits. (On a disk that takes nothing at all it can't be, and needn't: then the
             // end of the first one is missing.)
             let _ = self.write([], "off");
-            // (whoever closes it now moves the log into the file, and has to wait for the drive then)
+            // (whoever moves the log into the file has to wait for the drive)
             self.connection.pragma_update(None, "synchronous", "normal")?;
         }
         done
@@ -145,17 +162,48 @@ impl Rows {
 
     fn make_room(&mut self, lasts: Lasts) -> rusqlite::Result<()> {
         let length = self.log_length();
-        let waits = lasts == Lasts::PowerCut;
-        if (waits && self.is_doubted) || length > LOG_MOST_EVER {
-            self.empty_log()?;
-            self.is_doubted = false;
-        } else if waits && length > LOG_MOST {
-            let _ = self.empty_log(); // (it has room for more, and the next one tries again)
+        let (waits, has_to) = (lasts == Lasts::PowerCut, length > LOG_MOST_EVER);
+        if self.is_doubted && (waits || has_to) {
+            self.write_log_again().map_err(as_sqlites)?;
+            // (whatever waits for the drive next hears if that failed)
+            self.doubt(false)?;
+        }
+        if has_to || waits && length > LOG_MOST {
+            match self.empty_log() {
+                // (the log has room for more, and the next one tries again)
+                Err(error) if is_full(&error) && !has_to => {}
+                Err(error) => {
+                    self.doubt(true)?;
+                    return Err(error);
+                }
+                Ok(()) => {}
+            }
         }
         if self.log_length() == 0 {
             self.since = self.revision;
         }
         Ok(())
+    }
+
+    fn doubt(&mut self, is_doubted: bool) -> rusqlite::Result<()> {
+        self.is_doubted = is_doubted;
+        self.connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, is_doubted).map(drop)
+    }
+
+    /// Each byte over itself: whoever is killed meanwhile has changed nothing, and the drive has to take all of it with the next sync.
+    fn write_log_again(&self) -> io::Result<()> {
+        let log = File::options().read(true).write(true).open(&self.log)?;
+        let (mut bytes, mut at) = (vec![0; 1 << 20], 0);
+        loop {
+            let length = log.read_at(&mut bytes, at)?;
+            if length == 0 {
+                return Ok(());
+            }
+            #[cfg(test)]
+            super::drive::gets(&self.log, at, &bytes[..length])?;
+            log.write_all_at(&bytes[..length], at)?;
+            at += length as u64;
+        }
     }
 
     fn log_length(&self) -> u64 {
@@ -192,33 +240,53 @@ impl Rows {
 fn make(path: &Path, start: &str) -> Result<(), OpenError> {
     let new = beside(path, ".new");
     remove(&new)?;
-    let connection = open_with(&new, &SCHEMA, Lasts::PowerCut, WAIT, true, || {})?;
-    connection.execute("INSERT INTO store VALUES (1, 0, 0, ?1, ?2)", [start, &name_of(&new)?])?;
+    let connection = open_with(&new, &SCHEMA, Lasts::PowerCut, WAIT, true, |_| Ok(()))?;
+    connection.execute("INSERT INTO store VALUES (1, lower(hex(randomblob(16))), 0, 0, ?1, ?2)", [start, &name_of(&new)?])?;
     // (an error of this one isn't told by a close)
     connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     connection.close().map_err(|(_, error)| error)?;
     // (whoever opens it now has the disk keep the name)
-    Ok(rename(&new, path)?)
+    match rename_new(&new, path) {
+        Moved::Done => Ok(()),
+        Moved::Failed(error) => Err(error.into()),
+        // a disk that can't: a look, then a rename
+        Moved::Unsupported if length(path)?.is_none() => Ok(rename(&new, path)?),
+        _ => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+    }
 }
 
-/// The revision that is in the file itself, whatever its log says. `None` if it can't be read like that: a power cut can have
-/// broken off what was written into it, and then the log has it whole.
-fn revision_without_log(path: &Path) -> Option<i64> {
-    let connection = open_foreign(&path.canonicalize().ok()?).ok()?;
-    connection.query_row("SELECT revision FROM store", [], |row| row.get(0)).ok()
+/// Which store it is and its revision, as the file itself says, whatever its log does. `None` if it can't be read like that: a power
+/// cut can have broken off what was written into it, and then the log has it whole.
+fn without_log(path: &Path) -> Option<(String, i64)> {
+    let connection = open_foreign(&without_links(path).ok()?).ok()?;
+    connection.query_row("SELECT id, revision FROM store", [], |row| Ok((row.get(0)?, row.get(1)?))).ok()
+}
+
+fn as_sqlites(error: io::Error) -> rusqlite::Error {
+    let code = if error.kind() == io::ErrorKind::StorageFull { ffi::SQLITE_FULL } else { ffi::SQLITE_IOERR_WRITE };
+    rusqlite::Error::SqliteFailure(ffi::Error::new(code), Some(error.to_string()))
+}
+
+/// SQLite finds nothing wrong with a text that is none, or with a table that isn't there. But nobody wrote it like that.
+fn unreadable(error: rusqlite::Error) -> OpenError {
+    match error.sqlite_error_code() {
+        None | Some(ErrorCode::Unknown) => OpenError::Damaged,
+        Some(_) => error.into(),
+    }
 }
 
 /// Which file is at this path: another one has another number, or was made at another time.
 fn name_of(path: &Path) -> io::Result<String> {
-    let about = path.metadata()?;
+    let about = path.symlink_metadata()?;
     // (not every disk knows when)
     let made = about.created().ok().and_then(|made| made.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
     Ok(format!("{} {}", about.ino(), made.as_nanos()))
 }
 
-/// `None`: there is no such file.
+/// `None`: there is nothing. A link is an error: somebody made it, and where it leads may only be missing just now.
 fn length(path: &Path) -> io::Result<Option<u64>> {
-    match path.metadata() {
+    match path.symlink_metadata() {
+        Ok(about) if about.is_symlink() => Err(io::Error::other("there is a link in its place, which Deckhand never follows")),
         Ok(about) => Ok(Some(about.len())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),

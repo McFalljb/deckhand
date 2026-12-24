@@ -1,11 +1,14 @@
 use std::{fs, os::fd::AsFd, os::unix::fs::symlink, path::Path, sync::mpsc, time::Instant};
 
+use deckhand_holder_wire::launch::{Confinement, Role};
 use deckhand_os::{
     poll::{self, Want},
+    process::{Life, born, life, signal_group},
     wake::{self, Wakes},
 };
 use deckhand_protocol::command::files::{DiskHas, DiskHasNothing, OnDisk};
 use deckhand_protocol::text::Sha256;
+use rustix::process::Pid;
 use sha2::{Digest, Sha256 as Hash};
 
 use super::*;
@@ -227,7 +230,7 @@ fn nothing_is_written_once_the_core_has_ended() {
     workers.start(
         slot(Pool::Files, 0, 1),
         job(move |_| {
-            let _writes = Writes::begin(&shared).unwrap();
+            let _busy = Busy::begin(&shared).unwrap();
             writes.send(()).unwrap();
             may_go_on.recv().unwrap();
             says(())
@@ -257,4 +260,46 @@ fn nothing_is_written_once_the_core_has_ended() {
     go_on.send(()).unwrap();
     assert!(workers.end(LONG), "and now all are through");
     assert!(ends(&workers, &wakes, 1)[0].1.is_ok(), "what was done is told");
+}
+
+/// Whoever quits Deckhand while an agent is asked for its version leaves nobody behind, and nobody is asked after that.
+#[test]
+fn no_program_that_looks_outlives_the_core() {
+    /// For a test that fails. (The program ends by itself, too.)
+    struct Left(Pid, u64);
+    impl Drop for Left {
+        fn drop(&mut self) {
+            if life(self.0, self.1) == Life::Runs {
+                let _ = signal_group(self.0, libc::SIGKILL);
+            }
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let (workers, wakes) = workers(home.path());
+    let file = home.path().join("runs");
+    let script = format!("trap '' TERM; echo $$ > '{0}.new'; mv '{0}.new' '{0}'; i=0; while [ $i -lt 2000 ]; do i=$((i+1)); sleep 0.01; done", file.display());
+    let argv = ["/bin/sh", "-c", &script].map(String::from).to_vec();
+    let env = vec!["PATH=/usr/bin:/bin:/run/current-system/sw/bin".into()];
+    let launch = Arc::new(Launch { argv, env, cwd: "/".into(), label: String::new(), role: Role::Stdio, confinement: Confinement });
+    // (only the core's `launch` makes a `Look`, so this begins at what a worker does with one)
+    let (shared, slot, looks) = (workers.0.clone(), slot(Pool::Programs, 0, 0), launch.clone());
+    let does = move |_: &mut dyn Outside| {
+        let cancelled = shared.state().running[&slot].clone();
+        Worker { shared, cancelled, credentials: OnceCell::new() }.run(&looks).map(|looked| Box::new(looked) as _)
+    };
+    workers.start(slot, job(does));
+    let begun = Instant::now();
+    while !file.exists() {
+        assert!(begun.elapsed() < LONG);
+        thread::yield_now();
+    }
+    let pid = Pid::from_raw(fs::read_to_string(&file).unwrap().trim().parse().unwrap()).unwrap();
+    let left = Left(pid, born(pid).unwrap());
+    assert!(workers.end(LONG));
+    assert!(life(left.0, left.1) == Life::Ended, "the core is gone, and it still runs");
+    assert_eq!(code(&ends(&workers, &wakes, 1)[0].1), Some(ErrorCode::Cancelled));
+    // one that comes to it later
+    fs::remove_file(&file).unwrap();
+    let late = Worker { shared: workers.0.clone(), cancelled: Arc::default(), credentials: OnceCell::new() }.run(&launch);
+    assert!(late.is_err_and(|why| why.code() == ErrorCode::Cancelled) && !file.exists());
 }

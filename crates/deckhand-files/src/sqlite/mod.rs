@@ -110,28 +110,39 @@ pub fn is_full(error: &rusqlite::Error) -> bool {
 ///
 /// A store that has to survive a power cut isn't opened on a disk that can't promise that.
 pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Result<Connection, OpenError> {
-    open_with(path, schema, lasts, wait, false, |_| Ok(()))
-}
-
-/// `alone`: nobody else can open it meanwhile, not even to read. Then the log's index is in memory instead of in a file beside
-/// it, and a database that is there can be opened on a full disk. `looked` gets
-/// what [`look`] says, and can refuse it, too: nothing was changed yet.
-fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, alone: bool, looked: impl FnOnce(Option<usize>) -> Result<(), OpenError>) -> Result<Connection, OpenError> {
     let path = without_links(path)?;
     match File::options().write(true).create_new(true).mode(0o600).open(&path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
         _ => {}
     }
-    looked(look(&path, schema)?)?;
-    let mut connection = Connection::open_with_flags(&path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
+    look(&path, schema)?;
+    begin(connect(&path, schema, wait, false)?, &path, schema, lasts)
+}
+
+/// Opens what is there, if it is this database. **It changes nothing, and nor does closing this again,** until [`begin`].
+///
+/// `alone`: from its first read on nobody else can open it, not even to read. Then the log's index is in memory instead of in a
+/// file beside it, and a database that is there can be opened on a full disk.
+fn connect(path: &Path, schema: &Schema, wait: Duration, alone: bool) -> Result<Connection, OpenError> {
+    if has_journal_with_pages(path)? {
+        return Err(OpenError::Another);
+    }
+    // The last one to close moves the log into the file. Whoever is alone has only the log that is there now, and if there is
+    // none, the empty one that comes with the first read goes again. Anybody else may have written one meanwhile, and be gone
+    let keeps_log = !alone || beside(path, "-wal").exists();
+    let connection = Connection::open_with_flags(path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, keeps_log)?;
     set_wait(&connection, wait)?;
     if alone {
-        be_alone(&connection)?;
+        connection.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))?;
     }
-    // (while it may still be refused: whoever had it open may be gone by now, and the last one to close moves the log)
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     check(&connection, schema)?;
+    Ok(connection)
+}
+
+/// From here on it is written to.
+fn begin(mut connection: Connection, path: &Path, schema: &Schema, lasts: Lasts) -> Result<Connection, OpenError> {
     connection.pragma_update_and_check(None, "journal_mode", "wal", |row| {
         let mode: String = row.get(0)?;
         if mode == "wal" { Ok(()) } else { Err(rusqlite::Error::InvalidQuery) }
@@ -141,7 +152,7 @@ fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, alone: 
     bring_up_to_date(&mut connection, schema)?;
     if is_full {
         // once for all of the above: a step that a power cut takes is taken again. After it each commit waits
-        sync_folder(folder_of(&path), Sync::Kept)?;
+        sync_folder(folder_of(path), Sync::Kept)?;
     }
     connection.pragma_update(None, "fullfsync", is_full)?;
     connection.pragma_update(None, "checkpoint_fullfsync", is_full)?;
@@ -149,29 +160,13 @@ fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, alone: 
     Ok(connection)
 }
 
-/// The version of the tables that are there, or why it isn't this database. It changes nothing. `None` if another
-/// connection has it open.
+/// The version of the tables that are there, or why it isn't this database. `None` if another connection has it open. (Alone,
+/// since a usual connection would write an index for a log that another program left.)
 fn look(path: &Path, schema: &Schema) -> Result<Option<usize>, OpenError> {
-    if has_journal_with_pages(path)? {
-        return Err(OpenError::Another);
-    }
-    // A usual connection would write an index for a log that another program left, and move it into the file when it
-    // closes
-    let connection = Connection::open_with_flags(path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
-    guard(&connection)?;
-    // (a log that this connection makes goes with it)
-    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, beside(path, "-wal").exists())?;
-    set_wait(&connection, Duration::ZERO)?;
-    be_alone(&connection)?;
-    match check(&connection, schema) {
+    match connect(path, schema, Duration::ZERO, true) {
         Err(OpenError::Sql(error)) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
-        version => version.map(Some),
+        connection => check(&connection?, schema).map(Some),
     }
-}
-
-/// From its first read on nobody else can open it. Whoever is alone with a log has its index in memory.
-fn be_alone(connection: &Connection) -> rusqlite::Result<()> {
-    connection.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))
 }
 
 /// Whether there is a journal that SQLite would write back into the file. Deckhand's own databases have a log
@@ -183,8 +178,9 @@ fn has_journal_with_pages(path: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         file => file?.take(20).read_to_end(&mut head)?,
     };
-    // the first byte says whether it counts, and the last four how many pages the file had
-    Ok(head.first().is_some_and(|byte| *byte != 0) && !(head.starts_with(&MAGIC) && head[16..] == [0; 4]))
+    // the first byte says whether it counts, and the last four how many pages the file had. (One that ends before that doesn't
+    // say that there were none)
+    Ok(head.first().is_some_and(|byte| *byte != 0) && !(head.starts_with(&MAGIC) && head.get(16..) == Some(&[0; 4])))
 }
 
 fn beside(path: &Path, end: &str) -> PathBuf {
@@ -341,11 +337,8 @@ mod tests {
         let files = || ["", "-wal", "-journal"].map(|end| std::fs::read(beside(&path, end)).ok());
         let before = files();
         assert!(before[1].as_ref().is_some_and(|log| !log.is_empty()) && look(&path, &OLD).unwrap().is_none());
-        let it_ends = |_| {
-            drop(other);
-            Ok(())
-        };
-        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, false, it_ends), Err(OpenError::Newer)));
+        drop(other);
+        assert!(matches!(connect(&path, &OLD, Duration::ZERO, false), Err(OpenError::Newer)));
         assert!(files() == before);
     }
 }

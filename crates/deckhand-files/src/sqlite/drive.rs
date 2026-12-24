@@ -216,7 +216,9 @@ unsafe extern "C" fn sync(file: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
         let trouble = drive.step();
         let kept = drive.files.entry(path).or_default();
         if trouble == Some(Trouble::LostOnce) {
-            kept.since.clear();
+            // (the file that has this name now. That another one had it before, and was removed, is no part of it)
+            let own = kept.since.iter().rposition(|step| matches!(step, Step::Removed)).map_or(0, |at| at + 1);
+            kept.since.truncate(own);
             drive.trouble = Some((usize::MAX, Trouble::LostOnce, true));
         }
         if trouble.is_some_and(|trouble| trouble != Trouble::Full) {

@@ -172,6 +172,32 @@ fn the_processor_time_of_a_group() {
     }
 }
 
+/// Each has a child and ends. So whoever goes through the list meanwhile can find that one gone, and the child wasn't there yet.
+#[test]
+fn a_group_lives_on_while_one_of_it_follows_the_other() {
+    let (_guard, mut child) = start(Command::new("/bin/sh").args(["-c", "exec 3<&0; next() { { echo; read x <&3 && next; } & }; next"]));
+    let (group, start) = (pid(&child), Instant::now());
+    let (mut says, mut hears) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    hears.read_exact(&mut [0]).unwrap();
+    while life(group, 0) != Life::Ended {
+        assert!(start.elapsed() < SOON.unwrap());
+    }
+    // (the first one waits to be reaped, so there is always somebody who has ended)
+    for round in 0..100 {
+        says.write_all(b"\n").unwrap();
+        let mut is_up = false;
+        while !is_up {
+            assert_ne!(group_life(group), Life::Ended, "round {round}");
+            is_up = !poll::wait(&[poll::Want { name: (), fd: hears.as_fd(), read: true, write: false }], Some(Duration::ZERO)).unwrap().is_empty();
+        }
+        hears.read_exact(&mut [0]).unwrap();
+    }
+    drop(says);
+    while group_life(group) != Life::Ended {
+        assert!(start.elapsed() < SOON.unwrap());
+    }
+}
+
 /// Nobody has asked yet how it ended, so it keeps its number, its group and, on Linux, the time it used.
 #[test]
 fn who_has_ended_uses_no_processor_time() {

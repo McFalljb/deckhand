@@ -45,13 +45,7 @@ pub fn look(launch: &Launch, stop: &AtomicBool) -> Result<Looked, Refusal> {
 pub fn end(program: ProcessId) -> Result<(), Refusal> {
     // (one whose beginning isn't known could be any later one)
     let pid = i32::try_from(program.pid).ok().and_then(Pid::from_raw).filter(|_| program.started != 0).ok_or_else(not_known)?;
-    let group = getpgid(Some(pid));
-    match life(pid, program.started) {
-        Life::Ended => Ok(()),
-        Life::Unknown => Err(not_known()),
-        // (it still runs, so that was its own group)
-        Life::Runs => end_it(&It { pid, born: program.started, has_group: group.map_err(|_| not_known())? == pid }, [ASKED, KILLED]),
-    }
+    end_it(&It { pid, born: program.started, group: getpgid(Some(pid)).ok() }, [ASKED, KILLED])
 }
 fn not_known() -> Refusal {
     Refusal::new(ErrorCode::Busy, "Nobody can tell whether the program still runs.")
@@ -59,11 +53,20 @@ fn not_known() -> Refusal {
 
 /// Something that can be ended.
 trait Ends {
+    /// Of the program alone.
+    fn own_life(&self) -> Life;
+    /// Of all that is to be gone.
     fn life(&self) -> Life;
     /// It can fail, and then `life` says how it stands.
     fn gets(&self, signal: i32);
 }
 fn end_it(it: &impl Ends, [asked, killed]: [Duration; 2]) -> Result<(), Refusal> {
+    match it.own_life() {
+        // (and whose group that is now, nobody knows)
+        Life::Ended => return Ok(()),
+        Life::Unknown => return Err(not_known()),
+        Life::Runs => {}
+    }
     for (signal, within) in [(libc::SIGTERM, asked), (libc::SIGKILL, killed)] {
         // (one that can't be looked at may be somebody else's)
         if it.life() == Life::Runs {
@@ -85,19 +88,34 @@ fn end_it(it: &impl Ends, [asked, killed]: [Duration; 2]) -> Result<(), Refusal>
 struct It {
     pid: Pid,
     born: u64,
-    /// It leads one of its own. In somebody else's, only it is meant.
-    has_group: bool,
+    /// Which one it was in before the first look. `None`: that can't be told.
+    group: Option<Pid>,
+}
+impl It {
+    /// In somebody else's group only it is meant.
+    fn has_group(&self) -> bool {
+        self.group == Some(self.pid)
+    }
 }
 impl Ends for It {
-    fn life(&self) -> Life {
+    fn own_life(&self) -> Life {
         match life(self.pid, self.born) {
-            // (nobody gets its number while somebody is in its group. So if another one has it, nobody is)
-            Life::Ended if self.has_group && born(self.pid).is_none_or(|born| born == self.born) => group_life(self.pid),
+            Life::Runs if self.group.is_none() => Life::Unknown,
             its => its,
         }
     }
+    fn life(&self) -> Life {
+        let its = life(self.pid, self.born);
+        if its != Life::Ended || !self.has_group() {
+            return its;
+        }
+        let all = group_life(self.pid);
+        // (nobody gets its number while somebody is in its group. So if another one has it by now, nobody of its own is left, and
+        // what was seen is the other one's)
+        if born(self.pid).is_some_and(|born| born != self.born) { Life::Ended } else { all }
+    }
     fn gets(&self, number: i32) {
-        let _ = if self.has_group { signal_group(self.pid, number) } else { signal(self.pid, number) };
+        let _ = if self.has_group() { signal_group(self.pid, number) } else { signal(self.pid, number) };
     }
 }
 

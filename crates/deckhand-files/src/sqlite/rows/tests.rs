@@ -8,14 +8,14 @@ use std::{collections::BTreeMap, fs};
 
 fn open(path: &Path, start: &str) -> Result<Rows, OpenError> {
     let (rows, all) = Rows::open(path, start)?;
-    assert!(all == rows.load().unwrap());
+    assert!(all == Rows::load(&rows.connection).unwrap());
     Ok(rows)
 }
 
 type Map = BTreeMap<(String, String), String>;
 
 fn map(rows: &Rows) -> Map {
-    rows.load().unwrap().into_iter().map(|[table, key, row]| ((table, key), row)).collect()
+    Rows::load(&rows.connection).unwrap().into_iter().map(|[table, key, row]| ((table, key), row)).collect()
 }
 
 /// One of a few keys, and how long its text is, if it gets one.
@@ -35,9 +35,31 @@ enum Then {
     PowerCut(u64),
 }
 
+const TROUBLES: [Trouble; 4] = [Trouble::Killed, Trouble::Full, Trouble::NoSync, Trouble::LostOnce];
+
+/// Every trouble at every step of a commit that waits and of one that doesn't, and then the power goes. And what chance has found.
+fn on_purpose() -> Vec<Vec<Then>> {
+    let one = |trouble, waits, at| {
+        let changes = |key| vec![(key, Some(3000))];
+        vec![Then::Commit(changes(0), false), Then::Troubled(changes(1), waits, at, trouble), Then::PowerCut(at as u64)]
+    };
+    let mut all: Vec<_> = TROUBLES.iter().flat_map(|trouble| [false, true].into_iter().flat_map(move |waits| (0..16).map(move |at| one(*trouble, waits, at)))).collect();
+    // (a log that was removed, and the drive loses some of the next one)
+    all.extend((0..32).map(|seed| {
+        vec![
+            Then::Commit(vec![], false),
+            Then::Commit(vec![], true),
+            Then::Ends { killed: false },
+            Then::Troubled(vec![], false, 0, Trouble::NoSync),
+            Then::Troubled(vec![(0, Some(6630))], true, 0, Trouble::LostOnce),
+            Then::PowerCut(seed),
+        ]
+    }));
+    all
+}
 fn histories() -> impl Strategy<Value = Vec<Then>> {
     let changes = || prop::collection::vec((0..12_u8, prop::option::weighted(0.8, 0..9000_u16)), 0..6);
-    let trouble = prop::sample::select(vec![Trouble::Killed, Trouble::Full, Trouble::NoSync, Trouble::LostOnce]);
+    let trouble = prop::sample::select(TROUBLES.to_vec());
     let then = prop_oneof![
         6 => (changes(), any::<bool>()).prop_map(|(changes, waits)| Then::Commit(changes, waits)),
         4 => (changes(), any::<bool>(), 0..16_usize, trouble).prop_map(|(changes, waits, at, trouble)| Then::Troubled(changes, waits, at, trouble)),
@@ -67,7 +89,7 @@ impl Told {
     fn new(folder: &Path) -> Self {
         let path = folder.join("core.db");
         let rows = open(&path, "0").unwrap();
-        assert!(!rows.may_lack() && rows.load().unwrap().is_empty());
+        assert!(!rows.may_lack() && map(&rows).is_empty());
         drive::settle(folder);
         Self { path, start: 0, after: [(rows.revision(), Map::new())].into(), rows: Some(rows), met: BTreeMap::new() }
     }
@@ -215,21 +237,24 @@ fn commit(rows: &mut Rows, changes: &Changes, waits: bool) -> rusqlite::Result<u
 #[test]
 fn what_was_said_to_last_does_through_200_histories() {
     drive::begin();
-    let met = std::cell::RefCell::new(BTreeMap::<_, usize>::new());
-    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() });
-    let ran = runner.run(&histories(), |history| {
+    let goes_through = |history: &[Then]| {
         let folder = tempfile::tempdir().unwrap();
         let mut told = Told::new(&folder.path().canonicalize().unwrap());
         history.iter().for_each(|then| told.does(then));
-        told.met.iter().for_each(|(what, times)| *met.borrow_mut().entry(*what).or_default() += times);
+        told.met
+    };
+    // (chance has another seed each time, and can miss what is rare: so what has to be met is met here)
+    let mut met = BTreeMap::<_, usize>::new();
+    on_purpose().iter().flat_map(|history| goes_through(history)).for_each(|(what, times)| *met.entry(what).or_default() += times);
+    for what in ["done, then killed", "killed, and there", "killed, and not there", "done all the same", "refused", "a power cut that took something", "a power cut that took nothing"] {
+        assert!(met.contains_key(what), "{what} was never tried: {met:?}");
+    }
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() });
+    let ran = runner.run(&histories(), |history| {
+        goes_through(&history);
         Ok(())
     });
     ran.unwrap_or_else(|why| panic!("{why}"));
-    let met = met.into_inner();
-    println!("{met:?}");
-    for what in ["done, then killed", "killed, and there", "killed, and not there", "done all the same", "refused", "a power cut that took something", "a power cut that took nothing"] {
-        assert!(met.get(what).is_some_and(|times| *times > 5), "{what} was hardly ever tried: {met:?}");
-    }
 }
 
 /// The one that SQLite's own ways don't have: nothing is changed, and all that was committed before has to be on the drive.
@@ -448,8 +473,17 @@ fn a_file_beside_the_log_of_another_one_is_refused() {
     }
     // both of them are a whole store, and an older one
     copy("second.db", "core.db");
-    let rows = open(&path, "1").unwrap();
-    assert_eq!(said(&rows).as_deref(), Some("third"));
+    assert_eq!(said(&open(&path, "1").unwrap()).as_deref(), Some("third"));
+    // SQLite's own copy says the same of itself, and has its rows on other pages: with the log it would be some of each
+    Connection::open(&path).unwrap().execute("VACUUM INTO ?1", [at("vacuumed.db").to_str()]).unwrap();
+    copy("vacuumed.db", "core.db");
+    copy("third.db-wal", "core.db-wal");
+    let before = [fs::read(&path).unwrap(), fs::read(at("core.db-wal")).unwrap()];
+    let why = open(&path, "1").unwrap_err();
+    assert!(matches!(why, OpenError::NotItsLog), "{why}");
+    assert!([fs::read(&path).unwrap(), fs::read(at("core.db-wal")).unwrap()] == before);
+    fs::remove_file(at("core.db-wal")).unwrap();
+    assert_eq!(said(&open(&path, "1").unwrap()).as_deref(), Some("third"));
 }
 
 /// Nothing of it is written over, and nobody begins with an empty one in its place.
@@ -472,7 +506,7 @@ fn what_cant_be_read_is_an_error_and_stays() {
             }
         }
         let why = open(&path, "1").unwrap_err();
-        assert_eq!((fs::read(&path).ok().as_deref(), fs::read(beside(&path, "-wal")).ok().as_deref()), (file, log), "{why}");
+        assert!((fs::read(&path).ok().as_deref(), fs::read(beside(&path, "-wal")).ok().as_deref()) == (file, log), "it was changed: {why}");
         why.to_string()
     };
     let (damaged, another, newer) = ("the database is damaged", "this is another database", "a newer version of Deckhand has written this database");
@@ -493,6 +527,7 @@ fn what_cant_be_read_is_an_error_and_stays() {
     assert_eq!(refused(Some(&with("PRAGMA application_id = 7")), None), another);
     assert_eq!(refused(Some(&with("PRAGMA user_version = 2")), None), newer);
     assert_eq!(refused(Some(&with("DELETE FROM store")), None), damaged, "it says nothing of itself");
+    assert_eq!(refused(Some(&with("PRAGMA journal_mode = delete; DELETE FROM store")), None), damaged, "nor does one that has no log");
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     assert!(open(&path, "1").is_err());
@@ -521,18 +556,29 @@ fn a_damaged_store_is_refused_or_right_and_stays_as_it_is() {
     without.connection.execute_batch("DELETE FROM store").unwrap();
     let _ = drive::with(0, Trouble::Killed, || drop(without));
     let without = [fs::read(&path).unwrap(), fs::read(&log).unwrap()];
+    // SQLite's own copy, which has no log until somebody asks for one
+    let (other, copy) = (folder.path().join("other.db"), folder.path().join("copy.db"));
+    fs::write(&other, &good[0]).unwrap();
+    fs::write(beside(&other, "-wal"), &good[1]).unwrap();
+    Connection::open(&other).unwrap().execute("VACUUM INTO ?1", [copy.to_str()]).unwrap();
+    fs::remove_file(&other).unwrap();
+    let copied = [fs::read(&copy).unwrap(), vec![]];
+    Connection::open(&copy).unwrap().execute("DELETE FROM store", []).unwrap();
+    let copied_without = [fs::read(&copy).unwrap(), vec![]];
     let cut = |to: usize| [good[0][..to].to_vec(), good[1].clone()];
-    let broken = |page: usize| {
-        let mut file = good[0].clone();
+    let broken = |of: &[Vec<u8>; 2], page: usize| {
+        let [mut file, log] = of.clone();
         file[page * 4096..(page + 1) * 4096].fill(0xff); // (which is in no text)
-        [file, good[1].clone()]
+        [file, log]
     };
     let pages = good[0].len() / 4096;
-    let mut all: Vec<_> = (0..pages).map(|page| (format!("page {page} is broken"), broken(page))).collect();
+    let mut all: Vec<_> = (0..pages).map(|page| (format!("page {page} is broken"), broken(&good, page))).collect();
+    all.extend((0..copied[0].len() / 4096).map(|page| (format!("page {page} of a copy is broken"), broken(&copied, page))));
     all.extend([100, 4096, good[0].len() / 8192 * 4096].map(|to| (format!("cut to {to} bytes"), cut(to))));
     all.push(("it says nothing of itself".into(), without));
+    all.push(("nor does the copy".into(), copied_without));
+    all.push(("a copy".into(), copied));
     // (somebody's empty database)
-    let other = folder.path().join("other.db");
     Connection::open(&other).unwrap().execute_batch("PRAGMA journal_mode = wal; CREATE TABLE a (n); DROP TABLE a").unwrap();
     all.push(("it has no tables".into(), [fs::read(&other).unwrap(), vec![]]));
     let mut refused = 0;
@@ -569,6 +615,7 @@ fn a_link_is_no_store() {
         fs::remove_file(&at).unwrap();
     }
     // and whatever comes there while a new one is made, stays
+    let path = without_links(&path).unwrap();
     fs::write(&path, "somebody else's").unwrap();
     assert!(make(&path, "1").is_err() && fs::read(&path).unwrap() == b"somebody else's");
 }

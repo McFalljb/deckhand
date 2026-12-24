@@ -27,13 +27,13 @@
 //!
 //! SQLite has no checksums in the file. Damage that leaves a text a text isn't seen here.
 
-use super::{OpenError, Schema, beside, is_full, open_foreign, open_with, remove, without_links};
+use super::{OpenError, Schema, begin, beside, connect, is_full, open_foreign, remove, without_links};
 use crate::write::{Lasts, Moved, rename, rename_new};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params};
 use std::{
     fs::File,
     io,
-    os::unix::fs::{FileExt, MetadataExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -90,36 +90,46 @@ impl Rows {
     /// key. `start`: this start of the machine, by a name that no other one has.
     ///
     /// A store that is there is opened on a full disk, too. One that can't be read as a whole is refused, and keeps every byte,
-    /// its log too. It never counts as none.
+    /// its log too. It never counts as none. So all of it is read before the first byte is written.
+    ///
+    /// **Whoever calls this has the folder to itself.** Two that open an empty one at once would make their stores in the same
+    /// place, and one of them could give its name to what the other has only begun. The core has the lock on its folder before
+    /// it opens anything there, so nothing here looks out for that.
     pub fn open(path: &Path, start: &str) -> Result<(Self, Vec<[String; 3]>), OpenError> {
+        let path = &without_links(path)?;
         let log = beside(path, "-wal");
-        let log_length = length(&log)?;
-        let has_log = log_length.is_some_and(|length| length > 0);
+        let has_log = length(&log)?.is_some_and(|length| length > 0);
         match length(path)? {
             None if !has_log => make(path, start)?,
             // (it gets its name once it is whole. And SQLite would take it for a new one, and delete the log)
             None | Some(0) => return Err(OpenError::Damaged),
             // (SQLite would open one that can't be written to only to read it, and then say that the disk is broken)
-            Some(_) => drop(File::options().read(true).write(true).open(path)?),
+            Some(_) => {
+                let (file, mut kind) = (File::options().read(true).write(true).open(path)?, [0; 2]);
+                file.read_at(&mut kind, 18)?;
+                // SQLite's format says here whether it has a log. One that says no is a copy that SQLite made (`VACUUM INTO`): it
+                // says the same of itself, but its rows are on other pages, and SQLite would read some of each
+                if has_log && kind == [1, 1] {
+                    return Err(OpenError::NotItsLog);
+                }
+            }
         }
         // (before it is open, and only then: whoever closes the file gives up all locks that this program has on it)
         let in_file = if has_log { without_log(path) } else { None };
+        let connection = connect(path, &SCHEMA, WAIT, true)?;
         // (one without a table isn't a new one either)
-        let is_ours = |version| if version == Some(0) { Err(OpenError::Damaged) } else { Ok(()) };
-        let connection = open_with(path, &SCHEMA, Lasts::PowerCut, WAIT, true, is_ours)?;
-        // (what is refused below keeps its log)
-        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, log_length.is_some())?;
-        connection.pragma_update_and_check(None, "wal_autocheckpoint", 0, |_| Ok(()))?;
         let said = connection
             .query_row("SELECT id, revision, since, start, file FROM store", [], |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)));
         let (id, revision, since, last_start, last_file) = said.map_err(unreadable)?;
         if in_file.is_some_and(|(its, in_file)| its != id || !(since..=revision).contains(&in_file)) {
             return Err(OpenError::NotItsLog);
         }
+        let all = Self::load(&connection).map_err(unreadable)?;
         let file = name_of(path)?;
         let may_lack = last_start != start || last_file != file;
+        connection.pragma_update_and_check(None, "wal_autocheckpoint", 0, |_| Ok(()))?;
+        let connection = begin(connection, path, &SCHEMA, Lasts::PowerCut)?;
         let mut rows = Self { connection, log, revision, since, start: start.into(), file, may_lack, is_doubted: true };
-        let all = rows.load().map_err(unreadable)?;
         rows.doubt(has_log)?;
         Ok((rows, all))
     }
@@ -134,8 +144,8 @@ impl Rows {
         self.revision as u64 // (its table holds nothing below 0)
     }
 
-    fn load(&self) -> rusqlite::Result<Vec<[String; 3]>> {
-        let mut rows = self.connection.prepare(r#"SELECT "table", key, row FROM rows"#)?;
+    fn load(connection: &Connection) -> rusqlite::Result<Vec<[String; 3]>> {
+        let mut rows = connection.prepare(r#"SELECT "table", key, row FROM rows"#)?;
         rows.query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?.collect()
     }
 
@@ -240,7 +250,8 @@ impl Rows {
 fn make(path: &Path, start: &str) -> Result<(), OpenError> {
     let new = beside(path, ".new");
     remove(&new)?;
-    let connection = open_with(&new, &SCHEMA, Lasts::PowerCut, WAIT, true, |_| Ok(()))?;
+    File::options().write(true).create_new(true).mode(0o600).open(&new)?;
+    let connection = begin(connect(&new, &SCHEMA, WAIT, true)?, &new, &SCHEMA, Lasts::PowerCut)?;
     connection.execute("INSERT INTO store VALUES (1, lower(hex(randomblob(16))), 0, 0, ?1, ?2)", [start, &name_of(&new)?])?;
     // (an error of this one isn't told by a close)
     connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
@@ -258,7 +269,7 @@ fn make(path: &Path, start: &str) -> Result<(), OpenError> {
 /// Which store it is and its revision, as the file itself says, whatever its log does. `None` if it can't be read like that: a power
 /// cut can have broken off what was written into it, and then the log has it whole.
 fn without_log(path: &Path) -> Option<(String, i64)> {
-    let connection = open_foreign(&without_links(path).ok()?).ok()?;
+    let connection = open_foreign(path).ok()?;
     connection.query_row("SELECT id, revision FROM store", [], |row| Ok((row.get(0)?, row.get(1)?))).ok()
 }
 

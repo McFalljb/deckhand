@@ -131,12 +131,12 @@ impl Client {
         }
     }
 
-    /// From now on `next_event` gives these. Whoever listens anew says which place it knows (`since`), to be given what came
-    /// after it.
+    /// Once this returns, `next_event` gives what happens from then on. Whoever listens anew says which place it knows
+    /// (`since`), to be given what came after it.
     pub fn listen(&mut self, to: EventsSubscribe, until: Instant) -> Result<(), Why> {
         self.ready(until)?;
         self.events.ask(to.clone());
-        self.send(&[&write(&ClientMessage::EventsSubscribe(to))], until)
+        self.tell(&ClientMessage::EventsSubscribe(to), until)
     }
     /// The next one. `None`: the time is up.
     pub fn next_event(&mut self, until: Instant) -> Result<Option<Heard>, Why> {
@@ -169,12 +169,15 @@ impl Client {
         self.step(until)
     }
 
-    /// The agent was shown all news up to this one (`wait`). When this returns, the core has heard that. It can be said again.
+    /// The agent was shown all news up to this one (`wait`). Once this returns, the core knows.
     pub fn news_seen(&mut self, seq: Count, until: Instant) -> Result<(), Why> {
         self.ready(until)?;
+        self.tell(&ClientMessage::NewsSeen(NewsSeen { seq }), until)
+    }
+    /// Says something that has no answer, and waits until the core has heard it. After an error it can be said again.
+    fn tell(&mut self, message: &ClientMessage, until: Instant) -> Result<(), Why> {
         self.pings.0 += 1;
-        let (seen, ping) = (write(&ClientMessage::NewsSeen(NewsSeen { seq })), write(&ClientMessage::Ping(Ping { n: self.pings.0.into() })));
-        self.send(&[&seen, &ping], until)?;
+        self.send(&[&write(message), &write(&ClientMessage::Ping(Ping { n: self.pings.0.into() }))], until)?;
         while self.pings.1 != self.pings.0 {
             self.step(until)?;
         }

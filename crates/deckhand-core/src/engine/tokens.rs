@@ -59,6 +59,10 @@ impl Good {
             Self::Inside(programs) => programs.iter().any(|it| line.is_none_or(|line| line.contains(it)) && io.runs(*it)),
         }
     }
+    /// Every program that it was made for has ended. (One that was never bound waits for its own.)
+    fn is_over(&self, io: &dyn Io) -> bool {
+        matches!(self, Self::While(programs) | Self::Inside(programs) if !programs.is_empty()) && !self.is_now(io, None)
+    }
     fn programs(&mut self) -> Option<&mut Vec<ProcessId>> {
         match self {
             Self::Anywhere => None,
@@ -100,6 +104,13 @@ pub fn take_back(cx: &mut Cx<'_>, token: &Sha256) {
         end_links(cx, &[*token]);
     }
 }
+/// Somebody comes with this one. If its program has ended, it is taken back, whoever they are.
+pub(super) fn look_after(cx: &mut Cx<'_>, secret: &Secret) {
+    let token = hash(secret);
+    if cx.model.engine.tokens.get(&token).is_some_and(|token| token.good.is_over(&*cx.io)) {
+        take_back(cx, &token);
+    }
+}
 fn end_links(cx: &mut Cx<'_>, gone: &[Sha256]) {
     let links: Vec<_> = cx.model.engine.links.iter().filter(|(_, link)| link.token.is_some_and(|token| gone.contains(&token))).map(|(id, _)| *id).collect();
     links.into_iter().for_each(|link| cx.drop_link(link));
@@ -108,7 +119,7 @@ fn end_links(cx: &mut Cx<'_>, gone: &[Sha256]) {
 /// program may just have been started: whoever started it finds out.
 pub(super) fn sort_out(cx: &mut Cx<'_>) {
     let io = &*cx.io;
-    cx.model.engine.tokens.remove_each(|_, token| matches!(&token.good, Good::While(programs) | Good::Inside(programs) if !programs.is_empty()) && !token.good.is_now(io, None));
+    cx.model.engine.tokens.remove_each(|_, token| token.good.is_over(io));
 }
 
 pub fn get<'a>(model: &'a Model, token: &Sha256) -> Option<&'a Token> {

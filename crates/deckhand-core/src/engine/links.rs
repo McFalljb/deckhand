@@ -85,12 +85,11 @@ impl Own {
 }
 
 /// Who somebody is. What they say decides which proof is looked at, and nothing else.
-pub(super) fn who(cx: &Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sha256>), Refusal> {
-    let own = &cx.model.engine;
+fn who(cx: &mut Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sha256>), Refusal> {
     let refuse = |code, why: &str| Err(Refusal::new(code, why));
     let (token, fits): (_, fn(&Caller) -> bool) = match (&hello.client, peer) {
         (Kind::Window(window), Peer::Program { ours, .. }) => {
-            let known = own.setup.get(&()).is_some_and(|setup| setup.window == tokens::hash(&window.token));
+            let known = cx.model.engine.setup.get(&()).is_some_and(|setup| setup.window == tokens::hash(&window.token));
             return match (known, ours) {
                 (true, true) => Ok((Caller::UserHere {}, None)),
                 (true, false) => refuse(ErrorCode::NotDeckhand, "Only Deckhand's own window can be its window."),
@@ -105,7 +104,8 @@ pub(super) fn who(cx: &Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Op
         (Kind::App(it), _) => (&it.token, |caller| matches!(caller, Caller::App { .. })),
         _ => return refuse(ErrorCode::NotDeckhand, "A client of this kind can't connect this way."),
     };
-    let (hash, token) = own.token(cx, token, peer)?;
+    tokens::look_after(cx, token);
+    let (hash, token) = cx.model.engine.token(cx, token, peer)?;
     let same_package = match (&hello.client, &token.gets) {
         (Kind::Plugin(it), Gets::Plugin { package, .. }) => it.package == *package,
         (Kind::Plugin(_), _) => false,

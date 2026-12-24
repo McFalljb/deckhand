@@ -269,7 +269,7 @@ union! {
     pub enum RequestOutcomeReply {
         /// It was taken on and isn't over.
         Running(NoAnswer) = "running",
-        /// It is done, with this answer.
+        /// It is done, with this answer, as far as it can be said here.
         Done(AnsweredRequest) = "done",
         Refused(RefusedRequest) = "refused",
         /// It never did anything, and never will.

@@ -189,7 +189,8 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// The first line of `buf`, without its end, and how many bytes it took: for clients that speak lines.
+/// The first line of `buf`, without its end, and how many bytes it took: for clients that speak lines. A line is the
+/// same message as the payload of a frame, so `max` is what it is for `Frame::split`.
 pub fn split_line(buf: &[u8], max: u32) -> Result<Option<(&[u8], usize)>, BadFrame> {
     let end = buf.iter().take(max as usize + 1).position(|byte| *byte == b'\n');
     match end {

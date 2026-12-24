@@ -40314,6 +40314,19 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "It was done, and what it answered can't be said here.",
+          "properties": {
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "command": {
               "not": {
@@ -40421,7 +40434,7 @@
         },
         {
           "$ref": "#/$defs/AnsweredRequest",
-          "description": "It is done, with this answer.",
+          "description": "It is done, with this answer, as far as it can be said here.",
           "properties": {
             "state": {
               "const": "done",
@@ -52314,7 +52327,6 @@
     "json_bytes": 1048576,
     "json_depth": 64,
     "json_keys": 60000,
-    "line_bytes": 1048576,
     "line_chars": 512,
     "message_bytes": 16711680,
     "message_depth": 80,

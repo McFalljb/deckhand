@@ -13,17 +13,24 @@ use serde_json::{Map, Value, json};
 use crate::{
     agent::Confinement,
     caller::AgentRole,
-    command::{Command, CommandArgs, CommandName, EachCommand, Replied, each_command, files::unsaved, library::SkillWrite},
+    command::{
+        Command, CommandArgs, CommandName, EachCommand, Replied,
+        agents::{AgentSend, ImageData},
+        each_command,
+        files::unsaved,
+        library::SkillWrite,
+    },
     error::ErrorCode,
+    frame::split_line,
     hello::{FirstMessage, FirstWords, read_hello},
     json::{self, Typed},
     limits::{APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, JSON, JSON_BYTES_MAX, TEXT_BYTES_MAX},
-    message::{AgentRequest, Call, CallWhat, ClientMessage, CoreMessage, Final, Finished, FromCore, Request, TabCall, WithReply, read_client, read_core, read_passed_on, write},
+    message::{AgentRequest, Call, CallWhat, ClientMessage, CoreMessage, Final, Finished, FromCore, GivePrompt, Request, TabCall, WithReply, read_client, read_core, read_passed_on, write},
     number::Count,
     policy::{AgentRights, Level, Policy, RoleRights},
     sample::{Sample, Source},
     table::Table,
-    text::Text,
+    text::{Line, Text},
     version::PROTOCOL,
     view::{ViewDelta, Views},
 };
@@ -403,6 +410,26 @@ fn the_largest_message_can_be_passed_on() {
     let rights = AgentRights { set: of_each.collect(), ..of(AgentRole::TabAgent).unwrap() };
     let relayed = write(&ClientMessage::AgentCommand(AgentRequest { id, agent: sample_of(5), rights, command }));
     assert!(relayed.len() <= FRAME_BYTES_MAX as usize && read_passed_on(&relayed).is_ok(), "{} bytes", relayed.len());
+}
+
+/// So does a prompt with its pictures when an integration gets it as a line, which is the same message.
+#[test]
+fn the_largest_prompt_can_be_given_as_a_line() {
+    let send = |bytes: usize| {
+        let images = Some(vec![ImageData { mime: Line::new("image/png").unwrap(), data: "A".repeat(bytes) }]);
+        let command = AgentSend { text: Text::new("x".repeat(TEXT_BYTES_MAX)).unwrap(), images, ..sample_of(3) }.into();
+        write(&ClientMessage::Command(Request { id: sample_of(1), command }))
+    };
+    let room = CLIENT_BYTES_MAX as usize - send(0).len();
+    assert_eq!(read_client(&send(room + 1)).unwrap_err().refusal.code(), ErrorCode::TooLarge);
+    let Ok(ClientMessage::Command(Request { command: Command::AgentSend(sent), .. })) = read_client(&send(room)) else { panic!() };
+    let prompt = GivePrompt { text: sent.text, wake: true, steer: false, images: sent.images, from: Some(sample_of(7)) };
+    let mut line = write(&CoreMessage::Call(Call { call: Count::MAX, what: CallWhat::Prompt(prompt) }));
+    let bytes = line.len();
+    line.push(b'\n');
+    let read = split_line(&line, FRAME_BYTES_MAX).map(|line| line.map(|(line, taken)| (line.len(), taken)));
+    assert_eq!(read, Ok(Some((bytes, bytes + 1))));
+    assert!(matches!(read_core(&line[..bytes]), Ok(FromCore::Message(_))));
 }
 
 /// Nobody reads a record from an array, which would need its fields in order; and a client can't send a field nobody

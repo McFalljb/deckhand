@@ -54,7 +54,6 @@ pub fn protocol() -> String {
         "limits": {
             "frame_bytes": limits::FRAME_BYTES_MAX,
             "hello_bytes": limits::HELLO_BYTES_MAX,
-            "line_bytes": limits::LINE_BYTES_MAX,
             "chunk_bytes": limits::CHUNK_BYTES_MAX,
             "text_bytes": limits::TEXT_BYTES_MAX,
             "line_chars": limits::LINE_CHARS_MAX,

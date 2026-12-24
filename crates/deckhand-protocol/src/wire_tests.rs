@@ -303,6 +303,23 @@ fn an_agents_command_is_never_read_as_the_users() {
     }
 }
 
+/// A later build's reply goes through one that doesn't know its command, and comes to one that does. It is still said
+/// that it was done.
+#[test]
+fn done_is_still_said_where_the_answer_got_lost() {
+    let read = |outcome: Value| serde_json::from_value::<RequestOutcomeReply>(outcome).map_err(|why| why.to_string());
+    let done = |answer: Value| json!({ "state": "done", "answer": answer });
+    let newer = done(json!({ "command": "later.foo", "reply": { "a": 1 } }));
+    let passed_on = serde_json::to_value(read(newer).unwrap()).unwrap();
+    assert_eq!(passed_on, done(json!({ "command": "later.foo" })));
+    for known in CommandName::ALL {
+        let mut passed_on = passed_on.clone();
+        passed_on["answer"]["command"] = known.as_str().into();
+        assert_eq!(read(passed_on.clone()).map(|outcome| serde_json::to_value(outcome).unwrap()), Ok(passed_on), "{known}");
+    }
+    assert!(read(done(json!({ "command": "tab.close", "reply": 1 }))).is_err(), "an answer that is there is read as what it is");
+}
+
 proptest! {
     #[test]
     fn no_bytes_make_it_panic(bytes in proptest::collection::vec(any::<u8>(), 0..200)) {

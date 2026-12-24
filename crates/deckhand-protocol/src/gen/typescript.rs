@@ -88,7 +88,6 @@ pub fn protocol() -> String {
         ("HEADER_BYTES", HEADER_BYTES as u64),
         ("FRAME_BYTES_MAX", limits::FRAME_BYTES_MAX.into()),
         ("HELLO_BYTES_MAX", limits::HELLO_BYTES_MAX.into()),
-        ("LINE_BYTES_MAX", limits::LINE_BYTES_MAX.into()),
         ("CHUNK_BYTES_MAX", limits::CHUNK_BYTES_MAX.into()),
         ("DOC_EDIT_BYTES_MAX", limits::DOC_EDIT_BYTES_MAX as u64),
         ("DOC_OPS_MAX", limits::DOC_OPS_MAX as u64),

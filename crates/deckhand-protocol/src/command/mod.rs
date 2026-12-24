@@ -64,10 +64,11 @@ macro_rules! commands {
         #[allow(clippy::large_enum_variant, reason = "one at a time")]
         pub enum Replied {
             $( #[cfg_attr(feature = "export", ts(rename = $name))] $v($reply), )*
-            /// To a command of a later build: only its name, and so that it was done. Nobody here can tell what
-            /// the rest says, or whose ids are in it.
-            #[cfg_attr(feature = "export", ts(skip))]
-            New(String),
+            /// It was done, and what it answered can't be said here: only the command's name. So does a build pass
+            /// on the answer to a command it doesn't know, since it can't tell what that says, or whose ids are in
+            /// it. The next one may know the command, and still reads that it was done.
+            #[cfg_attr(feature = "export", ts(untagged, type = "{ \"command\": string, \"reply\"?: undefined }"))]
+            Untold(String),
         }
         impl Replied {
             pub fn new(command: CommandName, reply: &Typed) -> Result<Self, BadJson> {
@@ -76,20 +77,24 @@ macro_rules! commands {
             fn parts(&self) -> (&str, Option<Typed>) {
                 match self {
                     $( Self::$v(reply) => ($name, Some(Typed::of(reply))), )*
-                    Self::New(name) => (name, None),
+                    Self::Untold(name) => (name, None),
                 }
             }
         }
         impl HasIds for Replied {
             fn each_id(&mut self, see: SeeId<'_>) {
-                match self { $( Self::$v(reply) => reply.each_id(see), )* Self::New(_) => {} }
+                match self { $( Self::$v(reply) => reply.each_id(see), )* Self::Untold(_) => {} }
             }
         }
         #[cfg(test)]
         impl crate::sample::Sample for Replied {
             fn sample(from: &mut crate::sample::Source) -> Self {
-                if from.byte() > 250 { return Self::New("later.thing".into()) }
-                match CommandName::sample(from) { $( CommandName::$v => Self::$v(crate::sample::Sample::sample(from)) ),* }
+                let command = OrNew::<CommandName>::sample(from);
+                match command {
+                    OrNew::New(name) => Self::Untold(name),
+                    OrNew::Known(name) if from.byte() > 250 => Self::Untold(name.as_str().into()),
+                    $( OrNew::Known(CommandName::$v) => Self::$v(crate::sample::Sample::sample(from)), )*
+                }
             }
         }
         $( impl From<$v> for Command {
@@ -112,9 +117,11 @@ macro_rules! commands {
 
 impl Object for Replied {
     fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
-        match fields.needed("command")? {
-            OrNew::Known(command) => Self::new(command, &fields.needed("reply")?).map_err(serde::de::Error::custom),
-            OrNew::New(name) => Ok(Self::New(name)),
+        let reply = fields.optional::<Typed>("reply")?;
+        match (fields.needed("command")?, reply) {
+            (OrNew::Known(command), Some(reply)) => Self::new(command, &reply).map_err(serde::de::Error::custom),
+            (OrNew::Known(command), None) => Ok(Self::Untold(command.as_str().into())),
+            (OrNew::New(name), _) => Ok(Self::Untold(name)),
         }
     }
     fn put_fields<M: serde::ser::SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
@@ -147,6 +154,10 @@ impl schemars::JsonSchema for Replied {
         }
         let mut kinds = Kinds(types, vec![]);
         each_command(&mut kinds);
+        kinds.1.push(serde_json::json!({
+            "description": "It was done, and what it answered can't be said here.",
+            "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"], "additionalProperties": false,
+        }));
         kinds.1.push(serde_json::json!({ "type": "object", "properties": { "command": { "type": "string", "not": kinds.0.subschema_for::<CommandName>() } }, "required": ["command"] }));
         schemars::json_schema!({ "anyOf": kinds.1 })
     }

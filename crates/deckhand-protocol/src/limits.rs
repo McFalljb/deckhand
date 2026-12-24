@@ -5,13 +5,12 @@
 
 use crate::json::JsonLimits;
 
-/// One frame's payload, and one JSON message. A larger one ends the link: the reader can't find the next.
-/// `Frame::split`.
+/// One frame's payload, and one JSON message, whether it goes in a frame or as a line: what was taken from a link of
+/// the one kind can be passed on over the other. A larger one ends the link: the reader can't find the next.
+/// `Frame::split`, `split_line`.
 pub const FRAME_BYTES_MAX: u32 = 16 << 20;
 /// A client's first message: nobody has said yet who they are. A larger one ends the link. `read_hello`.
 pub const HELLO_BYTES_MAX: u32 = 16 << 10;
-/// One message of a client that speaks lines. A longer one ends the link. `split_line`, by whoever has the link.
-pub const LINE_BYTES_MAX: u32 = 1 << 20;
 /// Bytes of a stream in one frame, so neither a flood of output nor a large file holds up a message behind
 /// it. More are sent as several frames; a larger frame ends the link. `Frame::split`.
 pub const CHUNK_BYTES_MAX: u32 = 64 << 10;

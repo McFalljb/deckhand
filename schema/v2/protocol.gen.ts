@@ -3136,9 +3136,10 @@ export type UploadReply = { page: PageAfter, files: Array<string>, };
 export type UrlEvent = { url: Line, };
 export type UsageFact = { five_hour?: LimitUse, seven_day?: LimitUse, spend?: LimitUse, spent_usd?: number, limit_usd?: number, };
 /**
- * `minutes`: how long it runs, like five hours or a week.
+ * Without `percent` the harness didn't say how much of it is used. `minutes`: how long it runs, like five hours or a
+ * week. Once `resets` has passed and `at` is older, nobody knows any more, and a client says so.
  */
-export type UsageLimit = { name: Line, used: LimitUse, minutes?: number, };
+export type UsageLimit = { name: Line, percent?: number, resets?: Wall, minutes?: number, };
 export type UsageRefresh = Record<symbol, never>;
 export type UsageReply = { items: Array<UsageRow>, };
 /**

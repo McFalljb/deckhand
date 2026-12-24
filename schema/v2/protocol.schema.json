@@ -46841,7 +46841,7 @@
       "type": "object"
     },
     "UsageLimit": {
-      "description": "`minutes`: how long it runs, like five hours or a week.",
+      "description": "Without `percent` the harness didn't say how much of it is used. `minutes`: how long it runs, like five hours or a\nweek. Once `resets` has passed and `at` is older, nobody knows any more, and a client says so.",
       "properties": {
         "minutes": {
           "format": "uint32",
@@ -46854,13 +46854,26 @@
         "name": {
           "$ref": "#/$defs/Line"
         },
-        "used": {
-          "$ref": "#/$defs/LimitUse"
+        "percent": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "resets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "name",
-        "used"
+        "name"
       ],
       "type": "object"
     },

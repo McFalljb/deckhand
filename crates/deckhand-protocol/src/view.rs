@@ -660,8 +660,9 @@ wire! {
     }
     pub struct NothingMore {}
     pub struct NoPlanLimits { paid_by: PaidBy }
-    /// `minutes`: how long it runs, like five hours or a week.
-    pub struct UsageLimit { name: Line, used: LimitUse ; minutes: u32 }
+    /// Without `percent` the harness didn't say how much of it is used. `minutes`: how long it runs, like five hours or a
+    /// week. Once `resets` has passed and `at` is older, nobody knows any more, and a client says so.
+    pub struct UsageLimit { name: Line ; percent: f64, resets: Wall, minutes: u32 }
     pub struct UsageSum { tokens: Count, turns: Count, usd: f64 }
     pub struct ModelUsage { model: Line, today: ModelSum, week: ModelSum, month: ModelSum }
     pub struct ModelSum { tokens: Count, usd: f64 }

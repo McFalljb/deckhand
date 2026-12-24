@@ -46,6 +46,21 @@ fn what_the_holder_is_told_comes_after_the_commit_and_in_its_order() {
     assert_eq!(desk.there.0.borrow().holder.unread(), 0);
 }
 
+/// Whoever has something started, and loses their token before it is known to run, isn't told that nothing was done.
+#[test]
+fn a_start_that_left_counts_as_done() {
+    let mut desk = Desk::new();
+    desk.attaches();
+    let mut agent = desk.agent(1, Level::Free);
+    let id = desk.runs(&mut agent, "start 1; set a 1");
+    assert_eq!(desk.answer(&mut agent), Pending);
+    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.holder(|holder| holder.reads_all());
+    let started = desk.there.0.borrow().holder.starting();
+    desk.holder(|holder| started.into_iter().map(|key| holder.starts(key)).collect());
+    assert_eq!((desk.answer(&mut agent), outcome(&mut desk, &mut agent, id)), (finished(Refused(ErrorCode::Interrupted)), "unknown"));
+}
+
 #[test]
 fn what_the_holder_says_is_news() {
     let mut desk = Desk::new();

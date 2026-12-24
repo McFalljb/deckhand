@@ -229,6 +229,12 @@ struct Sent {
     is_over: bool,
     /// By a core that ended since. Its answers went with it.
     was_before: bool,
+    /// The core has what became of it, until the client has said that it has this answer. What an earlier core did stays for as
+    /// long as the run is known.
+    is_kept: bool,
+    last: u32,
+    /// Its core ended before it did.
+    was_cut: bool,
     /// So many of each it has to get, and has.
     results: (u32, u32),
     finished: (u32, u32),
@@ -295,8 +301,18 @@ impl Talk {
         };
         self.on_its_way.extend(self.core.out().into_iter().filter(|out| Some(of(out)) == link));
     }
-    fn counts(&mut self) {
-        self.counted.as_mut().expect("it knows this run").0 += 1;
+    /// The number of the answer that the core gives now.
+    fn counts(&mut self) -> u32 {
+        let counted = &mut self.counted.as_mut().expect("it knows this run").0;
+        *counted += 1;
+        *counted
+    }
+    /// It says up to which answer it has all.
+    fn is_told(&mut self) {
+        if let Some((counted, had)) = &mut self.counted {
+            *had = self.has.min(*counted);
+            self.sent.values_mut().for_each(|it| it.is_kept &= it.last > self.has);
+        }
     }
     fn waits(&self) -> impl Iterator<Item = &RequestId> {
         self.sent.iter().filter(|(_, it)| !it.is_over).map(|(id, _)| id)
@@ -304,17 +320,27 @@ impl Talk {
     fn sends(&mut self, id: RequestId, how: How) {
         if self.sent.get(&id).is_none_or(|it| it.is_over) {
             self.due.push_back(Due::Result(id));
-            self.counts();
-            self.sent.entry(id).or_insert(Sent { how, is_over: how != How::Later, was_before: false, results: (0, 0), finished: (0, 0) }).results.0 += 1;
+            let last = self.counts();
+            let new = Sent { how, is_over: how != How::Later, was_before: false, is_kept: how == How::Done, last, was_cut: false, results: (0, 0), finished: (0, 0) };
+            let it = self.sent.entry(id).or_insert(new);
+            (it.last, it.results.0) = (last, it.results.0 + 1);
         }
         let command = serde_json::from_value(serde_json::json!({ "type": "doc.image", "doc": "doc_1", "source": format!("{how:?}") })).unwrap();
         self.says(write(&ClientMessage::Command(Request { id, command })));
+    }
+    fn asks_what_became_of(&mut self, request: RequestId) -> RequestOutcomeReply {
+        let id = RequestId { epoch: self.epoch.unwrap(), client: RUN, seq: (1_000 + request.seq.get()).into() };
+        self.says(write(&ClientMessage::Command(Request { id, command: RequestOutcome { request }.into() })));
+        let Some(Out::Message(_, message)) = self.on_its_way.pop_front() else { panic!("no answer") };
+        let Ok(FromCore::Message(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }))) = read_core(&message) else { panic!() };
+        answer.read::<RequestOutcome>().unwrap()
     }
     fn leaves(&mut self) {
         if let Some(link) = self.link.take() {
             self.core.close(link, false).unwrap();
             // (it is forgotten at once if there is nothing to come back for)
-            self.counted = self.counted.filter(|(counted, had)| had < counted || self.waits().next().is_some());
+            let known = |of: &Self| of.waits().next().is_some() || of.sent.values().any(|it| it.is_kept);
+            self.counted = self.counted.filter(|(counted, had)| had < counted || known(self));
         }
     }
     fn comes(&mut self) {
@@ -324,7 +350,8 @@ impl Talk {
         (self.on_its_way, self.due) = Default::default();
         // (one that the core knows nothing of has nothing, and counts from 1)
         self.again = self.counted.map(|(counted, _)| Again { after: self.has.min(counted).into(), up_to: counted.into() });
-        self.counted = Some(self.counted.map_or((0, 0), |(counted, _)| (counted, self.has.min(counted))));
+        self.is_told();
+        self.counted.get_or_insert((0, 0));
         self.core.open(link, a_paired("dev_1")).unwrap();
         let run = ClientRun { id: ClientId(RUN), received: self.has.into() };
         self.says(write_hello(&Hello { protocol: PROTOCOL, client: Kind::Browser(BrowserHello { key: Secret::new("k") }), version: None, run: Some(run) }));
@@ -344,14 +371,14 @@ impl Talk {
                 self.says(write(&ClientMessage::Ping(Ping { n: self.pings.into() })));
             }
             (Step::SaysWhatItHas, Some(_)) => {
-                self.counted.as_mut().unwrap().1 = self.has;
+                self.is_told();
                 self.says(write(&ClientMessage::Received(Received { serial: self.has.into() })));
             }
             (Step::Finishes(n), _) => {
                 if let Some(id) = nth(n, self.waits().copied().collect()) {
-                    self.counts();
+                    let last = self.counts();
                     let it = self.sent.get_mut(&id).unwrap();
-                    (it.is_over, it.finished.0) = (true, 1);
+                    (it.is_over, it.is_kept, it.last, it.finished.0) = (true, true, last, 1);
                     self.core.finish(id, &stand_in::Does { shows: Shows::default(), then: Self::done(id) }).unwrap();
                     self.hears();
                 }
@@ -370,7 +397,10 @@ impl Talk {
                 (self.link, self.counted) = (None, None);
                 for it in self.sent.values_mut() {
                     // (what it hasn't been told by now it hears only if it asks once more)
-                    (it.is_over, it.was_before) = (true, true);
+                    if !it.is_over {
+                        (it.is_over, it.is_kept, it.was_cut) = (true, true, true);
+                    }
+                    (it.was_before, it.last) = (true, u32::MAX);
                     (it.results.0, it.finished.0) = (it.results.1, it.finished.1);
                 }
             }
@@ -440,18 +470,57 @@ fn holds(steps: impl IntoIterator<Item = Step>) {
         talk.reads();
     }
     talk.reads();
-    for (id, sent) in talk.sent {
+    for (id, sent) in std::mem::take(&mut talk.sent) {
         assert_eq!((sent.results.0, sent.finished.0), (sent.results.1, sent.finished.1), "{id}");
         assert!(sent.how == How::Refused || talk.begun.borrow()[&id] == 1, "{id}");
+        let became = talk.asks_what_became_of(id);
+        let is_right = match became {
+            RequestOutcomeReply::Done(_) => sent.is_kept && !sent.was_cut,
+            RequestOutcomeReply::Running(_) => !sent.is_over,
+            RequestOutcomeReply::Unknown(_) => sent.is_over && (!sent.is_kept || sent.was_cut),
+            RequestOutcomeReply::NotRun(_) => sent.how == How::Refused,
+            RequestOutcomeReply::Refused(_) => false,
+        };
+        assert!(is_right, "{id}, {:?}: {became:?}", sent.how);
     }
+}
+/// The core is started anew, and the link of whoever comes back breaks once more, with or without its welcome.
+fn flickers(reads: bool) -> [Step; 4] {
+    [Step::Restarts, Step::ComesBack(reads), Step::Leaves, Step::ComesBack(true)]
 }
 proptest! {
     /// Whatever is lost, whenever it comes back, whether or not the core has seen that its link was gone, and also if the core
-    /// was started anew. Nothing that changes something is begun twice.
+    /// was started anew, at any place. Nothing that changes something is begun twice, and what became of it the core can say
+    /// until the client has said that it knows.
     #[test]
-    fn a_client_has_every_answer_once_and_in_its_turn(steps in talks()) {
+    fn a_client_has_every_answer_once_and_in_its_turn(steps in talks(), flicker in proptest::option::of((0..40_usize, any::<bool>()))) {
+        let mut steps = steps;
+        if let Some((at, reads)) = flicker {
+            let at = at.min(steps.len());
+            steps.splice(at..at, flickers(reads));
+        }
         holds(steps);
     }
+}
+/// The next core has no answers for this run, but still what became of its requests.
+#[test]
+fn a_link_that_breaks_right_after_its_hello_costs_nothing() {
+    for reads in [false, true] {
+        holds([Step::Sends(How::Done)].into_iter().chain(flickers(reads)));
+    }
+}
+/// The answers of a client that never says what it has are as many as are kept. The one that runs is one more, and at the next
+/// core it is over.
+#[test]
+fn a_core_starts_with_no_more_than_it_keeps_of_a_client() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let runs = desk.runs(&mut agent, "set a 1; wait");
+    let ids: Vec<_> = (0..crate::limits::ANSWERS_KEPT_MAX).map(|_| desk.runs(&mut agent, "set a 1")).collect();
+    desk.restart(Ends::Killed);
+    desk.comes_back(&mut agent);
+    // (each answer to these is kept as well, and pushes the oldest out)
+    assert_eq!([ids[0], runs, *ids.last().unwrap()].map(|id| outcome(&mut desk, &mut agent, id)), ["done", "unknown", "done"]);
 }
 /// Nobody was there for its stream. So whoever asks once more isn't told of one that never comes.
 #[test]

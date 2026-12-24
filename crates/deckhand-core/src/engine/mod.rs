@@ -217,9 +217,9 @@ impl Core {
         // Whoever asked before can come back to hear what became of it.
         let until = core.io.now().mono.after(CLIENT_WAIT);
         for (id, record) in core.model.engine.requests.iter() {
-            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).before.push_back(*id);
+            core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
         }
-        core.forget_too_many().expect("its rows are its own");
+        core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");
         Ok(core)
     }
 
@@ -878,8 +878,8 @@ impl Core {
         for (client, it) in clients {
             assert!(!it.has_too_many(), "too many answers are kept for a client");
             assert!(self.life.of_client(*client).count() <= limits::PENDING_PER_CLIENT_MAX, "too many requests of a client wait");
-            let stored = own.requests.iter().filter(|(id, _)| id.client == *client && self.life.get(**id).is_none()).count();
-            assert!(stored <= limits::ANSWERS_KEPT_MAX, "too many answers of a client are stored");
+            let mut stored = own.requests.iter().filter(|(id, _)| id.client == *client && self.life.get(**id).is_none());
+            assert!(stored.all(|(id, _)| it.keeps(*id)), "the store has something that is kept for nobody");
         }
         for (_, question) in own.asks.iter().filter(|(_, question)| !question.asked.caller.is_user()) {
             assert!(own.asks.iter().filter(|(_, other)| other.asked.caller == question.asked.caller).count() <= limits::ASKS_PER_CALLER_MAX, "too many questions of a caller");

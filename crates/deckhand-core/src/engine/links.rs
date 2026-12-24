@@ -235,7 +235,7 @@ impl Core {
         if let Some(ClientRun { id, received }) = run {
             let client = self.clients.0.entry(id.0).or_insert_with(|| Client::new(caller.clone(), epoch));
             if client.is_from_before {
-                *client = Client { before: std::mem::take(&mut client.before), ..Client::new(caller.clone(), epoch) };
+                (client.caller, client.epoch, client.is_from_before) = (caller.clone(), epoch, false);
             }
             client.until = None;
             if back.is_some_and(|back| back.epoch.is_some()) {
@@ -305,8 +305,8 @@ impl Core {
         }
         self.forget_too_many()
     }
-    /// Whether a client would find anything if it came back. Most don't: a CLI has its answer, and ends. (What whoever has
-    /// views gets anew is newer than all that it had: `Core::last_rev`.)
+    /// Whether a client would find anything if it came back, or could ask what became of anything. Most don't: a CLI has its
+    /// answer, and ends. (What whoever has views gets anew is newer than all that it had: `Core::last_rev`.)
     fn has_something_for(&self, client: u64) -> bool {
         self.clients.0.get(&client).is_some_and(|it| !it.kept.is_empty()) || self.life.of_client(client).next().is_some()
     }
@@ -337,11 +337,20 @@ impl Core {
     }
 }
 
-/// An answer that was sent, until the client says that it has it.
+/// What is kept of a request that is over, or was answered before that.
 struct Kept {
-    serial: Count,
     of: RequestId,
-    message: Arc<[u8]>,
+    /// It was sent, and is kept until the client says that it has it. `None`: an earlier run of the core gave it, and what the
+    /// store has of the request is all that is left.
+    answer: Option<(Count, Arc<[u8]>)>,
+}
+impl Kept {
+    fn serial(&self) -> Option<Count> {
+        self.answer.as_ref().map(|(serial, _)| *serial)
+    }
+    fn bytes(&self) -> usize {
+        self.answer.as_ref().map_or(0, |(_, message)| message.len())
+    }
 }
 /// One run of a client. It is there from its first hello until `CLIENT_WAIT` after its last link, if it has anything to come
 /// back for.
@@ -354,8 +363,8 @@ pub(super) struct Client {
     /// Without a link: how long it can still come back.
     pub until: Option<Moment>,
     serial: Count,
-    /// What the store still has of its requests to an earlier run of the core. They are the oldest.
-    pub before: VecDeque<RequestId>,
+    /// The oldest first, so those of an earlier run of the core come before all others. What the store has of a request that
+    /// is over stands in here, and goes with it.
     kept: VecDeque<Kept>,
     bytes: usize,
 }
@@ -368,7 +377,7 @@ fn after(count: Count) -> Count {
 
 impl Client {
     pub fn new(caller: Caller, epoch: StoreEpoch) -> Self {
-        Self { caller, epoch, is_from_before: false, until: None, serial: Count::default(), before: VecDeque::new(), kept: VecDeque::new(), bytes: 0 }
+        Self { caller, epoch, is_from_before: false, until: None, serial: Count::default(), kept: VecDeque::new(), bytes: 0 }
     }
     pub fn from_before(caller: Caller, epoch: StoreEpoch, until: Moment) -> Self {
         Self { is_from_before: true, until: Some(until), ..Self::new(caller, epoch) }
@@ -379,31 +388,41 @@ impl Client {
         self.serial
     }
     pub fn keep(&mut self, of: RequestId, message: &[u8]) {
+        // (from now on this stands for what was there from before)
+        self.kept.retain(|kept| kept.of != of || kept.answer.is_some());
         self.bytes += message.len();
-        self.kept.push_back(Kept { serial: self.serial, of, message: message.into() });
+        self.kept.push_back(Kept { of, answer: Some((self.serial, message.into())) });
     }
-    /// The requests whose answers needn't be kept: up to this serial, and the oldest of too many.
+    pub fn keep_from_before(&mut self, of: RequestId) {
+        assert!(self.serial == Count::default(), "an earlier run of the core has answered before this one");
+        self.kept.push_back(Kept { of, answer: None });
+    }
+    pub fn keeps(&self, of: RequestId) -> bool {
+        self.kept.iter().any(|kept| kept.of == of)
+    }
+    /// The requests of which nothing needs to be kept any longer: those whose answers arrived, up to this serial, and the
+    /// oldest of too many.
     pub fn drop_until(&mut self, serial: Count) -> Vec<RequestId> {
-        let too_many = (self.before.len() + self.kept.len()).saturating_sub(ANSWERS_KEPT_MAX).min(self.before.len());
-        let mut gone: Vec<_> = self.before.drain(..too_many).collect();
-        while let Some(first) = self.kept.front()
-            && (first.serial <= serial || self.kept.len() > ANSWERS_KEPT_MAX || self.bytes > ANSWERS_KEPT_BYTES_MAX)
-        {
-            let first = self.kept.pop_front().expect("just seen");
-            self.bytes -= first.message.len();
-            gone.push(first.of);
+        // (one from before isn't among those that arrived: only the store has it)
+        let [before, arrived] = [None, Some(serial)].map(|last| self.kept.partition_point(|kept| kept.serial() <= last));
+        let mut gone: Vec<_> = self.kept.drain(before..arrived).collect();
+        self.bytes -= gone.iter().map(Kept::bytes).sum::<usize>();
+        while self.has_too_many() {
+            let first = self.kept.pop_front().expect("they are too many");
+            self.bytes -= first.bytes();
+            gone.push(first);
         }
-        gone.retain(|of| !self.kept.iter().any(|kept| kept.of == *of));
-        gone
+        gone.into_iter().map(|kept| kept.of).filter(|of| !self.keeps(*of)).collect()
     }
     pub fn has_too_many(&self) -> bool {
-        self.before.len() + self.kept.len() > ANSWERS_KEPT_MAX || self.bytes > ANSWERS_KEPT_BYTES_MAX
+        self.kept.len() > ANSWERS_KEPT_MAX || self.bytes > ANSWERS_KEPT_BYTES_MAX
     }
     /// What comes again on a new link, of a client that has the answers up to `received`.
     pub fn again(&self, received: Count) -> (Again, impl Iterator<Item = &Arc<[u8]>>) {
-        let first = self.kept.front().map_or(self.serial, |first| Count::new(first.serial.get() - 1).expect("one less"));
+        let first = self.kept.iter().find_map(Kept::serial).map_or(self.serial, |first| Count::new(first.get() - 1).expect("one less"));
         let after = first.max(received).min(self.serial);
-        (Again { after, up_to: self.serial }, self.kept.iter().filter(move |kept| kept.serial > after).map(|kept| &kept.message))
+        let messages = self.kept.iter().filter_map(|kept| kept.answer.as_ref()).filter(move |(serial, _)| *serial > after);
+        (Again { after, up_to: self.serial }, messages.map(|(_, message)| message))
     }
 }
 
@@ -436,5 +455,25 @@ pub(super) mod tests {
             client.keep(id, b"x");
         }
         assert_eq!((client.drop_until(1.into()), client.drop_until(2.into())), (vec![], vec![id]));
+    }
+
+    /// Whoever says which answers it has speaks of this core's. Of too many those from before go first.
+    #[test]
+    fn what_an_earlier_core_answered_stays_until_there_is_too_much() {
+        let mut client = Client::from_before(Caller::Script {}, StoreEpoch(1), Moment(0));
+        let id = |seq: u64| RequestId { epoch: StoreEpoch(1), client: 1, seq: seq.into() };
+        [1, 2].iter().for_each(|seq| client.keep_from_before(id(*seq)));
+        client.next();
+        client.keep(id(3), b"x");
+        assert_eq!((client.drop_until(1.into()), client.keeps(id(1)), client.again(Count::default()).0), (vec![id(3)], true, Again { after: 1.into(), up_to: 1.into() }));
+        for seq in 4..=ANSWERS_KEPT_MAX as u64 + 2 {
+            client.next();
+            client.keep(id(seq), b"x");
+        }
+        assert_eq!((client.drop_until(1.into()), client.keeps(id(2))), (vec![id(1)], true));
+        // Once it is said again, it goes like every other answer.
+        let said = client.next();
+        client.keep(id(2), b"x");
+        assert_eq!(client.drop_until(said).last(), Some(&id(2)));
     }
 }

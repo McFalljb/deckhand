@@ -78,7 +78,7 @@ impl Rig {
         rig.wait_until("it listens", |rig| rig.socket().is_some());
         if cfg!(target_os = "macos") {
             let own = format!("process {} is responsible for what its children ask", rig.pid());
-            assert!(rig.log().contains(&own), "it was started by this program, and has to decline that: {}", rig.log());
+            rig.wait_until("it was started by this program, and declines that", |rig| rig.log().contains(&own));
         }
         rig
     }

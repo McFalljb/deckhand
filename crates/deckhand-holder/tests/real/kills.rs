@@ -56,11 +56,13 @@ impl Scene {
     /// Waits until the stand-in is at that place. Its keeper's number, or 0.
     fn at(&mut self, place: &str) -> i32 {
         let file = self.rig.path(&format!("data/at-{place}"));
-        let read = |_: &mut Rig| std::fs::read_to_string(&file).is_ok_and(|text| !text.is_empty());
-        self.rig.wait_until(place, read);
-        let keeper = std::fs::read_to_string(&file).unwrap().parse().unwrap();
-        if keeper != 0 {
-            self.rig.guard(keeper);
+        self.rig.wait_until(place, |_| std::fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n')));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let (its, keeper) = text.trim().split_once(' ').unwrap();
+        let (its, keeper) = (its.parse().unwrap(), keeper.parse().unwrap());
+        let others = [0, self.rig.pid()];
+        for pid in [its, keeper].into_iter().filter(|pid| !others.contains(pid)) {
+            self.rig.guard(pid);
         }
         keeper
     }
@@ -138,6 +140,11 @@ fn the_holder_is_killed_while_the_new_one_is_tried() {
     kill(it.rig.pid(), libc::SIGKILL);
     it.go("begin"); // the one that is tried is alone now, and gives up
     it.is_over();
+    let data = it.rig.text("data");
+    it.rig.wait_until("it has ended too", |_| {
+        let listed = std::process::Command::new("/bin/ps").args(["-A", "-ww", "-o", "command="]).output().unwrap().stdout;
+        !String::from_utf8_lossy(&listed).contains(&format!("--data {data} --dry-run-resume"))
+    });
 }
 
 fn the_new_one_is_killed_while_it_is_tried() {

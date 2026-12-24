@@ -78,8 +78,11 @@ pub fn holder(words: &[&str]) -> ! {
     };
     // says that it is there, and goes on when the test wants it to
     let meet = |place: &str| {
-        std::fs::write(data.join(format!("at-{place}")), after("--keeper").unwrap_or("0")).unwrap();
+        std::fs::write(data.join(format!("at-{place}")), format!("{} {}\n", std::process::id(), after("--keeper").unwrap_or("0"))).unwrap();
         while !data.join(format!("go-{place}")).exists() {
+            if !data.exists() {
+                exit(1); // the test is over
+            }
             std::thread::sleep(Duration::from_micros(200));
         }
     };

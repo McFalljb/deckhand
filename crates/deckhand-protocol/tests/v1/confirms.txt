@@ -54,6 +54,7 @@ set_project_memory_link settings_write
 set_prompt_recall settings_write
 setup_template_apply fs_write
 setup_template_save library_write
+setup_template_save{sync} fs_write
 setup_template_sync fs_write
 setup_template_unlink library_write
 skill_graduate library_write

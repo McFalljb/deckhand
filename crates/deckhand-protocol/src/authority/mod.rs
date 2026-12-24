@@ -7,7 +7,8 @@
 //!   core has to look up for it.
 //!
 //! A question to the user about losing work ("a program still runs in this tab") isn't one of authority: the
-//! user's own commands are allowed here, and the command's own domain asks it.
+//! user's own commands are allowed here, and the command's own domain asks it. Whether anybody is there who could answer
+//! is one: `decide_losing` refuses it to a job.
 //!
 //! What the table can't know, the domains hold: which file it is, whose note, whether a skill is locked. The rules of
 //! v1 for that are listed with the part that owns each, in `tests/v1/refuses.txt`.
@@ -28,7 +29,8 @@ use crate::{
     macros::choice,
     plugin::PluginCapability,
     policy::{
-        Act, AgentRights, Capability, Control, Decision, Level, Lift, Policy, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyScript, Reach, RoleRights, SettingRef, SwitchSetting,
+        Act, AgentRights, Capability, Control, Decision, Level, Lift, Lifts, Policy, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyScript, Reach, RoleRights, SettingRef, Stranded,
+        SwitchSetting,
     },
     settings::SettingName,
     text::Secret,
@@ -195,6 +197,8 @@ pub enum Asker<'a> {
     UserInBrowser,
     UserElsewhere,
     Agent(&'a AgentRights),
+    /// One that may nothing where it is. It hears why.
+    Stranded(&'a Stranded),
     /// With what is set on this machine: for scripts, and the level.
     Script(&'a Policy),
     Plugin(&'a [PluginCapability]),
@@ -209,7 +213,8 @@ pub enum Asker<'a> {
 
 /// Where the core keeps what callers were given.
 pub trait Holds {
-    fn agent(&self, agent: &AgentId) -> Option<&AgentRights>;
+    /// An error: it may nothing, and maybe somebody knows why.
+    fn agent(&self, agent: &AgentId) -> Result<&AgentRights, Option<&Stranded>>;
     /// What holds outside any project: a script belongs to none.
     fn everywhere(&self) -> &Policy;
     /// The capabilities approved for the version that runs.
@@ -222,7 +227,11 @@ impl Caller {
             Self::UserHere {} => Asker::UserHere,
             Self::UserInBrowser { .. } => Asker::UserInBrowser,
             Self::UserElsewhere { .. } => Asker::UserElsewhere,
-            Self::Agent { agent, role } => holds.agent(agent).filter(|rights| rights.role == *role).map_or(Asker::Nobody, Asker::Agent),
+            Self::Agent { agent, role } => match holds.agent(agent) {
+                Ok(rights) if rights.role == *role => Asker::Agent(rights),
+                Err(Some(stranded)) if stranded.role() == *role => Asker::Stranded(stranded),
+                _ => Asker::Nobody,
+            },
             Self::Sandboxed { .. } => Asker::Sandboxed,
             Self::Script {} => Asker::Script(holds.everywhere()),
             Self::Plugin { plugin } => holds.plugin(plugin).map_or(Asker::Nobody, Asker::Plugin),
@@ -362,6 +371,10 @@ impl Target {
     pub const fn new(at: Reach, is: Is) -> Self {
         Self { at, harmless: false, off: None, is }
     }
+    /// What a caller may do the most with: if they may not do the command about this, then about nothing.
+    pub const fn easiest(command: CommandName) -> Self {
+        Self { harmless: true, ..Self::new(Reach::OwnSession, Is::easiest(row(command).about)) }
+    }
 }
 
 /// What `decide` says.
@@ -380,6 +393,11 @@ pub enum Verdict {
 /// # Panics
 /// If `target` isn't what the row says the command is about. That is a mistake in the core.
 pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdict {
+    decide_losing(asker, command, target, None)
+}
+/// The same where `lost` would be lost, a sentence for the user. Somebody has to agree to that, so it is refused if nobody is
+/// there who could. Everybody else is told what `decide` says, and is asked about it besides.
+pub fn decide_losing(asker: Asker<'_>, command: CommandName, target: &Target, lost: Option<&str>) -> Verdict {
     let row = row(command);
     assert_eq!(row.about, target.is.about(), "{command}: the core looked up something else");
     let outcome = match asker {
@@ -393,7 +411,8 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
         }
         // (from there, never on to a third machine)
         Asker::UserElsewhere => user(row.users.elsewhere && !target.is.at_the_window() && target.at < Reach::PairedMachines, &row, target),
-        Asker::Agent(rights) => agent(rights, &row, target),
+        Asker::Agent(rights) => agent(rights, None, &row, target, lost),
+        Asker::Stranded(it) => agent(&it.would, Some(it), &row, target, lost),
         Asker::Script(policy) => script(policy, &row, target),
         Asker::Plugin(capabilities) => plugin(capabilities, &row, target),
         Asker::Sandboxed => Err(users_only("Nothing in a sandbox may ask Deckhand for this.")),
@@ -403,12 +422,21 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
     outcome.unwrap_or_else(Verdict::Refuse)
 }
 
+impl Stranded {
+    /// What it takes until it may anything where it is.
+    pub fn why(&self) -> Refusal {
+        let mut way = InTheWay::default();
+        way.add(Liftable::OutOfReach, self.would.lifts_reach(Reach::OwnSession));
+        way.stranded(self);
+        way.told(None).err().unwrap_or_else(given_less)
+    }
+}
+
 /// Whether there is anything that `asker` may do with `command`, at once or after the user's yes. **What a caller is told
 /// of goes by this:** the commands in `deckhand help`, and an agent's tools (`Profile::offered`). If not, each try would be
 /// refused.
 pub fn offers(asker: Asker<'_>, command: CommandName) -> bool {
-    let easiest = Target { harmless: true, ..Target::new(Reach::OwnSession, Is::easiest(row(command).about)) };
-    !matches!(decide(asker, command, &easiest), Verdict::Refuse(_))
+    !matches!(decide(asker, command, &Target::easiest(command)), Verdict::Refuse(_))
 }
 
 /// Whether this place of the user may say yes to a question about `command`: only one that could have sent
@@ -506,35 +534,103 @@ fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(
     Ok(())
 }
 
-/// Everything that stands in the way and that a setting can change. All of it, so that a refusal names every
-/// setting it takes. A preset comes first: it sets the others anew.
+fn given_less() -> Refusal {
+    Refusal::new(ErrorCode::GivenLess, "Whoever started this agent, or its own machine, gave it fewer rights than this takes.")
+}
+
+/// Everything that stands against a request. All of it is gathered first, and then `told` says what the caller hears of it.
 #[derive(Default)]
 struct InTheWay {
+    /// What no setting lifts, whatever the user chooses. The first that was found.
+    for_good: Option<Refusal>,
+    /// Where the user has to choose anew, since nobody can read what they chose.
+    anew: Vec<(Liftable, SettingRef)>,
+    /// All that a setting lifts, each once. A preset comes before what it sets anew.
     settings: Vec<(Liftable, SettingRef)>,
-    /// Something is in the way that no setting of this machine changes. Then none is named.
-    given_less: bool,
+    /// The caller may nothing where it is.
+    is_stranded: bool,
 }
 
 impl InTheWay {
-    fn add(&mut self, code: Liftable, lifts: Option<Vec<SettingRef>>) {
-        self.given_less |= lifts.is_none();
-        self.settings.extend(lifts.into_iter().flatten().map(|setting| (code, setting)));
+    fn never(&mut self, rule: Result<(), Refusal>) {
+        self.for_good = self.for_good.take().or(rule.err());
     }
-    fn refusal(self, message: &str, capability: Option<Capability>) -> Option<Refusal> {
-        let mut settings = self.settings.into_iter();
-        let (code, setting) = settings.next()?;
-        Some(Refusal::liftable(code, message, Lift { setting, also: settings.map(|(_, setting)| setting).collect(), capability }))
+    /// `None`: whoever started the agent chose so, or its own machine says so.
+    fn add(&mut self, code: Liftable, lifts: Option<Vec<Lifts>>) {
+        self.never(lifts.as_ref().map(|_| ()).ok_or_else(given_less));
+        for lifts in lifts.into_iter().flatten() {
+            let (all, setting) = match lifts {
+                Lifts::Anew(setting) => (&mut self.anew, setting),
+                Lifts::Choice(setting) => (&mut self.settings, setting),
+            };
+            if !all.iter().any(|(_, there)| *there == setting) {
+                all.push((code, setting));
+            }
+        }
+    }
+    fn off(&mut self, target: &Target) {
+        if let Some(command) = target.off {
+            self.add(Liftable::SwitchedOff, Some(vec![Lifts::Choice(SettingRef::Switch(SwitchSetting { command }))]));
+        }
+    }
+    fn stranded(&mut self, it: &Stranded) {
+        self.is_stranded = true;
+        self.never(if it.for_good { Err(given_less()) } else { Ok(()) });
+    }
+
+    /// **The one rule for what is told.** The first of these that there is, and nothing of the others:
+    ///
+    /// 1. What no setting lifts. So a refusal without a way out comes at the first step or never, and nobody changes a setting for
+    ///    nothing. It only counts if it is certain whatever a choice says that can't be read.
+    /// 2. Where the user has to choose anew. A switch or settings can still come up after that, for nobody knows before what holds
+    ///    there. That is the one time when somebody hears of something new.
+    /// 3. The switch and all the settings that it takes, together.
+    fn told(self, capability: Option<Capability>) -> Result<(), Refusal> {
+        if let Some(refusal) = self.for_good {
+            return Err(refusal);
+        }
+        let is_unread = !self.anew.is_empty();
+        let mut lifts = if is_unread { self.anew } else { self.settings }.into_iter();
+        let Some(first) = lifts.next() else { return Ok(()) };
+        let (code, message) = match first.0 {
+            _ if is_unread => (first.0, NOT_READ),
+            Liftable::SwitchedOff => (first.0, why_not(&first)),
+            _ if self.is_stranded => (Liftable::OutOfReach, "Whoever started this agent doesn't get to where it works any more."),
+            _ => (first.0, why_not(&first)),
+        };
+        Err(Refusal::liftable(code, message, Lift { setting: first.1, also: lifts.map(|(_, setting)| setting).collect(), capability }))
     }
 }
 
-fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
-    let Agents::May { capability, control, started } = row.agents else {
-        let itself = row.agents == Agents::Itself && target.at < Reach::PairedMachines;
-        return if itself { Ok(Verdict::Allow) } else { Err(users_only("No agent can do this.")) };
+/// `stranded`: it may nothing now, and `rights` are only what it would have.
+fn agent(rights: &AgentRights, stranded: Option<&Stranded>, row: &Row, target: &Target, lost: Option<&str>) -> Outcome {
+    let mut way = InTheWay::default();
+    let (verdict, capability) = match row.agents {
+        Agents::Itself if target.at < Reach::PairedMachines => {
+            way.add(Liftable::OutOfReach, rights.lifts_reach(Reach::OwnSession));
+            (Verdict::Allow, None)
+        }
+        Agents::May { capability, control, started } => {
+            way.never(whoever(row, target));
+            way.never(whatever_is_set(rights, row, target));
+            let control = if target.is.started() { started } else { control };
+            (by_its_rights(rights, capability, control, row, target, &mut way), Some(capability))
+        }
+        _ => return Err(users_only("No agent can do this.")),
     };
-    whoever(row, target)?;
-    whatever_is_set(rights, row, target)?;
+    stranded.into_iter().for_each(|it| way.stranded(it));
+    if let Some(lost) = lost.filter(|_| rights.role == AgentRole::Job) {
+        // (what it is, only one hears that needs nothing but the user's yes)
+        let may_know = way.anew.iter().chain(&way.settings).all(|(code, _)| *code == Liftable::Unattended);
+        let lost = if may_know { lost } else { "Something would be lost." };
+        way.never(Err(users_only(&format!("This needs the user's yes, and nobody watches a job. {lost}"))));
+    }
+    way.told(capability)?;
+    if stranded.is_some() { Err(given_less()) } else { Ok(verdict) }
+}
 
+/// What its rights say, with all that is in the way of it.
+fn by_its_rights(rights: &AgentRights, capability: Capability, control: Control, row: &Row, target: &Target, way: &mut InTheWay) -> Verdict {
     let role = rights.role;
     let act = act_of(row, target);
     let has_grant = target.is == (Is::LibraryItem { granted: true });
@@ -546,10 +642,7 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
     let waits = role != AgentRole::Job || granted;
     let needed = if waits { Decision::Ask } else { Decision::Allow };
     let mut asked = false;
-    let mut way = InTheWay::default();
-    if let Some(command) = target.off {
-        way.add(Liftable::SwitchedOff, Some(vec![SettingRef::Switch(SwitchSetting { command })]));
-    }
+    way.off(target);
 
     let asks = row.asks_about(target);
     let mut under = None;
@@ -573,7 +666,7 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
             &preset
         }
     };
-    let mut weigh = |decision: Decision, lifts: Option<Vec<SettingRef>>| {
+    let mut weigh = |decision: Decision, lifts: Option<Vec<Lifts>>| {
         asked |= decision == Decision::Ask;
         if decision < needed {
             way.add(if decision == Decision::Deny { Liftable::NotPermitted } else { Liftable::Unattended }, lifts);
@@ -588,29 +681,24 @@ fn agent(rights: &AgentRights, row: &Row, target: &Target) -> Outcome {
         let of_act = rights.lifts(rights.bounds.act(act) >= needed, |it| below(it.allows.acts.get(&act)).then_some(PolicyChange::Act(PolicyAct { role: it.role, act, decision: needed })));
         weigh(rights.act(act), of_act);
     }
-    let takes = takes(if target.is.started() { started } else { control }, capability, row, target);
+    let takes = takes(control, capability, row, target);
     if takes > rights.control() {
         let lift = |it: &RoleRights| (it.allows.control < takes).then_some(PolicyChange::Control(PolicyControl { role: it.role, control: takes }));
         way.add(Liftable::NotPermitted, rights.lifts(rights.bounds.control >= takes, lift));
     }
+    // (and to where it is itself)
     way.add(Liftable::OutOfReach, rights.lifts_reach(distance(row, target)));
-
-    if way.given_less {
-        return Err(Refusal::new(ErrorCode::GivenLess, "Whoever started this agent, or its own machine, gave it fewer rights than this takes."));
-    }
-    let message = way.settings.first().map_or("", why_not);
-    if let Some(refusal) = way.refusal(message, Some(capability)) {
-        return Err(refusal);
-    }
-    Ok(match (asks, asked) {
+    match (asks, asked) {
         (Asks::Always, _) => Verdict::Ask,
         (_, false) => Verdict::Allow,
         (_, true) if granted => Verdict::Granted,
         (_, true) => Verdict::Ask,
-    })
+    }
 }
 
-/// What an agent is told about the first thing in its way.
+/// The refusal names the place.
+const NOT_READ: &str = "Deckhand can't read what the user chose for agents there, so this waits until they choose again.";
+/// What somebody is told about the first thing in their way.
 const fn why_not(first: &(Liftable, SettingRef)) -> &'static str {
     let change = if let SettingRef::Policy(set) = &first.1 { Some(&set.change) } else { None };
     match (first.0, change) {
@@ -620,6 +708,7 @@ const fn why_not(first: &(Liftable, SettingRef)) -> &'static str {
         (Liftable::NotPermitted, Some(PolicyChange::Capability(_))) => "Agents may not do this kind of work here.",
         (Liftable::NotPermitted, Some(PolicyChange::Control(_))) => "This is beyond what the agent may handle.",
         (Liftable::NotPermitted, Some(PolicyChange::Preset(_))) => "On Strict, agents can't write to Atlas.",
+        (Liftable::NotPermitted, Some(PolicyChange::Script(_))) => "Scripts may not make this kind of change here.",
         (Liftable::NotPermitted, _) => "Agents may not make this kind of change here.",
     }
 }
@@ -672,18 +761,13 @@ fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {
     }
     whoever(row, target)?;
     let mut way = InTheWay::default();
-    if let Some(command) = target.off {
-        way.add(Liftable::SwitchedOff, Some(vec![SettingRef::Switch(SwitchSetting { command })]));
-    }
+    way.off(target);
     let act = act_of(row, target).map(|act| (act, policy.scripts.act(act)));
     if let Some((act, Decision::Deny)) = act {
         let change = PolicyChange::Script(PolicyScript { act, decision: Decision::Ask });
-        way.add(Liftable::NotPermitted, Some(vec![SettingRef::Policy(PolicySet { change, place: Place::Default(Yes) })]));
+        way.add(Liftable::NotPermitted, Some(vec![Lifts::Choice(SettingRef::Policy(PolicySet { change, place: Place::Default(Yes) }))]));
     }
-    let message = if target.off.is_some() { "The user switched this off." } else { "Scripts may not make this kind of change here." };
-    if let Some(refusal) = way.refusal(message, None) {
-        return Err(refusal);
-    }
+    way.told(None)?;
     let asks = match row.asks_about(target) {
         Asks::Always => true,
         Asks::UnlessFree => policy.level != Level::Free,
@@ -705,10 +789,9 @@ fn plugin(capabilities: &[PluginCapability], row: &Row, target: &Target) -> Outc
         return Err(users_only("A plugin acts only on the machine it runs on."));
     }
     whoever(row, target)?;
-    if let Some(command) = target.off {
-        let lift = Lift { setting: SettingRef::Switch(SwitchSetting { command }), also: vec![], capability: None };
-        return Err(Refusal::liftable(Liftable::SwitchedOff, "The user switched this off.", lift));
-    }
+    let mut way = InTheWay::default();
+    way.off(target);
+    way.told(None)?;
     // (no level is about plugins, so none lets one do without the user's yes)
     let asks = row.asks_about(target) != Asks::ByAct || act_of(row, target).is_some();
     Ok(if asks { Verdict::Ask } else { Verdict::Allow })

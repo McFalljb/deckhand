@@ -1,0 +1,3 @@
+[null,[{"kind":"preset","preset":"balanced"},{"kind":"act","role":"tab_agent","act":"delete","decision":"deny"},{"kind":"script","act":"write_library","decision":"allow"}]]
+["prj_1",[{"kind":"preset","preset":"free","role":"atlas"},{"kind":"capability","role":"job","capability":"files","decision":"ask"},{"kind":"control","role":"tab_agent","control":"workspace"},{"kind":"reach","role":"tab_agent","reach":"linked_projects"}]]
+["prj_2",[{"kind":"capability","role":"atlas","capability":"payments","decision":"allow"}]]

@@ -1,20 +1,27 @@
 //! A domain for the engine's own tests, so that they don't change with a real one. What it does is written in the text of
 //! a `terminal.send_text`: `set a 1; act build; set a 2`. After whatever waits, the rest is done in the next step.
 
-use std::{fmt::Debug, marker::PhantomData, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt::{Debug, Display},
+    marker::PhantomData,
+    time::Duration,
+};
 
+use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
     authority::{Is, Target},
-    caller::Caller,
+    caller::{Caller, Placement},
     command::{
         Command,
+        agents::Tone,
         desk::{Done, NoticeKind, TerminalSendText},
         files::{DiskHasNothing, OnDisk},
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
-    id::{AskId, TabId},
-    message::{CallWhat, CopySecret, CopyText, OpenOutside},
+    id::{AgentId, AskId, ServiceId, SessionId, TabId},
+    message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
     policy::Reach,
     table::Table,
     text::{Line, Secret, Text, Wall},
@@ -24,12 +31,18 @@ use deckhand_protocol::{
 use crate::{
     activity,
     engine::{
-        Cx, On, Outcome, Step, Unasked, Warning,
+        self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
         io::{Effect, LinkId, Outside, Pool, Save, Work},
+        links::News::Came,
         on,
     },
-    model::{Domain, News as AnyNews, place::Place, rows::state},
+    launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
+    model::{
+        Domain, News as AnyNews,
+        place::Place,
+        rows::{Rows, state},
+    },
     tables,
     views::See,
 };
@@ -39,6 +52,8 @@ state! {
         rows: Kept<String, String> = "probe",
         live: Live<String, String>,
         loose: Loose<String, String>,
+        /// What `engine::stand_in` was told to show.
+        shows: Live<ViewName, Views>,
     }
 }
 #[derive(Debug)]
@@ -54,8 +69,34 @@ impl Probe {
     pub fn set(&mut self, key: &str, row: &str) {
         self.rows.insert(key.into(), row.into());
     }
+    pub fn set_live(&mut self, key: &str, row: &str) {
+        self.live.insert(key.into(), row.into());
+    }
     pub fn unset(&mut self, key: &str) {
         self.rows.remove(&key.into());
+    }
+    pub fn forget(&mut self, key: &str) {
+        self.live.remove(&key.into());
+    }
+    /// A browser or another machine, which the domains that pair them don't know yet. `None`: not any more.
+    pub fn pair(&mut self, who: &impl Display, key: Option<&str>) {
+        let who = format!("paired {who}");
+        match key {
+            Some(key) => self.set(&who, key),
+            None => self.unset(&who),
+        }
+    }
+    pub fn key_of(&self, who: &impl Display) -> Option<&str> {
+        self.row(&format!("paired {who}"))
+    }
+    pub(crate) fn shows(&self) -> &Rows<ViewName, Views> {
+        &self.shows
+    }
+    pub(crate) fn show(&mut self, view: ViewName, it: Option<Views>) {
+        match it {
+            Some(it) => drop(self.shows.insert(view, it)),
+            None => drop(self.shows.remove(&view)),
+        }
     }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)
@@ -72,9 +113,86 @@ impl Domain for Probe {
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
-        if let AnyNews::Links(news) = news {
-            cx.model.probe.live.insert("links".into(), format!("{news:?}"));
+        match news {
+            AnyNews::Links(news) => {
+                if let Came(link) = news
+                    && cx.model.probe.row("greets").is_some()
+                {
+                    cx.send(*link, CoreMessage::Toast(Toast { text: Line::new("Hello").unwrap(), tone: Tone::Info }));
+                }
+                cx.model.probe.live.insert("links".into(), format!("{news:?}"));
+            }
+            AnyNews::Terminals(news) => {
+                let before = cx.model.probe.live("holder").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
+            }
+            AnyNews::Launches(news) => launched(cx, news),
+            _ => {}
         }
+    }
+}
+/// Whose program the row `child.2` or `child.u/web` names: that of tab 2, or of a service.
+pub fn owner(row: &str) -> launch::Owner {
+    let (_, whose) = row.split_once('.').expect("a kind and an owner");
+    whose.parse::<u64>().map_or_else(|_| launch::Owner::Service(ServiceId::named(whose).unwrap()), |tab| launch::Owner::Tab(TabId::here(tab)))
+}
+/// Whose agent a script starts.
+pub const AGENT: u64 = 7;
+pub fn spec() -> Spec {
+    let place = |path: &str| Place::new(path).unwrap();
+    Spec { program: place("/home/ada/bin/pi"), args: vec!["--key".into(), "an argument's secret".into()], folder: place("/w/site"), env: Env { is_for: For::User, sets: BTreeMap::new() } }
+}
+pub fn plan(speaker: Speaker) -> LaunchPlan {
+    let speaks = Speaks { speaker, tab: Some(TabId::here(1)), session: Some(SessionId::here(1)) };
+    LaunchPlan { spec: spec(), role: Role::Stdio, placement: Placement::Host, speaks: Some(speaks) }
+}
+/// `child.2`: tab 2 has a program from now on. `next.2`: it has another as soon as that runs. `child.u/web`: a service has it.
+pub fn launch(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
+    let child = launch::start(cx, owner(row), plan)?;
+    cx.model.probe.set(row, &child.get().to_string());
+    Ok(child)
+}
+/// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs.
+/// With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is all that was
+/// heard.
+fn launched(cx: &mut Cx<'_>, news: &launch::News) {
+    use launch::News as L;
+    let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
+    let (child, whose, how, came) = match news {
+        L::Runs { child, owner, program } => (*child, owner, format!("runs {} {}", program.pid, program.started), Ok(())),
+        L::Failed { child, owner, why } => (*child, owner, format!("failed {}", why.code()), Err(why.clone())),
+        L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
+    };
+    let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
+    cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
+    cx.end(&came, |step: &Started| step.0 == child);
+
+    let rows = &mut cx.model.probe.rows;
+    let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
+    let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
+        // (what the news before this one said had it let go of)
+        return assert!(cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
+    };
+    assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
+    let is_over = matches!(news, L::Over { .. }) && rows.get(&"keeps".into()).is_none();
+    let mut goes = is_over.then_some(child);
+    if is_over || matches!(news, L::Failed { .. }) {
+        rows.remove(&name);
+    } else if let Some(tab) = name.strip_prefix("next.") {
+        rows.remove(&name);
+        goes = rows.insert(format!("child.{tab}"), child.get().to_string()).map(|old| ChildKey::new(old.parse().unwrap()).unwrap());
+    }
+    goes.into_iter().for_each(|child| launch::let_go(cx, child));
+}
+/// Whoever wants to hear how a start went: `start child.1`.
+#[derive(Debug, Clone, PartialEq)]
+struct Started(ChildKey);
+impl Step for Started {
+    type Came = Result<(), Refusal>;
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        came??;
+        Ok(Done {}.into())
     }
 }
 /// A job that nobody asked for, and what is done after it.
@@ -101,6 +219,7 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
 
 /// One view is there or isn't, as `recoverable` says, whoever makes it.
 pub fn comes_or_goes(view: ViewName, see: &See<'_>, into: &mut Views) {
+    engine::stand_in::shows(view, see, into);
     if view == ViewName::Recoverable
         && let Some(is_there) = see.model.probe.row("recoverable")
     {
@@ -112,7 +231,7 @@ pub fn a_script(script: &str) -> Command {
     TerminalSendText { tab: TabId::here(1), text: Text::new(script).unwrap(), submit: None, generated: None }.into()
 }
 /// Every command as it is, but for the one that is a script.
-pub fn handlers(command: &Command) -> &dyn AnyCommand {
+pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
     match command {
         Command::TerminalSendText(_) => &Script,
         Command::SkillScope(_) => &Granted,
@@ -247,6 +366,10 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "panic" => panic!("as the test wants"),
             "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),
             "begin" => begin(cx, with, "")?,
+            "start" => {
+                let child = launch(cx, with, plan(Speaker::Agent(AgentId::here(AGENT))))?;
+                return cx.wait(on::word(launch::WAIT), Started(child));
+            }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
             // (somebody else is named, and it must not go there)

@@ -1,6 +1,8 @@
 //! A core in memory, with everything around it made up: a store, files, workers, a clock and clients. Nothing happens in
 //! it by itself: a test says when a job ends, a commit fails, a link is slow or the power goes.
 
+pub mod holder;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -14,17 +16,22 @@ use deckhand_files::{
     save::{Saved, Why},
 };
 use deckhand_protocol::{
+    agent::Confinement,
     caller::AgentRole,
-    command::files::{DiskHas, DiskHasNothing, OnDisk},
+    command::{
+        desk::PolicySet,
+        files::{DiskHas, DiskHasNothing, OnDisk},
+    },
     frame::Channel,
-    hello::{BrowserHello, Client as Kind, Hello, MachineHello, ProgramHello, Resume, Welcome, WindowHello, write_hello},
-    id::AgentId,
+    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, ProgramHello, Welcome, WindowHello, write_hello},
+    id::{AgentId, ClientId, ProjectId},
     message::{Answer, FromCore, Received, ViewSubscribe, read_core},
-    policy::{AgentRights, Control, Level, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
+    policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
     version::PROTOCOL,
     view::{OneView, Replica, Selector, ViewName},
+    which,
 };
 
 use sha2::Digest as _;
@@ -37,6 +44,7 @@ use super::{
 };
 use crate::{
     model::rows::Change,
+    policy::{self, Origin, StartedBy},
     probe::{self, a_script},
 };
 
@@ -51,6 +59,8 @@ type Table = BTreeMap<(String, String), String>;
 pub struct World {
     /// In milliseconds.
     pub now: u64,
+    /// How much further the clock on the wall is.
+    pub ahead: u64,
     pub store: Table,
     /// What of it survives a power cut.
     pub on_drive: Table,
@@ -71,6 +81,7 @@ pub struct World {
     elsewhere: BTreeSet<LinkId>,
     pub jobs: BTreeMap<Slot, Box<dyn Job>>,
     pub cancelled: BTreeSet<Slot>,
+    /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
     pub notes: Vec<String>,
     /// The lines of `commands.log`.
@@ -81,7 +92,8 @@ pub struct World {
     pub said: Vec<u8>,
     /// The requests for which something left that does more than look.
     pub did: BTreeSet<RequestId>,
-    random: u8,
+    pub holder: holder::Scripted,
+    random: u32,
 }
 impl World {
     /// Whether the store has something of this request, or says that it was let go.
@@ -96,15 +108,15 @@ pub struct There(pub Rc<RefCell<World>>);
 
 impl Clock for There {
     fn now(&self) -> Now {
-        let ms = self.0.borrow().now;
-        Now { mono: Moment(ms * 1_000_000), wall: Wall::at(ms as i64) }
+        let World { now, ahead, .. } = *self.0.borrow();
+        Now { mono: Moment(now * 1_000_000), wall: Wall::at((now + ahead) as i64) }
     }
 }
 impl Chance for There {
     fn random(&mut self) -> [u8; 32] {
         let mut world = self.0.borrow_mut();
         world.random += 1;
-        sha2::Sha256::digest([world.random]).into()
+        sha2::Sha256::digest(world.random.to_be_bytes()).into()
     }
 }
 impl Storage for There {
@@ -168,10 +180,14 @@ impl MessageBus for There {
         world.said.extend(&*bytes);
         world.links.entry(to).or_default().send(Sending::Stream(channel, bytes))
     }
-    fn drop_link(&mut self, link: LinkId) {
+    fn no_views(&mut self, to: LinkId) {
+        self.0.borrow_mut().links.entry(to).or_default().no_views();
+    }
+    fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
+        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))), "a link ends without a reason");
         let mut world = self.0.borrow_mut();
         world.dropped.insert(link);
-        world.links.entry(link).or_default().ends();
+        world.links.entry(link).or_default().ends(last);
     }
 }
 impl Process for There {
@@ -185,10 +201,22 @@ impl Process for There {
         self.0.borrow_mut().cancelled.insert(slot);
     }
     fn runs(&self, process: ProcessId) -> bool {
-        self.0.borrow().runs.contains(&process)
+        let world = self.0.borrow();
+        world.runs.contains(&process) || world.holder.is_there(process)
     }
     fn stored(&mut self, mark: Mark) {
         self.0.borrow_mut().marked = mark.revision;
+    }
+}
+impl Holder for There {
+    fn tell_holder(&mut self, frame: Vec<u8>) {
+        let mut world = self.0.borrow_mut();
+        assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything that follows from it");
+        world.trail.push("holder".into());
+        world.holder.told(frame);
+    }
+    fn has_room(&self) -> bool {
+        self.0.borrow().holder.has_room()
     }
 }
 impl Log for There {
@@ -228,12 +256,27 @@ impl Outside for Worker {
         world.files.insert(to, save.text.to_vec());
         Saved::Saved(Stamp { dev: 1, ino: 1, size: save.text.len() as u64, written: 0, mode: 0o644 })
     }
+    fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
+        let said = look.launch().argv.join(" ");
+        Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
+    }
+    fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
+        self.there.0.borrow_mut().holder.is_killed(program);
+        Ok(())
+    }
     fn cancelled(&self) -> bool {
         self.cancelled
     }
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
+}
+
+impl Someone {
+    /// Who is at the other end, and what they say of themselves.
+    pub fn end(&self) -> (Peer, Kind) {
+        (self.peer.clone(), self.kind.clone())
+    }
 }
 
 /// How a core ends.
@@ -248,6 +291,7 @@ pub struct Desk {
     pub core: Core,
     pub there: There,
     links: u64,
+    pub(super) setup: Setup,
 }
 
 /// Whoever is at one end of a link, and what they were told.
@@ -270,38 +314,72 @@ pub struct Someone {
 }
 
 pub fn start(there: &There) -> Result<Core, String> {
+    start_as(there, setup(), probe::handlers)
+}
+pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
-    let setup = Setup {
+    Setup {
         home: Place::new(HOME).unwrap(),
         name: text("desk"),
         os: text("linux"),
         arch: text("x86_64"),
         version: None,
+        installed: Some(text("1.0-0123456789ab")),
+        socket: Place::new("/run/deckhand/core.sock").unwrap(),
         managed: false,
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
-    };
+        large_view: FRAME_BYTES_MAX as usize,
+    }
+}
+fn start_as(there: &There, setup: Setup, handlers: Handlers) -> Result<Core, String> {
     let mut core = Core::start(Box::new(there.clone()), setup)?;
-    core.handlers = probe::handlers;
+    core.handlers = handlers;
     core.check();
     Ok(core)
 }
-/// What a tab's agent may on this level, and maybe further than its session.
-pub fn rights(level: Level, reach: Option<Reach>) -> AgentRights {
-    let (mut policies, role) = (Policies::new(Policy::preset(level)), AgentRole::TabAgent);
+/// The agent of a tab, on this level, and maybe further than its session. It is in a project of its own, for which the user
+/// chose that.
+pub fn may(cx: &mut Cx<'_>, agent: u64, level: Level, reach: Option<Reach>) {
+    let role = AgentRole::TabAgent;
     // (a script is the command of somebody who may handle the whole workspace)
-    let changes = [Some(PolicyChange::Control(PolicyControl { role, control: Control::Workspace })), reach.map(|reach| PolicyChange::Reach(PolicyReach { role, reach }))];
-    changes.into_iter().flatten().for_each(|change| policies.change(None, change).unwrap());
-    policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap()
+    let control = PolicyChange::Control(PolicyControl { role, control: Control::Workspace });
+    let reach = reach.map(|reach| PolicyChange::Reach(PolicyReach { role, reach }));
+    is_on(cx, AgentId::here(agent), ProjectId::here(agent), level, [control].into_iter().chain(reach));
+}
+/// This agent of a tab is in this project, for which the user chose this level and then the rest.
+pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, rest: impl IntoIterator<Item = PolicyChange>) {
+    let preset = PolicyChange::Preset(PolicyPreset { preset: level, role: None });
+    for change in [preset].into_iter().chain(rest) {
+        drop(PolicySet { change, place: which::Place::Project(project) }.run(cx).unwrap());
+    }
+    let user = StartedBy::User { role: AgentRole::TabAgent };
+    policy::begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
 }
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
 
+/// Whatever a test did: at its end, all is looked at that `check` passes over while it doesn't change.
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.model().policy.check_all();
+        }
+    }
+}
+impl Default for Desk {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Desk {
     pub fn new() -> Self {
+        Self::of(setup(), probe::handlers)
+    }
+    pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
-        Self { core: start(&there).unwrap(), there, links: 0 }
+        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, links: 0, setup }
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -314,8 +392,13 @@ impl Desk {
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
             (world.jobs, world.cancelled, world.links) = Default::default();
+            // (what it hasn't read is lost. A test that wants it to arrive cuts the link itself.)
+            world.holder.cut(0);
+            if how == Ends::PowerCut {
+                world.holder.loses_power();
+            }
         }
-        self.core = start(&self.there).unwrap();
+        self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
     }
     /// What the core holds of itself, and what the world saw it do: nobody is ever told that such a request never ran.
@@ -327,6 +410,10 @@ impl Desk {
         }
     }
 
+    /// All that was done is stored, and the holder was told all.
+    pub fn owes_nothing(&self) -> bool {
+        !self.core.model.owes() && self.core.held.is_empty()
+    }
     pub fn model(&self) -> &Model {
         &self.core.model
     }
@@ -346,6 +433,12 @@ impl Desk {
             })
             .unwrap();
         assert!(is_through, "what the test does or claims in here is wrong");
+        self.core.go_on_with_all().unwrap();
+        self.check();
+    }
+    /// Something that the world did, whatever the disk says: it can't be undone.
+    pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
+        self.core.news(None, what).unwrap();
         self.core.go_on_with_all().unwrap();
         self.check();
     }
@@ -380,6 +473,28 @@ impl Desk {
         self.turn(Event::Done { slot, made });
     }
 
+    // ---- the session holder
+    /// The core gets a link to it, and hears what it has.
+    pub fn attaches(&mut self) {
+        let attached = self.there.0.borrow_mut().holder.attaches();
+        self.turn(Event::Holder(FromHolder::Attached(attached)));
+    }
+    /// The link goes, and so many of the frames on it still arrive.
+    pub fn cuts(&mut self, arrive: usize) {
+        self.there.0.borrow_mut().holder.cut(arrive);
+        self.turn(Event::Holder(FromHolder::Gone));
+    }
+    /// It ends without a word: `Scripted::dies`.
+    pub fn holder_dies(&mut self) {
+        self.there.0.borrow_mut().holder.dies();
+        self.turn(Event::Holder(FromHolder::Gone));
+    }
+    /// The holder does something, and the core hears each of its frames.
+    pub fn holder(&mut self, does: impl FnOnce(&mut holder::Scripted) -> Vec<Vec<u8>>) {
+        let said = does(&mut self.there.0.borrow_mut().holder);
+        said.into_iter().for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));
+    }
+
     // ---- clients
     pub fn window(&mut self) -> Someone {
         let kind = Kind::Window(WindowHello { token: Secret::new(WINDOW) });
@@ -395,8 +510,9 @@ impl Desk {
     }
     /// An agent with a tab of its own, and with the rights that it has on this level.
     pub fn agent(&mut self, n: u64, level: Level) -> Someone {
+        self.does(|cx| may(cx, n, level, None));
         let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
-        self.program(Token { caller, gets: Gets::Rights(Box::new(rights(level, None))), tab: None, session: None, good: Good::Anywhere })
+        self.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })
     }
     /// Whoever has such a token.
     pub fn program(&mut self, token: Token) -> Someone {
@@ -404,49 +520,68 @@ impl Desk {
         self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
         self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
     }
-    /// The user in a paired browser. (Pairing isn't the engine's.)
+    /// The user in a paired browser.
     pub fn browser(&mut self) -> Someone {
-        let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
-        let browser = self.program(script);
-        self.there.0.borrow_mut().elsewhere.insert(browser.link);
-        self.does(|cx| cx.model.engine.links.change(&browser.link).unwrap().caller = Some(Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }));
-        browser
+        self.pairs(a_browser()).unwrap()
     }
-    pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
-        self.links += 1;
-        let run = 0x1000 + self.links;
-        self.says_hello(peer, kind, run, None)
-    }
-    /// The same client on a new link, with the answers that it has.
-    pub fn comes_back(&mut self, client: &mut Someone) {
-        self.links += 1;
-        let resume = Resume { run: format!("{:016x}", client.run), received: client.serial };
-        let back = self.says_hello(client.peer.clone(), client.kind.clone(), client.run, Some(resume)).unwrap();
-        let from = back.welcome.answers_from;
-        client.link = back.link;
-        if from.is_none() {
-            // (a new run of the core, or it was away for too long)
-            (client.serial, client.epoch) = (Count::default(), back.welcome.store_epoch);
+    /// A browser or a machine that is let in from now on. (Pairing isn't the engine's.)
+    pub fn pairs(&mut self, (peer, kind): (Peer, Kind)) -> Result<Someone, Refusal> {
+        match &peer {
+            Peer::Browser { device } => self.does(|cx| cx.model.probe.pair(device, Some("k"))),
+            Peer::Machine { machine } => self.does(|cx| cx.model.probe.pair(machine, Some(""))),
+            Peer::Program { .. } => {}
         }
-        client.welcome = back.welcome;
-        client.has_views = false;
-        self.watches(client);
+        self.opens(peer, kind)
     }
-    fn says_hello(&mut self, peer: Peer, kind: Kind, run: u64, resume: Option<Resume>) -> Result<Someone, Refusal> {
+    /// A link, and nothing is said on it yet.
+    pub fn connects(&mut self, peer: &Peer) -> LinkId {
+        self.links += 1;
         let link = LinkId(self.links);
         self.turn(Event::Opened { link, peer: peer.clone() });
         if !matches!(peer, Peer::Program { .. }) {
             self.there.0.borrow_mut().elsewhere.insert(link);
         }
-        let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, resume };
+        link
+    }
+    pub fn says_hello(&mut self, link: LinkId, kind: &Kind, run: Option<ClientRun>) {
+        let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, run };
         self.turn(Event::Said { link, bytes: write_hello(&hello) });
+    }
+    fn is_let_in(&mut self, link: LinkId, kind: &Kind, run: ClientRun) -> Result<Welcome, Refusal> {
+        self.says_hello(link, kind, Some(run));
         match self.next(link).expect("a hello is answered") {
-            CoreMessage::Welcome(welcome) => {
-                Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
-            }
+            CoreMessage::Welcome(welcome) => Ok(welcome),
             CoreMessage::Refused(refused) => Err(refused.refusal),
             other => panic!("{other:?} before the hello was answered"),
         }
+    }
+    /// A new run of a client.
+    pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
+        let link = self.connects(&peer);
+        let run = 0x1000 + link.0;
+        let welcome = self.is_let_in(link, &kind, ClientRun { id: ClientId(run), received: Count::default() })?;
+        Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
+    }
+    /// The same client on a new link, with the answers that it has.
+    pub fn comes_back(&mut self, client: &mut Someone) {
+        self.tries_to_come_back(client).unwrap();
+    }
+    pub fn tries_to_come_back(&mut self, client: &mut Someone) -> Result<(), Refusal> {
+        let link = self.connects(&client.peer.clone());
+        client.welcome = self.is_let_in(link, &client.kind.clone(), ClientRun { id: ClientId(client.run), received: client.serial })?;
+        client.link = link;
+        client.epoch = client.welcome.store_epoch;
+        if client.welcome.again.is_none() {
+            // (a new run of the core, or it was away for too long)
+            client.serial = Count::default();
+        }
+        client.has_views = false;
+        self.watches(client);
+        Ok(())
+    }
+    /// All that came on a link, for whoever looks at each message.
+    pub fn reads(&mut self, link: LinkId) -> Vec<CoreMessage> {
+        std::iter::from_fn(|| self.next(link)).collect()
     }
     pub fn says(&mut self, client: &Someone, message: &ClientMessage) {
         self.turn(Event::Said { link: client.link, bytes: write(message) });
@@ -457,10 +592,13 @@ impl Desk {
         assert_eq!(self.hears(client), []);
     }
     fn watches(&mut self, client: &Someone) {
-        let views: Vec<_> = client.watches.iter().map(|view| Selector::View(OneView { view: *view })).collect();
-        if !views.is_empty() {
-            self.says(client, &ClientMessage::ViewSubscribe(ViewSubscribe { views }));
+        if !client.watches.is_empty() {
+            self.subscribes(client, &client.watches);
         }
+    }
+    pub fn subscribes(&mut self, client: &Someone, views: &[ViewName]) {
+        let views = views.iter().map(|view| Selector::View(OneView { view: *view })).collect();
+        self.says(client, &ClientMessage::ViewSubscribe(ViewSubscribe { views }));
     }
     pub fn asks(&mut self, client: &mut Someone, command: impl Into<Command>) -> RequestId {
         client.seq += 1;
@@ -484,6 +622,10 @@ impl Desk {
     }
     pub fn hangs_up(&mut self, client: &Someone) {
         self.turn(Event::Closed { link: client.link, by_them: true });
+    }
+    /// Who that is for the core.
+    pub fn caller(&self, client: &Someone) -> Option<Caller> {
+        self.model().engine.links.get(&client.link)?.caller.clone()
     }
     /// The next message on its link. There is room again once it is read.
     fn next(&mut self, link: LinkId) -> Option<CoreMessage> {
@@ -586,6 +728,8 @@ pub enum Heard {
     Asks(AskId, String, Option<deckhand_protocol::authority::AcceptToken>),
     Finished(Box<Heard>),
     Called(Count),
+    /// The link has ended, and this is why.
+    Ended(ErrorCode),
 }
 impl Heard {
     pub fn of(message: CoreMessage) -> Self {
@@ -599,6 +743,7 @@ impl Heard {
             CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(it), .. }) => Self::Asks(it.ask, it.summary.as_str().into(), it.token),
             CoreMessage::Finished(Finished { answer, .. }) => Self::Finished(Box::new(of(answer))),
             CoreMessage::Call(call) => Self::Called(call.call),
+            CoreMessage::Refused(refused) => Self::Ended(refused.refusal.code()),
             other => panic!("not an answer: {other:?}"),
         }
     }
@@ -614,6 +759,8 @@ pub fn a_browser() -> (Peer, Kind) {
     (Peer::Browser { device: "dev_a1".parse().unwrap() }, Kind::Browser(BrowserHello { key: Secret::new("k") }))
 }
 pub fn a_machine() -> (Peer, Kind) {
-    let machine = MachineId([7; 8]);
+    the_machine(MachineId([7; 8]))
+}
+pub fn the_machine(machine: MachineId) -> (Peer, Kind) {
     (Peer::Machine { machine }, Kind::Machine(MachineHello { machine, name: Line::new("attic").unwrap() }))
 }

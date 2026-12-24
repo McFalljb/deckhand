@@ -1,0 +1,33 @@
+error[E0603]: tuple struct constructor `Sole` is private
+ --> tests/not_allowed/a_child_by_hand.rs:7:28
+  |
+7 |     cx.start_child(launch::Sole(()), child, launch).unwrap();
+  |                            ^^^^ private tuple struct constructor
+  |
+ ::: src/launch/mod.rs
+  |
+  | pub struct Sole(());
+  |                 -- a constructor is private if any of the fields is private
+  |
+note: the tuple struct constructor `Sole` is defined here
+ --> src/launch/mod.rs
+  |
+  | pub struct Sole(());
+  | ^^^^^^^^^^^^^^^
+
+error[E0603]: tuple struct constructor `Sole` is private
+ --> tests/not_allowed/a_child_by_hand.rs:8:30
+  |
+8 |     cx.release_child(launch::Sole(()), child);
+  |                              ^^^^ private tuple struct constructor
+  |
+ ::: src/launch/mod.rs
+  |
+  | pub struct Sole(());
+  |                 -- a constructor is private if any of the fields is private
+  |
+note: the tuple struct constructor `Sole` is defined here
+ --> src/launch/mod.rs
+  |
+  | pub struct Sole(());
+  | ^^^^^^^^^^^^^^^

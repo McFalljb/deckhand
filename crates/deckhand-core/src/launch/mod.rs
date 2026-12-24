@@ -91,7 +91,8 @@ pub enum How {
     Over(Option<Exit>),
 }
 
-/// For the owner. After a new link to the holder, `Runs` and `Over` are said once more of each.
+/// For the owner. After a new link to the holder, `Runs` and `Over` are said once more of each. Then there can be news of several at
+/// once, also of one that its owner lets go of because of the one before.
 #[derive(Debug, Clone)]
 pub enum News {
     Runs {

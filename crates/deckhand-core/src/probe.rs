@@ -105,7 +105,10 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
 
     let rows = &mut cx.model.probe.rows;
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
-    let name = rows.iter().find(has).expect("news of a program that nobody has").0.clone();
+    let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
+        // (what the news before this one said had it let go of)
+        return assert!(cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
+    };
     let (which, tab) = name.split_once('.').expect("a kind and a number");
     let tabs = launch::Owner::Tab(TabId::here(tab.parse::<u64>().unwrap()));
     assert!(*owner == tabs || matches!(owner, launch::Owner::Service(_)), "news for somebody else: {owner:?} instead of {name}");

@@ -59,11 +59,13 @@ impl Logs {
             say(&line);
         }
     }
-    /// Somebody who is refused each second for a week is a line an hour, and not a log full of it.
+    /// Somebody who is refused each second for a week is a line an hour, and not a log full of it. (It can be another process each
+    /// time, so what differs only in its numbers is the same.)
     fn note_at(&mut self, now: Instant, sentence: &str) {
         let is_over = |it: &Said| now.saturating_duration_since(it.at) >= AGAIN;
         self.forget(self.said.iter().take_while(|it| is_over(it)).count());
-        if let Some(it) = self.said.iter_mut().find(|it| it.sentence == sentence) {
+        let words = |sentence: &str| sentence.replace(|it: char| it.is_ascii_digit(), "");
+        if let Some(it) = self.said.iter_mut().find(|it| words(&it.sentence) == words(sentence)) {
             return it.again += 1;
         }
         self.forget((self.said.len() + 1).saturating_sub(REMEMBERED));
@@ -233,17 +235,21 @@ mod tests {
         for second in 0..=3 * 3600 {
             logs.note_at(begin + Duration::from_secs(second), "nobody is let in");
             if second % 3000 == 0 {
-                logs.note_at(begin + Duration::from_secs(second), &format!("second {second}"));
+                logs.note_at(begin + Duration::from_secs(second), &format!("something else{}", ".".repeat(second as usize / 3000)));
             }
+        }
+        // It is a process of its own each time, and other than that the same.
+        for pid in 0..100 {
+            logs.note_at(begin + Duration::from_secs(3 * 3600 + pid), &format!("the link to process {} ended: too large", 900 + pid));
         }
         logs.note("the last\nof it");
         let text = |folder: &Path| std::fs::read_to_string(folder.join("core.log")).unwrap();
         let count = |what: &str| text(folder.path()).lines().filter(|line| line.contains(what)).count();
-        assert_eq!((count("nobody is let in (said 3599 times more)"), count("nobody is let in"), count("second")), (3, 3 + 4, 4));
-        assert_eq!(count("the last of it"), 1);
+        assert_eq!((count("nobody is let in (said 3599 times more)"), count("nobody is let in"), count("something else")), (3, 3 + 4, 4));
+        assert_eq!((count("the link to process"), count("the last of it")), (1, 1));
         // However many different ones there are, and what was counted by the end is said.
         for n in 0..10 * REMEMBERED {
-            (0..2).for_each(|_| logs.note(&format!("of many: {n}.")));
+            (0..2).for_each(|_| logs.note(&format!("of many: {}.", "x".repeat(n))));
             assert!(logs.said.len() <= REMEMBERED);
         }
         drop(logs);

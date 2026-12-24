@@ -32,7 +32,7 @@ use deckhand_core::{
     model::{place::Place, rows::Change},
 };
 use deckhand_holder_wire::Moment;
-use deckhand_os::{fd, places, poll, process, sock, wake::Waker};
+use deckhand_os::{fd, places, poll, process, pty, sock, wake::Waker};
 use deckhand_protocol::{
     agent::{Confinement, Integration},
     caller::{AgentRole, Caller},
@@ -1039,9 +1039,9 @@ fn of_two_that_start_at_once_one_serves_whole() {
 struct Program(Child);
 impl Program {
     #[expect(clippy::disallowed_methods, reason = "a test may fork, and only so the program can have an alarm")]
-    fn new(home: &Home) -> Self {
+    fn with_log(home: &Home, log: Stdio) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_deckhand-core-serve"));
-        command.arg("serve").arg("--run").arg(&home.run).arg("--data").arg(&home.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        command.arg("serve").arg("--run").arg(&home.run).arg("--data").arg(&home.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
         // SAFETY: a system call without conditions. If this test is killed, the core ends all the same.
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut command, || {
@@ -1050,6 +1050,9 @@ impl Program {
             })
         };
         Self(command.spawn().unwrap())
+    }
+    fn new(home: &Home) -> Self {
+        Self::with_log(home, Stdio::piped())
     }
     fn serves(&mut self, home: &Home) {
         let begin = Instant::now();
@@ -1104,30 +1107,50 @@ fn the_program_serves_and_goes_on_after_it_was_killed() {
     assert_eq!(Client::at(&home, false).hello(window(&of_window)).err(), Some(ErrorCode::UnknownToken), "that was for the core before");
 }
 
-/// Whoever started it reads nothing of what it says of itself, and its error output is full. It goes on.
+/// Whoever started it has stopped reading what it says of itself, and there is no room for another byte. It goes on, and says
+/// later what is missing.
 #[test]
 fn a_log_that_nobody_reads_stops_nobody() {
-    let home = Home::new();
-    let mut core = Program::new(&home);
-    core.serves(&home);
-    let of_window = home.window_token();
-    // (whoever is refused has been answered)
-    let asks = move |n: usize| {
-        let mut client = Client::at(&home, true);
-        let begin = Instant::now();
-        assert_eq!(client.hello(window(&of_window)).err(), Some(ErrorCode::NotDeckhand));
-        assert!(begin.elapsed() < Duration::from_secs(2), "after {n} lines: {:?}", begin.elapsed());
-        home.socket()
-    };
-    let socket = asks(0);
-    for n in 0..1500 {
-        // What it says is too large, and that is a line in the core's log.
-        let socket = sock::connect(&socket).unwrap();
-        let mut large = Client::new(socket.try_clone().unwrap().into(), socket.into(), true);
-        large.write(&[0, 0, 0, 0, 7, 255, 255, 255, 255]);
-        assert_eq!(large.is_welcome().err(), Some(ErrorCode::TooLarge), "after {n} lines");
-        if n % 100 == 99 {
-            asks(n);
+    let terminal = pty::open(pty::Size { columns: 80, rows: 24, width: 0, height: 0 }).unwrap();
+    for (name, (theirs, ours)) in [("a pipe", fd::pipe().unwrap()), ("a terminal", (terminal.ours, terminal.theirs))] {
+        rustix::io::ioctl_fionbio(&ours, true).unwrap();
+        for size in [4096, 1] {
+            while rustix::io::write(&ours, &vec![b'.'; size]).is_ok() {}
         }
+        rustix::io::ioctl_fionbio(&ours, false).unwrap();
+
+        let home = Home::new();
+        let mut core = Program::with_log(&home, ours.into());
+        core.serves(&home);
+        let of_window = home.window_token();
+        // Something that a core says of itself, and whoever comes next is answered.
+        let is_refused = |sent: &[u8], why| {
+            let begin = Instant::now();
+            let mut bad = Client::at(&home, true);
+            bad.write(sent);
+            assert_eq!(bad.is_welcome().err(), Some(why), "{name}");
+            assert_eq!(Client::at(&home, true).hello(window(&of_window)).err(), Some(ErrorCode::NotDeckhand), "{name}");
+            assert!(begin.elapsed() < Duration::from_secs(2), "{name}: {:?}", begin.elapsed());
+        };
+        is_refused(&[0, 0, 0, 0, 7, 255, 255, 255, 255], ErrorCode::TooLarge);
+
+        // Somebody reads again. The next thing to say is there, and before it how many are missing.
+        let (mut theirs, mut text) = (fs::File::from(theirs), String::new());
+        rustix::io::ioctl_fionbio(&theirs, true).unwrap();
+        let mut reads = || {
+            let mut into = [0; 4096];
+            while let Ok(count) = theirs.read(&mut into) {
+                text += str::from_utf8(&into[..count]).unwrap();
+            }
+            text.clone()
+        };
+        reads();
+        is_refused(&[0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ErrorCode::BadMessage);
+        let begin = Instant::now();
+        while !reads().lines().last().is_some_and(|line| line.contains("the link to process")) {
+            assert!(begin.elapsed() < SOON, "{name}: {:?}", reads().trim_matches('.'));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(reads().contains(" Deckhand: 1 lines are missing here, for nobody read them"), "{name}: {:?}", reads().trim_matches('.'));
     }
 }

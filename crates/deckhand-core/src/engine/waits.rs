@@ -221,6 +221,11 @@ impl Waits {
         self.all.values().filter_map(|wait| wait.until).min()
     }
 
+    /// For the test of `check`.
+    #[cfg(test)]
+    pub fn lose(&mut self, which: impl Fn(&Asked) -> bool) {
+        self.all.retain(|_, wait| !wait.asked.as_ref().is_some_and(&which));
+    }
     pub fn check(&self) {
         for (id, wait) in &self.all {
             let fits = match wait.on {

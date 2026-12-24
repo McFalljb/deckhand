@@ -171,14 +171,19 @@ fn a_mistake_costs_one_command_or_one_run_of_the_core() {
     assert_eq!((row(&desk, "a"), outcome(&mut desk, &mut window, id)), (None, "not run"));
 }
 
-/// Runs a script that a mistake is in. Whether the core has ended, and the request's id.
-fn quietly(desk: &mut Desk, client: &Someone, script: &str) -> (bool, RequestId) {
+/// What breaks here is meant to, and nobody has to read of it.
+fn silently<R>(what: impl FnOnce() -> R) -> std::thread::Result<R> {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(what));
+    std::panic::set_hook(hook);
+    done
+}
+/// Runs a script that a mistake is in. Whether the core has ended, and the request's id.
+fn quietly(desk: &mut Desk, client: &Someone, script: &str) -> (bool, RequestId) {
     let id = RequestId { epoch: client.epoch, client: client.run, seq: (900 + script.len() as u64).into() };
     let bytes = write(&ClientMessage::Command(Request { id, command: a_script(script) }));
-    let ran = desk.core.turn(Event::Said { link: client.link, bytes });
-    std::panic::set_hook(hook);
+    let ran = silently(|| desk.core.turn(Event::Said { link: client.link, bytes })).unwrap();
     (ran.is_err(), id)
 }
 
@@ -473,10 +478,13 @@ fn a_job_is_cancelled_and_its_place_is_its_own_until_it_ends() {
     assert_eq!((desk.there.0.borrow().cancelled.len(), desk.there.0.borrow().jobs.len()), (places, places), "none begins before one has ended");
     desk.later(Duration::from_secs(5));
     assert_eq!(desk.there.0.borrow().jobs.len(), places);
-    desk.works("n0.");
-    assert_eq!((row(&desk, "n0"), desk.there.0.borrow().jobs.len()), (None, places), "the next one has its place");
-    desk.works("n4.");
-    assert_eq!(row(&desk, "n4").as_deref(), Some("1"));
+    for late in 0..places {
+        let next = late + places;
+        desk.works(&format!("n{late}."));
+        assert_eq!((row(&desk, &format!("n{late}")), desk.there.0.borrow().jobs.len()), (None, places), "the next one has its place");
+        desk.works(&format!("n{next}."));
+        assert_eq!(row(&desk, &format!("n{next}")).as_deref(), Some("1"));
+    }
 }
 
 /// So much can have changed while it waited for its place. For a part, what it is a part of is looked at, too.
@@ -1706,7 +1714,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
 };
 
 // ---- all of it, again and again
-/// The same events give the same bytes.
+/// The same events give the same bytes, in every message, file and row.
 #[test]
 fn a_run_can_be_repeated() {
     let run = || {
@@ -1714,18 +1722,70 @@ fn a_run_can_be_repeated() {
         let mut window = desk.window();
         let mut agent = desk.agent(1, Level::Free);
         desk.runs(&mut agent, "look a; set b 1; save /w/a.md x; act c");
-        desk.works("a");
+        desk.works("Looks");
         desk.works("Save");
-        desk.works("c");
+        desk.works("Acts");
         desk.runs(&mut window, "open https://a.example; bell x");
-        let asks = desk.hears(&mut window);
+        desk.hears(&mut window);
         desk.later(Duration::from_secs(40));
         desk.restart(Ends::Killed);
         desk.comes_back(&mut agent);
-        let world = desk.there.0.borrow();
-        format!("{asks:?} {:?} {:?} {:?} {:?}", world.trail, world.store, world.files, agent.welcome)
+        let mut world = desk.there.0.borrow_mut();
+        let world = &mut *world;
+        assert_eq!(world.files["/w/a.md"], b"x");
+        (std::mem::take(&mut world.said), std::mem::take(&mut world.trail), world.store.clone(), world.on_drive.clone(), world.happened.clone())
     };
-    assert_eq!(run(), run());
+    assert!(run() == run());
+}
+
+/// What `check` holds, it sees when it isn't so. Each time a core that is as it should be, but for one thing.
+#[test]
+fn what_doesnt_fit_together_is_seen() {
+    let id = |client, seq: u64| RequestId { epoch: StoreEpoch(1), client, seq: seq.into() };
+    let record = |end| requests::Record { by: Caller::UserHere {}, command: deckhand_protocol::command::CommandName::TabClose, end };
+    type Breaks<'a> = (&'a str, &'a dyn Fn(&mut Core));
+    let many_ask = |core: &mut Core| {
+        let one = core.model.engine.asks.iter().next().unwrap().1.clone();
+        for n in 1..=crate::limits::ASKS_PER_CALLER_MAX as u64 {
+            let mut one = one.clone();
+            one.asked.id.seq = (100 + n).into();
+            core.model.engine.asks.insert(AskId::here(100 + n), one);
+        }
+    };
+    let many_away = |core: &mut Core| {
+        let one = |n| (1000 + n, Client::from_before(Caller::UserHere {}, StoreEpoch(1), Moment(u64::MAX)));
+        core.clients.0.extend((0..=crate::limits::CLIENTS_AWAY_MAX as u64).map(one));
+    };
+    let many_links = |core: &mut Core| {
+        let one = core.model.engine.links.iter().next().unwrap().1.clone();
+        (0..crate::limits::LINKS_MAX as u64).for_each(|n| drop(core.model.engine.links.insert(LinkId(1000 + n), Link { client: None, ..one.clone() })));
+    };
+    let breaks: &[Breaks<'_>] = &[
+        ("has no record", &|core| drop(core.model.engine.requests.remove_each(|_, record| record.end == requests::End::Running))),
+        ("nothing will end it", &|core| drop(core.model.engine.requests.insert(id(1, 77), record(requests::End::Running)))),
+        ("nobody comes for the answer", &|core| drop(core.model.engine.requests.insert(id(88, 1), record(requests::End::Untold)))),
+        ("nobody knows", &|core| core.clients.0.clear()),
+        ("waits for a part that isn't there", &|core| core.waits.lose(|asked| asked.part_of.is_some())),
+        ("is a part of nothing", &|core| core.waits.lose(|asked| asked.part_of.is_none())),
+        ("its store and its setup", &|core| drop(core.model.engine.setup.remove_each(|_, _| true))),
+        ("too many questions", &many_ask),
+        ("too many clients are away", &many_away),
+        ("too many links", &many_links),
+        ("sees something old", &|core| drop(core.model.engine.asks.remove(&AskId::here(1)))),
+    ];
+    for (what, breaks) in breaks {
+        let mut desk = Desk::new();
+        let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+        desk.does(|cx| cx.model.probe.set("lost.x", "npm"));
+        desk.runs(&mut window, "do (act a)");
+        desk.runs(&mut agent, "of x; set a 1");
+        desk.core.check();
+        breaks(&mut desk.core);
+        desk.core.model.settle();
+        let seen = silently(|| desk.core.check()).expect_err(what);
+        let seen = seen.downcast_ref::<String>().map(String::as_str).or(seen.downcast_ref::<&str>().copied()).unwrap();
+        assert!(seen.contains(what), "{what}: {seen}");
+    }
 }
 
 /// Two links, three requests, and everything that can come between, in every order.
@@ -1743,21 +1803,32 @@ mod every_order {
         AllLate,
         TargetGone,
         WindowLeaves,
+        /// Or it comes back.
         AgentLeaves,
+        /// Or there is room again.
+        DiskFull,
         Killed,
     }
     use Then::*;
-    const ALL: [Then; 11] = [LookEnds, WindowAnswers, ActEnds, CancelLook, CancelCall, CancelAct, AllLate, TargetGone, WindowLeaves, AgentLeaves, Killed];
+    const ALL: [Then; 12] = [LookEnds, WindowAnswers, ActEnds, CancelLook, CancelCall, CancelAct, AllLate, TargetGone, WindowLeaves, AgentLeaves, DiskFull, Killed];
     /// What each does, and what is there once it is done.
     const REQUESTS: [(&str, &str); 3] = [("look a; set x 1", "x"), ("copy b; set y 1", "y"), ("act c; set z 1", "z")];
 
+    /// The core, and beside it what the judge knows from the events alone.
     struct Seen {
         desk: Desk,
         window: Someone,
         agent: Someone,
+        agent_is_here: bool,
         ids: [RequestId; 3],
         call: Count,
-        /// The last answer to each. There is never another one.
+        /// Nothing has ended the wait of each yet.
+        waits: [bool; 3],
+        gone: bool,
+        killed: bool,
+        /// What it waited for came in time, and nothing stood in the way of the rest: it has to be done.
+        in_time: [bool; 3],
+        /// The one end that each was told of.
         ends: [Option<Final>; 3],
     }
     impl Seen {
@@ -1765,41 +1836,81 @@ mod every_order {
             let mut desk = Desk::new();
             let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
             let ids = REQUESTS.map(|(script, _)| desk.runs(&mut agent, script));
+            assert_eq!(desk.heard(&mut agent), [Pending, Pending, Pending]);
             let Called(call) = desk.answer(&mut window) else { panic!() };
-            Self { desk, window, agent, ids, call, ends: [const { None }; 3] }
+            let (waits, ends) = ([true; 3], [const { None }; 3]);
+            Self { desk, window, agent, agent_is_here: true, ids, call, waits, gone: false, killed: false, in_time: [false; 3], ends }
         }
         fn hears(&mut self) {
+            if !self.agent_is_here {
+                return;
+            }
             for message in self.desk.hears(&mut self.agent) {
-                let (id, answer) = match message {
-                    CoreMessage::Result(ResultMessage { id, result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(super::super::Finished { id, answer, .. }) => (id, answer),
-                    CoreMessage::Result(_) => continue,
+                match message {
+                    // (the answer to a cancel, or to one that came too late)
+                    CoreMessage::Result(ResultMessage { id, .. }) => assert!(!self.ids.contains(&id), "it was told already that it waits"),
+                    CoreMessage::Finished(super::super::Finished { id, answer, .. }) => {
+                        let n = self.ids.iter().position(|it| *it == id).expect("one of the three");
+                        assert!(self.ends[n].replace(answer).is_none(), "it ended twice");
+                    }
                     other => panic!("{other:?}"),
-                };
-                if let Some(n) = self.ids.iter().position(|it| *it == id) {
-                    assert!(self.ends[n].replace(answer).is_none(), "it ended twice");
                 }
             }
         }
+        /// What this request waited for has come.
+        fn came(&mut self, n: usize) {
+            let full = self.desk.there.0.borrow().trouble.is_some();
+            self.in_time[n] = std::mem::take(&mut self.waits[n]) && !self.gone && !full;
+        }
         fn does(&mut self, then: Then) {
-            let runs = |desk: &Desk, job: &str| desk.there.0.borrow().jobs.values().any(|it| format!("{it:?}").contains(job));
             let desk = &mut self.desk;
+            let runs = |desk: &Desk, job: &str| desk.there.0.borrow().jobs.values().any(|it| format!("{it:?}").contains(job));
             match then {
-                LookEnds if runs(desk, "Looks") => desk.works("Looks"),
-                ActEnds if runs(desk, "Acts") => desk.works("Acts"),
+                LookEnds if runs(desk, "Looks") => {
+                    desk.works("Looks");
+                    self.came(0);
+                }
+                ActEnds if runs(desk, "Acts") => {
+                    desk.works("Acts");
+                    self.came(2);
+                }
                 LookEnds | ActEnds => {}
-                WindowAnswers => desk.answers(&self.window, self.call, done()),
-                CancelLook | CancelCall | CancelAct => drop(desk.asks(&mut self.agent, RequestCancel { request: self.ids[then as usize - CancelLook as usize] })),
-                AllLate => desk.later(Duration::from_secs(60)),
-                TargetGone => desk.does(|cx| cx.model.probe.set("gone", "1")),
-                WindowLeaves => desk.leaves(&self.window),
+                WindowAnswers => {
+                    desk.answers(&self.window, self.call, done());
+                    self.came(1);
+                }
+                CancelLook | CancelCall | CancelAct if !self.agent_is_here => {}
+                CancelLook | CancelCall | CancelAct => {
+                    let n = then as usize - CancelLook as usize;
+                    desk.asks(&mut self.agent, RequestCancel { request: self.ids[n] });
+                    self.waits[n] = false;
+                }
+                AllLate => {
+                    desk.later(Duration::from_secs(60));
+                    self.waits = [false; 3];
+                }
+                TargetGone => {
+                    // (a disk that is full keeps this out of the model, too)
+                    desk.does(|cx| cx.model.probe.set("gone", "1"));
+                    self.gone |= row(desk, "gone").is_some();
+                }
+                WindowLeaves => {
+                    desk.leaves(&self.window);
+                    self.waits[1] = false;
+                }
                 AgentLeaves => {
-                    desk.leaves(&self.agent);
-                    desk.comes_back(&mut self.agent);
+                    self.agent_is_here = !self.agent_is_here;
+                    if self.agent_is_here { desk.comes_back(&mut self.agent) } else { desk.leaves(&self.agent) }
+                }
+                DiskFull => {
+                    let mut world = desk.there.0.borrow_mut();
+                    world.trouble = if world.trouble.is_some() { None } else { Some(full()) };
                 }
                 Killed => {
                     desk.restart(Ends::Killed);
                     desk.comes_back(&mut self.window);
                     desk.comes_back(&mut self.agent);
+                    (self.waits, self.agent_is_here, self.killed) = ([false; 3], true, true);
                 }
             }
             self.hears();
@@ -1808,27 +1919,31 @@ mod every_order {
 
     fn holds(then: &[Then]) -> [&'static str; 3] {
         let mut seen = Seen::new();
-        seen.hears();
         then.iter().for_each(|it| seen.does(*it));
-        // Everything comes to an end by itself.
+        // Everything comes to an end by itself, once there is room and the agent is back.
+        if !seen.agent_is_here {
+            seen.does(AgentLeaves);
+        }
+        seen.desk.there.0.borrow_mut().trouble = None;
         [AllLate, LookEnds, ActEnds].into_iter().for_each(|it| seen.does(it));
         assert!(seen.desk.core.waits.of_requests().next().is_none(), "something waits for ever");
-        let killed = then.contains(&Killed);
         let outcomes = seen.ids.map(|id| outcome(&mut seen.desk, &mut seen.agent, id));
         for (n, outcome) in outcomes.iter().enumerate() {
             let there = row(&seen.desk, REQUESTS[n].1).is_some();
             let said = seen.ends[n].as_ref().map(|end| if let Final::Refused(it) = end { it.refusal.code().as_str() } else { "done" });
             let fits = match (*outcome, said) {
-                ("done", None | Some("done")) => there,
+                ("done", Some("done")) => there,
                 // it has its answer, and said so: nobody keeps it any longer
                 ("unknown", Some("done")) => there && then.iter().any(|it| [AgentLeaves, Killed].contains(it)),
                 ("unknown", Some(_)) => !there,
-                ("unknown", None) => !there && killed,
                 ("refused" | "not run", Some(said)) => !there && said != "interrupted" && said != "done",
-                ("refused" | "not run", None) => !there && killed,
+                // Only whoever was killed can owe somebody the end.
+                ("done", None) => there && seen.killed,
+                ("unknown" | "refused" | "not run", None) => !there && seen.killed,
                 _ => false,
             };
             assert!(fits, "request {n} is {outcome}, was told {said:?}, and did something: {there}");
+            assert!(!seen.in_time[n] || there, "what request {n} waited for came in time, and it wasn't done: {said:?}");
             // What may have been done is never called undone.
             assert!(n != 2 || *outcome != "not run", "it had begun");
         }
@@ -1843,7 +1958,7 @@ mod every_order {
             let ended = std::panic::catch_unwind(|| holds(then)).unwrap_or_else(|_| panic!("in this order: {then:?}"));
             ends.extend(ended.into_iter().enumerate());
             for next in ALL {
-                if then.len() < MOST && !then.contains(&next) {
+                if then.len() < MOST {
                     then.push(next);
                     look(then, ends);
                     then.pop();

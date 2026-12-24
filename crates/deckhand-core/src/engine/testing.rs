@@ -74,6 +74,8 @@ pub struct World {
     pub happened: Vec<String>,
     /// Everything that left the core, in its order.
     pub trail: Vec<String>,
+    /// The bytes of all messages and streams.
+    pub said: Vec<u8>,
     /// The requests for which something left that does more than look.
     pub did: BTreeSet<RequestId>,
     random: u8,
@@ -129,6 +131,7 @@ impl There {
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         let text = String::from_utf8(message.to_vec()).expect("JSON");
         assert!(!world.elsewhere.contains(&to) || !FOLDERS.iter().any(|folder| text.contains(folder)), "somebody elsewhere is told a folder: {text}");
+        world.said.extend(message);
         let what = serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"].as_str().unwrap().to_string();
         world.trail.push(format!("{what} {}", to.0));
     }
@@ -147,7 +150,9 @@ impl MessageBus for There {
         self.0.borrow_mut().links.entry(to).or_default().view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes)))
     }
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
-        self.0.borrow_mut().links.entry(to).or_default().send(Sending::Stream(channel, bytes))
+        let mut world = self.0.borrow_mut();
+        world.said.extend(&*bytes);
+        world.links.entry(to).or_default().send(Sending::Stream(channel, bytes))
     }
     fn drop_link(&mut self, link: LinkId) {
         self.0.borrow_mut().dropped.insert(link);

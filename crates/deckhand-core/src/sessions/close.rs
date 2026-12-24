@@ -61,8 +61,9 @@ fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
 
 impl Handle for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_none();
+        cx.model.sessions.tab(self.tab)?;
         cx.not_itself(Some(self.tab), None)?;
+        let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_none();
         Ok(Target { harmless, ..Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }) })
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {

@@ -341,8 +341,8 @@ fn a_terminals_size_front_and_signals() {
     assert_eq!(refusals(&t.ask(core, &ToHolder::Resize { key: key(8), size })), [(Some(key(8)), Code::Kind)]);
     let front = Front { group: 77, own: true, same_program: true, line_editing: true };
     t.kid(7).front = front;
-    assert!(matches!(t.ask(core, &ToHolder::Front { key: key(7), ask: 3 })[..], [News::Front(_, 3, f)] if f == front));
-    assert!(matches!(t.ask(core, &ToHolder::Front { key: key(8), ask: 4 })[..], [News::Front(_, 4, f)] if f == Front::default()));
+    assert!(matches!(t.ask(core, &ToHolder::Front { key: key(7), ask: 3 })[..], [News::Front(3, f)] if f == front));
+    assert!(matches!(t.ask(core, &ToHolder::Front { key: key(8), ask: 4 })[..], [News::Front(4, f)] if f == Front::default()));
     t.kid(7).stubborn = true;
     t.ask(core, &ToHolder::Signal { key: key(7), signal: 15, whom: Whom::Process });
     t.ask(core, &ToHolder::Signal { key: key(7), signal: 2, whom: Whom::Group });

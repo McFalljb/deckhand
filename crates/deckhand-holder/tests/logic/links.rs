@@ -121,6 +121,14 @@ fn who_doesnt_say_hello_in_time_or_at_first_is_closed() {
     t.raw(early, &frame(&input(1, 0, &[0; 1000]))[..HEADER_BYTES], None);
     t.settle();
     assert_eq!(refusals(&t.hear(early)), [(None, Code::NotAttached)]);
+    // nor is there a second try after one that can't be read
+    let wrong = t.connect();
+    for _ in 0..1000 {
+        t.raw(wrong, &crate::world::wrong(Type::Hello, 0, 0, b""), None);
+    }
+    t.say(wrong, &hello(SPOKEN));
+    t.settle();
+    assert_eq!(refusals(&t.hear(wrong)), [(None, Code::Message)]);
     let long = t.connect();
     t.raw(long, &[&(18 + GREETING_MAX as u32).to_le_bytes()[..], &[Type::Hello as u8], &[0; 16]].concat(), None);
     t.settle();
@@ -420,7 +428,7 @@ fn a_child_that_isnt_there() {
     }
     let news = t.ask(core, &ToHolder::InputIfIdle { key, ask: 43, needs: Needs::InFront, text: b"x" });
     assert!(matches!(news[..], [News::InputResult(_, 43, deckhand_holder_wire::message::InputResult::Gone)]));
-    assert!(matches!(t.ask(core, &ToHolder::Front { key, ask: 5 })[..], [News::Front(_, 5, front)] if front.group == 0));
+    assert!(matches!(t.ask(core, &ToHolder::Front { key, ask: 5 })[..], [News::Front(5, front)] if front.group == 0));
 }
 
 /// The last words of a core that writes and dies: the holder may notice first that nobody reads there.

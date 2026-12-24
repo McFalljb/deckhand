@@ -15,15 +15,12 @@ use crate::link::{Phase, Said};
 use crate::{Holder, REVISION};
 
 impl<Io: HolderIo> Holder<Io> {
-    /// The first frame on a link. `Err`: the link is closed without an answer.
+    /// The first frame on a link. `Err`: the link is closed without an answer. A refusal is the last word on it.
     pub(crate) fn greet(&mut self, io: &mut Io, id: LinkId, said: &mut Said, words: ToHolder<'_>) -> Result<Result<(), Fault>, &'static str> {
         let now = io.now();
         match words {
-            ToHolder::Hello { wire, secret } => return self.hello(io, id, said, wire, secret).map(Ok),
-            ToHolder::Supervise(Supervise::Watch { .. }) => {
-                said.leave(now);
-                return Ok(Err(Fault(Code::NotAttached, "only the attached core says what the core is")));
-            }
+            ToHolder::Hello { wire, secret } => self.hello(io, id, said, wire, secret),
+            ToHolder::Supervise(Supervise::Watch { .. }) => Ok(Err(Fault(Code::NotAttached, "only the attached core says what the core is"))),
             ToHolder::Supervise(wish) => {
                 if !io.is_window(id) {
                     return Err("somebody else than a window asked about the core");
@@ -34,13 +31,13 @@ impl<Io: HolderIo> Holder<Io> {
                 }
                 said.queue.put(&ToCore::Supervision(self.watch.record(io.has_previous_core())));
                 said.leave(now);
+                Ok(Ok(()))
             }
             _ => unreachable!("nothing else is measured as a first frame"),
         }
-        Ok(Ok(()))
     }
 
-    fn hello(&mut self, io: &mut Io, id: LinkId, said: &mut Said, wire: Versions, secret: Option<&[u8; 32]>) -> Result<(), &'static str> {
+    fn hello(&mut self, io: &mut Io, id: LinkId, said: &mut Said, wire: Versions, secret: Option<&[u8; 32]>) -> Result<Result<(), Fault>, &'static str> {
         let now = io.now();
         let ours = self.bounds.wire;
         // judged by what is known now: what an older core still says in its link changes nothing for this one
@@ -50,9 +47,7 @@ impl<Io: HolderIo> Holder<Io> {
             Err(code) => {
                 let why = if code == Code::Reserved { "the holder waits for the Deckhand that is updating" } else { "this holder no longer speaks that version" };
                 io.log(format_args!("a core wasn't welcome: {why}"));
-                said.refuse(None, Fault(code, why), ours.newest);
-                said.leave(now);
-                return Ok(());
+                return Ok(Err(Fault(code, why)));
             }
         };
         self.end_older(io, id);
@@ -60,7 +55,7 @@ impl<Io: HolderIo> Holder<Io> {
             return Err("the core before it has ended everything");
         }
         self.attach(io, id, said, agreed, ours.shared(wire).is_none());
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Ends every link that is older than this one. What the attached one said before is done first, so what is said from

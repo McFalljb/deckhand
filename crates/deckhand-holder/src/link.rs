@@ -187,17 +187,20 @@ impl<Io: HolderIo> Holder<Io> {
             let Ok(frame) = Frame::parse(message.bytes, message.descriptor.is_some()) else { return Err("a descriptor that belongs to nothing came with it") };
             frames += 1;
             starts += usize::from(frame.number_of_type == Type::Spawn as u8);
-            let greeting = frame.number_of_type == Type::Hello as u8;
+            let about = ChildKey::new(frame.key);
             let done = match ToHolder::read(&frame) {
-                Ok(words) if first => self.greet(io, id, said, words)?,
-                Ok(words) => self.obey(io, said, words, message.descriptor),
-                Err(fault) => Err(fault),
+                Ok(words) if first => self.greet(io, id, said, words),
+                Ok(words) => Ok(self.obey(io, said, words, message.descriptor)),
+                Err(fault) => Ok(Err(fault)),
             };
-            if let Err(fault) = done {
-                said.refuse(ChildKey::new(frame.key), fault, self.bounds.wire.newest);
-            }
-            if greeting {
+            if first {
                 wipe(incoming.memory()); // there may have been a secret in it
+            }
+            if let Err(fault) = done? {
+                said.refuse(about, fault, self.bounds.wire.newest);
+                if first {
+                    said.leave(now); // or a stranger could have as many answers as it likes
+                }
             }
             if drain.is_some() {
                 said.queue.clear(); // nobody reads that any more

@@ -99,11 +99,11 @@ pub enum News {
     Output(ChildKey, u64, Vec<u8>),
     Errors(ChildKey, u64, Vec<u8>),
     InputResult(ChildKey, u64, InputResult),
-    Front(ChildKey, u64, Front),
+    Front(u64, Front),
     Pong(u64),
     Supervision(Supervision),
     Bye(Option<[u8; 32]>),
-    LockHeld(#[expect(dead_code, reason = "held until the news is dropped")] Token),
+    LockHeld(Token),
 }
 
 #[derive(Debug)]
@@ -818,7 +818,7 @@ impl News {
             ToCore::Output { key, piece } => Self::Output(key, piece.offset, piece.bytes.to_vec()),
             ToCore::Errors { key, piece } => Self::Errors(key, piece.offset, piece.bytes.to_vec()),
             ToCore::InputResult { key, ask, result } => Self::InputResult(key, ask, result),
-            ToCore::FrontIs { key, ask, front } => Self::Front(key, ask, front),
+            ToCore::FrontIs { ask, front, .. } => Self::Front(ask, front),
             ToCore::Pong { ask } => Self::Pong(ask),
             ToCore::Supervision(record) => Self::Supervision(record),
             ToCore::Bye { secret } => Self::Bye(secret.copied()),

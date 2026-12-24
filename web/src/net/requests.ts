@@ -8,7 +8,8 @@
 import type { AskId, ClientRun, Command, CommandName, Commands, Final, Finished, Refusal, RequestId, RequestOutcomeReply, ResultMessage, ViewRev, Views, Welcome } from "./protocol.ts";
 
 /** Why a command did nothing, though the core refused nothing: there was no link with the views, the core doesn't take it
- *  from this browser, it is too large for a message, the link it was only for went, or what it was about has changed. */
+ *  from this browser, it is too large for a message, the link it was only for went, or what it was about has changed or
+ *  was decided already. */
 export type NotRun = "offline" | "not_allowed" | "too_large" | "link_lost" | "changed";
 
 /** How a command ended. Exactly one of these for each, however long it takes. */
@@ -51,7 +52,7 @@ export interface Around {
 
 interface Asked {
   readonly id: RequestId;
-  readonly command: CommandName;
+  readonly command: Command;
   readonly message: Uint8Array;
   /** Only for the link it was sent on. */
   readonly once: boolean;
@@ -102,12 +103,16 @@ export class Requests {
     for (const it of this.table.values()) {
       const ask = it.ask !== null && asks?.[it.ask] ? it.ask : undefined;
       const state = ask !== undefined ? "asks_user" : it.isKnown ? "pending" : "sent";
-      if (it.shown.state !== state || it.shown.ask !== ask) it.shown = { id: it.id, command: it.command, state, ...(ask && { ask }) };
+      if (it.shown.state !== state || it.shown.ask !== ask) it.shown = { id: it.id, command: it.command.type, state, ...(ask && { ask }) };
       now.set(it.id, it.shown);
     }
     return now.size === before.size && [...now].every(([id, it]) => before.get(id) === it) ? before : now;
   }
 
+  /** Whether a yes or a no to this question was sent and hasn't ended. */
+  isDecided(ask: AskId): boolean {
+    return [...this.table.values()].some(({ command }) => (command.type === "confirm.accept" || command.type === "confirm.cancel") && command.ask === ask);
+  }
   /** Whether something was sent to which the core has said nothing yet. */
   get isWaiting(): boolean {
     return [...this.table.values()].some((it) => it.awaits !== null);
@@ -131,7 +136,7 @@ export class Requests {
     if (!message) return Promise.resolve({ end: "not_run", why: "too_large" });
     if (!this.around.send(message)) return Promise.resolve({ end: "not_run", why: "offline" });
     return new Promise((end) => {
-      this.table.set(id, { id, command: command.type, message, once, end, isKnown: false, ask: null, awaits: ++this.sent, doubt: null, answer: null, shown: { id, command: command.type, state: "sent" } });
+      this.table.set(id, { id, command, message, once, end, isKnown: false, ask: null, awaits: ++this.sent, doubt: null, answer: null, shown: { id, command: command.type, state: "sent" } });
       this.around.moved();
     });
   }
@@ -206,7 +211,7 @@ export class Requests {
   }
   private said(it: Asked, message: ResultMessage | Finished, final: Final | null): void {
     if (it.answer) return;
-    if (final?.end === "ok" && message.serial > this.again) this.around.answered(it.command, final.reply);
+    if (final?.end === "ok" && message.serial > this.again) this.around.answered(it.command.type, final.reply);
     if (final) return this.answer(it, endedBy(final), message.needs);
     if ("result" in message && message.result.state === "needs_confirmation") it.ask = message.result.ask;
     this.has(it);

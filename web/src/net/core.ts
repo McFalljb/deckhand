@@ -161,13 +161,14 @@ export class Core {
     return this.requests.send({ ...args, type } as unknown as Command, link !== undefined) as Promise<Ended<C>>;
   }
 
-  /** The user's yes or no to a command that waits for it. It goes only on the link and for the row that they read. */
+  /** The user's yes or no to a command that waits for it. It goes only on the link and for the row that they read, and only
+   *  one at a time: a second click sends nothing. */
   decide({ row, may, link }: Confirm, yes: boolean): Promise<Ended<"confirm.accept" | "confirm.cancel">> {
     const { views, link: now } = this.shown.getState();
     const { ask, asked } = row;
     if (now.is !== "live") return didNothing("offline");
     if (now.no !== link || may === "not_now") return didNothing("link_lost");
-    if (views.confirmations?.[ask] !== row) return didNothing("changed");
+    if (views.confirmations?.[ask] !== row || this.requests.isDecided(ask)) return didNothing("changed");
     if (yes && may === "yes_or_no") return this.send("confirm.accept", { ask, token: asked.token! }, link);
     return yes || may === "nothing_here" ? didNothing("not_allowed") : this.send("confirm.cancel", { ask }, link);
   }

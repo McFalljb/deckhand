@@ -498,6 +498,32 @@ test("a yes is only for what was read: not for a changed row, nor on another lin
   core.check();
 });
 
+test("a row that was decided takes no second decision while the first is open", async () => {
+  const { core, browser, page } = await connected();
+  core.asksFirst("file.trash", "3 files.");
+  core.on("file.trash", () => TRASHED);
+  const decisions = () => core.heard.filter((it) => it.type === "command" && it.command.type.startsWith("confirm.")).length;
+  for (const [yes, second] of [[true, true], [true, false], [false, true]]) {
+    const before = decisions(), it = follow(page.run("file.trash", { paths: ["/a"] }));
+    await core.clock.pass(5);
+    const [ask] = confirms(page);
+    const first = follow(page.decide(ask, yes));
+    assert.equal(await atOnce(page.decide(ask, second)), "changed");
+    await core.clock.pass(5);
+    assert.deepEqual([first, it, decisions()], [{ is: "ok", times: 1 }, { is: yes ? "ok" : "declined", times: 1 }, before + 1]);
+  }
+  const it = follow(page.run("file.trash", { paths: ["/a"] }));
+  await core.clock.pass(5);
+  const lost = follow(page.decide(confirms(page)[0], true));
+  browser.cut(); // before it arrives
+  await core.clock.pass(BACK);
+  assert.deepEqual([lost.is, it.is], ["link_lost", "open"]);
+  const next = follow(page.decide(confirms(page)[0], true));
+  await core.clock.pass(5);
+  assert.deepEqual([next.is, it.is], ["ok", "ok"], "the first one is over, so the row can be decided");
+  core.check();
+});
+
 test("a yes or a no can't be sent but for a row, and a question that isn't a yes or a no has none", async () => {
   const question: AskRow = { ask: "ask_2000", by: { kind: "agent", agent: "agt_1", role: "tab_agent" }, at: 1, asked: { kind: "question", question: "Which one?", options: [], several: false, free_text: true } };
   const { core, page } = await connected({ views: rows(row("ask_1000", 2, "a"), question) });

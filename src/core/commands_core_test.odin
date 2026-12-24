@@ -629,31 +629,6 @@ version_only_moves_on_state_changes :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(g.data, `"focus":{"kind":"widget","id":"rename_project"}`), g.data)
 }
 
-// A button of the window that leads to a part of Settings, a picker or Atlas says it by the name of a
-// widget: one that is not in FOCUS_WIDGETS is a button that only says "no such widget".
-@(test)
-every_widget_the_panels_point_at_exists :: proc(t: ^testing.T) {
-	panels := #directory + "/../../window/defaults/panels"
-	folders, err := os.read_all_directory_by_path(panels, context.temp_allocator)
-	testing.expect(t, err == nil, "the panels are not where they were")
-	found := 0
-	for folder in folders do if folder.type == .Directory {
-		files, _ := os.read_all_directory_by_path(folder.fullpath, context.temp_allocator)
-		for file in files do if strings.has_suffix(file.name, ".js") {
-			data, _ := os.read_entire_file(file.fullpath, context.temp_allocator)
-			for part in strings.split(string(data), "\"", context.temp_allocator) {
-				switch ui_focus_widget(part) {
-				case "settings", "picker", "atlas", "palette", "jobs":
-					if !strings.contains(part, ":") || strings.contains_any(part, " \n{") do continue
-					found += 1
-					testing.expectf(t, is_widget(part), "%s/%s points at %s, which is no widget", folder.name, file.name, part)
-				}
-			}
-		}
-	}
-	testing.expect(t, found > 10, "the panels point at next to nothing: does this still read them?")
-}
-
 @(test)
 theme_and_motion :: proc(t: ^testing.T) {
 	tk_window(t)

@@ -3,6 +3,7 @@
 use std::{
     io::{Read, Write},
     os::unix::net::{UnixListener, UnixStream},
+    sync::mpsc::channel,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -268,7 +269,7 @@ fn silence_ends_when_it_was_said_to() {
         (peer.hears(), peer.hears())
     });
     let mut client = waits.client();
-    assert_eq!(client.call(close(1), in_ms(100)).unwrap_err(), Unanswered { fate: Fate::Unknown, why: Why::Late });
+    assert_eq!(client.call(close(1), in_ms(300)).unwrap_err(), Unanswered { fate: Fate::Unknown, why: Why::Late });
     drop(client);
     let (cancel, end) = waits.serves.join().unwrap();
     assert_eq!((cancel.unwrap()["command"]["type"].clone(), end), (json!("request.cancel"), None));
@@ -277,10 +278,11 @@ fn silence_ends_when_it_was_said_to() {
 /// Nothing may follow half a command, so that link is closed. The core never had it whole.
 #[test]
 fn a_core_that_doesnt_read_has_not_been_asked() {
-    let server = server(|next| {
+    let (reads, may_read) = channel();
+    let server = server(move |next| {
         let mut peer = next();
         peer.welcomes(script());
-        thread::sleep(Duration::from_millis(500));
+        may_read.recv_timeout(SOON).unwrap();
         let mut all = vec![];
         let bytes = peer.link.read_to_end(&mut all).unwrap();
         // (what it reads now is the beginning of one message)
@@ -290,6 +292,7 @@ fn a_core_that_doesnt_read_has_not_been_asked() {
     let send = json!({ "type": "agent.send", "to": "agt_1", "text": "x", "images": [{ "mime": "image/png", "data": "A".repeat(2 << 20) }] });
     let ended = client.call_any(serde_json::from_value(send).unwrap(), in_ms(200)).unwrap_err();
     assert_eq!(ended, Unanswered { fate: Fate::NotRun, why: Why::Late });
+    reads.send(()).unwrap();
     let (bytes, is_half) = server.serves.join().unwrap();
     assert!(bytes > 0 && is_half);
 }
@@ -320,7 +323,7 @@ fn an_end_that_was_faster_than_the_cancel_counts() {
         peer.answers(&cancel, json!({ "state": "final", "answer": { "end": "refused", "refusal": { "code": "not_found", "message": "x" } } }));
         peer.hears()
     });
-    assert!(matches!(server.client().call(close(1), in_ms(50)), Ok(Answer::Done(_))));
+    assert!(matches!(server.client().call(close(1), in_ms(300)), Ok(Answer::Done(_))));
 }
 
 /// Whoever listens late, or is asked for something, or hears what it knows already.

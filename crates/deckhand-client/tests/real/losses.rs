@@ -92,18 +92,21 @@ fn a_link_that_was_lost_long_ago_costs_nobody_an_answer() {
     assert!(!core.asked().iter().any(|(_, name)| name == "request.outcome"));
 }
 
+/// Whether the reply was here before its link was lost, or comes again without its text.
 #[test]
 fn a_text_that_was_cut_off_is_said_to_be_lost() {
     let mut core = Core::new();
     let mut client = core.client();
     core.plans(COMPARE, text(&"long ".repeat(100_000)));
-    core.does(json!({ "do": "cuts", "to_client": 200_000 }));
-    let Ok(Answer::Done(it)) = client.call_any(compare().into(), soon()) else { panic!() };
-    assert_eq!((&it.text, core.ran().len()), (&LongText::Lost, 1));
-    assert_eq!(it.whole(), None);
-    // Asked anew, it is another request.
-    assert!(matches!(client.call(compare(), soon()), Ok(Answer::Done(it)) if matches!(&it.text, LongText::Here(text) if text.len() == 500_000)));
-    assert_eq!(core.ran().len(), 2);
+    for (cut, ran) in [(200_000, 1), (50, 3)] {
+        core.does(json!({ "do": "cuts", "to_client": cut }));
+        let Ok(Answer::Done(it)) = client.call_any(compare().into(), soon()) else { panic!() };
+        assert_eq!((&it.text, core.ran().len()), (&LongText::Lost, ran));
+        assert_eq!(it.whole(), None);
+        // Asked anew, it is another request.
+        assert!(matches!(client.call(compare(), soon()), Ok(Answer::Done(it)) if matches!(&it.text, LongText::Here(text) if text.len() == 500_000)));
+        assert_eq!(core.ran().len(), ran + 1);
+    }
 }
 
 #[test]
@@ -118,11 +121,13 @@ fn a_question_outlives_its_link() {
     core.does(json!({ "do": "cuts" }));
     core.does(json!({ "do": "decide", "ask": question.ask, "yes": true }));
     assert!(is_done(&client.wait_on(question, soon())));
-    // With the core its questions are gone, and nothing was done.
+    // With the core its questions are gone, and nothing was done. That can still be said after other things were.
     let Ok(Answer::Asks(question)) = client.call(close(2), soon()) else { panic!() };
+    core.does(json!({ "do": "ask_first", "command": CLOSE, "words": null }));
+    assert!((3..6).all(|tab| is_done(&client.call(close(tab), soon()))));
     core.does(json!({ "do": "restart", "keeps_store": true }));
     assert_eq!(client.wait_on(question, soon()).unwrap_err(), Unanswered { fate: Fate::NotRun, why: Why::Lost });
-    assert_eq!(core.ran().len(), 1);
+    assert_eq!(core.ran().len(), 4);
 }
 
 /// What each of its codes means for whoever is told (`message`, promise 6).

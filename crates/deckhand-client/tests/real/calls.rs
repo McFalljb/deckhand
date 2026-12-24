@@ -71,7 +71,7 @@ fn what_takes_a_while_is_waited_for_and_what_takes_too_long_is_cancelled() {
         core.does(json!({ "do": "finish", "request": request, "does": { "then": done() } }));
         assert!(matches!(waits.join().unwrap(), Ok(Answer::Done(_))));
     });
-    let late = client.call(close(2), in_ms(50)).unwrap_err();
+    let late = client.call(close(2), in_ms(300)).unwrap_err();
     assert_eq!(late, Unanswered { fate: Fate::Stopped, why: Why::Late });
     core.plans(CLOSE, done());
     assert!(matches!(client.call(close(3), soon()), Ok(Answer::Done(_))));

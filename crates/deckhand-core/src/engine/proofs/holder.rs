@@ -8,19 +8,21 @@ use deckhand_holder_wire::{
 };
 
 use super::*;
-use crate::terminal::{self, Fate};
+use crate::{
+    launch,
+    terminal::{self, Fate},
+};
 use testing::holder::Asked;
 
 fn key(n: u64) -> ChildKey {
     ChildKey::new(n).unwrap()
 }
-fn asks(desk: &mut Desk, message: &ToHolder<'_>) {
-    desk.does(|cx| cx.tell_holder(message, Effect::Acts).unwrap());
+fn starts(desk: &mut Desk, n: u64) {
+    desk.does(|cx| cx.start_child(launch::Sole::of_a_test(), key(n), a_shell()).unwrap());
 }
-fn a_start(n: u64) -> ToHolder<'static> {
+fn a_shell() -> Launch {
     let size = Size { columns: 80, rows: 24, width: 0, height: 0 };
-    let launch = Launch { argv: vec!["/bin/sh".into()], env: vec![], cwd: String::new(), label: "1.0-ab".into(), role: Role::Terminal(size), confinement: Confinement };
-    ToHolder::Spawn { key: key(n), launch }
+    Launch { argv: vec!["/bin/sh".into()], env: vec![], cwd: String::new(), label: "1.0-ab".into(), role: Role::Terminal(size), confinement: Confinement }
 }
 /// What `terminal` told the domains above it, in short.
 fn heard(desk: &Desk) -> Vec<String> {
@@ -33,8 +35,8 @@ fn what_the_holder_is_told_comes_after_the_commit_and_in_its_order() {
     desk.attaches();
     desk.does(|cx| {
         cx.model.probe.set("a", "1");
-        cx.tell_holder(&a_start(1), Effect::Acts).unwrap();
-        cx.tell_holder(&ToHolder::Release { key: key(2) }, Effect::Looks).unwrap();
+        cx.start_child(launch::Sole::of_a_test(), key(1), a_shell()).unwrap();
+        cx.release_child(launch::Sole::of_a_test(), key(2));
     });
     let trail = desk.there.0.borrow().trail.clone();
     assert_eq!(trail[trail.len() - 3..], ["commit PowerCut", "holder", "holder"], "it acts, so the drive has it first");
@@ -42,7 +44,7 @@ fn what_the_holder_is_told_comes_after_the_commit_and_in_its_order() {
     assert_eq!(desk.there.0.borrow().holder.asked, [Asked::Spawn(key(1)), Asked::Release(key(2))]);
     // Refused, it says nothing.
     let too_long = ToHolder::Upgrade { wire: deckhand_holder_wire::limits::WIRE, program: "no path" };
-    desk.does(|cx| assert!(cx.tell_holder(&too_long, Effect::Acts).is_err()));
+    desk.does(|cx| assert!(cx.tell_holder(terminal::Sole::of_a_test(), &too_long, Effect::Acts).is_err()));
     assert_eq!(desk.there.0.borrow().holder.unread(), 0);
 }
 
@@ -50,9 +52,9 @@ fn what_the_holder_is_told_comes_after_the_commit_and_in_its_order() {
 fn what_the_holder_says_is_news() {
     let mut desk = Desk::new();
     desk.attaches();
-    asks(&mut desk, &a_start(1));
-    asks(&mut desk, &a_start(2));
-    asks(&mut desk, &a_start(3));
+    starts(&mut desk, 1);
+    starts(&mut desk, 2);
+    starts(&mut desk, 3);
     desk.holder(|holder| [holder.reads().unwrap(), holder.reads().unwrap(), vec![holder.turns_away(Code::NoRoom)]].concat());
     assert_eq!(desk.there.0.borrow().holder.starting(), [key(1), key(2)]);
     desk.holder(|holder| vec![holder.starts(key(1)), holder.fails(key(2), Step::Program, 2), vec![9; 40], holder.ends(key(1), Some(3))]);
@@ -79,9 +81,9 @@ fn what_the_holder_says_is_news() {
 fn a_new_link_brings_all_that_there_is() {
     let mut desk = Desk::new();
     desk.attaches();
-    (1..=3).for_each(|n| asks(&mut desk, &a_start(n)));
+    (1..=3).for_each(|n| starts(&mut desk, n));
     desk.cuts(2);
-    asks(&mut desk, &a_start(4));
+    starts(&mut desk, 4);
     desk.there.0.borrow_mut().holder.starts(key(1));
     desk.there.0.borrow_mut().holder.ends(key(1), None);
     desk.does(|cx| cx.model.probe.forget("holder"));
@@ -89,4 +91,38 @@ fn a_new_link_brings_all_that_there_is() {
     let ran = Fate::Ran(io::ProcessId { pid: 1000, started: 1 });
     let all = [terminal::News::Attached { holder: Instance([1; 16]), children: vec![(key(1), ran), (key(2), Fate::Starting)] }, terminal::News::Exited { child: key(1), exit: None }];
     assert_eq!(heard(&desk), all.map(|news| format!("{news:?}")));
+}
+
+/// The world did something, and the disk is full. What only looks goes to the holder, and so does what is about another child.
+/// The rest waits, in its order, until the store has what led to it: else a core that is killed now would take it that the
+/// child never ran.
+#[test]
+fn what_does_something_waits_for_the_store_and_what_follows_it_too() {
+    let resize = |cx: &mut Cx<'_>, n: u64| {
+        let size = Size { columns: 80, rows: 24, width: 0, height: 0 };
+        cx.tell_holder(terminal::Sole::of_a_test(), &ToHolder::Resize { key: key(n), size }, Effect::Looks).unwrap();
+    };
+    for link_goes in [false, true] {
+        let mut desk = Desk::new();
+        desk.attaches();
+        desk.there.0.borrow_mut().trouble = Some(full());
+        desk.happens(|cx| {
+            cx.model.probe.set("a", "1");
+            resize(cx, 1);
+            cx.release_child(launch::Sole::of_a_test(), key(1));
+            resize(cx, 1);
+            resize(cx, 2);
+        });
+        let resized = |n: u64| Asked::Other(format!("Resize {{ key: ChildKey({n}), size: Size {{ columns: 80, rows: 24, width: 0, height: 0 }} }}"));
+        let on_its_way = |desk: &Desk| desk.there.0.borrow().holder.on_its_way();
+        assert_eq!(on_its_way(&desk), [resized(1), resized(2)]);
+        if link_goes {
+            desk.cuts(0);
+            desk.attaches();
+        }
+        desk.there.0.borrow_mut().trouble = None;
+        desk.later(crate::limits::WRITE_AGAIN);
+        let all = if link_goes { vec![] } else { vec![resized(1), resized(2), Asked::Release(key(1)), resized(1)] };
+        assert_eq!((on_its_way(&desk), desk.owes_nothing()), (all, true), "and for another link it isn't said again: its list is newer");
+    }
 }

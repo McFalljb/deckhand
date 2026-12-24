@@ -157,7 +157,9 @@ fn a_token_ends_with_its_program_and_so_does_its_link() {
     };
     assert!(opens(&mut desk, &of_running, &[7]).is_err(), "for nobody yet");
     desk.there.0.borrow_mut().runs.insert(program(7));
-    desk.does(|cx| tokens::bind(cx, &caller, program(7)));
+    for token in [&of_running, &of_inside] {
+        desk.does(|cx| tokens::bind(cx, &tokens::hash(token), program(7), tokens::Gets::Nothing));
+    }
     assert!(opens(&mut desk, &of_running, &[30]).is_ok() && opens(&mut desk, &of_inside, &[30]).is_err() && opens(&mut desk, &of_inside, &[31, 7, 1]).is_ok());
 
     let mut it = opens(&mut desk, &of_running, &[7]).unwrap();

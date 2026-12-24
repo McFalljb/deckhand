@@ -1103,15 +1103,32 @@ fn only_who_proves_it_gets_in() {
     assert!(secrets.iter().all(|secret| !store.contains(secret.reveal())) && !store.contains(WINDOW));
 }
 
+fn opens_a_window(desk: &mut Desk, pid: u32, started: u64) -> Result<Someone, ErrorCode> {
+    let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
+    desk.there.0.borrow_mut().runs.insert(io::ProcessId { pid, started });
+    desk.opens(Peer::Program { line: vec![io::ProcessId { pid, started }, program(1)], ours: true }, kind).map_err(|refusal| refusal.code())
+}
+/// It gets what was on its way, and then its last word. The view that it had no room for it gets no more.
+#[test]
+fn an_older_window_that_doesnt_read_is_told_to_close_too() {
+    let mut desk = Desk::new();
+    let mut older = opens_a_window(&mut desk, 50, 5).unwrap();
+    desk.watch(&mut older, &[ViewName::Notifications]);
+    while !desk.core.shown[&older.link].waits() {
+        desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, &"x".repeat(900), None));
+    }
+    let mut newer = opens_a_window(&mut desk, 50, 6).unwrap();
+    desk.watch(&mut newer, &[ViewName::Notifications]);
+    let said = desk.hears(&mut older);
+    assert!(matches!(said[..], [CoreMessage::Call(Call { what: deckhand_protocol::message::CallWhat::CloseWindow(_), .. })]), "{said:?}");
+    assert!(unread(&newer) > 0 && !desk.there.0.borrow().dropped.contains(&newer.link));
+}
+
 /// The newer one wins, in whichever order they come. The older is told to close, and doesn't push it out again.
 #[test]
 fn there_is_one_window_and_it_is_the_newer_one() {
     let mut desk = Desk::new();
-    let opens = |desk: &mut Desk, pid, started| {
-        let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
-        desk.there.0.borrow_mut().runs.insert(io::ProcessId { pid, started });
-        desk.opens(Peer::Program { line: vec![io::ProcessId { pid, started }, program(1)], ours: true }, kind).map_err(|refusal| refusal.code())
-    };
+    let opens = opens_a_window;
     let mut older = opens(&mut desk, 50, 5).unwrap();
     let mut newer = opens(&mut desk, 40, 6).unwrap();
     let said = desk.hears(&mut older);

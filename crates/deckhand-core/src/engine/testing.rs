@@ -163,7 +163,9 @@ impl MessageBus for There {
         world.links.entry(to).or_default().send(Sending::Stream(channel, bytes))
     }
     fn drop_link(&mut self, link: LinkId) {
-        self.0.borrow_mut().dropped.insert(link);
+        let mut world = self.0.borrow_mut();
+        world.dropped.insert(link);
+        world.links.entry(link).or_default().ends();
     }
 }
 impl Process for There {

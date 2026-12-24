@@ -89,6 +89,10 @@ impl Outbox {
         self.waits.push_back(Waits::View(message, beside));
         Sent::Yes
     }
+    /// The link ends once this is sent. No view comes any more, so nothing waits for one.
+    pub fn ends(&mut self) {
+        self.waits.retain(|waits| !matches!(waits, Waits::Place));
+    }
     /// What it gives out is on its way: nothing takes its place any more.
     pub fn take(&mut self) -> Next {
         if let Some(Waits::Place) = self.waits.front() {

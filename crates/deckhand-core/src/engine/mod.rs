@@ -742,10 +742,14 @@ impl Core {
     }
     /// The core asks somebody for something: about what is so now, whatever they were shown last.
     fn call(&mut self, link: LinkId, call: Call) {
-        if self.shown.get(&link).is_some_and(Shown::waits) {
+        let message = write(&CoreMessage::Call(call));
+        // (whoever may nothing any more is shown nothing either: this is the last word to them)
+        let ends = self.model.engine.links.get(&link).is_none_or(|link| link.caller.is_none());
+        if !ends && self.shown.get(&link).is_some_and(Shown::waits) {
             self.show_all(link);
         }
-        if self.io.call(link, write(&CoreMessage::Call(call))) == Sent::No {
+        let sent = if ends { self.io.send(link, message) } else { self.io.call(link, message) };
+        if sent == Sent::No {
             self.io.drop_link(link);
         }
     }

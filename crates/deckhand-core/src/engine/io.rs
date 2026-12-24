@@ -149,7 +149,8 @@ pub trait MessageBus {
     fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent;
     /// What is too large for a message, on a channel that one has named.
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent;
-    /// Once what waits is sent, or right away if it doesn't move. Its `Closed` comes as an event.
+    /// Once what waits is sent, or right away if it doesn't move. A view that it had no room for doesn't come any more:
+    /// `Outbox::ends`. Its `Closed` comes as an event.
     fn drop_link(&mut self, link: LinkId);
 }
 pub trait Process {

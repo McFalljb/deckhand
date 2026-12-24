@@ -40,6 +40,7 @@ const SCRIPTS: &[&str] = &[
     "save /w/s#.md text; set k# 1",
     "wait w#; act a#; set k# 1",
     "act a#; refuse no",
+    "look l#; refuse no",
     "look l#; set k# 1 or set k# 2",
     "act a#; set k# 1 or set k# 2",
     "set j# 1; begin g#; act a#; set k# 1",

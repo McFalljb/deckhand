@@ -194,7 +194,10 @@ impl Run {
         if !self.troubles.contains(&code) {
             self.troubles.push(code);
         }
-        self.book.iter_mut().filter(|asked| !asked.is_over()).for_each(|asked| asked.because(code));
+        self.book.iter_mut().filter(|asked| !asked.is_over()).for_each(|asked| asked.may_be(code));
+        if code == ErrorCode::DiskFull {
+            self.book.iter_mut().for_each(Asked::has_no_room);
+        }
     }
     /// Requests that come after this can't.
     pub fn no_trouble(&mut self, code: ErrorCode) {
@@ -276,7 +279,7 @@ impl Run {
         for n in self.open() {
             let waits = self.book[n].waits(|what| self.unanswered.contains(what) || jobs.iter().any(|(_, job)| job == what), full);
             if waits && until - self.book[n].since >= CALL_WAIT.as_millis() as u64 {
-                self.book[n].because(ErrorCode::Timeout);
+                self.book[n].may_be(ErrorCode::Timeout);
             }
         }
         for who in 0..self.people.len() {
@@ -293,7 +296,7 @@ impl Run {
     fn is_forgotten(&mut self, who: usize) {
         for asked in self.book.iter_mut().filter(|asked| asked.who == who) {
             asked.forgotten = true;
-            asked.because(ErrorCode::Cancelled);
+            asked.may_be(ErrorCode::Cancelled);
         }
     }
 
@@ -356,6 +359,10 @@ impl Run {
     /// With the answers that it has, or as a new run. Whatever it doesn't hear the end of then, it asks about.
     pub fn comes_back(&mut self, who: usize) -> Did {
         let was = self.people[who].is;
+        if was != Is::Over && self.people[who].kind != Kind::Browser {
+            // (its hello says which answers it has, also if the core ends before it says anything to that)
+            self.lets_go(who);
+        }
         let mut it = self.people[who].it.clone();
         let came = match was {
             Is::Here => return None,
@@ -379,9 +386,6 @@ impl Run {
         (self.people[who].it, self.people[who].is, self.people[who].reads) = (it, Is::Here, Reads::All);
         if self.people[who].kind == Kind::Window {
             self.no_trouble(ErrorCode::NoWindow);
-        }
-        if goes_on {
-            self.lets_go(who);
         }
         self.hears(who);
         if !goes_on {
@@ -419,8 +423,8 @@ impl Run {
         if self.is_dead() {
             return Some(());
         }
-        let mut old = std::mem::replace(&mut self.people[who].it, new.expect("it is the newer one"));
-        let said = self.desk.hears(&mut old);
+        let old = std::mem::replace(&mut self.people[who].it, new.expect("it is the newer one"));
+        let said = self.desk.last_words(old.link);
         let is_told = |message: &CoreMessage| matches!(message, CoreMessage::Call(call) if matches!(call.what, deckhand_protocol::message::CallWhat::CloseWindow(_)));
         assert!(said.iter().any(is_told), "the older window isn't told to close: {said:?}");
         self.is_forgotten(who);
@@ -444,7 +448,7 @@ impl Run {
             self.people[who].level = level;
         }
         for asked in self.book.iter_mut().filter(|asked| asked.who == who && !asked.is_over()) {
-            [ErrorCode::NotPermitted, ErrorCode::OutOfReach, ErrorCode::UserOnly, ErrorCode::Stale].into_iter().for_each(|code| asked.because(code));
+            [ErrorCode::NotPermitted, ErrorCode::OutOfReach, ErrorCode::UserOnly, ErrorCode::Stale].into_iter().for_each(|code| asked.may_be(code));
         }
         Some(())
     }
@@ -452,7 +456,7 @@ impl Run {
     pub fn is_revoked(&mut self, who: usize) -> Did {
         let (_, caller) = self.agent(who).filter(|_| self.is_here(who))?;
         for asked in self.book.iter_mut().filter(|asked| asked.who == who && !asked.is_over()) {
-            asked.because(ErrorCode::UnknownToken);
+            asked.may_be(ErrorCode::UnknownToken);
         }
         self.does(|cx| tokens::revoke(cx, |of| *of == caller));
         if self.is_dropped(who) {
@@ -502,7 +506,7 @@ impl Run {
         let n = dice.one_of(self.open().into_iter().filter(|n| self.can_talk(self.book[*n].who)))?;
         let (before, reasons) = (self.book[n].stopped, self.book[n].reasons.clone());
         self.book[n].stopped = Some(self.left());
-        self.book[n].because(ErrorCode::Cancelled);
+        self.book[n].may_be(ErrorCode::Cancelled);
         let answer = self.command(self.book[n].who, RequestCancel { request: self.book[n].id });
         match answer {
             Some(Final::Ok(_)) => self.reached("a request was cancelled"),
@@ -533,7 +537,7 @@ impl Run {
                 self.reached("the user said yes");
             }
         } else {
-            self.book[n].because(ErrorCode::Declined);
+            self.book[n].may_be(ErrorCode::Declined);
             let left = self.left();
             let before = self.book[n].stopped.replace(left);
             match self.command(who, ConfirmCancel { ask }) {
@@ -639,14 +643,23 @@ impl Run {
             let text = json(&message);
             println!("    {who} hears {}", &text[..text.floor_char_boundary(300)]);
         }
+        let left = self.left();
+        let of = |id: RequestId| self.book.iter().position(|asked| asked.id == id);
         match message {
-            CoreMessage::Result(ResultMessage { id, result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { id, answer, .. }) => {
-                let left = self.left();
-                match self.book.iter().position(|asked| asked.id == id) {
-                    Some(n) => {
-                        self.what_left();
-                        self.book[n].told(answer, left);
-                    }
+            CoreMessage::Result(ResultMessage { id, result, .. }) => {
+                let n = of(id);
+                let end = if let Said::Final(Finally { answer }) = result { Some(answer) } else { None };
+                self.what_left();
+                match n {
+                    Some(n) => self.book[n].result(end, left),
+                    None => self.replies.extend(end.map(|answer| (id, answer))),
+                }
+            }
+            CoreMessage::Finished(Finished { id, answer, .. }) => {
+                let n = of(id);
+                self.what_left();
+                match n {
+                    Some(n) => self.book[n].finished(answer, left),
                     None => self.replies.push((id, answer)),
                 }
             }

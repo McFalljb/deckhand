@@ -1,7 +1,7 @@
 //! The book: what each request does, what the world saw of it, and what whoever asked was told. It is judged by the world,
 //! never by the core.
 
-use std::fmt;
+use std::{collections::VecDeque, fmt};
 
 use deckhand_core::engine::testing::World;
 use deckhand_protocol::{
@@ -22,7 +22,8 @@ pub struct Asked {
     /// Which of these have begun, and which have come through. What has stays so, until a store is lost.
     begun: Vec<bool>,
     made: Vec<bool>,
-    /// Why the core may refuse it, as the run brought it about.
+    /// Why the core may refuse it whenever it is sent, and as the run brought it about since.
+    always: Vec<ErrorCode>,
     pub reasons: Vec<ErrorCode>,
     /// What whoever does the work may say of it, whatever was done by then.
     pub says: Vec<ErrorCode>,
@@ -35,8 +36,10 @@ pub struct Asked {
     pub end: Option<Final>,
     /// What they heard of it later, if they had no end by then.
     after: Option<RequestOutcomeReply>,
-    /// So many answers to it can still come.
-    awaits: u32,
+    /// Each time that it was sent and has had no `result` yet: whether it had done something by then.
+    sent: VecDeque<bool>,
+    /// It had a `result` that wasn't the end, and its `finished` comes.
+    is_pending: bool,
     /// It was refused so, with nothing done, before it was sent again.
     before: Option<Final>,
     /// Its client said that it has the answer, or won't come for it: the core needn't know of it any more.
@@ -45,6 +48,8 @@ pub struct Asked {
     pub killed: bool,
     /// The store may lack something since.
     lacks: bool,
+    /// The disk was full since it was sent, so the store may not have what became of it.
+    had_no_room: bool,
 }
 impl fmt::Display for Asked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -59,16 +64,27 @@ fn code(end: &Final) -> Option<ErrorCode> {
 impl Asked {
     pub fn new(id: RequestId, who: usize, command: Command, does: Vec<Does>, reasons: Vec<ErrorCode>, since: u64) -> Self {
         let none = vec![false; does.len()];
-        let (says, agreed, stopped, end, after, before) = Default::default();
-        Self { id, who, command, begun: none.clone(), made: none, does, reasons, says, agreed, since, stopped, end, after, awaits: 1, before, forgotten: false, killed: false, lacks: false }
+        let (always, says, agreed, stopped, end, after, before) = Default::default();
+        let (is_pending, forgotten, killed, lacks) = Default::default();
+        let had_no_room = reasons.contains(&ErrorCode::DiskFull);
+        let sent = VecDeque::from([false]);
+        Self { id, who, command, begun: none.clone(), made: none, does, always, reasons, says, agreed, since, stopped, end, after, sent, is_pending, before, forgotten, killed, lacks, had_no_room }
     }
     pub fn is_over(&self) -> bool {
         self.end.is_some() || self.after.is_some()
     }
+    /// For a lane: whenever it is sent, this can be why it is refused.
     pub fn because(&mut self, code: ErrorCode) {
+        self.always.push(code);
+    }
+    /// The run has brought about that it can be refused with this. If it is sent again after its end, that is over.
+    pub fn may_be(&mut self, code: ErrorCode) {
         if !self.reasons.contains(&code) {
             self.reasons.push(code);
         }
+    }
+    pub fn has_no_room(&mut self) {
+        self.had_no_room = true;
     }
     /// Something was done that only this request does.
     pub fn did(&self) -> bool {
@@ -149,11 +165,24 @@ impl Asked {
     }
 
     // ---- what they hear
-    pub fn told(&mut self, end: Final, left: usize) {
-        assert!(self.awaits > 0, "{self} has one end too many: {end:?} after {:?}", self.end);
-        self.awaits -= 1;
+    /// Each time that it is sent it has one `result`. Nothing: that wasn't the end.
+    pub fn result(&mut self, end: Option<Final>, left: usize) {
+        assert!(self.sent.pop_front().is_some(), "{self} has one result too many: {end:?} after {:?}", self.end);
+        match end {
+            None => self.is_pending = true,
+            Some(end) => self.told(end, left),
+        }
+    }
+    /// If that wasn't the end, one `finished` follows, however often it was sent meanwhile.
+    pub fn finished(&mut self, end: Final, left: usize) {
+        assert!(std::mem::take(&mut self.is_pending), "{self} has one end too many: {end:?} after {:?}", self.end);
+        self.told(end, left);
+    }
+    fn told(&mut self, end: Final, left: usize) {
         let unsure = self.forgotten || self.lacks || self.killed;
-        let came_to_nothing = !self.did() && code(&end).is_some_and(|code| code != ErrorCode::Interrupted);
+        // (it can have been sent again before this was heard, and that may have begun it anew)
+        let did = self.did() && self.sent.front() != Some(&false);
+        let came_to_nothing = !did && code(&end).is_some_and(|code| code != ErrorCode::Interrupted);
         match (&self.end, &self.after) {
             (Some(before), _) => {
                 let same = json(before) == json(&end) || code(before) == Some(ErrorCode::Interrupted) && self.killed;
@@ -172,20 +201,19 @@ impl Asked {
             (None, None) if self.before.as_ref().is_some_and(|before| json(before) == json(&end)) => {}
             (None, None) => match code(&end) {
                 None => assert!(self.is_made(), "{self} is said to be done, and isn't: {:?} {:?}", self.does, self.made),
-                Some(code) => self.refused(code),
+                Some(code) => self.refused(code, did),
             },
         }
-        if came_to_nothing && self.awaits > 0 {
-            // (it was sent again before this was heard, and that may have begun it anew)
-            (self.before, self.after) = (Some(end), None);
+        if came_to_nothing && !self.sent.is_empty() {
+            (self.before, self.after, self.stopped) = (Some(end), None, None);
             return;
         }
         self.end = Some(end);
         self.stopped.get_or_insert(left);
     }
     /// A refusal has a reason that the run gave. Unless somebody says it in their own words, nothing was done then.
-    fn refused(&self, code: ErrorCode) {
-        let (did, has_reason) = (self.did(), self.reasons.contains(&code));
+    fn refused(&self, code: ErrorCode, did: bool) {
+        let has_reason = self.always.contains(&code) || self.reasons.contains(&code);
         if self.says.contains(&code) {
             return;
         }
@@ -193,7 +221,7 @@ impl Asked {
             ErrorCode::Interrupted => {
                 let unsure = self.forgotten || self.lacks;
                 assert!(self.may_have_begun() || unsure, "{self} is interrupted, and did nothing");
-                assert!(self.killed || !self.reasons.is_empty() || unsure, "{self} is interrupted, and nobody gave a reason");
+                assert!(self.killed || !self.always.is_empty() || !self.reasons.is_empty() || unsure, "{self} is interrupted, and nobody gave a reason");
             }
             // (nobody sends it again after that)
             ErrorCode::Cancelled | ErrorCode::Declined => assert!(has_reason, "{self} is {code}, and nobody said so"),
@@ -227,14 +255,15 @@ impl Asked {
             }
             R::Refused(it) => {
                 match &self.end {
-                    None => self.refused(it.refusal.code()),
+                    None if self.before.as_ref().and_then(code) == Some(it.refusal.code()) => {}
+                    None => self.refused(it.refusal.code(), self.did()),
                     Some(end) => assert!(code(end) == Some(it.refusal.code()) || was_interrupted && self.killed, "{self} is said to be refused with {}, and was told {end:?}", it.refusal.code()),
                 }
                 "it was refused"
             }
             R::Unknown(_) => {
                 // (an end that a full disk had no room for)
-                let was_owed = self.killed && self.reasons.contains(&ErrorCode::DiskFull);
+                let was_owed = self.killed && self.had_no_room;
                 assert!(self.may_have_begun() || was_interrupted || self.forgotten || self.lacks || was_owed, "nobody knows what became of {self}, and there is no reason for that");
                 "nobody knows"
             }
@@ -251,15 +280,16 @@ impl Asked {
         let refused = !self.did() && self.end.as_ref().and_then(code).is_some_and(|code| code != ErrorCode::Interrupted);
         if never || refused {
             self.before = self.end.take();
+            self.had_no_room = reasons.contains(&ErrorCode::DiskFull);
             (self.after, self.stopped, self.killed, self.reasons, self.since) = (None, None, false, reasons, now);
             self.agreed.clear();
         }
-        self.awaits += 1;
+        self.sent.push_back(self.did());
     }
     /// The answers that were on their way are lost with the core.
     pub fn outlives_core(&mut self) {
-        self.awaits = 0;
-        self.killed = true;
+        self.sent.clear();
+        (self.is_pending, self.killed) = (false, true);
     }
     /// How it stands, without its name: for the count of different situations.
     pub fn shape(&self) -> impl Iterator<Item = u8> {

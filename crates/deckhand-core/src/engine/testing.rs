@@ -787,6 +787,23 @@ impl Desk {
         assert!(client.held.is_empty() || self.there.0.borrow().is_dead, "the views of an answer never came: {:?}", client.held);
         others
     }
+    /// All that is still on its way over a link that the core has done with. It is shown nothing any more, so an answer among it
+    /// may speak of a view that never comes.
+    pub fn last_words(&mut self, link: LinkId) -> Vec<CoreMessage> {
+        let mut words = vec![];
+        loop {
+            let next = self.there.0.borrow_mut().link(link).take();
+            match next {
+                Next::Send(Sending::Message(message)) => words.extend(match read_core(&message) {
+                    Ok(FromCore::Message(message)) => Some(message),
+                    _ => None,
+                }),
+                Next::Send(Sending::Stream(..)) => {}
+                Next::AskForView => self.turn(Event::Room { link }),
+                Next::Nothing => return words,
+            }
+        }
+    }
     /// Its answers and calls, in short.
     pub fn heard(&mut self, client: &mut Someone) -> Vec<Heard> {
         self.hears(client).into_iter().map(Heard::of).collect()

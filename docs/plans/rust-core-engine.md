@@ -110,15 +110,18 @@ cx.wait(on::word(launch::WAIT), Started(tab))                                   
 // in `hear`. The first and the last are said again after each new link to the holder
 launch::News::Runs { child, owner, program } => …
 launch::News::Failed { child, owner, why } => …                                  // it never ran, and nothing of it is left
-launch::News::Over { child, owner, exit } => …                                   // write down how it ended, then `let_go`
+launch::News::Over { child, owner, exit } => …                                   // write down how it ended, then `let_go`. `None`: nobody knows how, or whether it ever ran
 
 launch::let_go(cx, child);                                                       // in the very unit in which its owner goes. It ends what still runs
 cx.wait(on::work(launch::look(cx, spec)?), step)                                 // a program that only looks (`claude --version`) is a worker's
 ```
-- **A start is never sent twice.** Its record is on the drive before the holder hears of it, and the holder's next list says what became of it. So whoever has waited in vain lets go of the child before starting another.
+- **A start is never sent twice.** Its record is on the drive before the holder hears of it, and the holder's next list says what became of it. So whoever has waited in vain lets go of the child before starting another. *It isn't on the list* means that it never ran only if the store lacks nothing: after a power cut, or with a store that was put back, such a start is over, and nobody knows how.
+- **News of a child that you don't know is nothing to you.** One list can bring news of two programs, and with the first you may let go of the second.
+- **`let_go` is enough, whatever becomes of the holder.** What a dead one left running is ended by a worker (`launch/to_end.rs`), if it is still that very process. Not a service: it is found again by its lock (W4-F). One can slip through: a program that began in the last moment of its holder, before the core heard which process it is.
+- **What a program without a terminal leaves in its process group ends with it** (the holder does that). Whoever is to go on leads a group of its own.
 - **`start` never waits.** It refuses if the holder is away or full. In the unit of something that has happened it refuses, too, since that can't be undone if the drive doesn't take the record: whoever wants a program by itself starts it in `due`, or in a step.
-- **What an agent may, `policy` says,** each time that somebody asks: before it starts, when it runs, and at each of its commands. So whoever starts one calls `policy::begins` before `start`, in the same unit, and `policy::ends` when it is over. Its token only says who it is.
-- **Who still has something to put in.** *W2-E:* all else that the holder is told (`cx.tell_holder` with `terminal::Sole`); `Event::Holder` from the real link, `Gone` too when a frame couldn't be sent whole; and `Exited` only after all that the program printed. *W2-D:* `Setup::installed`, `Setup::socket`, and the real `Outside::look`. *W3-C:* `launch::users_environment`, before anything can start. *W3-B:* a new tab goes with `Failed`; one that is started again keeps its old child, and so its screen and how it ended, until the new one `Runs`.
+- **What an agent may, `policy` says,** each time that somebody asks: before it starts, and at each of its commands. So whoever starts a new one calls `policy::begins` before `start`, in the same unit. Its token only says who it is. It is good as long as its very program is there, and the system is asked that at each command, also of one that waited.
+- **Who still has something to put in.** *W2-E:* all else that the holder is told (`cx.tell_holder` with `terminal::Sole`); `Event::Holder` from the real link, `Gone` too when a frame couldn't be sent whole; and `Exited` only after all that the program printed. *W2-D:* `Setup::installed`, `Setup::socket`, and the real `Outside::look` and `Outside::end`. *W3-C:* `launch::users_environment`, before anything can start. *W3-B:* a new tab goes with `Failed`; one that is started again keeps its old child, and so its screen and how it ended, until the new one `Runs`.
 
 **What isn't about the domain:** 5 lines for a domain with a view, 4 for each command, 7 for each wait. What can be forgotten doesn't build: a command without a handler, one that is about something and has no `about` (`cargo build` and the tests say so, `cargo check` doesn't), a reply of another type, `pending` without a wait.
 

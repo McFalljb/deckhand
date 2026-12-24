@@ -723,8 +723,10 @@ fn a_text_that_waits_says_who_it_is_from() {
         json!({ "kind": "core" }),
     ] {
         let shows = json!({ "kind": "agent", "agent": "agt_1", "held": [{ "text": "Go on", "at": 5, "from": from }], "held_why": "working" });
-        let tab = json!({ "tab": "tab_1", "session": "ses_1", "title": "claude", "mark": "working", "unseen": false, "placement": "host", "preview": false, "pinned": false, "shows": shows });
+        let mut tab = json!({ "tab": "tab_1", "session": "ses_1", "title": "claude", "mark": "working", "unseen": false, "placement": "host", "preview": false, "pinned": false, "shows": shows });
         assert_eq!(comes_back_as::<TabRow>(&tab), Ok(()));
+        tab["shows"]["held"][0].as_object_mut().unwrap().remove("from");
+        assert!(comes_back_as::<TabRow>(&tab).unwrap_err().contains("from"), "nobody says who it is from");
     }
 }
 

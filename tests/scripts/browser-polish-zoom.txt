@@ -3,6 +3,7 @@
 # points. Page coordinates are logical px on screen; the fixture's are CSS px
 # (tests/web/annotate.html: #save at 20,20 200x40).
 wait 1500
+window key
 web_open tests/web/annotate.html
 web_waitpaint 10000
 web_title Annotate fixture 5000
@@ -13,17 +14,18 @@ key equal cmd
 key equal cmd
 waitstate 3000 open_sessions.0.tabs.1.zoom 1.5
 wait 500
-clickid annot_toggle
+clicknode browser-annotate
 assert_state open_sessions.0.tabs.1.mode comment
 # CSS 100,50 (inside #save) is 150,75 on screen at 150%; at 100% 150,75 is below it
 annot_move 150 75
 wait 300
-annot_assert hover yes
-annot_assert label button#save
+eventually
+assert_drawn button#save
 shot browser-polish/zoom-hover
 web_click 150 75
 wait 400
-annot_assert bar button "Save"
+eventually
+assert_drawn Comment on button "Save"
 type Zoomed
 key enter
 wait 250
@@ -36,11 +38,12 @@ shot browser-polish/zoom-marker
 # an area drag: screen 600,45 -> 750,180 is CSS 400,30 -> 500,120
 annot_drag 600 45 750 180
 wait 400
-annot_assert bar area 400,30 100×90
+eventually
+assert_drawn Comment on area 400,30 100×90
 key escape
 # back to 100%: the badge follows the zoom
 key 0 cmd
 waitstate 3000 open_sessions.0.tabs.1.zoom 1
 waitstate 3000 open_sessions.0.tabs.1.markers.0.badge 20,20
-web_assert overwrites 0
+web_assert inflight_writes 0
 quit

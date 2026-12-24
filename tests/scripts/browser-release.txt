@@ -2,13 +2,15 @@
 # a held button and key are released when the page loses the keyboard; the
 # pointer leaving reaches the page; with no browser left CEF stops pumping.
 wait 1500
+window key
 web_open tests/web/browser.html
 web_waitpaint 10000
 web_title ready 5000
 web_click 170 130
 web_mouse down 300 300
-web_keydown a
+key a
 key k cmd
+eventually
 assert_state focus.id palette
 wait 100
 web_js document.title = 'rel ups=' + ups + ' keyup=' + keyups.includes('KeyA')

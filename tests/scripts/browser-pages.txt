@@ -3,6 +3,7 @@
 # page goes, its own session's first. An agent's browser_open never changes the tab on screen and
 # never unloads: it loads into a free slot or waits for one. Unloaded tabs load again when shown.
 wait 1500
+window key
 # session A: four pages (each opened by the user's script, so each was on screen)
 command {"type":"browser_open","url":"deckhand-test://web/nav-a.html"}
 web_title Nav A 10000
@@ -51,10 +52,8 @@ assert_state open_sessions.1.tabs.2.page open
 assert_state open_sessions.1.tabs.3.page open
 assert_state open_sessions.1.tabs.4.page open
 # the user shows it: the least recently shown hidden page of its own session goes (B's first),
-# not session A's older ones. Hide the side panels to see all six tabs in the strip.
-ui_command {"type":"set_layout","left_open":false,"right_open":false}
-assert_result ok true
-clicknode tabs/tab:$strip5
+# not session A's older ones
+clicknode strip-tab-$strip5
 waitstate 5000 open_sessions.1.active_tab $strip5
 web_title Nav B 10000
 web_waitpaint 10000
@@ -65,7 +64,7 @@ assert_state open_sessions.1.tabs.1.url deckhand-test://web/nav-a.html
 assert_state open_sessions.0.tabs.1.page open
 web_assert message -
 # shown again, it loads (the next least recently shown hidden page of B goes)
-clicknode tabs/tab:$strip1
+clicknode strip-tab-$strip1
 waitstate 5000 open_sessions.1.active_tab $strip1
 web_title Nav A 10000
 web_waitpaint 10000
@@ -75,5 +74,5 @@ assert_state open_sessions.1.tabs.2.page unloaded
 assert_state open_sessions.0.tabs.1.page open
 web_assert message -
 shot browser-pages/shown-again
-web_assert overwrites 0
+web_assert inflight_writes 0
 quit

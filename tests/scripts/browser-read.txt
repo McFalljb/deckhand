@@ -4,6 +4,7 @@
 # nothing but the footer); a display:contents container, a visibility:hidden one with a visible
 # child and a shadow root's slot are read through. Fixture: tests/web/read-frames.html.
 wait 1500
+window key
 assert_state open_sessions.# 1
 pi_command {"type":"browser_open","url":"deckhand-test://web/read-frames.html"}
 pi_command {"type":"browser_wait","tab_id":$last,"for":"load","timeout_ms":15000}

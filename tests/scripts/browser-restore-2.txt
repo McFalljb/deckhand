@@ -2,6 +2,7 @@
 # in its own list with their URL and title; the session on screen loads its pages, the other one
 # once it is first focused.
 wait 1500
+window key
 assert_state open_sessions.# 2
 assert_state open_sessions.0.pi_session_id rrrr-1
 assert_state open_sessions.0.tabs.# 2

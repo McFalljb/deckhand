@@ -1,0 +1,209 @@
+//! Slow work, on threads of its own. Each job has one, and the engine never has more of them than there are places
+//! (`limits::workers`). What comes of a job is told once, always: also of one that was cancelled, that panicked, or that no
+//! thread could be made for.
+
+use std::{
+    any::Any,
+    cell::OnceCell,
+    collections::{BTreeMap, VecDeque},
+    io,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread,
+    time::Duration,
+};
+
+use deckhand_core::{
+    engine::io::{Event, Job, Outside, Pool, Save, Slot},
+    limits,
+    model::place::Place,
+};
+use deckhand_files::{
+    credentials::{Credentials, Places},
+    save::{Saved, Why},
+};
+use deckhand_os::wake::Waker;
+use deckhand_protocol::error::{ErrorCode, Refusal};
+
+use super::files;
+
+type Made = Result<Box<dyn Any + Send>, Refusal>;
+
+/// The core has one to start jobs, and its loop a copy to hear of their ends.
+#[derive(Clone)]
+pub struct Workers(Arc<Shared>);
+
+struct Shared {
+    state: Mutex<State>,
+    /// Somebody has written, or was refused to.
+    written: Condvar,
+    /// Ends the loop's sleep.
+    waker: Waker,
+    /// Where the sign-ins are, which no job may read.
+    places: Places,
+}
+
+#[derive(Default)]
+struct State {
+    /// Those that run, and whether they should end.
+    running: BTreeMap<Slot, Arc<AtomicBool>>,
+    ended: VecDeque<Event>,
+    /// How many write something of the user's just now.
+    writing: usize,
+    /// Nothing is begun any more, and nothing written.
+    is_over: bool,
+}
+
+impl State {
+    fn check(&self) {
+        let runs = |pool: Pool| self.running.keys().filter(|slot| slot.pool == pool).count();
+        assert!(Pool::ALL.iter().all(|pool| runs(*pool) <= limits::workers(*pool).0), "more threads than places");
+        assert!(self.writing <= self.running.len(), "only a job writes");
+    }
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        // (what is done with it can't be left half done)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Workers {
+    pub fn new(places: Places, waker: Waker) -> Self {
+        Self(Arc::new(Shared { state: Mutex::default(), written: Condvar::new(), waker, places }))
+    }
+
+    /// For [`Process::start`](deckhand_core::engine::io::Process::start).
+    pub fn start(&self, slot: Slot, job: Box<dyn Job>) {
+        self.start_on(thread::Builder::new().name(format!("{:?} {}", slot.pool, slot.at)), slot, job);
+    }
+    fn start_on(&self, thread: thread::Builder, slot: Slot, job: Box<dyn Job>) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let is_over = {
+            let mut state = self.0.state();
+            assert!(state.running.keys().all(|other| (other.pool, other.at) != (slot.pool, slot.at)), "two jobs in one place");
+            state.running.insert(slot, cancelled.clone());
+            state.check();
+            state.is_over
+        };
+        let mut owed = Owed { shared: self.0.clone(), slot, made: Some(Err(is_ending())) };
+        if is_over {
+            return;
+        }
+        owed.says(Err(Refusal::new(ErrorCode::Busy, "The system gives Deckhand no more threads just now, so nothing was begun.")));
+        // (without a thread this closure is dropped, and what it owes is told)
+        let _ = thread.spawn(move || {
+            owed.says(Err(Refusal::new(ErrorCode::Interrupted, "It broke off, which is a mistake in Deckhand.")));
+            let mut worker = Worker { shared: owed.shared.clone(), cancelled, credentials: OnceCell::new() };
+            if let Ok(made) = catch_unwind(AssertUnwindSafe(|| job.run(&mut worker))) {
+                owed.says(made);
+            }
+        });
+    }
+
+    /// For [`Process::cancel`](deckhand_core::engine::io::Process::cancel). Whoever has ended already isn't there any more.
+    pub fn cancel(&self, slot: Slot) {
+        if let Some(cancelled) = self.0.state().running.get(&slot) {
+            cancelled.store(true, Relaxed);
+        }
+    }
+
+    /// The next end of a job, for the core. After a wake: until there is none.
+    pub fn take(&self) -> Option<Event> {
+        self.0.state().ended.pop_front()
+    }
+
+    /// For the end of this core: every job is cancelled, and **from here on none of them writes in a file of the user's.** It
+    /// waits for those that are in the middle of that, but no longer than this. Whether all are through: if not, only the end of
+    /// this process makes sure, and before that no other core may be told to go on.
+    #[must_use]
+    pub fn end(&self, within: Duration) -> bool {
+        let mut state = self.0.state();
+        state.is_over = true;
+        state.running.values().for_each(|cancelled| cancelled.store(true, Relaxed));
+        let (state, _) = self.0.written.wait_timeout_while(state, within, |state| state.writing > 0).unwrap_or_else(PoisonError::into_inner);
+        state.writing == 0
+    }
+}
+
+fn is_ending() -> Refusal {
+    Refusal::new(ErrorCode::Cancelled, "This core of Deckhand is ending.")
+}
+
+/// The end of a job, which is told when this is dropped, however that comes.
+struct Owed {
+    shared: Arc<Shared>,
+    slot: Slot,
+    made: Option<Made>,
+}
+impl Owed {
+    fn says(&mut self, made: Made) {
+        self.made = Some(made);
+    }
+}
+impl Drop for Owed {
+    fn drop(&mut self) {
+        let made = self.made.take().expect("it always says how it stands");
+        let mut state = self.shared.state();
+        assert!(state.running.remove(&self.slot).is_some(), "it ends once");
+        state.ended.push_back(Event::Done { slot: self.slot, made });
+        state.check();
+        drop(state);
+        self.shared.waker.wake();
+    }
+}
+
+/// What a job has of the world.
+struct Worker {
+    shared: Arc<Shared>,
+    cancelled: Arc<AtomicBool>,
+    /// Made anew for each job: accounts come and go.
+    credentials: OnceCell<Credentials>,
+}
+impl Worker {
+    fn credentials(&self) -> &Credentials {
+        self.credentials.get_or_init(|| Credentials::new(&self.shared.places))
+    }
+}
+impl Outside for Worker {
+    fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal> {
+        files::read(from, most, self.credentials())
+    }
+    fn save(&mut self, save: &Save) -> Saved {
+        let Some(_writes) = Writes::begin(&self.shared) else {
+            return Saved::Untouched(Why::Failed(io::Error::other(is_ending().message().to_owned())));
+        };
+        files::save(save, self.credentials())
+    }
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Relaxed)
+    }
+}
+
+/// Somebody writes, until this is dropped.
+struct Writes<'a>(&'a Shared);
+impl<'a> Writes<'a> {
+    /// `None`: it is too late for that.
+    fn begin(shared: &'a Shared) -> Option<Self> {
+        let mut state = shared.state();
+        if state.is_over {
+            return None;
+        }
+        state.writing += 1;
+        state.check();
+        Some(Self(shared))
+    }
+}
+impl Drop for Writes<'_> {
+    fn drop(&mut self) {
+        self.0.state().writing -= 1;
+        self.0.written.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests;

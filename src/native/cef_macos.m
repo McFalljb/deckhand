@@ -353,6 +353,10 @@ static void CEF_CALLBACK on_before_cmdline(cef_app_t* self, const cef_string_t* 
     add_switch(cl, "disable-breakpad");
     add_switch(cl, "metrics-recording-only"); // UMA: recorded locally, never uploaded
     add_switch(cl, "no-pings");                // <a ping> hyperlink auditing
+    // A page nobody looks at (an agent's, behind the user's tab) would have macOS's background priority: on a
+    // busy Mac it got 0.2 s of CPU in 15, and did not load in that time. It still knows that it is hidden, and its
+    // timers are slowed down. (--disable-renderer-backgrounding does nothing here: PMProcessPriorityPolicy overrides it.)
+    add_switch_value(cl, "enable-features", "ForceForegroundPriorityForAllTabs");
     // Web notifications stay (the user allows the prompt); web push is off
     // (PushMessaging below), since it needs GCM.
     // no warm spare renderer kept for the next navigation (~70-85 MB RSS);

@@ -17,8 +17,9 @@ use deckhand_protocol::{
     caller::AgentRole,
     command::CommandName,
     plugin::PluginCapability,
-    policy::{AgentRights, Decision, Level, Policies, Policy, Reach},
+    policy::{Act, AgentRights, Decision, Level, Policies, Policy, Reach},
 };
+use serde_json::{Value, json};
 
 fn read(path: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
@@ -684,6 +685,66 @@ fn a_plugin_needs_the_capability_it_needed() {
         looked += now.len();
     }
     assert!(looked > 120, "{looked}");
+}
+
+/// The `settings` of a workspace file as v1 writes it (`persist.odin`): only what differs from the level.
+fn saved(settings: &Settings) -> Value {
+    let usual = Settings::level(settings.level);
+    let mut file = json!({ "theme": "graphite", "confirm": {}, "confirm_close": {} });
+    if settings.level != Level::Balanced {
+        file["permission_level"] = json!(settings.level);
+    }
+    let dials = [("dial_mods", settings.mods), ("dial_atlas_memory", settings.atlas_memory), ("dial_atlas_skills", settings.atlas_skills)];
+    let mixed = dials.iter().any(|(_, dial)| *dial != settings.level);
+    for (name, dial) in dials.iter().filter(|(_, dial)| mixed || *dial != Level::Balanced) {
+        file[*name] = json!(dial);
+    }
+    for (who, class) in Who::ALL.iter().flat_map(|who| Class::ALL.iter().map(move |class| (*who, *class))) {
+        let mode = settings.confirm[who as usize][class as usize];
+        if mode != usual.confirm[who as usize][class as usize] {
+            file["confirm"][json!(who).as_str().unwrap()][json!(class).as_str().unwrap()] = json!(mode);
+        }
+    }
+    file
+}
+
+/// What v1 wrote is read as v1 read it. What each caller may do with it is compared with v1 for all of `all_settings`, in
+/// `every_difference_from_v1_is_named`: together they say that nobody gets more than they had.
+#[test]
+fn a_file_of_v1s_says_what_it_said_to_v1() {
+    let mut seen = 0;
+    for dials in 0..27 {
+        let [mods, atlas_memory, atlas_skills] = [1, 3, 9].map(|by| Level::ALL[dials / by % 3]);
+        // (v1's level is always what its dials say)
+        let level = mods.min(atlas_memory).min(atlas_skills);
+        for cell in 0..Who::ALL.len() * Class::ALL.len() {
+            for mode in Mode::ALL {
+                let mut settings = Settings { mods, atlas_memory, atlas_skills, ..Settings::level(level) };
+                settings.confirm[cell / Class::ALL.len()][cell % Class::ALL.len()] = *mode;
+                let file = saved(&settings);
+                assert_eq!(Settings::read(&file), settings, "{file}");
+                seen += file["confirm"].as_object().unwrap().len();
+            }
+        }
+    }
+    assert!(seen > 1000, "{seen}");
+    // Files older than the level (v1's own cases, `ledger_test.odin`), and what nobody can read.
+    for (file, level, dials) in [
+        (json!({ "dial_mods": "free", "dial_atlas_memory": "free", "dial_atlas_skills": "free" }), Level::Free, [Level::Free; 3]),
+        (json!({ "dial_mods": "free", "dial_atlas_memory": "strict", "dial_atlas_skills": "free" }), Level::Strict, [Level::Free, Level::Strict, Level::Free]),
+        (json!({ "dial_mods": "free", "dial_atlas_memory": "balanced", "dial_atlas_skills": "free" }), Level::Balanced, [Level::Free, Level::Balanced, Level::Free]),
+        (json!({ "permission_level": "strict" }), Level::Strict, [Level::Strict; 3]),
+        (json!({}), Level::Balanced, [Level::Balanced; 3]),
+        (json!({ "permission_level": "anything", "dial_mods": 7, "confirm": { "control": { "delete": "always" }, "panel": [], "ghost": {} } }), Level::Balanced, [Level::Balanced; 3]),
+        (json!(null), Level::Balanced, [Level::Balanced; 3]),
+    ] {
+        let [mods, atlas_memory, atlas_skills] = dials;
+        assert_eq!(Settings::read(&file), Settings { mods, atlas_memory, atlas_skills, ..Settings::level(level) }, "{file}");
+    }
+    // By hand comes last: over Free, one thing that asks.
+    let by_hand = Settings::read(&json!({ "permission_level": "free", "confirm": { "control": { "delete": "ask", "tab_close": "trusted" } } }));
+    let atlas = &by_hand.policy().roles[&AgentRole::Atlas];
+    assert_eq!([Act::Delete, Act::CloseTab, Act::Quit, Act::WriteFiles].map(|act| atlas.acts[&act]), [Decision::Ask, Decision::Allow, Decision::Ask, Decision::Allow]);
 }
 
 /// v1 saved a template and wrote it into every project that follows it in one go, by the stricter of two permissions

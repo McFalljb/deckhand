@@ -40,7 +40,9 @@ const SCRIPTS: &[&str] = &[
     "save /w/s#.md text; set k# 1",
     "wait w#; act a#; set k# 1",
     "act a#; refuse no",
-    "look l#; refuse no",
+    "act a#; look l#; refuse no",
+    "set j# 1; act a#; refuse no",
+    "do (set j# 1); refuse no",
     "look l#; set k# 1 or set k# 2",
     "act a#; set k# 1 or set k# 2",
     "set j# 1; begin g#; act a#; set k# 1",
@@ -54,7 +56,8 @@ pub struct Scripts {
     is_gone: (bool, bool),
 }
 impl Lane for Scripts {
-    const STEPS: &[Step<Self>] = &[("asks", 30, Self::asks), ("gone", 2, Self::gone), ("loses", 3, Self::loses), ("word", 3, Self::word)];
+    const STEPS: &[Step<Self>] = &[("asks", 30, Self::asks), ("gone", 2, Self::gone), ("is_back", 10, Self::is_back), ("loses", 3, Self::loses), ("word", 3, Self::word)];
+    const SOMETIMES: &[&str] = &["it was done", "it was refused"];
 
     /// Nothing is done to what is gone.
     fn always(&mut self, run: &mut Run) {
@@ -74,9 +77,7 @@ impl Lane for Scripts {
         }
     }
     fn heals(&mut self, run: &mut Run) {
-        if self.is_gone.0 {
-            self.gone(run, &mut Dice(0));
-        }
+        self.is_back(run, &mut Dice(0));
     }
 }
 impl Scripts {
@@ -99,11 +100,15 @@ impl Scripts {
         self.asked.insert(n, script);
         Some(())
     }
-    /// What all of them are about goes, or comes back.
+    /// What all of them are about goes.
     fn gone(&mut self, run: &mut Run, _: &mut Dice) -> Did {
-        let is_gone = run.rows("probe").contains_key("\"gone\"");
         run.trouble(ErrorCode::NotFound);
-        run.does(|cx| probe::does(cx, if is_gone { "unset gone" } else { "set gone 1" }));
+        run.does(|cx| probe::does(cx, "set gone 1"));
+        Some(())
+    }
+    fn is_back(&mut self, run: &mut Run, _: &mut Dice) -> Did {
+        run.rows("probe").get("\"gone\"")?;
+        run.does(|cx| probe::does(cx, "unset gone"));
         Some(())
     }
     /// Something else would be lost by now, or nothing.

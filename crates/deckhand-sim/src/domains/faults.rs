@@ -25,7 +25,9 @@ impl Lane for Faults {
         ("copies", 1, Self::copies),
         ("put_back", 1, Self::put_back),
         ("disk_full", 2, Self::disk_full),
+        ("has_room", 12, Self::has_room),
         ("crowd", 1, Self::crowd),
+        ("crowd_ends", 12, Self::crowd_ends),
         ("clock_is_set", 1, Self::clock_is_set),
     ];
     /// Where the core was killed, and what somebody is told who comes back and asks what became of it.
@@ -35,8 +37,6 @@ impl Lane for Faults {
         "killed at a message",
         "killed at a start",
         "killed between two turns",
-        "it was done",
-        "it was refused",
         "it never ran",
         "nobody knows",
         "a worker hung, and was cancelled",
@@ -47,9 +47,7 @@ impl Lane for Faults {
     const WITH: &[&str] = &["scripts"];
 
     fn heals(&mut self, run: &mut Run) {
-        if self.is_crowded {
-            self.crowd(run, &mut Dice(0));
-        }
+        self.crowd_ends(run, &mut Dice(0));
     }
 }
 impl Faults {
@@ -99,33 +97,43 @@ impl Faults {
         run.dies_now(Ends::PutBack, dice.below(2) == 0);
         Some(())
     }
-    /// Or there is room again.
+    /// (What lasts has a step of its own that ends it, and that comes more often: else most of a run would go by like that.)
     fn disk_full(&mut self, run: &mut Run, _: &mut Dice) -> Did {
-        let is_full = run.desk.there.0.borrow().trouble.is_some();
-        run.desk.there.0.borrow_mut().trouble = (!is_full).then(|| Refusal::new(ErrorCode::DiskFull, "The disk is full."));
-        if is_full { run.no_trouble(ErrorCode::DiskFull) } else { run.trouble(ErrorCode::DiskFull) }
+        run.desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+        run.trouble(ErrorCode::DiskFull);
         Some(())
     }
-    /// Or all of it is done.
+    fn has_room(&mut self, run: &mut Run, _: &mut Dice) -> Did {
+        run.desk.there.0.borrow_mut().trouble.take()?;
+        run.no_trouble(ErrorCode::DiskFull);
+        Some(())
+    }
     fn crowd(&mut self, run: &mut Run, _: &mut Dice) -> Did {
         if self.is_crowded {
-            while let Some((slot, _)) = run.jobs().into_iter().find(|(_, job)| job.starts_with("Acts(\"crowd")) {
-                run.works(slot, true);
-            }
-            run.no_trouble(ErrorCode::QueueFull);
-        } else {
-            self.crowds += 1;
-            run.trouble(ErrorCode::QueueFull);
-            let name = |nth| format!("crowd{}.{nth}", self.crowds);
-            let mut many = 0;
-            run.does(|cx| {
-                while probe::begin(cx, &name(many), "").is_ok() {
-                    many += 1;
-                }
-            });
-            (0..many).for_each(|nth| run.expects(Does::acts(format!("Acts({:?})", name(nth)))));
+            return None;
         }
-        self.is_crowded = !self.is_crowded;
+        (self.is_crowded, self.crowds) = (true, self.crowds + 1);
+        run.trouble(ErrorCode::QueueFull);
+        let name = |nth| format!("crowd{}.{nth}", self.crowds);
+        let mut many = 0;
+        run.does(|cx| {
+            while probe::begin(cx, &name(many), "").is_ok() {
+                many += 1;
+            }
+        });
+        (0..many).for_each(|nth| run.expects(Does::acts(format!("Acts({:?})", name(nth)))));
+        Some(())
+    }
+    fn crowd_ends(&mut self, run: &mut Run, _: &mut Dice) -> Did {
+        while let Some((slot, _)) = run.jobs().into_iter().find(|(_, job)| job.starts_with("Acts(\"crowd")) {
+            run.works(slot, true);
+        }
+        // (else what others asked for is before the rest of it)
+        if !self.is_crowded || run.has_no_worker() {
+            return None;
+        }
+        self.is_crowded = false;
+        run.no_trouble(ErrorCode::QueueFull);
         Some(())
     }
     /// Forwards or back, by up to a day.

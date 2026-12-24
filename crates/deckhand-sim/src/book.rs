@@ -138,7 +138,8 @@ impl Asked {
             self.made[nth] = through;
         }
         self.since = now;
-        if in_time {
+        // (an end that they haven't heard yet can be of the time before)
+        if in_time && self.sent.is_empty() {
             self.reasons.retain(|code| *code != ErrorCode::Timeout);
         }
     }

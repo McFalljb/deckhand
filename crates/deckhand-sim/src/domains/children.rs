@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use deckhand_core::probe::a_script;
+use deckhand_core::{engine::testing::Ends, probe::a_script};
 use deckhand_holder_wire::{message::Code, record};
 use deckhand_protocol::{
     error::ErrorCode,
@@ -24,6 +24,7 @@ pub struct Children {
 impl Lane for Children {
     const STEPS: &[Step<Self>] = &[
         ("asks", 12, Self::asks),
+        ("killed", 1, Self::killed),
         ("attaches", 6, Self::attaches),
         ("cut", 2, Self::cut),
         ("dies", 1, Self::dies),
@@ -66,6 +67,12 @@ impl Children {
         asked.because(ErrorCode::Timeout);
         self.keys.insert(n, key);
         Some(())
+    }
+    /// The core ends while it tells the holder, or about then.
+    fn killed(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        run.somebody(dice).filter(|_| Self::is_linked(run))?;
+        run.dies(Ends::Killed, dice.below(6), dice.below(2) == 0);
+        self.asks(run, dice)
     }
     fn attaches(&mut self, run: &mut Run, _: &mut Dice) -> Did {
         (!Self::is_linked(run)).then(|| run.desk.attaches())

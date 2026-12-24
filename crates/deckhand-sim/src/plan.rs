@@ -58,8 +58,13 @@ fn chosen(mut dice: Dice, own: Option<&str>) -> Vec<Step> {
     let mut steps = vec![];
     for (lane, it) in all.iter().filter(|(name, _)| is_in(name)) {
         for (name, often) in it.steps() {
-            // (a run without most faults gets far, and one with all of them gets everywhere)
-            let often = if Some(*lane) == own { often * 2 } else if dice.below(3) == 0 { 0 } else { often };
+            // (a run without most faults gets far, and one with all of them gets everywhere. A lane's own runs have to: none of
+            // its steps is rare there, and none of the others is left out.)
+            let often = match own {
+                Some(own) if own == *lane => (often * 2).max(6),
+                Some(_) => often,
+                None => if dice.below(3) == 0 { 0 } else { often },
+            };
             steps.extend(std::iter::repeat_n((*lane, name), often as usize));
         }
     }

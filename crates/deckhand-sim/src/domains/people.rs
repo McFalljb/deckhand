@@ -14,7 +14,7 @@ use crate::{
 pub struct People;
 impl Lane for People {
     const STEPS: &[Step<Self>] = &[
-        ("comes_back", 12, Self::comes_back),
+        ("comes_back", 40, Self::comes_back),
         ("leaves", 3, Self::leaves),
         ("hangs_up", 1, Self::hangs_up),
         ("reads", 4, Self::reads),
@@ -51,7 +51,7 @@ impl People {
     }
     fn reads(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let who = run.somebody(dice)?;
-        run.people[who].reads = dice.one_of([Reads::All, Reads::One, Reads::Nothing])?;
+        run.people[who].reads = dice.one_of([Reads::All, Reads::All, Reads::One, Reads::Nothing])?;
         Some(())
     }
     fn has_them(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
@@ -70,8 +70,10 @@ impl People {
         run.is_here(call.who).then(|| run.says_again(&call, call.who, dice.below(2) == 0))
     }
     fn answers_for_another(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let (call, who) = (dice.one_of(run.calls.clone())?, run.somebody(dice)?);
-        (who != call.who).then(|| run.says_again(&call, who, true))
+        let call = dice.one_of(run.calls.clone())?;
+        let who = dice.one_of((0..run.people.len()).filter(|who| *who != call.who && run.is_here(*who)))?;
+        run.says_again(&call, who, true);
+        Some(())
     }
     fn yes(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         run.decides(dice, true)

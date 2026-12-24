@@ -72,6 +72,8 @@ pub struct Person {
     pub reads: Reads,
     /// An agent's: what it may do without a question.
     level: Level,
+    /// The last of its requests that it has the end of.
+    last: u64,
 }
 /// Somebody was asked to do something, and hasn't answered.
 #[derive(Clone)]
@@ -116,7 +118,7 @@ impl Run {
     pub fn new(is_loud: bool) -> Self {
         let mut desk = Desk::new();
         desk.there.0.borrow_mut().small = Some(SMALL);
-        let somebody = |it, kind| Person { it, kind, is: Is::Here, reads: Reads::All, level: Level::Free };
+        let somebody = |it, kind| Person { it, kind, is: Is::Here, reads: Reads::All, level: Level::Free, last: 0 };
         let mut people = vec![
             somebody(desk.window(), Kind::Window),
             somebody(desk.agent_with(1, rights_of(1, Level::Free)), Kind::Agent(1)),
@@ -274,8 +276,7 @@ impl Run {
     /// Time goes on. Whatever waits for something in the world by then, and doesn't get it, can be told that it was too late.
     pub fn later(&mut self, by: Duration) {
         let until = self.now() + by.as_millis() as u64;
-        let jobs = self.jobs();
-        let full = Pool::ALL.iter().any(|pool| jobs.iter().filter(|(slot, _)| slot.pool == *pool).count() >= workers(*pool).0);
+        let (jobs, full) = (self.jobs(), self.has_no_worker());
         for n in self.open() {
             let waits = self.book[n].waits(|what| self.unanswered.contains(what) || jobs.iter().any(|(_, job)| job == what), full);
             if waits && until - self.book[n].since >= CALL_WAIT.as_millis() as u64 {
@@ -294,6 +295,7 @@ impl Run {
     }
     /// Nobody comes for what this one asked.
     fn is_forgotten(&mut self, who: usize) {
+        self.people[who].last = 0;
         for asked in self.book.iter_mut().filter(|asked| asked.who == who) {
             asked.forgotten = true;
             asked.may_be(ErrorCode::Cancelled);
@@ -303,6 +305,11 @@ impl Run {
     // ---- workers and others who do what the core asks
     pub fn jobs(&self) -> Vec<(Slot, String)> {
         self.desk.there.0.borrow().jobs.iter().map(|(slot, job)| (*slot, format!("{job:?}"))).collect()
+    }
+    /// Every worker of some kind has a job, so others may wait for one.
+    pub fn has_no_worker(&self) -> bool {
+        let jobs = self.jobs();
+        Pool::ALL.iter().any(|pool| jobs.iter().filter(|(slot, _)| slot.pool == *pool).count() >= workers(*pool).0)
     }
     /// A job comes to its end. `through`: if it was cancelled, it had done all of it before it heard.
     pub fn works(&mut self, slot: Slot, through: bool) {
@@ -567,8 +574,8 @@ impl Run {
     }
     /// The core needn't know any more what became of all that came before the last one that they have the answer to.
     fn lets_go(&mut self, who: usize) {
-        let last = self.book.iter().rposition(|asked| asked.who == who && asked.end.is_some()).map_or(0, |last| last + 1);
-        self.book[..last].iter_mut().filter(|asked| asked.who == who).for_each(|asked| asked.forgotten = true);
+        let (run, last) = (self.people[who].it.run, self.people[who].last);
+        self.book.iter_mut().filter(|asked| asked.id.client == run && asked.id.seq.get() <= last).for_each(|asked| asked.forgotten = true);
     }
 
     // ---- the judge
@@ -642,6 +649,9 @@ impl Run {
         if self.is_loud {
             let text = json(&message);
             println!("    {who} hears {}", &text[..text.floor_char_boundary(300)]);
+        }
+        if let CoreMessage::Result(ResultMessage { id, result: Said::Final(_), .. }) | CoreMessage::Finished(Finished { id, .. }) = &message {
+            self.people[who].last = self.people[who].last.max(id.seq.get());
         }
         let left = self.left();
         let of = |id: RequestId| self.book.iter().position(|asked| asked.id == id);

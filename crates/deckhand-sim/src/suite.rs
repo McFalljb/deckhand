@@ -14,8 +14,9 @@ use crate::{
     plan::{self, Ran, Step},
 };
 
-/// How many runs each lane has of its own, and how many there are of all lanes together.
-pub const OWN: u64 = 4;
+/// How many runs each lane has of its own: these, and more as long as there is something that it hasn't reached.
+pub const OWN: std::ops::RangeInclusive<u64> = 4..=16;
+/// How many there are of all lanes together.
 pub const MIXED: u64 = 20;
 /// The mixed ones are played in so many parts, side by side.
 pub const PARTS: u64 = 4;
@@ -44,15 +45,19 @@ fn add(all: &mut Reached, more: Reached) {
 
 /// A lane's own runs: in them everything that it says has to be reached.
 pub fn of_lane(name: &str) -> Result<Reached, String> {
-    let mut reached = Reached::new();
-    for nth in 0..OWN {
-        add(&mut reached, play(&plan::of_lane(name, nth), &format!("{name}, run {nth}"))?.reached);
-    }
     let lanes = domains::lanes();
     let (_, lane) = lanes.iter().find(|(its, _)| *its == name).ok_or(format!("there is no lane {name}"))?;
-    let steps = lane.steps().into_iter().map(|(step, _)| format!("{name}.{step}"));
-    let never: Vec<_> = steps.chain(lane.sometimes().iter().map(|it| it.to_string())).filter(|what| !reached.contains_key(what)).collect();
-    if never.is_empty() { Ok(reached) } else { Err(format!("{name}: in its {OWN} runs it never reached: {}", never.join(", "))) }
+    let mut never: Vec<_> = lane.steps().into_iter().map(|(step, _)| format!("{name}.{step}")).chain(lane.sometimes().iter().map(|it| it.to_string())).collect();
+    let mut reached = Reached::new();
+    for nth in 0..*OWN.end() {
+        if nth >= *OWN.start() && never.is_empty() {
+            break;
+        }
+        add(&mut reached, play(&plan::of_lane(name, nth), &format!("{name}, run {nth}"))?.reached);
+        *reached.entry("runs".into()).or_default() += 1;
+        never.retain(|what| !reached.contains_key(what));
+    }
+    if never.is_empty() { Ok(reached) } else { Err(format!("{name}: in its {} runs it never reached: {}", OWN.end(), never.join(", "))) }
 }
 /// Some of those with all lanes together. What they reach isn't counted, for it changes with every lane.
 pub fn mixed(part: u64) -> Result<Reached, String> {

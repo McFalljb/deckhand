@@ -300,6 +300,60 @@ fn refused(desk: &mut Desk, client: &mut Someone) -> Refusal {
     }
 }
 
+/// How far an agent is from its starter goes by where both are now. Whoever has it go on elsewhere can say so; if they don't, or
+/// if they only know how far it is from themselves, it counts as the farthest on this machine.
+#[test]
+fn how_far_an_agent_is_from_its_starter_goes_by_where_both_are() {
+    use Reach::*;
+    let from = |starter: u64, place| StartedBy::Agent { agent: agent(starter), place, beside: false, for_job: false, asked: None };
+    let user = || StartedBy::User { role: TAB };
+    // 1 has 2 in its own session. Then somebody goes on elsewhere, and this far 1 has to reach.
+    type Moves = Vec<(u64, u64, StartedBy)>;
+    let cases: [(&str, Moves, Reach); 10] = [
+        ("nobody says how far", vec![(2, 2, user())], AllLocal),
+        ("a linked project", vec![(2, 2, from(1, LinkedProjects))], LinkedProjects),
+        ("from somebody else, who is nearer", vec![(2, 2, from(3, OwnSession))], AllLocal),
+        ("another project is in no session of the starter's", vec![(2, 2, from(1, OwnSession))], LinkedProjects),
+        ("there and back", vec![(2, 2, user()), (2, 1, user())], SameProject),
+        ("in the same place, confined otherwise", vec![(2, 1, user())], OwnSession),
+        ("in the same project, and somebody says how far", vec![(2, 1, from(1, SameProject))], SameProject),
+        ("the starter goes", vec![(1, 2, user())], AllLocal),
+        ("the starter goes, and comes back", vec![(1, 2, user()), (1, 1, user())], SameProject),
+        ("both go", vec![(1, 2, user()), (2, 2, user())], SameProject),
+    ];
+    for (what, moves, takes) in cases {
+        for reach in Reach::ALL {
+            let mut desk = Desk::new();
+            desk.does(|cx| {
+                drop(choose(None, PolicyChange::Reach(PolicyReach { role: TAB, reach: PairedMachines })).run(cx).unwrap());
+                (1..=3).for_each(|n| {
+                    if n != 2 {
+                        begins(cx, agent(n), by_user(TAB, 1)).unwrap()
+                    }
+                });
+                begins(cx, agent(2), by_agent(1, OwnSession, 1)).unwrap();
+                for (n, to, by) in &moves {
+                    begins(cx, agent(*n), Origin::new(by.clone(), Some(project(*to)), Confinement::None, true)).unwrap();
+                }
+                let there = moves.iter().rfind(|it| it.0 == 1).map_or(1, |it| it.1);
+                drop(choose(Some(project(there)), PolicyChange::Reach(PolicyReach { role: TAB, reach: *reach })).run(cx).unwrap());
+            });
+            desk.restart(Ends::Killed);
+            assert_eq!(rights(&desk, 2).is_some(), *reach >= takes, "{what}, with {reach:?}");
+        }
+    }
+    // Then it doesn't begin there, and whoever tried hears what it takes.
+    let mut desk = Desk::new();
+    desk.does(|cx| {
+        begins(cx, agent(1), by_user(TAB, 1)).unwrap();
+        begins(cx, agent(2), by_agent(1, OwnSession, 1)).unwrap();
+        let refusal = begins(cx, agent(2), by_user(TAB, 2)).unwrap_err();
+        let to = choose(None, PolicyChange::Reach(PolicyReach { role: TAB, reach: AllLocal }));
+        assert_eq!((refusal.code(), refusal.lift().map(|lift| &lift.setting)), (ErrorCode::OutOfReach, Some(&SettingRef::Policy(to))), "{refusal:?}");
+        cx.model.undo();
+    });
+}
+
 /// A row whose very key can't be read could be about any place, so it counts for all. The user's next choice for everywhere
 /// takes it out.
 #[test]
@@ -332,7 +386,7 @@ mod whose_child_an_agent_is_is_kept {
             AStartsB,
             BStartsC,
             Forgotten(u64),
-            /// The user has it go on, in another project and confined.
+            /// The user has it go on, in C's project and confined.
             BGoesOn,
             Tightens,
             Loosens,
@@ -343,23 +397,29 @@ mod whose_child_an_agent_is_is_kept {
         // A is where the user denies files, and the others aren't. B got less than it could have.
         let b = StartedBy::Agent { agent: agent(1), place: Reach::LinkedProjects, beside: true, for_job: false, asked: Some(Box::new(less)) };
         let origins = [by_user(AgentRole::Atlas, 1), Origin::new(b, Some(project(2)), Confinement::Sandboxed, true), by_agent(2, Reach::OwnSession, 3)];
-        /// By the story, however long ago whoever started it is forgotten.
-        fn told(n: u64, origins: &[Origin; 3], set: &Policies) -> Option<AgentRights> {
+        /// By the story, however long ago whoever started it is forgotten. `began`: where each and its starter were when it was
+        /// started. As long as both are there, it is as far as was said then. Else it goes by where they are now.
+        fn told(n: u64, origins: &[Origin; 3], began: &[[Option<ProjectId>; 2]; 3], set: &Policies) -> Option<AgentRights> {
             let it = &origins[n as usize - 1];
-            let StartedBy::Agent { agent, place, beside, for_job, asked } = &it.by else { return set.rights(it.project.as_ref(), AgentRole::Atlas, it.confinement, it.shell) };
-            let parent = told(agent.local.get(), origins, set)?;
-            parent
-                .child(&Starting {
-                    place: *place,
-                    beside: *beside,
-                    for_job: *for_job,
-                    policies: set,
-                    project: it.project.as_ref(),
-                    confinement: it.confinement,
-                    shell: it.shell,
-                    asked: asked.as_deref(),
-                })
-                .ok()
+            let StartedBy::Agent { agent, place: said, beside, for_job, asked } = &it.by else { return set.rights(it.project.as_ref(), AgentRole::Atlas, it.confinement, it.shell) };
+            let parent = told(agent.local.get(), origins, began, set)?;
+            let are = [it.project, origins[agent.local.get() as usize - 1].project];
+            let place = match are {
+                _ if are == began[n as usize - 1] => *said,
+                [here, there] if here == there => Reach::SameProject,
+                _ => Reach::AllLocal,
+            };
+            let child = parent.child(&Starting {
+                place,
+                beside: *beside,
+                for_job: *for_job,
+                policies: set,
+                project: it.project.as_ref(),
+                confinement: it.confinement,
+                shell: it.shell,
+                asked: asked.as_deref(),
+            });
+            child.ok()
         }
         let mut orders: Vec<Vec<It>> = vec![vec![]];
         let all = [AStartsB, BStartsC, Forgotten(1), Forgotten(2), BGoesOn, Tightens, Loosens, Restarts];
@@ -390,14 +450,15 @@ mod whose_child_an_agent_is_is_kept {
             user(&mut desk, &mut set, Some(project(1)), files(AgentRole::Atlas, Decision::Deny));
             user(&mut desk, &mut set, None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::AllLocal }));
             desk.does(|cx| begins(cx, agent(1), origins[0].clone()).unwrap());
-            let mut there = vec![1];
+            let (mut there, mut began) = (vec![1], [[None; 2]; 3]);
             for (at, it) in order.iter().enumerate() {
                 match *it {
                     AStartsB | BStartsC => {
                         let n = if *it == AStartsB { 2 } else { 3 };
-                        let may = there.contains(&(n - 1)) && told(n, &origins, &set).is_some();
-                        let began = tries(&mut desk, agent(n), &origins[n as usize - 1]);
-                        assert_eq!(began.is_ok(), may, "{:?}", &order[..=at]);
+                        began[n as usize - 1] = [n, n - 1].map(|n| origins[n as usize - 1].project);
+                        let may = there.contains(&(n - 1)) && told(n, &origins, &began, &set).is_some();
+                        let tried = tries(&mut desk, agent(n), &origins[n as usize - 1]);
+                        assert_eq!(tried.is_ok(), may, "{:?}", &order[..=at]);
                         there.extend(may.then_some(n));
                     }
                     Forgotten(n) => {
@@ -408,7 +469,7 @@ mod whose_child_an_agent_is_is_kept {
                         let now = Origin::new(StartedBy::User { role: AgentRole::Atlas }, Some(project(3)), Confinement::ReadOnly, false);
                         let mut then = origins.clone();
                         then[1] = Origin { by: origins[1].by.clone(), ..now.clone() };
-                        let may = told(2, &then, &set).is_some();
+                        let may = told(2, &then, &began, &set).is_some();
                         assert_eq!(tries(&mut desk, agent(2), &now).is_ok(), may, "{:?}", &order[..=at]);
                         if may {
                             origins = then;
@@ -423,7 +484,7 @@ mod whose_child_an_agent_is_is_kept {
                     Restarts => desk.restart(Ends::Killed),
                 }
                 for n in 1..=3 {
-                    let want = there.contains(&n).then(|| told(n, &origins, &set)).flatten();
+                    let want = there.contains(&n).then(|| told(n, &origins, &began, &set)).flatten();
                     assert_eq!(rights(&desk, n), want, "{n} after {:?}", &order[..=at]);
                     too_far += usize::from(there.contains(&n) && want.is_none());
                     if n > 1

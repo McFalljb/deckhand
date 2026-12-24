@@ -198,14 +198,24 @@ pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, 
 /// setting it takes, if one helps.
 ///
 /// One that goes on needs no word, unless it does so in another project or confined otherwise. Then this is called for it again,
-/// and it stays whose it was, whatever `origin.by` says. (Who may have it go on, `authority` has decided before: the row of
-/// `agent.resume` lets whoever started it, and those who may handle all that is the user's.)
+/// and it stays whose it was, whatever `origin.by` says. **Only how far it is from its starter now counts of that:** the `place`
+/// of a `StartedBy::Agent` that names them, whoever has it go on. If nobody says it, that is the farthest on this machine. (Who
+/// may have it go on, `authority` has decided before: the row of `agent.resume` lets whoever started it, and those who may handle
+/// all that is the user's.)
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
     let policy = &mut cx.model.policy;
-    let (may_start, origin) = match policy.origins.get(&agent) {
-        Some(before) => (true, before.goes_on(origin)),
-        None => (origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some()), origin),
-    };
+    let project_of = |starter: &AgentId| policy.origins.get(starter).and_then(|origin| origin.project);
+    let before = policy.origins.get(&agent);
+    let may_start = before.is_some() || origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some());
+    let goes = before.is_some_and(|before| before.project != origin.project);
+    let origin = before.map_or_else(|| origin.clone(), |before| before.goes_on(&origin, before.parent().and_then(project_of)));
+    if goes {
+        policy.origins.change_each(|_, other| {
+            if other.parent() == Some(&agent) {
+                other.is_apart(origin.project, None)
+            }
+        });
+    }
     policy.origins.insert(agent, origin);
     policy.work_out();
     let less = || Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.");

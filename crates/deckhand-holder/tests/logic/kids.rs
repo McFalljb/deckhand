@@ -212,24 +212,30 @@ fn input_has_offsets() {
 /// U10: *a full buffer, then a crash*, *CLOSE_INPUT, then a crash*. v1: `flow_control_backpressure_and_input_cap`.
 #[test]
 fn what_was_accepted_is_written_with_no_core_there() {
-    let mut t = Run::new(small());
-    let (core, _) = t.attach();
-    t.spawn(core, 1, Kind::Stdio);
-    t.kid(1).room = 4;
-    assert_eq!(refusals(&t.ask(core, &input(1, 0, b"0123456789ab"))), []);
-    assert_eq!(refusals(&t.ask(core, &input(1, 12, b"cdefg"))), [(Some(key(1)), Code::InputFull)], "all of it or nothing");
-    assert_eq!(refusals(&t.ask(core, &input(1, 12, b"cdef"))), []);
-    t.ask(core, &ToHolder::CloseInput { key: key(1), offset: 16 });
-    t.hang_up(core);
-    t.settle();
-    assert_eq!((t.kid(1).got.len(), t.kid(1).got_end), (4, false));
-    while !t.kid(1).got_end {
-        assert!(std::mem::take(&mut t.kid(1).unread) > 0);
-        t.settle();
+    for kind in [Kind::Stdio, Kind::Terminal] {
+        let mut t = Run::new(small());
+        let (core, _) = t.attach();
+        t.spawn(core, 1, kind);
+        t.kid(1).room = 4;
+        assert_eq!(refusals(&t.ask(core, &input(1, 0, b"0123456789ab"))), []);
+        assert_eq!(refusals(&t.ask(core, &input(1, 12, b"cdefg"))), [(Some(key(1)), Code::InputFull)], "all of it or nothing");
+        assert_eq!(refusals(&t.ask(core, &input(1, 12, b"cdef"))), []);
+        let ends = kind == Kind::Stdio;
+        if ends {
+            t.ask(core, &ToHolder::CloseInput { key: key(1), offset: 16 });
+        }
+        t.hang_up(core);
+        t.pass(Duration::from_secs(60)); // however long nobody reads it
+        assert_eq!((t.kid(1).got.len(), t.kid(1).got_end), (4, false));
+        while t.kid(1).got.len() < 16 || t.kid(1).got_end != ends {
+            assert!(std::mem::take(&mut t.kid(1).unread) > 0);
+            t.settle();
+        }
+        assert_eq!(t.kid(1).got, b"0123456789abcdef");
+        let (_, records) = t.records();
+        let state = if ends { InputState::Closed } else { InputState::Open };
+        assert_eq!((records[&key(1)].input.accepted, records[&key(1)].input.written, records[&key(1)].input.state), (16, 16, state));
     }
-    assert_eq!(t.kid(1).got, b"0123456789abcdef");
-    let (_, records) = t.records();
-    assert_eq!((records[&key(1)].input.accepted, records[&key(1)].input.written, records[&key(1)].input.state), (16, 16, InputState::Closed));
 }
 
 /// U10: *a child that closes stdin and lives on*, *one that closes stdout, which is no news*.

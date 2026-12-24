@@ -174,10 +174,11 @@ fn how_a_program_ended_stays_until_its_owner_lets_it_go() {
 fn a_start_that_fails_leaves_nothing_and_says_why() {
     use ErrorCode as E;
     let ways = [
-        (At::Folder, 2, E::NotFound, "The folder that it starts in isn't there any more."),
-        (At::Folder, 20, E::NotFound, "The folder that it starts in isn't there any more."),
+        (At::Folder, 2, E::NotFound, "The folder that it starts in isn't there."),
+        (At::Folder, 20, E::NotFound, "The folder that it starts in isn't there."),
         (At::Folder, 13, E::NoAccess, "The folder that it starts in can't be used: the system doesn't let Deckhand."),
-        (At::Program, 2, E::NotFound, "Its program isn't there any more."),
+        (At::Program, 2, E::NotFound, "Its program isn't there, or its first line names one that isn't."),
+        (At::Program, 7, E::TooLarge, "Its arguments and its environment are more than this system gives a program. Pass a long text in a file."),
         (At::Program, 13, E::NoAccess, "Its program can't be used: the system doesn't let Deckhand."),
         (At::Program, 8, E::WrongKind, "Its program is none that this system can run."),
         (At::Prepare, 24, E::Busy, "The system has no room for another program just now."),
@@ -203,6 +204,7 @@ fn a_start_that_fails_leaves_nothing_and_says_why() {
         assert_eq!((heard(&mut desk), left(&desk), desk.there.0.borrow().holder.unread()), (vec![says(child, &format!("failed {code}"))], (0, 0), 0));
     }
     assert_eq!(why::never_arrived().code(), E::Busy);
+    assert!(why::refused(Code::NoRoom).message().contains("one that has ended counts"));
 }
 /// What the holder refuses of a program that it has is about that, and not about its start.
 #[test]

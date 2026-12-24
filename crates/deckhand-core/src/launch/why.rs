@@ -18,7 +18,9 @@ pub fn failed(step: Step, errno: i32) -> Refusal {
         (Step::Time, _) => (ErrorCode::Busy, "It took too long to start, and was stopped before it ran.".into()),
         (Step::Prepare, _) => (ErrorCode::Busy, "The system has no room for another program just now.".into()),
         (Step::Lock, ErrorKind::WouldBlock) => (ErrorCode::AlreadyExists, "It runs already.".into()),
-        (_, ErrorKind::NotFound | ErrorKind::NotADirectory) => (ErrorCode::NotFound, format!("{what} isn't there any more.")),
+        (Step::Program, ErrorKind::ArgumentListTooLong) => (ErrorCode::TooLarge, "Its arguments and its environment are more than this system gives a program. Pass a long text in a file.".into()),
+        (Step::Program, ErrorKind::NotFound | ErrorKind::NotADirectory) => (ErrorCode::NotFound, "Its program isn't there, or its first line names one that isn't.".into()),
+        (_, ErrorKind::NotFound | ErrorKind::NotADirectory) => (ErrorCode::NotFound, format!("{what} isn't there.")),
         (_, ErrorKind::StorageFull) => (ErrorCode::DiskFull, format!("{what} can't be written: the disk is full.")),
         (Step::Program, kind) if kind != ErrorKind::PermissionDenied => (ErrorCode::WrongKind, "Its program is none that this system can run.".into()),
         _ => (ErrorCode::NoAccess, format!("{what} can't be used: the system doesn't let Deckhand.")),
@@ -28,7 +30,7 @@ pub fn failed(step: Step, errno: i32) -> Refusal {
 /// The holder doesn't start it.
 pub fn refused(code: Code) -> Refusal {
     match code {
-        Code::NoRoom => Refusal::new(ErrorCode::QueueFull, "As many programs of this kind run already as Deckhand can hold."),
+        Code::NoRoom => Refusal::new(ErrorCode::QueueFull, "Deckhand holds as many programs of this kind as it can, and one that has ended counts until its tab or its record is closed."),
         Code::Launch => Refusal::new(ErrorCode::BadArguments, "It can't be started like that."),
         _ => Refusal::new(ErrorCode::CoreOutdated, "The part of Deckhand that holds the programs is older than the rest, and can't start this one."),
     }

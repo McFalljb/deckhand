@@ -16,7 +16,7 @@ pub enum For {
     User,
     /// Nobody is there: a job, its script, a service, a program of a plugin's. It has only what every program needs, and the
     /// names of the user's in `passes` that whoever approved it saw. `path`: where it looks for programs, if not where the
-    /// user does.
+    /// user does. What only one program needs isn't here: whoever starts that passes it by name.
     Nobody { path: Option<String>, passes: Vec<String> },
 }
 /// `sets` counts more than what is the user's: a value, or that it is to have none.
@@ -158,28 +158,38 @@ mod tests {
             ("TMUX", "/tmp/tmux"),
             ("TMUX_PANE", "%1"),
             ("STY", "1.x"),
+            ("COLORTERM", "x"),
             ("KITTY_WINDOW_ID", "1"),
             ("GHOSTTY_BIN_DIR", "/g"),
             ("ITERM_SESSION_ID", "1"),
             ("WEZTERM_PANE", "1"),
             ("VTE_VERSION", "1"),
-            ("CLAUDECODE", "1"),
-            ("CLAUDE_PID", "1"),
-            ("CLAUDE_CODE_SESSION_ID", "1"),
-            ("CLAUDE_CODE_MESSAGING_TOKEN", "1"),
-            ("DECKHAND_TOKEN", "another program's"),
-            ("DECKHAND_SOCKET", "/old"),
-            ("DECKHAND_CONTROL_TOKEN", "t"),
-            ("DECKHAND_JOB", "j"),
-            ("DECKHAND_NOTES_DIR", "/n"),
-            ("PI_KIT_READONLY", "1"),
-            ("PI_KIT_NOTES_DIR", "/n"),
         ];
         assert_eq!(for_user(&[&theirs[..], &others].concat(), &[]), map(&[&theirs[..], &ALWAYS].concat()));
-        // Whoever starts something for somebody can read none of those either.
-        let passes = others.iter().map(|(name, _)| name.to_string()).filter(|name| is_in(&OURS, name) || is_in(&CLAUDES, name)).collect();
-        let nobody = of(&map(&others), Env { is_for: For::Nobody { path: None, passes }, sets: BTreeMap::new() }, BTreeMap::new());
-        assert_eq!(nobody, map(&[("PATH", PATH)]));
+    }
+
+    /// The names once more, as v1 has them (`DESK_SET_ENV`, `DESK_WORKAROUND_ENV`, the two lists of `login_env.odin`, `child_env`,
+    /// `jobs_script.odin`). Nobody inherits one, also not who asks for it by name. What is nearly called so is the user's.
+    #[test]
+    fn who_a_program_is_and_where_it_runs_is_never_inherited() {
+        let deckhands = "SOCKET TOKEN CONTROL_TOKEN SHOTS_DIR CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CLI CODEX_ACCOUNT COPILOT_SESSION CLAUDE_READONLY \
+            STATUSLINE_USER STATUSLINE_DEPTH APP NOTES_DIR EXPECT_CWD EXPECT_DEV_INO JOB RUN RUN_DIR SCHEDULED_AT NO_TOOLS AGY_MANAGED_ONLY GUI_LAUNCH \
+            STEPS_DIR PREV";
+        let others = "PI_KIT_READONLY PI_KIT_NOTES_DIR \
+            CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_PID CLAUDE_CODE_SSE_PORT CLAUDE_CODE_BRIDGE_SESSION_ID \
+            CLAUDE_CODE_REMOTE_SESSION_ID CLAUDE_JOB_DIR";
+        let exactly: Vec<_> = deckhands.split_whitespace().map(|name| format!("DECKHAND_{name}")).chain(others.split_whitespace().map(String::from)).collect();
+        let begin_so = ["CLAUDE_CODE_SESSION_", "CLAUDE_CODE_MESSAGING_"];
+        assert_eq!(OURS.len() + CLAUDES.len(), exactly.len() + begin_so.len(), "a name is in one list only: there, or here");
+
+        let nearly = exactly.iter().flat_map(|name| [format!("{name}_2"), format!("MY_{name}"), name[..name.len() - 1].into()]);
+        let nearly = nearly.chain(begin_so.map(|name| name.trim_end_matches('_').into())).chain(["DECKHAND_CEF_SHARED_TEXTURE".into()]);
+        let theirs: UsersOwn = nearly.map(|name| (name, "1".into())).collect();
+        let never = exactly.iter().cloned().chain(begin_so.iter().flat_map(|name| [format!("{name}ID"), format!("{name}X")]));
+        let has: UsersOwn = theirs.clone().into_iter().chain(never.map(|name| (name, "1".into()))).collect();
+        assert_eq!(of(&has, Env { is_for: For::User, sets: BTreeMap::new() }, BTreeMap::new()), theirs.clone().into_iter().chain(map(&ALWAYS)).collect());
+        let nobody = Env { is_for: For::Nobody { path: None, passes: has.keys().cloned().collect() }, sets: BTreeMap::new() };
+        assert_eq!(of(&has, nobody, BTreeMap::new()), theirs.into_iter().chain(map(&[("PATH", PATH)])).collect());
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_version_that_was_changed_is_not_started", a_version_that_was_changed_is_not_started),
     ("a_core_that_ends_or_hangs_is_told_in_a_sentence", a_core_that_ends_or_hangs_is_told_in_a_sentence),
     ("a_log_that_cannot_be_written_is_told", a_log_that_cannot_be_written_is_told),
+    ("without_an_account_nothing_is_guessed", without_an_account_nothing_is_guessed),
     ("who_is_from_a_login_that_has_ended_is_replaced", who_is_from_a_login_that_has_ended_is_replaced),
     ("the_first_version_of_deckhand_stays_as_it_is", the_first_version_of_deckhand_stays_as_it_is),
 ];
@@ -265,6 +266,20 @@ fn a_log_that_cannot_be_written_is_told() {
     fs::set_permissions(&place, PermissionsExt::from_mode(0o700)).unwrap();
     rig.launch().unwrap();
     rig.check_one_of_each();
+}
+
+/// As in a container that runs under any number. `HOME` is there and says nothing.
+fn without_an_account_nothing_is_guessed() {
+    let rig = Rig::new();
+    rig.play(json!({ "home": null }));
+    let done = rig.ask(&rig.package("one"), &["install"]);
+    let notes = String::from_utf8(done.stderr).unwrap();
+    assert!(done.status.success() && std::env::var_os("HOME").is_some(), "{notes}");
+    assert!(cfg!(target_os = "macos") || notes.contains("the system has no account for this user, so the core gets no systemd unit"), "{notes}");
+    rig.launch().unwrap();
+    rig.check_one_of_each();
+    let start = &rig.starts()[0]["environment"];
+    assert!(start.get("PATH").is_some() && start.get("HOME").is_none() && start.get("USER").is_none(), "{start}");
 }
 
 /// Which login that is, a test can only say: nobody can log out here. The rule is tested beside it.

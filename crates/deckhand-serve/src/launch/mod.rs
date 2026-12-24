@@ -46,29 +46,14 @@ enum Part {
 }
 
 impl Part {
+    fn pick<T>(self, holder: T, core: T) -> T {
+        match self {
+            Self::Holder => holder,
+            Self::Core => core,
+        }
+    }
     fn name(self) -> &'static str {
-        match self {
-            Self::Holder => "the session holder",
-            Self::Core => "the core",
-        }
-    }
-    fn word(self) -> &'static str {
-        match self {
-            Self::Holder => "hold",
-            Self::Core => "serve",
-        }
-    }
-    fn lock(self, place: &Path, data: &Path) -> PathBuf {
-        match self {
-            Self::Holder => place.join(places::HOLDER_LOCK),
-            Self::Core => places::core_lock(data),
-        }
-    }
-    fn log(self) -> &'static str {
-        match self {
-            Self::Holder => "holder.log",
-            Self::Core => "core.log",
-        }
+        self.pick("the session holder", "the core")
     }
 }
 
@@ -149,7 +134,7 @@ impl Launch<'_> {
 
     /// Starts one and waits until one answers, which can be another one that was there already.
     fn start(&mut self, part: Part, chosen: &Chosen) -> Result<(), String> {
-        let (name, mut log) = (part.name(), self.place.join(part.log()));
+        let (name, mut log) = (part.name(), self.place.join(part.pick("holder.log", "core.log")));
         if let Err(e) = open_log(&log) {
             (self.say)(format!("{} can't be written, so what {name} says is lost: {e}", log.display()));
             log = "/dev/null".into();
@@ -183,9 +168,10 @@ impl Launch<'_> {
                 return Ok(());
             }
             if is_over && there_is_one {
-                let who = lock::signed_by(&part.lock(&self.place, self.data)).map(|pid| format!(" (process {pid})")).unwrap_or_default();
-                let sessions = if part == Part::Holder { ", and its sessions with it" } else { "" };
-                return Err(format!("{name} runs already{who}, but doesn't answer. Try again; if it stays so, end that process{sessions}"));
+                let lock = part.pick(self.place.join(places::HOLDER_LOCK), places::core_lock(self.data));
+                let who = lock::signed_by(&lock).map(|pid| format!(" (process {pid})")).unwrap_or_default();
+                let with_it = part.pick(", and its sessions with it", "");
+                return Err(format!("{name} runs already{who}, but doesn't answer. Try again; if it stays so, end that process{with_it}"));
             }
             if is_over {
                 return Err(format!("{name} of {} was started ({by}), but doesn't answer yet. It goes on, and may only need more time. {}", chosen.name, self.said(&started, &log, begins)));
@@ -224,17 +210,12 @@ impl Launch<'_> {
     /// Starts it in the best way that there is. What the system refused is told, since it matters to whoever looks for the
     /// reason of something later.
     fn begin(&mut self, part: Part, chosen: &Chosen, log: &Path) -> Result<Started, String> {
-        let program = match part {
-            Part::Holder => &chosen.holder,
-            Part::Core => &chosen.core,
-        };
-        let arguments: [&OsStr; 5] = [part.word().as_ref(), "--run".as_ref(), self.run.as_ref(), "--data".as_ref(), self.data.as_ref()];
+        let program = part.pick(&chosen.holder, &chosen.core);
+        let arguments: [&OsStr; 5] = [part.pick("hold", "serve").as_ref(), "--run".as_ref(), self.run.as_ref(), "--data".as_ref(), self.data.as_ref()];
         let names = self.system.names;
-        let mut lost = "";
         let refused = match &self.system.manager {
             Manager::Launchd { launchctl } => {
-                let prefix = if part == Part::Holder { names.holder_jobs } else { names.core_jobs };
-                let label = format!("{}{}", launchd::family(prefix, self.run), random()?);
+                let label = format!("{}{}", launchd::family(part.pick(names.holder_jobs, names.core_jobs), self.run), random()?);
                 let started = launchd::property_list(&label, program, &arguments, log)
                     .map_err(launchd::Refused::Other)
                     .and_then(|list| launchd::start(self.system, launchctl, &label, &list, &self.place, self.until));
@@ -253,17 +234,14 @@ impl Launch<'_> {
                         Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
                     }
                 }
-                if part == Part::Holder {
-                    lost = ". It and its sessions can end when you log out";
-                }
-                let name = format!("{}{}", if part == Part::Holder { names.holder_scopes } else { names.core_scopes }, random()?);
+                let name = format!("{}{}", part.pick(names.holder_scopes, names.core_scopes), random()?);
                 match self.in_scope(systemd_run, &name, program, &arguments, log) {
                     Ok(pid) => return Ok(Started::Child(pid)),
-                    Err(why) => why,
+                    Err(why) => why + part.pick(". It and its sessions can end when you log out", ""),
                 }
             }
         };
-        (self.say)(format!("{} is started directly, since the system refused: {refused}{lost}", part.name()));
+        (self.say)(format!("{} is started directly, since the system refused: {refused}", part.name()));
         self.directly(program, &arguments, log).map(Started::Child).map_err(|e| format!("{} can't be started: {}: {e}", part.name(), program.display()))
     }
 

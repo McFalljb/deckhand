@@ -290,6 +290,22 @@ fn nothing_is_passed_on_past_the_childs_own_end() {
     }
 }
 
+/// v1: the last part of `mod_exec_times_out_and_kills_the_group`. Also if no core is there, and if it was let go of.
+#[test]
+fn what_a_child_leaves_in_its_group_goes_with_it_unless_it_has_a_rule_of_its_own() {
+    for (kind, away) in Kind::ALL.into_iter().flat_map(|kind| [false, true].map(|away| (kind, away))) {
+        let mut t = Run::new(bounds());
+        let (core, _) = t.attach();
+        t.spawn(core, 1, kind);
+        if away {
+            t.hang_up(core);
+        }
+        t.kid(1).exits(exit(0), false);
+        t.settle();
+        assert_eq!((t.kid(1).named, t.kid(1).left), (true, kind != Kind::Stdio), "{kind:?}");
+    }
+}
+
 /// Nobody can say how much a terminal holds, so it is read until there is nothing more. What is kept may be more than
 /// otherwise, once, and nothing that the core there wasn't sent is thrown away for it.
 #[test]

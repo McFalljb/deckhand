@@ -793,6 +793,14 @@ export type AdoptionId = `adopt_${string}` | `adopt_${string}@${string}`;
  */
 export type AdoptionRow = { backup: AdoptionId, name: Line, kind: Line, at: Wall, archived: boolean, source?: HostPath, to?: HostPath, harness?: HarnessId, account?: Line, restored?: Wall, links?: Array<LinkRow>, };
 export type AdoptionsReply = { backups: Array<AdoptionRow>, };
+/**
+ * The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
+ * number twice: none.) The client takes `after` as its own, whatever it is. If it is more than the `received` of its
+ * hello, the ones between are gone: it asks what became of those requests. If it is less, the core counts anew, and all
+ * that comes now is new. What comes again names its streams, and they don't come a second time. Every answer after `up_to`
+ * is a new one, and brings them. (All of it: `message`, 4.)
+ */
+export type Again = { after: Count, up_to: Count, };
 export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
 export type AgentAccountRemove = { harness: HarnessId, account: AccountName, };
 export type AgentAccountRename = { harness: HarnessId, account: AccountName, label: AccountName, };
@@ -1067,9 +1075,10 @@ export type AskedByPlugin = { plugin: PluginId, question: Line, placeholder?: Li
  */
 export type AskedInTerminal = { question: Line, };
 /**
- * Whoever has the token may accept. It is there only for a client that may.
+ * What its reader may answer: whoever has the token may say yes, and it is there only for them. `may_cancel`: they may
+ * say no. Neither: it is the user's to answer, somewhere else.
  */
-export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, token?: AcceptToken, detail?: Text, };
+export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, may_cancel: boolean, token?: AcceptToken, detail?: Text, };
 export type AtSelector = { selector: Line, };
 /**
  * Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.
@@ -1270,10 +1279,15 @@ export type CheckState = "not_run" | "running" | "passed" | "failed";
  */
 export type ChoiceDetail = { project: ProjectId, harness: HarnessId, account?: Line, };
 export type Client = { "kind": "window" } & WindowHello | { "kind": "browser" } & BrowserHello | { "kind": "machine" } & MachineHello | { "kind": "program" } & ProgramHello | { "kind": "integration" } & IntegrationHello | { "kind": "plugin" } & PluginHello | { "kind": "app" } & AppHello;
+export type ClientId = string;
 /**
  * What a client sends once its hello was accepted.
  */
 export type ClientMessage = { "type": "command" } & Request | { "type": "agent_command" } & AgentRequest | { "type": "view.subscribe" } & ViewSubscribe | { "type": "view.unsubscribe" } & ViewUnsubscribe | { "type": "events.subscribe" } & EventsSubscribe | { "type": "events.unsubscribe" } & EventsUnsubscribe | { "type": "panes" } & Panes | { "type": "facts" } & Facts | { "type": "terminal.attach" } & TerminalAttach | { "type": "terminal.detach" } & TerminalDetach | { "type": "received" } & Received | { "type": "news.seen" } & NewsSeen | { "type": "tab.report" } & TabReportMessage | { "type": "answer" } & Answer | { "type": "ping" } & Ping;
+/**
+ * Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
+ */
+export type ClientRun = { id: ClientId, received: Count, };
 export type ClientView = { caller: Caller, };
 /**
  * `harness`: only for its agents, and then this goes before the rule for all of them. (v1 had two for agents. Its
@@ -1805,9 +1819,10 @@ export type HeldText = { text: Text, at: Wall, from: Caller, };
  */
 export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
 /**
- * `version`: of the client's own program; a development build has none.
+ * `version`: of the client's own program; a development build has none. `run`: from everybody who sends commands, on
+ * the first link and on each later one. A link without it can send none.
  */
-export type Hello = { protocol: Protocol, client: Client, version?: Line, resume?: Resume, };
+export type Hello = { protocol: Protocol, client: Client, version?: Line, run?: ClientRun, };
 export type Help = { command?: Line, };
 export type HelpReply = { commands: Array<HelpRow>, };
 /**
@@ -2005,7 +2020,11 @@ export type LibrarySupport = { kind: Line, can: Array<Line>, applies: Applies, m
  * `pinned`: the place keeps what the template is now. If not, it follows every later edit of it.
  */
 export type LibraryTemplateApply = { template: TemplateId, place: TemplatePlace, pinned: boolean, preview?: boolean, };
-export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, sync?: boolean, };
+/**
+ * Whatever follows it keeps what it has, until `library.template_sync`: that writes into projects, and takes another
+ * permission.
+ */
+export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, };
 export type LibraryTemplateSync = { template: TemplateId, preview?: boolean, };
 export type LibraryTemplateUnlink = { place: TemplatePlace, };
 /**
@@ -2171,9 +2190,10 @@ export type NeedState = "open" | "queued" | "doing" | "by_hand";
 export type NeedingYouReply = { session?: SessionId, tab?: TabId, };
 /**
  * The user has to agree first. A client that may ask them has the token, and sends `confirm.accept`
- * with it. Then, or when they don't, `finished` follows.
+ * with it. Then, or when they don't, `finished` follows. `may_cancel`: whether this client may say no, as in
+ * `view::AskedToConfirm`.
  */
-export type NeedsConfirmation = { ask: AskId, summary: Text, token?: AcceptToken, detail?: Text, };
+export type NeedsConfirmation = { ask: AskId, summary: Text, may_cancel: boolean, token?: AcceptToken, detail?: Text, };
 /**
  * `waits_for`: what the user has to do, if it is known.
  */
@@ -2560,9 +2580,10 @@ export type Point = { x: number, y: number, };
  */
 export type PointerReply = { page: PageAfter, at: Point, };
 /**
- * Everything the user set. What holds in a project: `within`.
+ * Everything the user set. What holds in a project: `within`. `unread`: where nobody can read what they chose. `everywhere`
+ * is `Policy::unread` then, and such a project isn't among `projects`.
  */
-export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, approvals: Array<StandingApproval>, next_approval: Count, };
+export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, unread: Array<Place>, approvals: Array<StandingApproval>, next_approval: Count, };
 /**
  * A role that isn't there may nothing.
  */
@@ -2578,7 +2599,11 @@ export type PolicyControl = { role: AgentRole, control: Control, };
  * The project follows what holds everywhere again.
  */
 export type PolicyFollow = Record<symbol, never>;
-export type PolicyPreset = { preset: Level, };
+/**
+ * Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The
+ * level is one for the place, and stays. Without it: every role, the scripts and the level.
+ */
+export type PolicyPreset = { preset: Level, role?: AgentRole, };
 export type PolicyReach = { role: AgentRole, reach: Reach, };
 /**
  * Scripts belong to no project.
@@ -2586,13 +2611,15 @@ export type PolicyReach = { role: AgentRole, reach: Reach, };
 export type PolicyScript = { act: Act, decision: Decision, };
 export type PolicySet = { change: PolicyChange, place: Place, };
 /**
- * `name`: what to call `set.everywhere`.
+ * What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,
+ * and can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until
+ * they choose anew there, every agent asks before everything. `set`: each single choice.
  */
-export type PolicyView = { name: Preset, set: Policies, within: Array<PolicyWithin>, };
+export type PolicyView = { level: Level, names: { [key in AgentRole]?: Preset }, within: Array<PolicyWithin>, unread: Array<Place>, set?: OnlyHere<Policies>, };
 /**
  * What it comes to in a project that chose otherwise.
  */
-export type PolicyWithin = { project: ProjectId, name: Preset, policy: Policy, };
+export type PolicyWithin = { project: ProjectId, level: Level, names: { [key in AgentRole]?: Preset }, policy?: OnlyHere<Policy>, };
 export type Pong = { n: Count, };
 /**
  * `background`: it was asked to open behind, with ⌘. `pane`: where the link was dropped.
@@ -2604,7 +2631,7 @@ export type PopupReply = { tab?: TabId, };
  */
 export type PresentDetail = { text: Text, };
 /**
- * The name of a policy as it is now. `Custom` is what a level is called once something was changed.
+ * What to call what a role has now: `Custom`, once something of it was changed.
  */
 export type Preset = "strict" | "balanced" | "free" | "custom";
 /**
@@ -2686,7 +2713,7 @@ export type QuotaFact = { resets?: Wall, account?: Line, };
 export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
 export type ReadMode = "text" | "outline" | "html";
 /**
- * Every answer up to this serial arrived, and needn't be kept.
+ * Every answer up to this serial arrived, none is missing, and they needn't be kept.
  */
 export type Received = { serial: Count, };
 /**
@@ -2705,14 +2732,14 @@ export type RecoverableRow = { path: FileArg, rev: Count, at: Wall, bytes: Count
 export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
 export type Rect = { x: number, y: number, w: number, h: number, };
 /**
- * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
- * can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
- * sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
- * is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
+ * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift can't be made without
+ * naming it, and no other can name one. Only somebody who may not hear more is told such a code by itself (`only_code`).
+ * Whoever reads one always gets the code and the sentence: a setting or a detail of a later build is left out. It is never
+ * large: a longer sentence or detail is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
  */
 export type Refusal = { code: ErrorCode, message: string, lift?: Lift, detail?: Detail, };
 /**
- * Why not. The link closes after it.
+ * Why the core ends this link: the last message on it, instead of a welcome or at any time later.
  */
 export type Refused = { protocol: Protocol, refusal: Refusal, };
 export type RefusedRequest = { command: (CommandName | (string & {})), refusal: Refusal, };
@@ -2759,11 +2786,6 @@ export type RestartPolicy = "always" | "on-failure" | "never";
  * `serial` counts a link's answers, for `received`.
  */
 export type ResultMessage = { id: RequestId, serial: Count, needs: ViewRev, result: Said, };
-/**
- * A link that was lost, taken up again. `run`: the client's own part of its request ids. `received`: the
- * serial of the last answer it has.
- */
-export type Resume = { run: string, received: Count, };
 export type RevealPath = { path: HostPath, };
 /**
  * What agents of one role may do. A capability or act that isn't there is denied.
@@ -2773,8 +2795,10 @@ export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key 
  * What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
  * so they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where
  * it is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.
+ * `unread`: where nobody can read what the user chose. While that counts, this is the least, and only a new choice there
+ * makes it more.
  */
-export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, placed: Reach, own?: ProjectPolicy, };
+export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, placed: Reach, own?: ProjectPolicy, unread?: Place, };
 export type RoleSum = { runs: Count, tokens: Count, usd: number, };
 /**
  * Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.
@@ -3208,7 +3232,7 @@ export type TemplatePlace = { "chats": Yes } | { "project": ProjectId };
 /**
  * `links`: the places that follow it, or the one it is used in.
  */
-export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, synced?: ChangeId, links?: Array<TemplateLink>, };
+export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, links?: Array<TemplateLink>, };
 /**
  * `rev` counts up with every edit. `model`: the harness's own without one.
  */
@@ -3409,7 +3433,7 @@ export type ViewPanelCollapse = { panel: Line, collapsed: boolean, };
 /**
  * Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
  * A result names the one it needs, and nobody is given the result before they have it.
- * `epoch` goes up with every start of the core. (It is first, since it counts first.)
+ * `epoch` goes up with every start of the core, but for one case: `message`, 9. (It is first, since it counts first.)
  */
 export type ViewRev = { epoch: Serial, rev: Count, };
 export type ViewSidebar = { view: SidebarView, };
@@ -3709,11 +3733,12 @@ export type WebSetListen = { at: ListenAt, };
  */
 export type WebView = { on: boolean, listening: boolean, browsers: Array<BrowserRow>, listen?: ListenAt, address?: Line, pairing?: Wall, problem?: Line, };
 /**
- * The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a
- * resumed link gets again what came after that serial. `door`: for the program of an app tab, once its window has
- * said it.
+ * The core knows who this is. `store_epoch`: what every request id of this link begins with. `commands`: those that
+ * this caller can do something with, as of now. `again`: the core knows this run, and has answers for it. Without it,
+ * it has none, and the next answer has the serial 1. `door`: for the program of an app tab, once its window has said
+ * it.
  */
-export type Welcome = { protocol: number, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Array<(CommandName | (string & {}))>, answers_from?: Count, door?: AppDoor, };
+export type Welcome = { protocol: number, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Array<(CommandName | (string & {}))>, again?: Again, door?: AppDoor, };
 /**
  * Deckhand's window on this machine.
  */

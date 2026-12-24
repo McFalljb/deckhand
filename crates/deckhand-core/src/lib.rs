@@ -7,6 +7,9 @@
 #[cfg(panic = "abort")]
 compile_error!("deckhand-core catches panics, so it can't be built with panic = \"abort\" (the profile `release-cli` is the CLI's)");
 
+#[cfg(all(feature = "sim", not(test), not(debug_assertions)))]
+compile_error!("`sim` is a world made up for tests, and never in a program that is released. An optimized simulator: --profile sim");
+
 pub mod acp;
 pub mod acp_harness;
 pub mod activity;
@@ -29,8 +32,8 @@ pub mod model;
 pub mod pi;
 pub mod plugins;
 pub mod policy;
-#[cfg(test)]
-mod probe;
+#[cfg(any(test, feature = "sim"))]
+pub mod probe;
 pub mod services;
 pub mod sessions;
 pub mod settings;

@@ -7,7 +7,7 @@
 //! the request itself ends it.
 
 use deckhand_protocol::{
-    authority::{AcceptToken, may_answer},
+    authority::{AcceptToken, may_answer, offers},
     caller::Caller,
     command::{
         Command, CommandName, Replied,
@@ -36,6 +36,7 @@ use super::{
     tokens::{self, Given},
 };
 use crate::{
+    launch,
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
     model::{Model, place::Words},
     views::See,
@@ -113,11 +114,27 @@ impl Record {
     fn began(asked: &Asked) -> Self {
         Self { by: asked.caller.clone(), command: asked.command.name(), end: End::Running }
     }
+    /// Without what was said, for whoever couldn't ask for that now: they were given less since. That it was done they may
+    /// know, or refused and with which code.
+    fn told_to(&self, model: &Model, who: &Caller) -> Self {
+        let end = match &self.end {
+            End::Over(answer) if !offers(who.asker(&Given(model)), self.command) => match answer {
+                Final::Ok(_) => End::Untold,
+                Final::Refused(WithRefusal { refusal }) => End::Over(refusal.only_code().into()),
+            },
+            end => end.clone(),
+        };
+        Self { end, ..self.clone() }
+    }
+    /// What became of it: whoever asks hears no more than that.
+    pub fn nobody_can_tell(&self) -> bool {
+        matches!(&self.end, End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted)
+    }
     fn outcome(&self, see: &See<'_>) -> RequestOutcomeReply {
         let untold = || Replied::Untold(self.command.as_str().into());
         match &self.end {
             End::Running => RequestOutcomeReply::Running(NoAnswer {}),
-            End::Over(Final::Refused(WithRefusal { refusal })) if refusal.code() == ErrorCode::Interrupted => RequestOutcomeReply::Unknown(NoAnswer {}),
+            _ if self.nobody_can_tell() => RequestOutcomeReply::Unknown(NoAnswer {}),
             End::Over(Final::Refused(WithRefusal { refusal })) => RequestOutcomeReply::Refused(RefusedRequest { command: OrNew::Known(self.command), refusal: see.refusal(refusal.clone()) }),
             End::Over(Final::Ok(WithReply { reply })) => done(Replied::new(self.command, reply).unwrap_or_else(|_| untold())),
             End::Untold => done(untold()),
@@ -194,7 +211,7 @@ impl Core {
         let first = live.map(|it| (&it.caller, it.command.name())).or_else(|| record.map(|record| (&record.by, record.command)));
         match first {
             Some(first) if first != (&asked.caller, asked.command.name()) => Known::Over(Refusal::new(ErrorCode::RequestReused, "Another request had this id.").into()),
-            Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.again())),
+            Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.told_to(&self.model, &asked.caller).again())),
             None if own.never_ran(asked.id) => Known::Not,
             None => Known::Over(nobody_knows("It was sent before, and nobody can tell whether it was done.").into()),
         }
@@ -253,6 +270,9 @@ pub(super) fn begin_run(cx: &mut Cx<'_>, may_lack: bool) {
             let machine = MachineId(bytes[..8].try_into().expect("eight bytes"));
             cx.model.engine.store.insert((), Store { epoch: StoreEpoch(0), run: next, machine });
         }
+    }
+    if may_lack {
+        launch::store_may_lack(cx);
     }
     if may_lack || cx.model.engine.epoch() == StoreEpoch(0) || cx.model.engine.let_go.len() > CLIENTS_KEPT_MAX {
         new_epoch(cx, |_| false);
@@ -313,21 +333,33 @@ impl Cx<'_> {
 }
 impl Question {
     /// For this reader. The token is there only if they may say yes.
-    pub fn told(&self, see: &See<'_>) -> (Text, Option<AcceptToken>) {
+    pub fn told(&self, see: &See<'_>) -> AskedToConfirm {
         let words = see.words(&self.words);
         let shown = words.floor_char_boundary(words.len().min(4 << 10));
         let token = AcceptToken::told_to(see.who.asker(&Given(see.model)), self.asked.command.name(), &self.seen.about, self.token.clone());
-        (Text::new(&words[..shown]).expect("a short text"), token)
+        AskedToConfirm {
+            command: OrNew::Known(self.asked.command.name()),
+            summary: Text::new(&words[..shown]).expect("a short text"),
+            may_cancel: self.may_cancel(see.model, see.who),
+            token,
+            detail: None,
+        }
+    }
+    /// Whoever asked, and whoever could have agreed to it. The user at this machine may drop any. Nobody whom the table of
+    /// authority doesn't let say no at all: the gate would refuse them.
+    fn may_cancel(&self, model: &Model, who: &Caller) -> bool {
+        let given = Given(model);
+        let asker = who.asker(&given);
+        let its = self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(asker, self.asked.command.name(), &self.seen.about);
+        its && offers(asker, CommandName::ConfirmCancel)
     }
 }
 
 /// What the user is asked before a command is done, for `views::confirmations`.
 pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
     let row = |ask: AskId, it: &Question| {
-        let (summary, token) = it.told(see);
         let (tab, session) = see.model.engine.at(it.asked.token);
-        let asked = AskedOf::Confirm(AskedToConfirm { command: OrNew::Known(it.asked.command.name()), summary, token, detail: None });
-        AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked, until: None, project: None, session, tab }
+        AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked: AskedOf::Confirm(it.told(see)), until: None, project: None, session, tab }
     };
     Table(see.model.engine.asks.iter().map(|(ask, question)| (*ask, row(*ask, question))).collect())
 }
@@ -360,12 +392,14 @@ fn tokens_match(one: &str, other: &str) -> bool {
 impl Handle for ConfirmCancel {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let question = cx.model.engine.asks.get(&self.ask).ok_or_else(answered)?;
-        let theirs = question.asked.caller == *cx.caller;
-        // The user at the machine may drop any. Elsewhere they were asked only what they could have agreed to.
-        if !theirs && !matches!(cx.caller, Caller::UserHere {}) && !may_answer(cx.caller.asker(&Given(cx.model)), question.asked.command.name(), &question.seen.about) {
+        if !question.may_cancel(cx.model, cx.caller) {
             return Err(Refusal::new(ErrorCode::UserOnly, "This question isn't yours."));
         }
-        let why = if theirs && !cx.caller.is_user() { Refusal::new(ErrorCode::Cancelled, "It was cancelled.") } else { Refusal::new(ErrorCode::Declined, "The user doesn't want this.") };
+        let why = if question.asked.caller == *cx.caller && !cx.caller.is_user() {
+            Refusal::new(ErrorCode::Cancelled, "It was cancelled.")
+        } else {
+            Refusal::new(ErrorCode::Declined, "The user doesn't want this.")
+        };
         cx.turn_down(self.ask, why);
         Ok(Done {}.into())
     }
@@ -390,7 +424,7 @@ impl Handle for RequestOutcome {
             return Ok(mine(&request.whole.asked.caller, RequestOutcomeReply::Running(NoAnswer {})).into());
         }
         if let Some(record) = own.requests.get(&self.request) {
-            return Ok(mine(&record.by, record.outcome(&cx.see())).into());
+            return Ok(mine(&record.by, record.told_to(cx.model, cx.caller).outcome(&cx.see())).into());
         }
         Ok(if own.never_ran(self.request) { RequestOutcomeReply::NotRun(NoAnswer {}) } else { unknown }.into())
     }

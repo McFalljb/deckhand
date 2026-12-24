@@ -11,7 +11,7 @@
 //! | `reach` | How far from its own session? |
 //! | `level` | Which rules hold that none of the others can loosen? |
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use crate::{
     agent::Confinement,
@@ -84,7 +84,7 @@ choice! {
     /// How careful Deckhand is. In order: a later one allows more. It holds beside a matrix that was changed
     /// by hand, for the rules that no matrix loosens.
     pub enum Level { Strict, Balanced, Free }
-    /// The name of a policy as it is now. `Custom` is what a level is called once something was changed.
+    /// What to call what a role has now: `Custom`, once something of it was changed.
     pub enum Preset { Strict, Balanced, Free, Custom }
 }
 
@@ -160,7 +160,9 @@ args! {
     /// What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
     /// so they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where
     /// it is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.
-    pub struct RoleRights { role: AgentRole, level: Level, allows: RolePolicy, over_link: bool, placed: Reach ; own: ProjectPolicy }
+    /// `unread`: where nobody can read what the user chose. While that counts, this is the least, and only a new choice there
+    /// makes it more.
+    pub struct RoleRights { role: AgentRole, level: Level, allows: RolePolicy, over_link: bool, placed: Reach ; own: ProjectPolicy, unread: Place }
     /// What one running agent may do, as the machine it runs on worked it out: the least of all of these.
     /// `bounds`: what no setting of this machine changes, since whoever started it chose so, or its own machine says
     /// so. `set`: the settings here, for its own role and for those of the agents it was started by.
@@ -170,7 +172,9 @@ args! {
 
 // ---- changing it
 args! {
-    pub struct PolicyPreset { preset: Level }
+    /// Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The
+    /// level is one for the place, and stays. Without it: every role, the scripts and the level.
+    pub struct PolicyPreset { preset: Level ; role: AgentRole }
     pub struct PolicyCapability { role: AgentRole, capability: Capability, decision: Decision }
     pub struct PolicyAct { role: AgentRole, act: Act, decision: Decision }
     pub struct PolicyControl { role: AgentRole, control: Control }
@@ -204,31 +208,90 @@ wire! {
     /// instruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every
     /// agent of the project is told.
     pub struct StandingApproval { id: Count, project: ProjectId, text: Line, granted_at: Wall ; role: AgentRole }
-    /// Everything the user set. What holds in a project: `within`.
-    pub struct Policies { everywhere: Policy, projects: Vec<ProjectPolicy>, approvals: Vec<StandingApproval>, next_approval: Count }
+    /// Everything the user set. What holds in a project: `within`. `unread`: where nobody can read what they chose. `everywhere`
+    /// is `Policy::unread` then, and such a project isn't among `projects`.
+    pub struct Policies { everywhere: Policy, projects: Vec<ProjectPolicy>, unread: Vec<Place>, approvals: Vec<StandingApproval>, next_approval: Count }
+}
+
+impl Level {
+    /// What a new Deckhand has.
+    pub const NEW: Self = Self::Balanced;
 }
 
 impl Policy {
     /// The policy that comes with a level. It is v1's, by way of what v1's settings become, so that a user who
     /// changed nothing there finds the same here.
     pub fn preset(level: Level) -> Self {
-        crate::authority::v1::Settings::level(level).policy()
+        static ALL: LazyLock<BTreeMap<Level, Policy>> = LazyLock::new(|| Level::ALL.iter().map(|it| (*it, crate::authority::v1::Settings::level(*it).policy())).collect());
+        ALL[&level].clone()
     }
 
-    /// What to call it.
-    pub fn name(&self) -> Preset {
-        match self.level {
-            _ if *self != Self::preset(self.level) => Preset::Custom,
-            Level::Strict => Preset::Strict,
-            Level::Balanced => Preset::Balanced,
-            Level::Free => Preset::Free,
+    /// What holds where nobody can read what the user chose: everybody asks before everything, handles only their own work
+    /// and gets no further than their own session. A job has nobody to ask, so for one it is a no.
+    pub fn unread() -> Self {
+        let capabilities: BTreeMap<_, _> = Capability::ALL.iter().map(|it| (*it, Decision::Ask)).collect();
+        let acts: BTreeMap<_, _> = Act::ALL.iter().map(|it| (*it, Decision::Ask)).collect();
+        let role = RolePolicy { control: Control::OwnWork, reach: Reach::OwnSession, capabilities, acts: acts.clone() };
+        Self { level: Level::Strict, roles: AgentRole::ALL.iter().map(|it| (*it, role.clone())).collect(), scripts: ScriptPolicy { acts } }
+    }
+    /// What both allow.
+    pub fn both(&self, other: &Self) -> Self {
+        let acts = |one: &BTreeMap<Act, Decision>, other: &BTreeMap<Act, Decision>| Act::ALL.iter().map(|it| (*it, decided(one, *it).min(decided(other, *it)))).collect();
+        let role = |one: &RolePolicy, other: &RolePolicy| RolePolicy {
+            control: one.control.min(other.control),
+            reach: one.reach.min(other.reach),
+            capabilities: Capability::ALL.iter().map(|it| (*it, decided(&one.capabilities, *it).min(decided(&other.capabilities, *it)))).collect(),
+            acts: acts(&one.acts, &other.acts),
+        };
+        Self {
+            level: self.level.min(other.level),
+            roles: self.roles.iter().filter_map(|(it, own)| Some((*it, role(own, other.roles.get(it)?)))).collect(),
+            scripts: ScriptPolicy { acts: acts(&self.scripts.acts, &other.scripts.acts) },
+        }
+    }
+    /// The choices that come to it, whatever was chosen before: its level's preset, and what is otherwise.
+    pub fn choices(&self) -> Vec<PolicyChange> {
+        let mut all = vec![PolicyChange::Preset(PolicyPreset { preset: self.level, role: None })];
+        all.extend(self.unlike(&Self::preset(self.level)));
+        all
+    }
+    /// What has to be chosen besides, where `other` holds, until all but the level is as it is here.
+    pub fn unlike(&self, other: &Self) -> Vec<PolicyChange> {
+        let mut all = vec![];
+        let acts = |one: &BTreeMap<Act, Decision>, other: &BTreeMap<Act, Decision>| {
+            let each = Act::ALL.iter().map(|act| (*act, decided(one, *act), decided(other, *act)));
+            each.filter(|(_, one, other)| one != other).map(|(act, decision, _)| (act, decision)).collect::<Vec<_>>()
+        };
+        for (role, one, other) in self.roles.iter().filter_map(|(role, one)| Some((*role, one, other.roles.get(role)?))) {
+            all.extend((one.control != other.control).then_some(PolicyChange::Control(PolicyControl { role, control: one.control })));
+            all.extend((one.reach != other.reach).then_some(PolicyChange::Reach(PolicyReach { role, reach: one.reach })));
+            for capability in Capability::ALL {
+                let decision = decided(&one.capabilities, *capability);
+                if decision != decided(&other.capabilities, *capability) {
+                    all.push(PolicyChange::Capability(PolicyCapability { role, capability: *capability, decision }));
+                }
+            }
+            all.extend(acts(&one.acts, &other.acts).into_iter().map(|(act, decision)| PolicyChange::Act(PolicyAct { role, act, decision })));
+        }
+        all.extend(acts(&self.scripts.acts, &other.scripts.acts).into_iter().map(|(act, decision)| PolicyChange::Script(PolicyScript { act, decision })));
+        all
+    }
+
+    /// What to call what agents of this role have. The level holds beside it, and can be another.
+    pub fn name(&self, role: AgentRole) -> Preset {
+        match Level::ALL.iter().find(|level| Self::preset(**level).roles.get(&role) == self.roles.get(&role)) {
+            Some(Level::Strict) => Preset::Strict,
+            Some(Level::Balanced) => Preset::Balanced,
+            Some(Level::Free) => Preset::Free,
+            None => Preset::Custom,
         }
     }
 
     fn change(&mut self, change: &PolicyChange) {
         let mut role = |role: &AgentRole, set: &dyn Fn(&mut RolePolicy)| self.roles.get_mut(role).into_iter().for_each(set);
         match change {
-            PolicyChange::Preset(to) => *self = Self::preset(to.preset),
+            PolicyChange::Preset(PolicyPreset { preset, role: None }) => *self = Self::preset(*preset),
+            PolicyChange::Preset(PolicyPreset { preset, role: Some(role) }) => self.roles.extend(Self::preset(*preset).roles.remove_entry(role)),
             PolicyChange::Capability(to) => role(&to.role, &|policy| _ = policy.capabilities.insert(to.capability, to.decision)),
             PolicyChange::Act(to) => role(&to.role, &|policy| _ = policy.acts.insert(to.act, to.decision)),
             PolicyChange::Control(to) => role(&to.role, &|policy| policy.control = to.control),
@@ -240,46 +303,67 @@ impl Policy {
 }
 
 impl PolicyChange {
-    /// Whether it changes what agents of this role may do.
-    fn is_about(&self, role: AgentRole) -> bool {
-        match self {
-            Self::Preset(_) => true,
-            Self::Capability(to) => to.role == role,
-            Self::Act(to) => to.role == role,
-            Self::Control(to) => to.role == role,
-            Self::Reach(to) => to.role == role,
-            Self::Script(_) | Self::Follow(_) => false,
+    /// Whether it can be chosen there at all.
+    pub fn fits(&self, project: Option<&ProjectId>) -> Result<(), Refusal> {
+        let unfit = |why| Err(Refusal::new(ErrorCode::BadArguments, why));
+        match (self, project) {
+            (Self::Follow(_), None) => unfit("Say for which project."),
+            (Self::Script(_), Some(_)) => unfit("Scripts belong to no project, so this can only be said for everywhere: `default`."),
+            _ => Ok(()),
         }
     }
-}
-
-/// Whether two changes set the same thing, so that the later one replaces the other.
-fn same_setting(one: &PolicyChange, other: &PolicyChange) -> bool {
-    use PolicyChange::*;
-    match (one, other) {
-        (Capability(a), Capability(b)) => (a.role, a.capability) == (b.role, b.capability),
-        (Act(a), Act(b)) => (a.role, a.act) == (b.role, b.act),
-        (Control(a), Control(b)) => a.role == b.role,
-        (Reach(a), Reach(b)) => a.role == b.role,
-        // A preset sets everything.
-        (_, Preset(_)) => true,
-        _ => false,
+    /// The one role that it is about, if it is only about one.
+    const fn role(&self) -> Option<AgentRole> {
+        match self {
+            Self::Preset(to) => to.role,
+            Self::Capability(to) => Some(to.role),
+            Self::Act(to) => Some(to.role),
+            Self::Control(to) => Some(to.role),
+            Self::Reach(to) => Some(to.role),
+            Self::Script(_) | Self::Follow(_) => None,
+        }
+    }
+    /// Whether it changes what agents of this role may do.
+    fn is_about(&self, role: AgentRole) -> bool {
+        self.role() == Some(role) || matches!(self, Self::Preset(PolicyPreset { role: None, .. }))
+    }
+    /// Whether a later one sets all that this one does, so that nothing is left of it.
+    pub fn is_replaced_by(&self, later: &Self) -> bool {
+        use PolicyChange::*;
+        match (self, later) {
+            (Capability(a), Capability(b)) => (a.role, a.capability) == (b.role, b.capability),
+            (Act(a), Act(b)) => (a.role, a.act) == (b.role, b.act),
+            (Control(a), Control(b)) => a.role == b.role,
+            (Reach(a), Reach(b)) => a.role == b.role,
+            (Script(a), Script(b)) => a.act == b.act,
+            (_, Preset(all)) => all.role.is_none() || all.role == self.role(),
+            _ => false,
+        }
     }
 }
 
 impl Policies {
     pub fn new(everywhere: Policy) -> Self {
-        Self { everywhere, projects: vec![], approvals: vec![], next_approval: 1.into() }
+        Self { everywhere, projects: vec![], unread: vec![], approvals: vec![], next_approval: 1.into() }
     }
 
     fn own(&self, project: Option<&ProjectId>) -> Option<&ProjectPolicy> {
         self.projects.iter().find(|own| Some(&own.project) == project)
     }
-    /// What holds in this project, or for one that is in none.
+    /// Where nobody can read what counts in this project.
+    fn unread_for(&self, project: Option<&ProjectId>) -> Option<&Place> {
+        self.unread.iter().find(|place| matches!(place, Place::Default(_)) || matches!(place, Place::Project(it) if Some(it) == project))
+    }
+    /// What holds in this project, or for one that is in none. Where something can't be read, no choice for another place widens
+    /// it, and what is denied stays denied.
     pub fn within(&self, project: Option<&ProjectId>) -> Policy {
         let mut policy = self.everywhere.clone();
         self.own(project).into_iter().flat_map(|own| &own.changes).for_each(|change| policy.change(change));
-        policy
+        if self.unread_for(project).is_some() { policy.both(&Policy::unread()) } else { policy }
+    }
+    /// What would have to be chosen there to have what holds there now.
+    pub fn choices(&self, project: Option<&ProjectId>) -> Vec<PolicyChange> {
+        self.within(project).choices().into_iter().filter(|change| change.fits(project).is_ok()).collect()
     }
 
     /// What an agent of this role gets in this project that the user or Deckhand itself starts. Unless the role is
@@ -291,15 +375,26 @@ impl Policies {
         let mut policy = self.within(project);
         let of_role = |own: &ProjectPolicy| ProjectPolicy { project: own.project, changes: own.changes.iter().filter(|change| change.is_about(role)).cloned().collect() };
         let own = self.own(project).map(of_role).filter(|own| !own.changes.is_empty());
-        Some(RoleRights { role, level: policy.level, allows: policy.roles.remove(&role)?, over_link: false, placed: Reach::OwnSession, own })
+        let unread = self.unread_for(project).cloned();
+        Some(RoleRights { role, level: policy.level, allows: policy.roles.remove(&role)?, over_link: false, placed: Reach::OwnSession, own, unread })
     }
 
-    /// Makes one change of `policy.set`. A refusal changes nothing.
+    /// Makes one change of `policy.set`. A refusal changes nothing. Where nobody could read what was chosen before, everything
+    /// else stays as it was: one choice doesn't open the rest.
     pub fn change(&mut self, project: Option<&ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
-        let unfit = |why| Err(Refusal::new(ErrorCode::BadArguments, why));
+        change.fits(project)?;
+        let place = project.map_or(Place::Default(Yes), |project| Place::Project(*project));
+        if self.unread.contains(&place) {
+            let rest = self.choices(project);
+            self.unread.retain(|unread| *unread != place);
+            rest.into_iter().for_each(|choice| self.put(project, choice));
+        }
+        self.put(project, change);
+        debug_assert_eq!(self.check(), Ok(()));
+        Ok(())
+    }
+    fn put(&mut self, project: Option<&ProjectId>, change: PolicyChange) {
         match (change, project) {
-            (PolicyChange::Follow(_), None) => return unfit("Say for which project."),
-            (PolicyChange::Script(_), Some(_)) => return unfit("Scripts belong to no project, so this can only be said for everywhere: `default`."),
             (PolicyChange::Follow(_), Some(project)) => self.projects.retain(|own| own.project != *project),
             (change, None) => self.everywhere.change(&change),
             (change, Some(project)) => {
@@ -308,12 +403,10 @@ impl Policies {
                     self.projects.len() - 1
                 });
                 let changes = &mut self.projects[at].changes;
-                changes.retain(|there| !same_setting(there, &change));
+                changes.retain(|there| !there.is_replaced_by(&change));
                 changes.push(change);
             }
         }
-        debug_assert_eq!(self.check(), Ok(()));
-        Ok(())
     }
 
     /// `standing_approval.add`. A refusal changes nothing.
@@ -352,6 +445,12 @@ impl Policies {
         if !ids || self.next_approval == Count::MAX {
             return Err("two approvals have one id, or the next will");
         }
+        if self.unread.contains(&Place::Default(Yes)) && self.everywhere != Policy::unread() {
+            return Err("something holds everywhere that nobody can read");
+        }
+        if self.unread.iter().enumerate().any(|(i, place)| self.unread[..i].contains(place) || self.projects.iter().any(|own| Place::Project(own.project) == *place)) {
+            return Err("a place that can't be read is there twice");
+        }
         for (i, own) in self.projects.iter().enumerate() {
             if own.changes.is_empty() || self.projects[..i].iter().any(|other| other.project == own.project) {
                 return Err("a project is there twice, or for nothing");
@@ -360,7 +459,7 @@ impl Policies {
                 if matches!(change, PolicyChange::Script(_) | PolicyChange::Follow(_)) {
                     return Err("a project holds a change that isn't its own");
                 }
-                if own.changes[j + 1..].iter().any(|later| same_setting(change, later)) {
+                if own.changes[j + 1..].iter().any(|later| change.is_replaced_by(later)) {
                     return Err("a project sets one thing twice");
                 }
             }
@@ -410,6 +509,11 @@ impl Bounds {
     pub fn act(&self, act: Act) -> Decision {
         decided(&self.acts, act)
     }
+    /// The same for whoever is started there, and whether this gets that far at all.
+    fn at(self, place: Reach) -> (Self, bool) {
+        let reach = self.reach.carried_to(place);
+        (Self { reach: reach.unwrap_or(Reach::OwnSession), ..self }, reach.is_some())
+    }
     fn both(&self, other: &Self) -> Self {
         Self {
             level: self.level.min(other.level),
@@ -432,15 +536,21 @@ impl RoleRights {
     fn reach_for(&self, at: Reach) -> Reach {
         *Reach::ALL.iter().find(|set| self.carried(**set) >= at).expect("the farthest gets everywhere")
     }
+    /// What helps while nobody can read what the user chose, and nothing else does: a new choice there. What else is in the way
+    /// can't be said before that, since a project's own choices count again then.
+    fn anew(&self) -> Option<SettingRef> {
+        let change = PolicyChange::Preset(PolicyPreset { preset: Level::NEW, role: None });
+        self.unread.clone().map(|place| SettingRef::Policy(PolicySet { change, place }))
+    }
     /// Where a change has to be made so that it counts here: in the project, if it set the same thing itself.
     fn place_of(&self, change: &PolicyChange) -> Place {
-        let own = self.own.as_ref().filter(|own| own.changes.iter().any(|there| same_setting(change, there)));
+        let own = self.own.as_ref().filter(|own| own.changes.iter().any(|there| change.is_replaced_by(there)));
         own.map_or(Place::Default(Yes), |own| Place::Project(own.project))
     }
     /// The same, once this preset is chosen where the level comes from. What a project set besides stays as it is.
     fn under(&self, level: Level) -> Option<Self> {
         let mut policy = Policy::preset(level);
-        if self.place_of(&PolicyChange::Preset(PolicyPreset { preset: level })) == Place::Default(Yes) {
+        if self.place_of(&PolicyChange::Preset(PolicyPreset { preset: level, role: None })) == Place::Default(Yes) {
             self.own.iter().flat_map(|own| &own.changes).for_each(|change| policy.change(change));
         }
         Some(Self { level, allows: policy.roles.remove(&self.role)?, ..self.clone() })
@@ -479,32 +589,31 @@ impl AgentRights {
     }
 
     /// The rights of an agent that this one starts: a subagent, a tab, a session, one on another machine, or
-    /// one for a job. Never more than its own, and never less confined. `None`: it may not start one there.
+    /// one for a job. Never more than its own, and never less confined. An error: it may not start one there.
     ///
     /// The user can change the settings while the child runs, and it follows them (§3.13). So the core (W2-A) keeps
     /// `place`, `asked` and the rest of `Starting` with every agent. After a change it asks `Policies::rights` for those
-    /// at the top again, and then this for each child, from its parent's new rights. `None` means that the settings
-    /// no longer let the parent reach there: such a child may nothing.
-    pub fn child(&self, starting: &Starting<'_>) -> Option<Self> {
+    /// at the top again, and then this for each child, from its parent's new rights. An error means that the parent
+    /// doesn't reach there any more: such a child may nothing, and hears why.
+    pub fn child(&self, starting: &Starting<'_>) -> Result<Self, Stranded> {
         // Whoever a job starts has nobody to ask either.
         let role = if starting.for_job || self.role == AgentRole::Job { AgentRole::Job } else { AgentRole::TabAgent };
-        let reach = self.reach().carried_to(starting.place)?;
-        let (mut bounds, parents) = if starting.place == Reach::PairedMachines {
-            (Bounds { reach, ..self.all() }, vec![])
-        } else {
-            let reach = self.bounds.reach.carried_to(starting.place)?;
-            (Bounds { reach, ..self.bounds.clone() }, self.set.clone())
-        };
+        // (no setting of this machine counts on another one. If it doesn't get there, they may be why)
+        let is_away = starting.place == Reach::PairedMachines && self.reach() == starting.place;
+        let (bounds, parents) = if is_away { (self.all(), vec![]) } else { (self.bounds.clone(), self.set.clone()) };
+        let (mut bounds, in_bounds) = bounds.at(starting.place);
+        let own = starting.policies.role_rights(starting.project, role);
+        let for_good = !in_bounds || own.is_none();
         let from_there = |it: RoleRights| RoleRights { placed: it.placed.max(it.reach_for(starting.place)), over_link: it.over_link || starting.place == Reach::LinkedProjects, ..it };
         let mut set: Vec<RoleRights> = vec![];
-        for it in parents.into_iter().map(from_there).chain([starting.policies.role_rights(starting.project, role)?]) {
+        for it in parents.into_iter().map(from_there).chain(own) {
             // (each once, however many generations there are)
             match set.iter_mut().find(|there| **there == RoleRights { placed: there.placed, ..it.clone() }) {
                 Some(there) => there.placed = there.placed.max(it.placed),
                 None => set.push(it),
             }
         }
-        debug_assert!(set.iter().all(|it| it.placed <= it.allows.reach));
+        let gets_there = set.iter().all(|it| it.placed <= it.allows.reach);
         bounds.confinement = bounds.confinement.max(starting.confinement);
         bounds.shell &= starting.shell;
         if let Some(asked) = starting.asked {
@@ -512,14 +621,16 @@ impl AgentRights {
         }
         let child = Self { role, opens_tabs: self.opens_tabs && !starting.beside, bounds, set };
         debug_assert!(child.is_within(self));
-        Some(child)
+        if gets_there && !for_good { Ok(child) } else { Err(Stranded { would: child, for_good }) }
     }
 
     /// What this agent may do on another machine that it reaches: `policies` are that machine's. It is in none of the
     /// projects there.
-    pub fn visiting(&self, policies: &Policies) -> Option<Self> {
-        let bounds = Bounds { reach: self.reach().carried_to(Reach::PairedMachines)?, ..self.all() };
-        Some(Self { role: self.role, opens_tabs: self.opens_tabs, bounds, set: vec![policies.role_rights(None, self.role)?] })
+    pub fn visiting(&self, policies: &Policies) -> Result<Self, Stranded> {
+        let ((bounds, in_bounds), own) = (self.all().at(Reach::PairedMachines), policies.role_rights(None, self.role));
+        let for_good = !in_bounds || own.is_none();
+        let visitor = Self { role: self.role, opens_tabs: self.opens_tabs, bounds, set: own.into_iter().collect() };
+        if for_good { Err(Stranded { would: visitor, for_good }) } else { Ok(visitor) }
     }
 
     /// Whether it allows nothing that `other` doesn't.
@@ -532,23 +643,15 @@ impl AgentRights {
 
     /// The settings that have to change until all of them allow something: `lift` says how the one of a role has to, or
     /// nothing if that role's allows it. `None`: no setting helps, since the bounds don't allow it.
-    pub(crate) fn lifts(&self, in_bounds: bool, lift: impl Fn(&RoleRights) -> Option<PolicyChange>) -> Option<Vec<SettingRef>> {
-        in_bounds.then(|| {
-            let mut all = vec![];
-            for (it, change) in self.set.iter().filter_map(|it| Some((it, lift(it)?))) {
-                let setting = SettingRef::Policy(PolicySet { place: it.place_of(&change), change });
-                if !all.contains(&setting) {
-                    all.push(setting);
-                }
-            }
-            all
-        })
+    pub(crate) fn lifts(&self, in_bounds: bool, lift: impl Fn(&RoleRights) -> Option<PolicyChange>) -> Option<Vec<Lifts>> {
+        let lifts = |(it, change): (&RoleRights, PolicyChange)| it.anew().map_or_else(|| Lifts::Choice(SettingRef::Policy(PolicySet { place: it.place_of(&change), change })), Lifts::Anew);
+        in_bounds.then(|| self.set.iter().filter_map(|it| Some((it, lift(it)?))).map(lifts).collect())
     }
-    pub(crate) fn lifts_level(&self, needed: Level) -> Option<Vec<SettingRef>> {
-        self.lifts(self.bounds.level >= needed, |it| (it.level < needed).then_some(PolicyChange::Preset(PolicyPreset { preset: needed })))
+    pub(crate) fn lifts_level(&self, needed: Level) -> Option<Vec<Lifts>> {
+        self.lifts(self.bounds.level >= needed, |it| (it.level < needed).then_some(PolicyChange::Preset(PolicyPreset { preset: needed, role: None })))
     }
     /// To get that far, and to be where it is at all, which another preset can end.
-    pub(crate) fn lifts_reach(&self, at: Reach) -> Option<Vec<SettingRef>> {
+    pub(crate) fn lifts_reach(&self, at: Reach) -> Option<Vec<Lifts>> {
         let needed = |it: &RoleRights| it.placed.max(it.reach_for(at));
         let to = |it: &RoleRights, reach| PolicyChange::Reach(PolicyReach { role: it.role, reach });
         self.lifts(self.bounds.reach >= at, |it| {
@@ -562,6 +665,34 @@ impl AgentRights {
     pub(crate) fn under(&self, level: Level) -> Self {
         let set = self.set.iter().filter_map(|it| if it.level < level { it.under(level) } else { Some(it.clone()) });
         Self { set: set.collect(), ..self.clone() }
+    }
+}
+
+/// A setting that has to change until something is allowed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Lifts {
+    Choice(SettingRef),
+    /// Nobody can read what the user chose there, so they have to choose anew.
+    Anew(SettingRef),
+}
+
+/// An agent that may nothing, since whoever started it doesn't get to where it is: a setting changed, or one of the two went
+/// elsewhere. **These are no rights.** They only serve to say what is in its way (`authority`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stranded {
+    /// What it has once its starter gets there.
+    pub(crate) would: AgentRights,
+    /// No setting of this machine gets it there.
+    pub(crate) for_good: bool,
+}
+impl Stranded {
+    pub fn role(&self) -> AgentRole {
+        self.would.role
+    }
+    /// Whoever it started is so, too.
+    pub fn child(&self, starting: &Starting<'_>) -> Self {
+        let child = self.would.child(starting).map_or_else(|stranded| stranded, |would| Self { would, for_good: false });
+        Self { for_good: child.for_good || self.for_good, ..child }
     }
 }
 

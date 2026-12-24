@@ -1,5 +1,7 @@
 //! What the core asks the holder to start.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::limits::{COLUMNS_MAX, DATA_MAX, LABEL_MAX, PATH_BYTES_MAX, ROWS_MAX};
@@ -73,8 +75,8 @@ pub struct Service {
     pub spec: String,
 }
 
-/// A program to start.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A program to start. (There can be secrets in its arguments and its environment: they aren't printed.)
+#[derive(Clone, PartialEq, Eq)]
 pub struct Launch {
     /// The first is an absolute path; nothing is looked up.
     pub argv: Vec<String>,
@@ -86,6 +88,13 @@ pub struct Launch {
     pub label: String,
     pub role: Role,
     pub confinement: Confinement,
+}
+
+impl fmt::Debug for Launch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let program = self.argv.first().and_then(|program| program.rsplit('/').next()).unwrap_or_default();
+        write!(f, "Launch({program}, with {} arguments and {} variables)", self.argv.len().saturating_sub(1), self.env.len())
+    }
 }
 
 #[derive(Serialize, Deserialize)]

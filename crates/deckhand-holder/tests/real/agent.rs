@@ -14,7 +14,8 @@ pub fn main(words: &[&str]) -> ! {
         ["about"] => about(),
         ["numbers", every] => numbers(every.parse().unwrap()),
         ["echo"] => echo(),
-        ["leaves", late] => leaves(late),
+        ["leaves", late] => leaves(late, false),
+        ["leaves", late, "in a group of its own"] => leaves(late, true),
         _ => panic!("no agent does {words:?}"),
     }
     std::io::stdout().flush().unwrap();
@@ -111,10 +112,16 @@ fn echo() {
 }
 
 /// Ends at once, but leaves a child behind that has the same output, and writes to it later and all the time.
-fn leaves(late: &str) {
+fn leaves(late: &str, leads: bool) {
     println!("the first says this");
     // SAFETY: this program has one thread, and the copy only sleeps and writes.
-    if unsafe { libc::fork() } == 0 {
+    let child = unsafe { libc::fork() };
+    if leads && child > 0 {
+        // SAFETY: a system call with numbers only. Done here, so that it is so when this one ends.
+        assert_eq!(unsafe { libc::setpgid(child, child) }, 0);
+        eprintln!("{child}");
+    }
+    if child == 0 {
         // SAFETY: a system call without conditions; and this descriptor is open as long as it runs.
         let out = unsafe {
             libc::alarm(crate::rig::ALARM);

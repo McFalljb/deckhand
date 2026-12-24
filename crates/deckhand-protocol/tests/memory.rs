@@ -9,7 +9,7 @@ use std::{
 use deckhand_protocol::{
     error::ErrorCode,
     limits::{CLIENT_BYTES_MAX, READ_FACTOR_MAX},
-    message::{BadMessage, read_client, write},
+    message::{BadMessage, Waits, read_client, write},
 };
 
 struct Counting;
@@ -74,10 +74,10 @@ fn a_large_bad_message_is_refused_with_little() {
             ("a list in a command", ErrorCode::BadArguments, command(&format!(r#"tab.close","tab":{}"#, list("0,")))),
         ];
         for (what, code, message) in cases.into_iter().filter(|(what, ..)| all || ["a command", "a field in a field"].contains(what)) {
-            let (BadMessage { request, refusal }, most) = refused(&message);
+            let (BadMessage { refusal, waits }, most) = refused(&message);
             eprintln!("{what}: {:.2} times", most as f64 / message.len() as f64);
             let named = code != ErrorCode::BadMessage;
-            assert_eq!((refusal.code(), request.map(|id| id.to_string())), (code, named.then(|| ID.into())), "{what}");
+            assert_eq!((refusal.code(), waits == Waits::Request(ID.parse().unwrap())), (code, named), "{what}");
             assert!(write(&refusal).len() < 32 << 10, "{what}: {} bytes", write(&refusal).len());
             assert!(most <= READ_FACTOR_MAX * message.len(), "{what}: {most} bytes for {}", message.len());
         }

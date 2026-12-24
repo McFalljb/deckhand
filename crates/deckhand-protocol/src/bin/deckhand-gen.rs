@@ -4,9 +4,15 @@
 
 use std::{env, io, path::Path, process::ExitCode};
 
-use deckhand_protocol::r#gen::{FOLDER, differing, smt, stale, write, write_these};
+use deckhand_protocol::r#gen::{FOLDER, catalogue, differing, smt, stale, write, write_these};
 
 fn main() -> ExitCode {
+    // Agents read what is made of it, so nothing is made of one that is wrong.
+    let problems = catalogue::problems();
+    if !problems.is_empty() {
+        problems.iter().for_each(|problem| eprintln!("deckhand-gen: the catalogue: {problem}"));
+        return ExitCode::FAILURE;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (folder, proofs) = (root.join(FOLDER), root.join(smt::FOLDER));
     let all_stale = || -> io::Result<_> { Ok([stale(&folder)?, differing(&proofs, &smt::files())?].concat()) };

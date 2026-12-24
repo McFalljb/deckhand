@@ -31,7 +31,7 @@ const FACTS = {
   thing: ['started', 'taken_over'],
   library_item: ['granted'],
   agent: ['started', 'taken_over', 'muted', 'other_account', 'atlas'],
-  new_agent: ['beside'],
+  new_agent: ['beside', 'started', 'other_account'],
   job_text: ['beyond_author'],
   app: ['listed'],
   setting: ['guarded', 'window'],
@@ -40,6 +40,8 @@ const FACTS = {
 };
 /** The acts that change something which is still there when the agent is gone: §3.16 C, and v1's read-only sessions. */
 const LASTING = ['delete', 'write_files', 'write_library', 'write_note', 'curate_notes', 'write_skill', 'customise', 'change_settings'];
+/** What an agent whose sandbox only lets it read may change all the same: which of its own messages count as read. */
+const COUNTS_AS_READ = 'agent.inbox';
 const REFUSE = 0;
 const ASK = 1;
 const ALLOW = 2;
@@ -183,9 +185,10 @@ export async function authority(table = load('authority')) {
   const world = And(atBounds, r.there);
   // Rows that are the same for an agent get the same answers, so each kind is asked about once.
   const kinds = new Map();
-  for (const [, row] of commands) {
+  for (const [name, row] of commands) {
     const { users, plugins, scripts, trust_root, ...rest } = row;
-    kinds.set(JSON.stringify(rest), row);
+    const reading = name === COUNTS_AS_READ;
+    kinds.set(JSON.stringify({ ...rest, reading }), { ...row, reading });
   }
   const rows = [...kinds.values()];
   const any = (test) => Or(no, ...rows.map(test));
@@ -210,10 +213,11 @@ export async function authority(table = load('authority')) {
     among('starting a program', (row) => row.effect === 'programs', (row) => And(confined, agent(row, r, t, off).gt(REFUSE))),
     among('starting one now and then', (row) => row.effect === 'may_start_programs', (row) => And(confined, Not(t.harmless), agent(row, r, t, off).gt(REFUSE))),
     among('writing a file', (row) => row.effect === 'files', (row) => And(readOnly, agent(row, r, t, off).gt(REFUSE))),
-    among('a lasting change', (row) => row.lasts || LASTING.includes(row.act), (row) => And(readOnly, agent(row, r, t, off).gt(REFUSE))),
+    among('a lasting change', (row) => (row.lasts || LASTING.includes(row.act)) && !row.reading, (row) => And(readOnly, agent(row, r, t, off).gt(REFUSE))),
   );
   await p.never('who can only read changes nothing that lasts, and starts no program through the core', world, effects());
   await p.caught('who can only read, without the rule for the confined', world, effects('confined'));
+  await p.sometimes('it says which of its messages it has read', world, readOnly, any((row) => (row.reading && row.lasts ? agent(row, r, t).eq(ALLOW) : no)));
   // Whatever the core says of where that is: Deckhand as a whole is in nobody's session.
   const outside = (off) => And(r.confinement.ge(on('confinement', 'sandboxed')), Or(
     among('writing a file of a session', (row) => row.effect === 'files' && row.about === 'thing', (row) => And(at.gt(on('reach', 'own_session')), agent(row, r, t, off).gt(REFUSE))),
@@ -308,6 +312,8 @@ export async function flippedRows() {
     ['a browser removes checkouts without a yes', flip('worktree.remove', { users: { ...table.commands['worktree.remove'].users, browser: 'allow' } })],
     ['a browser is asked about nothing by itself', flip('worktree.remove', { most: { ...table.commands['worktree.remove'].most, browser: ['allow', 'refuse'] } })],
     ['a read-only agent may forget notes', flip('memory.forget', { lasts: false })],
+    ['a read-only agent leaves something for good that is its own', flip('action_item.set', { lasts: true, effect: 'lasts' })],
+    ['reading a message changes nothing any more', flip('agent.inbox', { lasts: false, effect: 'none' })],
     ['a job may run jobs, as if they were tabs', flip('job.run', { about: 'thing', most: { ...table.commands['job.run'].most, job: ['allow', 'refuse'] } })],
   ];
   const missed = [];

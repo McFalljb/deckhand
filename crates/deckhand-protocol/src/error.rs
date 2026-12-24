@@ -34,20 +34,33 @@ choice! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NextStep {
     pub then: Then,
-    /// One sentence, in which `{0}` stands for the first of `commands`.
+    /// Whole sentences, in which `{0}` stands for the first of `commands`.
     pub say: &'static str,
     pub commands: &'static [CommandName],
 }
 
 impl NextStep {
-    /// The sentence, with each command as this caller would type it.
-    pub fn text(&self, spelled: impl Fn(CommandName) -> String) -> String {
-        let mut text = self.say.to_string();
-        for (i, command) in self.commands.iter().enumerate() {
-            text = text.replace(&format!("{{{i}}}"), &spelled(*command));
-        }
-        text
+    /// The text for one reader. `spelled`: a command as they would give it, and `None` for one that they can't. Then the
+    /// sentence that names it becomes one about the user, who can.
+    pub fn text(&self, spelled: impl Fn(CommandName) -> Option<String>) -> String {
+        let sentence = |sentence: &str| {
+            let mut said = sentence.to_string();
+            for (place, command) in self.commands.iter().enumerate().map(|(i, command)| (format!("{{{i}}}"), *command)) {
+                if sentence.contains(&place) {
+                    let Some(name) = spelled(command) else { return ask_the_user(command) };
+                    said = said.replace(&place, &name);
+                }
+            }
+            said
+        };
+        self.say.split_inclusive(". ").map(|it| sentence(it.trim_end())).collect::<Vec<_>>().join(" ")
     }
+}
+
+fn ask_the_user(command: CommandName) -> String {
+    let about = command.about().split_inclusive('.').next().unwrap_or_default();
+    let (first, rest) = about.split_at(1);
+    format!("Ask the user to {}{rest}", first.to_lowercase())
 }
 
 macro_rules! errors {
@@ -145,11 +158,13 @@ errors! {
     BrowserNotHere = "browser_not_here" Stop "Web pages open only on the machine of the window. Read the page another way." [];
     MachineOffline = "machine_offline" Later "That machine can't be reached now. Deckhand keeps trying." [];
     /// The two machines speak different protocols.
-    MachineOutdated = "machine_outdated" AskUser "Ask the user to update Deckhand there: {0}." [MachineUpdate];
+    MachineOutdated = "machine_outdated" AskUser "Update Deckhand there with {0}." [MachineUpdate];
 
     // Agents
-    NotInstalled = "not_installed" AskUser "Ask the user to install it: {0}." [AgentInstall];
+    NotInstalled = "not_installed" AskUser "Install it with {0}." [AgentInstall];
     SignedOut = "signed_out" AskUser "Ask the user to sign in to that account." [];
+    /// It was to go on after its end, and it hasn't ended.
+    StillRunning = "still_running" Change "It still runs, so just write to it: {0}." [AgentSend];
     /// The harness can't do this. `agent.capabilities` says what it can.
     Unsupported = "unsupported" Stop "See what this harness can do with {0}." [AgentCapabilities];
     /// The account's limit is reached.
@@ -160,6 +175,10 @@ errors! {
     MissingTools = "missing_tools" Change "Choose a harness or profile that has them: {0}." [AgentCapabilities];
     /// The account or harness its project chose isn't there.
     ProjectChoiceGone = "project_choice_gone" AskUser "Ask the user to choose another one for this project." [];
+    /// What it was started for never came.
+    NoResult = "no_result" Change "See how far it got with {0}. Send it what is missing, or start it again." [AgentStatus];
+    /// A program ended by itself, and not well.
+    ProgramFailed = "program_failed" Change "Read the last lines it printed, and put right what they say." [];
     /// Two agents would wait for each other.
     WaitCycle = "wait_cycle" Change "Answer the other agent first: {0}." [AgentReply];
     Muted = "muted" Stop "The user muted that agent. Leave it alone." [];
@@ -180,7 +199,7 @@ errors! {
     /// An agent opened as many as it may have in this session.
     TooManyTabs = "too_many_tabs" Change "Close tabs you opened and no longer need: {0}." [TabClose];
     /// The file on disk isn't the one the document came from any more.
-    Conflict = "conflict" Change "Compare with {0}, then keep yours with {1} or take the file's with {2}." [DocCompare, DocKeep, DocReload];
+    Conflict = "conflict" Change "Compare with {0}. Then keep yours with {1}, or take the file's with {2}." [DocCompare, DocKeep, DocReload];
     UnsavedChanges = "unsaved_changes" Change "Say for each document whether to save or discard it." [];
     DiskFull = "disk_full" AskUser "Nothing was changed. Ask the user to make room on the disk." [];
     /// The document doesn't show that image, or not any more.
@@ -217,13 +236,15 @@ errors! {
     Disabled = "disabled" Change "Do first what the page wants done before it: {0}." [BrowserRead];
     /// The field is for a password, a card or a one-time code.
     SensitiveField = "sensitive_field" AskUser "Ask the user to type it themselves, after they take over the tab." [];
-    /// The user has the tab, or stopped what agents did in it.
-    UserHasControl = "user_has_control" AskUser "Wait until the user hands the tab back." [];
+    /// The user took the tab over.
+    UserHasControl = "user_has_control" AskUser "Every call on this tab is refused until the user hands it back. Ask them before you go on." [];
+    /// The user ended what agents did in the tab. It is still free to use.
+    Stopped = "stopped" AskUser "The user pressed Stop on this page. Leave the tab alone, and ask them before you go on in it." [];
     PageChanged = "page_changed" Change "Read the page again with {0}: it isn't the one you saw." [BrowserRead];
     PageNotAllowed = "page_not_allowed" Stop "Agents can't use this kind of page." [];
     /// What the app itself answered: the message is its own, and the detail has the rest.
     AppError = "app_error" Change "See what the app said before with {0}." [AppEvents];
-    AppNotResponding = "app_not_responding" Change "See what it said last with {0}, or start it again with {1}." [AppEvents, AppRestart];
+    AppNotResponding = "app_not_responding" Change "See what it said last with {0}. If that is no help, start it again with {1}." [AppEvents, AppRestart];
 
     // The core
     /// The core stopped while it was being done.
@@ -396,10 +417,13 @@ mod tests {
             for i in 0..=commands.len() {
                 assert_eq!(say.contains(&format!("{{{i}}}")), i < commands.len(), "{code}: {{{i}}} in {say}");
             }
-            let text = code.next_step().text(|command| format!("`deckhand {command}`"));
-            assert!(!text.contains(['{', '}']), "{code}: {text}");
+            let text = code.next_step().text(|command| Some(format!("`deckhand {command}`")));
+            assert!(!text.contains(['{', '}']) && commands.iter().all(|command| text.contains(command.as_str())), "{code}: {text}");
         }
-        assert_eq!(ErrorCode::Conflict.next_step().text(|c| c.to_string()), "Compare with doc.compare, then keep yours with doc.keep or take the file's with doc.reload.");
+        assert_eq!(ErrorCode::Conflict.next_step().text(|c| Some(c.to_string())), "Compare with doc.compare. Then keep yours with doc.keep, or take the file's with doc.reload.");
+        // What this reader can't do is the user's to do, and the rest stays.
+        let without_restart = ErrorCode::AppNotResponding.next_step().text(|c| (c != AppRestart).then(|| c.to_string()));
+        assert_eq!(without_restart, "See what it said last with app.events. Ask the user to start an app tab's program again.");
     }
 
     #[test]

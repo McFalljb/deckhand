@@ -7,7 +7,7 @@ use std::{
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, may_answer, row, v1::Settings},
+    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, may_answer, offers, row, v1::Settings},
     caller::{AgentRole, Caller},
     command::{
         CommandName::{self, *},
@@ -61,7 +61,7 @@ fn all_facts(about: About) -> Vec<Is> {
         About::Thing => (0..4).map(|n| Is::Thing { started: n & 1 > 0, taken_over: n & 2 > 0 }).collect(),
         About::Agent => (0..32).map(|n| Is::Agent { started: n & 1 > 0, taken_over: n & 2 > 0, muted: n & 4 > 0, other_account: n & 8 > 0, atlas: n & 16 > 0 }).collect(),
         About::LibraryItem => two(&|granted| Is::LibraryItem { granted }),
-        About::NewAgent => two(&|beside| Is::NewAgent { beside }),
+        About::NewAgent => (0..8).map(|n| Is::NewAgent { beside: n & 1 > 0, started: n & 2 > 0, other_account: n & 4 > 0 }).collect(),
         About::JobText => two(&|beyond_author| Is::JobText { beyond_author }),
         About::App => two(&|listed| Is::App { listed }),
         About::Setting => (0..4).map(|n| Is::Setting { guarded: n & 1 > 0, window: n & 2 > 0 }).collect(),
@@ -141,6 +141,47 @@ fn a_sandbox_a_page_and_a_stranger_get_nothing() {
             }
             assert_eq!(decide(Caller::Core {}.asker(&given), *command, &target), Verdict::Allow, "{command}");
         }
+    }
+}
+
+/// What a caller is told that it can use is what it can use: neither a command whose every use is refused, nor is one kept
+/// from it that would have worked for something.
+#[test]
+fn what_is_offered_is_what_it_may() {
+    let mut rights = vec![];
+    for role in AgentRole::ALL {
+        for level in Level::ALL {
+            for policy in [Policy::preset(*level), all_allowed(*level)] {
+                let most = started(&policy, *role);
+                rights.push(bounded(most.clone(), |bounds| bounds.shell = false));
+                rights.extend([Confinement::Sandboxed, Confinement::ReadOnly].map(|confinement| bounded(most.clone(), |bounds| bounds.confinement = confinement)));
+                rights.push(most);
+            }
+        }
+    }
+    let scripts: Vec<_> = Level::ALL.iter().flat_map(|level| [Policy::preset(*level), all_allowed(*level)]).collect();
+    let user = [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere, Asker::Content, Asker::Sandboxed, Asker::Nobody, Asker::Core];
+    let plugins = [&[][..], &[PluginCapability::ReadState], PluginCapability::ALL].map(Asker::Plugin);
+    let askers: Vec<_> = user.into_iter().chain(plugins).chain(rights.iter().map(Asker::Agent)).chain(scripts.iter().map(Asker::Script)).collect();
+    let (mut told, mut kept) = (0, 0);
+    for command in CommandName::ALL {
+        let targets = targets(*command, Reach::ALL);
+        for asker in &askers {
+            let may = targets.iter().any(|target| !matches!(decide(*asker, *command, target), Verdict::Refuse(_)));
+            assert_eq!(offers(*asker, *command), may, "{command}: {asker:?}");
+            *(if may { &mut told } else { &mut kept }) += 1;
+        }
+    }
+    println!("{} callers: {told} commands told, {kept} not", askers.len());
+    assert!(told > 1000 && kept > 1000);
+
+    // As v1's `pi_reports_listed_as_allowed`: what a browser shows is offered to it, and no user is offered what an
+    // agent's integration reports.
+    for command in [ChangesSelect, FileTreePage, FileSearch] {
+        assert!(offers(Asker::UserInBrowser, command) && offers(Asker::UserHere, command), "{command}");
+    }
+    for asker in [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere] {
+        assert!(![AgentReport, PanelSet, ActionItemSet, ActionItemList, AgentInbox].iter().any(|command| offers(asker, *command)), "{asker:?}");
     }
 }
 
@@ -299,6 +340,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
         let fixed = |is: &Is| {
             matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. })
                 || matches!(is, Is::Agent { taken_over, muted, other_account, .. } if *taken_over || *muted || *other_account)
+                || matches!(is, Is::NewAgent { other_account: true, .. })
         };
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
             for (n, (who, make)) in agents.iter().enumerate() {
@@ -602,6 +644,11 @@ fn between_agents_v1s_limits_hold_on_every_level() {
         assert_eq!(code(&ask(&agent, AgentSend, to(|it| it[2] = true))), Some(ErrorCode::Muted));
         assert_eq!(code(&ask(&agent, AgentSend, to(|it| it[3] = true))), Some(ErrorCode::NotFound));
         assert_eq!(code(&ask(&agent, AgentStatus, to(|it| it[3] = true))), Some(ErrorCode::NotFound));
+        // One that ended is no nearer than one that runs, whoever started it and wherever it goes on.
+        for (beside, started) in [(false, false), (false, true), (true, false), (true, true)] {
+            let other = Target::new(Reach::SameProject, Is::NewAgent { beside, started, other_account: true });
+            assert_eq!(ask(&agent, AgentResume, other), ask(&agent, AgentStatus, to(|it| it[3] = true)));
+        }
         assert_eq!(code(&ask(&agent, AgentStop, to(|it| (it[0], it[1]) = (true, true)))), Some(ErrorCode::TakenOver));
         assert_eq!(code(&ask(&agent, TabClose, Target::new(Reach::OwnSession, Is::Thing { started: true, taken_over: true }))), Some(ErrorCode::TakenOver));
         // It is still one's own to talk to.
@@ -611,7 +658,9 @@ fn between_agents_v1s_limits_hold_on_every_level() {
 
         let opened = AgentRights { opens_tabs: false, ..agent.clone() };
         for (beside, expected) in [(true, Some(ErrorCode::UserOnly)), (false, None)] {
-            assert_eq!(code(&ask(&opened, AgentStart, Target::new(Reach::OwnSession, Is::NewAgent { beside }))), expected);
+            for command in [AgentStart, AgentResume] {
+                assert_eq!(code(&ask(&opened, command, Target::new(Reach::OwnSession, Is::NewAgent { beside, started: true, other_account: false }))), expected);
+            }
         }
     }
 }

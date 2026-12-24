@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use super::desk::StartSize;
+use super::{desk::StartSize, library::Speaker};
 use crate::{
     activity::{Exit, NonEmpty},
-    agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, WatchedFor},
+    agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
     caller::Placement,
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, RuleId, SessionId, TabId},
     json::Json,
@@ -13,12 +13,15 @@ use crate::{
     number::{Count, Serial},
     policy::Bounds,
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
+    view::Mark,
     which::{OneTab, OrAll, Place},
 };
 
 // ---- starting and ending
 args! {
-    /// `key`: the caller's own name for this agent. The same key again gives the one already running.
+    /// `key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user
+    /// and their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and
+    /// asks less.
     pub struct AgentStart {
         harness: HarnessId, place: AgentPlace
         ; key: Line, title: Line, prompt: Text, profile: Line, model: Line, thinking: Line, account: AccountName, folder: FileArg,
@@ -32,7 +35,8 @@ args! {
     /// A session of its own in a project. Without one: a chat.
     pub struct AsSession { ; project: ProjectId }
 
-    pub struct AgentResume { conversation: ConversationId ; session: SessionId, account: AccountName, size: StartSize }
+    /// `prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had.
+    pub struct AgentResume { what: Ended ; prompt: Text, model: Line, size: StartSize }
     pub struct AgentStop { agent: AgentRef }
     /// `pick_model`: its model chooser opens once it is up. `losing_work`: it was seen to be at work.
     pub struct AgentRestart { which: AgentSet ; pick_model: bool, losing_work: bool }
@@ -45,6 +49,8 @@ args! {
     pub struct AgentReloadLater { harness: HarnessId, offer: OfferKind }
     pub struct AgentDismissBanner { agent: AgentRef }
 
+    /// An old conversation, in a tab of `session`, or in a session of its own.
+    pub struct EndedConversation { conversation: ConversationId ; session: SessionId, account: AccountName }
     pub struct OneAgent { agent: AgentRef }
     /// Those that need what is offered (`AgentTab`).
     pub struct ChangedAgents { harness: HarnessId, offer: OfferKind }
@@ -73,6 +79,14 @@ union! {
         Session(AsSession) = "session",
     }
     "kind"
+    /// What goes on.
+    pub enum Ended {
+        /// It stays what it was: in its place, its parent's child if it was one, on its account, and with the rights it
+        /// had, never more. One that still runs is refused (`still_running`).
+        Agent(OneAgent) = "agent",
+        Conversation(EndedConversation) = "conversation",
+    }
+    "kind"
     pub enum AgentSet {
         One(OneAgent) = "one",
         Changed(ChangedAgents) = "changed",
@@ -92,12 +106,13 @@ args! {
     /// expects a reply waits two minutes for it, and any other until it is read.
     pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: FileArg }
     pub struct AgentReply { mail: MailId, text: Text }
-    pub struct AgentStatus { agent: AgentRef }
+    /// `tail`: how many of the last entries of its conversation to add, for whoever wants to see what it did.
+    pub struct AgentStatus { agent: AgentRef ; tail: u32 }
     pub struct AgentList { ; project: ProjectId }
     /// Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
     /// any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
-    /// ask for.
-    pub struct AgentWatch { agent: AgentRef, on: NonEmpty<WatchedFor> }
+    /// ask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.
+    pub struct AgentWatch { agent: AgentRef ; on: NonEmpty<WatchedFor> }
     pub struct AgentUnwatch { which: OrAll<OneAgent> }
     /// What was sent to the caller. With `mail`: that one, and it counts as read.
     pub struct AgentInbox { ; mail: MailId }
@@ -108,7 +123,8 @@ args! {
     /// Texts that wait in a tab until its agent is idle.
     pub struct AgentHeld { agent: AgentRef, action: HeldAction }
     /// Ends when something in `any` did, and gives everything that finished since the caller's last wait.
-    /// `seen`: the last news the caller was shown.
+    /// `seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`
+    /// of the same caller takes its place, and it ends with `cancelled`.
     pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: Count, seen: Count }
     pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: Count }
     pub struct AskOption { label: Line ; about: Line }
@@ -122,17 +138,34 @@ choice! {
 wire! {
     /// `ahead`: how many wait before it, and `waits`: for what.
     pub struct AgentSendReply { mail: MailId, state: MailState ; ahead: u32, waits: Line, expires: Wall }
-    pub struct AgentStatusReply { agent: AgentRow ; result: Text }
+    /// `tail`: the oldest first.
+    pub struct AgentStatusReply { agent: AgentRow ; result: Text, tail: Vec<SaidRow> }
+    /// `turn`: as `memory.open` counts them, which has the rest. Of a tool: its call, and how what it gave back begins.
+    pub struct SaidRow { turn: u32, speaker: Speaker, text: Text }
     /// `watching`: what the caller watches.
     pub struct AgentListReply { agents: Vec<AgentRow> ; watching: Vec<WatchRow> }
     /// What the caller watches now.
     pub struct WatchReply { watching: Vec<WatchRow> }
-    pub struct WatchRow { agent: AgentId, on: Vec<WatchedFor> }
+    pub struct WatchRow { what: Watched, on: Vec<WatchedFor> }
     pub struct AgentInboxReply { mail: Vec<MailRow> }
     pub struct MailRow { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: bool ; text: Text, expires: Wall }
     /// With no news: what still runs, or the last results if nothing does.
     pub struct WaitReply { news: Vec<News>, running: Vec<TaskRow> ; last: Vec<News>, timed_out: bool }
     pub struct AskUserReply { ask: AskId, chosen: Vec<Line> ; text: Text }
+}
+
+impl WatchRow {
+    /// What the caller is told when the dot of a tab without an agent changes (`tab.changed`), if it is watched for that. When
+    /// several fit, what matters most: that it is gone, then that the user is needed.
+    pub fn told_by(&self, from: Mark, to: Mark) -> Option<WatchedFor> {
+        let fits = |wish: &WatchedFor| match wish {
+            WatchedFor::Exited => to == Mark::Exited,
+            WatchedFor::NeedsUser => matches!(to, Mark::Waiting | Mark::Question),
+            // (one that stopped with a question or an error, or is gone, is at work no longer)
+            WatchedFor::Finished => from == Mark::Working && !matches!(to, Mark::Working | Mark::Waiting),
+        };
+        [WatchedFor::Exited, WatchedFor::NeedsUser, WatchedFor::Finished].into_iter().find(|wish| self.on.contains(wish) && fits(wish))
+    }
 }
 
 // ---- accounts, installing and configuring
@@ -215,7 +248,8 @@ wire! {
 // ---- what an integration says and shows
 args! {
     /// `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
-    /// can come after a later one, and then what it says of the same thing doesn't count.
+    /// can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
+    /// beginning (`activity`).
     pub struct AgentReport { facts: Vec<Fact> ; began: Serial }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }
@@ -235,14 +269,35 @@ args! {
         ; task: Text, output: Text, folder: HostPath, worktree: HostPath, exit: Exit, skills: Vec<Line>, thinking: Line,
           tokens_in: Count, tokens_out: Count, tokens_cached: Count, context_used: Count, context_window: Count
     }
-    pub struct ActionItemSet { items: Vec<ActionItem> }
+    /// One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they
+    /// are. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything
+    /// is different from before, an answer that was there doesn't count any more, and the user is asked anew.
+    pub struct ActionItemSet { item: Line, question: Line ; context: Text, options: Vec<AskOption>, several: bool, free_text: bool, otherwise: Text }
+    /// The user needn't answer it any more. It stays in the list as withdrawn.
+    pub struct ActionItemWithdraw { item: Line }
+    /// The caller's own.
+    pub struct ActionItemList {}
     /// `rev`: of the item the user saw, so an answer to an older one is refused.
     pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<Line>, text: Text }
-    /// `otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent
-    /// has it. Not for a plugin. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing to edit.
-    pub struct ActionItem { id: Line, rev: Count, title: Line, options: Vec<AskOption>, free_text: bool, several: bool ; context: Text, otherwise: Text, chosen: Vec<Line>, text: Text, shortened: bool }
+}
+union! {
+    "state"
+    pub enum ActionItemState {
+        Open(ItemOpen) = "open",
+        Answered(ItemAnswered) = "answered",
+        Withdrawn(ItemWithdrawn) = "withdrawn",
+    }
 }
 wire! {
+    /// `rev`: the core counts it up with each change of what is `asked`.
+    pub struct ActionItem { asked: ActionItemSet, rev: Count, state: ActionItemState }
+    pub struct ItemOpen {}
+    /// A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
+    /// paths in `text` were cut for whoever reads it here, so it is nothing to edit.
+    pub struct ItemAnswered { chosen: Vec<Line> ; text: Text, shortened: bool }
+    pub struct ItemWithdrawn {}
+    /// All that are open, and the last 50 of the others. The oldest first.
+    pub struct ActionItemListReply { items: Vec<ActionItem> }
     /// For the integration that told it: the title the user gave the conversation, and the status line of their
     /// own that Deckhand's stands in for.
     pub struct ReportReply { ; title: Line, status_line: Text }

@@ -29,6 +29,10 @@ fn reference<T: JsonSchema>(types: &mut SchemaGenerator) -> Value {
 }
 
 pub fn protocol() -> String {
+    serde_json::to_string_pretty(&whole()).expect("a schema is JSON") + "\n"
+}
+
+pub fn whole() -> Value {
     let mut types = SchemaSettings::draft2020_12().into_generator();
     let mut commands = Commands { types: &mut types, found: Map::new() };
     each_command(&mut commands);
@@ -39,7 +43,7 @@ pub fn protocol() -> String {
             (code.as_str().into(), json!({ "then": next.then, "say": next.say, "commands": next.commands }))
         })
         .collect();
-    let whole = json!({
+    json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Made by deckhand-gen from crates/deckhand-protocol. Don't edit.",
         "title": "What Deckhand and its clients say to each other",
@@ -73,6 +77,5 @@ pub fn protocol() -> String {
             "grid": limits::GRID_MAX,
         },
         "$defs": types.take_definitions(true),
-    });
-    serde_json::to_string_pretty(&whole).expect("a schema is JSON") + "\n"
+    })
 }

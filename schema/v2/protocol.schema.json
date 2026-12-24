@@ -150,83 +150,22 @@
       ]
     },
     "ActionItem": {
-      "additionalProperties": false,
-      "description": "`otherwise`: what the agent does until there is an answer. `chosen` and `text`: the answer, until the agent\nhas it. Not for a plugin. `shortened`: paths in `text` were cut for whoever reads it here, so it is nothing to edit.",
+      "description": "`rev`: the core counts it up with each change of what is `asked`.",
       "properties": {
-        "chosen": {
-          "items": {
-            "$ref": "#/$defs/Line"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "context": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Text"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "free_text": {
-          "type": "boolean"
-        },
-        "id": {
-          "$ref": "#/$defs/Line"
-        },
-        "options": {
-          "items": {
-            "$ref": "#/$defs/AskOption"
-          },
-          "type": "array"
-        },
-        "otherwise": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Text"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "asked": {
+          "$ref": "#/$defs/ActionItemSet"
         },
         "rev": {
           "$ref": "#/$defs/Count"
         },
-        "several": {
-          "type": "boolean"
-        },
-        "shortened": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "text": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Text"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "title": {
-          "$ref": "#/$defs/Line"
+        "state": {
+          "$ref": "#/$defs/ActionItemState"
         }
       },
       "required": [
-        "id",
+        "asked",
         "rev",
-        "title",
-        "options",
-        "free_text",
-        "several"
+        "state"
       ],
       "type": "object"
     },
@@ -276,8 +215,13 @@
       ],
       "type": "object"
     },
-    "ActionItemSet": {
+    "ActionItemList": {
       "additionalProperties": false,
+      "description": "The caller's own.",
+      "type": "object"
+    },
+    "ActionItemListReply": {
+      "description": "All that are open, and the last 50 of the others. The oldest first.",
       "properties": {
         "items": {
           "items": {
@@ -288,6 +232,120 @@
       },
       "required": [
         "items"
+      ],
+      "type": "object"
+    },
+    "ActionItemSet": {
+      "additionalProperties": false,
+      "description": "One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they\nare. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything\nis different from before, an answer that was there doesn't count any more, and the user is asked anew.",
+      "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "free_text": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "item": {
+          "$ref": "#/$defs/Line"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/AskOption"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "otherwise": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "question": {
+          "$ref": "#/$defs/Line"
+        },
+        "several": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "item",
+        "question"
+      ],
+      "type": "object"
+    },
+    "ActionItemState": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ItemOpen",
+          "properties": {
+            "state": {
+              "const": "open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ItemAnswered",
+          "properties": {
+            "state": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ItemWithdrawn",
+          "properties": {
+            "state": {
+              "const": "withdrawn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ActionItemWithdraw": {
+      "additionalProperties": false,
+      "description": "The user needn't answer it any more. It stays in the list as withdrawn.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "item"
       ],
       "type": "object"
     },
@@ -1282,7 +1340,7 @@
           "$ref": "#/$defs/ProfileScope"
         },
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll11"
         }
       },
       "required": [
@@ -1583,7 +1641,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one, and then what it says of the same thing doesn't count.",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its\nbeginning (`activity`).",
       "properties": {
         "began": {
           "anyOf": [
@@ -1634,24 +1692,22 @@
     },
     "AgentResume": {
       "additionalProperties": false,
+      "description": "`prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had.",
       "properties": {
-        "account": {
+        "model": {
           "anyOf": [
             {
-              "$ref": "#/$defs/AccountName"
+              "$ref": "#/$defs/Line"
             },
             {
               "type": "null"
             }
           ]
         },
-        "conversation": {
-          "$ref": "#/$defs/ConversationId"
-        },
-        "session": {
+        "prompt": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionId"
+              "$ref": "#/$defs/Text"
             },
             {
               "type": "null"
@@ -1667,10 +1723,13 @@
               "type": "null"
             }
           ]
+        },
+        "what": {
+          "$ref": "#/$defs/Ended"
         }
       },
       "required": [
-        "conversation"
+        "what"
       ],
       "type": "object"
     },
@@ -2328,7 +2387,7 @@
     },
     "AgentStart": {
       "additionalProperties": false,
-      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running.",
+      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user\nand their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and\nasks less.",
       "properties": {
         "account": {
           "anyOf": [
@@ -2545,9 +2604,18 @@
     },
     "AgentStatus": {
       "additionalProperties": false,
+      "description": "`tail`: how many of the last entries of its conversation to add, for whoever wants to see what it did.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
+        },
+        "tail": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2556,6 +2624,7 @@
       "type": "object"
     },
     "AgentStatusReply": {
+      "description": "`tail`: the oldest first.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRow"
@@ -2568,6 +2637,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "tail": {
+          "items": {
+            "$ref": "#/$defs/SaidRow"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         }
       },
@@ -2589,7 +2667,7 @@
       "type": "object"
     },
     "AgentTab": {
-      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it.",
+      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.",
       "properties": {
         "action_items": {
           "items": {
@@ -2688,7 +2766,7 @@
     },
     "AgentWatch": {
       "additionalProperties": false,
-      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for.",
+      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
@@ -2698,12 +2776,14 @@
             "$ref": "#/$defs/WatchedFor"
           },
           "minItems": 1,
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
-        "agent",
-        "on"
+        "agent"
       ],
       "type": "object"
     },
@@ -4787,16 +4867,16 @@
           ]
         },
         "dx": {
-          "format": "int32",
+          "format": "double",
           "type": [
-            "integer",
+            "number",
             "null"
           ]
         },
         "dy": {
-          "format": "int32",
+          "format": "double",
           "type": [
-            "integer",
+            "number",
             "null"
           ]
         },
@@ -5034,11 +5114,12 @@
     },
     "BrowserTabs": {
       "additionalProperties": false,
+      "description": "Without `which`: those of the caller's own session.",
       "properties": {
-        "session": {
+        "which": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionId"
+              "$ref": "#/$defs/OrAll9"
             },
             {
               "type": "null"
@@ -9551,25 +9632,22 @@
         },
         {
           "additionalProperties": false,
-          "description": "Go on with an old conversation.",
+          "description": "Go on with an agent that has ended, or with an old conversation.",
           "properties": {
-            "account": {
+            "model": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/AccountName"
+                  "$ref": "#/$defs/Line"
                 },
                 {
                   "type": "null"
                 }
               ]
             },
-            "conversation": {
-              "$ref": "#/$defs/ConversationId"
-            },
-            "session": {
+            "prompt": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/SessionId"
+                  "$ref": "#/$defs/Text"
                 },
                 {
                   "type": "null"
@@ -9589,11 +9667,14 @@
             "type": {
               "const": "agent.resume",
               "type": "string"
+            },
+            "what": {
+              "$ref": "#/$defs/Ended"
             }
           },
           "required": [
             "type",
-            "conversation"
+            "what"
           ],
           "type": "object"
         },
@@ -9805,6 +9886,14 @@
             "agent": {
               "$ref": "#/$defs/AgentRef"
             },
+            "tail": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "type": {
               "const": "agent.status",
               "type": "string"
@@ -9818,7 +9907,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "List the agents you can reach.",
+          "description": "List the agents you can reach, and what you watch.",
           "properties": {
             "project": {
               "anyOf": [
@@ -9842,7 +9931,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Be told once when another agent finishes, needs the user or ends.",
+          "description": "Be told once when another agent finishes, needs the user or ends, or when the program of a tab ends.",
           "properties": {
             "agent": {
               "$ref": "#/$defs/AgentRef"
@@ -9852,7 +9941,10 @@
                 "$ref": "#/$defs/WatchedFor"
               },
               "minItems": 1,
-              "type": "array"
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "type": {
               "const": "agent.watch",
@@ -9861,14 +9953,13 @@
           },
           "required": [
             "type",
-            "agent",
-            "on"
+            "agent"
           ],
           "type": "object"
         },
         {
           "additionalProperties": false,
-          "description": "Stop watching an agent, or all of them.",
+          "description": "Stop watching an agent or a tab, or all of them.",
           "properties": {
             "type": {
               "const": "agent.unwatch",
@@ -9886,7 +9977,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read the messages sent to you.",
+          "description": "Read the messages sent to you. One that you read whole counts as read.",
           "properties": {
             "mail": {
               "anyOf": [
@@ -10615,13 +10706,54 @@
         },
         {
           "additionalProperties": false,
-          "description": "Leave the user questions without waiting for them.",
+          "description": "Leave the user a question and go on, or change one that you left.",
           "properties": {
-            "items": {
+            "context": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "free_text": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "item": {
+              "$ref": "#/$defs/Line"
+            },
+            "options": {
               "items": {
-                "$ref": "#/$defs/ActionItem"
+                "$ref": "#/$defs/AskOption"
               },
-              "type": "array"
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "otherwise": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "question": {
+              "$ref": "#/$defs/Line"
+            },
+            "several": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "type": {
               "const": "action_item.set",
@@ -10630,7 +10762,40 @@
           },
           "required": [
             "type",
-            "items"
+            "item",
+            "question"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Take back a question you left.",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/Line"
+            },
+            "type": {
+              "const": "action_item.withdraw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List the questions you left: open, answered and withdrawn.",
+          "properties": {
+            "type": {
+              "const": "action_item.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         },
@@ -12431,19 +12596,19 @@
           "additionalProperties": false,
           "description": "List the browser tabs.",
           "properties": {
-            "session": {
+            "type": {
+              "const": "browser.tabs",
+              "type": "string"
+            },
+            "which": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/SessionId"
+                  "$ref": "#/$defs/OrAll9"
                 },
                 {
                   "type": "null"
                 }
               ]
-            },
-            "type": {
-              "const": "browser.tabs",
-              "type": "string"
             }
           },
           "required": [
@@ -12787,16 +12952,16 @@
               ]
             },
             "dx": {
-              "format": "int32",
+              "format": "double",
               "type": [
-                "integer",
+                "number",
                 "null"
               ]
             },
             "dy": {
-              "format": "int32",
+              "format": "double",
               "type": [
-                "integer",
+                "number",
                 "null"
               ]
             },
@@ -14041,7 +14206,14 @@
               ]
             },
             "scope": {
-              "$ref": "#/$defs/OrAll3"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OrAll3"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "skill": {
               "$ref": "#/$defs/SkillId"
@@ -14061,8 +14233,7 @@
           },
           "required": [
             "type",
-            "skill",
-            "scope"
+            "skill"
           ],
           "type": "object"
         },
@@ -14085,7 +14256,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll9"
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
@@ -14291,7 +14462,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll11"
             }
           },
           "required": [
@@ -14583,7 +14754,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll11"
             }
           },
           "required": [
@@ -14755,7 +14926,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll11"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -15671,7 +15842,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll12"
+              "$ref": "#/$defs/OrAll13"
             }
           },
           "required": [
@@ -15689,7 +15860,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll12"
+              "$ref": "#/$defs/OrAll13"
             }
           },
           "required": [
@@ -15707,7 +15878,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll12"
+              "$ref": "#/$defs/OrAll13"
             }
           },
           "required": [
@@ -15843,7 +16014,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll12"
+              "$ref": "#/$defs/OrAll13"
             }
           },
           "required": [
@@ -16273,7 +16444,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll13"
+              "$ref": "#/$defs/OrAll14"
             }
           },
           "required": [
@@ -16402,7 +16573,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll13"
+              "$ref": "#/$defs/OrAll14"
             }
           },
           "required": [
@@ -16823,7 +16994,7 @@
               "$ref": "#/$defs/Line"
             },
             "on": {
-              "$ref": "#/$defs/OrAll14"
+              "$ref": "#/$defs/OrAll9"
             },
             "type": {
               "const": "plugin.bar_remove",
@@ -17474,7 +17645,7 @@
         },
         {
           "const": "agent.resume",
-          "description": "Go on with an old conversation.",
+          "description": "Go on with an agent that has ended, or with an old conversation.",
           "type": "string"
         },
         {
@@ -17519,22 +17690,22 @@
         },
         {
           "const": "agent.list",
-          "description": "List the agents you can reach.",
+          "description": "List the agents you can reach, and what you watch.",
           "type": "string"
         },
         {
           "const": "agent.watch",
-          "description": "Be told once when another agent finishes, needs the user or ends.",
+          "description": "Be told once when another agent finishes, needs the user or ends, or when the program of a tab ends.",
           "type": "string"
         },
         {
           "const": "agent.unwatch",
-          "description": "Stop watching an agent, or all of them.",
+          "description": "Stop watching an agent or a tab, or all of them.",
           "type": "string"
         },
         {
           "const": "agent.inbox",
-          "description": "Read the messages sent to you.",
+          "description": "Read the messages sent to you. One that you read whole counts as read.",
           "type": "string"
         },
         {
@@ -17664,7 +17835,17 @@
         },
         {
           "const": "action_item.set",
-          "description": "Leave the user questions without waiting for them.",
+          "description": "Leave the user a question and go on, or change one that you left.",
+          "type": "string"
+        },
+        {
+          "const": "action_item.withdraw",
+          "description": "Take back a question you left.",
+          "type": "string"
+        },
+        {
+          "const": "action_item.list",
+          "description": "List the questions you left: open, answered and withdrawn.",
           "type": "string"
         },
         {
@@ -20307,6 +20488,32 @@
       ],
       "type": "string"
     },
+    "DialogOpenedFact": {
+      "additionalProperties": false,
+      "properties": {
+        "dialog": {
+          "$ref": "#/$defs/Line"
+        },
+        "question": {
+          "$ref": "#/$defs/Line"
+        },
+        "waits_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitsFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "dialog",
+        "question"
+      ],
+      "type": "object"
+    },
     "DiffView": {
       "description": "`note`: why it isn't all of it.",
       "properties": {
@@ -21096,6 +21303,7 @@
     },
     "DocState": {
       "additionalProperties": false,
+      "description": "The core has the window answer this (`message::TabCall`). **It answers only after it has sent everything that was\ntyped in the document:** closing, saving and quitting rely on it.",
       "properties": {
         "target": {
           "$ref": "#/$defs/DocTarget"
@@ -21899,6 +22107,67 @@
       ],
       "type": "string"
     },
+    "Ended": {
+      "description": "What goes on.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "It stays what it was: in its place, its parent's child if it was one, on its account, and with the rights it\nhad, never more. One that still runs is refused (`still_running`).",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentRef"
+            },
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "agent"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An old conversation, in a tab of `session`, or in a session of its own.",
+          "properties": {
+            "account": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountName"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "conversation": {
+              "$ref": "#/$defs/ConversationId"
+            },
+            "kind": {
+              "const": "conversation",
+              "type": "string"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "conversation"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EntryKind": {
       "enum": [
         "file",
@@ -22062,6 +22331,11 @@
           "type": "string"
         },
         {
+          "const": "still_running",
+          "description": "It was to go on after its end, and it hasn't ended.",
+          "type": "string"
+        },
+        {
           "const": "unsupported",
           "description": "The harness can't do this. `agent.capabilities` says what it can.",
           "type": "string"
@@ -22084,6 +22358,16 @@
         {
           "const": "project_choice_gone",
           "description": "The account or harness its project chose isn't there.",
+          "type": "string"
+        },
+        {
+          "const": "no_result",
+          "description": "What it was started for never came.",
+          "type": "string"
+        },
+        {
+          "const": "program_failed",
+          "description": "A program ended by itself, and not well.",
           "type": "string"
         },
         {
@@ -22188,7 +22472,12 @@
         },
         {
           "const": "user_has_control",
-          "description": "The user has the tab, or stopped what agents did in it.",
+          "description": "The user took the tab over.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "The user ended what agents did in the tab. It is still free to use.",
           "type": "string"
         },
         {
@@ -22509,6 +22798,38 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Everything as it is now. An integration with a link says it first, each time the link is made: until then\nnothing is claimed of its agent, since nobody knows what happened meanwhile.",
+          "properties": {
+            "dialogs": {
+              "items": {
+                "$ref": "#/$defs/DialogOpenedFact"
+              },
+              "type": "array"
+            },
+            "fact": {
+              "const": "now",
+              "type": "string"
+            },
+            "running": {
+              "items": {
+                "$ref": "#/$defs/TaskBeganFact"
+              },
+              "type": "array"
+            },
+            "turn": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "fact",
+            "turn",
+            "running",
+            "dialogs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Which conversation runs in it now.",
           "properties": {
             "conversation": {
@@ -22623,6 +22944,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "`result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever\nhappens to its program afterwards.",
           "properties": {
             "fact": {
               "const": "turn_ended",
@@ -22635,6 +22957,16 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
                 },
                 {
                   "type": "null"
@@ -22682,7 +23014,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.",
+          "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.",
           "properties": {
             "agent_type": {
               "anyOf": [
@@ -22712,6 +23044,12 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "elsewhere": {
+              "type": [
+                "boolean",
+                "null"
               ]
             },
             "fact": {
@@ -22802,7 +23140,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "`file`: a subagent's own conversation.",
+          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.",
           "properties": {
             "exit": {
               "anyOf": [
@@ -22844,8 +23182,33 @@
                 }
               ]
             },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stopped": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "task": {
               "$ref": "#/$defs/Line"
+            },
+            "warnings": {
+              "items": {
+                "$ref": "#/$defs/Line"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           "required": [
@@ -22888,6 +23251,16 @@
             },
             "question": {
               "$ref": "#/$defs/Line"
+            },
+            "waits_for": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WaitsFor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -25851,13 +26224,22 @@
     },
     "Integration": {
       "additionalProperties": false,
-      "description": "What an integration says of itself when it connects: which it is, and the tools it really\nregistered. The core compares them with what it ships, and shows a session that needs a restart.",
+      "description": "What an integration says of itself when it connects: which it is, and the tools its agent really has, by the\nnames they were registered with. `failed`: those that couldn't be registered. The core compares it with what\nDeckhand counts on (`Integration::fit`).",
       "properties": {
         "abilities": {
           "items": {
             "$ref": "#/$defs/IntegrationAbility"
           },
           "type": "array"
+        },
+        "failed": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -25893,6 +26275,55 @@
       "type": "string"
     },
     "InterruptTurn": {
+      "type": "object"
+    },
+    "ItemAnswered": {
+      "description": "A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:\npaths in `text` were cut for whoever reads it here, so it is nothing to edit.",
+      "properties": {
+        "chosen": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
+        "shortened": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "chosen"
+      ],
+      "type": "object"
+    },
+    "ItemNews": {
+      "description": "The user answered a question that didn't wait (`action_item.set`).",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ActionItem"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "type": "object"
+    },
+    "ItemOpen": {
+      "type": "object"
+    },
+    "ItemWithdrawn": {
       "type": "object"
     },
     "JobAccess": {
@@ -26097,7 +26528,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll12"
+          "$ref": "#/$defs/OrAll13"
         }
       },
       "required": [
@@ -26269,7 +26700,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll12"
+          "$ref": "#/$defs/OrAll13"
         }
       },
       "required": [
@@ -26354,7 +26785,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll12"
+          "$ref": "#/$defs/OrAll13"
         }
       },
       "required": [
@@ -26771,7 +27202,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll12"
+          "$ref": "#/$defs/OrAll13"
         }
       },
       "required": [
@@ -27198,7 +27629,7 @@
           "$ref": "#/$defs/Place"
         },
         "which": {
-          "$ref": "#/$defs/OrAll11"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -29444,9 +29875,20 @@
       "type": "object"
     },
     "NeedsUser": {
+      "description": "`waits_for`: what the user has to do, if it is known.",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
+        },
+        "waits_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitsFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -29608,10 +30050,36 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ItemNews",
+          "properties": {
+            "kind": {
+              "const": "action_item",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/TimeNews",
           "properties": {
             "kind": {
               "const": "time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StalledNews",
+          "properties": {
+            "kind": {
+              "const": "stalled",
               "type": "string"
             }
           },
@@ -30645,7 +31113,7 @@
     "OrAll10": {
       "anyOf": [
         {
-          "$ref": "#/$defs/FromSource"
+          "$ref": "#/$defs/OneSkill"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -30656,7 +31124,7 @@
     "OrAll11": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ForOneHarness"
+          "$ref": "#/$defs/FromSource"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -30667,7 +31135,7 @@
     "OrAll12": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneJob"
+          "$ref": "#/$defs/ForOneHarness"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -30678,7 +31146,7 @@
     "OrAll13": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OnePlugin"
+          "$ref": "#/$defs/OneJob"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -30689,7 +31157,7 @@
     "OrAll14": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneSession"
+          "$ref": "#/$defs/OnePlugin"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -30788,7 +31256,7 @@
     "OrAll9": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneSkill"
+          "$ref": "#/$defs/OneSession"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -32510,7 +32978,7 @@
           "$ref": "#/$defs/Line"
         },
         "on": {
-          "$ref": "#/$defs/OrAll14"
+          "$ref": "#/$defs/OrAll9"
         },
         "text": {
           "$ref": "#/$defs/Line"
@@ -32541,7 +33009,7 @@
           "$ref": "#/$defs/Line"
         },
         "on": {
-          "$ref": "#/$defs/OrAll14"
+          "$ref": "#/$defs/OrAll9"
         }
       },
       "required": [
@@ -32708,7 +33176,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll13"
+          "$ref": "#/$defs/OrAll14"
         }
       },
       "required": [
@@ -33224,7 +33692,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll13"
+          "$ref": "#/$defs/OrAll14"
         }
       },
       "required": [
@@ -37834,6 +38302,38 @@
         {
           "properties": {
             "command": {
+              "const": "action_item.withdraw",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "action_item.list",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/ActionItemListReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
               "const": "action_item.answer",
               "type": "string"
             },
@@ -41948,6 +42448,28 @@
         }
       ]
     },
+    "SaidRow": {
+      "description": "`turn`: as `memory.open` counts them, which has the rest. Of a tool: its call, and how what it gave back begins.",
+      "properties": {
+        "speaker": {
+          "$ref": "#/$defs/Speaker"
+        },
+        "text": {
+          "$ref": "#/$defs/Text"
+        },
+        "turn": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn",
+        "speaker",
+        "text"
+      ],
+      "type": "object"
+    },
     "SandboxId": {
       "pattern": "^box_[1-9][0-9]{0,18}$",
       "type": "string"
@@ -44033,7 +44555,7 @@
           "$ref": "#/$defs/OrAll3"
         },
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll11"
         }
       },
       "required": [
@@ -44475,7 +44997,7 @@
     },
     "SkillScope": {
       "additionalProperties": false,
-      "description": "`scope`: all of it, instead of the one there is.",
+      "description": "What isn't said stays as it is, and one of the two is. `scope`: all of it, instead of the one there is.",
       "properties": {
         "atlas_may_change": {
           "type": [
@@ -44494,7 +45016,14 @@
           ]
         },
         "scope": {
-          "$ref": "#/$defs/OrAll3"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrAll3"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "skill": {
           "$ref": "#/$defs/SkillId"
@@ -44509,8 +45038,7 @@
         }
       },
       "required": [
-        "skill",
-        "scope"
+        "skill"
       ],
       "type": "object"
     },
@@ -44538,7 +45066,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll9"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -44843,6 +45371,22 @@
         "all"
       ],
       "type": "string"
+    },
+    "StalledNews": {
+      "description": "Since then nothing was seen of a task that runs: it printed nothing and used no computing time.",
+      "properties": {
+        "since": {
+          "$ref": "#/$defs/Wall"
+        },
+        "task": {
+          "$ref": "#/$defs/TaskRow"
+        }
+      },
+      "required": [
+        "task",
+        "since"
+      ],
+      "type": "object"
     },
     "StandingApproval": {
       "description": "Tells agents what the user approves, in their own words: \"merge and push without asking\". It doesn't change\ntheir permissions. Every session of the project is told when it starts and after a compaction. It is an\ninstruction to agents and no permission: nothing that decides about a command ever reads it. Without `role` every\nagent of the project is told.",
@@ -45594,7 +46138,7 @@
       "type": "object"
     },
     "TabCall": {
-      "description": "A command for a page, an app or an editor that lives in the window. The core has checked who asks and\nhas had it confirmed.",
+      "description": "A command for a page, an app or an editor that lives in the window. The core has checked who asks and\nhas had it confirmed. `doc.state` is answered only after everything that was typed in the document was sent.",
       "properties": {
         "by": {
           "$ref": "#/$defs/Caller"
@@ -46330,7 +46874,7 @@
     },
     "TaskBeganFact": {
       "additionalProperties": false,
-      "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.",
+      "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.",
       "properties": {
         "agent_type": {
           "anyOf": [
@@ -46360,6 +46904,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "elsewhere": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "kind": {
@@ -46420,14 +46970,26 @@
       "type": "string"
     },
     "TaskKind": {
-      "enum": [
-        "command",
-        "watch",
-        "timer",
-        "subagent",
-        "detached"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "command",
+            "watch",
+            "subagent"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "timer",
+          "description": "It only starts a turn later.",
+          "type": "string"
+        },
+        {
+          "const": "detached",
+          "description": "A server that is to go on: declared so when it is started.",
+          "type": "string"
+        }
+      ]
     },
     "TaskNews": {
       "properties": {
@@ -49364,7 +49926,7 @@
     },
     "Wait": {
       "additionalProperties": false,
-      "description": "Ends when something in `any` did, and gives everything that finished since the caller's last wait.\n`seen`: the last news the caller was shown.",
+      "description": "Ends when something in `any` did, and gives everything that finished since the caller's last wait.\n`seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`\nof the same caller takes its place, and it ends with `cancelled`.",
       "properties": {
         "any": {
           "items": {
@@ -49539,11 +50101,8 @@
       "type": "integer"
     },
     "WatchNews": {
-      "description": "Of an agent the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow\nthat agent any more. A new run of the core goes on with every watch, or says this of it.",
+      "description": "Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow\nthat any more. A new run of the core goes on with every watch, or says this of it.",
       "properties": {
-        "agent": {
-          "$ref": "#/$defs/AgentId"
-        },
         "happened": {
           "anyOf": [
             {
@@ -49566,10 +50125,13 @@
         },
         "title": {
           "$ref": "#/$defs/Line"
+        },
+        "what": {
+          "$ref": "#/$defs/Watched"
         }
       },
       "required": [
-        "agent",
+        "what",
         "title"
       ],
       "type": "object"
@@ -49591,21 +50153,50 @@
     },
     "WatchRow": {
       "properties": {
-        "agent": {
-          "$ref": "#/$defs/AgentId"
-        },
         "on": {
           "items": {
             "$ref": "#/$defs/WatchedFor"
           },
           "type": "array"
+        },
+        "what": {
+          "$ref": "#/$defs/Watched"
         }
       },
       "required": [
-        "agent",
+        "what",
         "on"
       ],
       "type": "object"
+    },
+    "Watched": {
+      "description": "An agent, or a tab in which there is none.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentId"
+            }
+          },
+          "required": [
+            "agent"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "$ref": "#/$defs/TabId"
+            }
+          },
+          "required": [
+            "tab"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "WatchedFor": {
       "description": "What an agent is watched for.",
@@ -50164,10 +50755,28 @@
         "$ref": "#/$defs/Done"
       }
     },
+    "action_item.list": {
+      "about": "List the questions you left: open, answered and withdrawn.",
+      "arguments": {
+        "$ref": "#/$defs/ActionItemList"
+      },
+      "reply": {
+        "$ref": "#/$defs/ActionItemListReply"
+      }
+    },
     "action_item.set": {
-      "about": "Leave the user questions without waiting for them.",
+      "about": "Leave the user a question and go on, or change one that you left.",
       "arguments": {
         "$ref": "#/$defs/ActionItemSet"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "action_item.withdraw": {
+      "about": "Take back a question you left.",
+      "arguments": {
+        "$ref": "#/$defs/ActionItemWithdraw"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -50264,7 +50873,7 @@
       }
     },
     "agent.inbox": {
-      "about": "Read the messages sent to you.",
+      "about": "Read the messages sent to you. One that you read whole counts as read.",
       "arguments": {
         "$ref": "#/$defs/AgentInbox"
       },
@@ -50282,7 +50891,7 @@
       }
     },
     "agent.list": {
-      "about": "List the agents you can reach.",
+      "about": "List the agents you can reach, and what you watch.",
       "arguments": {
         "$ref": "#/$defs/AgentList"
       },
@@ -50444,7 +51053,7 @@
       }
     },
     "agent.resume": {
-      "about": "Go on with an old conversation.",
+      "about": "Go on with an agent that has ended, or with an old conversation.",
       "arguments": {
         "$ref": "#/$defs/AgentResume"
       },
@@ -50534,7 +51143,7 @@
       }
     },
     "agent.unwatch": {
-      "about": "Stop watching an agent, or all of them.",
+      "about": "Stop watching an agent or a tab, or all of them.",
       "arguments": {
         "$ref": "#/$defs/AgentUnwatch"
       },
@@ -50543,7 +51152,7 @@
       }
     },
     "agent.watch": {
-      "about": "Be told once when another agent finishes, needs the user or ends.",
+      "about": "Be told once when another agent finishes, needs the user or ends, or when the program of a tab ends.",
       "arguments": {
         "$ref": "#/$defs/AgentWatch"
       },
@@ -53400,7 +54009,7 @@
         "app.events",
         "app.restart"
       ],
-      "say": "See what it said last with {0}, or start it again with {1}.",
+      "say": "See what it said last with {0}. If that is no help, start it again with {1}.",
       "then": "change"
     },
     "bad_arguments": {
@@ -53451,7 +54060,7 @@
         "doc.keep",
         "doc.reload"
       ],
-      "say": "Compare with {0}, then keep yours with {1} or take the file's with {2}.",
+      "say": "Compare with {0}. Then keep yours with {1}, or take the file's with {2}.",
       "then": "change"
     },
     "core_outdated": {
@@ -53553,7 +54162,7 @@
       "commands": [
         "machine.update"
       ],
-      "say": "Ask the user to update Deckhand there: {0}.",
+      "say": "Update Deckhand there with {0}.",
       "then": "ask_user"
     },
     "missing_tools": {
@@ -53588,6 +54197,13 @@
         "browser.navigate"
       ],
       "say": "Load a page in the tab first: {0}.",
+      "then": "change"
+    },
+    "no_result": {
+      "commands": [
+        "agent.status"
+      ],
+      "say": "See how far it got with {0}. Send it what is missing, or start it again.",
       "then": "change"
     },
     "no_room": {
@@ -53648,7 +54264,7 @@
       "commands": [
         "agent.install"
       ],
-      "say": "Ask the user to install it: {0}.",
+      "say": "Install it with {0}.",
       "then": "ask_user"
     },
     "not_now": {
@@ -53703,6 +54319,11 @@
       "commands": [],
       "say": "Agents can't use this kind of page.",
       "then": "stop"
+    },
+    "program_failed": {
+      "commands": [],
+      "say": "Read the last lines it printed, and put right what they say.",
+      "then": "change"
     },
     "project_choice_gone": {
       "commands": [],
@@ -53762,6 +54383,18 @@
       "commands": [],
       "say": "Read it again, and decide on what is there now.",
       "then": "change"
+    },
+    "still_running": {
+      "commands": [
+        "agent.send"
+      ],
+      "say": "It still runs, so just write to it: {0}.",
+      "then": "change"
+    },
+    "stopped": {
+      "commands": [],
+      "say": "The user pressed Stop on this page. Leave the tab alone, and ask them before you go on in it.",
+      "then": "ask_user"
     },
     "switched_off": {
       "commands": [],
@@ -53840,7 +54473,7 @@
     },
     "user_has_control": {
       "commands": [],
-      "say": "Wait until the user hands the tab back.",
+      "say": "Every call on this tab is refused until the user hands it back. Ask them before you go on.",
       "then": "ask_user"
     },
     "user_only": {

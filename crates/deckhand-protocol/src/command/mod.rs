@@ -408,7 +408,7 @@ commands! {
     // Agents
     #[doc = "Start an agent: a child of yours, a tab, or a session of its own."]
     "agent.start" AgentStart -> AgentStarted;
-    #[doc = "Go on with an old conversation."]
+    #[doc = "Go on with an agent that has ended, or with an old conversation."]
     "agent.resume" AgentResume -> AgentStarted;
     #[doc = "End an agent."]
     "agent.stop" AgentStop -> Done;
@@ -426,13 +426,13 @@ commands! {
     "agent.reply" AgentReply -> Done;
     #[doc = "Show what an agent is doing, and its result once it is done."]
     "agent.status" AgentStatus -> AgentStatusReply;
-    #[doc = "List the agents you can reach."]
+    #[doc = "List the agents you can reach, and what you watch."]
     "agent.list" AgentList -> AgentListReply;
-    #[doc = "Be told once when another agent finishes, needs the user or ends."]
+    #[doc = "Be told once when another agent finishes, needs the user or ends, or when the program of a tab ends."]
     "agent.watch" AgentWatch -> WatchReply;
-    #[doc = "Stop watching an agent, or all of them."]
+    #[doc = "Stop watching an agent or a tab, or all of them."]
     "agent.unwatch" AgentUnwatch -> WatchReply;
-    #[doc = "Read the messages sent to you."]
+    #[doc = "Read the messages sent to you. One that you read whole counts as read."]
     "agent.inbox" AgentInbox -> AgentInboxReply;
     #[doc = "Let a message through that waits for the user."]
     "agent.mail_approve" AgentMailApprove -> Done;
@@ -486,8 +486,12 @@ commands! {
     "panel.remove" PanelRemove -> Done;
     #[doc = "Use an action of a panel's row."]
     "panel.action" PanelAction -> PanelActionReply;
-    #[doc = "Leave the user questions without waiting for them."]
+    #[doc = "Leave the user a question and go on, or change one that you left."]
     "action_item.set" ActionItemSet -> Done;
+    #[doc = "Take back a question you left."]
+    "action_item.withdraw" ActionItemWithdraw -> Done;
+    #[doc = "List the questions you left: open, answered and withdrawn."]
+    "action_item.list" ActionItemList -> ActionItemListReply;
     #[doc = "Answer a question an agent left."]
     "action_item.answer" ActionItemAnswer -> Done;
 

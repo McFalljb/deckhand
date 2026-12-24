@@ -15,6 +15,7 @@ use deckhand_files::{
     read::Stamp,
     save::{Saved, Why},
 };
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     agent::Confinement,
     caller::AgentRole,
@@ -25,7 +26,7 @@ use deckhand_protocol::{
     frame::Channel,
     hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::{AgentId, ClientId, ProjectId},
-    message::{Answer, FromCore, Received, ViewSubscribe, read_core},
+    message::{Answer, CallWhat, FromCore, Received, ViewSubscribe, read_core},
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
@@ -56,21 +57,68 @@ pub const WINDOW: &str = "the window's token";
 
 type Table = BTreeMap<(String, String), String>;
 
-/// Something that left, and what the store and the drive had at that moment.
+/// What the world saw of the core, in the order in which it happened. Whoever judges the core goes by this, and by nothing
+/// that the core says of itself.
+#[derive(Debug)]
+pub enum Saw {
+    Left(Box<Left>),
+    /// A commit, and whether it was stored.
+    Commit(Vec<Change>, bool),
+    /// What is said to a client. (Not its views: whoever reads them sees whether they are right.)
+    Said(LinkId, Box<CoreMessage>),
+}
+/// A job, a call or a start, and what the store and the drive had when it left.
 #[derive(Debug)]
 pub struct Left {
-    /// The job as it prints, the call without its number, or `Spawn` and the key.
-    pub what: String,
-    /// A call's number.
-    pub call: Option<u64>,
+    pub what: What,
+    pub at: At,
     /// When, in milliseconds.
-    pub at: u64,
+    pub when: u64,
     /// What the core takes it for.
     pub effect: Effect,
     /// The drive had all that the store had.
     pub is_on_drive: bool,
     /// The requests that the store said were running.
     pub running: BTreeSet<RequestId>,
+}
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "one at a time")]
+pub enum What {
+    /// This file is saved.
+    Save(String),
+    Call(CallWhat),
+    /// The session holder starts a program with these arguments.
+    Start(Vec<String>),
+    /// Any other job: its type and what is in it, as they print.
+    Job(String),
+}
+impl What {
+    pub fn of(job: &dyn Job) -> Self {
+        job.as_any().downcast_ref::<Save>().map_or_else(|| Self::Job(format!("{job:?}")), |save| Self::Save(save.to.path().display().to_string()))
+    }
+}
+/// Who has it until it is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum At {
+    Worker(Slot),
+    /// By the call's number.
+    Client(u64),
+    Holder(ChildKey),
+}
+/// All that the core does, for whoever judges it.
+#[derive(Default)]
+pub struct Seen {
+    pub saw: Vec<Saw>,
+    /// The same and everything else that leaves it, byte for byte: two runs with the same steps have the same.
+    pub all: Vec<u8>,
+}
+impl Seen {
+    fn add(&mut self, what: std::fmt::Arguments<'_>, bytes: &[u8]) {
+        self.all.extend(what.to_string().into_bytes());
+        self.all.push(b' ');
+        self.all.extend(bytes);
+        self.all.push(b'\n');
+    }
 }
 
 #[derive(Default)]
@@ -108,8 +156,8 @@ pub struct World {
     pub happened: Vec<String>,
     /// Everything that left the core, in its order.
     pub trail: Vec<String>,
-    /// The jobs, calls and starts among it. Whoever judges the core goes by this, and not by what the core says of itself.
-    pub left: Vec<Left>,
+    /// The same whole, if somebody wants it.
+    pub seen: Option<Seen>,
     /// Of what leaves next.
     effect: Option<Effect>,
     /// The core is killed once so many more things have left it, in the middle of a turn or between two. What it does after
@@ -144,11 +192,19 @@ impl World {
         self.lives = self.lives.map(|more| more.saturating_sub(1));
         !self.is_dead
     }
-    fn leaves(&mut self, what: String, call: Option<u64>) {
+    /// For `seen`.
+    fn adds(&mut self, what: std::fmt::Arguments<'_>, bytes: &[u8]) {
+        self.seen.iter_mut().for_each(|seen| seen.add(what, bytes));
+    }
+    fn leaves(&mut self, what: impl FnOnce() -> What, at: At) {
+        let effect = self.effect.take().unwrap_or(Effect::Looks);
+        if self.seen.is_none() {
+            return;
+        }
         let requests = self.store.iter().filter(|((table, _), row)| table == "requests" && row.contains(r#""end":"Running""#));
         let running = requests.map(|((_, key), _)| serde_json::from_str(key).expect("a request's id")).collect();
-        let effect = self.effect.take().unwrap_or(Effect::Looks);
-        self.left.push(Left { what, call, at: self.now, effect, is_on_drive: self.store == self.on_drive, running });
+        let left = Left { what: what(), at, when: self.now, effect, is_on_drive: self.store == self.on_drive, running };
+        self.seen.as_mut().expect("just looked").saw.push(Saw::Left(Box::new(left)));
     }
     fn link(&mut self, link: LinkId) -> &mut Outbox {
         let small = self.small;
@@ -185,8 +241,13 @@ impl Storage for There {
         if !world.is_done("commit") {
             return Ok(world.revision);
         }
-        if let Some(why) = &world.trouble {
-            return Err(why.clone());
+        let trouble = world.trouble.clone();
+        if let Some(seen) = &mut world.seen {
+            seen.add(format_args!("commit {lasts:?} {} {changes:?}", trouble.is_none()), &[]);
+            seen.saw.push(Saw::Commit(changes.into(), trouble.is_none()));
+        }
+        if let Some(why) = trouble {
+            return Err(why);
         }
         for change in changes {
             let at = (change.table.into(), change.key.clone());
@@ -217,11 +278,17 @@ impl There {
         let text = String::from_utf8(message.to_vec()).expect("JSON");
         assert!(!world.elsewhere.contains(&to) || !FOLDERS.iter().any(|folder| text.contains(folder)), "somebody elsewhere is told a folder: {text}");
         world.said.extend(message);
+        world.adds(format_args!("to {}", to.0), message);
+        let bytes = message;
         let message = serde_json::from_str::<serde_json::Value>(&text).unwrap();
         let what = message["type"].as_str().unwrap();
         world.trail.push(format!("{what} {}", to.0));
-        if what == "call" {
-            world.leaves(message["what"].to_string(), message["call"].as_u64());
+        if world.seen.is_some() && !what.starts_with("view.") {
+            let Ok(FromCore::Message(message)) = read_core(bytes) else { panic!("not a message: {text}") };
+            if let CoreMessage::Call(call) = &message {
+                world.leaves(|| What::Call(call.what.clone()), At::Client(call.call.get()));
+            }
+            world.seen.as_mut().expect("just looked").saw.push(Saw::Said(to, Box::new(message)));
         }
         true
     }
@@ -243,7 +310,9 @@ impl MessageBus for There {
         if !self.sends(to, &message) {
             return Sent::Yes;
         }
-        self.0.borrow_mut().link(to).view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes)))
+        let mut world = self.0.borrow_mut();
+        beside.iter().for_each(|(channel, bytes)| world.adds(format_args!("beside {}", channel.get()), bytes));
+        world.link(to).view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes)))
     }
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         let mut world = self.0.borrow_mut();
@@ -251,10 +320,13 @@ impl MessageBus for There {
             return Sent::Yes;
         }
         world.said.extend(&*bytes);
+        world.adds(format_args!("stream {} {}", to.0, channel.get()), &bytes);
         world.link(to).send(Sending::Stream(channel, bytes))
     }
     fn no_views(&mut self, to: LinkId) {
-        self.0.borrow_mut().link(to).no_views();
+        let mut world = self.0.borrow_mut();
+        world.adds(format_args!("no views {}", to.0), &[]);
+        world.link(to).no_views();
     }
     fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
         assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))), "a link ends without a reason");
@@ -263,6 +335,7 @@ impl MessageBus for There {
             return;
         }
         world.dropped.insert(link);
+        world.adds(format_args!("end of {}", link.0), &last);
         world.link(link).ends(last);
     }
 }
@@ -274,11 +347,14 @@ impl Process for There {
         }
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         world.trail.push(format!("start {job:?}"));
-        world.leaves(format!("{job:?}"), None);
+        world.adds(format_args!("start {slot:?} {job:?}"), &[]);
+        world.leaves(|| What::of(&*job), At::Worker(slot));
         assert!(world.jobs.insert(slot, job).is_none(), "two jobs in one place");
     }
     fn cancel(&mut self, slot: Slot) {
-        self.0.borrow_mut().cancelled.insert(slot);
+        let mut world = self.0.borrow_mut();
+        world.adds(format_args!("cancel {slot:?}"), &[]);
+        world.cancelled.insert(slot);
     }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
@@ -288,6 +364,7 @@ impl Process for There {
         let mut world = self.0.borrow_mut();
         if world.is_done("mark") {
             world.marked = mark.revision;
+            world.adds(format_args!("mark {mark:?}"), &[]);
         }
     }
 }
@@ -299,8 +376,9 @@ impl Holder for There {
         }
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything that follows from it");
         world.trail.push("holder".into());
+        world.adds(format_args!("holder"), &frame);
         match holder::starts(&frame) {
-            Some((_, launch)) => world.leaves(format!("Spawn({})", launch.argv.last().expect("a program")), None),
+            Some((child, launch)) => world.leaves(|| What::Start(launch.argv), At::Holder(child)),
             None => world.effect = None,
         }
         world.holder.told(frame);
@@ -312,10 +390,14 @@ impl Holder for There {
 impl Log for There {
     fn note(&mut self, line: &str) {
         assert!(!FOLDERS.iter().any(|folder| line.contains(folder)), "the log has a folder in it: {line}");
-        self.0.borrow_mut().notes.push(line.into());
+        let mut world = self.0.borrow_mut();
+        world.adds(format_args!("note"), line.as_bytes());
+        world.notes.push(line.into());
     }
     fn happened(&mut self, line: &[u8]) {
-        self.0.borrow_mut().happened.push(String::from_utf8(line.into()).expect("JSON"));
+        let mut world = self.0.borrow_mut();
+        world.adds(format_args!("happened"), line);
+        world.happened.push(String::from_utf8(line.into()).expect("JSON"));
     }
     fn leaves(&mut self, effect: Effect, of: Option<RequestId>) {
         let mut world = self.0.borrow_mut();
@@ -390,6 +472,8 @@ pub struct Desk {
     pub turns: u64,
     /// How often a slow reader had room again, and was shown everything anew.
     pub shown_anew: u64,
+    /// How many cores there were.
+    cores: u64,
     links: u64,
     pub(super) setup: Setup,
 }
@@ -411,6 +495,9 @@ pub struct Someone {
     pub watches: Vec<ViewName>,
     /// Whether this link has brought them once.
     pub has_views: bool,
+    /// The last view that came, and the last that an answer spoke of, each with the core that it was of.
+    at: Option<(u64, ViewRev)>,
+    needs: Option<(u64, ViewRev)>,
     /// Answers that it has and doesn't show yet: the view that they speak of is still to come.
     held: Vec<(ViewRev, CoreMessage)>,
 }
@@ -495,7 +582,7 @@ impl Desk {
     }
     pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
-        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), turns: 0, shown_anew: 0, links: 0, setup }
+        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -525,6 +612,7 @@ impl Desk {
             }
         }
         self.inbox = Inbox::default();
+        self.cores += 1;
         self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
     }
@@ -712,7 +800,7 @@ impl Desk {
         let link = self.connects(&peer);
         let run = 0x1000 + link.0;
         let welcome = self.is_let_in(link, &kind, ClientRun { id: ClientId(run), received: Count::default() })?;
-        Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false, held: vec![] })
+        Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false, at: None, needs: None, held: vec![] })
     }
     /// The same client on a new link, with the answers that it has.
     pub fn comes_back(&mut self, client: &mut Someone) {
@@ -831,43 +919,56 @@ impl Desk {
     pub fn hears(&mut self, client: &mut Someone) -> Vec<CoreMessage> {
         self.hears_until(client, |_| false)
     }
-    /// The same, and it reads no further than this message.
+    /// The same, and it reads no further than this message, whatever that is.
+    ///
+    /// Each view is newer than the one before, and no answer speaks of an older one than the last: for every client, over all
+    /// its links, for as long as it is the same core.
     pub fn hears_until(&mut self, client: &mut Someone, last: impl Fn(&CoreMessage) -> bool) -> Vec<CoreMessage> {
         let mut others = vec![];
         while let Some(message) = self.next(client.link) {
-            match &message {
-                CoreMessage::ViewDelta(delta) => client.views.delta(delta.clone()).expect("each change follows the one before"),
+            let is_last = last(&message);
+            let views = client.has_views;
+            match message {
+                CoreMessage::ViewDelta(delta) => {
+                    self.is_newer(client, delta.at);
+                    client.views.delta(delta).expect("each change follows the one before");
+                }
                 CoreMessage::ViewFull(full) => {
-                    client.views.full(full.clone());
+                    self.is_newer(client, full.at);
+                    client.views.full(full);
                     client.has_views = true;
                 }
                 CoreMessage::ViewLarge(large) => {
+                    self.is_newer(client, large.at);
                     let bytes = self.bytes(client.link, &large.views);
                     client.views.large(large.at, &bytes).unwrap();
                     client.has_views = true;
                 }
                 CoreMessage::Result(ResultMessage { needs, serial, .. }) | CoreMessage::Finished(Finished { needs, serial, .. }) => {
                     assert_eq!(serial.get(), client.serial.get() + 1, "an answer is missing, or came twice: {message:?}");
-                    client.serial = *serial;
-                    let has_it = client.watches.is_empty() || client.views.covers(*needs);
+                    client.serial = serial;
+                    let before = client.needs.replace((self.cores, needs));
+                    assert!(before.is_none_or(|(core, before)| core != self.cores || before <= needs), "an answer speaks of an older view than the last: {before:?}, and then {message:?}");
+                    let has_it = client.watches.is_empty() || client.views.covers(needs);
                     assert!(has_it || !client.has_views, "it came before its view: {message:?}");
-                    if has_it {
-                        others.push(message)
-                    } else {
-                        client.held.push((*needs, message))
-                    }
-                    continue;
+                    if has_it { others.push(message) } else { client.held.push((needs, message)) }
                 }
-                _ => others.push(message),
+                other => others.push(other),
             }
-            if others.last().is_some_and(&last) {
+            // (the first whole view of a link shows all that there is, whatever its number)
+            let is_first = client.has_views && !views;
+            let views = &client.views;
+            others.extend(client.held.extract_if(.., |(needs, _)| is_first || views.covers(*needs)).map(|(_, message)| message));
+            if is_last {
                 return others;
             }
-            let views = &client.views;
-            others.extend(client.held.extract_if(.., |(needs, _)| views.covers(*needs)).map(|(_, message)| message));
         }
         assert!(client.held.is_empty() || self.there.0.borrow().is_dead, "the views of an answer never came: {:?}", client.held);
         others
+    }
+    fn is_newer(&self, client: &mut Someone, at: ViewRev) {
+        let before = client.at.replace((self.cores, at));
+        assert!(before.is_none_or(|(core, before)| core != self.cores || before < at), "a view goes back: {before:?}, and then {at:?}");
     }
     /// All that is still on its way over a link that the core has done with. It is shown nothing any more, so an answer among it
     /// may speak of a view that never comes.

@@ -27,7 +27,11 @@ use std::{
     sync::Arc,
 };
 
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{
+    Moment,
+    frame::{Broken as Unframed, Frame},
+    message::{Code, Fault, ToCore},
+};
 use deckhand_protocol::{
     caller::Caller,
     command::Command,
@@ -68,7 +72,7 @@ use command::{AnyCommand, Told};
 use cx::{AnyStep, Begun, Came, Decided, Turn};
 use events::{About, Events};
 use gate::Whose;
-use io::{Effect, Found, Lasts, Mark, Peer, Pool, Sent};
+use io::{Effect, Found, FromHolder, Lasts, Mark, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
 use links::{Client, Clients, Link};
 use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, half_done};
@@ -264,7 +268,26 @@ impl Core {
                 self.start_jobs(slot.pool);
                 Ok(())
             }
+            Event::Holder(said) => self.holder_said(said),
             Event::Deadline => self.deadline(),
+        }
+    }
+    /// What the holder says has happened, whatever the disk says.
+    fn holder_said(&mut self, said: FromHolder) -> Ran {
+        let frame = match said {
+            FromHolder::Attached(it) => return self.news(None, |cx| terminal::attached(cx, it)),
+            FromHolder::Room => return self.news(None, terminal::holder_has_room),
+            FromHolder::Gone => return self.news(None, terminal::holder_gone),
+            FromHolder::Said(frame) => frame,
+        };
+        let read = Frame::parse(&frame, false).map_err(|Unframed| Fault(Code::Message, "not a frame")).and_then(|frame| ToCore::read(&frame));
+        match read {
+            Ok(said) => self.news(None, |cx| terminal::holder_said(cx, said)),
+            // (it costs that frame, and nothing else)
+            Err(Fault(_, why)) => {
+                self.io.note(&format!("the session holder said something that can't be read: {why}"));
+                Ok(())
+            }
         }
     }
 
@@ -661,6 +684,12 @@ impl Core {
                 }
                 Ok(Told::Later) => self.not_yet(id),
             }
+        }
+        for word in turn.to_holder {
+            if word.effect > Effect::Looks {
+                self.io.leaves(word.effect, of);
+            }
+            self.io.tell_holder(word.frame);
         }
         turn.streams.into_iter().for_each(|stream| self.stream(stream));
         turn.decided.into_iter().for_each(|it| self.decided(it));

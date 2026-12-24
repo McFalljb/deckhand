@@ -57,6 +57,9 @@ impl Probe {
     pub fn unset(&mut self, key: &str) {
         self.rows.remove(&key.into());
     }
+    pub fn forget(&mut self, key: &str) {
+        self.live.remove(&key.into());
+    }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)
     }
@@ -72,8 +75,13 @@ impl Domain for Probe {
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
-        if let AnyNews::Links(news) = news {
-            cx.model.probe.live.insert("links".into(), format!("{news:?}"));
+        match news {
+            AnyNews::Links(news) => drop(cx.model.probe.live.insert("links".into(), format!("{news:?}"))),
+            AnyNews::Terminals(news) => {
+                let before = cx.model.probe.live("holder").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
+            }
+            _ => {}
         }
     }
 }

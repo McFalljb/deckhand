@@ -1,27 +1,99 @@
 //! Terminal emulators and the core's side of the holder's children.
 
-use deckhand_holder_wire::ChildKey;
+use deckhand_holder_wire::{
+    ChildKey, Instance,
+    attach::Attached,
+    message::{Code, ToCore},
+    record::{ChildRecord, Process, Step},
+};
 use deckhand_protocol::{
     activity::Exit,
     message::{Facts, Panes, TerminalAttach, TerminalDetach},
 };
 
 use crate::{
-    engine::{Cx, LinkId, command::stubs},
+    engine::{Cx, LinkId, command::stubs, io::ProcessId},
     model::{Domain, rows::state},
 };
 
 state! {
     pub struct Terminals {
+        /// The holder that there is a link to.
+        holder: Live<(), Instance>,
         children: Live<ChildKey, Child>,
     }
 }
 #[derive(Debug, Clone)]
 pub enum News {
-    /// Its program has ended, and so has its output.
-    Exited { child: ChildKey, exit: Exit },
+    /// There is a link to this holder, and these are all the children that it has.
+    Attached { holder: Instance, children: Vec<(ChildKey, Fate)> },
+    /// The link is gone. The children may live on.
+    HolderGone,
+    /// It can be told something large again.
+    HolderHasRoom,
+    /// How the start of a child stands.
+    Started { child: ChildKey, fate: Fate },
+    /// The holder doesn't do something that it was asked for this child.
+    Refused { child: ChildKey, code: Code },
+    /// Its program has ended, and so has its output. Without an `exit` nobody knows how.
+    Exited { child: ChildKey, exit: Option<Exit> },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// Nobody knows yet whether it runs.
+    Starting,
+    /// It runs, or did.
+    Ran(ProcessId),
+    /// It is certain that it never ran. `errno`: the system's reason.
+    Failed { step: Step, errno: i32 },
 }
 impl Domain for Terminals {}
+
+// ---- the session holder. What a child prints, and how it stands with its input, is W2-E's to add.
+
+pub fn attached(cx: &mut Cx<'_>, it: Attached) {
+    cx.model.terminal.holder.insert((), it.instance);
+    let children = it.children.iter().map(|(key, _, record)| (*key, fate(record))).collect();
+    cx.tell(News::Attached { holder: it.instance, children });
+    for (key, _, record) in &it.children {
+        tell_end(cx, *key, record);
+    }
+}
+pub fn holder_gone(cx: &mut Cx<'_>) {
+    cx.model.terminal.holder.remove(&());
+    cx.tell(News::HolderGone);
+}
+pub fn holder_has_room(cx: &mut Cx<'_>) {
+    cx.tell(News::HolderHasRoom);
+}
+pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
+    match said {
+        ToCore::Child { key, record, .. } => {
+            cx.tell(News::Started { child: key, fate: fate(&record) });
+            tell_end(cx, key, &record);
+        }
+        // (also of one that it was asked something else about: whoever waits for its start knows)
+        ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
+        _ => {}
+    }
+}
+fn fate(record: &ChildRecord) -> Fate {
+    match record.process {
+        Process::Starting => Fate::Starting,
+        Process::Failed { step, errno } => Fate::Failed { step, errno },
+        Process::Running | Process::Ended { .. } => {
+            let program = record.program.expect("one that ran has its process: `ChildRecord::check`");
+            Fate::Ran(ProcessId { pid: program.pid.unsigned_abs(), started: program.born })
+        }
+    }
+}
+/// (All that it printed comes first: that is W2-E's.)
+fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
+    if let Process::Ended { code, signal, .. } = record.process {
+        let exit = code.map(Exit::Code).or(signal.map(Exit::Signal));
+        cx.tell(News::Exited { child, exit });
+    }
+}
 
 /// How large each pane is on a client's screen.
 pub fn panes(_: &mut Cx<'_>, _: LinkId, _: Panes) {}
@@ -66,5 +138,5 @@ stubs! {
 #[cfg(test)]
 pub(crate) fn exited(cx: &mut Cx<'_>, child: ChildKey, exit: Exit) {
     cx.model.terminal.children.remove(&child);
-    cx.tell(News::Exited { child, exit });
+    cx.tell(News::Exited { child, exit: Some(exit) });
 }

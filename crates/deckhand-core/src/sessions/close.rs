@@ -114,9 +114,9 @@ impl Step for Saved {
 #[derive(Debug, Clone, PartialEq)]
 struct Stopped(Closing);
 impl Step for Stopped {
-    type Came = Exit;
+    type Came = Option<Exit>;
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Exit, Refusal>) -> Outcome<Done> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Option<Exit>, Refusal>) -> Outcome<Done> {
         came?;
         self.0.go(cx)
     }
@@ -150,7 +150,7 @@ impl Closing {
     }
 }
 
-pub(super) fn program_ended(cx: &mut Cx<'_>, tab: TabId, exit: &Exit) {
+pub(super) fn program_ended(cx: &mut Cx<'_>, tab: TabId, exit: &Option<Exit>) {
     cx.end(exit, |step: &Stopped| step.0.tab == tab);
 }
 pub(super) fn text_saved(cx: &mut Cx<'_>, doc: DocId, how: Result<(), Refusal>) {

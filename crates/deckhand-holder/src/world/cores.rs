@@ -1,8 +1,10 @@
 //! The core started again. Which one, whether it is ours, and how: not as a child of the holder's, which outlives it.
 
 use std::ffi::CString;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -22,6 +24,14 @@ fn installed(data_dir: &str, which: &str) -> PathBuf {
     [data_dir, "v2/core", which, PLACE].iter().collect()
 }
 
+/// What a small file says. Whatever else is there says nothing: a named pipe would keep the holder waiting.
+fn mark(path: &Path) -> Option<String> {
+    let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    let mut text = String::new();
+    file.metadata().ok()?.is_file().then(|| file.take(4096).read_to_string(&mut text))?.ok()?;
+    Some(text)
+}
+
 pub(super) fn has_previous(data_dir: &str) -> bool {
     installed(data_dir, "previous").is_file()
 }
@@ -31,7 +41,7 @@ pub(super) fn has_previous(data_dir: &str) -> bool {
 fn chosen(data_dir: &str, named: &str) -> PathBuf {
     let core = Path::new(data_dir).join("v2/core");
     let present = std::fs::read_link(core.join("current")).ok();
-    let given_up = std::fs::read_to_string(core.join("use-previous")).ok();
+    let given_up = mark(&core.join("use-previous"));
     let asked = present.is_some() && given_up.map(|name| PathBuf::from(name.trim())) == present;
     let (previous, present) = (installed(data_dir, "previous"), installed(data_dir, "current"));
     if asked && previous.is_file() {
@@ -155,5 +165,21 @@ mod tests {
         assert_eq!(chosen(folder, ""), core.join("previous").join(PLACE));
         std::fs::write(core.join("use-previous"), "1.5").unwrap();
         assert_eq!(chosen(folder, ""), core.join("current").join(PLACE), "that was said of another one");
+    }
+
+    /// A named pipe waits for somebody who writes, and the holder waits for nobody.
+    #[test]
+    fn a_mark_that_is_no_file_says_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let core = data.path().join("v2/core");
+        std::fs::create_dir_all(&core).unwrap();
+        symlink("2.0", core.join("current")).unwrap();
+        let mark = core.join("use-previous");
+        rustix::fs::mknodat(rustix::fs::CWD, &mark, rustix::fs::FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        let (says, hears) = std::sync::mpsc::channel();
+        let folder = data.path().to_str().unwrap().to_owned();
+        std::thread::spawn(move || says.send(chosen(&folder, "/named/deckhand-core-serve")));
+        let chosen = hears.recv_timeout(std::time::Duration::from_secs(5)).expect("it waits for the pipe");
+        assert_eq!(chosen, Path::new("/named/deckhand-core-serve"));
     }
 }

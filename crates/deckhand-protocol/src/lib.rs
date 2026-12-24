@@ -5,6 +5,7 @@
 //! | how bytes become messages, and large things travel | [`frame`], [`json`], [`number`], [`limits`], [`stream`] |
 //! | the first message and its answer | [`hello`], [`version`] |
 //! | every message after it | [`message`] |
+//! | the lines of an app tab's program, which has a protocol of its own | [`bridge`] |
 //! | every command, with its arguments and reply | [`command`], [`which`] |
 //! | why something is refused, and what to do then | [`error`] |
 //! | what a client is shown | [`view`], [`table`] |
@@ -22,6 +23,7 @@
 pub mod activity;
 pub mod agent;
 pub mod authority;
+pub mod bridge;
 pub mod caller;
 pub mod catalogue;
 pub mod command;

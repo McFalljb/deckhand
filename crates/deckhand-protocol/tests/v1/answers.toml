@@ -1370,10 +1370,10 @@ is = "view.tabs"
 [program_status]
 is = "view.tabs"
 [app_socket]
-is = "Client"
-args.tab_id = "gone: link"
-args.op = "gone: §3.2: a link that begins or ends is no command"
-args.line = "app.call: method"
+is = "ToApp"
+args.tab_id = "tab"
+args.op = "gone: §3.15: `app.starts` asks for the token, `app.line` sends, and the token ends with its program"
+args.line = "line"
 [app_update]
 is = "TabNews"
 args.status = "state"

@@ -20,10 +20,11 @@ use crate::{
     hello::{FirstMessage, read_hello},
     id::{DocId, HasIds, MachineId, StoreEpoch, TabId, addressed_to, told_by},
     json::{self, Json, Typed},
-    limits::{APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
-    message::{ClientMessage, CoreMessage, Event, Final, FromCore, Waits, WithReply, read_client, read_core, write},
+    limits::{APP_LINE_BYTES_MAX, APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
+    message::{AppEnv, ClientMessage, CoreMessage, Event, Final, FromCore, Waits, WithReply, read_client, read_core, write},
     number::Count,
     sample::{Sample, Source},
+    text::Secret,
     view::{AtlasView, AttentionView, HarnessChoice, JobsView, Mark, ProjectRow, SessionRow, SettingsView, StatusView, TabRow, ToolsView, UsageView},
 };
 
@@ -219,13 +220,13 @@ fn a_bad_message_says_who_waits() {
     for args in ["[]", "1", &deep, &keys, &long] {
         assert_eq!(waits(&command(args)), Waits::Request(id.parse().unwrap()), "{}", &args[..args.len().min(20)]);
     }
-    for kind in ["command", "agent_command", "view.subscribe", "events.subscribe", "terminal.attach", "ping"] {
+    for kind in ["command", "agent_command", "view.subscribe", "events.subscribe", "terminal.attach", "app.starts", "ping"] {
         assert_eq!(waits(&format!(r#"{{"type":"{kind}","n":{deep}}}"#)), Waits::Somebody, "{kind}");
     }
     assert_eq!([waits("no JSON"), waits(""), waits("{}"), waits(r#"{"type":7}"#), waits(r#"{"type":"hello"}"#)], [Waits::Somebody; 5]);
     // Whoever says hello waits for a welcome, and never for a request.
     assert_eq!(waits(&format!(r#"{{"type":"hello","id":"{id}"}}"#)), Waits::Somebody);
-    for kind in ["panes", "facts", "received", "news.seen", "tab.report", "answer", "terminal.detach", "of.a.later.build"] {
+    for kind in ["panes", "facts", "received", "news.seen", "tab.report", "app.line", "answer", "terminal.detach", "of.a.later.build"] {
         assert_eq!(waits(&format!(r#"{{"type":"{kind}","x":1}}"#)), Waits::Nobody, "{kind}");
     }
 }
@@ -244,7 +245,7 @@ fn the_limits_are_where_they_say() {
     assert_eq!(Frame::split(&header(FRAME_BYTES_MAX + 1), FRAME_BYTES_MAX), Err(BadFrame::TooLarge));
 
     let hello = |length: u32| {
-        let start = r#"{"type":"hello","protocol":{"speaks":2,"accepts":2},"client":{"kind":"app","token":"t"}}"#;
+        let start = r#"{"type":"hello","protocol":{"speaks":2,"accepts":2},"client":{"kind":"program","token":"t"}}"#;
         read_hello(format!("{start}{}", " ".repeat(length as usize - start.len())).as_bytes())
     };
     assert!(matches!(hello(HELLO_BYTES_MAX), FirstMessage::Hello { .. }));
@@ -304,6 +305,21 @@ fn what_an_app_is_told_isnt_touched() {
     }
     let lines: Json = serde_json::from_str("{\n  \"a\": \"x\\ny\"\r\n}").unwrap();
     assert_eq!(lines.text(), r#"{   "a": "x\ny"  }"#, "a message can be a line itself");
+}
+
+/// The window hosts the apps: what goes between them passes through the core, and isn't touched there either.
+#[test]
+fn a_line_of_an_apps_goes_through_as_it_is() {
+    let theirs = "{\"v\":1,\"type\":\"input\",\t\"n\":1e400, \"text\":\"é\\n\\\"\u{2028}\"}\r";
+    let message = |kind: &str, line: &str| write(&json!({ "type": kind, "tab": "tab_9", "line": line }));
+    let Ok(ClientMessage::AppLine(to)) = read_client(&message("app.line", theirs)) else { panic!() };
+    let Ok(FromCore::Message(CoreMessage::AppSaid(from))) = read_core(&message("app.said", theirs)) else { panic!() };
+    assert_eq!((to.line.as_str(), from.line.as_str()), (theirs, theirs));
+    for (line, fits) in [("x".repeat(APP_LINE_BYTES_MAX as usize), true), ("x".repeat(APP_LINE_BYTES_MAX as usize + 1), false), ("{}\n{}".into(), false), ("{}\n".into(), false)] {
+        assert_eq!((read_client(&message("app.line", &line)).is_ok(), read_core(&message("app.said", &line)).is_ok()), (fits, fits), "{line:.10}");
+    }
+    let env = AppEnv { tab: TabId::here(9), env: [("DECKHAND_TOKEN".into(), Secret::new("hunter2"))].into() };
+    assert!(!format!("{env:?}").contains("hunter2") && text(write(&CoreMessage::AppEnv(env))).contains("hunter2"), "it travels, and is never printed");
 }
 
 #[test]

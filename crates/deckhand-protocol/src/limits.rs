@@ -70,6 +70,9 @@ pub const SERVICE_TOML_BYTES_MAX: usize = 64 << 10;
 
 /// What `app.call` hands to an app. `AppCall::check`.
 pub const APP_PARAMS_BYTES_MAX: usize = 256 << 10;
+/// One line to an app's program or from it: the largest JSON of somebody else's, with room for what the protocol puts
+/// around it. A larger one is refused, and ends the link of an app that sends it. `text::AppLine`, `split_line`.
+pub const APP_LINE_BYTES_MAX: u32 = JSON_BYTES_MAX as u32 + 4096;
 
 /// Columns and rows of a terminal. Outside of these a size is refused. `Grid::check`.
 pub const GRID_MAX: u16 = 4096;

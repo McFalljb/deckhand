@@ -5,13 +5,13 @@ How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1�
 ## 1. Adding a domain
 What a lane does, in ten lines:
 
-1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). You edit only your folder.
+1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). An ordinary domain is two files: `<domain>/mod.rs`, and `stored/<table>.jsonl` for each table that is stored. Only whoever has something in a tab adds a line elsewhere: to `IN_TABS` in `tables.rs` (section 3).
 2. **State:** a table for each kind of thing, in `state!`. `Kept` is stored, `Live` ends with the core. `Loose` is for what can't be copied, like a terminal's screen: only what the world did changes it, never a request.
-3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. Add a line for each new `Kept` table to `stored/<table>.jsonl`.
+3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line.
 4. **A command:** take its name out of `stubs!` and write `Handle`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
 5. **`run` changes the model and answers.** It may refuse anywhere: the engine takes back what it did. What the user is told, but for `Refusal`s, is `Words` as soon as a path can be in it.
 6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`.
-7. **What nobody asked for:** `cx.begin(on::…, step)`, from `hear` or `due`; `Step::still` says whether it is still wanted when it gets its place. When you want to be woken, `next` says so, worked out from the state.
+7. **What nobody asked for:** `cx.begin(on::…, step)`, from `hear` or `due`. Its step is `Unasked`: `still` says whether it is wanted when it gets its place. For what somebody takes back, that has to be no. When you want to be woken, `next` says so, worked out from the state.
 8. **Others:** call the domains on your line; tell the ones above with `cx.tell(News::…)`; hear in `hear`, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
 9. **A view** is a function of `See`. A path is a `Place`, and only `See` turns one into something that can be sent. Where others make the view and you know a part of it, you have an `in_<view>` that fills in yours.
 10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder.
@@ -73,6 +73,28 @@ impl Closing {
 // in `hear`, when the terminal says that the program ended: everybody who waited for it goes on
 cx.end(exit, |step: &Stopped| step.0.tab == tab);
 ```
+**Slow, and by itself:** a worker's task, and what is due.
+```rust
+#[derive(Debug, PartialEq)]                                      // the same twice in the queue is one
+struct ReadNote(Place);
+impl Work for ReadNote {
+    type Made = Vec<u8>;                                         // what the step is given
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(10);           // once it has its place
+    fn work(self, outside: &mut dyn Outside) -> Result<Vec<u8>, Refusal> { outside.read(&self.0, 1 << 20) }
+}
+impl Domain for Jobs {
+    /// The first time that something is due, also if that is past. `Moment` only ever goes on: an hour of the day is worked
+    /// out from `now.wall`.
+    fn next(&self, now: Now) -> Option<Moment> { self.rows.iter().filter_map(|(_, job)| job.due(now)).min() }
+    /// Does what is due by `cx.now()`, in a unit of its own. Afterwards `next` says something later, or it is called again
+    /// only in 5 s.
+    fn due(cx: &mut Cx<'_>) { … cx.begin(on::work(ReadNote(place)), Began(job)) … }
+}
+```
+`Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
+
 **What isn't about the domain:** 5 lines for a domain with a view, 4 for each command, 7 for each wait. What can be forgotten doesn't build: a command without a handler, one that is about something and has no `about` (`cargo build` and the tests say so, `cargo check` doesn't), a reply of another type, `pending` without a wait.
 
 | `on::` | What comes | How long at most |
@@ -98,7 +120,7 @@ An event goes in: a link opened, said something, closed or has room again; a job
 | `Acts`: never twice | a click in a page, a prompt, a program | the same, and the drive has every commit so far |
 
 - **A request has one record,** whoever does its parts. A part (`on::command`) that changes or does something writes `running` under the request's own id, and only the request itself ends it.
-- **Everything is looked at again before it goes on:** `about`, the policy and `warns`, before each step after a wait, before a job that waited for its place, and for a part also those of its whole. What is gone or isn't allowed any more is refused. An open question goes with its thing, and with the rights of whoever asked.
+- **Everything is looked at again before it goes on:** `about`, the policy and `warns`, before each step after a wait, before a job that waited for its place, and for a part also those of its whole. What is gone or isn't allowed any more is refused. An open question goes with its thing, and with the rights of whoever asked: a token that is taken back ends its questions and what it has in the queue.
 - **A yes is to the target and to each loss, by value.** Something else to lose is a new question. If less would be lost by now, the yes still holds. Who asks for the same thing again takes the first one's place in the question, and the first ends as `cancelled`.
 - **Everything ends once.** What waits is in one list, and whatever comes first takes it out. A link that closes ends what was asked of it. A program that hangs up, like a command line that was killed, ends what it only waited for: a page, or a word. Its jobs go on, and so does its question to the user, whose yes still does the command. A job that isn't wanted any more is cancelled, and keeps its place until it has really ended.
 - **Too late, and it may have been done, is `interrupted`** and `unknown`, never `timeout`. What came in time is never called late.
@@ -109,11 +131,13 @@ An event goes in: a link opened, said something, closed or has room again; a job
 The list, and the four rules for two that seem to need each other, are in plan §3.1. Down goes a call, up goes news: a domain says what happened and doesn't know who listens. Those that have it on their line hear it in the same unit, after the handler, in the list's order. Some places need a word:
 
 - **A command that names a tab or a session** stands in `sessions` or above it.
-- **What closes asks upwards.** Something in a tab can belong to a domain above `sessions`: unsent comments, a job's run, a half filled form. `sessions::InTabs` has two functions: what would be lost, or why it can't be done as the user decided; and doing it, in the very unit in which the tab goes. `IN_TABS` in `tables.rs` names who has such things; `comments` shows the way. An unsent comment is spoken of first, an unsaved text after it, each with a code of its own.
+- **News that comes from above lifts no command.** They are kept below, and whoever is above puts theirs there: `wait` gives out what `activity` has for an agent, and `mail` adds its messages to that.
+- **What a lower domain has to know, it is told beforehand.** `doc.open` and `doc.state` can name a tab, and stand in `docs`, below `sessions`. So whoever makes a tab that shows a file, `viewer` for a new one and `sessions` for one that comes back after a restart, tells `docs` in the same unit which file it is, long before anybody opens it. `docs` keeps that by the tab, until `docs::let_go`.
+- **What closes asks upwards.** Something in a tab can belong to a domain above `sessions`: unsent comments, a job's run, a half filled form. `sessions::InTabs` has two functions: what would be lost, or why it can't be done as the user decided; and doing it, in the very unit in which the tab goes. `Closes` says which tabs, whether a whole session goes with them, and after which unit the user's command came: `cx.unit()`, kept in a row when it is made or changed, says whether they can have known of it. `IN_TABS` in `tables.rs` names who has such things; `comments` shows the way. An unsent comment is spoken of first, an unsaved text after it, each with a code of its own.
 - **A view of several domains** has several names on its line in `views!`. The first makes it, and each of the others fills in what is its own. `confirmations` is one: the engine's questions, those of agents and those of plugins stand in it side by side, with ids of one kind.
 - **A proposal is a stored command.** `proposal.approve` waits with `on::command(…)`: the engine does it as the caller's own, just as if they had sent it now, by their rights, for what it is about now, and with a question if something would be lost. So `ledger` names none of those whose changes are proposed.
 - **A grant answers in one way:** as a fact in the target. Every command that a grant can cover is about `Is::LibraryItem { granted }` and stands in a domain above `ledger`. Its `about` asks `ledger` whether a grant covers this agent, this act and this item. `decide` can turn an *ask* into a yes with it, and never a *refuse*. A standing approval decides nothing: agents are told it.
-- **Another machine's things.** This side's gate decides about a command that names them, by this side's rights. Only then does `machines` pass it on, and no domain here sees it. A few are done here all the same, because they are about what is shown here: selecting a project, showing a session, copying a selection, a click on a link in a terminal (`stays_here` in `tables.rs`).
+- **Another machine's things.** This side's gate decides about a command that names them, by this side's rights. Only then does `machines` pass it on, and no domain here sees it. A few are done here all the same, because they are about what is shown here: selecting a project, showing a session, copying a selection, a click on a link in a terminal; or because they go from this machine to the other, like a copy of a conversation (`stays_here` in `tables.rs`). They alone may name things of two machines.
 
 ## 4. What lasts
 All `Kept` tables are in one SQLite file, a row of JSON for each row. A unit is one transaction. **If that fails** (a full disk), it depends on what the unit was:
@@ -147,7 +171,7 @@ A view is built for one reader. Tables note who looks at them, so the engine kno
 - **A window call is a border.** The client has the view of that moment when it is asked, and nothing that comes later takes the place of what came before. So no click comes to a page that has changed since.
 - **There is one window: the newer program.** The older is told to close, and is refused with `already_exists` while the newer one runs. One that only lost its link is neither.
 
-**Events** are what happened, for whoever listens. Each command that is meant to change something is told to the others, done or refused, with its code and without its texts; but not `doc.edit` and `agent.report`, which come in streams. Nobody hears of their own commands, nor of the tab and session that they are in: two agents would react to each other for ever. That is so live and for whoever asks for what they missed (`Kept::is_for`). An event's number says which run of the core it is of, so after a restart whoever asks is told that they missed some. Each is also a line for `commands.log` (`Log::happened`); W2-D writes and turns the files.
+**Events** are what happened, for whoever listens. Each command that is meant to change something is told to the others, done or refused, with its code, the things that it names, and its own numbers and yes or no: never a text, however much it looks like an id, nor anything of what goes through to an app. But not `doc.edit` and `agent.report`, which come in streams. Nobody hears of their own commands, nor of the tab and session that they are in: two agents would react to each other for ever. That is so live and for whoever asks for what they missed (`Kept::is_for`), and what an event is about is noted when the command comes, or with `cx.happened`: nobody could tell afterwards whose tab it was that closed. An event's place names the run of the core, so after a restart whoever asks is told that they missed some. Each is also a line for `commands.log` (`Log::happened`); W2-D writes and turns the files.
 
 **What it costs** (Linux desktop, release build, 24 threads): a turn that no view shows takes 4 µs. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
 

@@ -165,7 +165,8 @@ views! {
 }
 
 /// Whose each command is: the highest domain's that it touches. So one that names a tab or a session stands in `sessions` or
-/// above it. News that comes from above lifts none: `wait` stands where they are kept, and `mail` puts its own there. (The compiler looks that each is here once, and part 3's check that its handler is in that domain's folder.)
+/// above it. News that comes from above lifts none: `wait` stands where they are kept, and `mail` puts its own there. (The
+/// compiler looks that each is here once, and part 3's check that its handler is in that domain's folder.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
         pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {

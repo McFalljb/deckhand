@@ -333,7 +333,10 @@ impl Asked {
     pub fn again(&mut self, is_up_to_date: bool, (at_first, reasons): (Vec<ErrorCode>, Vec<ErrorCode>), now: u64) {
         let never = matches!(self.after, Some(RequestOutcomeReply::NotRun(_)));
         let refused = !self.did() && self.end.as_ref().and_then(code).is_some_and(|code| code != ErrorCode::Interrupted);
-        if never || refused {
+        // (a full disk can keep the core from storing that it forgot somebody, and the next one knows better)
+        let nobody_knew = !self.did() && matches!(self.after, Some(RequestOutcomeReply::Unknown(_)));
+        self.forgotten |= nobody_knew;
+        if never || refused || nobody_knew {
             self.before = self.end.take();
             self.had_no_room = reasons.contains(&ErrorCode::DiskFull);
             (self.after, self.stopped, self.killed, self.at_first, self.reasons, self.since) = (None, None, false, at_first, reasons, now);

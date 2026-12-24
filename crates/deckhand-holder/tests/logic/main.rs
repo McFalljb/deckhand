@@ -65,8 +65,9 @@
 //!   gets it:* `the_lock_is_kept_through_restarts_and_upgrades`, `the_lock_waits_until_a_byte_is_taken`.
 //! - An upgrade keeps everything but the links:* `an_upgrade_keeps_everything_but_the_links`. Refused, it changes nothing, and
 //!   the link goes on:* `a_refused_upgrade_changes_nothing`,
-//!   `what_is_kept_comes_in_the_same_pieces_wherever_its_memory_is_split`. What is queued is sent first, for three seconds:
-//!   `what_is_queued_is_sent_before_an_upgrade_but_not_for_ever`.
+//!   `what_is_kept_comes_in_the_same_pieces_wherever_its_memory_is_split`. What is queued is sent first:
+//!   `what_is_queued_is_sent_before_an_upgrade`. If the core hasn't read it after three seconds, the upgrade is refused:
+//!   `an_upgrade_is_refused_if_the_core_doesnt_read_and_it_loses_nothing`.
 //! - Only the attached core asks for one, and gets none while a child starts:
 //!   `only_the_attached_core_asks_for_an_upgrade_and_not_while_a_child_starts`. A holder that adopted its children does no
 //!   upgrade and starts no core: `a_holder_that_adopted_does_no_upgrade_and_starts_no_core`.

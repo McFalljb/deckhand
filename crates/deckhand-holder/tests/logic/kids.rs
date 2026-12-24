@@ -7,10 +7,10 @@ use deckhand_holder_wire::io::{Exit, Source, Started};
 use deckhand_holder_wire::launch::{Kind, Size};
 use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::{Code, InputResult, Needs, ToHolder, Whom};
-use deckhand_holder_wire::record::{Front, InputState, Process, Step};
+use deckhand_holder_wire::record::{After, Front, InputState, Process, Step};
 
 use crate::world::*;
-use crate::{count, refusals};
+use crate::{after, count, refusals};
 
 fn small() -> Bounds {
     Bounds { output: 10, errors: 6, input: 12, ..bounds() }
@@ -297,14 +297,13 @@ fn all_that_a_terminal_holds_is_read_at_its_programs_end() {
         assert!(endless || t.kid(1).out.is_empty());
 
         let (core, mut news) = if upgraded {
-            if !away {
-                t.say(core, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" });
-                t.pass(FLUSH_WAIT);
-            } else {
-                let core = t.attach().0;
-                t.ask(core, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" });
-            }
-            t.attach()
+            let core = if away { t.attach().0 } else { core };
+            t.say(core, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" });
+            t.world.links.get_mut(&core).unwrap().room = 300 << 10; // for what is queued, and for no more
+            t.settle();
+            let (core, news) = t.attach();
+            assert_eq!(after(&news), After::Upgrade);
+            (core, news)
         } else if away {
             t.attach()
         } else {
@@ -323,7 +322,7 @@ fn all_that_a_terminal_holds_is_read_at_its_programs_end() {
         } else {
             assert_eq!(out_end, own);
         }
-        let kept = bounds().output as u64;
+        let kept = 1 << 20; // as v1's
         match (away, upgraded) {
             (true, _) => assert_eq!(*from, out_end - kept, "the last that is kept"),
             (false, false) => assert_eq!(*from, 0, "it gets every byte"),

@@ -22,7 +22,8 @@ impl<Io: HolderIo> Holder<Io> {
         Ok(())
     }
 
-    /// Does it once everything is sent, or the time for that is over.
+    /// Does it once everything is sent. A core that doesn't read keeps this holder: some of what waits for it may be nowhere
+    /// else any more, since a terminal's oldest output goes as soon as it is queued.
     pub(crate) fn upgrade_in_time(&mut self, io: &mut Io, now: Moment) {
         let Some(core) = &mut self.core else { return };
         let link = core.link;
@@ -31,7 +32,9 @@ impl<Io: HolderIo> Holder<Io> {
         io.log(format_args!("an upgrade to {program}"));
         // Nobody could say how it ends. One that was killed and is stuck in the system (a folder on a dead network) keeps
         // every upgrade away until the system lets go of it. That is accepted: it is rare, and nothing else waits for it
-        let refused = if self.children.iter().any(|(_, c)| c.is_starting()) {
+        let refused = if !sent {
+            Fault(Code::Busy, "the core doesn't read what it was sent before")
+        } else if self.children.iter().any(|(_, c)| c.is_starting()) {
             Fault(Code::Busy, "a child is being started")
         } else {
             let state = self.lend(io);

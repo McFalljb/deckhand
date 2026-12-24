@@ -316,7 +316,7 @@ fn only_the_attached_core_asks_for_an_upgrade_and_not_while_a_child_starts() {
 
 /// U10: *an upgrade slower than the core waits*. A core that attaches meanwhile finds the old holder or the new one.
 #[test]
-fn what_is_queued_is_sent_before_an_upgrade_but_not_for_ever() {
+fn what_is_queued_is_sent_before_an_upgrade() {
     let mut t = Run::new(bounds());
     let (core, _) = t.attach();
     t.world.links.get_mut(&core).unwrap().room = 30;
@@ -334,16 +334,6 @@ fn what_is_queued_is_sent_before_an_upgrade_but_not_for_ever() {
     pongs += t.hear(core).len();
     assert_eq!((pongs, after(&t.attach().1)), (3, After::Upgrade));
 
-    let (core, _) = t.attach();
-    t.world.links.get_mut(&core).unwrap().room = 0;
-    t.say(core, &ToHolder::Ping { ask: 1 });
-    t.say(core, &NEW);
-    let asked = t.world.now;
-    t.pass(FLUSH_WAIT - Duration::from_millis(1));
-    assert!(t.is_open(core));
-    t.pass(Duration::from_millis(1));
-    assert!(!t.is_open(core) && t.world.now == asked.after(FLUSH_WAIT));
-
     // the core gave up waiting, and another one takes its place first
     let (core, _) = t.attach();
     t.world.links.get_mut(&core).unwrap().room = 0;
@@ -354,6 +344,34 @@ fn what_is_queued_is_sent_before_an_upgrade_but_not_for_ever() {
     assert_eq!(after(&news), After::Crash);
     t.pass(FLUSH_WAIT);
     assert!(t.is_open(core), "what the older one asked for is over");
+}
+
+/// v1: `upgrade.odin:95`. What was queued for a core and has left the tail since is nowhere else.
+#[test]
+fn an_upgrade_is_refused_if_the_core_doesnt_read_and_it_loses_nothing() {
+    let mut t = Run::new(Bounds { output: 10, ..bounds() });
+    let (core, _) = t.attach();
+    t.spawn(core, 1, Kind::Terminal);
+    t.world.links.get_mut(&core).unwrap().room = 0;
+    let all: Vec<u8> = (0..60).collect();
+    t.kid(1).print(&all[..30]);
+    t.settle();
+    assert!(t.kid(1).out.is_empty(), "three times what is kept of it is on its way");
+    t.say(core, &NEW);
+    t.pass(FLUSH_WAIT - Duration::from_millis(1));
+    t.kid(1).print(&all[30..]);
+    t.pass(Duration::from_millis(1));
+    assert!(t.is_open(core));
+    assert!(t.hear(core).is_empty());
+    t.world.links.get_mut(&core).unwrap().room = usize::MAX;
+    t.settle();
+    let news = t.hear(core);
+    assert_eq!(refusals(&news), [(None, Code::Busy)]);
+    let printed: Vec<u8> = news.iter().filter_map(|n| if let News::Output(_, _, bytes) = n { Some(bytes.clone()) } else { None }).flatten().collect();
+    assert_eq!(printed, all);
+    // it reads now, so it can ask again
+    t.ask(core, &NEW);
+    assert_eq!(after(&t.attach().1), After::Upgrade);
 }
 
 /// *Prove first* 3: such a one may have the only copies.

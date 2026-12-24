@@ -89,7 +89,7 @@ fn signals() -> String {
 /// Line after line, each with the next number, on both outputs. `every`: microseconds between them.
 fn numbers(every: u64) {
     let mut out = std::io::stdout().lock();
-    for n in 0.. {
+    for n in 0..u64::MAX {
         // in one write, as programs do it
         let line = format!("line {n}\n");
         out.write_all(line.as_bytes()).unwrap();

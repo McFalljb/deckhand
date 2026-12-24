@@ -25,7 +25,11 @@ fn three(rig: &mut Rig, core: &mut Core) -> Vec<(Pid, u64)> {
     // a shell says it when a program of its own is ended, and nobody may read that any more
     let cleans = |what: &str| format!("exec 2>/dev/null; trap 'echo {what} >> {}; exit 0' TERM; echo on; while :; do sleep 0.05; done", rig.text("data/said"));
     let (one, two) = (cleans("stdio"), cleans("service"));
-    let pids = [core.start(rig, 1, shell(Role::Terminal(SIZE), "trap '' HUP TERM; echo on; while :; do sleep 0.05; done")), core.start(rig, 2, shell(Role::Stdio, &one)), core.start(rig, 3, shell(role, &two))];
+    let pids = [
+        core.start(rig, 1, shell(Role::Terminal(SIZE), "trap '' HUP TERM; echo on; while :; do sleep 0.05; done")),
+        core.start(rig, 2, shell(Role::Stdio, &one)),
+        core.start(rig, 3, shell(role, &two)),
+    ];
     core.until("they are ready", |core| [1, 2].iter().all(|n| core.kids[n].text().contains("on")));
     rig.wait_until("the service too", |rig| rig.read("data/services/a/current.log").ends_with("on\n"));
     pids.map(|pid| Pid::from_raw(pid).map(|pid| (pid, process::born(pid).unwrap())).unwrap()).into()

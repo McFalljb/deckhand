@@ -5,6 +5,7 @@
 #   by launchd     as the launcher does, from nothing: a new signed file under a new label
 #   by this shell  as the launcher does if launchd refuses
 # each with and without `disclaim`: the program starts itself again and declines that anybody else is responsible for it.
+# Then the real `deckhand-core` in both ways, as a launcher starts it. It decides for itself whether it has to decline.
 # With a "Deckhand Core.app" of v1 it also checks that the new one meets what macOS noted down with v1's permissions.
 #
 # It asks for nothing private, so macOS shows no question. The identity only signs: no keychain is changed. The job has a
@@ -27,12 +28,12 @@ bad() { echo "FAIL: $*"; fail=1; }
 rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
 cargo=cargo
 [ "$(rustc --version 2>/dev/null | cut -d' ' -f2)" = "$rust" ] || cargo="devbox run -q -- cargo"
-$cargo build --quiet --locked -p deckhand-holder --example responsible
+$cargo build --quiet --locked -p deckhand-holder --example responsible --bin deckhand-core
 
-APP="$W/Deckhand Core.app"
-mkdir -p "$APP/Contents/MacOS"
-cp "${CARGO_TARGET_DIR:-target}/debug/examples/responsible" "$APP/Contents/MacOS/deckhand-core"
-cat > "$APP/Contents/Info.plist" <<'P'
+make_app() { # BUNDLE PROGRAM. Always a new one: macOS forgets who a program is when its file is written over
+mkdir -p "$1/Contents/MacOS"
+cp "$2" "$1/Contents/MacOS/deckhand-core"
+cat > "$1/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -43,13 +44,18 @@ cat > "$APP/Contents/Info.plist" <<'P'
   <key>LSUIElement</key><true/>
 </dict></plist>
 P
-codesign -f -s "$ID" "$APP" 2>/dev/null || { echo "responsible: \"$ID\" can't sign (a locked keychain? scripts/make-signing-identity.sh makes one)"; exit 1; }
+codesign -f -s "$ID" "$1" 2>/dev/null || { echo "responsible: \"$ID\" can't sign (a locked keychain? scripts/make-signing-identity.sh makes one)"; exit 1; }
+}
+APP="$W/Deckhand Core.app"
+make_app "$APP" "${CARGO_TARGET_DIR:-target}/debug/examples/responsible"
+REAL="$W/real/Deckhand Core.app"
+make_app "$REAL" "${CARGO_TARGET_DIR:-target}/debug/deckhand-core"
 BIN="$APP/Contents/MacOS/deckhand-core"
 
-plist() { # HOW...: the job that starts it
+plist() { # PROGRAM ARGUMENT...: the job that starts it
   printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n'
   printf '<key>Label</key><string>%s</string><key>ProgramArguments</key><array>' "$LABEL"
-  for a in "$BIN" hold "$W/said" "$@"; do printf '<string>%s</string>' "$a"; done
+  for a in "$@"; do printf '<string>%s</string>' "$a"; done
   printf '</array>\n<key>StandardErrorPath</key><string>%s</string>\n' "$W/log"
   printf '<key>RunAtLoad</key><true/><key>KeepAlive</key><false/><key>AbandonProcessGroup</key><true/>\n'
   printf '<key>ProcessType</key><string>Interactive</string><key>LimitLoadToSessionType</key><string>Aqua</string>\n</dict></plist>\n'
@@ -79,13 +85,48 @@ judge() { # NAME WANTED: `own`: always the holder; `other`: somebody else than t
 }
 
 for how in "" disclaim; do
-  plist $how > "$W/job.plist"
+  plist "$BIN" hold "$W/said" $how > "$W/job.plist"
   launchctl bootstrap "$DOMAIN" "$W/job.plist"
   if wait_for_end; then judge "by launchd${how:+, $how}" own; fi
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
   { "$BIN" hold "$W/said" $how 2>"$W/log" || true; } 2>/dev/null # it kills itself, and the shell would say so
   if wait_for_end; then judge "by this shell${how:+, $how}" "$([ -n "$how" ] && echo own || echo other)"; fi
 done
+
+answers() { # NAME: whether it listens, and is responsible for itself
+  n=0
+  until grep -q 'listens on' "$W/run/v2/holder.log" 2>/dev/null; do
+    n=$((n + 1))
+    [ $n -lt 300 ] || { bad "$1 never came: $(cat "$W/log" "$W/run/v2/holder.log" 2>/dev/null)"; return 0; }
+    sleep 0.05
+  done
+  if grep -q 'deckhand-core\[\([0-9]*\)\]: process \1 is responsible' "$W/run/v2/holder.log"; then ok "$1 is responsible for its children"; else bad "$1: $(cat "$W/run/v2/holder.log")"; fi
+}
+ends() { # NAME: whether it ended as it was told, and left no socket
+  n=0
+  while [ -n "$(find "$W/run/v2" -name '*.sock')" ]; do
+    n=$((n + 1))
+    [ $n -lt 100 ] || { bad "$1 doesn't end"; return 0; }
+    sleep 0.05
+  done
+  if grep -q 'the system tells it to end' "$W/run/v2/holder.log"; then ok "$1 ends when the system says so"; else bad "$1 ended by itself"; fi
+  rm -rf "$W/run"
+}
+mkdir "$W/run" "$W/data"
+set -- "$REAL/Contents/MacOS/deckhand-core" hold --run "$W/run" --data "$W/data" "$@"
+plist "$1" "$2" "$3" "$4" "$5" "$6" > "$W/job.plist"
+launchctl bootstrap "$DOMAIN" "$W/job.plist"
+answers "deckhand-core by launchd"
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+ends "deckhand-core by launchd"
+mkdir "$W/run"
+"$1" "$2" "$3" "$4" "$5" "$6" </dev/null >"$W/log" 2>&1 &
+real=$!
+answers "deckhand-core by this shell"
+kill -TERM "$real" 2>/dev/null || true
+wait "$real" 2>/dev/null || true
+ends "deckhand-core by this shell"
+shift 6
 
 # macOS notes a permission down with the identifier and the requirement of the code that got it
 if [ $# -gt 0 ]; then

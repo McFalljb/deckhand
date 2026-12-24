@@ -19,11 +19,10 @@ pub const TESTS: &[(&str, fn())] = &[
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::os::unix::process::CommandExt;
     use std::time::Duration;
 
     use super::*;
-    use crate::rig::shell;
+    use crate::rig::{before, shell};
     use crate::upgrades::{is_adopted, stand_in};
 
     /// From now on this process, and all that it ever starts, gets that error for both calls about pidfds. As an old kernel
@@ -51,8 +50,7 @@ mod linux {
     pub fn without_pidfds_an_end_is_still_noticed() {
         for errno in [libc::ENOSYS, libc::EPERM, libc::EMFILE] {
             let mut rig = Rig::with(|command| {
-                // SAFETY: only system calls, on memory of its own.
-                unsafe { command.pre_exec(move || forbid_pidfds(errno)) };
+                before(command, move || forbid_pidfds(errno));
             });
             let mut core = Core::new(&mut rig);
             let mut pids = vec![];
@@ -84,13 +82,11 @@ mod linux {
     /// In a container the holder may be the first process, so whoever loses its parent becomes its child.
     pub fn the_children_of_the_dead_are_let_go() {
         let mut rig = Rig::with(|command| {
-            // SAFETY: a system call that may be made there.
-            unsafe {
-                command.pre_exec(|| {
-                    libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1);
-                    Ok(())
-                })
-            };
+            before(command, || {
+                // SAFETY: a system call with numbers only.
+                unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
+                Ok(())
+            });
         });
         let mut core = Core::new(&mut rig);
         let pid = core.start(&mut rig, 1, agent(Role::Stdio, &["echo"]));

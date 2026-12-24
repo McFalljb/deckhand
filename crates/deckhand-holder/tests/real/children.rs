@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
-use std::os::unix::process::CommandExt;
 use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::launch::{Launch, Role, Size};
@@ -13,7 +12,7 @@ use deckhand_os::process::{self, Life};
 use rustix::process::{Pid, Resource, Rlimit};
 
 use crate::core::{Core, News, key};
-use crate::rig::{Rig, SIZE, agent, service, shell};
+use crate::rig::{Rig, SIZE, agent, before, service, shell};
 
 pub const TESTS: &[(&str, fn())] = &[
     ("a_child_is_given_what_was_asked_for_and_nothing_else", a_child_is_given_what_was_asked_for_and_nothing_else),
@@ -40,9 +39,9 @@ fn a_child_is_given_what_was_asked_for_and_nothing_else() {
     let given = leaked.as_raw_fd();
     let mut rig = Rig::with(|command| {
         command.env("SECRET", "of the holder's");
-        // SAFETY: system calls that may be made there.
-        unsafe {
-            command.pre_exec(move || {
+        before(command, move || {
+            // SAFETY: system calls that need no code of ours, and a set of zeros is an empty one.
+            unsafe {
                 libc::fcntl(given, libc::F_SETFD, 0);
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
                 libc::signal(libc::SIGPIPE, libc::SIG_IGN);
@@ -51,10 +50,9 @@ fn a_child_is_given_what_was_asked_for_and_nothing_else() {
                 libc::sigaddset(&mut held, libc::SIGUSR2);
                 libc::sigprocmask(libc::SIG_BLOCK, &held, std::ptr::null_mut());
                 libc::umask(0o027);
-                rustix::process::setrlimit(Resource::Nofile, Rlimit { current: Some(300), maximum: Some(4000) })?;
-                Ok(())
-            })
-        };
+            }
+            Ok(rustix::process::setrlimit(Resource::Nofile, Rlimit { current: Some(300), maximum: Some(4000) })?)
+        });
     });
     let mut core = Core::new(&mut rig);
     core.keep_lock(&std::fs::File::open(rig.path("data")).unwrap().into());
@@ -163,7 +161,7 @@ fn a_start_that_hangs_costs_only_that_child() {
     core.until("the other is given up", |core| core.kids[&2].process() != Process::Starting);
     assert!(matches!(core.kids[&2].process(), Process::Failed { step: Step::Time, .. }), "{:?}", core.kids[&2].process());
     assert!((9..15).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
-    let left = vec![core.kids[&9].pid(), core.kids[&1].pid()];
+    let left = [core.kids[&9].pid(), core.kids[&1].pid()];
     rig.wait_until("nothing is left of it", |rig| rig.children().iter().all(|c| left.contains(c)));
 }
 

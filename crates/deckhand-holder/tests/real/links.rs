@@ -4,7 +4,6 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
 
@@ -17,7 +16,7 @@ use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Resource, Rlimit};
 
 use crate::core::{Core, key};
-use crate::rig::{Rig, SOON, agent, copy_signed, readable, shell};
+use crate::rig::{Rig, SOON, agent, before, copy_signed, readable, shell};
 
 pub const TESTS: &[(&str, fn())] = &[
     ("only_this_user_can_reach_it", only_this_user_can_reach_it),
@@ -35,7 +34,12 @@ fn only_this_user_can_reach_it() {
     assert_eq!((mode(&rig.path("run/v2")), mode(&rig.socket().unwrap()), mode(&rig.path("run/v2/holder.log"))), (0o700, 0o600, 0o600));
     let begin = |run: &str| {
         let mut command = Command::new(&rig.programs.holder);
-        let started = command.args(["hold", "--run", &rig.text(run), "--data", &rig.text("data")]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn();
+        let started = command
+            .args(["hold", "--run", &rig.text(run), "--data", &rig.text("data")])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn();
         let mut started = crate::rig::Ends(started.unwrap());
         rig_waits(&mut started.0)
     };
@@ -157,8 +161,7 @@ const FEW: u64 = 64; // with 48, macOS gives out only 25
 fn with_no_descriptor_left_nobody_is_harmed() {
     let mut rig = Rig::with(|command| {
         let few = Rlimit { current: Some(FEW), maximum: Some(FEW) };
-        // SAFETY: a system call that may be made there.
-        unsafe { command.pre_exec(move || Ok(rustix::process::setrlimit(Resource::Nofile, few)?)) };
+        before(command, move || Ok(rustix::process::setrlimit(Resource::Nofile, few)?));
     });
     let mut core = Core::new(&mut rig);
     core.start(&mut rig, 100, agent(Role::Stdio, &["echo"]));

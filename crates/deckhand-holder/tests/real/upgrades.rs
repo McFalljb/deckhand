@@ -126,7 +126,15 @@ fn what_cant_go_on_is_refused_and_nothing_changes() {
     refused(&mut rig, &mut core, Path::new("/bin/sh"), not_ours);
     refused(&mut rig, &mut core, &other, not_ours);
     let couldnt = "couldn't go on";
-    for (orders, why) in [("dry ends", couldnt), ("dry ends after it took", couldnt), ("dry says nonsense", couldnt), ("dry is older", "never downgraded"), ("dry speaks another language", "doesn't speak this core's language"), ("dry hangs", couldnt), ("dry hangs after it took", couldnt)] {
+    for (orders, why) in [
+        ("dry ends", couldnt),
+        ("dry ends after it took", couldnt),
+        ("dry says nonsense", couldnt),
+        ("dry is older", "never downgraded"),
+        ("dry speaks another language", "doesn't speak this core's language"),
+        ("dry hangs", couldnt),
+        ("dry hangs after it took", couldnt),
+    ] {
         let program = stand_in(&rig, orders);
         refused(&mut rig, &mut core, &program, why);
     }
@@ -292,5 +300,6 @@ fn a_keeper_leaves_no_trace() {
         core.attach(&mut rig);
         core.ping();
         rig.wait_until("neither a process nor a file", |rig| (rig.children(), rig.open_files()) == (vec![pid], files));
+        assert_eq!(rig.threads(), 1, "a second one, and it could start nobody any more");
     }
 }

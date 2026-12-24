@@ -29,6 +29,8 @@ impl<Io: HolderIo> Holder<Io> {
         let sent = self.links[&link].said.queue.is_empty();
         let Some(Asked { program, core: speaks, .. }) = core.upgrade.take_if(|u| sent || u.until <= now) else { return };
         io.log(format_args!("an upgrade to {program}"));
+        // Nobody could say how it ends. One that was killed and is stuck in the system (a folder on a dead network) keeps
+        // every upgrade away until the system lets go of it. That is accepted: it is rare, and nothing else waits for it
         let refused = if self.children.iter().any(|(_, c)| c.is_starting()) {
             Fault(Code::Busy, "a child is being started")
         } else {

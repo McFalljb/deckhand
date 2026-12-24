@@ -9,10 +9,8 @@ use rustix::fs::{FlockOperation, flock};
 use crate::core::Core;
 use crate::rig::{Rig, agent, service, shell};
 
-pub const TESTS: &[(&str, fn())] = &[
-    ("a_service_is_started_once_and_says_so_in_its_log", a_service_is_started_once_and_says_so_in_its_log),
-    ("a_service_loses_no_line_and_keeps_its_pid", a_service_loses_no_line_and_keeps_its_pid),
-];
+pub const TESTS: &[(&str, fn())] =
+    &[("a_service_is_started_once_and_says_so_in_its_log", a_service_is_started_once_and_says_so_in_its_log), ("a_service_loses_no_line_and_keeps_its_pid", a_service_loses_no_line_and_keeps_its_pid)];
 
 fn a_service_is_started_once_and_says_so_in_its_log() {
     let mut rig = Rig::new();

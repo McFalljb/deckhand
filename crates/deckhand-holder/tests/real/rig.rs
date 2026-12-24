@@ -68,16 +68,18 @@ impl Rig {
         let programs = programs(folder.path());
         let mut command = Command::new(&programs.holder);
         command.arg("hold").arg("--run").arg(folder.path().join("run")).arg("--data").arg(folder.path().join("data")).stdin(Stdio::null());
-        // SAFETY: a system call that may be made there.
-        unsafe {
-            command.pre_exec(|| {
-                libc::alarm(ALARM);
-                Ok(())
-            })
-        };
+        before(&mut command, || {
+            // SAFETY: a system call without conditions.
+            unsafe { libc::alarm(ALARM) };
+            Ok(())
+        });
         how(&mut command);
         let mut rig = Self { holder: command.spawn().unwrap(), programs, folder, known: vec![] };
         rig.wait_until("it listens", |rig| rig.socket().is_some());
+        if cfg!(target_os = "macos") {
+            let own = format!("process {} is responsible for what its children ask", rig.pid());
+            assert!(rig.log().contains(&own), "it was started by this program, and has to decline that: {}", rig.log());
+        }
         rig
     }
 
@@ -103,6 +105,13 @@ impl Rig {
         let listed = String::from_utf8(listed).unwrap();
         let pairs = listed.lines().filter_map(|line| line.trim().split_once(char::is_whitespace));
         pairs.filter(|(parent, _)| *parent == self.pid().to_string()).map(|(_, pid)| pid.trim().parse().unwrap()).collect()
+    }
+    pub fn threads(&self) -> usize {
+        if cfg!(target_os = "linux") {
+            return std::fs::read_dir(format!("/proc/{}/task", self.pid())).unwrap().count();
+        }
+        let listed = Command::new("/bin/ps").args(["-M", "-p", &self.pid().to_string()]).output().unwrap().stdout;
+        String::from_utf8(listed).unwrap().lines().count() - 1
     }
     /// How many files the holder has open.
     pub fn open_files(&self) -> usize {
@@ -148,6 +157,13 @@ impl Rig {
             self.known.push((pid, born));
         }
     }
+}
+
+/// What the holder's process does before it becomes the holder. System calls only: it is a copy of a program.
+#[expect(clippy::disallowed_methods, reason = "this test program has one thread, and forks all the time")]
+pub fn before(command: &mut Command, what: impl FnMut() -> std::io::Result<()> + Send + Sync + 'static) {
+    // SAFETY: every caller does only what may be done there.
+    unsafe { command.pre_exec(what) };
 }
 
 /// Another program that a test starts, killed at the end.

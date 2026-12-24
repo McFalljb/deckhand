@@ -8,10 +8,8 @@ use std::time::Duration;
 
 use crate::rig::{Ends, SOON, copy_signed, folder};
 
-pub const TESTS: &[(&str, fn())] = &[
-    ("the_new_app_gets_the_secret_and_nobody_else", the_new_app_gets_the_secret_and_nobody_else),
-    ("without_a_secret_the_new_app_is_still_opened", without_a_secret_the_new_app_is_still_opened),
-];
+pub const TESTS: &[(&str, fn())] =
+    &[("the_new_app_gets_the_secret_and_nobody_else", the_new_app_gets_the_secret_and_nobody_else), ("without_a_secret_the_new_app_is_still_opened", without_a_secret_the_new_app_is_still_opened)];
 
 const SECRET: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 

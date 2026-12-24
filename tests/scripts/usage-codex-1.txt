@@ -70,7 +70,7 @@ eventually
 assert_focused overlay-0/*
 type refresh usage
 eventually
-assert_node palette-results/refresh_usage Refresh usage
+assert_node palette-results/* 0 Refresh usage
 key enter
 waitstate 60000 usage.3.error failed to fetch codex rate limits: 503
 assert_state usage.3.status no_limits

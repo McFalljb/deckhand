@@ -56,7 +56,7 @@ eventually
 assert_focused overlay-0/*
 type atlas model
 eventually
-assert_node palette-results/agent_model Atlas's model…
+assert_node palette-results/* 0 Atlas's model…
 key enter
 eventually
 assert_no_node overlay-0/*
@@ -114,7 +114,7 @@ eventually
 assert_focused overlay-0/*
 type edit prompt
 eventually
-assert_node palette-results/agent_prompt Atlas: edit prompt|ATLAS.md
+assert_node palette-results/* 0 Atlas: edit prompt|ATLAS.md
 key enter
 eventually
 # Atlas now pins four tabs, so the first dynamic tab is number five.

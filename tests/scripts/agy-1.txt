@@ -72,7 +72,7 @@ eventually
 assert_focused overlay-0/*
 type new antigravity tab
 eventually
-assert_node palette-results/new_agy_tab New Antigravity tab|In the session on screen
+assert_node palette-results/* 0 New Antigravity tab|In the session on screen
 key enter
 eventually
 assert_state open_sessions.1.tabs.# 2

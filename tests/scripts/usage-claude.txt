@@ -76,7 +76,7 @@ eventually
 assert_focused overlay-0/*
 type refresh usage
 eventually
-assert_node palette-results/refresh_usage Refresh usage
+assert_node palette-results/* 0 Refresh usage
 key enter
 waitstate 60000 usage.0.via background
 assert_state usage.0.bars.0.percent 30

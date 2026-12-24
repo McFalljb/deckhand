@@ -163,7 +163,7 @@ pub trait Children {
     /// who writes there without an end is cut off after `limits::TERMINAL_LAST_MAX`. Nothing is read after that.
     fn read_output(&mut self, key: ChildKey, into: &mut [u8]) -> Read;
     fn read_errors(&mut self, key: ChildKey, into: &mut [u8]) -> Read;
-    /// How many bytes wait in a stdio child's output pipe. Asked once, right after `ended` named it: up to there the output
+    /// How many bytes wait in a stdio child's output pipe. Asked once, right after it was reaped: up to there the output
     /// is its own, and nothing after it is read. Never asked of a terminal: of 12,288 bytes in one, Linux counts 4,095.
     fn output_waiting(&mut self, key: ChildKey) -> usize;
 
@@ -171,12 +171,17 @@ pub trait Children {
     /// `started`: what it was started as, which the holder keeps, through upgrades too. It is compared with what runs now.
     fn front(&mut self, key: ChildKey, started: Program) -> Front;
     /// Reaches only a process that is still this child's, never one that got its number since. Its parent is sure of that
-    /// until `ended` names it. For an adopted one, Linux has the pidfd; on macOS its start time is compared just before,
-    /// and no more is possible. `false`: this system has no such signal.
+    /// until `reap`. For an adopted one, Linux has the pidfd; on macOS its start time is compared just before, and no more is
+    /// possible. When `ended` has named it, `Whom::Group` is what it left in its group. An adopted one is reaped by somebody
+    /// else, maybe before that: but the system gives the number of a group to no process as long as somebody is in it, so
+    /// nothing is sent if another process has it. `false`: this system has no such signal.
     fn signal(&mut self, key: ChildKey, signal: u8, whom: Whom) -> bool;
-    /// The next child whose first process has ended, and how; it is reaped by that. Each is named once, and only one that
-    /// `started` calls `Running`. All that it wrote can be read by then. `None`: no more just now. In doubt it still runs.
-    fn ended(&mut self) -> Option<(ChildKey, Exit)>;
+    /// The next child whose first process has ended. Only one that `started` calls `Running`, and `reap` follows at once.
+    /// `None`: no more just now. In doubt it still runs.
+    fn ended(&mut self) -> Option<ChildKey>;
+    /// How it ended. All that it wrote can be read by then, and its number may be anybody's from now on: no signal is for it
+    /// any more.
+    fn reap(&mut self, key: ChildKey) -> Exit;
     /// Closes its input, output and errors. A terminal's programs are hung up by that.
     fn close(&mut self, key: ChildKey);
     /// Forgets it, after it was closed and has ended.

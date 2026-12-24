@@ -254,9 +254,16 @@ impl<Io: HolderIo> Holder<Io> {
         }
     }
 
-    /// Those whose first process has ended.
+    /// Those whose first process has ended. **What one without a terminal left in its group ends with it:** a plugin's program and
+    /// a job's script leave nothing running. Whoever is to go on leads a group of its own. Until the first is reaped, its number
+    /// is the group's, and nobody else's. (The system hangs a terminal's programs up. What a service leaves has its lock, and
+    /// counts as the service: plan §3.11.)
     pub(crate) fn some_ended(&mut self, io: &mut Io) {
-        while let Some((key, exit)) = io.ended() {
+        while let Some(key) = io.ended() {
+            if self.children.get(key).is_some_and(|c| c.kind == Kind::Stdio) {
+                io.signal(key, KILL, Whom::Group);
+            }
+            let exit = io.reap(key);
             // it may have run and ended before anybody asked how its start went
             self.start_went(io, key);
             // its last words. Somebody else may write there too and never stop, so not more than is kept

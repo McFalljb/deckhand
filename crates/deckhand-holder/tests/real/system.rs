@@ -137,11 +137,13 @@ mod linux {
         let mut core = Core::new(&mut rig);
         let pid = core.start(&mut rig, 1, agent(Role::Stdio, &["echo"]));
         for n in 2..12 {
-            core.start(&mut rig, n, shell(Role::Stdio, "(sleep 0.05; exit 7) & (sleep 0.1 & sleep 0.2) & exit 3"));
+            core.start(&mut rig, n, shell(Role::Stdio, "(sleep 0.05; exit 7) & /usr/bin/setsid sh -c 'sleep 0.1 & sleep 0.2' & exit 3"));
             assert_eq!(core.until_exit(n), (Some(3), None), "its own end, and nobody else's");
         }
-        // one that outlives the program that it became a child of
-        let script = format!("(while [ ! -e {} ]; do sleep 0.02; done) </dev/null >/dev/null 2>&1 & exit 0", rig.text("data/go"));
+        // one that outlives the program that started it, in a group of its own
+        let (there, go) = (rig.text("data/there"), rig.text("data/go"));
+        let waits = format!("echo >{there}; while [ ! -e {go} ]; do sleep 0.02; done");
+        let script = format!("/usr/bin/setsid sh -c '{waits}' </dev/null >/dev/null 2>&1 & while [ ! -e {there} ]; do sleep 0.02; done; exit 0");
         core.start(&mut rig, 20, shell(Role::Stdio, &script));
         assert_eq!(core.until_exit(20), (Some(0), None));
         let only = |rig: &Rig, count: usize| rig.children().len() == count;

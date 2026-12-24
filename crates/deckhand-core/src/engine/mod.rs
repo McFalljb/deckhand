@@ -523,16 +523,17 @@ impl Core {
         Ok(())
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
-    /// while something waited for its place. Does whoever wants it want it still, and may they? Is there time? And if it does
-    /// more than look: does the store have all that led to it, and the drive, if it must not be done twice?
+    /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:
+    /// does the store have all that led to it, and the drive, if it must not be done twice?
     fn may_leave(&mut self, id: u64) -> Result<(), Refusal> {
         let wait = self.life.wait(id);
         let (of, effect) = (wait.of, wait.effect);
+        assert!(of.is_none_or(|id| self.life.request(id).cancelled.is_none()), "what nobody wants any more has left its line");
         if wait.is_late(self.io.now().mono) {
             return Err(Refusal::new(ErrorCode::Timeout, "It got no place in time."));
         }
         self.look(of, |cx| match cx.asked {
-            Some(_) => cx.wanted().and_then(|()| cx.still()),
+            Some(_) => cx.still(),
             None if cx.life.wait(id).step.still(cx) => Ok(()),
             None => Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
         })?;

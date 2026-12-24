@@ -403,6 +403,13 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
     outcome.unwrap_or_else(Verdict::Refuse)
 }
 
+impl Asker<'_> {
+    /// Nobody is there who could say yes for it, so whatever takes one is a no at once.
+    pub fn is_unattended(&self) -> bool {
+        matches!(self, Self::Agent(rights) if rights.role == AgentRole::Job)
+    }
+}
+
 /// Whether there is anything that `asker` may do with `command`, at once or after the user's yes. **What a caller is told
 /// of goes by this:** the commands in `deckhand help`, and an agent's tools (`Profile::offered`). If not, each try would be
 /// refused.

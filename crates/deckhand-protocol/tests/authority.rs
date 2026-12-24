@@ -279,6 +279,14 @@ fn agents() -> Vec<(String, Made)> {
         "started by one that Atlas started in a linked project".into(),
         Box::new(move |policies| start(&start(&of(policies, AgentRole::Atlas), Reach::SameProject, 1, policies, None), Reach::LinkedProjects, 2, policies, None)),
     ));
+    all.push((
+        "started by one that has gone farther than its starter may ever get".into(),
+        Box::new(move |policies| {
+            let near = Bounds { reach: Reach::SameProject, ..Bounds::none() };
+            let tab = start(&of(policies, AgentRole::Atlas), Reach::SameProject, 1, policies, Some(&near));
+            start(&start(&tab, Reach::AllLocal, 2, policies, None), Reach::OwnSession, 2, policies, None)
+        }),
+    ));
     all.push(("started far away".into(), Box::new(move |policies| start(&of(policies, AgentRole::TabAgent), Reach::AllLocal, 2, policies, None))));
     all.push((
         "for a job, by one in another project".into(),

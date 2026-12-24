@@ -315,6 +315,19 @@ pub fn born(process: Pid) -> Option<u64> {
     about(process).ok().map(|it| it.born)
 }
 
+/// The same of a group: whether anybody lives in it. `Unknown`: somebody may be in it whom this process can't look at.
+pub fn group_life(group: Pid) -> Life {
+    let all = lives(group);
+    let is_empty = || rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH);
+    if all.contains(&Life::Runs) {
+        Life::Runs
+    } else if !all.is_empty() && !all.contains(&Life::Unknown) || is_empty() {
+        Life::Ended
+    } else {
+        Life::Unknown
+    }
+}
+
 /// Whether a process has this number, also one that waits to be reaped. **As long as somebody is in the group that a process led,
 /// no other process gets its number.** So if one has it that isn't that process, nobody is left in its group.
 pub fn is_taken(number: Pid) -> bool {
@@ -385,11 +398,19 @@ mod linux {
         Some(Stat { about, group: field(5)?.parse().ok()?, cpu })
     }
 
-    pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
+    fn members(group: Pid) -> Vec<Stat> {
         let Ok(all) = std::fs::read_dir("/proc") else { return vec![] };
         let pids = all.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok());
         let stats = pids.filter_map(|pid| parse(&std::fs::read(format!("/proc/{pid}/stat")).ok()?));
-        stats.filter(|it| !it.about.ended && it.group == group.as_raw_nonzero().get()).map(|it| it.cpu).collect()
+        stats.filter(|it| it.group == group.as_raw_nonzero().get()).collect()
+    }
+    pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
+        members(group).iter().filter(|it| !it.about.ended).map(|it| it.cpu).collect()
+    }
+    pub fn lives(group: Pid) -> Vec<Life> {
+        // (a system can hide the processes of other users, and then the first one of all, too)
+        let hides = std::fs::read("/proc/1/stat").is_err().then_some(Life::Unknown);
+        members(group).iter().map(|it| if it.about.ended { Life::Ended } else { Life::Runs }).chain(hides).collect()
     }
 }
 
@@ -442,6 +463,9 @@ mod macos {
 
     pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
         members(group).into_iter().filter_map(|process| cpu(process, group)).collect()
+    }
+    pub fn lives(group: Pid) -> Vec<Life> {
+        members(group).into_iter().map(|process| life(process, 0)).collect()
     }
 
     fn members(group: Pid) -> Vec<Pid> {

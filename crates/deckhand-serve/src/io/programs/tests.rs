@@ -1,8 +1,9 @@
 //! With shells of our own. Each ends by itself too, and what is left of it when a test fails is killed.
 
-use std::{fs, os::unix::process::CommandExt, path::Path, process::Child, sync::atomic::Ordering::Relaxed, thread};
+use std::{cell::RefCell, fs, os::unix::process::CommandExt, path::Path, process::Child, sync::atomic::Ordering::Relaxed, thread};
 
 use deckhand_holder_wire::launch::{Confinement, Role};
+use deckhand_os::process::is_taken;
 use rustix::process::{WaitOptions, waitpid};
 
 use super::*;
@@ -26,6 +27,9 @@ impl Shell {
     }
     fn pid(&self) -> Pid {
         Pid::from_child(&self.child)
+    }
+    fn itself(&self) -> It {
+        It { pid: self.pid(), born: self.it.started, has_group: self.has_group }
     }
 }
 impl Drop for Shell {
@@ -63,16 +67,16 @@ fn a_program_is_asked_to_end_and_all_that_is_left_is_killed() {
     let leaves = Shell::new(&format!("(trap '' TERM; {}; {FOR_A_WHILE}) & wait", say("b")), true);
     is_there(&at("b"));
     let begun = Instant::now();
-    end_within(leaves.it, SOON).unwrap();
-    assert!(begun.elapsed() >= SOON && group_cpu(leaves.pid()).is_none(), "it had its time, and nobody is left");
+    end_it(&leaves.itself(), [SOON, KILLED]).unwrap();
+    assert!(begun.elapsed() >= SOON && group_life(leaves.pid()) == Life::Ended, "it had its time, and nobody is left");
     // the same if its parent has heard of its end
     let reaped = Shell::new(&format!("(trap '' TERM; {}; {FOR_A_WHILE}) & wait", say("c")), true);
     is_there(&at("c"));
-    let (it, pid) = (reaped.it, reaped.pid());
-    let ends = thread::spawn(move || end_within(it, SOON));
+    let (it, pid) = (reaped.itself(), reaped.pid());
+    let ends = thread::spawn(move || end_it(&it, [SOON, KILLED]));
     waitpid(Some(pid), WaitOptions::empty()).unwrap();
     ends.join().unwrap().unwrap();
-    assert!(group_cpu(pid).is_none());
+    assert!(group_life(pid) == Life::Ended);
 }
 
 #[test]
@@ -92,12 +96,46 @@ fn a_program_that_isnt_there_any_more_harms_nobody() {
     while life(ended.pid(), ended.it.started) != Life::Ended {
         sleep(Duration::from_millis(5));
     }
+    waitpid(Some(ended.pid()), WaitOptions::empty()).unwrap();
     end(ended.it).unwrap();
-    assert!(group_cpu(ended.pid()).is_some(), "whose group that is now, nobody knows");
+    assert!(group_life(ended.pid()) == Life::Runs, "whose group that is now, nobody knows");
     // it is in somebody else's group, which is ours here
     let guest = Shell::new("exec sleep 20", false);
     end(guest.it).unwrap();
     assert!(life(guest.pid(), guest.it.started) == Life::Ended && other.child.try_wait().unwrap().is_none());
+}
+
+/// What is said of its life, first and after each signal. The last one stays.
+struct MadeUp {
+    then: Vec<Life>,
+    got: RefCell<Vec<i32>>,
+}
+impl Ends for MadeUp {
+    fn life(&self) -> Life {
+        self.then[self.got.borrow().len().min(self.then.len() - 1)]
+    }
+    fn gets(&self, signal: i32) {
+        self.got.borrow_mut().push(signal);
+    }
+}
+
+/// The core forgets what is gone. So nothing counts as that which may still be there.
+#[test]
+fn only_what_is_surely_gone_counts_as_ended() {
+    let (term, kill) = (libc::SIGTERM, libc::SIGKILL);
+    for (then, is_gone, gets) in [
+        (vec![Life::Runs, Life::Ended], true, vec![term]),
+        (vec![Life::Runs, Life::Runs, Life::Ended], true, vec![term, kill]),
+        // it may not be signalled, or stays whatever it gets
+        (vec![Life::Runs], false, vec![term, kill]),
+        // whoever can't be looked at is never signalled: it may be another one
+        (vec![Life::Unknown], false, vec![]),
+        (vec![Life::Runs, Life::Unknown], false, vec![term]),
+        (vec![Life::Runs, Life::Runs, Life::Unknown], false, vec![term, kill]),
+    ] {
+        let it = MadeUp { then: then.clone(), got: RefCell::default() };
+        assert_eq!((end_it(&it, [Duration::from_millis(30); 2]).is_ok(), it.got.take()), (is_gone, gets), "{then:?}");
+    }
 }
 
 fn launch(script: &str, folder: &Path) -> Launch {

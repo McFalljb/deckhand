@@ -12,7 +12,7 @@ use std::{
 use deckhand_core::{engine::io::ProcessId, launch::Looked};
 use deckhand_files::program::{self, RunError, RunLimits};
 use deckhand_holder_wire::launch::Launch;
-use deckhand_os::process::{Life, born, group_cpu, is_taken, life, signal, signal_group};
+use deckhand_os::process::{Life, born, group_life, life, signal, signal_group};
 use deckhand_protocol::{
     activity::Exit,
     error::{ErrorCode, Refusal},
@@ -41,60 +41,63 @@ pub fn look(launch: &Launch, stop: &AtomicBool) -> Result<Looked, Refusal> {
     Ok(Looked { exit, out: ended.out, err: ended.err })
 }
 
-/// Ends it and its process group.
+/// Ends it and its process group. `Ok`: it is surely gone, whoever ended it. Whatever can't be told is an error.
 pub fn end(program: ProcessId) -> Result<(), Refusal> {
-    end_within(program, ASKED)
-}
-fn end_within(program: ProcessId, asked: Duration) -> Result<(), Refusal> {
-    let Some(it) = It::find(program)? else { return Ok(()) };
-    for (signal, within) in [(libc::SIGTERM, asked), (libc::SIGKILL, KILLED)] {
-        it.gets(signal);
-        if it.is_gone_within(within) {
-            return Ok(());
-        }
+    // (one whose beginning isn't known could be any later one)
+    let pid = i32::try_from(program.pid).ok().and_then(Pid::from_raw).filter(|_| program.started != 0).ok_or_else(not_known)?;
+    let group = getpgid(Some(pid));
+    match life(pid, program.started) {
+        Life::Ended => Ok(()),
+        Life::Unknown => Err(not_known()),
+        // (it still runs, so that was its own group)
+        Life::Runs => end_it(&It { pid, born: program.started, has_group: group.map_err(|_| not_known())? == pid }, [ASKED, KILLED]),
     }
-    Err(Refusal::new(ErrorCode::Busy, "Something of the program is still there, though it was killed."))
+}
+fn not_known() -> Refusal {
+    Refusal::new(ErrorCode::Busy, "Nobody can tell whether the program still runs.")
 }
 
-/// This very process, as long as anything of it is left.
+/// Something that can be ended.
+trait Ends {
+    fn life(&self) -> Life;
+    /// It can fail, and then `life` says how it stands.
+    fn gets(&self, signal: i32);
+}
+fn end_it(it: &impl Ends, [asked, killed]: [Duration; 2]) -> Result<(), Refusal> {
+    for (signal, within) in [(libc::SIGTERM, asked), (libc::SIGKILL, killed)] {
+        // (one that can't be looked at may be somebody else's)
+        if it.life() == Life::Runs {
+            it.gets(signal);
+        }
+        let begun = Instant::now();
+        while begun.elapsed() < within {
+            // (nobody looks once more: from now on its number can be anybody's)
+            if it.life() == Life::Ended {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(20));
+        }
+    }
+    Err(Refusal::new(ErrorCode::Busy, "Something of the program may still be there, though it was to be killed."))
+}
+
+/// This very process, and all of its group.
 struct It {
     pid: Pid,
     born: u64,
     /// It leads one of its own. In somebody else's, only it is meant.
     has_group: bool,
 }
-impl It {
-    /// `None`: it isn't there any more.
-    fn find(program: ProcessId) -> Result<Option<Self>, Refusal> {
-        let unknown = || Refusal::new(ErrorCode::Busy, "Nobody can tell whether the program still runs.");
-        // (one whose beginning isn't known could be any later one)
-        let pid = i32::try_from(program.pid).ok().and_then(Pid::from_raw).filter(|_| program.started != 0).ok_or_else(unknown)?;
-        match life(pid, program.started) {
-            Life::Ended => Ok(None),
-            Life::Unknown => Err(unknown()),
-            Life::Runs => Ok(Some(Self { pid, born: program.started, has_group: getpgid(Some(pid)) == Ok(pid) })),
+impl Ends for It {
+    fn life(&self) -> Life {
+        match life(self.pid, self.born) {
+            // (nobody gets its number while somebody is in its group. So if another one has it, nobody is)
+            Life::Ended if self.has_group && born(self.pid).is_none_or(|born| born == self.born) => group_life(self.pid),
+            its => its,
         }
-    }
-    fn is_left(&self) -> bool {
-        // (nobody gets its number while somebody is in its group. So if another one has it, nobody is)
-        let is_its_own = || born(self.pid) == Some(self.born) || !is_taken(self.pid);
-        life(self.pid, self.born) != Life::Ended || self.has_group && is_its_own() && group_cpu(self.pid).is_some()
-    }
-    fn is_gone_within(&self, time: Duration) -> bool {
-        let begun = Instant::now();
-        while self.is_left() {
-            if begun.elapsed() >= time {
-                return false;
-            }
-            sleep(Duration::from_millis(20));
-        }
-        true
     }
     fn gets(&self, number: i32) {
-        if self.is_left() {
-            // (it fails if it has just ended)
-            let _ = if self.has_group { signal_group(self.pid, number) } else { signal(self.pid, number) };
-        }
+        let _ = if self.has_group { signal_group(self.pid, number) } else { signal(self.pid, number) };
     }
 }
 

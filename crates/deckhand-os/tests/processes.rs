@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use deckhand_os::poll;
-use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, hold_back, let_through, life, program, reap};
+use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, group_life, hold_back, let_through, life, program, reap};
 use deckhand_os::start::Start;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use started::Guard;
@@ -164,9 +164,10 @@ fn the_processor_time_of_a_group() {
     }
     // two at most, and each on one processor. A wrong unit is off by far more than this
     assert!(before <= start.elapsed() * 5 / 2, "{before:?} in {:?}", start.elapsed());
+    assert_eq!(group_life(group), Life::Runs);
     kill_process_group(group, Signal::KILL).unwrap();
     leader.wait().unwrap();
-    while group_cpu(group).is_some() {
+    while group_cpu(group).is_some() || group_life(group) != Life::Ended {
         assert!(start.elapsed() < LONG);
     }
 }
@@ -183,7 +184,7 @@ fn who_has_ended_uses_no_processor_time() {
     while life(id, 0) != Life::Ended {
         assert!(start.elapsed() < SOON.unwrap());
     }
-    assert_eq!(group_cpu(id), None);
+    assert_eq!((group_cpu(id), group_life(id)), (None, Life::Ended));
     child.wait().unwrap();
 }
 

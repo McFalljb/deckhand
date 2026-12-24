@@ -4658,3 +4658,35 @@ peer_set_mute
   refusal too_many_asks
   refusal unknown_command
   refusal unreadable
+hello
+  field v
+  field app
+  field caller
+  field tab_id
+  field capabilities
+  field mod_id
+  field mod_caps
+  field peer_tab
+  field reconnect_token
+  field reconnect_hello
+  field framed
+  field generation
+  field version
+  field core
+  field features
+  field methods
+  field machine.os
+  field machine.arch
+  field machine.linger
+  field machine.installed
+  field holder_wire
+  field snapshot
+  field build
+  field frames.service
+  field frames.key
+  field frames.device
+  field display.fps
+  field display.scale
+  field web
+  field name
+  field machine.name

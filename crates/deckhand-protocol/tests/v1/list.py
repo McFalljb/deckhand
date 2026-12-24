@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes `list.txt`: every command of v1 with each argument, each field of its answer and each refusal it names.
 
-    python3 list.py V1_SOURCE           (a checkout of the release tag v0.32.0)
+    python3 list.py V1_SOURCE           (a checkout of the release tag v0.32.3)
     python3 list.py V1_SOURCE --check   (only says whether list.txt is what it writes)
 
 Where it reads them:
@@ -15,6 +15,7 @@ Where it reads them:
              COMMAND_RESULT_META in src/core/command_schema.odin, and what docs/PROTOCOL.md writes as `data`
   refusals   the codes that v1's source gives in `data.code`, put at the commands whose rows name them. Those
              that no row names are at `*`, as is what every answer has around its data
+  hello      what a link's first message is answered: the same, from the procedures in HELLO
 
 What can't be followed was read by eye. It stands in the tables below beside the line of v1 it was read from, or, for
 what v1's window answers, beside a digest of the function. A line that isn't there any more, a function that changed,
@@ -193,6 +194,9 @@ LATER = {
 }
 # Those that only pass such an end on, and which of their arguments it is.
 PASSES_ON = {"claude_wait_finish": 1, "page_finish": 1, "handoff_finish": 0}
+
+# What answers the first message of a link: of the socket, and of a browser.
+HELLO = ["welcome_json", "web_hello_data"]
 
 
 # ---- Arguments, documented answers and refusals
@@ -1216,6 +1220,8 @@ def answers(source):
     found = {wire: list(dict.fromkeys(reader.answer(name) + later.get(name, []))) for name, wire in reader.commands.items()}
     around = Frame(reader.procedures["write_result"][0], None, {}, None)
     found["*"] = list(dict.fromkeys(reader.written(around.procedure.tree(), around, {around.procedure.params[0][0]}, NOTHING, None)[1]))
+    said = [reader.returned(procedure, Frame(procedure, None, {}, None), 0, NOTHING)[1] for name in HELLO for procedure in reader.procedures[name]]
+    found["hello"] = list(dict.fromkeys(sum(said, [])))
     wrong = [f"{file}: `{line}` can't be followed: {why}" for (file, line), why in reader.unread.items()]
     wrong += [f"{file}: `{line}` leaves different brackets open" for file, line in reader.crooked]
     wrong += [f"{file}: `{line}` isn't there any more, or nothing comes to it" for file, line in set(READ_BY_EYE) - reader.used]
@@ -1228,6 +1234,11 @@ def answers(source):
 
 
 # ---- The list
+
+
+def most_exact(fields):
+    """Each once; one that has fields of its own is said by them."""
+    return [f for f in dict.fromkeys(fields) if not any(g.startswith(f + ".") for g in fields)]
 
 
 def text(source):
@@ -1248,8 +1259,7 @@ def text(source):
         for row in docs.get(name, []):
             fields += answers_of_row(row)
         fields += written[name]
-        # (one that has fields of its own is said by them)
-        fields = [f for f in dict.fromkeys(fields) if not any(g.startswith(f + ".") for g in fields)]
+        fields = most_exact(fields)
         refusals = sorted({c for row in docs.get(name, []) for c in re.findall(r"`([a-z_]+)`", row)} & known)
         told |= set(refusals)
         out.append(name + (" (v1's own)" if who == "Internal" else ""))
@@ -1258,6 +1268,7 @@ def text(source):
         out += [f"  refusal {c}" for c in refusals]
     around = [f for f in written["*"] if f not in ("needs_confirmation", "created_id", "data")]
     out += ["*"] + [f"  field {f}" for f in around] + [f"  refusal {c}" for c in sorted(known - told)]
+    out += ["hello"] + [f"  field {f}" for f in most_exact(written["hello"])]
     return "\n".join(out) + "\n"
 
 

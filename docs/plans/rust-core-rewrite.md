@@ -312,6 +312,8 @@ A new protocol and state format, keeping v1's hard-won safety rules.
   Messages, fields and the order of commits are in `REPORT.md` on `rust/spike-u10` until W1-B has them in `schema/holder-v2.json` (U10).
 - **A small frozen core.** A running holder outlives app updates, so the frame's header, `HELLO`, `WELCOME`, `REFUSED` (a code beside its text) and `UPGRADE` (with the file's path) freeze at the first v2 release in `schema/holder-v2.json`. `HELLO` and `UPGRADE` name the oldest and the newest version the core speaks, so an upgrade to a holder it couldn't talk to is refused. Everything else is versioned and may only grow.
 - **Live upgrades between v2 holders keep the proven sequence** (`src/holder/upgrade.odin`, `keeper.odin`): check the file, dry-run the new image, fork a keeper that holds the descriptors, `execve` in place, hand over, and serve only after `GO`. The pid stays, so sessions stay its children. Never downgrade.
+  - Nobody reads the terminals during an upgrade, and macOS throws away the last output of a program that ends while nobody reads for about 0.6 s. With 200 children an upgrade takes about 0.1 s there (longest of 202: 0.16 s; one earlier run, unexplained: 0.59 s). Up to the 5 s that the holder may stand still, that output can be lost, as in v1.
+  - **A program's file is never written over in place:** macOS then forgets the signature of the running one and refuses its next upgrade. Each version gets a folder of its own (W2-D, W4-H).
 - **`deckhand-core relaunch` carries sessions across a macOS app update.** The app that is updating starts this helper (`src/holder/relaunch.odin`) after swapping the new bundle in. The helper:
   1. listens on `<run>/v2/successor.sock` (0600, in our own 0700 folder) and says it is ready;
   2. reads the holder's successor secret from stdin, never from argv, the environment, a file or a log;
@@ -330,7 +332,7 @@ A new protocol and state format, keeping v1's hard-won safety rules.
 | The handoff state is versioned, length-checked and refused whole if wrong | Never half-applied (`src/holder/state.odin`) |
 | A panic on one connection closes that connection, never the terminals | One bad core must not end sessions |
 | **A child whose pidfd can't be opened is never taken for gone.** On `ENOSYS`, a seccomp denial or no free descriptors, the holder polls. For its own children it uses `waitpid`. For adopted ones it checks that the pid exists and that `/proc/<pid>/stat` shows no zombie and the recorded start time. An unreadable `/proc` counts as still running. This covers every kind of child | Without it, an adopted process's exit is never noticed (`src/holder/sys_linux.odin:423-478`; fault test at `src/holder/holder_test.odin:1292-1321`) |
-| At a cold start on macOS the holder disclaims TCC responsibility | Privacy prompts must name the holder, not Deckhand.app (`src/holder/sys_darwin.odin:260`). The upgrade path skips this step, so it needs its own test |
+| **On macOS the holder is responsible for itself.** At a cold start it asks the system who is. Only if that is somebody else does it start itself again and decline (`--again`). Under launchd it already is; started directly it isn't | Privacy prompts must name the holder, not Deckhand.app. v1 always did the second start (`src/holder/sys_darwin.odin:260`). An upgrade in place keeps it (`crates/deckhand-holder/tests/responsible.sh`). After a failed upgrade that the keeper adopts, each program counts for itself until that holder ends, as in v1 |
 
 **Children of the core** use `process-wrap` without `pre_exec`. With kept sessions off, a tiny single-threaded mode, `deckhand-core-serve __pty`, takes the controlling terminal and `execve`s the target.
 
@@ -1105,7 +1107,7 @@ Line counts are v1 production lines at v0.32.0. They add up to all of `src/core`
 | Plugin SDK and `examples/plugins/` | `deckhand-protocol` exporter; `examples/plugins/` | W1-A, W5-G | Every documented extension point has a working example |
 | Lifecycle | `deckhand-serve` | W2-D | `serve`, `check`, `install`, `launch`, `web`, `linger`, launchd, systemd, handover, idle exit. `svc-run` is merged into the holder's service children ([§3.11](#311-managed-services)) |
 | macOS shims (`src/coremain/core_macos.m`) | `deckhand-serve/src/macos` | W2-D | App Nap; Trash that reports the new path; banners with no window, whose click opens the app |
-| Holder | `deckhand-holder` | W2-B, W5-E | §3.4: `hold`, `__detach`, and **`relaunch`** with its `successor.sock`; service setup (`run.lock`, `current.log`); the pidfd fallback |
+| Holder | `deckhand-holder` | W2-B, W5-E | §3.4: `hold`, `check` (which it asks itself), and **`relaunch`** with its `successor.sock`; service setup (`run.lock`, `current.log`); the pidfd fallback |
 | Linux install and tarball | `deckhand-serve`; `scripts/pack-linux.sh` | W2-D, W6-C | Core, holder, CLI, `pi/`, `claude-code/`; and two things v1 leaves out: **`copilot/`** (from the tarball and the install) and **`deckhand-plugin-host`** (v1 packs its mod host but doesn't install it: `scripts/pack-linux.sh:74`, `src/core/launch_linux.odin:289`) |
 | Window, web client, integrations | `window/`, `web/`, `integrations/{pi,claude-code,copilot}` | W2-F, W2-G, W2-I, W5-B, W5-C, W5-D | Every screen, tool and hook |
 | Signing and updates | `deckhand-release` | W1-E, W6-C | Key-file rules, `v3` manifest, `tests/scripts/sign-dr.sh`; plus the signed macOS core archive ([§3.6](#36-machines-ssh-to-pair-quic-to-work)) |
@@ -1429,7 +1431,7 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 | # | Lane | Question | Test | If it fails |
 |---|---|---|---|---|
 | U2 | W2-A | **Core shape.** Do `turn`, a nested wait for the window and stale results read well and replay exactly? | Done | **Answered:** the nested wait is dropped, one crate is kept for now ([result](#already-answered)) |
-| U4 | W2-B | **Holder on macOS.** Do in-place upgrade and TCC attribution both work from Rust, from a **cold start** too? Do existing privacy grants carry over? | Minimal holder signed as `dev.deckhand.core`, started by the real launchd path | **Stop** and redesign before the rest of W2-B |
+| U4 | W2-B | **Holder on macOS.** Do in-place upgrade and TCC attribution both work from Rust, from a **cold start** too? Do existing privacy grants carry over? | Done | **Answered:** yes, but for what only a person at the screen can see ([result](#already-answered)) |
 | U6 | W2-E | **`__pty` trampoline:** job control, `Ctrl-C`, resize and `ps` output | Interactive shell on both systems | Give unkept terminals a private holder |
 | U7 | W3-D | **Index rebuild.** v1's index is 488 MB on the user's Mac. How long does a new one take, and is it usable meanwhile? | Made-up transcripts of that size, newest first. W6-E repeats it on real data | Longer background build with recent sessions first |
 | U5 | W3-E | **Edge bridge.** Do the queues and wake fds keep up, and does the HTTP guard hold at 8 KiB and 4 KiB? axum fixes its message size at upgrade, so can the first WebSocket message be held to 16 KiB? | Flood a relay while timing the window's commands; send boundary-sized requests | Drive `tokio-tungstenite` directly for `/ws` |
@@ -1449,6 +1451,11 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 - **Measured:** 10,000 seeds, each run twice, replay byte for byte with it and without it. All 12 planted bugs were caught with it on. A reference kept across a wait doesn't compile; an index does.
 - **What the prototype does *not* prove:** that the replacements keep today's behaviour. Its run without waits started every shell at 80×24, could report a save that left out unsent text, and had no owner for a program whose tab closed first. Its checks also missed a client left one view behind and every pending answer thrown away. §3.2 and §3.3 now say what must hold, and W2-A, W2-E, W2-F and W2-I have to show it.
 - **One crate, for now.** After an edit to one domain, `cargo check` took 8.6 CPU seconds for 100,000 lines and 13.4 for 170,000: in proportion, not worse. This is generated code on a busy Mac. Two sizes, no split version timed, so W2-A times both layouts on real code before Wave 3 starts.
+
+**U4 Holder on macOS** (2026-12-24, `rust/w2-b-sys`; macOS 27.2.1, arm64; `crates/deckhand-holder/tests/responsible.sh`)
+- **Decision:** the holder is the launchd job itself. It declines responsibility only when it was started some other way.
+- **Shown:** started by launchd from cold, it is responsible for itself, its children and grandchildren, before and after an upgrade in place. It meets the signing requirement of v1's published 0.32.3 core; one signed ad hoc doesn't.
+- **Not shown:** macOS 14 and 15, and a real prompt. A person checks that a permission given to v1 isn't asked for again, and that a new prompt names Deckhand Core.
 
 **U10 Crashes in the middle of something** (2026-12-23, `rust/spike-u10` at `6b1a83585`)
 - **Decision:** §3.4's rule holds, with changes that are now in it: both directions have byte offsets, the core confirms what it has stored, and a new core goes on from its own offset. Messages stay whole in the core, not in the holder.

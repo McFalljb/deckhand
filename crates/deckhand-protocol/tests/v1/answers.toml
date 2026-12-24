@@ -6,7 +6,7 @@
 #   "name.of.field"          in the arguments (`args`) or the reply (`answer`) of the command that does the work, or
 #                            in the view that does. What is inside of a field is looked for inside of its answer
 #   "Place: name.of.field"   somewhere else: in another command, a view (`view.jobs`) or a type of the protocol
-#   "Place"                  that itself
+#   "view.name"              that whole view
 #   "gone: reason"           not in v2. The reason is one of `[why]`, or a sentence with the plan's section if it has one
 # A refusal has the code it is now. `is` says what a whole command is, if its row there names no command and no view.
 
@@ -3007,3 +3007,143 @@ answer."recipe.resources.source_path" = "dock.list: recipes.resources.source"
 [dry_dock_recipe_delete]
 args.id = "recipe"
 answer.id = "gone: echo"
+
+# ---- what v1 showed: its views. Whoever shows a chat now shows a session without a project
+
+["view:workspaces"]
+is = "view.workspaces"
+answer.selected = "view.desk: project"
+answer.machines_enabled = "view.settings: machines_on"
+answer.docks_active = "view.desk: left_tab"
+answer.host = "here.name"
+answer.open_folder = "view.actions: can"
+answer.allowed = "view.actions: can"
+answer."recent_folders.id" = "recent.folder" # a browser's handle
+answer."recent_folders.label" = "recent.name"
+answer."recent_folders.missing" = "recent.missing"
+answer."recent_folders.path" = "recent.folder"
+answer.sort = "view.navigation: sort"
+answer.items = "view.projects"
+answer."items.id" = "view.projects: project"
+answer."items.group" = "view.sessions: project" # a chat has none
+answer."items.label" = "view.projects: name" # with `group`, where two have the same
+answer."items.machine" = "view.projects: project" # the machine is in the id
+answer."items.repo" = "view.projects: repository"
+answer."items.pin_index" = "view.projects: pinned"
+answer."items.pin_count" = "gone: rest"
+answer."items.targets.project_id" = "view.projects: elsewhere"
+answer."items.targets.label" = "gone: a client words it from the machine's and the project's names"
+answer."items.targets.run" = "machines.core"
+answer."items.targets.folder" = "view.projects: folder" # of the other machine's project
+answer."items.targets.continue_only" = "gone: every machine that is online takes a copy of a conversation; one too old for it is at `needs_update`"
+answer."items.targets.can_continue" = "gone: every machine that is online takes a copy of a conversation; one too old for it is at `needs_update`"
+answer."items.tidied" = "view.projects: temporary" # while the setting `tidy_projects` is on
+answer."items.rank" = "order"
+answer."items.kind" = "view.projects: dock"
+answer."items.listed" = "gone: a client leaves out what is `hidden`, and what is `temporary` while the setting `tidy_projects` is on"
+answer."items.display" = "view.projects: name" # with `group`, where two have the same
+answer."items.cwd" = "view.projects: folder"
+answer.can_forget_missing = "view.projects: missing"
+answer."machines.no" = "machines.machine"
+answer."machines.status" = "machines.state"
+answer."machines.hub_add_project" = "gone: every machine that is online takes a project; one too old for it is at `needs_update`"
+answer."machines.action" = "machines.state" # with `can_update`, `doing` and `starts_at_login`
+answer."machines.label" = "machines.state" # with `doing` and `problem`
+answer."machines.harnesses.pi" = "view.start: machines.rows.state"
+answer."machines.harnesses.claude" = "view.start: machines.rows.state"
+answer."machines.harnesses.codex" = "view.start: machines.rows.state"
+answer."docks.id" = "docks.dock"
+answer."docks.workspace" = "docks.project"
+answer."docks.created_at" = "docks.created"
+answer."docks.last_opened_at" = "docks.opened"
+answer."docks.root" = "docks.folder"
+answer."docks.resources.alias" = "docks.resources.resource.alias"
+answer."docks.resources.method" = "docks.resources.resource.method"
+answer."docks.resources.branch" = "docks.resources.resource.branch"
+answer."docks.resources.live_write" = "docks.resources.live"
+answer."docks.resources.live_write_warning" = "docks.resources.warning"
+answer."docks.resources.source" = "docks.resources.resource.source"
+answer."docks.resources.mount" = "docks.resources.at"
+answer.dock_recipes = "recipes"
+answer."dock_recipes.id" = "recipes.recipe"
+answer."dock_recipes.resources.live_write" = "gone: a template changes nothing; the dock made from it says what is live"
+answer."dock_recipes.resources.live_write_warning" = "gone: a template changes nothing; the dock made from it says what is live"
+
+["view:sessions"]
+is = "view.sessions"
+answer.current = "view.desk: session"
+answer.home = "view.atlas: session"
+answer.global_view = "view.desk: left_tab" # with `atlas_open`
+answer.count = "gone: rest"
+answer.view = "view.navigation: sidebar"
+answer.sort = "view.navigation: sort"
+answer.show_hidden = "view.navigation: filter.show_hidden"
+answer.chat_sort = "view.navigation: sort"
+answer.filter = "view.navigation: filter.text"
+answer.only_running = "view.navigation: filter.running"
+answer.only_waiting = "view.navigation: filter.waiting"
+answer.only_pinned = "view.navigation: filter.pinned"
+answer.agent_name = "view.atlas: name"
+answer."open.id" = "session"
+answer."open.project" = "project"
+answer."open.transcript" = "on_disk"
+answer."open.title" = "title"
+answer."open.home" = "view.atlas: session"
+answer."open.missing" = "missing"
+answer."open.machine" = "session" # the machine is in the id
+answer."open.agent" = "view.agents: harness" # of its first tab with an agent; without one only files or shells are in it
+answer."open.harness" = "view.agents: harness"
+answer."open.active_tab" = "active"
+answer."open.tabs" = "tabs"
+answer."open.pinned" = "pinned"
+answer."open.pin_index" = "pinned"
+answer."open.pin_count" = "gone: rest"
+answer."open.pi_rename" = "gone: `conversation.rename` is for every harness, and says why when an agent can't take a name now"
+answer."open.handoff.project_id" = "project"
+answer."open.handoff.pi_session_id" = "conversation"
+answer."open.handoff.to_project_id" = "view.projects: elsewhere"
+answer."open.handoff.run" = "view.workspaces: machines.core"
+answer."open.handoff.folder" = "view.projects: folder" # of the other machine's project
+answer."open.handoff.machine" = "view.projects: elsewhere" # the machine is in the id
+answer."open.handoff.label" = "gone: a client words it from the machine's and the project's names"
+answer."open.pi_session_id" = "conversation"
+answer."open.hidden" = "hidden"
+answer."open.shown_at" = "used"
+answer."open.comments" = "unsent_comments"
+answer."open.waiting" = "view.tabs: mark" # each of its tabs has one, and the session the strongest
+answer."open.unseen" = "view.tabs: mark"
+answer."open.question" = "view.tabs: mark"
+answer."open.error" = "view.tabs: mark"
+answer."open.working" = "view.tabs: mark"
+answer."open.done" = "view.tabs: mark"
+answer."open.quick" = "view.tabs: mark"
+answer."open.attention_tier" = "mark"
+answer."open.attention_rank" = "mark" # its order is the one of the marks
+answer."open.sort_order" = "gone: a client sorts by `used`, `title`, `created` and `mark`"
+answer."open.job" = "gone: unread"
+answer."open.cwd" = "folder"
+answer."listed" = "view.history"
+answer."listed.id" = "view.history: conversation"
+answer."listed.when" = "view.history: changed"
+answer."chat_history" = "view.history"
+answer."chat_history.id" = "view.history: conversation"
+answer."chat_history.updated_ts" = "view.history: changed"
+answer."chat_history.project_id" = "view.history: project"
+answer."chat_history.pin_index" = "view.history: pinned"
+answer."chat_history.pin_count" = "gone: rest"
+answer."chat_history.memory_id" = "gone: unread"
+answer."chat_history.record" = "gone: `conversation.rename` names a saved conversation of any harness"
+answer."chat_history.resume_id" = "view.history: conversation"
+answer."chat_history.session_path" = "gone: the core finds a conversation's file by its id; no client opens it"
+answer."chat_history.transcript" = "gone: unread"
+answer.history = "view.history"
+answer."history.id" = "view.history: conversation"
+answer."history.updated_ts" = "view.history: changed"
+answer."history.project_id" = "view.history: project"
+answer."history.pin_index" = "view.history: pinned"
+answer."history.pin_count" = "gone: rest"
+answer."history.memory_id" = "gone: unread"
+answer."history.record" = "gone: `conversation.rename` names a saved conversation of any harness"
+answer."history.resume_id" = "view.history: conversation"
+answer."history.session_path" = "gone: the core finds a conversation's file by its id; no client opens it"
+answer."history.transcript" = "gone: unread"

@@ -147,7 +147,7 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
             reasons.contains_key(why) || why.len() >= 25
         }
         (_, Some((place, field))) => schema.place(place).is_some_and(|(takes, replies)| (taken && takes.contains(field)) || replies.contains(field)),
-        _ => here.contains(answer),
+        _ => here.contains(answer) || answer.starts_with("view.") && schema.place(answer).is_some(),
     };
     let list = self::list(list);
     let differ = |one: BTreeSet<&str>, other: BTreeSet<&str>, what: &str| one.difference(&other).map(|name| format!("{name} {what}")).collect::<Vec<_>>();
@@ -218,7 +218,8 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
                     } else if rest.is_empty() || answer.starts_with("gone: ") {
                         holds(answer, here, part == "args")
                     } else {
-                        let deeper = format!("{answer}.{rest}");
+                        let whole = answer.starts_with("view.") && !answer.contains(": ");
+                        let deeper = format!("{answer}{}{rest}", if whole { ": " } else { "." });
                         holds(&deeper, here, part == "args") || word(&deeper).is_some()
                     }
                 } else if let Some(rest) = rest {

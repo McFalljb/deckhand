@@ -335,9 +335,9 @@ declare module "deckhand" {
   export type Lost = Record<symbol, never>;
   export type MachineId = string;
   /**
-   * Of another machine's words only what was cleaned.
+   * Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
    */
-  export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, doing?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
+  export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
   export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
   export type MachineState = "here" | "connecting" | "online" | "stale" | "reconnecting" | "offline" | "needs_login" | "needs_update" | "not_installed" | "refused" | "unsupported" | "updating";
   export type MailId = `mail_${number}` | `mail_${number}@${string}`;
@@ -351,9 +351,10 @@ declare module "deckhand" {
   export type ManifestLinkHandler = { id: Line, pattern: Line, action?: Line, pane?: Line, };
   export type ManifestPane = { id: Line, title: Line, kind: PaneKind, entry?: Line, argv?: Array<string>, folder?: Line, placement?: Line, };
   /**
-   * The dot of a tab, session or project: the strongest of what is inside. In order, strongest first.
+   * The dot of a tab, session or project: the strongest of what is inside. In order, strongest first. (One tab that
+   * asked something is at `question`, whether the user looked or not.)
    */
-  export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "exited" | "quiet";
+  export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "done" | "exited" | "quiet";
   export type ModelSum = { tokens: Count, usd: number, };
   export type ModelUsage = { model: Line, today: ModelSum, week: ModelSum, month: ModelSum, };
   export type NamedSetting = { name: SettingName, };
@@ -533,9 +534,11 @@ declare module "deckhand" {
   export type ProjectPolicy = { project: ProjectId, changes: Array<PolicyChange>, };
   /**
    * `repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,
-   * with `/`.
+   * with `/`. `pinned`: its place among the pinned ones, from 0. `elsewhere`: projects of the same folder name on machines
+   * that are online, for a new session or a copy of a conversation. `launch_revision`: of one on another machine, for
+   * `agent.start`: which run of its core and which folder it was shown for.
    */
-  export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, repository: boolean, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
+  export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, repository: boolean, mark: Mark, missing: boolean, temporary: boolean, hidden: boolean, pinned?: number, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, elsewhere?: Array<ProjectId>, launch_revision?: Line, };
   /**
    * Where a project chose otherwise.
    */
@@ -549,6 +552,10 @@ declare module "deckhand" {
    * How far an agent reaches. In order: each includes those before it.
    */
   export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
+  /**
+   * `name`: what to call it, since a browser is given no path.
+   */
+  export type RecentFolder = { folder: FileArg, name: Line, missing: boolean, };
   export type RecipeId = `recipe_${string}` | `recipe_${string}@${string}`;
   export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, tools?: Array<ToolChoice>, };
   export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
@@ -622,10 +629,11 @@ declare module "deckhand" {
    */
   export type SessionPanes = { main: PaneLayout, files?: PaneLayout, };
   /**
-   * Without a project: a chat. `missing`: its conversation or its folder was there and is gone, so nothing can be
-   * opened in it. One whose conversation was never written isn't missing.
+   * Without a project: a chat, or a folder that was opened by itself, if there are only files in it. `missing`: its conversation or its folder was there and is gone, so nothing can be
+   * opened in it. One whose conversation was never written isn't missing: `on_disk` says whether it was, so that its file
+   * can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too.
    */
-  export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, missing: boolean, pinned: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, folder?: FileArg, used?: Wall, };
+  export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, missing: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, pinned?: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, on_disk?: boolean, folder?: FileArg, used?: Wall, };
   /**
    * A setting and its new value.
    */
@@ -800,7 +808,7 @@ declare module "deckhand" {
   /**
    * `order`: how the projects are sorted, those of every machine.
    */
-  export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<FileArg>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
+  export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<RecentFolder>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
   /**
    * `true`, for what is said by saying it. There is no `false` of it: that would be to say nothing.
    */

@@ -528,7 +528,7 @@ fn each_account_says_how_it_is() {
 fn a_session_says_that_it_is_missing() {
     for missing in [true, false] {
         let row = json!({
-            "session": "ses_1", "title": "One", "mark": "working", "placement": "host", "missing": missing, "pinned": false, "hidden": false, "tabs": [], "created": 1, "unsent_comments": 0, "project": "prj_1"
+            "session": "ses_1", "title": "One", "mark": "working", "placement": "host", "missing": missing, "hidden": false, "tabs": [], "created": 1, "unsent_comments": 0, "project": "prj_1"
         });
         assert_eq!(comes_back_as::<SessionRow>(&row), Ok(()));
     }

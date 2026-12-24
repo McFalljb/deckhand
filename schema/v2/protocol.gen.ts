@@ -1318,9 +1318,9 @@ export type ConversationRename = { conversation: ConversationId, title: Line, };
  */
 export type ConversationResumeCopy = { conversation: ConversationId, to: MachineId, project: ProjectId, core?: Line, folder?: FileArg, };
 /**
- * `gone`: its file isn't there any more.
+ * `gone`: its file isn't there any more. `pinned`: as in `SessionRow`.
  */
-export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: boolean, hidden: boolean, gone: boolean, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
+export type ConversationRow = { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, hidden: boolean, gone: boolean, pinned?: number, created?: Wall, project?: ProjectId, folder?: FileArg, account?: AccountName, model?: Line, };
 /**
  * What is typed into the search of old chats. `serial` counts up, so that a late answer is known.
  */
@@ -1932,9 +1932,9 @@ export type MachineRepair = { machine: MachineId, cancel?: boolean, };
  */
 export type MachineReply = { machine: MachineId, tab?: TabId, };
 /**
- * Of another machine's words only what was cleaned.
+ * Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
  */
-export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, doing?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
+export type MachineRow = { machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line, version?: Line, problem?: Line, doing?: Line, core?: Line, can_update?: boolean, starts_at_login?: boolean, seen?: Wall, };
 export type MachineSetEnabled = { on: boolean, };
 export type MachineSetReachable = { on: boolean, };
 export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
@@ -1953,9 +1953,10 @@ export type ManifestEvent = { event: Line, };
 export type ManifestLinkHandler = { id: Line, pattern: Line, action?: Line, pane?: Line, };
 export type ManifestPane = { id: Line, title: Line, kind: PaneKind, entry?: Line, argv?: Array<string>, folder?: Line, placement?: Line, };
 /**
- * The dot of a tab, session or project: the strongest of what is inside. In order, strongest first.
+ * The dot of a tab, session or project: the strongest of what is inside. In order, strongest first. (One tab that
+ * asked something is at `question`, whether the user looked or not.)
  */
-export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "exited" | "quiet";
+export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "done" | "exited" | "quiet";
 export type MemoryForget = { note: NoteRef, };
 /**
  * `open`: what `memory.open` takes.
@@ -2476,9 +2477,11 @@ export type ProjectReply = { project: ProjectId, };
 export type ProjectRescan = Record<symbol, never>;
 /**
  * `repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,
- * with `/`.
+ * with `/`. `pinned`: its place among the pinned ones, from 0. `elsewhere`: projects of the same folder name on machines
+ * that are online, for a new session or a copy of a conversation. `launch_revision`: of one on another machine, for
+ * `agent.start`: which run of its core and which folder it was shown for.
  */
-export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, repository: boolean, mark: Mark, missing: boolean, temporary: boolean, pinned: boolean, hidden: boolean, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, };
+export type ProjectRow = { project: ProjectId, name: Line, folder: FileArg, repository: boolean, mark: Mark, missing: boolean, temporary: boolean, hidden: boolean, pinned?: number, parent?: ProjectId, group?: Line, branch?: Line, used?: Wall, created?: Wall, dock?: DockId, linked?: Array<ProjectId>, elsewhere?: Array<ProjectId>, launch_revision?: Line, };
 export type ProjectSelect = { project: ProjectId, };
 /**
  * Where a project chose otherwise.
@@ -2516,6 +2519,10 @@ export type ReadMode = "text" | "outline" | "html";
  * Every answer up to this serial arrived, and needn't be kept.
  */
 export type Received = { serial: Count, };
+/**
+ * `name`: what to call it, since a browser is given no path.
+ */
+export type RecentFolder = { folder: FileArg, name: Line, missing: boolean, };
 export type RecipeId = `recipe_${string}` | `recipe_${string}@${string}`;
 export type RecipeReply = { recipe: RecipeId, };
 export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, tools?: Array<ToolChoice>, };
@@ -2724,10 +2731,11 @@ export type SessionPanes = { main: PaneLayout, files?: PaneLayout, };
 export type SessionPin = { what: Pinnable, pinned: boolean, index?: number, };
 export type SessionReply = { session: SessionId, tab?: TabId, };
 /**
- * Without a project: a chat. `missing`: its conversation or its folder was there and is gone, so nothing can be
- * opened in it. One whose conversation was never written isn't missing.
+ * Without a project: a chat, or a folder that was opened by itself, if there are only files in it. `missing`: its conversation or its folder was there and is gone, so nothing can be
+ * opened in it. One whose conversation was never written isn't missing: `on_disk` says whether it was, so that its file
+ * can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too.
  */
-export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, missing: boolean, pinned: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, folder?: FileArg, used?: Wall, };
+export type SessionRow = { session: SessionId, title: Line, mark: Mark, placement: Placement, missing: boolean, hidden: boolean, tabs: Array<TabId>, created: Wall, unsent_comments: number, pinned?: number, project?: ProjectId, active?: TabId, conversation?: ConversationId, on_disk?: boolean, folder?: FileArg, used?: Wall, };
 export type SessionShowNone = Record<symbol, never>;
 export type SetTitle = { title: Line, };
 /**
@@ -3482,7 +3490,7 @@ export type WorkspaceOpen = { path: FileArg, };
 /**
  * `order`: how the projects are sorted, those of every machine.
  */
-export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<FileArg>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
+export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<RecentFolder>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
 export type WorktreeList = { path?: FileArg, };
 /**
  * `root`: what the Files tree shows. Branches are those without a checkout.

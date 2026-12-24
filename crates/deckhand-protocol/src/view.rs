@@ -285,16 +285,19 @@ whole! {
 }
 
 choice! {
-    /// The dot of a tab, session or project: the strongest of what is inside. In order, strongest first.
+    /// The dot of a tab, session or project: the strongest of what is inside. In order, strongest first. (One tab that
+    /// asked something is at `question`, whether the user looked or not.)
     pub enum Mark {
         /// Waits for the user's yes, or at a question of its own.
         Waiting,
         Error,
         /// It finished, and the user hasn't looked.
         Unseen,
-        /// It ended its turn with a question.
+        /// It ended its turn with a question, or has an action item open.
         Question,
         Working,
+        /// It said that it is done, and the user has seen it.
+        Done,
         Exited,
         Quiet,
     }
@@ -326,19 +329,22 @@ choice! {
 
 wire! {
     /// `repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,
-    /// with `/`.
+    /// with `/`. `pinned`: its place among the pinned ones, from 0. `elsewhere`: projects of the same folder name on machines
+    /// that are online, for a new session or a copy of a conversation. `launch_revision`: of one on another machine, for
+    /// `agent.start`: which run of its core and which folder it was shown for.
     pub struct ProjectRow {
-        project: ProjectId, name: Line, folder: FileArg, repository: bool, mark: Mark, missing: bool, temporary: bool, pinned: bool, hidden: bool
-        ; parent: ProjectId, group: Line, branch: Line, used: Wall, created: Wall, dock: DockId, linked: Vec<ProjectId>
+        project: ProjectId, name: Line, folder: FileArg, repository: bool, mark: Mark, missing: bool, temporary: bool, hidden: bool
+        ; pinned: u32, parent: ProjectId, group: Line, branch: Line, used: Wall, created: Wall, dock: DockId, linked: Vec<ProjectId>, elsewhere: Vec<ProjectId>, launch_revision: Line
     }
-    /// Without a project: a chat. `missing`: its conversation or its folder was there and is gone, so nothing can be
-    /// opened in it. One whose conversation was never written isn't missing.
+    /// Without a project: a chat, or a folder that was opened by itself, if there are only files in it. `missing`: its conversation or its folder was there and is gone, so nothing can be
+    /// opened in it. One whose conversation was never written isn't missing: `on_disk` says whether it was, so that its file
+    /// can be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too.
     pub struct SessionRow {
-        session: SessionId, title: Line, mark: Mark, placement: Placement, missing: bool, pinned: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
-        ; project: ProjectId, active: TabId, conversation: ConversationId, folder: FileArg, used: Wall
+        session: SessionId, title: Line, mark: Mark, placement: Placement, missing: bool, hidden: bool, tabs: Vec<TabId>, created: Wall, unsent_comments: u32
+        ; pinned: u32, project: ProjectId, active: TabId, conversation: ConversationId, on_disk: bool, folder: FileArg, used: Wall
     }
-    /// `gone`: its file isn't there any more.
-    pub struct ConversationRow { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, pinned: bool, hidden: bool, gone: bool ; project: ProjectId, folder: FileArg, account: AccountName, model: Line }
+    /// `gone`: its file isn't there any more. `pinned`: as in `SessionRow`.
+    pub struct ConversationRow { conversation: ConversationId, harness: HarnessId, title: Line, changed: Wall, hidden: bool, gone: bool ; pinned: u32, created: Wall, project: ProjectId, folder: FileArg, account: AccountName, model: Line }
     /// `pinned`: one of Atlas's own, which can't be closed.
     pub struct TabRow { tab: TabId, session: SessionId, title: Line, mark: Mark, placement: Placement, preview: bool, pinned: bool, shows: TabShows ; opened_by: AgentId, opened_by_plugin: PluginId, report: TabReport }
     /// What the program in a tab said of itself, by OSC 7501.
@@ -589,11 +595,13 @@ choice! {
 // ---- the parts of Deckhand
 wire! {
     /// `order`: how the projects are sorted, those of every machine.
-    pub struct WorkspacesView { here: MachineRow, machines: Vec<MachineRow>, order: Vec<ProjectId>, recent: Vec<FileArg>, docks: Vec<DockRow>, recipes: Vec<RecipeRow> }
-    /// Of another machine's words only what was cleaned.
+    pub struct WorkspacesView { here: MachineRow, machines: Vec<MachineRow>, order: Vec<ProjectId>, recent: Vec<RecentFolder>, docks: Vec<DockRow>, recipes: Vec<RecipeRow> }
+    /// `name`: what to call it, since a browser is given no path.
+    pub struct RecentFolder { folder: FileArg, name: Line, missing: bool }
+    /// Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.
     pub struct MachineRow {
         machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line
-        ; version: Line, problem: Line, doing: Line, can_update: bool, starts_at_login: bool, seen: Wall
+        ; version: Line, problem: Line, doing: Line, core: Line, can_update: bool, starts_at_login: bool, seen: Wall
     }
     /// `selected`, `diff`, `search`: not for a plugin.
     pub struct FileTreeView {

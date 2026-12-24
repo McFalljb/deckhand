@@ -19459,7 +19459,7 @@
       "type": "object"
     },
     "ConversationRow": {
-      "description": "`gone`: its file isn't there any more.",
+      "description": "`gone`: its file isn't there any more. `pinned`: as in `SessionRow`.",
       "properties": {
         "account": {
           "anyOf": [
@@ -19476,6 +19476,16 @@
         },
         "conversation": {
           "$ref": "#/$defs/ConversationId"
+        },
+        "created": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "folder": {
           "anyOf": [
@@ -19507,7 +19517,12 @@
           ]
         },
         "pinned": {
-          "type": "boolean"
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "project": {
           "anyOf": [
@@ -19528,7 +19543,6 @@
         "harness",
         "title",
         "changed",
-        "pinned",
         "hidden",
         "gone"
       ],
@@ -27499,7 +27513,7 @@
       "type": "object"
     },
     "MachineRow": {
-      "description": "Of another machine's words only what was cleaned.",
+      "description": "Of another machine's words only what was cleaned. `core`: which run of its core is linked, for `conversation.resume_copy`.",
       "properties": {
         "arch": {
           "$ref": "#/$defs/Line"
@@ -27508,6 +27522,16 @@
           "type": [
             "boolean",
             "null"
+          ]
+        },
+        "core": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "doing": {
@@ -27914,7 +27938,7 @@
       "type": "object"
     },
     "Mark": {
-      "description": "The dot of a tab, session or project: the strongest of what is inside. In order, strongest first.",
+      "description": "The dot of a tab, session or project: the strongest of what is inside. In order, strongest first. (One tab that\nasked something is at `question`, whether the user looked or not.)",
       "oneOf": [
         {
           "enum": [
@@ -27937,7 +27961,12 @@
         },
         {
           "const": "question",
-          "description": "It ended its turn with a question.",
+          "description": "It ended its turn with a question, or has an action item open.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "It said that it is done, and the user has seen it.",
           "type": "string"
         }
       ]
@@ -33864,7 +33893,7 @@
       "type": "object"
     },
     "ProjectRow": {
-      "description": "`repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,\nwith `/`.",
+      "description": "`repository`: its folder is one of git's. `group`: the folders between the one it is listed under and its own,\nwith `/`. `pinned`: its place among the pinned ones, from 0. `elsewhere`: projects of the same folder name on machines\nthat are online, for a new session or a copy of a conversation. `launch_revision`: of one on another machine, for\n`agent.start`: which run of its core and which folder it was shown for.",
       "properties": {
         "branch": {
           "anyOf": [
@@ -33896,6 +33925,15 @@
             }
           ]
         },
+        "elsewhere": {
+          "items": {
+            "$ref": "#/$defs/ProjectId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "folder": {
           "$ref": "#/$defs/FileArg"
         },
@@ -33911,6 +33949,16 @@
         },
         "hidden": {
           "type": "boolean"
+        },
+        "launch_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "linked": {
           "items": {
@@ -33941,7 +33989,12 @@
           ]
         },
         "pinned": {
-          "type": "boolean"
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "project": {
           "$ref": "#/$defs/ProjectId"
@@ -33971,7 +34024,6 @@
         "mark",
         "missing",
         "temporary",
-        "pinned",
         "hidden"
       ],
       "type": "object"
@@ -34460,6 +34512,26 @@
         "html"
       ],
       "type": "string"
+    },
+    "RecentFolder": {
+      "description": "`name`: what to call it, since a browser is given no path.",
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/FileArg"
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "name": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "folder",
+        "name",
+        "missing"
+      ],
+      "type": "object"
     },
     "RecipeId": {
       "pattern": "^recipe_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
@@ -42222,7 +42294,7 @@
       "type": "object"
     },
     "SessionRow": {
-      "description": "Without a project: a chat. `missing`: its conversation or its folder was there and is gone, so nothing can be\nopened in it. One whose conversation was never written isn't missing.",
+      "description": "Without a project: a chat, or a folder that was opened by itself, if there are only files in it. `missing`: its conversation or its folder was there and is gone, so nothing can be\nopened in it. One whose conversation was never written isn't missing: `on_disk` says whether it was, so that its file\ncan be shown. `pinned`: its place among the pinned ones, from 0, those of `history` counted, too.",
       "properties": {
         "active": {
           "anyOf": [
@@ -42266,8 +42338,19 @@
         "missing": {
           "type": "boolean"
         },
+        "on_disk": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "pinned": {
-          "type": "boolean"
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "placement": {
           "$ref": "#/$defs/Placement"
@@ -42316,7 +42399,6 @@
         "mark",
         "placement",
         "missing",
-        "pinned",
         "hidden",
         "tabs",
         "created",
@@ -48606,7 +48688,7 @@
         },
         "recent": {
           "items": {
-            "$ref": "#/$defs/FileArg"
+            "$ref": "#/$defs/RecentFolder"
           },
           "type": "array"
         },

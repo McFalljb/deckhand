@@ -18,4 +18,5 @@ deckhand-protocol.workspace = true
 itf.workspace = true
 proptest-state-machine.workspace = true
 proptest.workspace = true
+serde.workspace = true
 serde_json.workspace = true

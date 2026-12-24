@@ -110,3 +110,10 @@ panic = "unwind"
 [profile.release-cli]
 inherits = "release"
 panic = "abort"
+
+# The simulator, optimised: cargo run --profile sim -p deckhand-sim -- --suite nightly --seed 0. The world that it makes up
+# doesn't compile without debug assertions, so that no program that is released can have it.
+[profile.sim]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

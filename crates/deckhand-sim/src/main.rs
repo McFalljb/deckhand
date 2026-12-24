@@ -1,57 +1,57 @@
 //! The simulator: cores, a holder and their clients on one thread, with simulated I/O, faults and a seed.
 //!
-//!   deckhand-sim --suite pr            20 seeds, each twice, and everything has to be reached
-//!   deckhand-sim --steps 'STEP …'      just these, as a failure names them
+//!   deckhand-sim --suite pr                         what a pull request has to pass: the tests of this crate
+//!   deckhand-sim --suite nightly --seed N           other runs from seed N on, for 30 minutes. How many: --minutes N
+//!                                                   and --threads N
+//!   deckhand-sim --seed N [--trace]                 one run, and with `--trace` all that happens in it
+//!   deckhand-sim --steps 'STEP …' [--trace]         just these steps, as a failure names them
 
 mod agents;
+mod book;
 mod domains;
 mod holder;
 mod lane;
 mod plan;
 mod run;
+mod suite;
 
-use std::{collections::BTreeMap, process::ExitCode};
+use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    plan::listen();
-    let plans: Vec<Vec<plan::Step>> = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["--suite", "pr"] => (0..20).map(plan::of_seed).collect(),
-        ["--steps", steps] => match steps.split_whitespace().map(str::parse).collect() {
-            Ok(steps) => vec![steps],
-            Err(why) => return says(&why),
-        },
-        _ => return says("--suite pr, or --steps 'STEP …'"),
-    };
-    let mut reached = BTreeMap::<String, u64>::new();
-    for steps in &plans {
-        let (first, second) = match (plan::runs(steps), plan::runs(steps)) {
-            (Ok(first), Ok(second)) => (first, second),
-            (Err(broke), _) | (_, Err(broke)) => {
-                let short: Vec<_> = plan::shorter(steps.clone(), &broke).iter().map(plan::Step::to_string).collect();
-                return says(&format!("{}\n  at {}, {} steps of {}. Again: --steps '{}'", broke.why, broke.at, short.len(), steps.len(), short.join(" ")));
-            }
-        };
-        if let Some((at, (one, other))) = first.trail.iter().zip(&second.trail).enumerate().find(|(_, (one, other))| one != other) {
-            return says(&format!("the same steps differ at {at}: {one}, and then {other}"));
+    match does(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("deckhand-sim: {why}");
+            ExitCode::FAILURE
         }
-        if first.said != second.said || first.trail.len() != second.trail.len() {
-            return says("the same steps say something else the second time");
-        }
-        first.reached.into_iter().for_each(|(what, times)| *reached.entry(what).or_default() += times);
     }
-    reached.iter().for_each(|(what, times)| println!("{times:>6}  {what}"));
-    let all = domains::lanes().into_iter().flat_map(|lane| {
-        let steps = lane.steps().into_iter().map(|(name, _)| format!("{}.{name}", lane.name()));
-        steps.chain(lane.sometimes().iter().map(|it| it.to_string())).collect::<Vec<_>>()
-    });
-    let never: Vec<_> = all.filter(|what| !reached.contains_key(what)).collect();
-    if plans.len() > 1 && !never.is_empty() {
-        return says(&format!("never reached: {}", never.join(", ")));
-    }
-    ExitCode::SUCCESS
 }
-fn says(what: &str) -> ExitCode {
-    eprintln!("deckhand-sim: {what}");
-    ExitCode::FAILURE
+fn does(args: &[&str]) -> Result<(), String> {
+    match args {
+        ["--suite", "pr"] => suite::pr(),
+        ["--suite", "nightly", rest @ ..] => {
+            let (mut seed, mut minutes, mut threads) = (0, 30, suite::threads() as u64);
+            for pair in rest.chunks(2) {
+                match pair {
+                    ["--seed", n] => seed = number(n)?,
+                    ["--minutes", n] => minutes = number(n)?,
+                    ["--threads", n] => threads = number(n)?,
+                    other => return Err(format!("what is {other:?}?")),
+                }
+            }
+            suite::nightly(seed, minutes, threads as usize)
+        }
+        ["--seed", seed, rest @ ..] => one(&plan::mixed(number(seed)?), rest),
+        ["--steps", steps, rest @ ..] => one(&plan::read(steps)?, rest),
+        _ => Err("--suite pr · --suite nightly --seed N · --seed N [--trace] · --steps 'STEP …' [--trace]".into()),
+    }
+}
+fn one(steps: &[plan::Step], rest: &[&str]) -> Result<(), String> {
+    let ran = plan::runs(steps, rest == ["--trace"], |_| ()).map_err(|broke| format!("{}\n  at {}", broke.why, broke.at))?;
+    ran.reached.iter().for_each(|(what, times)| println!("{times:>8}  {what}"));
+    Ok(())
+}
+fn number(text: &str) -> Result<u64, String> {
+    text.parse().map_err(|_| format!("{text} isn't a number"))
 }

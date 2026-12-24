@@ -1,43 +1,148 @@
 //! The engine's own: commands that are a script (`deckhand_core::probe`), so that everything that can come between two steps
 //! is tried before the domains are there.
 
+use std::collections::BTreeMap;
+
 use deckhand_core::probe::{self, a_script};
+use deckhand_protocol::{
+    error::ErrorCode,
+    message::{CallWhat, CopyText, OpenOutside},
+    text::{Line, Text},
+};
+use serde_json::json;
 
 use crate::{
-    lane::{Dice, Did, Does, Lane, Step},
+    lane::{Dice, Did, Does, Lane, Step, json},
     run::Run,
 };
 
 /// `#` is the number of the request, so whatever leaves or is stored says whose it is.
-const SCRIPTS: &[&str] = &["set k# 1", "look l#; set k# 1", "act a#; set k# 1", "set j# 1; act a#; look l#; set k# 1", "do (act a#; look l#); act b#; set k# 1", "save /w/s#.md text; set k# 1"];
+const SCRIPTS: &[&str] = &[
+    "set k# 1",
+    "look l#; set k# 1",
+    "act a#; set k# 1",
+    "set j# 1; act a#; set k# 1",
+    "act a#; act b#; set k# 1",
+    "act a#; look l#; set k# 1",
+    "look l#; act a#; set k# 1",
+    "set j# 1; look l#; set k# 1",
+    "do (act a#); set k# 1",
+    "do (set j# 1); act a#; set k# 1",
+    "do (look l#; act a#); look m#; set k# 1",
+    "do (act a#; look l#); act b#; set k# 1",
+    "open https://o#.example; set k# 1",
+    "do (open https://o#.example); act a#; set k# 1",
+    "copy c#; act a#; set k# 1",
+    "of q#; set k# 1",
+    "of q#; act a#; set k# 1",
+    "do (of q#; act a#); set k# 1",
+    "act a#; do (of q#; act b#); set k# 1",
+    "save /w/s#.md text; set k# 1",
+    "wait w#; act a#; set k# 1",
+    "act a#; refuse no",
+    "look l#; set k# 1 or set k# 2",
+    "act a#; set k# 1 or set k# 2",
+    "set j# 1; begin g#; act a#; set k# 1",
+    "do (wait w#; act a#); set k# 1",
+];
 
 #[derive(Default)]
-pub struct Scripts;
+pub struct Scripts {
+    asked: BTreeMap<usize, String>,
+    /// What they are all about isn't there any more: now, and before this step.
+    is_gone: (bool, bool),
+}
 impl Lane for Scripts {
-    const NAME: &str = "scripts";
-    const STEPS: &[Step<Self>] = &[("asks", 30, Self::asks), ("gone", 2, Self::gone)];
+    const STEPS: &[Step<Self>] = &[("asks", 30, Self::asks), ("gone", 2, Self::gone), ("loses", 3, Self::loses), ("word", 3, Self::word)];
+
+    /// Nothing is done to what is gone.
+    fn always(&mut self, run: &mut Run) {
+        // (a full disk or a kill can have undone it, and an older store has what it had)
+        self.is_gone = (run.rows("probe").contains_key("\"gone\""), self.is_gone.0);
+        if self.is_gone.0 {
+            run.trouble(ErrorCode::NotFound);
+        } else {
+            run.no_trouble(ErrorCode::NotFound);
+        }
+        if self.is_gone != (true, true) {
+            return;
+        }
+        for left in run.just_left() {
+            let of = self.asked.iter().find(|(n, script)| !script.starts_with("of ") && (left == format!("Acts(\"a{n}\")") || left == format!("Acts(\"b{n}\")")));
+            assert!(of.is_none(), "{left} leaves, and what it is about is gone: {of:?}");
+        }
+    }
+    fn heals(&mut self, run: &mut Run) {
+        if self.is_gone.0 {
+            self.gone(run, &mut Dice(0));
+        }
+    }
 }
 impl Scripts {
     fn asks(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let who = run.somebody(dice)?;
-        let script = dice.one_of(SCRIPTS)?.replace('#', &run.next_request().to_string());
-        run.asks(who, a_script(&script), does(&script));
+        let (who, n) = (run.somebody(dice)?, run.next_request());
+        let script = dice.one_of(SCRIPTS)?.replace('#', &n.to_string());
+        if script.contains("of q") {
+            run.does(|cx| probe::does(cx, &format!("set lost.q{n} npm")));
+        }
+        if script.contains("begin") {
+            run.expects(Does::acts(format!("Acts(\"g{n}\")")));
+        }
+        let asked = run.asks(who, a_script(&script), does(&script));
+        if script.contains("wait") {
+            asked.because(ErrorCode::Timeout);
+        }
+        if script.contains("refuse") {
+            asked.says.push(ErrorCode::NotNow);
+        }
+        self.asked.insert(n, script);
         Some(())
     }
     /// What all of them are about goes, or comes back.
     fn gone(&mut self, run: &mut Run, _: &mut Dice) -> Did {
-        let is_gone = run.row("probe", "\"gone\"").is_some();
-        run.desk.does(|cx| probe::does(cx, if is_gone { "unset gone" } else { "set gone 1" }));
+        let is_gone = run.rows("probe").contains_key("\"gone\"");
+        run.trouble(ErrorCode::NotFound);
+        run.does(|cx| probe::does(cx, if is_gone { "unset gone" } else { "set gone 1" }));
+        Some(())
+    }
+    /// Something else would be lost by now, or nothing.
+    fn loses(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && !run.book[**n].is_over()))?.0;
+        let what = dice.one_of(["set lost.q# vim", "set lost.q# npm", "unset lost.q#"])?.replace('#', &n.to_string());
+        run.book[n].because(ErrorCode::Stale);
+        run.does(|cx| probe::does(cx, &what));
+        Some(())
+    }
+    /// What some wait for by a word comes.
+    fn word(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("wait") && !run.book[**n].is_over()))?.0;
+        run.does(|cx| probe::does(cx, &format!("end act a{n}")));
         Some(())
     }
 }
+/// What a script does, in its order.
 fn does(script: &str) -> Vec<Does> {
-    let words = script.split([';', '(', ')']).map(|part| part.trim().split(' ').collect::<Vec<_>>());
-    let each = words.filter_map(|words| match words[..] {
-        ["act", name] => Some(Does::Leaves(format!("Acts({name:?})"))),
-        ["set", key, value] => Some(Does::Row { table: "probe", key: format!("{key:?}"), has: format!("{value:?}") }),
-        ["save", at, text] => Some(Does::File { at: at.into(), text: text.into() }),
-        _ => None,
-    });
-    each.collect()
+    let (mut all, mut loses) = (vec![], None);
+    let or = script.contains(" or ");
+    for part in script.split([';', '(', ')']) {
+        let words: Vec<_> = part.split_whitespace().collect();
+        let does = match words[..] {
+            ["of", what] => {
+                loses = Some(format!("lost.{what}"));
+                continue;
+            }
+            ["act", name] => Does::acts(format!("Acts({name:?})")),
+            ["look", name] => Does::looks(format!("Looks({name:?})")),
+            ["open", url] => Does::acts(json(&CallWhat::OpenOutside(OpenOutside { url: Line::new(url).expect("a line") }))),
+            ["copy", text] => Does::looks(json(&CallWhat::CopyText(CopyText { text: Text::new(text).expect("a text") }))),
+            ["save", at, text] => Does::saves(at, text),
+            ["set", key, value] => Does::row("probe", &key, json!(value)),
+            // (one or the other)
+            ["set", key, _, "or", ..] => Does::row("probe", &key, json!(null)),
+            _ => continue,
+        };
+        let does = if or && !matches!(does.what, crate::lane::What::Row { .. }) { does.perhaps() } else { does };
+        all.push(if let Some(key) = &loses { does.loses("probe", key) } else { does });
+    }
+    all
 }

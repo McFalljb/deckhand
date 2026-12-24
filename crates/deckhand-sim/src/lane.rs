@@ -1,6 +1,9 @@
 //! What one file says of its domain: what people do with it, what goes wrong, and what must stay true. All else of a run
 //! is there for it: the core and the world around it, kills, a judge, the count of what was reached, and shorter runs.
 
+use serde::Serialize;
+use serde_json::Value;
+
 use crate::run::Run;
 
 /// `None`: nothing was there to do it to. Then it doesn't count as reached.
@@ -10,38 +13,75 @@ pub type Step<L> = (&'static str, u32, fn(&mut L, &mut Run, &mut Dice) -> Did);
 
 /// The value is what the lane itself knows of a run, from what it did and heard. It begins empty with each run.
 pub trait Lane: Default + 'static {
-    const NAME: &'static str;
-    /// Each has to be reached in the 20 seeds of `pr`, or they fail.
-    const STEPS: &'static [Step<Self>] = &[];
+    /// Each has to be reached in the lane's own runs, or they fail.
+    const STEPS: &'static [Step<Self>];
     /// What else has to be: `run.reached("…")`.
     const SOMETIMES: &'static [&'static str] = &[];
+    /// The lanes without which nothing happens in its own runs. (What goes wrong with everything alike is always there.)
+    const WITH: &'static [&'static str] = &[];
     /// What holds after every step, by a plain `assert!`.
-    fn always(&mut self, _: &Run) {}
+    fn always(&mut self, _: &mut Run) {}
+    /// It takes back whatever it did that keeps others from going on.
+    fn heals(&mut self, _: &mut Run) {}
     /// What holds once everything has healed and nothing is left to do.
-    fn at_rest(&mut self, _: &Run) {}
+    fn at_rest(&mut self, _: &mut Run) {}
 }
 
-/// What a request has done once it is done, in this order. The judge looks for it in the world, and never asks the core.
+/// One thing that a request does. The judge looks for it in the world, and never asks the core.
 #[derive(Debug, Clone)]
-pub enum Does {
-    /// This leaves and acts: a job or a call, by its text in the world's list.
-    Leaves(String),
-    /// The store has this row, with this in it. Nobody else makes that so.
-    Row {
-        table: &'static str,
-        key: String,
-        has: String,
-    },
+pub struct Does {
+    pub what: What,
+    /// Whoever hears *done* finds it. Else it is only one of the things that may come of it.
+    pub must: bool,
+    /// What the store has in this row would be lost with it: the user has agreed to just that.
+    pub loses: Option<(&'static str, String)>,
+}
+#[derive(Debug, Clone)]
+pub enum What {
+    /// It leaves and does something, once: a job as it prints, or a call.
+    Acts(String),
+    /// It leaves and changes nothing.
+    Looks(String),
+    /// The holder starts a program with this key.
+    Runs(u64),
+    /// The store has this row, with this in it. `shared`: others change it, too.
+    Row { table: &'static str, key: String, has: Value, shared: bool },
+    File { at: String, text: String },
+}
+impl Does {
+    fn of(what: What) -> Self {
+        Self { what, must: true, loses: None }
+    }
+    pub fn acts(what: impl Into<String>) -> Self {
+        Self::of(What::Acts(what.into()))
+    }
+    pub fn looks(what: impl Into<String>) -> Self {
+        Self::of(What::Looks(what.into()))
+    }
+    pub fn runs(key: u64) -> Self {
+        Self::of(What::Runs(key))
+    }
+    /// `has`: these fields of it, or all of it if it has none. Nobody else makes that so.
+    pub fn row(table: &'static str, key: &impl Serialize, has: Value) -> Self {
+        Self::of(What::Row { table, key: json(key), has, shared: false })
+    }
     /// The same of one that others change, too: if the request was refused, it says nothing.
-    Shared {
-        table: &'static str,
-        key: String,
-        has: String,
-    },
-    File {
-        at: String,
-        text: String,
-    },
+    pub fn shared(table: &'static str, key: &impl Serialize, has: Value) -> Self {
+        Self::of(What::Row { table, key: json(key), has, shared: true })
+    }
+    pub fn saves(at: impl Into<String>, text: impl Into<String>) -> Self {
+        Self::of(What::File { at: at.into(), text: text.into() })
+    }
+    pub fn perhaps(self) -> Self {
+        Self { must: false, ..self }
+    }
+    pub fn loses(self, table: &'static str, key: &impl Serialize) -> Self {
+        Self { loses: Some((table, json(key))), ..self }
+    }
+}
+/// A key or a call, as the store and the wire have it.
+pub fn json(what: &impl Serialize) -> String {
+    serde_json::to_value(what).expect("it has a form").to_string()
 }
 
 /// Each step has its own, made from its number. So a step does the same when others before it are taken out.
@@ -65,32 +105,36 @@ impl Dice {
 
 /// Any `Lane`.
 pub trait AnyLane {
-    fn name(&self) -> &'static str;
     /// The names of its steps, and how often each comes.
     fn steps(&self) -> Vec<(&'static str, u32)>;
     fn sometimes(&self) -> &'static [&'static str];
+    fn with(&self) -> &'static [&'static str];
     fn step(&mut self, name: &str, run: &mut Run, dice: &mut Dice) -> Did;
-    fn always(&mut self, run: &Run);
-    fn at_rest(&mut self, run: &Run);
+    fn always(&mut self, run: &mut Run);
+    fn heals(&mut self, run: &mut Run);
+    fn at_rest(&mut self, run: &mut Run);
 }
 impl<L: Lane> AnyLane for L {
-    fn name(&self) -> &'static str {
-        L::NAME
-    }
     fn steps(&self) -> Vec<(&'static str, u32)> {
         L::STEPS.iter().map(|(name, often, _)| (*name, *often)).collect()
     }
     fn sometimes(&self) -> &'static [&'static str] {
         L::SOMETIMES
     }
+    fn with(&self) -> &'static [&'static str] {
+        L::WITH
+    }
     fn step(&mut self, name: &str, run: &mut Run, dice: &mut Dice) -> Did {
-        let (_, _, does) = L::STEPS.iter().find(|(its, ..)| *its == name)?;
+        let (_, _, does) = L::STEPS.iter().find(|(its, ..)| *its == name).expect("the plan has only steps that there are");
         does(self, run, dice)
     }
-    fn always(&mut self, run: &Run) {
+    fn always(&mut self, run: &mut Run) {
         Lane::always(self, run);
     }
-    fn at_rest(&mut self, run: &Run) {
+    fn heals(&mut self, run: &mut Run) {
+        Lane::heals(self, run);
+    }
+    fn at_rest(&mut self, run: &mut Run) {
         Lane::at_rest(self, run);
     }
 }

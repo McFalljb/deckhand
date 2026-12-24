@@ -670,6 +670,7 @@ dependencies = [
  "itf",
  "proptest",
  "proptest-state-machine",
+ "serde",
  "serde_json",
 ]
 

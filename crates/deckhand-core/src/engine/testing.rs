@@ -446,7 +446,8 @@ impl Desk {
                     world.on_drive = world.store.clone();
                 }
             }
-            world.may_lack = how != Ends::Killed;
+            // (until something is stored)
+            world.may_lack |= how != Ends::Killed;
             world.effect = None;
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
@@ -502,7 +503,8 @@ impl Desk {
     /// The time goes on, and whatever is due then is done.
     pub fn later(&mut self, by: Duration) {
         let end = self.there.0.borrow().now + by.as_millis() as u64;
-        for _ in 0..100 {
+        // (with a full disk it tries again every 5 s)
+        for _ in 0..100 + by.as_secs() / 4 {
             let next = self.core.next_deadline().map(|at| at.0.div_ceil(1_000_000)).filter(|at| *at <= end);
             let Some(next) = next else {
                 self.there.0.borrow_mut().now = end;
@@ -527,14 +529,16 @@ impl Desk {
         };
         self.works_in(slot, false);
     }
-    /// Ends the job in this place. `through`: it had done all of it before it heard that it should end.
-    pub fn works_in(&mut self, slot: Slot, through: bool) {
+    /// Ends the job in this place. `through`: it had done all of it before it heard that it should end. Whether it has done it.
+    pub fn works_in(&mut self, slot: Slot, through: bool) -> bool {
         let (job, cancelled) = {
             let mut world = self.there.0.borrow_mut();
             (world.jobs.remove(&slot).expect("it runs"), world.cancelled.remove(&slot))
         };
         let made = job.run(&mut Worker { there: self.there.clone(), cancelled: cancelled && !through });
+        let is_done = made.is_ok();
         self.turn(Event::Done { slot, made });
+        is_done
     }
 
     // ---- the session holder
@@ -686,6 +690,12 @@ impl Desk {
     pub fn asks(&mut self, client: &mut Someone, command: impl Into<Command>) -> RequestId {
         let id = client.next_id();
         self.says(client, &ClientMessage::Command(Request { id, command: command.into() }));
+        id
+    }
+    /// The same, and the core hasn't looked at it.
+    pub fn puts_request(&mut self, client: &mut Someone, command: Command) -> RequestId {
+        let id = client.next_id();
+        assert_eq!(self.puts(client, &ClientMessage::Command(Request { id, command })), Sent::Yes);
         id
     }
     /// Whose request this question of the engine's is about.

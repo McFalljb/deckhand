@@ -41,7 +41,10 @@ use deckhand_protocol::{
 
 use crate::{
     engine::{Cx, Handle, Outcome},
-    model::{Domain, Model, rows::state},
+    model::{
+        Domain, Model,
+        rows::{State as _, state},
+    },
     views::See,
 };
 use choice::Choice;
@@ -159,6 +162,18 @@ impl Policy {
         }
     }
 
+    /// What holds, and what each agent may, follows from what is stored: worked out once more, it is the same.
+    pub(crate) fn check_all(&self) {
+        let set = self.all_set();
+        assert_eq!(set.check(), Ok(()));
+        assert_eq!(self.set(), &set, "what holds isn't what was chosen");
+        let rights = self.all_rights(&set);
+        assert!(self.rights.iter().eq(rights.iter()), "an agent has other rights than those that follow");
+        for (agent, origin) in self.origins.iter().filter(|_| !self.origins.has_unread()) {
+            assert!(!origin.forgotten || self.origins.iter().any(|(_, other)| other.parent() == Some(agent)), "{agent} has a row for nobody");
+        }
+    }
+
     fn choose(&mut self, place: &Option<ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
         let mut set = self.set().clone();
         let shown = match place {
@@ -234,15 +249,10 @@ impl Domain for Policy {
     fn start(cx: &mut Cx<'_>) {
         cx.model.policy.work_out();
     }
+    /// (Working it all out once more would take most of the time of a turn that is about something else.)
     fn check(model: &Model) {
-        let policy = &model.policy;
-        let set = policy.all_set();
-        assert_eq!(set.check(), Ok(()));
-        assert_eq!(policy.set(), &set, "what holds isn't what was chosen");
-        let rights = policy.all_rights(&set);
-        assert!(policy.rights.iter().eq(rights.iter()), "an agent has other rights than those that follow");
-        for (agent, origin) in policy.origins.iter().filter(|_| !policy.origins.has_unread()) {
-            assert!(!origin.forgotten || policy.origins.iter().any(|(_, other)| other.parent() == Some(agent)), "{agent} has a row for nobody");
+        if model.policy.tables().iter().filter(|table| table.take_moved()).count() > 0 {
+            model.policy.check_all();
         }
     }
 }

@@ -28,13 +28,15 @@ pub struct Rows<K, V> {
     before: BTreeMap<K, Option<V>>,
     /// Goes up with every change.
     generation: u64,
+    /// The one of the last `take_moved`.
+    checked: Cell<u64>,
     /// Somebody has looked since the last `take_seen`.
     seen: Cell<bool>,
 }
 
 impl<K, V> Default for Rows<K, V> {
     fn default() -> Self {
-        Self { rows: BTreeMap::new(), before: BTreeMap::new(), generation: 0, seen: Cell::new(false) }
+        Self { rows: BTreeMap::new(), before: BTreeMap::new(), generation: 0, checked: Cell::new(0), seen: Cell::new(false) }
     }
 }
 
@@ -123,6 +125,10 @@ pub trait Table {
     fn generation(&self) -> u64;
     /// Whether somebody looked since this was last asked.
     fn take_seen(&self) -> bool;
+    /// Whether it was changed since this was last asked: for a `check` that takes long.
+    fn take_moved(&self) -> bool {
+        true
+    }
     /// Whether it was changed since the last `settle`.
     fn touched(&self) -> bool;
     /// Whether that can be taken back.
@@ -272,6 +278,9 @@ macro_rules! the_same_for_both {
         }
         fn take_seen(&self) -> bool {
             self.$rows.seen.replace(false)
+        }
+        fn take_moved(&self) -> bool {
+            self.$rows.checked.replace(self.$rows.generation) != self.$rows.generation
         }
     };
 }

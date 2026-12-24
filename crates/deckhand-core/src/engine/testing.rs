@@ -326,6 +326,14 @@ pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
 
+/// Whatever a test did: at its end, all is looked at that `check` passes over while it doesn't change.
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.model().policy.check_all();
+        }
+    }
+}
 impl Desk {
     pub fn new() -> Self {
         let there = There::default();

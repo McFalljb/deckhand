@@ -29,7 +29,19 @@ struct Search {
     deep: usize,
     /// In every so many states: whether all still comes to its end from there.
     sample: u64,
-    sees: &'static [Sometimes],
+    sees: Vec<Sometimes>,
+}
+impl Search {
+    /// The same on macOS, where nothing counts that a dead core left unread.
+    fn on_macos(mut self) -> Self {
+        self.scope.names_the_dead = false;
+        for what in &mut self.sees {
+            if *what == Sometimes::WordsOfADeadCoreDone {
+                *what = Sometimes::WordsOfADeadCoreLost;
+            }
+        }
+        self
+    }
 }
 
 fn begin(Search { scope, opening, .. }: &Search) -> Sim {
@@ -113,7 +125,7 @@ fn search(search: &Search, depth: usize) {
     let sometimes = sometimes.into_inner().unwrap();
     let states = seen.into_inner().unwrap().len();
     println!("{depth} acts: {states} states in {} steps and {:?}, {} of them brought to their end; seen: {sometimes:?}", steps.into_inner(), begun.elapsed(), finished.into_inner());
-    for what in search.sees {
+    for what in &search.sees {
         assert!(sometimes.contains(what), "never seen: {what:?}");
     }
 }
@@ -135,6 +147,7 @@ fn story(search: &Search, path: &[u8]) -> String {
 /// Small enough that a few steps fill every buffer.
 fn small() -> Scope {
     Scope {
+        names_the_dead: true,
         bounds: Bounds { output: 2, errors: 2, input: 4, queue: 400, ..bounds() },
         link_room: 1000,
         input_room: 1,
@@ -163,19 +176,31 @@ fn owners() -> Search {
         quick: 6,
         deep: 10,
         sample: 8,
-        sees: &[TwoCoresAtOnce, WordsOfADeadCoreDone, Refused(2), Refused(3), UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, Successor, SuccessorNeverCame, LockCameBack, SilentCoreDropped],
+        sees: vec![
+            TwoCoresAtOnce,
+            WordsOfADeadCoreDone,
+            OlderCoreHeardOut,
+            Refused(2),
+            Refused(3),
+            UpgradeWithNewsUnread,
+            RefusedUpgradeWithNewsUnread,
+            Successor,
+            SuccessorNeverCame,
+            LockCameBack,
+            SilentCoreDropped,
+        ],
     }
 }
 /// One child and all its streams, from its start to its end.
 fn streams() -> Search {
     use {Sometimes::*, With::*};
     Search {
-        scope: Scope { upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
+        scope: Scope { bounds: Bounds { input: 3, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
         quick: 6,
         deep: 11,
         sample: 8,
-        sees: &[WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
+        sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
     }
 }
 /// Two children of different kinds: how they start, end, and are released, and the end of everything.
@@ -187,7 +212,7 @@ fn lives() -> Search {
         quick: 7,
         deep: 11,
         sample: 8,
-        sees: &[Refused(4), StartFailed, KilledForBeingLate, ReleasedWhileItRan, EndedWithOutputUnread, EndedAll, Idle],
+        sees: vec![Refused(4), StartFailed, KilledForBeingLate, RanJustBefore, ReleasedWhileItRan, EndedAll, Idle],
     }
 }
 
@@ -201,14 +226,15 @@ fn rude() -> Search {
         deep: 7,
         sample: 4,
         // with the others: every code but NO_ROOM, which takes more children than fit in here
-        sees: &[Refused(1), Refused(5), Refused(6), Refused(16), Refused(17), Refused(18), Refused(19), Refused(20), Refused(22), Refused(24), Refused(25)],
+        sees: vec![Refused(1), Refused(5), Refused(6), Refused(16), Refused(17), Refused(18), Refused(19), Refused(20), Refused(22), Refused(24), Refused(25)],
     }
 }
 
 #[test]
 fn every_order_of_owners() {
-    let s = owners();
-    search(&s, s.quick);
+    for s in [owners(), owners().on_macos()] {
+        search(&s, s.quick);
+    }
 }
 #[test]
 fn every_order_of_one_childs_streams() {
@@ -230,16 +256,19 @@ fn every_order_with_mistakes() {
 #[test]
 #[ignore = "some minutes in a release build"]
 fn deep_search() {
-    for s in [owners(), streams(), lives(), rude()] {
-        search(&s, s.deep);
+    for all in [|s| s, Search::on_macos] {
+        for s in [owners(), streams(), lives(), rude()].map(all) {
+            search(&s, s.deep);
+        }
     }
 }
 
 // ---- long runs
 
-fn large() -> Scope {
+fn large(names_the_dead: bool) -> Scope {
     use With::*;
     Scope {
+        names_the_dead,
         bounds: Bounds { output: 500, errors: 90, input: 300, queue: 3000, ..bounds() },
         link_room: 5000,
         input_room: 100,
@@ -267,21 +296,23 @@ fn choose(sim: &mut Sim, choice: u16) -> Option<Act> {
 /// Whatever the cores do: no byte of any child is lost, repeated or out of its place.
 #[test]
 fn long_runs() {
-    run_long(10);
+    use Sometimes::*;
+    run_long(10, &[InputFull, OutputFull, OutputLost, RefusedUpgradeWithNewsUnread]);
 }
 /// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture many`
 #[test]
 #[ignore = "some minutes in a release build"]
 fn many_long_runs() {
-    run_long(5000);
+    use Sometimes::*;
+    run_long(5000, &[WordsOfADeadCoreDone, WordsOfADeadCoreLost, OlderCoreHeardOut, InputFull, OutputFull, OutputLost, RefusedUpgradeWithNewsUnread, RanJustBefore]);
 }
-fn run_long(cases: u32) {
+fn run_long(cases: u32, sees: &[Sometimes]) {
     let (saw, steps) = (RefCell::new(BTreeSet::new()), Cell::new(0));
     let mut runner = TestRunner::new(ProptestConfig { cases, failure_persistence: None, max_shrink_iters: 3000, ..ProptestConfig::default() });
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // of every run that is tried while the shortest is looked for
-    let ran = runner.run(&prop::collection::vec(any::<u16>(), 1..3000), |tape| {
-        let mut sim = Sim::new(&large());
+    let ran = runner.run(&(any::<bool>(), prop::collection::vec(any::<u16>(), 1..3000)), |(linux, tape)| {
+        let mut sim = Sim::new(&large(linux));
         for choice in tape {
             let Some(act) = choose(&mut sim, choice) else { break };
             sim.act(act);
@@ -292,8 +323,8 @@ fn run_long(cases: u32) {
     });
     std::panic::set_hook(hook);
     println!("{cases} runs, {} steps; seen: {:?}", steps.get(), saw.borrow());
-    if let Err(TestError::Fail(why, tape)) = &ran {
-        let (mut sim, mut story) = (Sim::new(&large()), String::new());
+    if let Err(TestError::Fail(why, (linux, tape))) = &ran {
+        let (mut sim, mut story) = (Sim::new(&large(*linux)), format!("  (Linux: {linux})\n"));
         for choice in tape {
             let act = choose(&mut sim, *choice).unwrap();
             story += &format!("  {act:?}\n");
@@ -304,7 +335,7 @@ fn run_long(cases: u32) {
         panic!("{why}, after:\n{story}");
     }
     ran.unwrap();
-    for what in [Sometimes::WordsOfADeadCoreDone, Sometimes::InputFull, Sometimes::OutputFull, Sometimes::OutputLost, Sometimes::RefusedUpgradeWithNewsUnread] {
-        assert!(saw.borrow().contains(&what), "never seen: {what:?}");
+    for what in sees {
+        assert!(saw.borrow().contains(what), "never seen: {what:?}");
     }
 }

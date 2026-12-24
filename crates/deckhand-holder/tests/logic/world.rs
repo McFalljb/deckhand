@@ -17,6 +17,10 @@ use deckhand_holder_wire::{ChildKey, Instance, Moment, Versions};
 
 pub const PID: i32 = 4000;
 pub const KILL: u8 = 9;
+/// The most of one stream that goes out in one child's turn.
+pub const TURN: usize = 16 << 10;
+/// Bytes of somebody else than the child.
+pub const FOREIGN: u8 = 0xEE;
 /// What these holders and cores speak, so that there are older and newer ones.
 pub const SPOKEN: Versions = Versions { oldest: 2, newest: 3 };
 pub fn bounds() -> Bounds {
@@ -84,8 +88,18 @@ pub struct Wire {
     pub holder_closed: bool,
     /// Another process writes to it from now on.
     pub stranger: bool,
+    /// Where each whole message ends that a core said, and so far the holder has read.
+    said: Aside<VecDeque<u64>>,
+    taken: Aside<u64>,
     /// What the core read and is no whole frame yet.
     part: (Vec<u8>, Vec<Token>),
+}
+
+impl Wire {
+    /// How many whole messages wait that the holder hasn't read to their end.
+    pub fn unheard(&self) -> usize {
+        self.said.0.iter().filter(|end| **end > self.taken.0).count()
+    }
 }
 
 /// What a core hears.
@@ -111,8 +125,8 @@ pub struct Kid {
     pub kind: Kind,
     /// `None`: it doesn't run yet.
     pub start: Option<Started>,
-    /// The holder knows that it runs, and hadn't killed it before.
-    pub known: bool,
+    /// It got its first signal when nobody knew yet whether it runs.
+    pub late: bool,
     /// Killed before anybody knew: it ran already.
     pub ran_just_before: bool,
 
@@ -129,12 +143,18 @@ pub struct Kid {
     pub out: VecDeque<u8>,
     /// All it and its own children ever wrote.
     pub printed: u64,
+    /// So much of it the holder has read.
+    pub taken: u64,
     pub out_closed: bool,
+    /// Something it left behind writes there as fast as anybody reads.
+    pub endless: bool,
     pub err: VecDeque<u8>,
     pub complained: u64,
     pub err_closed: bool,
     /// Since it was reaped: so many of `out` are its own.
     pub own: Option<usize>,
+    /// It is a terminal, and since it was reaped a read has found nothing more there.
+    pub read_out: bool,
 
     pub exit: Option<Exit>,
     pub named: bool,
@@ -175,6 +195,10 @@ impl Kid {
 #[derive(Debug)]
 pub struct World {
     pub now: Moment,
+    /// How long each call takes that may wait.
+    pub pause: Duration,
+    /// Linux says of every byte who wrote it. macOS doesn't when that process is gone.
+    pub names_the_dead: bool,
     pub listening: bool,
     pub door: VecDeque<(LinkId, Option<&'static str>)>,
     pub no_descriptors: bool,
@@ -203,6 +227,8 @@ impl World {
     fn new() -> Self {
         Self {
             now: Moment(1_000_000_000_000),
+            pause: Duration::ZERO,
+            names_the_dead: true,
             listening: true,
             door: VecDeque::new(),
             no_descriptors: false,
@@ -303,16 +329,17 @@ impl Links for World {
         }
     }
     fn read_link(&mut self, link: LinkId, into: &mut [u8], along: &mut Vec<Token>) -> Read {
-        let piece = self.piece;
+        let (piece, names_the_dead) = (self.piece, self.names_the_dead);
         let wire = self.wire(link);
         assert!(!into.is_empty());
-        if wire.stranger {
+        let count = into.len().min(wire.up.bytes.len()).min(piece);
+        if wire.stranger || (count > 0 && wire.core_closed && !names_the_dead) {
             return Read::Stranger;
         }
-        let count = into.len().min(wire.up.bytes.len()).min(piece);
         if count == 0 {
             return if wire.core_closed { Read::End } else { Read::Nothing };
         }
+        wire.taken.0 += count as u64;
         let (bytes, tokens) = wire.up.take(count);
         into[..count].copy_from_slice(&bytes);
         along.extend(tokens);
@@ -328,6 +355,7 @@ impl Links for World {
     }
     fn is_window(&mut self, link: LinkId) -> bool {
         self.wire(link);
+        self.now = self.now.after(self.pause);
         self.windows.contains(&link)
     }
     fn keep_lock(&mut self, lock: Token) {
@@ -376,7 +404,7 @@ impl Children for World {
         let kid = Kid {
             kind: launch.kind(),
             start: None,
-            known: false,
+            late: false,
             ran_just_before: false,
             got: vec![],
             unread: 0,
@@ -386,11 +414,14 @@ impl Children for World {
             deaf: false,
             out: VecDeque::new(),
             printed: 0,
+            taken: 0,
             out_closed: false,
+            endless: false,
             err: VecDeque::new(),
             complained: 0,
             err_closed: false,
             own: None,
+            read_out: false,
             exit: None,
             named: false,
             closed: false,
@@ -406,7 +437,6 @@ impl Children for World {
     fn started(&mut self, key: ChildKey) -> Started {
         let kid = self.kid(key);
         let started = kid.start.unwrap_or(Started::Waiting);
-        kid.known |= matches!(started, Started::Running(_)) && kid.signals.is_empty();
         if matches!(started, Started::Failed { .. }) {
             self.kids.remove(&key);
         }
@@ -436,13 +466,19 @@ impl Children for World {
         let piece = self.piece;
         let kid = self.kid(key);
         assert!(!kid.closed && !into.is_empty() && kid.kind != Kind::Service);
+        assert!(!kid.read_out, "a terminal is read past its program's end");
+        if kid.endless && kid.named {
+            kid.out.resize(into.len(), FOREIGN);
+        }
         if kid.out.is_empty() {
+            kid.read_out = kid.named && kid.kind == Kind::Terminal;
             return if kid.out_closed { Read::End } else { Read::Nothing };
         }
         let count = into.len().min(kid.out.len()).min(piece);
         if let Some(own) = &mut kid.own {
             *own = own.checked_sub(count).expect("nothing is read that isn't the child's own");
         }
+        kid.taken += count as u64;
         kid.out.drain(..count).zip(into).for_each(|(b, i)| *i = b);
         Read::Bytes(count)
     }
@@ -460,6 +496,7 @@ impl Children for World {
     }
     fn output_waiting(&mut self, key: ChildKey) -> usize {
         let kid = self.kid(key);
+        assert!(kid.kind == Kind::Stdio, "nobody can count what a terminal holds");
         assert!(kid.named && kid.own.is_none() && !kid.closed, "it is asked once, when it was named");
         kid.own = Some(kid.out.len());
         kid.out.len()
@@ -482,6 +519,7 @@ impl Children for World {
         if signal > 60 {
             return false;
         }
+        kid.late |= kid.start.is_none() && kid.signals.is_empty();
         kid.signals.push((signal, whom));
         if kid.exit.is_some() || kid.stuck || (kid.stubborn && signal != KILL) || !matches!(signal, 1 | 9 | 15) {
             return true;
@@ -497,6 +535,7 @@ impl Children for World {
     fn ended(&mut self) -> Option<(ChildKey, Exit)> {
         self.touch();
         let (key, kid) = self.kids.iter_mut().find(|(_, k)| Self::can_be_reaped(k))?;
+        assert!(matches!(kid.start, Some(Started::Running(_))));
         kid.named = true;
         Some((*key, kid.exit.unwrap()))
     }
@@ -529,10 +568,12 @@ impl Machine for World {
     fn start_core(&mut self, program: &str) -> Result<(), String> {
         self.touch();
         self.cores_started.0.push((self.now, program.to_owned()));
+        self.now = self.now.after(self.pause);
         if self.cores_start { Ok(()) } else { Err("not a core".to_owned()) }
     }
     fn upgrade(&mut self, _: &str, _: Versions, state: &State) -> Upgraded {
         self.touch();
+        self.now = self.now.after(self.pause);
         let owners = self.owners();
         let bytes = state.write(&owners).expect("what a holder hands over is whole");
         assert!(self.next.is_none());
@@ -617,12 +658,13 @@ impl Run {
     }
     pub fn turn_with(&mut self, ready: &[Readiness]) {
         let holder = self.holder.as_mut().expect("there is a holder");
+        let began = self.world.now;
         holder.turn(&mut self.world, ready);
         self.over = holder.over();
         match self.over {
             None => {
                 holder.check();
-                assert!(holder.next_deadline().is_none_or(|at| at > self.world.now), "what is due was done, or it would spin");
+                assert!(holder.next_deadline().is_none_or(|at| at > began), "what was due was done, or it would spin");
             }
             Some(Over::Replaced) => {
                 // its links end with it
@@ -684,7 +726,17 @@ impl Run {
     pub fn connect(&mut self) -> LinkId {
         self.connected += 1;
         let id = LinkId(self.connected);
-        let wire = Wire { up: Pipe::default(), down: Pipe::default(), room: usize::MAX, core_closed: false, holder_closed: false, stranger: false, part: (vec![], vec![]) };
+        let wire = Wire {
+            up: Pipe::default(),
+            down: Pipe::default(),
+            room: usize::MAX,
+            core_closed: false,
+            holder_closed: false,
+            stranger: false,
+            said: Aside::default(),
+            taken: Aside::default(),
+            part: (vec![], vec![]),
+        };
         self.world.links.insert(id, wire);
         if self.world.listening {
             self.world.door.push_back((id, None));
@@ -700,8 +752,15 @@ impl Run {
             wire.up.put(bytes, token);
         }
     }
+    /// A whole message, whatever it says.
+    pub fn message(&mut self, core: LinkId, bytes: &[u8]) {
+        self.raw(core, bytes, None);
+        let wire = self.world.links.get_mut(&core).unwrap();
+        let end = wire.taken.0 + wire.up.bytes.len() as u64;
+        wire.said.0.extend((!wire.holder_closed).then_some(end));
+    }
     pub fn say(&mut self, core: LinkId, words: &ToHolder<'_>) {
-        self.raw(core, &frame(words), None);
+        self.message(core, &frame(words));
     }
     pub fn say_lock(&mut self, core: LinkId, name: u8) -> Token {
         let token = token(name);

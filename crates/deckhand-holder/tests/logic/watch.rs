@@ -97,6 +97,7 @@ fn a_minute_attached_and_the_count_starts_over() {
         t.pass(s(5));
         t.ask(core, &ToHolder::Ping { ask });
     }
+    assert_eq!(window(&mut t, Supervise::Status).failures, 0, "and whoever asks hears that at once");
     let gone = t.world.now;
     t.hang_up(core);
     t.pass(s(1));
@@ -136,6 +137,20 @@ fn a_successor_that_never_comes_counts_as_a_crash_and_its_secret_goes() {
     assert!(t.over.is_none() && t.world.cores_started.0.is_empty(), "it is kept for it");
     t.pass(s(12));
     assert!(t.over.is_some());
+}
+
+/// It is started now, and has no secret.
+#[test]
+fn the_previous_core_is_welcome_although_a_successor_was_awaited() {
+    let (mut t, core) = watched();
+    t.ask(core, &ToHolder::Goodbye(Leave::Successor));
+    t.hang_up(core);
+    t.pass(s(5));
+    t.world.previous_core = true;
+    let asked = t.world.now;
+    window(&mut t, Supervise::UsePrevious);
+    assert_eq!(starts(&t, asked), [0]);
+    attach(&mut t);
 }
 
 /// The holder that takes over awaits the core that asked for that, and the count goes on.

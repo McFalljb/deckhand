@@ -24,11 +24,11 @@ impl<Io: HolderIo> Holder<Io> {
                 if !io.is_window(id) {
                     return Err("somebody else than a window asked about the core");
                 }
-                if wish == Supervise::UsePrevious {
+                if wish == Supervise::UsePrevious && self.watch.use_previous(now) {
                     io.log(format_args!("a window asks for the core before this one"));
-                    self.watch.use_previous(now);
+                    self.successor = None; // the core that is started now has no secret
                 }
-                said.queue.put(&ToCore::Supervision(self.watch.record(io.has_previous_core())));
+                said.queue.put(&ToCore::Supervision(self.watch.record(now, io.has_previous_core())));
                 said.leave(now);
                 Ok(Ok(()))
             }
@@ -37,9 +37,14 @@ impl<Io: HolderIo> Holder<Io> {
     }
 
     fn hello(&mut self, io: &mut Io, id: LinkId, said: &mut Said, wire: Versions, secret: Option<&[u8; 32]>) -> Result<Result<(), Fault>, &'static str> {
-        let now = io.now();
         let ours = self.bounds.wire;
-        // judged by what is known now: what an older core still says in its link changes nothing for this one
+        if answer_hello(ours, wire, secret, None).is_ok() {
+            self.hear_out(io); // it may name a successor, or end everything
+        }
+        if self.life.is_ending() {
+            return Err("the core before it has ended everything");
+        }
+        let now = io.now();
         let reserved = self.successor.as_ref().filter(|s| now < s.1).map(|s| &s.0);
         let agreed = match answer_hello(ours, wire, secret, reserved) {
             Ok(agreed) => agreed,
@@ -50,24 +55,23 @@ impl<Io: HolderIo> Holder<Io> {
             }
         };
         self.end_older(io, id);
-        if self.life.is_ending() {
-            return Err("the core before it has ended everything");
-        }
         self.attach(io, id, said, agreed, ours.shared(wire).is_none());
         Ok(Ok(()))
     }
 
-    /// Ends every link that is older than this one. What the attached one said before is done first, so what is said from
-    /// here on is final. The others are closed unread: nobody knows who they are.
+    /// Does what the attached core said before a newer one came, so that what the newer one is told is final.
+    fn hear_out(&mut self, io: &mut Io) {
+        let Some(old) = self.core.as_ref().map(|c| c.link) else { return };
+        let mut drain = Drain::new(io.now());
+        self.with_link(io, old, |holder, io, link| holder.hear(io, old, link, Some(&mut drain)));
+    }
+
+    /// Ends every link that is older than this one. The attached one was heard to its end, and of the others nobody knows who
+    /// they are: they are closed unread.
     fn end_older(&mut self, io: &mut Io, than: LinkId) {
-        while let Some((&old, link)) = self.links.range(..than).next() {
-            if link.said.phase == Phase::Attached {
-                let mut drain = Drain::new(io.now());
-                self.with_link(io, old, |holder, io, link| holder.hear(io, old, link, Some(&mut drain)));
-            }
-            if self.links.remove(&old).is_some() {
-                io.close_link(old);
-            }
+        while let Some((&old, _)) = self.links.range(..than).next() {
+            self.links.remove(&old);
+            io.close_link(old);
         }
         // It may have asked for an upgrade as its last word. The one that comes now asks for itself
         if self.core.take().is_some() {
@@ -119,6 +123,11 @@ impl<Io: HolderIo> Holder<Io> {
 
     /// Starts a core when it is time to, and stops waiting for one that doesn't come.
     pub(crate) fn core_in_time(&mut self, io: &mut Io, now: Moment) {
+        if self.core.is_none() && [self.watch.next_deadline(), self.successor.as_ref().map(|s| s.1)].into_iter().flatten().any(|at| at <= now) {
+            // one that was let in just now may have said HELLO already
+            let unknown: Vec<_> = self.links.iter().filter(|(_, l)| l.said.phase != Phase::Attached).map(|(id, _)| *id).collect();
+            unknown.into_iter().for_each(|id| self.hear_link(io, id));
+        }
         // the core that is started now has no secret, so it must be welcome without one
         let missed = self.watch.missed(now);
         if missed || self.successor.as_ref().is_some_and(|s| s.1 <= now) {

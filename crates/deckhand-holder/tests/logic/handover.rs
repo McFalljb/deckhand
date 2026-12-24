@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use deckhand_holder::Over;
+use deckhand_holder::{Bounds, Over};
 use deckhand_holder_wire::Versions;
-use deckhand_holder_wire::io::{Exit, Started};
+use deckhand_holder_wire::io::{Exit, Source, Started};
 use deckhand_holder_wire::launch::Kind;
 use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::{Code, Leave, Supervise, ToHolder, Whom};
@@ -70,6 +70,31 @@ fn only_the_successor_that_was_named_is_welcome() {
     assert!(!shown(first) && !shown(second));
 }
 
+/// It is named in the older core's last words, and the holder reads them only when another one says `HELLO`.
+#[test]
+fn a_successor_named_in_the_last_words_is_the_only_one_that_is_welcome() {
+    for leave in [Leave::Successor, Leave::Stay] {
+        let mut t = Run::new(bounds());
+        let (old, _) = t.attach();
+        let (stranger, other) = (t.connect(), t.connect());
+        t.turn_on(Source::Listener);
+        t.say(old, &ToHolder::Goodbye(leave));
+        t.say(other, &ToHolder::Hello { wire: SPOKEN, secret: None });
+        t.turn_on(Source::Link(other));
+        let news = t.hear(other);
+        if leave == Leave::Stay {
+            assert_eq!(after(&news), After::Goodbye);
+            continue;
+        }
+        let said = secret(&t.hear(old)); // the one that named it still hears the secret
+        assert_eq!(refusals(&news), [(None, Code::Reserved)]);
+        assert!(t.is_open(stranger), "a refused one ends nobody's link");
+        t.hang_up(old);
+        t.settle();
+        assert_eq!(after(&t.ask(stranger, &ToHolder::Hello { wire: SPOKEN, secret: Some(&said.unwrap()) })), After::Goodbye);
+    }
+}
+
 #[test]
 fn the_mark_and_the_name_of_the_holder_stay() {
     let mut t = Run::new(bounds());
@@ -117,6 +142,31 @@ fn the_lock_is_kept_through_restarts_and_upgrades() {
     t.hang_up(core);
     t.pass(Duration::from_secs(2));
     assert_eq!(t.over, Some(Over::EndedAll));
+}
+
+/// It goes with the first byte that is taken, however often none is.
+#[test]
+fn the_lock_waits_until_a_byte_is_taken() {
+    let mut t = Run::new(bounds());
+    let (core, _) = t.attach();
+    let lock = t.say_lock(core, 1);
+    t.settle();
+    let hello = ToHolder::Hello { wire: SPOKEN, secret: None };
+    let probe = t.connect();
+    t.say(probe, &hello);
+    t.settle();
+    let before = t.world.links[&probe].down.bytes.len() - 2 * HEADER_BYTES; // the lock's frame and LISTED
+    t.hear(probe);
+    let core = t.connect();
+    t.world.links.get_mut(&core).unwrap().room = before;
+    t.say(core, &hello);
+    t.settle();
+    assert_eq!((t.world.links[&core].down.bytes.len(), lock.copies()), (before, 1));
+    t.world.links.get_mut(&core).unwrap().room = usize::MAX;
+    t.settle();
+    let news = t.hear(core);
+    assert!(matches!(news[..], [.., News::LockHeld(_), News::Listed]));
+    assert_eq!(lock.copies(), 2);
 }
 
 // ---- holders
@@ -186,6 +236,30 @@ fn an_upgrade_keeps_everything_but_the_links() {
         let ended = count(&t.hear(core), |n| matches!(n, News::Child(_, _, r) if matches!(r.process, Process::Ended { .. })));
         assert_eq!(ended, 2);
     }
+}
+
+/// The search takes two holders for the same that keep the same bytes. So nothing may follow from where in its memory a buffer
+/// is split, and a refused upgrade moves that.
+#[test]
+fn what_is_kept_comes_in_the_same_pieces_wherever_its_memory_is_split() {
+    let [as_it_was, moved] = [false, true].map(|moved| {
+        let mut t = Run::new(Bounds { output: 8, ..bounds() });
+        let (core, _) = t.attach();
+        t.spawn(core, 1, Kind::Stdio).print(b"abcdefgh");
+        t.settle();
+        t.ask(core, &ToHolder::Confirm { key: key(1), offset: 6 });
+        t.kid(1).print(b"ijklmn");
+        t.settle();
+        if moved {
+            t.world.upgrades = false;
+            t.ask(core, &NEW);
+        }
+        let (core, _) = t.attach();
+        let news = t.ask(core, &ToHolder::Confirm { key: key(1), offset: 6 });
+        news.into_iter().filter_map(|n| if let News::Output(_, at, bytes) = n { Some((at, bytes)) } else { None }).collect::<Vec<_>>()
+    });
+    assert_eq!(as_it_was, [(6, b"ghijklmn".to_vec())]);
+    assert_eq!(moved, as_it_was);
 }
 
 /// U10: *an upgrade refused with its code*. The link goes on with all that was sent on it.
@@ -409,12 +483,15 @@ fn the_end_of_everything_isnt_undone_by_a_newer_core() {
     let (old, _) = t.attach();
     t.spawn(old, 1, Kind::Terminal);
     let new = t.connect();
-    t.turn_on(deckhand_holder_wire::io::Source::Listener);
+    t.turn_on(Source::Listener);
     t.say(old, &ToHolder::Goodbye(Leave::EndAll));
     t.say(new, &ToHolder::Hello { wire: SPOKEN, secret: None });
-    t.turn_on(deckhand_holder_wire::io::Source::Link(new));
+    t.turn_on(Source::Link(new));
     t.settle();
     assert!(!t.is_open(new) && t.hear(new).is_empty());
+    assert_eq!(secret(&t.hear(old)), None, "and who asked for it hears that it is done");
+    t.hang_up(old);
+    t.settle();
     assert_eq!((t.over, t.world.kids.len()), (Some(Over::EndedAll), 0));
 }
 

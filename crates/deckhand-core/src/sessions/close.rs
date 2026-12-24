@@ -10,7 +10,7 @@ use deckhand_protocol::{
         files::{DocInTab, DocState, DocStateReply, DocTarget},
     },
     error::Refusal,
-    id::{DocId, TabId},
+    id::{DocId, SessionId, TabId},
     policy::Reach,
 };
 
@@ -24,10 +24,12 @@ use crate::{
 
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
-/// Tabs that close together: one, or all those of a session.
+/// What closes: a tab, or a session with all that it has.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Closes {
     pub tabs: Vec<TabId>,
+    /// If it is a whole session. Its agent ends with it, and can be sent nothing more.
+    pub session: Option<SessionId>,
     pub comments: Option<CommentsFate>,
     /// What was changed in a later unit nobody decided about.
     pub after: UnitNo,
@@ -42,7 +44,7 @@ pub trait InTabs: Sync {
     fn let_go(&self, cx: &mut Cx<'_>, closes: &Closes);
 }
 fn closes(it: &TabClose, cx: &Cx<'_>) -> Closes {
-    Closes { tabs: vec![it.tab], comments: it.comments, after: cx.came_after() }
+    Closes { tabs: vec![it.tab], session: None, comments: it.comments, after: cx.came_after() }
 }
 /// What would be lost of all that belongs to domains above.
 fn lost_above(cx: &Cx<'_>, closes: &Closes) -> Result<Option<Warning>, Refusal> {
@@ -160,7 +162,7 @@ mod tests {
         sessions::Tab,
     };
     use deckhand_holder_wire::ChildKey;
-    use deckhand_protocol::{caller::Caller, command::desk::ConfirmAccept, error::ErrorCode, id::SessionId, message::Final, number::Count, text::Line, view::ViewName};
+    use deckhand_protocol::{caller::Caller, command::desk::ConfirmAccept, error::ErrorCode, message::Final, number::Count, text::Line, view::ViewName};
 
     const TAB: u64 = 1;
     fn child() -> ChildKey {
@@ -308,6 +310,20 @@ mod tests {
                 assert_eq!((is_there, comments > 0), (another, another), "by an agent: {by_agent}, before: {}, after: {}", before_yes.is_some(), after_yes.is_some());
             }
         }
+    }
+
+    /// Closing a session ends the agent that would be sent them. The session's only tab closes in another way.
+    #[test]
+    fn whoever_has_something_in_a_tab_knows_whether_its_session_closes() {
+        let mut desk = Desk::new();
+        commented(&mut desk, false);
+        desk.does(|cx| {
+            let mut sends = |session| {
+                let closes = Closes { tabs: vec![TabId::here(TAB)], session, comments: Some(CommentsFate::Send), after: cx.unit() };
+                comments::InClosing.lost(cx, &closes).unwrap_err().code()
+            };
+            assert_eq!([sends(None), sends(Some(SessionId::here(1)))], [ErrorCode::Unsupported, ErrorCode::NotNow]);
+        });
     }
 
     #[test]

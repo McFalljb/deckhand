@@ -40,6 +40,7 @@ impl InTabs for InClosing {
         match decided {
             _ if count == 0 => Ok(None),
             None => Err(Refusal::new(ErrorCode::UnsentComments, format!("{words}."))),
+            Some(CommentsFate::Send) if closes.session.is_some() => Err(Refusal::new(ErrorCode::NotNow, "The agent ends with its session. Send the comments before you close it, or drop them.")),
             Some(CommentsFate::Send) => Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't send comments yet.")),
             // (the user has said so)
             Some(CommentsFate::Drop) if cx.caller.is_user() => Ok(None),

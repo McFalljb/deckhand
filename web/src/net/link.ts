@@ -23,8 +23,9 @@ export const WAKE_ANSWER_MS = 2500;
 export const ANSWER_MOST_MS = 30_000;
 /**
  * What to do when the core ends a link, by the code in its last message (promise 6, `message.rs` in the protocol crate).
- * `forget`: the pairing is gone. `reload`: this page is of another build. `stop`: the pairing holds, and only the user tries
- * again. `new_run`: this run of the page is somebody else's, so it begins another. For all others it comes back by itself.
+ * `forget`: the pairing is gone. `reload`: this page is of another build. It loads itself anew once if nothing would be lost
+ * with it, and else it is as `stop`. `stop`: the pairing holds, and only the user tries again. `new_run`: this run of the
+ * page is somebody else's, so it begins another. For all others it comes back by itself.
  */
 const AFTER: { readonly [C in ErrorCode]?: "forget" | "reload" | "stop" | "new_run" } = {
   not_accepting: "forget", unknown_token: "forget",
@@ -36,7 +37,8 @@ const AFTER: { readonly [C in ErrorCode]?: "forget" | "reload" | "stop" | "new_r
 /**
  * `no`: which link it is; it goes up with each dial. `is`: only while it is `live` are the views those of now, and only
  * then does a command go out. `away`: it comes back by itself, `why` says what went wrong. `unpaired`: pair this browser,
- * then `start`. `stopped`: the core doesn't want this page now, for `refusal`. Nothing dials but `start`: offer it.
+ * then `start`. `stopped`: the core doesn't want this page now, for `refusal`. Nothing dials but `start`: offer it, and
+ * `Core.reload` too if its code is `client_outdated` or `core_outdated`. What was asked is still open.
  */
 export interface LinkState {
   readonly no: number;

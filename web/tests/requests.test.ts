@@ -228,6 +228,32 @@ test("one that is only for its link is never sent on another", async () => {
   core.check();
 });
 
+test("a core that refuses this build of the page ends the link, and nothing that was asked", async () => {
+  const { core, browser, page } = await connected();
+  core.on("agent.start", () => LATER);
+  core.on("doc.edit", () => ({ rev: 2, rebased: false }));
+  const running = follow(page.run("agent.start", AGENT));
+  await core.clock.pass(5);
+  const edit = follow(page.run("doc.edit", { doc: "doc_1", base_rev: 1, changes: [{ at: 0, delete: 0, insert: "a" }] }));
+  browser.cut(); // before it arrives
+  for (const [speaks, code] of [[1, "client_outdated"], [9, "core_outdated"]] as const) {
+    browser.protocol = { speaks, accepts: speaks };
+    page.start();
+    await core.clock.pass(20);
+    const { link } = page.shown.getState();
+    assert.deepEqual([link.is, link.refusal?.code, browser.reloads], ["stopped", code, 0]);
+    assert.deepEqual([edit.is, running.is, page.hasUnsent()], ["open", "open", true]);
+  }
+  core.finish(core.running("agent.start"), STARTED);
+  browser.protocol = null;
+  page.start();
+  await core.clock.pass(20);
+  assert.deepEqual([edit, running], [{ is: "ok", times: 1 }, { is: "ok", times: 1 }]);
+  assert.equal(count(core.did.map((it) => it.command), "doc.edit"), 1);
+  assert.equal(new Set(core.hellos.map((it) => it.run!.id)).size, 1, "it is one run of the page all the time");
+  core.check();
+});
+
 test("another pairing gets nothing of the last one's: what is open ends as unknown", async () => {
   const { core, browser, page } = await connected();
   const it = close(page);

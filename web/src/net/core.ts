@@ -10,7 +10,8 @@
 //                                             takes it back
 //   a link        with a dial                 with the next, or when it is lost    `Link.state.no`. With it go the channels, a view that comes in
 //                                                                                  pieces and what the core was being asked (`lost`)
-//   a request     when it is sent             when its promise is kept             `Requests.table`: it outlives links, and no pairing
+//   a request     when it is sent             when its promise is kept             `Requests.table`: it outlives links, also a refused one, and no
+//                                                                                  pairing
 //   a stream      with the message that       when it closes, or with its link     `Channels`: it is of the link that announced it, and of no other
 //                 announces it
 
@@ -196,21 +197,17 @@ export class Core {
   }
   /** Whether anything would be lost with the page: something typed, or a command that hasn't ended. */
   hasUnsent(): boolean {
-    return this.requests.size > 0 || this.holdsTyped();
+    return this.requests.size > 0 || [...this.unsents].some((holds) => holds());
   }
-  private holdsTyped(): boolean {
-    return [...this.unsents].some((holds) => holds());
-  }
-  /** Loads the page anew, whatever is unsent. */
+  /** Loads the page anew, whatever is unsent. It is the user who says so. */
   reload(): void {
     this.dispose();
     this.world.reload();
   }
+  /** The core refuses the link, and nothing that was asked: what is open goes on with the next `start`. */
   private otherBuild(refusal: Refusal): void {
-    // (what waits for an answer gets none from a core that refuses this page, so only what was typed counts)
-    if (!this.holdsTyped() && !this.world.wasReloaded() && this.world.setReloaded(true)) return this.reload();
+    if (!this.hasUnsent() && !this.world.wasReloaded() && this.world.setReloaded(true)) return this.reload();
     this.link.stop(refusal);
-    this.requests.giveUp();
   }
 
   // ---- the link

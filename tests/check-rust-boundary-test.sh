@@ -148,6 +148,7 @@ sed -i.bak 's/^deckhand-protocol\.workspace = true$/deckhand-protocol = { worksp
 relock
 says "a feature that deckhand-serve turns on" "\
 tokio: deckhand-cli leads to it
+tokio: deckhand-client leads to it
 tokio: deckhand-core leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-protocol leads to it

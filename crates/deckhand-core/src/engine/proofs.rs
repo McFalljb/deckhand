@@ -594,6 +594,22 @@ fn work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it_spi
     assert_eq!((row(&desk, "a").as_deref(), row(&desk, "due")), (Some("1"), None));
 }
 
+/// The same is one, by its value and not by what the log calls it. So it needs no room of its own.
+#[test]
+fn the_same_work_needs_no_other_place() {
+    let mut desk = Desk::new();
+    let count = |desk: &Desk, pool| desk.core.waits.queued(pool).count();
+    let (places, queue) = crate::limits::workers(io::Pool::Files);
+    desk.does(|cx| (0..places).for_each(|n| probe::begin_to_save(cx, &format!("/w/{n}"), "x").unwrap()));
+    desk.does(|cx| ["a", "b", "a"].iter().for_each(|text| probe::begin_to_save(cx, "/w/same", text).unwrap()));
+    desk.does(|cx| probe::begin_to_save(cx, "/w/same", "b").unwrap());
+    assert_eq!(count(&desk, io::Pool::Files), 2);
+    desk.does(|cx| (2..queue).for_each(|n| probe::begin_to_save(cx, &format!("/v/{n}"), "x").unwrap()));
+    let mut full = [None, None];
+    desk.does(|cx| full = [("/w/same", "a"), ("/w/same", "c")].map(|(to, text)| probe::begin_to_save(cx, to, text).err().map(|refusal| refusal.code())));
+    assert_eq!((full, count(&desk, io::Pool::Files)), ([None, Some(ErrorCode::QueueFull)], queue));
+}
+
 // ---- the end of a request
 #[test]
 fn after_a_kill_every_request_has_one_true_end() {

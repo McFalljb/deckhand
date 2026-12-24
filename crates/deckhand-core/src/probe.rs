@@ -81,6 +81,13 @@ impl Domain for Probe {
 pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
     cx.begin(on::work(Acts(job.into())), Rest::<String>(then.into(), PhantomData))
 }
+/// The same for a new file.
+pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
+    cx.begin(on::work(a_new_file(to, text)), Rest::<deckhand_files::save::Saved>(String::new(), PhantomData))
+}
+fn a_new_file(to: &str, text: &str) -> Save {
+    Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
+}
 pub fn does(cx: &mut Cx<'_>, script: &str) {
     run(cx, script).map(drop).expect("nobody hears of a refusal");
 }
@@ -239,10 +246,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),
             // (a new file)
-            "save" => {
-                let save = Save { to: Place::new(two().0).unwrap(), text: two().1.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) };
-                return go_on(cx, on::work(save), rest);
-            }
+            "save" => return go_on(cx, on::work(a_new_file(two().0, two().1)), rest),
             other => panic!("a script can't {other}"),
         }
     }

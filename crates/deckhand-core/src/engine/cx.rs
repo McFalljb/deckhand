@@ -266,13 +266,14 @@ impl Cx<'_> {
     /// Begins something that nobody asked for: from `hear`, `due` or beside a request, which doesn't wait for it. The same
     /// again, while the first hasn't started, is one. If there is no room, keep a mark and come back in `due`.
     pub fn begin<S: Unasked>(&mut self, on: On<S::Came>, step: S) -> Result<(), Refusal> {
-        let begun = self.hold(on, Box::new(Nobodys(step)))?;
-        if let What::Job { job, pool, .. } = &begun.what {
+        let step = Nobodys(step);
+        if let What::Job { job, pool, .. } = &on.what {
             let of_this_unit = self.turn.begun.iter().filter_map(|other| if let What::Job { job, .. } = &other.what { Some((&**job, &*other.step)) } else { None });
-            if self.waits.queued(*pool).chain(of_this_unit).any(|(other, step)| job.is(other) && begun.step.is(step)) {
+            if self.waits.queued(*pool).chain(of_this_unit).any(|(other, its)| job.is(other) && step.is(its)) {
                 return Ok(());
             }
         }
+        let begun = self.hold(on, Box::new(step))?;
         self.turn.begun.push(begun);
         Ok(())
     }

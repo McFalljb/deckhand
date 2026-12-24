@@ -81,7 +81,6 @@ pub struct Called {
     pub who: usize,
     pub call: Count,
     pub what: String,
-    at: u64,
 }
 struct Dies {
     how: Ends,
@@ -100,8 +99,8 @@ pub struct Run {
     pub calls: Vec<Called>,
     /// Those that were answered, or whose link is gone.
     pub old_calls: Vec<Called>,
-    /// What left as a call and has no answer, whether somebody has read it or not, and the number of the last such call.
-    unanswered: BTreeMap<String, u64>,
+    /// What left as a call and has no answer, whether somebody has read it or not: the number of the last such call, and when.
+    unanswered: BTreeMap<String, (u64, u64)>,
     /// The answers to what isn't in the book.
     replies: Vec<(RequestId, Final)>,
     dies: Option<Dies>,
@@ -331,13 +330,13 @@ impl Run {
     /// Whoever was called answers. A refusal is in their own words.
     pub fn answers(&mut self, nth: usize, ok: bool) {
         let call = self.calls.remove(nth);
-        if self.unanswered.get(&call.what) != Some(&call.call.get()) {
+        let Some((_, at)) = self.unanswered.get(&call.what).copied().filter(|(number, _)| *number == call.call.get()) else {
             // (its request was over, and was sent again: nobody waits for this one)
             return self.says_again(&call, call.who, ok);
-        }
+        };
         self.unanswered.remove(&call.what);
         let now = self.now();
-        let in_time = now - call.at < CALL_WAIT.as_millis() as u64;
+        let in_time = now - at < CALL_WAIT.as_millis() as u64;
         for asked in self.book.iter_mut().filter(|asked| asked.claims(&call.what).is_some()) {
             asked.ends(&call.what, ok, in_time, now);
             if !ok {
@@ -626,7 +625,7 @@ impl Run {
         for at in self.looked..world.left.len() {
             let left = &world.left[at];
             if let Some(number) = left.call {
-                self.unanswered.insert(left.what.clone(), number);
+                self.unanswered.insert(left.what.clone(), (number, left.at));
             }
             let claims: Vec<_> = self.book.iter().enumerate().filter_map(|(n, asked)| Some((n, asked.claims(&left.what)?))).collect();
             if self.is_loud {
@@ -700,7 +699,7 @@ impl Run {
                 }
             }
             CoreMessage::Call(call) => {
-                let called = Called { who, call: call.call, what: json(&call.what), at: self.now() };
+                let called = Called { who, call: call.call, what: json(&call.what) };
                 self.calls.push(called);
             }
             _ => {}

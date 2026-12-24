@@ -143,7 +143,7 @@ pub fn nightly(from: u64, minutes: u64, threads: usize) -> Result<(), String> {
     if failed.is_empty() { Ok(()) } else { Err(failed.values().map(|(times, why)| format!("{times} times, first {why}")).collect::<Vec<_>>().join("\n\n")) }
 }
 pub fn threads() -> usize {
-    std::thread::available_parallelism().map_or(1, usize::from).min(16)
+    std::thread::available_parallelism().map_or(1, usize::from).min(8)
 }
 fn side_by_side(threads: usize, does: impl Fn() + Sync) {
     std::thread::scope(|scope| (0..threads).for_each(|_| _ = scope.spawn(&does)));

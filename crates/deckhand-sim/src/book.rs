@@ -344,9 +344,12 @@ impl Asked {
             // (at most it had looked)
             (self.begun, self.made) = (vec![false; self.does.len()], vec![false; self.does.len()]);
         }
-        // (while it runs it has no other result)
+        // (while it runs it has no other result. If they haven't heard all, it can be over, and this begins it anew.)
         if !(self.is_pending && is_up_to_date) {
             self.sent.push_back(self.did());
+        }
+        if !is_up_to_date {
+            self.stopped = None;
         }
     }
     /// The answers that were on their way are lost with the core.

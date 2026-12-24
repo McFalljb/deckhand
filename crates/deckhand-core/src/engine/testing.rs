@@ -290,6 +290,8 @@ pub struct Someone {
     pub epoch: StoreEpoch,
     peer: Peer,
     kind: Kind,
+    /// Who it is, where a hello of its own kind can't say so yet.
+    is: Option<Caller>,
     seq: u64,
     /// The last answer that it has.
     pub serial: Count,
@@ -332,6 +334,14 @@ pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
 
+/// Whatever a test did: at its end, all is looked at that `check` passes over while it doesn't change.
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.model().policy.check_all();
+        }
+    }
+}
 impl Desk {
     pub fn new() -> Self {
         let there = There::default();
@@ -478,11 +488,24 @@ impl Desk {
     }
     /// The user in a paired browser. (Pairing isn't the engine's.)
     pub fn browser(&mut self) -> Someone {
+        self.user_at(Caller::UserInBrowser { device: "dev_a1".parse().unwrap() })
+    }
+    /// The user of another machine. (Nor is that.)
+    pub fn machine(&mut self) -> Someone {
+        self.user_at(Caller::UserElsewhere { machine: MachineId([7; 8]) })
+    }
+    fn user_at(&mut self, caller: Caller) -> Someone {
         let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
-        let browser = self.program(script);
-        self.there.0.borrow_mut().elsewhere.insert(browser.link);
-        self.does(|cx| cx.model.engine.links.change(&browser.link).unwrap().caller = Some(Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }));
-        browser
+        let mut user = self.program(script);
+        user.is = Some(caller);
+        self.is_who(&user);
+        user
+    }
+    fn is_who(&mut self, user: &Someone) {
+        if let Some(caller) = user.is.clone() {
+            self.there.0.borrow_mut().elsewhere.insert(user.link);
+            self.does(|cx| cx.model.engine.links.change(&user.link).unwrap().caller = Some(caller));
+        }
     }
     pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
         self.links += 1;
@@ -502,6 +525,7 @@ impl Desk {
         }
         client.welcome = back.welcome;
         client.has_views = false;
+        self.is_who(client);
         self.watches(client);
     }
     fn says_hello(&mut self, peer: Peer, kind: Kind, run: u64, resume: Option<Resume>) -> Result<Someone, Refusal> {
@@ -514,7 +538,7 @@ impl Desk {
         self.turn(Event::Said { link, bytes: write_hello(&hello) });
         match self.next(link).expect("a hello is answered") {
             CoreMessage::Welcome(welcome) => {
-                Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
+                Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, is: None, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
             }
             CoreMessage::Refused(refused) => Err(refused.refusal),
             other => panic!("{other:?} before the hello was answered"),
@@ -556,6 +580,10 @@ impl Desk {
     }
     pub fn hangs_up(&mut self, client: &Someone) {
         self.turn(Event::Closed { link: client.link, by_them: true });
+    }
+    /// Who that is for the core.
+    pub fn caller(&self, client: &Someone) -> Option<Caller> {
+        self.model().engine.links.get(&client.link)?.caller.clone()
     }
     /// The next message on its link. There is room again once it is read.
     fn next(&mut self, link: LinkId) -> Option<CoreMessage> {

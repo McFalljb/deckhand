@@ -13,6 +13,9 @@
 //! | a choice that this core doesn't know, like one about an area of a newer one | the strictest for what it is about. The rest counts |
 //! | a row that can't be read | `Policy::unread` for everybody there, and no choice for another place widens it. Only the user's next choice there replaces it |
 //! | an agent without a row, or with one that can't be read | it may nothing, and neither may those that it started |
+//!
+//! **An agent has what it was given for as long as it can come back,** and not only while its program runs. So nothing is said here
+//! when that ends: then its token is gone, and with it all that it could do. It goes on with the rights that follow by then.
 
 mod choice;
 mod origin;
@@ -31,21 +34,21 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId},
     number::Count,
-    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, PolicyPreset, ProjectPolicy, StandingApproval},
+    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, StandingApproval},
     view::{PolicyView, PolicyWithin, SettingsView},
     which::{Place, Yes},
 };
 
 use crate::{
     engine::{Cx, Handle, Outcome},
-    model::{Domain, Model, rows::state},
+    model::{
+        Domain, Model,
+        rows::{Change, State as _, Table as _, state},
+    },
     views::See,
 };
 use choice::Choice;
 pub use origin::{Origin, StartedBy};
-
-/// What a new Deckhand has.
-const NEW: Level = Level::Balanced;
 
 state! {
     pub struct Policy {
@@ -81,28 +84,16 @@ impl Policy {
         // (a row that names no place counts for all)
         self.chosen.unread().chain(self.chosen.has_unread_key().then_some(None)).collect()
     }
-    fn chosen_at(&self, place: &Option<ProjectId>) -> Vec<PolicyChange> {
-        self.chosen.get(place).into_iter().flatten().filter_map(Choice::counts).collect()
-    }
     /// What the user's choices come to now.
     fn all_set(&self) -> Policies {
         let unread = self.unread();
         let is_new = self.chosen.get(&None).is_none() && !unread.contains(&None);
-        let mut all = Policies::new(if is_new { Rules::preset(NEW) } else { Rules::unread() });
-        for place in self.chosen.iter().map(|(place, _)| place).filter(|place| !unread.contains(place)) {
+        let mut all = Policies::new(if is_new { Rules::preset(Level::NEW) } else { Rules::unread() });
+        for (place, row) in self.chosen.iter().filter(|(place, _)| !unread.contains(place)) {
             // (scripts belong to no project, whatever a row says)
-            self.chosen_at(place).into_iter().for_each(|choice| drop(all.change(place.as_ref(), choice)));
+            row.iter().filter_map(Choice::counts).for_each(|choice| drop(all.change(place.as_ref(), choice)));
         }
-        let of_a_project = |changes: Vec<PolicyChange>| changes.into_iter().filter(|change| !matches!(change, PolicyChange::Script(_))).collect::<Vec<_>>();
-        if unread.contains(&None) {
-            for at in 0..all.projects.len() {
-                let least = all.within(Some(&all.projects[at].project)).both(&all.everywhere);
-                all.projects[at].changes = of_a_project(least.unlike(&all.everywhere));
-            }
-            all.projects.retain(|own| !own.changes.is_empty());
-        }
-        let closed = of_a_project(all.everywhere.both(&Rules::unread()).choices());
-        all.projects.extend(unread.into_iter().flatten().map(|project| ProjectPolicy { project, changes: closed.clone() }));
+        all.unread = unread.into_iter().map(|place| place.map_or(Place::Default(Yes), Place::Project)).collect();
         all.approvals = self.approvals.iter().filter_map(|(_, approval)| approval.clone()).collect();
         let last = self.approvals.unread().chain(self.approvals.iter().map(|(id, _)| *id)).max();
         all.next_approval = Count::new(last.unwrap_or_default().get() + 1).unwrap_or(Count::MAX);
@@ -113,7 +104,7 @@ impl Policy {
     fn all_rights(&self, set: &Policies) -> BTreeMap<AgentId, AgentRights> {
         let mut found = BTreeMap::new();
         self.origins.iter().for_each(|(agent, _)| drop(self.rights_from(agent, set, &mut found)));
-        let is_there = |agent: &AgentId| self.origins.get(agent).is_some_and(|origin| !origin.ended);
+        let is_there = |agent: &AgentId| self.origins.get(agent).is_some_and(|origin| !origin.forgotten);
         found.into_iter().filter_map(|(agent, rights)| rights.filter(|_| is_there(&agent)).map(|rights| (agent, rights))).collect()
     }
     fn rights_from(&self, agent: &AgentId, set: &Policies, found: &mut BTreeMap<AgentId, Option<AgentRights>>) -> Option<AgentRights> {
@@ -135,10 +126,10 @@ impl Policy {
 
     /// Everything that follows from what is stored. Whoever changes a stored table here calls this.
     fn work_out(&mut self) {
-        // Whoever ended is remembered as long as somebody that it started is.
-        loop {
+        // Whoever is forgotten has a row as long as somebody that it started has one. (One that can't be read can be anybody's.)
+        while !self.origins.has_unread() {
             let parents: BTreeSet<_> = self.origins.iter().filter_map(|(_, origin)| origin.parent().copied()).collect();
-            if self.origins.remove_each(|agent, origin| origin.ended && !parents.contains(agent)).is_empty() {
+            if self.origins.remove_each(|agent, origin| origin.forgotten && !parents.contains(agent)).is_empty() {
                 break;
             }
         }
@@ -156,20 +147,26 @@ impl Policy {
         }
     }
 
+    /// What holds, and what each agent may, follows from what is stored: worked out once more, it is the same.
+    pub(crate) fn check_all(&self) {
+        let set = self.all_set();
+        assert_eq!(set.check(), Ok(()));
+        assert_eq!(self.set(), &set, "what holds isn't what was chosen");
+        let rights = self.all_rights(&set);
+        assert!(self.rights.iter().eq(rights.iter()), "an agent has other rights than those that follow");
+        for (agent, origin) in self.origins.iter().filter(|_| !self.origins.has_unread()) {
+            assert!(!origin.forgotten || self.origins.iter().any(|(_, other)| other.parent() == Some(agent)), "{agent} has a row for nobody");
+        }
+    }
+
     fn choose(&mut self, place: &Option<ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
-        let mut set = self.set().clone();
-        let shown = match place {
-            None => Some(set.everywhere.choices()),
-            Some(project) => set.projects.iter().find(|own| own.project == *project).map(|own| own.changes.clone()),
-        };
-        // (it says whether that can be chosen there at all)
-        set.change(place.as_ref(), change.clone())?;
-        let mut row = if self.unread().contains(place) {
-            // Everything else stays as it was shown: one choice doesn't open what nobody can read.
-            shown.into_iter().flatten().map(Choice::Known).collect()
-        } else {
-            let first = || place.is_none().then_some(Choice::Known(PolicyChange::Preset(PolicyPreset { preset: NEW, role: None })));
-            self.chosen.get(place).cloned().unwrap_or_else(|| first().into_iter().collect())
+        change.fits(place.as_ref())?;
+        let mut row = match self.chosen.get(place) {
+            Some(row) if !self.unread().contains(place) => row.clone(),
+            // The first choice for a project is its only one. For everywhere, and where nobody can read what was chosen, all else
+            // stays as it is.
+            None if place.is_some() && !self.unread().contains(place) => vec![],
+            _ => self.set().choices(place.as_ref()).into_iter().map(Choice::Known).collect(),
         };
         self.chosen.let_go_of(|key| key == Some(place) || key.is_none() && place.is_none());
         if matches!(change, PolicyChange::Follow(_)) {
@@ -189,22 +186,28 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
     model.policy.rights.get(agent)
 }
 /// **This comes first, whoever starts an agent:** it writes down where its rights come from, in the unit that makes the agent and
-/// before `launch::start`. Without it the agent may nothing. The same again for one that is there already, if somebody else has
-/// it go on. Refused if whoever starts it may not start one there.
+/// before `launch::start`. Without it the agent may nothing. Refused if whoever starts it may not start one there.
+///
+/// One that goes on needs no word, unless it does so in another project or confined otherwise. Then this is called for it again,
+/// and it stays whose it was, whatever `origin.by` says. (Who may have it go on, `authority` has decided before: the row of
+/// `agent.resume` lets whoever started it, and those who may handle all that is the user's.)
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
     let policy = &mut cx.model.policy;
-    // (one that has ended starts nobody, also if it is remembered)
-    let is_there = origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some());
+    let (may_start, origin) = match policy.origins.get(&agent) {
+        Some(before) => (true, before.goes_on(origin)),
+        None => (origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some()), origin),
+    };
     policy.origins.insert(agent, origin);
     policy.work_out();
-    let may = is_there && policy.rights.get(&agent).is_some();
+    let may = may_start && policy.rights.get(&agent).is_some();
     if may { Ok(()) } else { Err(Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.")) }
 }
-/// It is over, and may nothing any more. (`tokens::revoke` ends its links.)
-pub fn ends(cx: &mut Cx<'_>, agent: &AgentId) {
+/// It can never go on. **Whoever keeps its record calls this,** in the unit in which that goes, and nobody when only its program
+/// ends.
+pub fn forgotten(cx: &mut Cx<'_>, agent: &AgentId) {
     let policy = &mut cx.model.policy;
     if let Some(origin) = policy.origins.change(agent) {
-        origin.ended = true;
+        origin.forgotten = true;
         policy.work_out();
     }
 }
@@ -213,27 +216,25 @@ pub fn ends(cx: &mut Cx<'_>, agent: &AgentId) {
 pub fn standing<'a>(model: &'a Model, project: &'a ProjectId, role: AgentRole) -> impl Iterator<Item = &'a StandingApproval> {
     model.policy.set().standing(project, role)
 }
-/// The import: `settings` of v1's workspace file become what is chosen everywhere.
-pub fn import(cx: &mut Cx<'_>, settings: &serde_json::Value) {
-    let policy = &mut cx.model.policy;
+/// The import, before there is a core: what a new store gets for `settings` of v1's workspace file. They become what is chosen
+/// everywhere.
+pub fn import(settings: &serde_json::Value) -> Vec<Change> {
+    let mut policy = Policy::default();
     let choices = v1::Settings::read(settings).policy().choices();
     policy.chosen.insert(None, choices.into_iter().map(Choice::Known).collect());
-    policy.work_out();
+    let mut changes = vec![];
+    policy.chosen.changes(&mut changes).expect("there is no row that it can't read");
+    changes
 }
 
 impl Domain for Policy {
     fn start(cx: &mut Cx<'_>) {
         cx.model.policy.work_out();
     }
+    /// (Working it all out once more would take most of the time of a turn that is about something else.)
     fn check(model: &Model) {
-        let policy = &model.policy;
-        let set = policy.all_set();
-        assert_eq!(set.check(), Ok(()));
-        assert_eq!(policy.set(), &set, "what holds isn't what was chosen");
-        let rights = policy.all_rights(&set);
-        assert!(policy.rights.iter().eq(rights.iter()), "an agent has other rights than those that follow");
-        for (agent, origin) in policy.origins.iter() {
-            assert!(!origin.ended || policy.origins.iter().any(|(_, other)| other.parent() == Some(agent)), "{agent} is remembered for nobody");
+        if model.policy.tables().iter().filter(|table| table.take_moved()).count() > 0 {
+            model.policy.check_all();
         }
     }
 }
@@ -266,18 +267,18 @@ impl Handle for StandingApprovalRevoke {
 }
 
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
-    let policy = &see.model.policy;
-    let set = policy.set();
+    let set = see.model.policy.set();
     let names = |rules: &Rules| AgentRole::ALL.iter().map(|role| (*role, rules.name(*role))).collect();
-    let within = |own: &ProjectPolicy| {
-        let rules = set.within(Some(&own.project));
-        PolicyWithin { project: own.project, level: rules.level, names: names(&rules), policy: see.only_here(rules) }
+    let within = |project: ProjectId| {
+        let rules = set.within(Some(&project));
+        PolicyWithin { project, level: rules.level, names: names(&rules), policy: see.only_here(rules) }
     };
+    let unread = set.unread.iter().filter_map(|place| if let Place::Project(project) = place { Some(*project) } else { None });
     view.policy = PolicyView {
         level: set.everywhere.level,
         names: names(&set.everywhere),
-        within: set.projects.iter().map(within).collect(),
-        unread: policy.unread().into_iter().map(|place| place.map_or(Place::Default(Yes), Place::Project)).collect(),
+        within: set.projects.iter().map(|own| own.project).chain(unread).map(within).collect(),
+        unread: set.unread.clone(),
         set: see.only_here(set.clone()),
     };
 }

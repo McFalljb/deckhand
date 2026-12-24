@@ -420,6 +420,55 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
     assert!(given_less.len() > 14 && !given_less.iter().any(|who| AgentRole::ALL.iter().any(|role| **who == format!("{role:?}"))), "{given_less:?}");
 }
 
+/// Where nobody can read what the user chose, a refusal names that place, and nothing else that they chose. And whoever does what a
+/// refusal says and asks again, and again, gets there: one step for each place that can't be read, and one for all the rest.
+#[test]
+fn whoever_does_what_refusals_say_gets_there() {
+    // (2 alone: whoever is there was started from 1, where something that can be read is in the way, too)
+    let unread = [vec![None], vec![Some(1)], vec![Some(2)], vec![None, Some(1)], vec![Some(1), Some(2)], vec![None, Some(1), Some(2)]];
+    let all = mixed(300).into_iter().enumerate().map(|(n, mut policies)| {
+        for place in &unread[n % unread.len()] {
+            match place {
+                None => policies.everywhere = Policy::unread(),
+                Some(it) => policies.projects.retain(|own| own.project != project(*it)),
+            }
+            policies.unread.push(place.map_or(Place::Default(Yes), |it| Place::Project(project(it))));
+        }
+        assert_eq!(policies.check(), Ok(()));
+        policies
+    });
+    let all: Vec<_> = all.collect();
+    let agents = agents();
+    let (mut turn, mut took) = (0, BTreeMap::new());
+    for command in kinds() {
+        for target in targets(command, &[Reach::OwnSession, Reach::LinkedProjects, Reach::PairedMachines]) {
+            for (who, make) in &agents {
+                turn += 1;
+                let mut policies = all[turn % all.len()].clone();
+                let Some(mut rights) = make(&policies) else { continue };
+                let limits = policies.unread.len() + 1;
+                for step in 0.. {
+                    let Verdict::Refuse(refusal) = ask(&rights, command, target) else {
+                        *took.entry(step).or_insert(0) += 1;
+                        break;
+                    };
+                    let Some(lift) = refusal.lift() else { break };
+                    let what = format!("{command} {target:?} {who}, step {step} of {limits}: {refusal:?}");
+                    assert!(step < limits, "{what}");
+                    let settings: Vec<_> = std::iter::once(&lift.setting).chain(&lift.also).cloned().collect();
+                    let places = settings.iter().map(|it| if let SettingRef::Policy(set) = it { &set.place } else { panic!("{what}") });
+                    let nobody_can_read = places.clone().filter(|place| policies.unread.contains(place)).count();
+                    assert!([0, settings.len()].contains(&nobody_can_read), "{what}");
+                    assert_eq!(refusal.message().contains("can't read"), nobody_can_read > 0, "{what}");
+                    settings.iter().for_each(|setting| set(&mut policies, setting));
+                    rights = make(&policies).unwrap_or_else(|| panic!("it isn't even there any more: {what}"));
+                }
+            }
+        }
+    }
+    assert!([1, 2, 3].iter().all(|steps| took[steps] > 300), "{took:?}");
+}
+
 /// The two that made it wrong: another preset gives every role its own reach again, and what a project set itself is
 /// changed there.
 #[test]

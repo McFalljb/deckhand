@@ -590,9 +590,10 @@ declare module "deckhand" {
   export type PluginShown = { bars: Array<PluginBar>, styles: Array<PluginStyle>, actions: Array<ManifestAction>, };
   export type PluginStyle = { on: StyledRow, color?: Line, icon?: Line, order?: number, hidden?: boolean, };
   /**
-   * Everything the user set. What holds in a project: `within`.
+   * Everything the user set. What holds in a project: `within`. `unread`: where nobody can read what they chose. `everywhere`
+   * is `Policy::unread` then, and such a project isn't among `projects`.
    */
-  export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, approvals: Array<StandingApproval>, next_approval: Count, };
+  export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, unread: Array<Place>, approvals: Array<StandingApproval>, next_approval: Count, };
   /**
    * A role that isn't there may nothing.
    */

@@ -9,8 +9,8 @@ use deckhand_protocol::{
     command::Command,
     error::ErrorCode,
     id::AgentId,
-    message::{ClientMessage, Request},
-    policy::{Act, Bounds, Capability, Control, Decision, PolicyAct, PolicyCapability, PolicyControl, PolicyFollow, PolicyReach, PolicyScript, Preset, Reach, Starting},
+    message::{ClientMessage, CoreMessage, Final, Finally, Request, ResultMessage, Said},
+    policy::{Act, Bounds, Capability, Control, Decision, PolicyAct, PolicyCapability, PolicyControl, PolicyFollow, PolicyPreset, PolicyReach, PolicyScript, Preset, Reach, SettingRef, Starting},
     text::Line,
     view::ViewName,
     which::{Everything, OneRole, OrAll},
@@ -20,8 +20,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{
     engine::{
+        io::{Lasts, Storage as _},
         testing::{Heard::*, *},
-        tokens::{Gets, Good, Token},
+        tokens::{self, Gets, Good, Token},
     },
     probe::{Rest, a_script},
 };
@@ -179,8 +180,11 @@ fn what_cant_be_read_never_allows_more() {
                     full(&desk, false);
                     let row = a_row(&desk, "policy", &key(place));
                     assert!(!unread.contains(&place) || row == Some(unreadable.to_string()), "{what}");
+                    // (the same as what the protocol says that one choice does)
+                    let mut want = desk.model().policy.set().clone();
+                    want.change(place.map(project).as_ref(), allow.change.clone()).unwrap();
                     desk.asks(&mut window, allow);
-                    assert_eq!(desk.answer(&mut window), Done, "{what}");
+                    assert_eq!((desk.answer(&mut window), desk.model().policy.set()), (Done, &want), "{what}");
                     if unread.remove(&place) && unread.is_empty() && place == Some(1) {
                         was_opened += 1;
                         for (n, (now, before)) in (1..).zip(now(&desk).iter().zip(&before)) {
@@ -212,6 +216,34 @@ fn what_cant_be_read_never_allows_more() {
     assert!(was_closed > 1000 && was_opened > 10, "{was_closed} {was_opened}");
 }
 
+/// Whoever does what a refusal says gets there, also where something can't be read. That is named first, each place for itself, and
+/// what the project chose is still there then, and is named as well.
+#[test]
+fn what_a_refusal_names_lifts_it() {
+    let own_work = PolicyChange::Control(PolicyControl { role: TAB, control: Control::OwnWork });
+    for (unread, steps) in [(vec![], vec![Some(1)]), (vec![None], vec![None, Some(1)]), (vec![Some(1)], vec![Some(1), Some(1)]), (vec![None, Some(1)], vec![None, Some(1), Some(1)])] {
+        let mut desk = Desk::new();
+        let (mut window, mut client) = (desk.window(), desk.agent(1, Level::Free));
+        desk.asks(&mut window, choose(None, preset(Level::Free)));
+        desk.asks(&mut window, choose(Some(project(1)), own_work.clone()));
+        unread.iter().for_each(|place: &Option<u64>| finds(&mut desk, "policy", &json!(place.map(project)), &json!(7)));
+        [&mut window, &mut client].into_iter().for_each(|it| desk.comes_back(it));
+        for (at, step) in steps.iter().enumerate() {
+            desk.runs(&mut client, "set a 1");
+            let said = desk.hears(&mut client).pop();
+            let Some(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(refused) }), .. })) = said else { panic!("{unread:?}, {at}: {said:?}") };
+            let lift = refused.refusal.lift().unwrap_or_else(|| panic!("{unread:?}, {at}: {:?}", refused.refusal));
+            let SettingRef::Policy(set) = &lift.setting else { panic!("{lift:?}") };
+            let change = if at < unread.len() { preset(Level::NEW) } else { PolicyChange::Control(PolicyControl { role: TAB, control: Control::Workspace }) };
+            assert_eq!((set, &lift.also[..]), (&choose(step.map(project), change), &[][..]), "{unread:?}, {at}");
+            desk.asks(&mut window, set.clone());
+            desk.hears(&mut window);
+        }
+        desk.runs(&mut client, "set a 1");
+        assert_eq!((desk.answer(&mut client), desk.model().probe.row("a")), (Done, Some("1")), "{unread:?}");
+    }
+}
+
 /// A row whose very key can't be read could be about any place, so it counts for all. The user's next choice for everywhere
 /// takes it out.
 #[test]
@@ -233,104 +265,209 @@ fn a_row_for_nobody_knows_where_closes_everywhere() {
     assert_eq!(left, ["\"prj_1\"", "null"]);
 }
 
-/// A starts B, B starts C, A and B end, the user tightens and loosens, and the core starts anew: in every order. Whoever
-/// is there has what follows from the whole story, which the test alone remembers.
-#[test]
-fn whose_child_an_agent_is_is_kept() {
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    enum It {
-        AStartsB,
-        BStartsC,
-        IsOver(u64),
-        Tightens,
-        Loosens,
-        Restarts,
-    }
-    use It::*;
-    let less = Bounds { reach: Reach::SameProject, ..Bounds::none() };
-    // A is where the user denies files, and the others aren't. B got less than it could have.
-    let b = StartedBy::Agent { agent: agent(1), place: Reach::LinkedProjects, beside: true, for_job: false, asked: Some(Box::new(less)) };
-    let origins = [by_user(AgentRole::Atlas, 1), Origin::new(b, Some(project(2)), Confinement::Sandboxed, true), by_agent(2, Reach::OwnSession, 3)];
-    /// By the story, however long ago whoever started it has ended.
-    fn told(n: u64, origins: &[Origin; 3], set: &Policies) -> Option<AgentRights> {
-        let it = &origins[n as usize - 1];
-        let StartedBy::Agent { agent, place, beside, for_job, asked } = &it.by else { return set.rights(it.project.as_ref(), AgentRole::Atlas, it.confinement, it.shell) };
-        let parent = told(agent.local.get(), origins, set)?;
-        parent.child(&Starting {
-            place: *place,
-            beside: *beside,
-            for_job: *for_job,
-            policies: set,
-            project: it.project.as_ref(),
-            confinement: it.confinement,
-            shell: it.shell,
-            asked: asked.as_deref(),
-        })
-    }
-    let mut orders: Vec<Vec<It>> = vec![vec![]];
-    let all = [AStartsB, BStartsC, IsOver(1), IsOver(2), Tightens, Loosens, Restarts];
-    for _ in 0..all.len() {
-        let after = |order: &Vec<It>, it: &It| {
-            let was = |other| order.contains(&other);
-            !was(*it)
-                && match it {
-                    BStartsC => was(AStartsB) && !was(IsOver(2)),
-                    IsOver(2) => was(AStartsB),
-                    AStartsB => !was(IsOver(1)),
-                    _ => true,
+/// A starts B, B starts C, A and B are forgotten, somebody else has B go on elsewhere, the user tightens and loosens, and the core
+/// starts anew: in every order. Whoever can come back has what follows from the whole story, which the test alone remembers.
+mod whose_child_an_agent_is_is_kept {
+    use super::*;
+
+    fn each(third: usize) {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum It {
+            AStartsB,
+            BStartsC,
+            Forgotten(u64),
+            /// The user has it go on, in another project and confined.
+            BGoesOn,
+            Tightens,
+            Loosens,
+            Restarts,
+        }
+        use It::*;
+        let less = Bounds { reach: Reach::SameProject, ..Bounds::none() };
+        // A is where the user denies files, and the others aren't. B got less than it could have.
+        let b = StartedBy::Agent { agent: agent(1), place: Reach::LinkedProjects, beside: true, for_job: false, asked: Some(Box::new(less)) };
+        let origins = [by_user(AgentRole::Atlas, 1), Origin::new(b, Some(project(2)), Confinement::Sandboxed, true), by_agent(2, Reach::OwnSession, 3)];
+        /// By the story, however long ago whoever started it is forgotten.
+        fn told(n: u64, origins: &[Origin; 3], set: &Policies) -> Option<AgentRights> {
+            let it = &origins[n as usize - 1];
+            let StartedBy::Agent { agent, place, beside, for_job, asked } = &it.by else { return set.rights(it.project.as_ref(), AgentRole::Atlas, it.confinement, it.shell) };
+            let parent = told(agent.local.get(), origins, set)?;
+            parent.child(&Starting {
+                place: *place,
+                beside: *beside,
+                for_job: *for_job,
+                policies: set,
+                project: it.project.as_ref(),
+                confinement: it.confinement,
+                shell: it.shell,
+                asked: asked.as_deref(),
+            })
+        }
+        let mut orders: Vec<Vec<It>> = vec![vec![]];
+        let all = [AStartsB, BStartsC, Forgotten(1), Forgotten(2), BGoesOn, Tightens, Loosens, Restarts];
+        for _ in 0..all.len() {
+            let after = |order: &Vec<It>, it: &It| {
+                let was = |other| order.contains(&other);
+                !was(*it)
+                    && match it {
+                        BStartsC | BGoesOn => was(AStartsB) && !was(Forgotten(2)),
+                        Forgotten(2) => was(AStartsB),
+                        AStartsB => !was(Forgotten(1)),
+                        Loosens => was(Tightens),
+                        _ => true,
+                    }
+            };
+            orders = orders.iter().flat_map(|order| all.iter().filter(|it| after(order, it)).map(move |it| [&order[..], &[*it]].concat())).collect();
+        }
+        assert!(orders.len() > 500, "{}", orders.len());
+        let (mut orphans, mut too_far, mut went_on) = (0, 0, 0);
+        for (nth, order) in orders.into_iter().enumerate().skip(third).step_by(3) {
+            let mut desk = Desk::new();
+            let mut origins = origins.clone();
+            let mut set = Policies::new(Rules::preset(Level::NEW));
+            let user = |desk: &mut Desk, set: &mut Policies, place: Option<ProjectId>, change: PolicyChange| {
+                set.change(place.as_ref(), change.clone()).unwrap();
+                desk.does(|cx| drop(choose(place, change).run(cx).unwrap()));
+            };
+            user(&mut desk, &mut set, Some(project(1)), files(AgentRole::Atlas, Decision::Deny));
+            user(&mut desk, &mut set, None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::AllLocal }));
+            desk.does(|cx| begins(cx, agent(1), origins[0].clone()).unwrap());
+            let mut there = vec![1];
+            for (at, it) in order.iter().enumerate() {
+                match *it {
+                    AStartsB | BStartsC => {
+                        let n = if *it == AStartsB { 2 } else { 3 };
+                        let may = there.contains(&(n - 1)) && told(n, &origins, &set).is_some();
+                        let began = tries(&mut desk, agent(n), &origins[n as usize - 1]);
+                        assert_eq!(began.is_ok(), may, "{:?}", &order[..=at]);
+                        there.extend(may.then_some(n));
+                    }
+                    Forgotten(n) => {
+                        desk.does(|cx| forgotten(cx, &agent(n)));
+                        there.retain(|other| *other != n);
+                    }
+                    BGoesOn if there.contains(&2) => {
+                        let now = Origin::new(StartedBy::User { role: AgentRole::Atlas }, Some(project(3)), Confinement::ReadOnly, false);
+                        let mut then = origins.clone();
+                        then[1] = Origin { by: origins[1].by.clone(), ..now.clone() };
+                        let may = told(2, &then, &set).is_some();
+                        assert_eq!(tries(&mut desk, agent(2), &now).is_ok(), may, "{:?}", &order[..=at]);
+                        if may {
+                            origins = then;
+                            went_on += usize::from(!there.contains(&1));
+                        }
+                    }
+                    BGoesOn => {}
+                    // (or A doesn't reach any more to where B is)
+                    Tightens if nth % 2 == 0 => user(&mut desk, &mut set, None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::OwnSession })),
+                    Tightens => user(&mut desk, &mut set, None, preset(Level::Strict)),
+                    Loosens => user(&mut desk, &mut set, None, preset(Level::Free)),
+                    Restarts => desk.restart(Ends::Killed),
                 }
-        };
-        orders = orders.iter().flat_map(|order| all.iter().filter(|it| after(order, it)).map(move |it| [&order[..], &[*it]].concat())).collect();
-    }
-    assert!(orders.len() > 500, "{}", orders.len());
-    let (mut orphans, mut too_far) = (0, 0);
-    for (nth, order) in orders.into_iter().enumerate() {
-        let mut desk = Desk::new();
-        let mut set = Policies::new(Rules::preset(NEW));
-        let user = |desk: &mut Desk, set: &mut Policies, place: Option<ProjectId>, change: PolicyChange| {
-            set.change(place.as_ref(), change.clone()).unwrap();
-            desk.does(|cx| drop(choose(place, change).run(cx).unwrap()));
-        };
-        user(&mut desk, &mut set, Some(project(1)), files(AgentRole::Atlas, Decision::Deny));
-        user(&mut desk, &mut set, None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::AllLocal }));
-        desk.does(|cx| begins(cx, agent(1), origins[0].clone()).unwrap());
-        let mut there = vec![1];
-        for (at, it) in order.iter().enumerate() {
-            match *it {
-                AStartsB | BStartsC => {
-                    let n = if *it == AStartsB { 2 } else { 3 };
-                    let may = there.contains(&(n - 1)) && told(n, &origins, &set).is_some();
-                    let began = tries(&mut desk, agent(n), &origins[n as usize - 1]);
-                    assert_eq!(began.is_ok(), may, "{:?}", &order[..=at]);
-                    there.extend(may.then_some(n));
+                for n in 1..=3 {
+                    let want = there.contains(&n).then(|| told(n, &origins, &set)).flatten();
+                    assert_eq!(rights(&desk, n), want, "{n} after {:?}", &order[..=at]);
+                    too_far += usize::from(there.contains(&n) && want.is_none());
+                    if n > 1
+                        && let Some(rights) = &want
+                    {
+                        assert_eq!(rights.capability(Capability::Files), Decision::Deny, "it has what A never had");
+                        orphans += usize::from(!there.contains(&(n - 1)));
+                    }
                 }
-                IsOver(n) => {
-                    desk.does(|cx| ends(cx, &agent(n)));
-                    there.retain(|other| *other != n);
-                }
-                // (or A doesn't reach any more to where B is)
-                Tightens if nth % 2 == 0 => user(&mut desk, &mut set, None, PolicyChange::Reach(PolicyReach { role: AgentRole::Atlas, reach: Reach::OwnSession })),
-                Tightens => user(&mut desk, &mut set, None, preset(Level::Strict)),
-                Loosens => user(&mut desk, &mut set, None, preset(Level::Free)),
-                Restarts => desk.restart(Ends::Killed),
             }
-            for n in 1..=3 {
-                let want = there.contains(&n).then(|| told(n, &origins, &set)).flatten();
-                assert_eq!(rights(&desk, n), want, "{n} after {:?}", &order[..=at]);
-                too_far += usize::from(there.contains(&n) && want.is_none());
-                if n > 1
-                    && let Some(rights) = &want
-                {
-                    assert_eq!(rights.capability(Capability::Files), Decision::Deny, "it has what A never had");
-                    orphans += usize::from(!there.contains(&(n - 1)));
+            there.iter().for_each(|n| desk.does(|cx| forgotten(cx, &agent(*n))));
+            assert!(!desk.there.0.borrow().store.keys().any(|(table, _)| table == "agent_origins"), "{order:?}");
+        }
+        assert!(orphans > 500 && too_far > 100 && went_on > 100, "{orphans} {too_far} {went_on}");
+    }
+
+    #[test]
+    fn a() {
+        each(0);
+    }
+    #[test]
+    fn b() {
+        each(1);
+    }
+    #[test]
+    fn c() {
+        each(2);
+    }
+}
+
+/// A starts B, and both programs end. The user takes something from A's project, A is forgotten, and B goes on. It is what it
+/// was, with the rights that follow by then, whenever the core starts anew in between. While it had no program, nothing could act
+/// in its name.
+#[test]
+fn whoever_goes_on_is_what_they_were() {
+    let caller = |n| Caller::Agent { agent: agent(n), role: TAB };
+    let token = |n| Token { caller: caller(n), gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
+    let less = || choose(Some(project(1)), PolicyChange::Control(PolicyControl { role: TAB, control: Control::OwnWork }));
+    for (restarts, tightens) in (0..32).flat_map(|restarts| [(restarts, true), (restarts, false)]) {
+        let mut desk = Desk::new();
+        let _a = desk.agent(1, Level::Free);
+        desk.does(|cx| {
+            may(cx, 1, Level::Free, Some(Reach::AllLocal));
+            drop(choose(None, PolicyChange::Control(PolicyControl { role: TAB, control: Control::Workspace })).run(cx).unwrap());
+            begins(cx, agent(2), by_agent(1, Reach::AllLocal, 2)).unwrap();
+        });
+        let mut b = desk.program(token(2));
+        desk.runs(&mut b, "set a 1");
+        assert_eq!(desk.answer(&mut b), Done);
+        let steps: [&dyn Fn(&mut Cx<'_>); 5] = [
+            &|cx| tokens::revoke(cx, |of| *of == caller(1)),
+            &|cx| tokens::revoke(cx, |of| *of == caller(2)),
+            &|cx| {
+                if tightens {
+                    drop(less().run(cx).unwrap())
                 }
+            },
+            &|cx| forgotten(cx, &agent(1)),
+            &|_| (),
+        ];
+        for (n, step) in steps.into_iter().enumerate() {
+            desk.does(step);
+            assert!(n == 0 || desk.there.0.borrow().dropped.contains(&b.link), "its program has ended");
+            if restarts & 1 << n != 0 {
+                desk.restart(Ends::Killed);
             }
         }
-        // Whoever nobody comes from is forgotten.
-        there.iter().for_each(|n| desk.does(|cx| ends(cx, &agent(*n))));
-        assert!(!desk.there.0.borrow().store.keys().any(|(table, _)| table == "agent_origins"), "{order:?}");
+        let mut b = desk.program(token(2));
+        desk.runs(&mut b, "set a 2");
+        assert_eq!(desk.answer(&mut b), if tightens { Refused(ErrorCode::NotPermitted) } else { Done }, "{restarts:b}");
+        assert_eq!(rights(&desk, 1), None);
     }
-    assert!(orphans > 500 && too_far > 100, "{orphans} {too_far}");
+}
+
+/// A newer Deckhand wrote something new about B, an older one has the store for a while, and then the newer one comes back. In
+/// between nobody can say whose child B is, so it may nothing; and no row goes that could be its parent's.
+#[test]
+fn an_older_core_loses_nobody() {
+    let mut desk = Desk::new();
+    desk.does(|cx| {
+        begins(cx, agent(1), by_user(AgentRole::Atlas, 1)).unwrap();
+        begins(cx, agent(2), by_agent(1, Reach::OwnSession, 1)).unwrap();
+        forgotten(cx, &agent(1));
+    });
+    let before = rights(&desk, 2);
+    assert!(before.is_some());
+    let key = json!(agent(2));
+    let row: Value = serde_json::from_str(&a_row(&desk, "agent_origins", &key).unwrap()).unwrap();
+    let mut newer = row.clone();
+    newer["until"] = json!(7);
+    finds(&mut desk, "agent_origins", &key, &newer);
+    desk.restart(Ends::Killed);
+    desk.does(|cx| {
+        begins(cx, agent(3), by_user(TAB, 1)).unwrap();
+        forgotten(cx, &agent(3));
+    });
+    assert_eq!(rights(&desk, 2), None);
+    // (the newer one reads its own row. Here that is one which this core can read.)
+    finds(&mut desk, "agent_origins", &key, &row);
+    assert_eq!(rights(&desk, 2), before);
+    desk.does(|cx| forgotten(cx, &agent(2)));
+    assert!(!desk.there.0.borrow().store.keys().any(|(table, _)| table == "agent_origins"), "nothing is kept for nobody");
 }
 /// As in a command: if it is refused, nothing of it stays.
 fn tries(desk: &mut Desk, agent: AgentId, origin: &Origin) -> Result<(), ErrorCode> {
@@ -414,19 +551,19 @@ fn an_agent_from_nowhere_may_nothing() {
     }
 }
 
-/// Who may not start one there starts none, and who has ended starts nobody.
+/// Who may not start one there starts none, and who is forgotten starts nobody.
 #[test]
 fn a_start_that_isnt_allowed_leaves_nothing() {
     let mut desk = Desk::new();
     desk.does(|cx| {
         begins(cx, agent(1), by_user(TAB, 1)).unwrap();
         begins(cx, agent(2), by_agent(1, Reach::OwnSession, 1)).unwrap();
-        ends(cx, &agent(1));
+        forgotten(cx, &agent(1));
     });
     let there = |desk: &Desk| (desk.there.0.borrow().store.clone(), [1, 2, 3].map(|n| rights(desk, n)));
     let before = there(&desk);
     assert_eq!([&before.1[0], &before.1[2]], [&None; 2]);
-    for (n, origin) in [(3, by_agent(2, Reach::PairedMachines, 1)), (3, by_agent(1, Reach::OwnSession, 1)), (3, by_agent(9, Reach::OwnSession, 1)), (2, by_agent(2, Reach::OwnSession, 1))] {
+    for (n, origin) in [(3, by_agent(2, Reach::PairedMachines, 1)), (3, by_agent(1, Reach::OwnSession, 1)), (3, by_agent(9, Reach::OwnSession, 1)), (1, by_user(TAB, 1))] {
         assert_eq!(tries(&mut desk, agent(n), &origin), Err(ErrorCode::GivenLess), "{origin:?}");
         assert_eq!(there(&desk), before);
     }
@@ -454,6 +591,12 @@ fn an_agent_from_elsewhere_follows_the_settings_here() {
             assert!(rights.is_within(&rights_there));
         }
     }
+    // Its own machine says each time what it has by then.
+    desk.does(|cx| drop(choose(None, files(TAB, Decision::Allow)).run(cx).unwrap()));
+    home.change(None, files(TAB, Decision::Deny)).unwrap();
+    let less = StartedBy::Elsewhere { rights: Box::new(home.rights(None, TAB, Confinement::None, true).unwrap()) };
+    desk.does(|cx| begins(cx, visitor, Origin::new(less, None, Confinement::None, true)).unwrap());
+    assert_eq!([&visitor, &agent(2)].map(|it| rights_of(desk.model(), it).unwrap().capability(Capability::Files)), [Decision::Deny; 2]);
 }
 
 /// The user takes something away while a command waits: for their yes, for a worker's place, for a worker, for the window, for a
@@ -489,9 +632,9 @@ fn a_change_holds_for_whatever_waits() {
             desk.asks(&mut window, less());
             // (what was allowed again before it goes on was never missing, but for a question: that is gone)
             if restored {
-                desk.does(|cx| may(cx, 1, Level::Free, None));
+                desk.asks(&mut window, choose(Some(project(1)), PolicyChange::Control(PolicyControl { role: TAB, control: Control::Workspace })));
             }
-            assert_eq!(desk.answer(&mut window), Done);
+            assert_eq!(desk.heard(&mut window), vec![Done; 1 + usize::from(restored)]);
             let asks = waits.starts_with("for a yes");
             let ended = desk.heard(&mut client);
             assert_eq!(ended, if asks { vec![refused()] } else { vec![] }, "{waits}");
@@ -562,10 +705,10 @@ fn a_change_holds_from_the_next_turn_on() {
 #[test]
 fn who_sees_what_the_user_chose() {
     let mut desk = Desk::new();
-    let (mut window, mut browser, mut client) = (desk.window(), desk.browser(), desk.agent(1, Level::Balanced));
+    let (mut window, mut browser, mut machine, mut client) = (desk.window(), desk.browser(), desk.machine(), desk.agent(1, Level::Balanced));
     desk.does(|cx| may(cx, 1, Level::Balanced, Some(Reach::AllLocal)));
-    [&mut window, &mut browser, &mut client].into_iter().for_each(|it| desk.watch(it, &[ViewName::Settings]));
-    for other in [&mut browser, &mut client] {
+    [&mut window, &mut browser, &mut machine, &mut client].into_iter().for_each(|it| desk.watch(it, &[ViewName::Settings]));
+    for other in [&mut browser, &mut machine, &mut client] {
         desk.asks(other, choose(None, preset(Level::Free)));
         assert_eq!(desk.answer(other), Refused(ErrorCode::UserOnly));
         desk.asks(other, StandingApprovalAdd { project: project(1), text: Line::new("Merge.").unwrap(), which: OrAll::This(OneRole { role: TAB }) });
@@ -578,7 +721,7 @@ fn who_sees_what_the_user_chose() {
     }
     let at_the_window = window.link;
     let named = |names: [Preset; 3]| AgentRole::ALL.iter().copied().zip(names).collect::<BTreeMap<_, _>>();
-    for client in [&mut window, &mut browser, &mut client] {
+    for client in [&mut window, &mut browser, &mut machine, &mut client] {
         assert_eq!(desk.hears(client), []);
         let policy = &client.views.views().settings.as_ref().expect("it is there").policy;
         let here = client.link == at_the_window;
@@ -590,11 +733,16 @@ fn who_sees_what_the_user_chose() {
             assert_eq!(set.get().everywhere.roles[&TAB].capabilities[&Capability::Files], Decision::Deny);
         }
     }
+    let who = [&window, &browser, &machine].map(|it| desk.caller(it).unwrap());
+    assert!(matches!(&who, [Caller::UserHere {}, Caller::UserInBrowser { .. }, Caller::UserElsewhere { .. }]), "{who:?}");
     finds(&mut desk, "policy", &json!(null), &json!(7));
-    desk.comes_back(&mut browser);
-    desk.hears(&mut browser);
-    let policy = &browser.views.views().settings.as_ref().unwrap().policy;
-    assert_eq!((policy.level, &policy.unread[..]), (Level::Strict, &[Place::Default(Yes)][..]));
+    for ((client, here), who) in [(&mut window, true), (&mut browser, false), (&mut machine, false)].into_iter().zip(who) {
+        desk.comes_back(client);
+        assert_eq!(desk.caller(client), Some(who.clone()));
+        desk.hears(client);
+        let policy = &client.views.views().settings.as_ref().unwrap().policy;
+        assert_eq!((policy.level, &policy.unread[..], policy.set.is_some()), (Level::Strict, &[Place::Default(Yes)][..], here), "{who:?}");
+    }
 }
 
 /// A project that follows again has no row, and its agents have what holds everywhere.
@@ -666,10 +814,36 @@ fn what_v1_saved_is_taken_over() {
         [json!({}), json!({ "permission_level": "free", "confirm": { "control": { "delete": "ask" } } }), json!({ "dial_mods": "strict", "confirm": { "script": { "delete": "auto" } } }), json!(7)]
     {
         let mut desk = Desk::new();
-        desk.does(|cx| import(cx, &file));
-        let want = v1::Settings::read(&file).policy();
-        assert_eq!(desk.model().policy.everywhere(), &want, "{file}");
+        desk.there.0.borrow_mut().store.clear();
+        desk.there.commit(&import(&file), Lasts::PowerCut).unwrap();
         desk.restart(Ends::Killed);
-        assert_eq!(desk.model().policy.everywhere(), &want, "{file}");
+        assert_eq!(desk.model().policy.everywhere(), &v1::Settings::read(&file).policy(), "{file}");
+        assert_eq!(desk.there.0.borrow().notes, Vec::<String>::new());
+    }
+}
+
+/// What was worked out before doesn't stay when what it follows from moves: whatever is changed by hand here, the next look sees.
+#[test]
+fn what_doesnt_follow_is_seen() {
+    type Breaks<'a> = (&'a str, &'a dyn Fn(&mut Policy));
+    let breaks: [Breaks<'_>; 5] = [
+        ("what holds isn't what was chosen", &|policy| drop(policy.chosen.insert(None, vec![Choice::Known(preset(Level::Free))]))),
+        ("what holds isn't what was chosen", &|policy| drop(policy.set.insert((), Policies::new(Rules::preset(Level::Strict))))),
+        ("other rights than those that follow", &|policy| drop(policy.origins.remove(&agent(1)))),
+        ("other rights than those that follow", &|policy| drop(policy.rights.remove(&agent(1)))),
+        ("a row for nobody", &|policy| {
+            policy.origins.change(&agent(1)).unwrap().forgotten = true;
+            policy.rights.remove(&agent(1));
+        }),
+    ];
+    for (what, breaks) in breaks {
+        let mut desk = Desk::new();
+        desk.does(|cx| begins(cx, agent(1), by_user(TAB, 1)).unwrap());
+        desk.core.check();
+        let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| desk.does(|cx| breaks(&mut cx.model.policy)))).expect_err(what);
+        let seen = seen.downcast_ref::<String>().map(String::as_str).or(seen.downcast_ref::<&str>().copied()).unwrap();
+        assert!(seen.contains(what), "{what}: {seen}");
+        // (it would look once more)
+        std::mem::forget(desk);
     }
 }

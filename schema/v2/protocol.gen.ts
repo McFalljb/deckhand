@@ -2564,9 +2564,10 @@ export type Point = { x: number, y: number, };
  */
 export type PointerReply = { page: PageAfter, at: Point, };
 /**
- * Everything the user set. What holds in a project: `within`.
+ * Everything the user set. What holds in a project: `within`. `unread`: where nobody can read what they chose. `everywhere`
+ * is `Policy::unread` then, and such a project isn't among `projects`.
  */
-export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, approvals: Array<StandingApproval>, next_approval: Count, };
+export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, unread: Array<Place>, approvals: Array<StandingApproval>, next_approval: Count, };
 /**
  * A role that isn't there may nothing.
  */
@@ -2783,8 +2784,10 @@ export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key 
  * What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
  * so they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where
  * it is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.
+ * `unread`: where nobody can read what the user chose. While that counts, this is the least, and only a new choice there
+ * makes it more.
  */
-export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, placed: Reach, own?: ProjectPolicy, };
+export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, placed: Reach, own?: ProjectPolicy, unread?: Place, };
 export type RoleSum = { runs: Count, tokens: Count, usd: number, };
 /**
  * Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.

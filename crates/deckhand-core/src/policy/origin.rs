@@ -20,9 +20,9 @@ pub struct Origin {
     pub confinement: Confinement,
     /// It has one.
     pub shell: bool,
-    /// It has ended, and somebody that it started is still there.
+    /// It never comes back, and somebody that it started can.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) ended: bool,
+    pub(super) forgotten: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,7 +45,16 @@ pub enum StartedBy {
 
 impl Origin {
     pub fn new(by: StartedBy, project: Option<ProjectId>, confinement: Confinement, shell: bool) -> Self {
-        Self { by, project, confinement, shell, ended: false }
+        Self { by, project, confinement, shell, forgotten: false }
+    }
+    /// The same agent goes on, and `now` says where and how. It stays whose it was, whoever has it go on: else a restart would
+    /// make a child somebody that the user started. (What it has on its own machine, that one says anew each time.)
+    pub(super) fn goes_on(&self, now: Self) -> Self {
+        let by = match (&self.by, now.by) {
+            (StartedBy::Elsewhere { .. }, by @ StartedBy::Elsewhere { .. }) => by,
+            (by, _) => by.clone(),
+        };
+        Self { by, forgotten: self.forgotten, ..now }
     }
     pub(super) fn parent(&self) -> Option<&AgentId> {
         if let StartedBy::Agent { agent, .. } = &self.by { Some(agent) } else { None }

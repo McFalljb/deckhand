@@ -29,7 +29,7 @@ const AGENT: u64 = 7;
 
 /// Whether the agent may anything from now on.
 fn may(desk: &mut Desk, anything: bool) {
-    desk.does(|cx| if anything { testing::may(cx, AGENT, Level::Balanced, None) } else { policy::ends(cx, &AgentId::here(AGENT)) });
+    desk.does(|cx| if anything { testing::may(cx, AGENT, Level::Balanced, None) } else { policy::forgotten(cx, &AgentId::here(AGENT)) });
 }
 /// A core with a link to its holder, an agent that may be started, and a user with a shell.
 fn desk() -> Desk {

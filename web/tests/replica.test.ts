@@ -10,8 +10,9 @@ import { compareSerials, covers, delta, full, NOTHING, SHAPES, VIEW_NAMES, type 
 import { Channels, type Payload } from "../src/net/streams.ts";
 import { textOf } from "../src/net/frames.ts";
 
-type Step = { how: string; taken: boolean; covers: [ViewRev, boolean][]; full?: ViewFull; large?: ViewLarge; bytes?: string; delta?: ViewDelta };
-type Case = { of: ViewName[]; steps: Step[]; at: ViewRev | null; views: Views };
+/** `views`: what is there after a change that is taken. */
+type Step = { how: string; taken: boolean; covers: [ViewRev, boolean][]; full?: ViewFull; large?: ViewLarge; bytes?: string; delta?: ViewDelta; views?: Views };
+type Case = { of: ViewName[]; steps: Step[] };
 const cases: Case[] = JSON.parse(readFileSync(join(import.meta.dirname, "replica.cases.json"), "utf8"));
 
 /** The bytes of a stream as they come over the link, and what the page makes of them. */
@@ -39,12 +40,12 @@ test("the copy of the views is what the core's own is, after every step of every
         replica = full(replica.views, { at: step.large!.at, views: JSON.parse(textOf(payload.bytes)) });
       }
       const what = `case ${n} (${it.of}), step ${at}: ${step.how}`;
-      assert.equal(replica.at !== null, step.taken, what);
+      const whole = step.full?.views ?? (step.bytes === undefined ? step.views : JSON.parse(step.bytes));
+      assert.deepEqual(replica, step.taken ? { at: (step.full ?? step.large ?? step.delta)!.at, views: whole } : { at: null, views: {} }, what);
       for (const [needed, is] of step.covers) assert.equal(covers(replica, needed), is, `${what}: ${JSON.stringify(needed)}`);
       assert.equal(JSON.stringify(before), kept, `${what}: what a screen holds is never changed`);
       for (const view of it.of) seen.add(`${view} ${step.how}`);
     }
-    assert.deepEqual(replica, { at: it.at, views: it.views }, `case ${n} (${it.of})`);
   }
   for (const view of VIEW_NAMES) for (const how of ["Full", "Change", "Goes", "Comes", "Large", "FullOfAnotherRun", "AfterAGap", "OfAViewNotAskedFor"]) assert.ok(seen.has(`${view} ${how}`), `${view}: ${how}`);
 });

@@ -2,7 +2,9 @@
 //! (`web/src/net/replica.ts`), and it has to do exactly what `Replica` does. So `Replica` makes these cases, they are in
 //! the repository, and the TypeScript tests play them.
 //!
-//! Each view goes through every kind of step, a new one too. After those come some that the dice make up.
+//! Each view goes through every kind of step, a new one too. After those come some that the dice make up. What the client has
+//! after a step is written beside it if the step is a change that is taken. After a whole view it is that view, and after
+//! what isn't taken it is nothing.
 
 use std::{any::type_name, fs, path::Path};
 
@@ -19,7 +21,7 @@ use crate::{
 };
 
 const FILE: &str = "web/tests/replica.cases.json";
-const BYTES_MAX: usize = 450_000;
+const BYTES_MAX: usize = 600_000;
 const MADE_UP: usize = 6;
 
 /// The same numbers every time (splitmix64).
@@ -167,6 +169,7 @@ impl<'a> Case<'a> {
         self.change(how, ViewDelta { after: Count::new(after).unwrap(), at, moved })
     }
     fn whole(&mut self, how: How, at: ViewRev, views: Views) {
+        let all = json(&views);
         let step = if matches!(how, Large | LargeOfAnotherRun) {
             let bytes = write(&views);
             self.client.large(at, &bytes).unwrap();
@@ -177,11 +180,17 @@ impl<'a> Case<'a> {
             self.client.full(full);
             step
         };
+        assert_eq!(json(self.client.views()), all, "{how:?}: a whole view is all there is");
         self.stepped(how, step, Some(at));
     }
     fn change(&mut self, how: How, delta: ViewDelta) -> bool {
-        let (step, at) = (json!({ "delta": delta }), delta.at);
+        let (mut step, at) = (json!({ "delta": delta }), delta.at);
         let taken = self.client.delta(delta).is_ok();
+        if taken {
+            step["views"] = json(self.client.views());
+        } else {
+            assert_eq!(self.client, Replica::default(), "{how:?}: nothing is left of what isn't taken");
+        }
         self.stepped(how, step, taken.then_some(at));
         taken
     }
@@ -198,7 +207,7 @@ impl<'a> Case<'a> {
         self.client != Replica::default()
     }
     fn done(self) -> String {
-        json!({ "of": self.asked, "steps": self.steps, "at": self.has_something().then_some(self.at), "views": self.client.views() }).to_string()
+        json!({ "of": self.asked, "steps": self.steps }).to_string()
     }
 }
 

@@ -97,6 +97,15 @@ pub fn stand_in(rig: &Rig, orders: &str) -> PathBuf {
     copy_signed(&std::env::current_exe().unwrap(), &its, "dev.deckhand.core")
 }
 
+/// An upgrade that gets as far as it can: its file is no program any more when it is to be started for good. Why it was refused.
+pub fn fails_to_start(rig: &Rig, core: &mut Core) -> String {
+    std::fs::write(rig.path("data/other"), "no program").unwrap();
+    let program = stand_in(rig, "dry swaps the file");
+    let (code, text) = core.upgrade(&program).expect("it is refused");
+    assert_eq!(code, Code::Upgrade);
+    text
+}
+
 fn what_cant_go_on_is_refused_and_nothing_changes() {
     let mut rig = Rig::new();
     let mut core = Core::new(&mut rig);

@@ -13,12 +13,14 @@ use rustix::process::{Pid, Resource, Rlimit};
 
 use crate::core::{Core, News, key};
 use crate::rig::{Rig, SIZE, agent, before, service, shell};
+use crate::upgrades::fails_to_start;
 
 pub const TESTS: &[(&str, fn())] = &[
     ("a_child_is_given_what_was_asked_for_and_nothing_else", a_child_is_given_what_was_asked_for_and_nothing_else),
     ("a_start_that_fails_says_where_and_leaves_nothing", a_start_that_fails_says_where_and_leaves_nothing),
     ("a_start_that_hangs_costs_only_that_child", a_start_that_hangs_costs_only_that_child),
     ("a_terminal_from_start_to_end", a_terminal_from_start_to_end),
+    ("a_terminal_goes_on_without_a_core_and_its_last_mebibyte_is_kept", a_terminal_goes_on_without_a_core_and_its_last_mebibyte_is_kept),
     ("a_stdio_child_from_start_to_end", a_stdio_child_from_start_to_end),
     ("a_signal_reaches_the_process_or_its_group", a_signal_reaches_the_process_or_its_group),
     ("text_for_an_idle_shell_is_written_only_there", text_for_an_idle_shell_is_written_only_there),
@@ -32,7 +34,7 @@ fn said(text: &str) -> BTreeMap<&str, &str> {
     text.lines().filter_map(|line| line.split_once('=')).collect()
 }
 
-/// For each kind, and the same after an upgrade: files, limits, environment, folder, mask, session, terminal and signals.
+/// For each kind, and the same after an upgrade that failed at the last step and after one that didn't: files, limits, environment, folder, mask, session, terminal and signals.
 /// The holder itself was started by somebody careless.
 fn a_child_is_given_what_was_asked_for_and_nothing_else() {
     let (leaked, _other) = rustix::pipe::pipe().unwrap();
@@ -56,7 +58,7 @@ fn a_child_is_given_what_was_asked_for_and_nothing_else() {
     });
     let mut core = Core::new(&mut rig);
     core.keep_lock(&std::fs::File::create(rig.path("data/lock")).unwrap().into());
-    for round in 0..2 {
+    for round in 0..3 {
         // one that has a terminal, and pipes, which are nobody else's
         core.start(&mut rig, 10 * round + 9, agent(Role::Terminal(SIZE), &["numbers", "10000"]));
         core.start(&mut rig, 10 * round + 8, agent(Role::Stdio, &["echo"]));
@@ -86,10 +88,34 @@ fn a_child_is_given_what_was_asked_for_and_nothing_else() {
         let errors = String::from_utf8_lossy(&core.kids[&(10 * round + 4)].errors).into_owned();
         assert_eq!(errors, format!("yes {}\n", 128 + libc::SIGPIPE), "a shell's SIGPIPE ends a program as ever");
         if round == 0 {
+            assert!(fails_to_start(&rig, &mut core).contains("couldn't be started"));
+        } else {
             assert_eq!(core.upgrade(&rig.programs.holder), None);
             core.attach(&mut rig);
         }
     }
+}
+
+/// As v1 kept it, to the byte.
+fn a_terminal_goes_on_without_a_core_and_its_last_mebibyte_is_kept() {
+    const KEPT: usize = 1 << 20;
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    let (go, done) = (rig.text("data/go"), rig.text("data/done"));
+    let script = format!("stty raw -echo; echo ready; while [ ! -e {go} ]; do sleep 0.02; done; seq 1 400000; echo > {done}; exec sleep 60");
+    core.start(&mut rig, 1, shell(Role::Terminal(SIZE), &script));
+    core.until_text(1, "ready\n");
+    core.leave();
+    rig.wait_until("nobody is there", |rig| rig.log().contains("the core is gone"));
+    std::fs::write(go, "").unwrap();
+    rig.wait_until("it has written all of it", |_| std::fs::exists(&done).unwrap());
+    let all = (1..=400_000).fold(String::from("ready\n"), |all, n| all + &format!("{n}\n"));
+    rig.wait_until("the holder has read it", |rig| {
+        core.attach(rig);
+        core.attached.as_ref().unwrap().children[0].2.output_base as usize == all.len() - KEPT
+    });
+    core.until("the end of it", |core| core.kids[&1].end() as usize == all.len());
+    assert!(core.kids[&1].output == all.as_bytes()[all.len() - KEPT..]);
 }
 
 fn a_start_that_fails_says_where_and_leaves_nothing() {

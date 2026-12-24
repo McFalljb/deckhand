@@ -9,6 +9,7 @@ use rustix::process::Pid;
 
 use crate::core::{Core, News};
 use crate::rig::{Rig, SIZE, copy_signed, service, shell};
+use crate::upgrades::fails_to_start;
 
 pub const TESTS: &[(&str, fn())] = &[
     ("everything_ends_when_a_core_says_so", everything_ends_when_a_core_says_so),
@@ -57,13 +58,14 @@ fn everything_ends_when_a_core_says_so() {
     assert!(rig.holder.wait().unwrap().success());
 }
 
-/// At a logout, or by `launchctl bootout` and `systemctl stop`. An upgrade before it changes nothing.
+/// At a logout, or by `launchctl bootout` and `systemctl stop`. An upgrade before it changes nothing, nor one that failed.
 fn everything_ends_when_the_system_says_so() {
     let mut rig = Rig::new();
     let mut core = Core::new(&mut rig);
     let pids = three(&mut rig, &mut core);
     assert_eq!(core.upgrade(&rig.programs.holder), None);
     core.attach(&mut rig);
+    fails_to_start(&rig, &mut core);
     process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
     let start = Instant::now();
     rig.wait_until("it ends", Rig::has_ended);

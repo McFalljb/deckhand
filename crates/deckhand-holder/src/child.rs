@@ -1,16 +1,17 @@
 //! One child: what became of its process, and its streams by their offsets. Nothing here does anything to it; what was
 //! read, written and seen is told to it.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use deckhand_holder_wire::io::Exit;
 use deckhand_holder_wire::launch::{Kind, Launch, Role, Size};
-use deckhand_holder_wire::limits::end_of;
+use deckhand_holder_wire::limits::{TERMINAL_LAST_MAX, end_of};
 use deckhand_holder_wire::message::{Code, Fault, Piece};
-use deckhand_holder_wire::record::{ChildRecord, Input, InputState, Process, Program};
+use deckhand_holder_wire::record::{ChildRecord, Input, InputState, Process, Program, Step};
 use deckhand_holder_wire::{ChildKey, Moment, state};
 
-use crate::habits::{Bounds, HANG_UP_WAIT, KEPT_EMPTY, READ_MAX, START_WAIT};
+use crate::habits::{Bounds, HANG_UP_WAIT, KEPT_EMPTY, READ_MAX, START_WAIT, WRITE_MAX};
 
 /// The bytes of a stream that are kept, and where they begin.
 #[derive(Debug, Default)]
@@ -47,13 +48,16 @@ impl Held {
         self.base = offset;
         give_back(&mut self.bytes);
     }
-    /// What there is from `offset` on, or the first part of it, at most `most` bytes.
-    pub fn from(&self, offset: u64, most: usize) -> &[u8] {
-        let at = (offset - self.base) as usize;
-        let (first, second) = self.bytes.as_slices();
-        let rest = if at < first.len() { &first[at..] } else { &second[at - first.len()..] };
-        &rest[..rest.len().min(most)]
+    /// What there is from `offset` on, at most `most` bytes.
+    pub fn from(&self, offset: u64, most: usize) -> Cow<'_, [u8]> {
+        piece(&self.bytes, (offset - self.base) as usize, most)
     }
+}
+
+/// A part of what is kept. How long it is never depends on where the memory of it happens to be split.
+fn piece(bytes: &VecDeque<u8>, at: usize, most: usize) -> Cow<'_, [u8]> {
+    let (end, first) = (bytes.len().min(at + most), bytes.as_slices().0);
+    if end <= first.len() { Cow::Borrowed(&first[at..end]) } else { Cow::Owned(bytes.range(at..end).copied().collect()) }
 }
 
 /// A stream that was full once doesn't keep its memory for ever.
@@ -74,11 +78,8 @@ pub(crate) struct Child {
     adopted: bool,
     /// The core let go of it. It is only waited for, and nobody hears of it.
     released: bool,
-    /// Nothing of its process is left: it never ran, or it was reaped.
-    gone: bool,
-    /// It was killed for taking too long to start, and ran just before. Its end comes.
-    ran_late: bool,
-    /// When something is done to it if nothing has happened by then: [`crate::children`].
+    /// When something is done to it if nothing has happened by then: [`crate::children`]. One that is starting and has
+    /// none any more was killed for taking too long.
     pub deadline: Option<Moment>,
 
     input: Input,
@@ -113,8 +114,6 @@ impl Child {
             size: if let Role::Terminal(size) = launch.role { Some(size) } else { None },
             adopted: false,
             released: false,
-            gone: false,
-            ran_late: false,
             deadline: Some(now.after(START_WAIT)),
             input: Input { state, accepted: 0, written: 0 },
             closing: false,
@@ -140,16 +139,9 @@ impl Child {
     pub fn running(&self) -> Option<Program> {
         self.program.filter(|_| self.process == Process::Running)
     }
-    /// It is there, and isn't one that runs. Such a one can't be handed over.
-    pub fn is_unsettled(&self) -> bool {
-        !self.gone && matches!(self.process, Process::Starting | Process::Failed { .. })
-    }
-    /// Whether the system still has to say how its start went.
-    pub fn awaits_start(&self) -> bool {
-        self.is_unsettled() && !self.ran_late
-    }
+    /// Nothing of its process is left: it never ran, or it was reaped.
     pub fn is_gone(&self) -> bool {
-        self.gone
+        matches!(self.process, Process::Failed { .. } | Process::Ended { .. })
     }
     pub fn is_released(&self) -> bool {
         self.released
@@ -159,31 +151,20 @@ impl Child {
         assert!(self.is_starting(), "it runs once");
         (self.process, self.program) = (Process::Running, Some(program));
     }
-    /// `gone`: nothing of it is left. If not, it was killed, and still has to be reaped.
-    pub fn failed(&mut self, step: deckhand_holder_wire::record::Step, errno: i32, gone: bool) {
+    /// It never ran.
+    pub fn failed(&mut self, step: Step, errno: i32) {
         assert!(self.is_starting());
-        (self.process, self.gone) = (Process::Failed { step, errno }, gone);
+        self.process = Process::Failed { step, errno };
         (self.output_over, self.errors_over) = (true, true);
         self.end_input();
     }
-    /// It ran after all, just before it was killed for not running.
-    pub fn ran_late(&mut self) {
-        assert!(self.is_unsettled() && !self.is_starting());
-        self.ran_late = true;
-    }
-    /// It never ran, and what was killed is reaped now.
-    pub fn is_reaped(&mut self) {
-        self.gone = true;
-    }
     /// It was reaped. `waiting`: how much of its output wasn't read yet.
     pub fn ended(&mut self, exit: Exit, waiting: usize) {
-        self.gone = true;
-        if self.process == Process::Running {
-            self.process = Process::Ended { code: exit.code, signal: exit.signal, out_end: self.output.end() + waiting as u64 };
-            self.output_over = waiting == 0;
-            self.errors_over = true;
-            self.end_input();
-        }
+        assert!(self.process == Process::Running, "only one that ran ends, and once");
+        self.process = Process::Ended { code: exit.code, signal: exit.signal, out_end: self.output.end() + waiting as u64 };
+        self.output_over = waiting == 0;
+        self.errors_over = true;
+        self.end_input();
     }
     /// Nothing of its streams is of any use from now on.
     pub fn release(&mut self) {
@@ -259,16 +240,15 @@ impl Child {
         self.process == Process::Running && self.has_input_queued()
     }
     /// What can be written to it now, if anything.
-    pub fn input_to_write(&self) -> Option<&[u8]> {
-        let waiting = self.queued.as_slices().0;
-        (self.has_input_to_write() && !self.input_full).then_some(waiting)
+    pub fn input_to_write(&self) -> Option<Cow<'_, [u8]>> {
+        (self.has_input_to_write() && !self.input_full).then(|| piece(&self.queued, 0, WRITE_MAX))
     }
     pub fn input_has_room(&mut self) {
         self.input_full = false;
     }
     /// So much of [`Self::input_to_write`] was taken. Whether the core has to hear of that.
     pub fn wrote(&mut self, bytes: usize) -> bool {
-        self.input_full = bytes < self.queued.as_slices().0.len();
+        self.input_full = bytes < self.queued.len().min(WRITE_MAX);
         self.queued.drain(..bytes);
         give_back(&mut self.queued);
         let without_offset = bytes.min(self.queued_if_idle);
@@ -323,6 +303,12 @@ impl Child {
         if let Process::Ended { out_end, .. } = self.process {
             self.output_over = self.output.end() == out_end;
         }
+    }
+    /// The same for what a terminal still held when its program ended. What the attached core wasn't sent yet doesn't make
+    /// room for it: this once, more may be kept.
+    pub fn printed_last(&mut self, bytes: &[u8], sent: Option<u64>, bounds: &Bounds) {
+        let unsent = sent.map_or(0, |sent| (self.output.end() - sent) as usize);
+        self.output.add_newest(bytes, bounds.output.max(unsent + bytes.len()));
     }
     /// Whether the core has to hear of that: its end is nearer than was said.
     pub fn output_ended(&mut self) -> bool {
@@ -405,8 +391,6 @@ impl Child {
             size: child.size,
             adopted: child.adopted || (adopted && runs),
             released: child.released,
-            gone: !runs,
-            ran_late: false,
             // it was hung up or killed already; this makes sure of it
             deadline: (child.released && runs).then(|| now.after(HANG_UP_WAIT)),
             input: child.input,
@@ -426,7 +410,8 @@ impl Child {
     pub fn check(&self, bounds: &Bounds) {
         self.record(self.launched).check(self.kind).expect("what is said of a child can be");
         let Self { process, input, output, .. } = self;
-        assert!(output.len() <= bounds.output && self.errors.len() <= bounds.errors && self.queued.len() <= bounds.input, "more is kept than there is room for");
+        let last = if self.kind == Kind::Terminal && self.is_gone() { TERMINAL_LAST_MAX } else { 0 };
+        assert!(output.len() <= bounds.output + last && self.errors.len() <= bounds.errors && self.queued.len() <= bounds.input, "more is kept than there is room for");
         assert_eq!(
             input.accepted - input.written,
             if input.state == InputState::Broken { input.accepted - input.written } else { (self.queued.len() - self.queued_if_idle) as u64 },
@@ -438,10 +423,9 @@ impl Child {
         if let Process::Ended { out_end, .. } = process {
             assert!(output.end() <= *out_end, "nothing is read past its end");
             assert_eq!(self.output_over, output.end() == *out_end, "all of its own is read");
+            assert!(self.output_over || self.kind == Kind::Stdio, "a terminal is read to its end at once");
         }
-        assert_eq!(self.gone, matches!(process, Process::Ended { .. }) || (matches!(process, Process::Failed { .. }) && self.gone));
-        assert!(!self.released || (self.output.len() + self.errors.len() + self.queued.len() == 0 && !self.gone), "a released child is only waited for");
-        assert!(!self.is_starting() || self.released || self.deadline.is_some(), "a start has a limit");
+        assert!(!self.released || (self.output.len() + self.errors.len() + self.queued.len() == 0 && !self.is_gone()), "a released child is only waited for");
         assert!(output.len() == 0 || self.kind != Kind::Service);
     }
 }

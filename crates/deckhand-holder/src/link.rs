@@ -31,12 +31,19 @@ pub(crate) struct Link<D> {
     pub incoming: Incoming<D>,
 }
 
+/// Half a greeting may have a secret in it, too.
+impl<D> Drop for Link<D> {
+    fn drop(&mut self) {
+        wipe(self.incoming.memory());
+    }
+}
+
 /// All of a link but what comes over it, which is being read while the rest is used.
 #[derive(Debug)]
 pub(crate) struct Said {
     pub phase: Phase,
     pub queue: Queue,
-    /// When something last came.
+    /// When it last showed that it is there: something came, or it took something while it wasn't heard.
     pub heard: Moment,
 }
 
@@ -104,20 +111,27 @@ impl<Io: HolderIo> Holder<Io> {
         }
     }
 
-    /// Whether anything is read from it now. What its answers have no room for stays with whoever sent it.
-    pub(crate) fn hears(&self, id: LinkId, said: &Said) -> bool {
-        match said.phase {
-            Phase::Unknown { .. } | Phase::Leaving { .. } => true,
-            Phase::Attached => said.queue.len() < self.bounds.queue && self.core.as_ref().is_some_and(|c| c.link == id && c.upgrade.is_none()),
+    /// Whether anything is read from it now. What its answers have no room for stays with whoever sent it. `out`: it is to be
+    /// heard out, whatever becomes of the answers.
+    pub(crate) fn hears(&self, id: LinkId, said: &Said, out: bool) -> bool {
+        match (said.phase, &self.core) {
+            (Phase::Attached, Some(core)) => core.link == id && core.upgrade.is_none() && (out || (!core.news_first && said.queue.len() < self.bounds.queue)),
+            (phase, _) => phase != Phase::Attached,
         }
     }
 
     /// Hears what one link says, as much as is its share.
     pub(crate) fn hear_link(&mut self, io: &mut Io, id: LinkId) {
+        if self.links.get(&id).is_none_or(|l| !self.hears(id, &l.said, false)) {
+            return;
+        }
         self.with_link(io, id, |holder, io, link| match link.said.phase {
             Phase::Leaving { .. } => holder.throw_away(io, id),
             _ => holder.hear(io, id, link, None),
         });
+        if let Some(core) = self.core.as_mut().filter(|c| c.link == id) {
+            core.news_first = core.has_news();
+        }
     }
 
     /// Does something with a link. If it is over then, or that fails in a way nobody thought of, the link is closed and
@@ -145,18 +159,18 @@ impl<Io: HolderIo> Holder<Io> {
         }
     }
 
-    /// Reads and does what a link says. `drain`: it is the older core's, and there is a newer one: all it said counts, but
-    /// only so much and so long.
+    /// Reads and does what a link says. `drain`: it is a core's that is gone or has to go. All it said counts then, but only so
+    /// much and so long, and its answers are no more than what so much can ask for.
     pub(crate) fn hear(&mut self, io: &mut Io, id: LinkId, link: &mut Link<Io::Descriptor>, mut drain: Option<&mut Drain>) -> Result<(), Why> {
         let (mut bytes, mut frames, mut starts) = (0, 0, 0);
         let Link { said, incoming } = link;
-        while self.hears(id, said) && !matches!(said.phase, Phase::Leaving { .. }) {
+        while self.hears(id, said, drain.is_some()) && !matches!(said.phase, Phase::Leaving { .. }) {
             // each start forks, so the others have their turn after one
             if drain.is_none() && (bytes >= HEARD_PER_TURN || frames >= FRAMES_PER_TURN || starts > 0) {
                 return Ok(());
             }
             let (now, room) = (io.now(), incoming.room());
-            let most = drain.as_ref().map_or(room.len(), |d| d.room(now, room.len()));
+            let most = drain.as_ref().map_or(room.len().min(HEARD_PER_TURN.saturating_sub(bytes)), |d| d.room(now, room.len()));
             if most == 0 {
                 return Err("it said more than a core that is gone can have left");
             }
@@ -202,9 +216,6 @@ impl<Io: HolderIo> Holder<Io> {
                     said.leave(now); // or a stranger could have as many answers as it likes
                 }
             }
-            if drain.is_some() {
-                said.queue.clear(); // nobody reads that any more
-            }
         }
         Ok(())
     }
@@ -219,27 +230,35 @@ impl<Io: HolderIo> Holder<Io> {
 
     /// Queues the children's news for the core and sends what waits, on every link. All of a link goes out as fast as its
     /// other end reads, so nobody waits for anybody else's.
-    pub(crate) fn speak(&mut self, io: &mut Io, now: Moment) {
+    pub(crate) fn speak(&mut self, io: &mut Io) {
+        let now = io.now();
         if let Some(core) = self.core.as_mut().filter(|c| c.upgrade.is_none()) {
             let queue = &mut self.links.get_mut(&core.link).expect("the core's link is there").said.queue;
             while queue.len() < self.bounds.queue && core.say_next(&self.children, queue, now) {}
         }
         let mut gone = vec![];
         for (id, link) in &mut self.links {
+            let waited = link.said.queue.len();
             if !link.said.queue.flush(*id, io) {
                 gone.push(*id);
+            } else if waited >= self.bounds.queue && link.said.queue.len() < waited {
+                link.said.heard = now; // it can't show that it is there by what it says, for nobody hears that
             }
         }
         for id in gone {
-            // what it said before it went still counts
-            let mut drain = Drain::new(now);
-            self.with_link(io, id, |holder, io, link| {
-                if link.said.phase == Phase::Attached {
-                    holder.hear(io, id, link, Some(&mut drain))?;
-                }
-                Err("nobody reads there any more")
-            });
+            self.give_up(io, id, "nobody reads there any more");
         }
+    }
+
+    /// Closes a link that is of no more use. What a core said on it and nobody has heard yet still counts.
+    fn give_up(&mut self, io: &mut Io, id: LinkId, why: Why) {
+        let mut drain = Drain::new(io.now());
+        self.with_link(io, id, |holder, io, link| {
+            if link.said.phase == Phase::Attached {
+                holder.hear(io, id, link, Some(&mut drain))?;
+            }
+            Err(why)
+        });
     }
 
     /// Those whose time is over, and the door.
@@ -247,8 +266,7 @@ impl<Io: HolderIo> Holder<Io> {
         self.door.paused_until = self.door.paused_until.filter(|until| now < *until);
         let over: Vec<_> = self.links.iter().filter(|(_, l)| l.said.deadline() <= now).map(|(id, _)| *id).collect();
         for id in over {
-            let link = self.links.remove(&id).expect("it was just there");
-            self.close(io, id, link, "nothing came for too long");
+            self.give_up(io, id, "nothing came for too long");
         }
     }
 }

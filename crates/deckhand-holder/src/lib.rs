@@ -125,6 +125,8 @@ impl<Io: HolderIo> Holder<Io> {
     }
 
     fn with(state: State, after: After, upgrade_failed: Option<String>, pid: i32, bounds: Bounds, now: Moment) -> Self {
+        let Bounds { wire: _, output, errors, input, queue } = bounds;
+        assert!(output.min(errors).min(input).min(queue) > 0, "a holder has room for at least one byte of everything");
         let State { instance, mark, run_dir, data_dir, socket, successor, watch, children } = state;
         let adopts = upgrade_failed.is_some();
         Self {
@@ -158,11 +160,11 @@ impl<Io: HolderIo> Holder<Io> {
         want(Source::Listener, self.lets_in(), false);
         for (id, link) in &self.links {
             let news = self.core.as_ref().is_some_and(|c| c.link == *id && c.has_news());
-            want(Source::Link(*id), self.hears(*id, &link.said), news || !link.said.queue.is_empty());
+            want(Source::Link(*id), self.hears(*id, &link.said, false), news || !link.said.queue.is_empty());
         }
         for (key, child) in self.children.iter() {
             let sent = self.core.as_ref().and_then(|c| c.output_sent(key));
-            want(Source::Start(key), child.awaits_start(), false);
+            want(Source::Start(key), child.is_starting(), false);
             want(Source::Input(key), false, child.has_input_to_write());
             want(Source::Output(key), child.output_room(sent, self.bounds.output) > 0, false);
             want(Source::Errors(key), child.reads_errors(), false);
@@ -179,6 +181,8 @@ impl<Io: HolderIo> Holder<Io> {
 
     /// Does what can be done now, and never waits. What is ready is only a hint, and what is missing in it comes later.
     pub fn turn(&mut self, io: &mut Io, ready: &[Readiness]) {
+        // whose time is over is judged by this. A call may take seconds, and what came meanwhile is ready in the next turn
+        let began = io.now();
         for r in ready {
             if self.over().is_some() {
                 return;
@@ -205,12 +209,11 @@ impl<Io: HolderIo> Holder<Io> {
                 Source::Ends => self.some_ended(io),
             }
         }
-        let now = io.now();
-        self.children_in_time(io, now);
-        self.links_in_time(io, now);
-        self.core_in_time(io, now);
-        self.speak(io, now);
-        self.upgrade_in_time(io);
+        self.children_in_time(io, began);
+        self.links_in_time(io, began);
+        self.core_in_time(io, began);
+        self.speak(io);
+        self.upgrade_in_time(io, began);
         if self.over().is_some() {
             return; // the next one has the world now
         }

@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use deckhand_holder_wire::io::LinkId;
-use deckhand_holder_wire::limits::PIECE_MAX;
 use deckhand_holder_wire::message::{Piece, ToCore};
 use deckhand_holder_wire::{ChildKey, Moment, Versions};
 
 use crate::child::Child;
 use crate::children::Children;
+use crate::habits::TURN_MAX;
 use crate::queue::Queue;
 
 /// How far one child's streams were sent on this link.
@@ -48,11 +48,15 @@ pub(crate) struct Core {
     news: BTreeSet<ChildKey>,
     /// Who had the last turn.
     last: Option<ChildKey>,
+    /// It was heard while a child had news. Until some of that is said nothing more is heard, or the answers would take all
+    /// the room, for ever. So the two take turns: an answer waits for what is queued and one child's turn, and news for what is
+    /// queued, the answers to one hearing, and each other child's turn.
+    pub news_first: bool,
 }
 
 impl Core {
     pub fn new(link: LinkId, mute: bool) -> Self {
-        Self { link, mute, upgrade: None, views: BTreeMap::new(), news: BTreeSet::new(), last: None }
+        Self { link, mute, upgrade: None, views: BTreeMap::new(), news: BTreeSet::new(), last: None, news_first: false }
     }
 
     /// How far its output was sent. `None`: it doesn't get it.
@@ -89,22 +93,22 @@ impl Core {
     pub fn say_next(&mut self, children: &Children, queue: &mut Queue, now: Moment) -> bool {
         let after = self.last.map_or(Unbounded, Excluded);
         let Some(key) = self.news.range((after, Unbounded)).next().or(self.news.first()).copied() else { return false };
-        self.last = Some(key);
+        (self.last, self.news_first) = (Some(key), false);
         let (Some(child), Some(view)) = (children.get(key), self.views.get_mut(&key)) else { unreachable!("who has news is there") };
         if std::mem::take(&mut view.changed) {
             queue.put(&ToCore::Child { key, kind: child.kind, record: child.record(now) });
         }
         if let Some(sent) = &mut view.sent {
-            let bytes = child.output.from(sent.output, PIECE_MAX);
+            let bytes = child.output.from(sent.output, TURN_MAX);
             if !bytes.is_empty() {
-                queue.put(&ToCore::Output { key, piece: Piece { offset: sent.output, bytes } });
+                queue.put(&ToCore::Output { key, piece: Piece { offset: sent.output, bytes: &bytes } });
                 sent.output += bytes.len() as u64;
             }
             // some may have been thrown away
             sent.errors = sent.errors.max(child.errors.base());
-            let bytes = child.errors.from(sent.errors, PIECE_MAX);
+            let bytes = child.errors.from(sent.errors, TURN_MAX);
             if !bytes.is_empty() {
-                queue.put(&ToCore::Errors { key, piece: Piece { offset: sent.errors, bytes } });
+                queue.put(&ToCore::Errors { key, piece: Piece { offset: sent.errors, bytes: &bytes } });
                 sent.errors += bytes.len() as u64;
             }
         }

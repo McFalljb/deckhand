@@ -75,3 +75,73 @@ fn what_a_turn_costs() {
     println!("a quiet child: {} bytes, a holder: {} bytes on the stack", (resident() - before) / 20_000, size_of::<Holder<World>>());
     drop(holders);
 }
+
+/// One child that prints without an end, by itself; and 200 of them, each on two streams, ahead of one byte of a terminal.
+/// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture what_a_flood_costs`
+#[test]
+#[ignore = "it measures, and says nothing in a debug build"]
+fn what_a_flood_costs() {
+    let turn = |t: &mut Run| {
+        let ready = t.ready();
+        let mut holder = t.holder.take().unwrap();
+        let start = Instant::now();
+        holder.turn(&mut t.world, &ready);
+        let took = start.elapsed();
+        t.holder = Some(holder);
+        took
+    };
+    let mut rates: Vec<_> = (0..9)
+        .map(|_| {
+            let mut t = Run::new(bounds());
+            let (core, _) = t.attach();
+            t.spawn(core, 1, Kind::Stdio);
+            let (mut took, mut stored) = (Duration::ZERO, 0);
+            while stored < 256 << 20 {
+                let more = (1 << 20) - t.kid(1).out.len();
+                t.kid(1).print(&vec![7; more]);
+                took += turn(&mut t);
+                stored += t.hear(core).iter().map(|n| if let News::Output(_, _, bytes) = n { bytes.len() as u64 } else { 0 }).sum::<u64>();
+                t.say(core, &ToHolder::Confirm { key: key(1), offset: stored });
+            }
+            (stored as f64 / took.as_secs_f64() / 1e6) as u64
+        })
+        .collect();
+    rates.sort_unstable();
+    println!("one child that floods: {} MB/s of the holder's own time (of 9 runs: {} to {})", rates[4], rates[0], rates[8]);
+
+    let mut t = Run::new(bounds());
+    let (core, _) = t.attach();
+    for n in 1..=200 {
+        t.spawn(core, n, Kind::Stdio);
+    }
+    t.spawn(core, 201, Kind::Terminal);
+    let mut all = vec![];
+    for _ in 0..20 {
+        // every one has more than its share, and all it had before is stored
+        for n in 1..=200 {
+            let (out, err) = ((256 << 10) - t.kid(n).out.len(), (64 << 10) - t.kid(n).err.len());
+            t.kid(n).print(&vec![7; out]);
+            t.kid(n).complain(&vec![7; err]);
+        }
+        turn(&mut t);
+        t.kid(201).print(b"x");
+        let (mut ahead, mut turns, mut took) = (0, 0, Duration::ZERO);
+        loop {
+            (took, turns) = (took + turn(&mut t), turns + 1);
+            ahead += t.world.links[&core].down.bytes.len();
+            let news = t.hear(core);
+            for n in &news {
+                if let News::Output(k, at, bytes) = n {
+                    t.say(core, &ToHolder::Confirm { key: *k, offset: at + bytes.len() as u64 });
+                }
+            }
+            if news.iter().any(|n| matches!(n, News::Output(k, ..) if *k == key(201))) {
+                break;
+            }
+        }
+        all.push((ahead, turns, took));
+    }
+    all.sort_unstable();
+    let (ahead, turns, took) = all[10];
+    println!("200 children that flood: {ahead} bytes, {turns} turns and {took:?} of the holder's own time ahead of a terminal's byte (at most {} bytes)", all[19].0);
+}

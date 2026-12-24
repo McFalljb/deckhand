@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use deckhand_holder::{Bounds, Over};
 use deckhand_holder_wire::frame::Type;
-use deckhand_holder_wire::io::{Exit, LinkId, Readiness, Started};
+use deckhand_holder_wire::io::{Exit, LinkId, Readiness, Source, Started};
 use deckhand_holder_wire::launch::{Kind, SANDBOX_HELPER};
 use deckhand_holder_wire::limits::SUCCESSOR_WAIT;
 use deckhand_holder_wire::message::{Code, InputResult, Leave, Needs, Piece, ToHolder};
@@ -19,6 +19,8 @@ use crate::world::*;
 /// What a run may do, and how much of it.
 #[derive(Clone, Debug)]
 pub struct Scope {
+    /// See [`World::names_the_dead`]: Linux, or macOS.
+    pub names_the_dead: bool,
     pub bounds: Bounds,
     /// So many bytes wait for a core before a write is refused.
     pub link_room: usize,
@@ -151,7 +153,11 @@ impl Act {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sometimes {
     TwoCoresAtOnce,
+    /// Whole messages of the attached core that nobody had heard when it died: something came of them, or they were lost.
     WordsOfADeadCoreDone,
+    WordsOfADeadCoreLost,
+    /// Something came of such messages because a newer core said `HELLO`.
+    OlderCoreHeardOut,
     Refused(u64),
     OutputFull,
     InputFull,
@@ -162,6 +168,8 @@ pub enum Sometimes {
     OutputLost,
     StartFailed,
     KilledForBeingLate,
+    /// And it had started to run just then.
+    RanJustBefore,
     ReleasedWhileItRan,
     Successor,
     SuccessorNeverCame,
@@ -265,8 +273,10 @@ const TYPED: u8 = 0xFF;
 
 impl Sim {
     pub fn new(scope: &Scope) -> Self {
+        let mut run = Run::new(scope.bounds);
+        run.world.names_the_dead = scope.names_the_dead;
         Self {
-            run: Run::new(scope.bounds),
+            run,
             scope: scope.clone(),
             store: BTreeMap::new(),
             pass: None,
@@ -456,7 +466,7 @@ impl Sim {
                 let (words, key, code) = mistakes()[which].clone();
                 let core = self.cores.last_mut().unwrap();
                 core.faults.push_back((key.map(name), code));
-                self.run.raw(core.link, &words, None);
+                self.run.message(core.link, &words);
             }
             Act::Guest(guest) => {
                 let link = self.run.connect();
@@ -504,11 +514,11 @@ impl Sim {
     }
 
     fn turn(&mut self, ready: &[Readiness]) {
-        let last_words = |t: &Self, c: &Core| {
-            let wire = &t.run.world.links[&c.link];
-            wire.core_closed && !wire.holder_closed && !wire.up.bytes.is_empty()
-        };
-        let dead: Vec<_> = self.cores.iter().map(|c| last_words(self, c)).collect();
+        let unheard = |c: &Core| Some(&self.run.world.links[&c.link]).filter(|w| !w.holder_closed && c.listed && !c.waits).map_or(0, Wire::unheard);
+        let unheard: Vec<_> = self.cores.iter().map(|c| (c.link, unheard(c))).filter(|(_, unheard)| *unheard > 0).collect();
+        // what a turn that hears nothing but links can do to a child
+        let done_to_kids = |t: &Self| t.run.world.kids.values().map(|k| (k.got.len(), k.got_end, k.closed)).collect::<Vec<_>>();
+        let (kids, only_links) = (done_to_kids(self), ready.iter().all(|r| matches!(r.source, Source::Link(_))));
         let (starts, lines, closed) = (self.run.world.started.0.len(), self.run.world.log.0.len(), self.closed());
         let mut news = self.run.world.kids.values().any(|k| !k.out.is_empty());
         news |= self.cores.last().is_some_and(|c| !self.run.world.links[&c.link].down.bytes.is_empty());
@@ -518,9 +528,23 @@ impl Sim {
 
         for key in &self.run.world.started.0[starts..] {
             self.did.entry(key.get()).or_default();
+            // every second one, if it is killed before it runs
+            self.run.world.kids.entry(*key).and_modify(|k| k.ran_just_before |= key.get().is_multiple_of(2));
         }
-        let done = self.cores.iter().zip(dead).any(|(c, dead)| dead && !last_words(self, c));
-        self.note(done, Sometimes::WordsOfADeadCoreDone);
+        for (key, kid) in self.run.world.kids.iter().filter(|(_, k)| k.late && matches!(k.start, Some(Started::Running(_)))) {
+            let did = self.did.get_mut(&key.get()).unwrap();
+            (did.failed, did.exit) = (Some(false), kid.exit);
+        }
+        for (link, unheard) in unheard {
+            let wire = &self.run.world.links[&link];
+            let (read, dead, over) = (wire.unheard() < unheard, wire.core_closed, wire.holder_closed);
+            assert!(!read || !dead || self.scope.names_the_dead, "nobody can say whose words these were");
+            let done = read && only_links && kids != done_to_kids(self);
+            let itself = ready.iter().any(|r| r.source == Source::Link(link));
+            self.note(done && dead && itself, Sometimes::WordsOfADeadCoreDone);
+            self.note(dead && over && !read, Sometimes::WordsOfADeadCoreLost);
+            self.note(done && !itself, Sometimes::OlderCoreHeardOut);
+        }
         let lines = self.run.world.log.0.split_off(lines);
         let logged = |what: &str| lines.iter().any(|l| l.contains(what));
         self.note(news && logged("goes on from an older holder"), Sometimes::UpgradeWithNewsUnread);
@@ -712,6 +736,7 @@ impl Sim {
         match record.process {
             Process::Failed { step: Step::Time, .. } => self.sometimes.insert(Sometimes::KilledForBeingLate),
             Process::Failed { .. } => self.sometimes.insert(Sometimes::StartFailed),
+            Process::Ended { signal: Some(9), .. } => self.sometimes.insert(Sometimes::RanJustBefore),
             _ => false,
         };
         // it takes more again
@@ -762,7 +787,7 @@ impl Sim {
             assert!(input.len() as u64 <= meant, "{} bytes of {meant} for {key}", input.len());
             assert!(typed <= own.typed.0);
             assert!(!kid.got_end || (self.store[&key].closed && input.len() as u64 == self.store[&key].input), "and its end after the last one");
-            let given_up = self.store[&key].released || self.cores.iter().any(|c| c.left) || !kid.known;
+            let given_up = self.store[&key].released || self.cores.iter().any(|c| c.left) || kid.late;
             assert!(kid.signals.is_empty() || given_up, "nobody asked for its end");
         }
         for link in self.cores.iter().filter(|c| c.welcome).map(|c| c.link) {

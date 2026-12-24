@@ -61,12 +61,14 @@ impl Watch {
             self.known.awaited_since = Some(now);
         }
     }
-    /// A window asks for the core before this one. Whatever failed before no longer counts.
-    pub fn use_previous(&mut self, now: Moment) {
-        if !self.off && self.attached.is_none() {
+    /// A window asks for the core before this one. Whatever failed before no longer counts. `false`: nothing is started.
+    pub fn use_previous(&mut self, now: Moment) -> bool {
+        let starts = !self.off && self.attached.is_none();
+        if starts {
             (self.known.failures, self.known.gave_up) = (0, false);
             (self.known.start_at, self.known.awaited_since) = (Some(now), None);
         }
+        starts
     }
 
     fn count_again_if_healthy(&mut self, now: Moment) {
@@ -108,7 +110,8 @@ impl Watch {
         self.known.start_at.or(self.known.awaited_since.map(|since| since.after(CORE_WAIT)))
     }
 
-    pub fn record(&self, previous: bool) -> Supervision {
+    pub fn record(&mut self, now: Moment, previous: bool) -> Supervision {
+        self.count_again_if_healthy(now);
         Supervision { attached: self.attached.is_some(), failures: self.known.failures, gave_up: self.known.gave_up, previous }
     }
     /// For the next holder, which awaits the core that asked for it.

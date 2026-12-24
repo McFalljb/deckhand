@@ -102,8 +102,9 @@ fn a_slow_start_holds_up_nobody_and_loses_no_input() {
     assert!(matches!(&news[..], [News::Child(_, _, r)] if r.input.written == 6 && r.program == Some(program(key(1)))), "{news:?}");
 }
 
+/// Nothing is said of a start that takes too long before it is certain what became of it.
 #[test]
-fn a_start_that_takes_too_long_is_killed_and_has_failed() {
+fn a_start_that_takes_too_long_is_killed() {
     // it never ran, or it ran just before it was killed; and it dies at once or a little later
     for (ran, lingers) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut t = Run::new(bounds());
@@ -114,9 +115,12 @@ fn a_start_that_takes_too_long_is_killed_and_has_failed() {
         t.say(core, &ToHolder::Ping { ask: 0 });
         assert!(records(&t.hear(core)).is_empty());
         t.pass(Duration::from_millis(1));
-        assert_eq!(records(&t.hear(core)), [Process::Failed { step: Step::Time, errno: 0 }]);
         if lingers {
             assert_eq!(t.kid(1).signals, [(KILL, Whom::Group)]);
+            assert!(records(&t.hear(core)).is_empty(), "nobody knows yet");
+            t.pass(Duration::from_secs(1));
+            assert_eq!(records(&t.records().1.into_iter().map(|(k, r)| News::Child(k, Kind::Stdio, r)).collect::<Vec<_>>()), [Process::Starting]);
+            let core = t.attach().0;
             // an upgrade would leave nobody to reap it
             assert_eq!(refusals(&t.ask(core, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" })), [(None, Code::Busy)]);
             t.kid(1).stuck = false;
@@ -127,10 +131,39 @@ fn a_start_that_takes_too_long_is_killed_and_has_failed() {
                 t.settle();
             }
         }
+        let became = if ran { Process::Ended { code: None, signal: Some(9), out_end: 0 } } else { Process::Failed { step: Step::Time, errno: 0 } };
+        let (core, news) = t.attach();
+        assert_eq!(records(&news), [became]);
+        assert!(t.ask(core, &ToHolder::Release { key: key(1) }).is_empty());
         assert!(t.world.kids.is_empty(), "nothing of it is left");
-        assert!(t.hear(core).is_empty(), "and it isn't said twice");
-        assert_eq!(records(&t.attach().1), [Process::Failed { step: Step::Time, errno: 0 }]);
     }
+}
+
+/// The limit runs out, and nobody has looked yet how the start went. Whoever is said to have failed never ran, so it is
+/// started again, and what it had done would be done twice.
+#[test]
+fn one_that_ran_is_never_said_to_have_failed() {
+    let mut t = Run::new(bounds());
+    let (core, _) = t.attach();
+    t.ask(core, &ToHolder::Spawn { key: key(1), launch: launch(Kind::Stdio) });
+    t.ask(core, &ToHolder::Spawn { key: key(2), launch: launch(Kind::Stdio) });
+    t.kid(1).start = Some(Started::Running(program(key(1))));
+    t.kid(1).print(b"work done");
+    t.kid(2).start = Some(Started::Failed { step: Step::Folder, errno: 2 });
+    t.world.now = t.world.now.after(Duration::from_secs(10));
+    // something else is heard first
+    t.say(core, &ToHolder::Ping { ask: 1 });
+    t.turn_on(Source::Link(core));
+    assert!(t.kid(1).signals.is_empty());
+    t.settle();
+    let news = t.hear(core);
+    assert_eq!(records(&news), [Process::Running, Process::Failed { step: Step::Folder, errno: 2 }]);
+    assert_eq!(output(&news), [(0, b"work done".to_vec())]);
+    // and a failure is said, whatever it was
+    t.ask(core, &ToHolder::Spawn { key: key(3), launch: launch(Kind::Stdio) });
+    t.kid(3).start = Some(Started::Failed { step: Step::Time, errno: 0 });
+    t.settle();
+    assert_eq!(records(&t.hear(core)), [Process::Failed { step: Step::Time, errno: 0 }]);
 }
 
 /// U10: *repeat, overlap and gap*, *input after the end*.
@@ -229,6 +262,74 @@ fn nothing_is_passed_on_past_the_childs_own_end() {
             t.ask(core, &ToHolder::Release { key: key(1) });
             assert!(t.world.kids.is_empty());
         }
+    }
+}
+
+/// Nobody can say how much a terminal holds, so it is read until there is nothing more. What is kept may be more than
+/// otherwise, once, and nothing that the core there wasn't sent is thrown away for it.
+#[test]
+fn all_that_a_terminal_holds_is_read_at_its_programs_end() {
+    let held = 12_288;
+    for (away, piece, endless, upgraded) in
+        [false, true].into_iter().flat_map(|a| [usize::MAX, 4095].map(|p| (a, p))).flat_map(|(a, p)| [(a, p, false, false), (a, p, true, false), (a, p, false, true)])
+    {
+        let mut t = Run::new(bounds());
+        let (core, _) = t.attach();
+        t.spawn(core, 1, Kind::Terminal);
+        if away {
+            t.hang_up(core);
+        } else {
+            t.world.links.get_mut(&core).unwrap().room = 0; // it waits then, with much that wasn't sent
+        }
+        t.kid(1).print(&(0..3 << 20).map(|i| (i / 1000) as u8).collect::<Vec<_>>());
+        t.settle();
+        if away {
+            t.kid(1).print(&vec![9; held]);
+        } else {
+            t.kid(1).out.truncate(held);
+        }
+        let own = t.kid(1).taken + held as u64;
+        t.world.piece = piece;
+        t.kid(1).endless = endless;
+        t.kid(1).exits(exit(3), !endless);
+        t.turn_on(Source::Ends);
+        t.world.piece = usize::MAX;
+        assert!(endless || t.kid(1).out.is_empty());
+
+        let (core, mut news) = if upgraded {
+            if !away {
+                t.say(core, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" });
+                t.pass(FLUSH_WAIT);
+            } else {
+                let core = t.attach().0;
+                t.ask(core, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" });
+            }
+            t.attach()
+        } else if away {
+            t.attach()
+        } else {
+            t.world.links.get_mut(&core).unwrap().room = usize::MAX;
+            t.settle();
+            (core, t.hear(core))
+        };
+        let [Process::Ended { code: Some(3), signal: None, out_end }] = records(&news)[..] else { panic!("{:?}", records(&news)) };
+        if upgraded || away {
+            news = t.ask(core, &ToHolder::Confirm { key: key(1), offset: 0 });
+        }
+        let [(from, all)] = &output(&news)[..] else { panic!("it isn't in one piece") };
+        assert_eq!(from + all.len() as u64, out_end);
+        if endless {
+            assert!((own..=own - held as u64 + TERMINAL_LAST_MAX as u64).contains(&out_end), "it is cut off");
+        } else {
+            assert_eq!(out_end, own);
+        }
+        let kept = bounds().output as u64;
+        match (away, upgraded) {
+            (true, _) => assert_eq!(*from, out_end - kept, "the last that is kept"),
+            (false, false) => assert_eq!(*from, 0, "it gets every byte"),
+            (false, true) => assert_eq!(*from, own - held as u64 - kept, "and so does the next one, of what the first wasn't sent"),
+        }
+        assert!(t.ask(core, &ToHolder::Release { key: key(1) }).is_empty() && t.world.kids.is_empty());
     }
 }
 
@@ -507,7 +608,9 @@ fn one_that_floods_keeps_nobody_waiting_without_a_limit() {
         assert_eq!(waits, 0, "every child is read in each turn");
         let news = t.hear(core);
         let ahead: usize = output(&news).iter().chain(&errors(&news)).map(|(_, b)| b.len()).sum();
-        assert!(ahead <= bound.queue + 3 * 2 * PIECE_MAX, "{ahead} in one turn");
+        assert!(ahead <= bound.queue + 2 * TURN, "{ahead} in one turn");
+        let pieces: Vec<_> = news.iter().filter_map(|n| if let News::Output(k, _, bytes) = n { Some((k, bytes.len())) } else { None }).collect();
+        assert!(pieces.iter().all(|p| p.1 <= TURN) && pieces.windows(2).all(|two| two[0].0 != two[1].0), "a small share, and then it is another one's turn");
         for n in &news {
             if let News::Output(k, at, bytes) = n {
                 assert_eq!(stored[k.get() as usize], *at);

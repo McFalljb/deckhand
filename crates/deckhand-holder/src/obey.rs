@@ -58,7 +58,7 @@ impl<Io: HolderIo> Holder<Io> {
             }
             ToHolder::Supervise(Supervise::Watch { program }) => {
                 self.watch.names(program);
-                said.queue.put(&ToCore::Supervision(self.watch.record(io.has_previous_core())));
+                said.queue.put(&ToCore::Supervision(self.watch.record(io.now(), io.has_previous_core())));
                 Ok(())
             }
             ToHolder::Supervise(_) => Err(Fault(Code::Message, "only a window asks that, on a link of its own")),

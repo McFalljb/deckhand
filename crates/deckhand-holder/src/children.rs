@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_holder_wire::io::{HolderIo, Read, Started, Write};
 use deckhand_holder_wire::launch::{Kind, Launch};
-use deckhand_holder_wire::limits::{SERVICES_MAX, STDIO_MAX, TERMINALS_MAX};
+use deckhand_holder_wire::limits::{SERVICES_MAX, STDIO_MAX, TERMINAL_LAST_MAX, TERMINALS_MAX};
 use deckhand_holder_wire::message::{Code, Fault, Whom};
 use deckhand_holder_wire::record::{Process, Step};
 use deckhand_holder_wire::{ChildKey, Moment};
 
 use crate::Holder;
 use crate::child::Child;
-use crate::habits::{Bounds, HANG_UP_WAIT};
+use crate::habits::{Bounds, HANG_UP_WAIT, READ_MAX};
 
 /// The same on every system the holder runs on.
 pub(crate) const HANG_UP: u8 = 1;
@@ -74,11 +74,9 @@ impl Children {
     pub fn next_deadline(&self) -> Option<Moment> {
         self.deadlines.first().map(|d| d.0)
     }
-    /// One whose time is over. It has no deadline any more.
-    fn overdue(&mut self, now: Moment) -> Option<ChildKey> {
-        let (_, key) = *self.deadlines.first().filter(|d| d.0 <= now)?;
-        self.set_deadline(key, None);
-        Some(key)
+    /// One whose time is over.
+    fn overdue(&self, now: Moment) -> Option<ChildKey> {
+        self.deadlines.first().filter(|d| d.0 <= now).map(|d| d.1)
     }
 
     pub fn check(&self, bounds: &Bounds) {
@@ -120,14 +118,12 @@ impl<Io: HolderIo> Holder<Io> {
         let child = self.children.get_mut(key).expect("only of one that is there");
         let (kind, was) = (child.kind, child.process().clone());
         child.release();
-        let gone = child.is_gone();
         if let Some(core) = &mut self.core {
             core.forget(key);
         }
         self.children.set_deadline(key, None);
         match was {
-            Process::Failed { .. } if gone => self.children.remove(key),
-            Process::Failed { .. } => {} // killed and closed already, but not reaped
+            Process::Failed { .. } => self.children.remove(key),
             Process::Ended { .. } => {
                 self.children.remove(key);
                 io.close(key);
@@ -152,20 +148,17 @@ impl<Io: HolderIo> Holder<Io> {
     // ---- what they do
 
     pub(crate) fn start_went(&mut self, io: &mut Io, key: ChildKey) {
-        let Some(child) = self.children.get_mut(key).filter(|c| c.awaits_start()) else { return };
+        let Some(child) = self.children.get_mut(key).filter(|c| c.is_starting()) else { return };
         match io.started(key) {
             Started::Waiting => return,
-            Started::Running(program) if child.is_starting() => child.runs(program),
-            Started::Running(_) => return child.ran_late(),
-            Started::Failed { step, errno } if child.is_starting() => child.failed(step, errno, true),
-            Started::Failed { .. } => child.is_reaped(),
+            Started::Running(program) => child.runs(program),
+            // it was killed for that
+            Started::Failed { .. } if child.deadline.is_none() => child.failed(Step::Time, 0),
+            Started::Failed { step, errno } => child.failed(step, errno),
         }
         if !child.is_released() {
-            let news = !matches!(child.process(), Process::Failed { step: Step::Time, .. });
             self.children.set_deadline(key, None);
-            if news {
-                self.changed(key);
-            }
+            self.changed(key);
         } else if child.is_gone() {
             self.children.remove(key);
         }
@@ -191,6 +184,21 @@ impl<Io: HolderIo> Holder<Io> {
                 }
             }
         }
+    }
+
+    /// All that a terminal still holds when its program has ended: until there is nothing more, for nobody can say how much
+    /// it is. Somebody else who writes there on and on is cut off.
+    fn read_last_output(&mut self, io: &mut Io, key: ChildKey) {
+        let sent = self.core.as_ref().and_then(|c| c.output_sent(key));
+        let Some(child) = self.children.get_mut(key).filter(|c| c.reads_output()) else { return };
+        let mut left = TERMINAL_LAST_MAX;
+        while left > 0
+            && let Read::Bytes(count) = io.read_output(key, &mut self.scratch.0[..left.min(READ_MAX)])
+        {
+            child.printed_last(&self.scratch.0[..count], sent, &self.bounds);
+            left -= count;
+        }
+        self.printed(key);
     }
 
     /// How much there was.
@@ -220,7 +228,7 @@ impl<Io: HolderIo> Holder<Io> {
         let Some(child) = self.children.get_mut(key) else { return };
         let mut news = false;
         if let Some(bytes) = child.input_to_write() {
-            news = match io.write_input(key, bytes) {
+            news = match io.write_input(key, &bytes) {
                 Write::Took(count) => child.wrote(count),
                 Write::Gone => {
                     if child.has_input() {
@@ -253,18 +261,18 @@ impl<Io: HolderIo> Holder<Io> {
                     count => words += count,
                 }
             }
-            let Some(child) = self.children.get_mut(key).filter(|c| !c.is_gone()) else { continue };
-            let waiting = if child.reads_output() { io.output_waiting(key) } else { 0 };
+            if self.children.get(key).is_some_and(|c| c.kind == Kind::Terminal) {
+                self.read_last_output(io, key);
+            }
+            let Some(child) = self.children.get_mut(key) else { continue };
+            let waiting = if child.kind == Kind::Stdio && child.reads_output() { io.output_waiting(key) } else { 0 };
             if child.has_input() {
                 io.close_input(key);
             }
-            let killed_late = child.is_unsettled();
             child.ended(exit, waiting);
             if child.is_released() {
                 self.children.remove(key);
                 io.forget(key);
-            } else if killed_late {
-                io.forget(key); // it was closed when it was killed
             } else {
                 self.changed(key);
             }
@@ -275,12 +283,11 @@ impl<Io: HolderIo> Holder<Io> {
 
     pub(crate) fn children_in_time(&mut self, io: &mut Io, now: Moment) {
         while let Some(key) = self.children.overdue(now) {
-            io.signal(key, KILL, Whom::Group);
-            let child = self.children.get_mut(key).expect("it has a deadline");
-            if child.is_starting() && !child.is_released() {
-                child.failed(Step::Time, 0, false);
-                io.close(key);
-                self.changed(key);
+            // it may run by now, and nobody has asked. Then there is no deadline any more
+            self.start_went(io, key);
+            if self.children.get(key).is_some_and(|c| c.deadline.is_some()) {
+                io.signal(key, KILL, Whom::Group);
+                self.children.set_deadline(key, None);
             }
         }
     }

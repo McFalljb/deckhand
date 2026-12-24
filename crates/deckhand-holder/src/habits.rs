@@ -44,20 +44,26 @@ pub(crate) const LEAVE_WAIT: Duration = Duration::from_secs(5);
 
 // ---- children
 
-/// The most that is read of one stream at a time.
+/// The most that is read of one stream at a time, and written to one.
 pub(crate) const READ_MAX: usize = 64 << 10;
+pub(crate) const WRITE_MAX: usize = 64 << 10;
+/// The most of each of its streams that a child's turn on the link sends. So 200 children that print without an end put
+/// about 3 MiB before what another one has to say, and not 13.
+pub(crate) const TURN_MAX: usize = 16 << 10;
 /// Memory a stream keeps for its next bytes when it is empty.
 pub(crate) const KEPT_EMPTY: usize = 64 << 10;
 /// A program that doesn't run by then is killed, and its start has failed.
 pub(crate) const START_WAIT: Duration = Duration::from_secs(10);
-/// A released terminal that still runs so long after it was hung up is killed.
+/// A released terminal that still runs so long after it was hung up is killed. After an upgrade the next holder waits for
+/// all of it once more.
 pub(crate) const HANG_UP_WAIT: Duration = Duration::from_secs(5);
 
 // ---- the end
 
 /// Nobody is connected, nothing is kept and no core is awaited for so long: the holder ends.
 pub(crate) const IDLE_WAIT: Duration = Duration::from_secs(10);
-/// When everything is to end: how long the children have to end by themselves. Then they are killed.
+/// When everything is to end: how long the children have to end by themselves. Then they are killed. This and the next one
+/// count from when each begins, so a holder that is turned late ends that much later.
 pub(crate) const END_WAIT: Duration = Duration::from_secs(1);
 /// And how long it then waits for the system to say that they are gone. One that is stuck in the system is left.
 pub(crate) const REAP_WAIT: Duration = Duration::from_secs(1);

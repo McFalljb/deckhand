@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use deckhand_holder::Bounds;
 use deckhand_holder_wire::Versions;
 use deckhand_holder_wire::frame::Type;
 use deckhand_holder_wire::io::{Source, Started};
@@ -277,6 +278,195 @@ fn an_older_link_is_read_only_so_long() {
     let news = t.hear(new);
     let accepted = news.iter().find_map(|n| if let News::Child(_, _, r) = n { Some(r.input.accepted as usize) } else { None }).unwrap();
     assert!((DRAIN_BYTES_MAX - 2 * PIECE_MAX..=DRAIN_BYTES_MAX).contains(&accepted), "{accepted}");
+}
+
+/// Its answers have no room any more. That is no reason not to do what it said before it went, however that is noticed.
+#[test]
+fn a_full_queue_doesnt_cost_a_core_its_last_words() {
+    for way in ["a newer one comes", "it dies", "it takes nothing for too long"] {
+        let mut t = Run::new(bounds());
+        let (old, _) = t.attach();
+        t.spawn(old, 1, Kind::Stdio).print(&vec![8; bounds().queue]);
+        t.world.links.get_mut(&old).unwrap().room = 0;
+        t.settle();
+        t.say(old, &ToHolder::Stored { mark: b"durable" });
+        t.say(old, &input(1, 0, b"last"));
+        t.say(old, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" });
+        t.say(old, &ToHolder::Stored { mark: b"after the last one" });
+        match way {
+            "it dies" => t.hang_up(old),
+            "it takes nothing for too long" => t.pass(SILENCE_MAX),
+            _ => {}
+        }
+        let (_, news) = t.attach();
+        assert!(matches!(&news[0], News::Welcome { mark, .. } if mark == b"durable"), "{way}: {:?}", news[0]);
+        assert_eq!((t.kid(1).got.as_slice(), after(&news)), (&b"last"[..], After::Crash), "{way}");
+    }
+}
+
+/// A flood of one can't keep the other waiting for more than what is queued, what one hearing brings, and one turn of each
+/// child. The core reads slowly, and is no silent one for that.
+#[test]
+fn questions_and_news_both_go_forward() {
+    let bound = Bounds { queue: 20_000, ..bounds() };
+    let limit = bound.queue + 2 * (2 * TURN + 64 * 21);
+    for questions_flood in [true, false] {
+        let mut t = Run::new(bound);
+        let (core, _) = t.attach();
+        t.spawn(core, 1, Kind::Terminal);
+        t.spawn(core, 2, Kind::Terminal);
+        let (mut waits, mut got, mut asked) = (None, 0, 0);
+        for second in 0..2000 {
+            t.world.links.get_mut(&core).unwrap().room = 700;
+            if questions_flood {
+                for _ in 0..64 {
+                    t.say(core, &ToHolder::Ping { ask: 0 });
+                }
+            } else if t.kid(1).out.len() < 1 << 20 {
+                t.kid(1).print(&vec![1; 1 << 20]);
+            }
+            if second > 100 && waits.is_none() {
+                asked += 1;
+                waits = Some(got);
+                if questions_flood { t.kid(2).print(b"x") } else { t.say(core, &ToHolder::Ping { ask: 7 }) }
+            }
+            t.world.now = t.world.now.after(Duration::from_secs(1));
+            let ready = t.ready();
+            t.turn_with(&ready);
+            assert!(t.is_open(core), "it is there, and reads");
+            got += t.world.links[&core].down.bytes.len();
+            for n in t.hear(core) {
+                if matches!(&n, News::Pong(7)) || matches!(&n, News::Output(k, ..) if *k == key(2)) {
+                    let ahead = got - waits.take().unwrap();
+                    assert!(ahead <= limit, "{ahead} bytes ahead of it");
+                }
+            }
+            assert!(waits.is_none_or(|since| got - since <= limit), "it waits, and {} bytes went before it", got - waits.unwrap());
+        }
+        assert!(asked > 10, "{asked}");
+    }
+}
+/// One message may be larger than a link's share of a turn. Then it is read in several.
+#[test]
+fn a_turn_hears_no_more_of_a_link_than_its_share() {
+    let mut t = Run::new(bounds());
+    let (core, _) = t.attach();
+    t.spawn(core, 1, Kind::Terminal);
+    t.say(core, &ToHolder::InputIfIdle { key: key(1), ask: 1, needs: Needs::InFront, text: &vec![b'x'; DATA_MAX - 1] });
+    let mut waits = t.world.links[&core].up.bytes.len();
+    while waits > 0 {
+        t.turn_on(Source::Link(core));
+        let now = t.world.links[&core].up.bytes.len();
+        assert!((1..=256 << 10).contains(&(waits - now)), "{} in one turn", waits - now);
+        waits = now;
+    }
+    t.settle();
+    assert!(matches!(t.hear(core)[..], [News::InputResult(_, 1, _)]));
+}
+
+/// macOS says of nothing who wrote it once that process is gone. So nothing counts there that a process left unread, and
+/// the next core says it again. On Linux it counts.
+#[test]
+fn whose_words_count_when_a_process_is_gone() {
+    for names_the_dead in [true, false] {
+        let mut t = Run::new(bounds());
+        t.world.names_the_dead = names_the_dead;
+        let (core, _) = t.attach();
+        t.spawn(core, 1, Kind::Stdio);
+        t.say(core, &input(1, 0, b"heard"));
+        t.settle();
+        t.say(core, &input(1, 5, b", unheard"));
+        t.say(core, &ToHolder::Goodbye(Leave::Stay));
+        t.hang_up(core);
+        t.settle();
+        assert!(!t.is_open(core));
+        let (core, news) = t.attach();
+        assert_eq!(after(&news), if names_the_dead { After::Goodbye } else { After::Crash });
+        let accepted = news.iter().find_map(|n| if let News::Child(_, _, r) = n { Some(r.input.accepted) } else { None }).unwrap();
+        assert_eq!(accepted, if names_the_dead { 14 } else { 5 });
+        t.ask(core, &input(1, accepted, &b"heard, unheard"[accepted as usize..]));
+        assert_eq!(t.kid(1).got, b"heard, unheard");
+        // whoever waits for BYE is gone in peace on either
+        assert!(matches!(t.ask(core, &ToHolder::Goodbye(Leave::Stay))[..], [News::Bye(None)]));
+        t.hang_up(core);
+        assert_eq!(after(&t.attach().1), After::Goodbye);
+    }
+}
+
+/// While a window or a program is checked, the holder hears nobody. What came meanwhile was in time.
+#[test]
+fn time_in_which_the_holder_didnt_listen_costs_nobody_anything() {
+    let mut t = Run::new(bounds());
+    let (core, _) = t.attach();
+    t.ask(core, &ToHolder::Supervise(Supervise::Watch { program: "/core" }));
+    // a turn in which nothing but a window is heard, and that takes two seconds
+    let check = |t: &mut Run| {
+        t.world.pause = Duration::ZERO;
+        let window = t.connect();
+        t.world.windows.insert(window);
+        t.say(window, &ToHolder::Supervise(Supervise::Status));
+        t.turn_on(Source::Listener);
+        t.world.pause = CHECK_WAIT;
+        t.turn_on(Source::Link(window));
+        t.world.pause = Duration::ZERO;
+        t.hang_up(window);
+        let [News::Supervision(s)] = t.hear(window)[..] else { panic!() };
+        s
+    };
+    // a core that says PING just in time
+    t.pass(SILENCE_MAX - Duration::from_secs(1));
+    t.say(core, &ToHolder::Ping { ask: 1 });
+    check(&mut t);
+    t.settle();
+    assert!(t.is_open(core) && matches!(t.hear(core)[..], [News::Pong(1)]));
+    // one that is there and says HELLO just in time
+    let next = t.connect();
+    t.settle();
+    t.pass(HELLO_WAIT - Duration::from_secs(1));
+    t.say(next, &hello(SPOKEN));
+    check(&mut t);
+    t.settle();
+    assert!(matches!(t.hear(next)[..], [News::Welcome { .. }, ..]));
+    // a successor that comes to the door just in time
+    t.ask(next, &ToHolder::Supervise(Supervise::Watch { program: "/core" }));
+    let [News::Bye(Some(secret))] = t.ask(next, &ToHolder::Goodbye(Leave::Successor))[..] else { panic!() };
+    t.hang_up(next);
+    t.pass(Duration::from_secs(19));
+    t.world.pause = Duration::ZERO;
+    let window = t.connect();
+    t.world.windows.insert(window);
+    t.turn_on(Source::Listener);
+    let successor = t.connect();
+    t.say(successor, &ToHolder::Hello { wire: SPOKEN, secret: Some(&secret) });
+    t.say(window, &ToHolder::Supervise(Supervise::Status));
+    t.world.pause = CHECK_WAIT;
+    t.turn_on(Source::Link(window));
+    t.world.pause = Duration::ZERO;
+    t.settle();
+    assert_eq!(after(&t.hear(successor)), After::Goodbye);
+    assert!(t.world.cores_started.0.is_empty() && check(&mut t).failures == 0);
+}
+
+#[test]
+fn a_holder_without_room_for_anything_isnt_made() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let none = [Bounds { output: 0, ..bounds() }, Bounds { errors: 0, ..bounds() }, Bounds { input: 0, ..bounds() }, Bounds { queue: 0, ..bounds() }];
+    let made: Vec<_> = none.into_iter().map(|b| std::panic::catch_unwind(|| drop(Run::new(b))).is_ok()).collect();
+    std::panic::set_hook(hook);
+    assert_eq!(made, [false; 4]);
+}
+
+/// The greeting of a successor has its secret, also when half of it has come.
+#[test]
+fn a_secret_that_is_still_coming_isnt_shown() {
+    let mut t = Run::new(bounds());
+    let link = t.connect();
+    let words = frame(&ToHolder::Hello { wire: SPOKEN, secret: Some(&[0xA7; 32]) });
+    t.raw(link, &words[..words.len() - 1], None);
+    t.settle();
+    let shown = format!("{:?}", t.holder.as_ref().unwrap());
+    assert!(!shown.contains("167, 167") && !shown.to_lowercase().contains("a7a7"));
 }
 
 /// Strangers wait at the door, the core doesn't lose its link, and the holder rests meanwhile.

@@ -100,6 +100,8 @@ args! {
     pub struct DocClose { doc: DocId, which: OrAll<OneTab> ; losing: Count }
     /// `copy`: a key of the view `recoverable`.
     pub struct DocRecover { copy: String, action: RecoverAction }
+    /// The core has the window answer this (`message::TabCall`). **It answers only after it has sent everything that was
+    /// typed in the document:** closing, saving and quitting rely on it.
     pub struct DocState { target: DocTarget }
     pub struct DocGoto { tab: TabId, line: u32 ; column: u32 }
     pub struct DocWrap { tab: TabId, on: bool }

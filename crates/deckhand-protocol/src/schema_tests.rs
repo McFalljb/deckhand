@@ -294,10 +294,11 @@ fn what_is_sent_is_what_is_generated() {
     }
     let mut commands = BTreeSet::new();
     for mut example in schema.examples(&client) {
-        // (what no schema says: `SkillWrite::check` and `AgentProfileCreate::check`)
+        // (what no schema says: `check` of `SkillWrite`, `SkillScope` and `AgentProfileCreate`)
         if let Some(command) = example.get_mut("command") {
             let missing = match (command["type"].as_str(), command["op"].as_str()) {
                 (Some("skill.write"), Some("add")) if command["scope"].is_null() => Some(&mut command["scope"]),
+                (Some("skill.scope"), _) if command["scope"].is_null() && command["atlas_may_change"].is_null() => Some(&mut command["scope"]),
                 (Some("agent.profile.create"), _) if command["fields"]["harnesses"].is_null() => Some(&mut command["fields"]["harnesses"]),
                 _ => None,
             };

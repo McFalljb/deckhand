@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The Z3 proofs of the Rust core: `node smt/run.mjs [--junit FILE]`. They read `schema/smt/`, which
+ * The Z3 proofs of the Rust core, and the check of the agents' tools: `node smt/run.mjs [--junit FILE]`. They read `schema/smt/`, which
  * `cargo run -p deckhand-protocol --features export --bin deckhand-gen` writes, and need nothing built.
  */
 
@@ -10,6 +10,7 @@ import { authority, flippedRows } from './authority.mjs';
 import { capabilities } from './capabilities.mjs';
 import { safetyDial } from './safety_dial.mjs';
 import { scope } from './scope.mjs';
+import { toolCalls } from './tool_calls.mjs';
 
 /** What each is held to: the table the core decides by, or examples of the rules until the core's own code is. */
 const SUITES = [
@@ -18,6 +19,7 @@ const SUITES = [
   ['capabilities', capabilities, 'examples of the protocol crate; not yet the code of the core'],
   ['scope', scope, 'examples of the protocol crate; not yet the code of the core'],
   ['safety-dial', safetyDial, 'examples of the protocol crate; not yet the code of the core'],
+  ['tool-calls', toolCalls, 'the schemas that harnesses get, by a validator like theirs'],
 ];
 
 const text = (value) => value.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);

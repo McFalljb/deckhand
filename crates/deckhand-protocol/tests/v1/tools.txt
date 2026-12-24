@@ -1,0 +1,729 @@
+# Made by tools.py from v0.32.3: v1's CLI commands, MCP tools and Pi tools, each with its arguments.
+cli api.call
+cli api.call cmd
+cli api.call json
+cli api.call stdin
+cli api.describe
+cli api.describe cmd
+cli api.list
+cli app.call
+cli app.call method
+cli app.call params_json
+cli app.call tab
+cli app.call timeout
+cli app.close
+cli app.close comments
+cli app.close tab
+cli app.events
+cli app.events limit
+cli app.events since
+cli app.events tab
+cli app.events topic
+cli app.input
+cli app.input events_json
+cli app.input tab
+cli app.list-declared
+cli app.open
+cli app.open name
+cli app.open title
+cli app.restart
+cli app.restart tab
+cli app.screenshot
+cli app.screenshot rect
+cli app.screenshot tab
+cli back
+cli back tab
+cli click
+cli click button
+cli click double
+cli click modifiers
+cli click selector
+cli click tab
+cli click x
+cli click y
+cli comments
+cli comments tab
+cli console
+cli console limit
+cli console since
+cli console tab
+cli diagnostics
+cli do
+cli do cap
+cli do file
+cli do max-instructions
+cli do max-mem-mb
+cli do timeout
+cli forward
+cli forward tab
+cli hover
+cli hover selector
+cli hover tab
+cli hover x
+cli hover y
+cli memory.describe
+cli memory.describe account
+cli memory.describe all-accounts
+cli memory.describe project-id
+cli memory.forget-block
+cli memory.forget-block lo
+cli memory.forget-block project-id
+cli memory.forget-block scope
+cli memory.forget-block width
+cli memory.loaded
+cli memory.loaded project-id
+cli memory.nap
+cli memory.nap lo
+cli memory.nap project-id
+cli memory.nap rev
+cli memory.nap scope
+cli memory.nap source
+cli memory.nap text
+cli memory.nap width
+cli memory.note
+cli memory.note project-id
+cli memory.note source
+cli memory.note text
+cli memory.open
+cli memory.open after
+cli memory.open before
+cli memory.open id
+cli memory.pending-naps
+cli memory.query
+cli memory.query account
+cli memory.query all-accounts
+cli memory.query limit
+cli memory.query project-id
+cli memory.query session
+cli memory.query sql
+cli memory.read-session
+cli memory.read-session expect-hash
+cli memory.read-session from
+cli memory.read-session include-tools
+cli memory.read-session session_id
+cli memory.read-session to
+cli memory.rebuild
+cli memory.rebuild full
+cli memory.remember
+cli memory.remember refs
+cli memory.remember target
+cli memory.remember text
+cli memory.remember why
+cli memory.search
+cli memory.search account
+cli memory.search all-accounts
+cli memory.search harness
+cli memory.search kind
+cli memory.search limit
+cli memory.search project-id
+cli memory.search query
+cli memory.search role
+cli memory.search since
+cli memory.search until
+cli memory.sessions
+cli memory.sessions account
+cli memory.sessions all-accounts
+cli memory.sessions harness
+cli memory.sessions limit
+cli memory.sessions min-errors
+cli memory.sessions model
+cli memory.sessions offset
+cli memory.sessions project-id
+cli memory.sessions since
+cli memory.sessions until
+cli memory.timeline
+cli memory.timeline block
+cli memory.timeline max-lines
+cli memory.timeline pending-only
+cli memory.timeline project-id
+cli memory.timeline scope
+cli memory.write
+cli memory.write id
+cli memory.write kind
+cli memory.write locked
+cli memory.write op
+cli memory.write project
+cli memory.write refs
+cli memory.write source
+cli memory.write target
+cli memory.write tier
+cli memory.write unlock
+cli memory.write version
+cli memory.write why
+cli mod.approve
+cli mod.approve id
+cli mod.check
+cli mod.disable
+cli mod.disable all
+cli mod.disable id
+cli mod.list
+cli mod.pause
+cli mod.propose
+cli mod.propose id
+cli mod.propose manifest
+cli mod.propose why
+cli mod.propose worker
+cli mod.reload
+cli mod.reload id
+cli mod.revert
+cli mod.revert id
+cli navigate
+cli navigate tab
+cli navigate url
+cli network
+cli network limit
+cli network since
+cli network tab
+cli open
+cli open url
+cli peer.ask
+cli peer.ask cwd-guard
+cli peer.ask expected-session-id
+cli peer.ask message
+cli peer.ask tab
+cli peer.ask ttl
+cli peer.cancel
+cli peer.cancel ask_id
+cli peer.list
+cli peer.list project-id
+cli peer.pending
+cli peer.read
+cli peer.read mail_id
+cli peer.reply
+cli peer.reply ask_id
+cli peer.reply message
+cli peer.send
+cli peer.send cwd-guard
+cli peer.send expected-session-id
+cli peer.send message
+cli peer.send tab
+cli peer.wait
+cli peer.wait ask_id
+cli peer.wait timeout
+cli press
+cli press keys
+cli press selector
+cli press tab
+cli read
+cli read max
+cli read mode
+cli read selector
+cli read tab
+cli reload
+cli reload tab
+cli screenshot
+cli screenshot rect
+cli screenshot tab
+cli scroll
+cli scroll dx
+cli scroll dy
+cli scroll selector
+cli scroll tab
+cli scroll x
+cli scroll y
+cli select
+cli select label
+cli select selector
+cli select tab
+cli select value
+cli shot
+cli shot attach
+cli shot out
+cli show
+cli show anchor
+cli show line
+cli show path
+cli skill.graduate
+cli skill.graduate expected-version
+cli skill.graduate name
+cli skill.graduate pinned
+cli skill.graduate why
+cli skill.lint
+cli skill.lint content
+cli skill.lint file
+cli skill.list
+cli skill.list status
+cli skill.recall
+cli skill.recall limit
+cli skill.recall project-id
+cli skill.recall prompt
+cli skill.use
+cli skill.use cost-delta
+cli skill.use harness
+cli skill.use name
+cli skill.use trigger
+cli skill.use version
+cli skill.write
+cli skill.write body
+cli skill.write body-file
+cli skill.write description
+cli skill.write evidence
+cli skill.write expected-version
+cli skill.write locked
+cli skill.write name
+cli skill.write op
+cli skill.write unlock
+cli skill.write why
+cli state
+cli stop
+cli stop tab
+cli tabs
+cli type
+cli type clear
+cli type selector
+cli type submit
+cli type tab
+cli type text
+cli upload
+cli upload path
+cli upload selector
+cli upload tab
+cli wait
+cli wait tab
+cli wait timeout
+cli wait value
+mcp app_call
+mcp app_call method
+mcp app_call params
+mcp app_call tab
+mcp app_call timeout
+mcp app_close
+mcp app_close comments
+mcp app_close tab
+mcp app_events
+mcp app_events limit
+mcp app_events since
+mcp app_events tab
+mcp app_events topic
+mcp app_input
+mcp app_input events
+mcp app_input tab
+mcp app_list_declared
+mcp app_open
+mcp app_open name
+mcp app_open title
+mcp app_restart
+mcp app_restart tab
+mcp app_screenshot
+mcp app_screenshot rect
+mcp app_screenshot tab
+mcp browser_back
+mcp browser_back tab
+mcp browser_click
+mcp browser_click button
+mcp browser_click double
+mcp browser_click modifiers
+mcp browser_click selector
+mcp browser_click tab
+mcp browser_click x
+mcp browser_click y
+mcp browser_console
+mcp browser_console limit
+mcp browser_console since
+mcp browser_console tab
+mcp browser_forward
+mcp browser_forward tab
+mcp browser_hover
+mcp browser_hover selector
+mcp browser_hover tab
+mcp browser_hover x
+mcp browser_hover y
+mcp browser_navigate
+mcp browser_navigate tab
+mcp browser_navigate url
+mcp browser_network
+mcp browser_network limit
+mcp browser_network since
+mcp browser_network tab
+mcp browser_open
+mcp browser_open url
+mcp browser_press
+mcp browser_press keys
+mcp browser_press selector
+mcp browser_press tab
+mcp browser_read
+mcp browser_read max
+mcp browser_read mode
+mcp browser_read selector
+mcp browser_read tab
+mcp browser_reload
+mcp browser_reload tab
+mcp browser_screenshot
+mcp browser_screenshot rect
+mcp browser_screenshot tab
+mcp browser_scroll
+mcp browser_scroll dx
+mcp browser_scroll dy
+mcp browser_scroll selector
+mcp browser_scroll tab
+mcp browser_scroll x
+mcp browser_scroll y
+mcp browser_select
+mcp browser_select label
+mcp browser_select selector
+mcp browser_select tab
+mcp browser_select value
+mcp browser_stop
+mcp browser_stop tab
+mcp browser_tabs
+mcp browser_type
+mcp browser_type clear
+mcp browser_type selector
+mcp browser_type submit
+mcp browser_type tab
+mcp browser_type text
+mcp browser_upload
+mcp browser_upload paths
+mcp browser_upload selector
+mcp browser_upload tab
+mcp browser_wait
+mcp browser_wait for
+mcp browser_wait tab
+mcp browser_wait timeout
+mcp browser_wait value
+mcp comments
+mcp comments tab
+mcp peer_read
+mcp peer_read action
+mcp peer_read action=list
+mcp peer_read action=pending
+mcp peer_read action=read
+mcp peer_read action=wait
+mcp peer_read ask_id
+mcp peer_read mail_id
+mcp peer_read project_id
+mcp peer_read timeout_s
+mcp peer_write
+mcp peer_write action
+mcp peer_write action=ask
+mcp peer_write action=cancel
+mcp peer_write action=reply
+mcp peer_write action=send
+mcp peer_write ask_id
+mcp peer_write cwd_guard
+mcp peer_write expected_session_id
+mcp peer_write message
+mcp peer_write to_tab
+mcp peer_write ttl_s
+mcp show_file
+mcp show_file anchor
+mcp show_file line
+mcp show_file path
+mcp state
+pi action_item
+pi action_item action
+pi action_item allow_free_text
+pi action_item context
+pi action_item default_plan
+pi action_item id
+pi action_item mode
+pi action_item options
+pi action_item status_filter
+pi action_item title
+pi antigravity
+pi antigravity account
+pi antigravity model
+pi antigravity task
+pi antigravity_deferred_tool
+pi antigravity_deferred_tool arguments
+pi antigravity_deferred_tool name
+pi app_call
+pi app_call method
+pi app_call params
+pi app_call tab
+pi app_call timeout_s
+pi app_close
+pi app_close tab
+pi app_events
+pi app_events limit
+pi app_events since
+pi app_events tab
+pi app_events topic
+pi app_input
+pi app_input events
+pi app_input tab
+pi app_open
+pi app_open name
+pi app_restart
+pi app_restart tab
+pi app_screenshot
+pi app_screenshot rect
+pi app_screenshot tab
+pi app_tabs
+pi bash_bg
+pi bash_bg command
+pi bash_bg cwd
+pi bash_bg timeout
+pi browser_click
+pi browser_click button
+pi browser_click double
+pi browser_click modifiers
+pi browser_click selector
+pi browser_click tab
+pi browser_click x
+pi browser_click y
+pi browser_comments
+pi browser_comments session
+pi browser_comments tab
+pi browser_console
+pi browser_console limit
+pi browser_console since
+pi browser_console tab
+pi browser_hover
+pi browser_hover selector
+pi browser_hover tab
+pi browser_hover x
+pi browser_hover y
+pi browser_navigate
+pi browser_navigate tab
+pi browser_navigate url
+pi browser_network
+pi browser_network limit
+pi browser_network since
+pi browser_network tab
+pi browser_open
+pi browser_open session
+pi browser_open url
+pi browser_press
+pi browser_press keys
+pi browser_press selector
+pi browser_press tab
+pi browser_read
+pi browser_read max
+pi browser_read mode
+pi browser_read selector
+pi browser_read tab
+pi browser_screenshot
+pi browser_screenshot rect
+pi browser_screenshot tab
+pi browser_scroll
+pi browser_scroll dx
+pi browser_scroll dy
+pi browser_scroll selector
+pi browser_scroll tab
+pi browser_scroll x
+pi browser_scroll y
+pi browser_select
+pi browser_select label
+pi browser_select selector
+pi browser_select tab
+pi browser_select value
+pi browser_tabs
+pi browser_tabs session
+pi browser_type
+pi browser_type clear
+pi browser_type selector
+pi browser_type submit
+pi browser_type tab
+pi browser_type text
+pi browser_upload
+pi browser_upload paths
+pi browser_upload selector
+pi browser_upload tab
+pi browser_wait
+pi browser_wait for
+pi browser_wait tab
+pi browser_wait timeout_s
+pi browser_wait value
+pi desk_events
+pi desk_events limit
+pi desk_prompt
+pi desk_prompt session
+pi desk_prompt tab_id
+pi desk_prompt text
+pi desk_prompt timeout_s
+pi desk_prompt wait
+pi desk_run
+pi desk_run command
+pi desk_run timeout_s
+pi desk_show
+pi desk_show anchor
+pi desk_show line
+pi desk_show path
+pi desk_show session
+pi desk_state
+pi desk_state full
+pi desk_state history
+pi desk_state project
+pi desk_state session
+pi desk_wait
+pi desk_wait session
+pi desk_wait tab_id
+pi desk_wait timeout_s
+pi desk_watch
+pi desk_watch cancel
+pi desk_watch on
+pi desk_watch session
+pi desk_watch tab_id
+pi instructions_adopt
+pi instructions_adopt archive_source
+pi instructions_adopt cleanup_symlinks
+pi instructions_adopt expected_digest
+pi instructions_adopt mode
+pi instructions_adopt source_path
+pi instructions_adopt target
+pi instructions_get
+pi instructions_set
+pi instructions_set expected_hash
+pi instructions_set mode
+pi instructions_set target
+pi instructions_set text
+pi memory_describe
+pi memory_describe account
+pi memory_describe all_accounts
+pi memory_describe project_id
+pi memory_nap
+pi memory_nap lo
+pi memory_nap project_id
+pi memory_nap rev
+pi memory_nap scope
+pi memory_nap source
+pi memory_nap text
+pi memory_nap width
+pi memory_note
+pi memory_note project_id
+pi memory_note source
+pi memory_note text
+pi memory_open
+pi memory_open after
+pi memory_open before
+pi memory_open id
+pi memory_query
+pi memory_query account
+pi memory_query all_accounts
+pi memory_query all_projects
+pi memory_query limit
+pi memory_query project_id
+pi memory_query session_id
+pi memory_query sql
+pi memory_read
+pi memory_read limit
+pi memory_read offset
+pi memory_read path
+pi memory_read_session
+pi memory_read_session expect_hash
+pi memory_read_session from_turn
+pi memory_read_session include_tools
+pi memory_read_session session_id
+pi memory_read_session to_turn
+pi memory_search
+pi memory_search account
+pi memory_search all_accounts
+pi memory_search all_projects
+pi memory_search harness
+pi memory_search kind
+pi memory_search limit
+pi memory_search project_id
+pi memory_search query
+pi memory_search role
+pi memory_search since
+pi memory_search terms
+pi memory_search until
+pi memory_sessions
+pi memory_sessions account
+pi memory_sessions all_accounts
+pi memory_sessions all_projects
+pi memory_sessions harness
+pi memory_sessions limit
+pi memory_sessions min_errors
+pi memory_sessions model
+pi memory_sessions offset
+pi memory_sessions project_id
+pi memory_sessions since
+pi memory_sessions until
+pi memory_timeline
+pi memory_timeline block
+pi memory_timeline max_lines
+pi memory_timeline pending_only
+pi memory_timeline project_id
+pi memory_timeline scope
+pi memory_write
+pi memory_write id
+pi memory_write kind
+pi memory_write locked
+pi memory_write op
+pi memory_write project
+pi memory_write refs
+pi memory_write source
+pi memory_write target
+pi memory_write text
+pi memory_write tier
+pi memory_write unlock
+pi memory_write version
+pi memory_write why
+pi monitor
+pi monitor command
+pi monitor cwd
+pi monitor id
+pi monitor pattern
+pi monitor timeout
+pi peer
+pi peer action
+pi peer ask_id
+pi peer cwd_guard
+pi peer expected_session_id
+pi peer mail_id
+pi peer message
+pi peer project_id
+pi peer timeout_s
+pi peer to_tab
+pi peer ttl_s
+pi pi_tab_close
+pi pi_tab_close tabId
+pi pi_tab_open
+pi pi_tab_open cwd
+pi pi_tab_open model
+pi pi_tab_open prompt
+pi pi_tab_open title
+pi pi_tab_send
+pi pi_tab_send message
+pi pi_tab_send tabId
+pi pi_tab_status
+pi pi_tab_status tabId
+pi remember
+pi remember refs
+pi remember target
+pi remember text
+pi remember why
+pi shell_list
+pi shell_stop
+pi shell_stop id
+pi shell_stop watch_only
+pi skill_adopt
+pi skill_adopt archive_source
+pi skill_adopt cleanup_symlinks
+pi skill_adopt expected_digest
+pi skill_adopt harnesses
+pi skill_adopt name
+pi skill_adopt projects
+pi skill_adopt source_path
+pi skill_list
+pi skill_list status
+pi skill_set_scope
+pi skill_set_scope allow_atlas_patches
+pi skill_set_scope expected_version
+pi skill_set_scope harnesses
+pi skill_set_scope name
+pi skill_set_scope projects
+pi skill_trust_assets
+pi skill_trust_assets name
+pi skill_write
+pi skill_write body
+pi skill_write description
+pi skill_write evidence
+pi skill_write expected_version
+pi skill_write name
+pi skill_write op
+pi skill_write why
+pi skills_adopt_all
+pi skills_adopt_all archive_source
+pi skills_adopt_all cleanup_symlinks
+pi skills_adopt_all exclude_slugs
+pi skills_adopt_all expected_digest
+pi skills_adopt_all harnesses
+pi skills_inventory
+pi skills_inventory project_id
+pi skills_trust_all
+pi wake_later
+pi wake_later prompt
+pi wake_later seconds

@@ -623,9 +623,9 @@ declare module "deckhand" {
   export type RoomDetail = { used: Count, would_be: Count, limit: Count, };
   export type RunId = `run_${string}` | `run_${string}@${string}`;
   /**
-   * `scheduled`: when it was due.
+   * `scheduled`: when it was due. `agent`: its agent, by which a question or an event names who is behind it.
    */
-  export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit?: Exit, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
+  export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit?: Exit, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, agent?: AgentId, };
   export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown" | "quiet" | "unchanged" | "check_failed" | "stopped_by_pause" | "stopped_by_quit" | "stopped_by_update";
   /**
    * Without `status` the run ended before it.
@@ -639,7 +639,7 @@ declare module "deckhand" {
   export type SearchHit = { path: string, line: number, text: string, };
   export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
-  export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restarts: number, last_exit?: Outcome, };
+  export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };
   export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
   export type ServiceId = string;
   /**
@@ -655,7 +655,7 @@ declare module "deckhand" {
    */
   export type ServiceSpec = { name: string, argv?: Array<string>, cmd?: string, description?: string, cwd?: string, pass_env?: Array<string>, ports?: Array<number>, open?: string, health?: string, restart?: RestartPolicy, start?: StartPolicy, };
   export type ServiceStatus = "stopped" | "waiting" | "starting" | "running" | "unhealthy" | "stopping" | "backoff" | "away" | "failed" | "waiting_for_review";
-  export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, };
+  export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, harness?: HarnessId, conversation?: ConversationId, };
   export type SessionFocused = { session: SessionId, title: Line, };
   export type SessionId = `ses_${number}` | `ses_${number}@${string}`;
   export type SessionOpened = { session: SessionId, project?: ProjectId, harness?: HarnessId, conversation?: ConversationId, };

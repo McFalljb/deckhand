@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     activity::Exit,
-    agent::{AgentRow, ContextUse, LimitUse, Todo},
+    agent::{AgentRow, ContextUse, Todo},
     authority::AcceptToken,
     caller::{Caller, Placement},
     command::{

@@ -19,7 +19,7 @@ use crate::{
     command::{
         Command, CommandArgs, CommandName,
         agents::{ImageData, Tone},
-        automation::{ExecStatusReply, RunRow, ServiceStatus},
+        automation::{ExecStatusReply, RunRow, ServiceHealth, ServiceStatus},
         desk::NoticeKind,
         files::DocChange,
     },
@@ -236,13 +236,13 @@ wire! {
     /// whose ids they are. A private reply isn't in it either.
     pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Typed, code: ErrorCode }
     pub struct SessionOpened { session: SessionId ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
-    pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId }
+    pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionFocused { session: SessionId, title: Line }
     pub struct TabExited { tab: TabId, session: SessionId, outcome: Outcome ; exit: Exit }
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
     pub struct TurnFinished { agent: AgentId, harness: HarnessId, how: TurnEnd ; tab: TabId, session: SessionId, message: Line }
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }
-    pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, restarts: u32 ; last_exit: Outcome }
+    pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: u32 ; last_exit: Outcome, exit: Exit }
     pub struct JobFinished { job: JobId, name: Line, run: RunRow }
     pub struct NoticePosted { kind: NoticeKind, title: Line ; summary: Line, session: SessionId, tab: TabId }
     pub struct PluginActionEvent { plugin: PluginId, action: Line ; args: Json, session: SessionId, project: ProjectId }

@@ -6,7 +6,7 @@ use crate::{
     activity::{Exit, Outcome},
     caller::Placement,
     error::Refusal,
-    id::{ChangeId, ConversationId, ExecId, GrantId, JobId, MachineId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
+    id::{AgentId, ChangeId, ConversationId, ExecId, GrantId, JobId, MachineId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
     limits::SERVICE_TOML_BYTES_MAX,
     macros::{args, checked, choice, one_of, union, wire},
     message::StreamPlace,
@@ -112,11 +112,11 @@ wire! {
     /// what `job.set_limits` says. `prompt`: of its first step that has one, on one line, at most 240 bytes and without
     /// secrets. The steps themselves are in the note.
     pub struct JobNote { access: JobAccess, notify: JobNotify, steps: u32 ; model: Line, run_seconds: u32, run_turns: u32, prompt: Line }
-    /// `scheduled`: when it was due.
+    /// `scheduled`: when it was due. `agent`: its agent, by which a question or an event names who is behind it.
     pub struct RunRow {
         run: RunId, status: RunStatus, started: Wall, read: bool
         ; scheduled: Wall, ended: Wall, headline: Line, needs_you: Vec<Line>, handled: bool, cost_usd: f64, turns: u32, tokens: Count, exit: Exit,
-          blocked: Vec<BlockedAction>, opened: Vec<OpenedByRun>, handoff: Vec<HandedOff>, steps: Vec<RunStep>
+          blocked: Vec<BlockedAction>, opened: Vec<OpenedByRun>, handoff: Vec<HandedOff>, steps: Vec<RunStep>, agent: AgentId
     }
     /// What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
     /// below: only at this machine.

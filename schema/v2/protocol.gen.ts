@@ -2647,9 +2647,9 @@ export type RoomDetail = { used: Count, would_be: Count, limit: Count, };
 export type RuleId = `rule_${string}` | `rule_${string}@${string}`;
 export type RunId = `run_${string}` | `run_${string}@${string}`;
 /**
- * `scheduled`: when it was due.
+ * `scheduled`: when it was due. `agent`: its agent, by which a question or an event names who is behind it.
  */
-export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit?: Exit, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, };
+export type RunRow = { run: RunId, status: RunStatus, started: Wall, read: boolean, scheduled?: Wall, ended?: Wall, headline?: Line, needs_you?: Array<Line>, handled?: boolean, cost_usd?: number, turns?: number, tokens?: Count, exit?: Exit, blocked?: Array<BlockedAction>, opened?: Array<OpenedByRun>, handoff?: Array<HandedOff>, steps?: Array<RunStep>, agent?: AgentId, };
 export type RunStatus = "running" | "ok" | "needs_you" | "failed" | "stopped" | "over_limit" | "timeout" | "looping" | "stalled" | "folder_missing" | "unknown" | "quiet" | "unchanged" | "check_failed" | "stopped_by_pause" | "stopped_by_quit" | "stopped_by_update";
 /**
  * Without `status` the run ended before it.
@@ -2690,7 +2690,7 @@ export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: bo
 export type Selector = { "kind": "view" } & OneView | { "kind": "mirror" } & TheMirror;
 export type SelectorEvent = { selector: Line, };
 export type Serial = string;
-export type ServiceChanged = { service: ServiceId, status: ServiceStatus, restarts: number, last_exit?: Outcome, };
+export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };
 export type ServiceDelete = { service: ServiceId, };
 export type ServiceHealth = "none" | "unknown" | "ok" | "failing";
 export type ServiceId = string;
@@ -2744,7 +2744,7 @@ export type ServiceStop = { service: ServiceId, };
  */
 export type ServiceText = { approved: Text, program?: HostPath, file?: Text, };
 export type SessionClose = { session: SessionId, comments?: CommentsFate, unsaved?: Array<DocDecision>, };
-export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, };
+export type SessionClosed = { session: SessionId, by: Caller, project?: ProjectId, harness?: HarnessId, conversation?: ConversationId, };
 export type SessionFocus = { session: SessionId, };
 export type SessionFocused = { session: SessionId, title: Line, };
 export type SessionHide = { what: Pinnable, hidden: boolean, };

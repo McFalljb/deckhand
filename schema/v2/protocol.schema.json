@@ -41259,8 +41259,18 @@
       "type": "string"
     },
     "RunRow": {
-      "description": "`scheduled`: when it was due.",
+      "description": "`scheduled`: when it was due. `agent`: its agent, by which a question or an event names who is behind it.",
       "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "blocked": {
           "items": {
             "$ref": "#/$defs/BlockedAction"
@@ -41721,6 +41731,19 @@
     },
     "ServiceChanged": {
       "properties": {
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "health": {
+          "$ref": "#/$defs/ServiceHealth"
+        },
         "last_exit": {
           "anyOf": [
             {
@@ -41746,6 +41769,7 @@
       "required": [
         "service",
         "status",
+        "health",
         "restarts"
       ],
       "type": "object"
@@ -42357,6 +42381,26 @@
       "properties": {
         "by": {
           "$ref": "#/$defs/Caller"
+        },
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "project": {
           "anyOf": [

@@ -859,7 +859,9 @@ fn no_text_has_a_name_of_v1() {
         "deckhand.worker",
         "deckhand.reviewer",
     ]);
-    for (name, page) in pages().into_iter().chain(guides()) {
+    let all = made();
+    assert!(["commands.md", "pi.gen.ts", "schemas.json", "mcp/claude.json", "mcp/codex-no-shell.json", "claude/agents/worker.md"].iter().all(|name| all.contains_key(*name)), "{:?}", all.keys());
+    for (name, page) in all {
         let found: Vec<_> = gone.iter().filter(|gone| page.to_lowercase().contains(**gone)).collect();
         assert!(found.is_empty(), "{name} has {found:?}");
     }

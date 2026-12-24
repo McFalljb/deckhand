@@ -103,8 +103,8 @@ function caught(schemas, calls) {
   });
 }
 
-/** Pi's guidelines and next steps name nothing that the agent hasn't got, whatever it has. With everything all is said. */
-function promptTexts({ TOOLS, OFFERED, nextStep, promptGuidelines }) {
+/** Pi's guidelines, next steps and roles name nothing that the agent hasn't got, whatever it has. With everything all is said. */
+function promptTexts({ TOOLS, OFFERED, PAGES, nextStep, offered: isOffered, promptGuidelines, roleAlways }) {
   const { commands, errors } = read('protocol.schema.json');
   const words = Object.fromEntries(Object.keys(commands).map((command) => [command === 'state.get' ? 'state' : command.replaceAll('.', ' ').replaceAll('_', '-'), command]));
   // (a code of a later build can have a name that every object has)
@@ -121,15 +121,23 @@ function promptTexts({ TOOLS, OFFERED, nextStep, promptGuidelines }) {
       const texts = [...codes.map((code) => nextStep(code, agent)), ...given.flatMap((name) => promptGuidelines(TOOLS[name], agent))];
       if (later.some((code) => nextStep(code, agent) !== nextStep('unrecognised', agent))) throw new Error(`tool-calls: Pi with ${who} is told something else for a code that it doesn't know`);
       if (texts.some((text) => text.length < 15 || /[{}]|undefined/.test(text))) throw new Error(`tool-calls: Pi with ${who}: ${texts.find((text) => text.length < 15 || /[{}]|undefined/.test(text))}`);
-      for (const text of texts) {
-        for (const [, named] of text.matchAll(/`([^`]+)`/g)) {
+      const roles = Object.keys(PAGES.roles).map((role) => roleAlways(role, agent));
+      if (roles.some((text) => !text.includes('ask your parent and wait') || !text.includes('Finish with this report')) || later.some((role) => roleAlways(role, agent) !== '')) throw new Error(`tool-calls: Pi with ${who}: ${roles}`);
+      for (const [page, needs] of Object.values(PAGES).flatMap(Object.entries)) {
+        const ways = needs.filter((way) => (shell || !way.shell) && [...(way.tools ?? [])].every((tool) => given.includes(tool)) && [...(way.commands ?? [])].every((command) => may.includes(command)));
+        if (!needs.length || isOffered(needs, agent) !== ways.length > 0 || (who === 'everything' && shell && !ways.length)) throw new Error(`tool-calls: ${page} for Pi with ${who}, shell: ${shell}: ${ways.length}`);
+      }
+      // (a call of a tool is shown with its arguments)
+      for (const text of [...texts, ...roles]) {
+        for (const [, shown] of text.matchAll(/`([^`]+)`/g)) {
+          const named = shown.split('({')[0];
           const command = named.startsWith('deckhand ') && words[Object.keys(words).filter((line) => `${named} `.startsWith(`deckhand ${line} `)).sort((a, b) => b.length - a.length)[0]];
           const theirs = command ? may.includes(command) && (shell || given.includes('deckhand_read') || given.includes('deckhand_run')) : !(named in TOOLS) || given.includes(named);
           if (!theirs) throw new Error(`tool-calls: Pi with ${who}, shell: ${shell}, has no ${named}: ${text}`);
-          if (who in counted) counted[who] += 1;
+          if (who in counted && (command || named in TOOLS)) counted[who] += 1;
         }
       }
-      done.push({ kind: 'agrees', name: `what Pi is told with ${who}, shell: ${shell}`, examples: texts.length });
+      done.push({ kind: 'agrees', name: `what Pi is told with ${who}, shell: ${shell}`, examples: texts.length + roles.length });
     }
   }
   if (counted.everything < 90 || counted.nothing > 0) throw new Error(`tool-calls: Pi's texts name ${JSON.stringify(counted)}`);

@@ -27,7 +27,7 @@ use crate::{
         automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
         desk::{DetailPage, FolderKind, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
         files::{ChangeRow, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
-        library::{NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
+        library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
     },
     error::{ErrorCode, Refusal},
@@ -645,8 +645,16 @@ wire! {
         ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, last_change: ChangeId, warning: Line
     }
     pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
-    /// `templates_problem`: why they can't be read.
-    pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow>, templates: Vec<TemplateRow>, links: Vec<TemplateLink> ; project: ProjectId, templates_problem: Line }
+    /// `tools`, `managed_only`, `instruction_files`: as they are in `project`, that of the session this client looks at, or
+    /// without one the default. How a tool is in every project, `library.tools` says. `problem`: why the tools can't be read,
+    /// and `templates_problem` the same of the templates.
+    pub struct ToolsView {
+        harnesses: Vec<HarnessRow>, tools: Vec<ToolRow>, managed_only: ManagedOnly, instruction_files: Vec<InstructionFile>, templates: Vec<TemplateRow>, links: Vec<TemplateLink>
+        ; project: ProjectId, problem: Line, templates_problem: Line
+    }
+    /// The project's own `AGENTS.md` or `CLAUDE.md`. `path`: where it is, or would be if it isn't there yet. `why_not`: this
+    /// client can't open or make it.
+    pub struct InstructionFile { name: Line, there: bool ; path: FileArg, why_not: Line }
 
     /// `roles`: what subagents and the others used, on every account.
     pub struct UsageView { rows: Vec<UsageRow>, roles: Vec<RoleUsage> }

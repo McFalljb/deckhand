@@ -1741,6 +1741,11 @@ export type InstallAction = "install" | "update" | "dismiss";
  */
 export type InstallOffer = { command: Line, update: boolean, runs_here: boolean, };
 /**
+ * The project's own `AGENTS.md` or `CLAUDE.md`. `path`: where it is, or would be if it isn't there yet. `why_not`: this
+ * client can't open or make it.
+ */
+export type InstructionFile = { name: Line, there: boolean, path?: FileArg, why_not?: Line, };
+/**
  * There is no `hash` if the file isn't there. `path`: only at this machine.
  */
 export type InstructionLayer = { kind: LayerKind, delivery: Delivery, bytes: Count, path?: HostPath, hash?: Sha256, reason?: Line, };
@@ -3090,9 +3095,11 @@ export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_re
 export type ToolStep = { step: Line, outcome: Line, };
 export type ToolsReply = { tools: Array<ToolRow>, managed_only: ManagedOnly, trace?: Array<ToolElsewhere>, compare?: Array<ToolElsewhere>, };
 /**
- * `templates_problem`: why they can't be read.
+ * `tools`, `managed_only`, `instruction_files`: as they are in `project`, that of the session this client looks at, or
+ * without one the default. How a tool is in every project, `library.tools` says. `problem`: why the tools can't be read,
+ * and `templates_problem` the same of the templates.
  */
-export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, templates: Array<TemplateRow>, links: Array<TemplateLink>, project?: ProjectId, templates_problem?: Line, };
+export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, managed_only: ManagedOnly, instruction_files: Array<InstructionFile>, templates: Array<TemplateRow>, links: Array<TemplateLink>, project?: ProjectId, problem?: Line, templates_problem?: Line, };
 export type TrashId = `trash_${number}` | `trash_${number}@${string}`;
 export type TrashedFile = { trash: TrashId, path: FileArg, };
 export type TurnBeganFact = { prompt?: Line, };

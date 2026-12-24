@@ -292,6 +292,11 @@ declare module "deckhand" {
    * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
    */
   export type InstallOffer = { command: Line, update: boolean, runs_here: boolean, };
+  /**
+   * The project's own `AGENTS.md` or `CLAUDE.md`. `path`: where it is, or would be if it isn't there yet. `why_not`: this
+   * client can't open or make it.
+   */
+  export type InstructionFile = { name: Line, there: boolean, path?: FileArg, why_not?: Line, };
   export type JobAccess = "read" | "workspace" | "full";
   export type JobEnd = "finished" | "needs_user" | "failed";
   export type JobFinished = { job: JobId, name: Line, run: RunRow, };
@@ -355,6 +360,7 @@ declare module "deckhand" {
   export type MailId = `mail_${number}` | `mail_${number}@${string}`;
   export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
   export type MailState = "queued" | "awaiting_approval" | "delivered" | "read" | "answered" | "expired" | "cancelled" | "dropped";
+  export type ManagedOnly = { everywhere: boolean, here: Inherited, on: boolean, };
   export type ManifestAction = { id: Line, title: Line, subtitle?: Line, shortcut?: Line, };
   /**
    * Which events its worker hears. Without any: every one it may read.
@@ -780,9 +786,11 @@ declare module "deckhand" {
   export type ToolState = "configured" | "loaded" | "pending_reload" | "restart_required" | "managed_elsewhere" | "unavailable" | "not_known";
   export type ToolStep = { step: Line, outcome: Line, };
   /**
-   * `templates_problem`: why they can't be read.
+   * `tools`, `managed_only`, `instruction_files`: as they are in `project`, that of the session this client looks at, or
+   * without one the default. How a tool is in every project, `library.tools` says. `problem`: why the tools can't be read,
+   * and `templates_problem` the same of the templates.
    */
-  export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, templates: Array<TemplateRow>, links: Array<TemplateLink>, project?: ProjectId, templates_problem?: Line, };
+  export type ToolsView = { harnesses: Array<HarnessRow>, tools: Array<ToolRow>, managed_only: ManagedOnly, instruction_files: Array<InstructionFile>, templates: Array<TemplateRow>, links: Array<TemplateLink>, project?: ProjectId, problem?: Line, templates_problem?: Line, };
   export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
   export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
   export type Typed = unknown;

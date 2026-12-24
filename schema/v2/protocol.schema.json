@@ -25093,6 +25093,42 @@
       ],
       "type": "object"
     },
+    "InstructionFile": {
+      "description": "The project's own `AGENTS.md` or `CLAUDE.md`. `path`: where it is, or would be if it isn't there yet. `why_not`: this\nclient can't open or make it.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Line"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileArg"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "there": {
+          "type": "boolean"
+        },
+        "why_not": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "there"
+      ],
+      "type": "object"
+    },
     "InstructionLayer": {
       "description": "There is no `hash` if the file isn't there. `path`: only at this machine.",
       "properties": {
@@ -46402,11 +46438,17 @@
       "type": "object"
     },
     "ToolsView": {
-      "description": "`templates_problem`: why they can't be read.",
+      "description": "`tools`, `managed_only`, `instruction_files`: as they are in `project`, that of the session this client looks at, or\nwithout one the default. How a tool is in every project, `library.tools` says. `problem`: why the tools can't be read,\nand `templates_problem` the same of the templates.",
       "properties": {
         "harnesses": {
           "items": {
             "$ref": "#/$defs/HarnessRow"
+          },
+          "type": "array"
+        },
+        "instruction_files": {
+          "items": {
+            "$ref": "#/$defs/InstructionFile"
           },
           "type": "array"
         },
@@ -46415,6 +46457,19 @@
             "$ref": "#/$defs/TemplateLink"
           },
           "type": "array"
+        },
+        "managed_only": {
+          "$ref": "#/$defs/ManagedOnly"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "project": {
           "anyOf": [
@@ -46452,6 +46507,8 @@
       "required": [
         "harnesses",
         "tools",
+        "managed_only",
+        "instruction_files",
         "templates",
         "links"
       ],

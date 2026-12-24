@@ -523,9 +523,10 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
     read.map_err(|(code, message)| {
         let [kind, id] = json::words(bytes, [&["type"], &["id"]]);
         let waits = match (id.as_str().and_then(|id| id.parse().ok()), kind.as_str()) {
+            // (one who says hello waits for a welcome, whatever else it says, and there is only one on a link)
+            (_, Some("hello")) => Waits::Somebody,
             (Some(request), _) => Waits::Request(request),
-            // (one who says hello waits for a welcome, and there is only one on a link)
-            (None, Some(kind)) if HINTS.contains(&kind) || !ClientMessage::KINDS.contains(&kind) && kind != "hello" => Waits::Nobody,
+            (None, Some(kind)) if HINTS.contains(&kind) || !ClientMessage::KINDS.contains(&kind) => Waits::Nobody,
             (None, _) => Waits::Somebody,
         };
         BadMessage { refusal: Refusal::new(code, message), waits }

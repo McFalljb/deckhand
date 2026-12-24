@@ -30018,10 +30018,66 @@
       "type": "object"
     },
     "Notify": {
-      "description": "A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the\nsystem. Otherwise only its sound is played.",
+      "description": "A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the\nsystem, `in_front` also while Deckhand is in front. Otherwise only its sound is played. A click leads to the tab, the\nsession or the job. `ask`, or `item` of `agent` with its `rev`: the only question that is open there, if it takes a\ntext, so that the user can reply in the notification itself (`ask.answer`, `action_item.answer`). A plugin's\nnotice never has one.",
       "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "body": {
           "$ref": "#/$defs/Line"
+        },
+        "in_front": {
+          "type": "boolean"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/NoticeKind"
+        },
+        "rev": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "session": {
           "anyOf": [
@@ -30054,9 +30110,11 @@
         }
       },
       "required": [
+        "kind",
         "title",
         "body",
         "shown",
+        "in_front",
         "sound"
       ],
       "type": "object"
@@ -43494,7 +43552,28 @@
       "type": "object"
     },
     "ShowSetup": {
+      "description": "`main_folder`: what it offers as the main folder while there is none. `found`: where Deckhand read of it. No view has\nthem, since they come from the user's own instructions for agents.",
       "properties": {
+        "found": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "main_folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "open": {
           "type": "boolean"
         }

@@ -2135,9 +2135,12 @@ export type NotificationSettings = { finished?: NotifyBy, waiting?: NotifyBy, er
 export type NotificationsView = { unread: Count, rows: Array<NoticeRow>, };
 /**
  * A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the
- * system. Otherwise only its sound is played.
+ * system, `in_front` also while Deckhand is in front. Otherwise only its sound is played. A click leads to the tab, the
+ * session or the job. `ask`, or `item` of `agent` with its `rev`: the only question that is open there, if it takes a
+ * text, so that the user can reply in the notification itself (`ask.answer`, `action_item.answer`). A plugin's
+ * notice never has one.
  */
-export type Notify = { title: Line, body: Line, shown: boolean, sound: NoticeSound, session?: SessionId, tab?: TabId, };
+export type Notify = { kind: NoticeKind, title: Line, body: Line, shown: boolean, in_front: boolean, sound: NoticeSound, session?: SessionId, tab?: TabId, job?: JobId, agent?: AgentId, ask?: AskId, item?: Line, rev?: Count, };
 /**
  * How one kind of notice reaches the user. `sound`: while Deckhand isn't in front, and with `system` as `always`
  * also when it is. (Of a job that finished only the bell tells: the rest is up to the job's own `notify`.)
@@ -2827,7 +2830,11 @@ export type ShellTab = { state: ShellState, folder?: FileArg, program?: Line, ex
  * The form for a job, filled in.
  */
 export type ShowJobForm = { open: boolean, job?: JobId, text?: Text, };
-export type ShowSetup = { open: boolean, };
+/**
+ * `main_folder`: what it offers as the main folder while there is none. `found`: where Deckhand read of it. No view has
+ * them, since they come from the user's own instructions for agents.
+ */
+export type ShowSetup = { open: boolean, main_folder?: HostPath, found?: Line, };
 export type SidebarFilter = { text: Line, running: boolean, waiting: boolean, pinned: boolean, show_hidden: boolean, };
 export type SidebarSection = "open" | "projects" | "sessions" | "chats" | "this_mac";
 export type SidebarView = "projects" | "attention";

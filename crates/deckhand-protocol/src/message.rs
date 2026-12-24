@@ -275,11 +275,16 @@ wire! {
     pub struct RevealPath { path: HostPath }
     pub struct GoTo { tab: TabId ; line: u32, column: u32, anchor: Line }
     /// A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the
-    /// system. Otherwise only its sound is played.
-    pub struct Notify { title: Line, body: Line, shown: bool, sound: NoticeSound ; session: SessionId, tab: TabId }
+    /// system, `in_front` also while Deckhand is in front. Otherwise only its sound is played. A click leads to the tab, the
+    /// session or the job. `ask`, or `item` of `agent` with its `rev`: the only question that is open there, if it takes a
+    /// text, so that the user can reply in the notification itself (`ask.answer`, `action_item.answer`). A plugin's
+    /// notice never has one.
+    pub struct Notify { kind: NoticeKind, title: Line, body: Line, shown: bool, in_front: bool, sound: NoticeSound ; session: SessionId, tab: TabId, job: JobId, agent: AgentId, ask: AskId, item: Line, rev: Count }
     /// Deckhand's own commands changed something in these folders: look again now.
     pub struct LookAgain { paths: Vec<HostPath> }
-    pub struct ShowSetup { open: bool }
+    /// `main_folder`: what it offers as the main folder while there is none. `found`: where Deckhand read of it. No view has
+    /// them, since they come from the user's own instructions for agents.
+    pub struct ShowSetup { open: bool ; main_folder: HostPath, found: Line }
     /// The form for a job, filled in.
     pub struct ShowJobForm { open: bool ; job: JobId, text: Text }
     /// The core ends on purpose. The window ends, too, and doesn't try again.

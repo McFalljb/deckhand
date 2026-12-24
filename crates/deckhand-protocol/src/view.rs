@@ -965,6 +965,7 @@ mod tests {
     fn an_account_s_folder_stays_here() {
         let told = |reader: &Caller| AccountFolder::told_to(reader, HostPath::new("/home/ada/.claude-work").unwrap()).is_some();
         assert!(told(&Caller::UserHere {}));
+        let _the_row_has_that_type: fn(AccountRow) -> Option<AccountFolder> = |row| row.folder;
         let mut others = BTreeMap::new();
         for byte in 0..=255u8 {
             for next in 0..=9 {

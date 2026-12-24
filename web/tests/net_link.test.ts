@@ -7,7 +7,7 @@ import { Core } from "../src/net/core.ts";
 import type { CoreMessage, DocOpen, TerminalAttached, Views } from "../src/net/protocol.ts";
 import type { Channel } from "../src/net/streams.ts";
 import type { Payload } from "../src/net/streams.ts";
-import { connected, refuse, ScriptedCore } from "./core.ts";
+import { connected, large, LATER, refuse, ScriptedCore } from "./core.ts";
 
 const docs = (...titles: string[]) => ({ docs: Object.fromEntries(titles.map((title, n) => [`doc_${n + 1}`, { doc: `doc_${n + 1}`, title }])) }) as unknown as Views;
 const OPEN = { target: { path: "/a" } } as unknown as DocOpen;
@@ -20,7 +20,7 @@ const text = (payload: Payload) => (payload.end === "whole" ? new TextDecoder().
 test("the page says hello as this browser, shows the views, and follows what moves", async () => {
   const { core, page } = await connected({ views: docs("one") });
   const [hello] = core.hellos;
-  assert.deepEqual([hello.client, hello.resume!.received], [{ kind: "browser", key: "1".repeat(64) }, 0]);
+  assert.deepEqual([hello.client, hello.run!.received], [{ kind: "browser", key: "1".repeat(64) }, 0]);
   assert.equal(page.shown.getState().welcome!.core.name, "Studio");
   assert.deepEqual(views(page), docs("one"));
   core.show(docs("one", "two"));
@@ -224,6 +224,22 @@ test("a browser that lost its cookie is told so, and a core that doesn't answer 
   assert.notEqual(browser.stored, null, "the key wasn't refused");
 });
 
+test("each word that a core ends a link with is followed", async () => {
+  for (const [code, state, dials] of [
+    ["switched_off", "stopped", false], ["not_deckhand", "stopped", false], ["bad_message", "stopped", false], ["hello_first", "stopped", false],
+    ["unknown_token", "unpaired", false], ["not_accepting", "unpaired", false],
+    ["already_exists", "live", true], ["queue_full", "live", true], ["too_many_links", "live", true], ["timeout", "live", true], ["of_a_later_build", "live", true],
+  ] as const) {
+    const { core, browser, page } = await connected();
+    core.endLinks(refuse(code as never).refusal);
+    await core.clock.pass(20_000);
+    assert.deepEqual([is(page), browser.wires.length > 1], [state, dials], code);
+    const [first, second] = core.hellos.map((hello) => hello.run!.id);
+    if (dials) assert.equal(first !== second, code === "already_exists", `${code}: only a run that is somebody else's gets another`);
+    core.check();
+  }
+});
+
 test("a late `whoami` of an old try changes nothing on the new link", async () => {
   const { core, browser, page } = await connected();
   let say: (who: { paired: boolean }) => void = () => {};
@@ -360,7 +376,7 @@ test("a link that goes in the middle of a large view leaves nothing of it", asyn
 test("a document's text is taken in at once, though its answer still waits for its view", async () => {
   const { core, page } = await connected({ views: docs("one") });
   const long = "ä\r\n".repeat(60_000);
-  core.on("doc.open", (_, { large }) => ({ ...DOC, text: large(long) }));
+  core.on("doc.open", () => ({ ...DOC, text: large(long) }));
   core.roomForViews(false);
   let got: Payload | undefined, over = false;
   const run = page.run("doc.open", OPEN).then(async (ended) => {
@@ -377,9 +393,25 @@ test("a document's text is taken in at once, though its answer still waits for i
   core.check();
 });
 
+test("what comes with a new answer is taken in on a new link too, before its first whole view", async () => {
+  const { core, browser, page } = await connected({ views: docs("one") });
+  core.on("doc.open", () => LATER);
+  const run = page.run("doc.open", OPEN);
+  await core.clock.pass(5);
+  browser.cut();
+  while (core.hellos.length < 2) await core.clock.pass(1);
+  assert.notEqual(is(page), "live");
+  core.finish(core.running("doc.open"), { ...DOC, text: large("the text") });
+  await core.clock.pass(50);
+  const ended = await run;
+  assert.ok(ended.end === "ok");
+  assert.equal(text(await page.payload(ended.reply.text)), "the text");
+  core.check();
+});
+
 test("a text whose link went is lost, and says so", async () => {
   const { core, browser, page } = await connected();
-  core.on("doc.open", (_, { large }) => ({ ...DOC, text: large("x".repeat(300_000)) }));
+  core.on("doc.open", () => ({ ...DOC, text: large("x".repeat(300_000)) }));
   const run = page.run("doc.open", OPEN);
   await core.clock.pass(4);
   browser.cut();

@@ -5,7 +5,7 @@
 // (`request.outcome`). Only what it says never ran is sent again, under the same id, so nothing is ever done twice. What
 // nobody can tell is `unknown`, and stays that.
 
-import type { AskId, Command, CommandName, Commands, ErrorCode, Final, Finished, Refusal, RequestId, RequestOutcomeReply, ResultMessage, Resume, ViewRev, Views, Welcome } from "./protocol.ts";
+import type { AskId, ClientRun, Command, CommandName, Commands, ErrorCode, Final, Finished, Refusal, RequestId, RequestOutcomeReply, ResultMessage, ViewRev, Views, Welcome } from "./protocol.ts";
 
 /** Why a command did nothing, though the core refused nothing: there was no link with the views, the core doesn't take it
  *  from this browser, it is too large for a message, the link it was only for went, or what it was about has changed. */
@@ -42,7 +42,7 @@ export interface Around {
   /** `null`: it is larger than the core takes. */
   encode(message: object): Uint8Array | null;
   covers(needed: ViewRev): boolean;
-  /** An answer came, on the link that brings what it announces. It may still have to wait for its view. */
+  /** A new answer came, and what it announces comes over this link. It may still have to wait for its view. */
   answered(command: CommandName, reply: unknown): void;
   /** The table is another one now. */
   moved(): void;
@@ -80,6 +80,8 @@ export class Requests {
   private have = 0;
   /** The serial that the core was told. */
   private told = 0;
+  /** Up to this serial the answers come again on this link, and their streams don't. */
+  private again = 0;
   private readonly around: Around;
 
   constructor(around: Around) {
@@ -142,8 +144,8 @@ export class Requests {
   // ---- links
 
   /** For the hello. Not always the last answer that is here: see `acknowledge`. */
-  resume(): Resume {
-    return { run: this.run, received: this.told };
+  inHello(): ClientRun {
+    return { id: this.run, received: this.told };
   }
   lost(): void {
     this.sent = 0;
@@ -155,9 +157,12 @@ export class Requests {
   /** What the core had answered comes again right after this. */
   welcome(welcome: Welcome): void {
     this.epoch = welcome.store_epoch;
-    if (welcome.answers_from === undefined) this.beginAnew(welcome);
-    // (those between ours and a later one are gone: it is asked what became of their requests)
-    else this.have = Math.max(this.have, welcome.answers_from);
+    const { again } = welcome;
+    // Without `again` the core has nothing of this run, and counts from 1. (Those between ours and a later `after` are
+    // gone: it is asked what became of their requests.)
+    if (again) this.have = Math.max(this.have, again.after);
+    else this.have = this.told = 0;
+    this.again = again?.up_to ?? 0;
     for (const it of this.table.values()) {
       if (!it.doubt) continue;
       const question = this.nextId();
@@ -165,19 +170,14 @@ export class Requests {
       this.tell({ type: "command", id: question, command: { type: "request.outcome", request: it.id } });
     }
   }
-  /** The core has nothing of this page any more. It counts its answers from 1, and its views too: so an answer that is
-   *  here waits for the first of those, and not for a number that may never come again. */
-  private beginAnew(welcome: Welcome): void {
-    this.have = this.told = 0;
-    for (const it of this.table.values()) if (it.answer) it.answer = { ...it.answer, needs: { epoch: welcome.core.epoch, rev: 1 } };
-  }
-  /** The pairing ended, or the page does. No view comes any more, and nobody can be asked. An answer that is here is still
-   *  the truth, so it is given out as it is. Of the others nobody knows. */
+  /** This run of the page is over: the pairing ended, the page does, or the run is somebody else's. Nobody can be asked any
+   *  more, and an answer that is here may never get its view. It is still the truth, so it is given out as it is. Of the
+   *  others nobody knows. */
   giveUp(): void {
     const all = [...this.table.values()];
     this.table = new Map();
     this.run = this.around.newRun();
-    this.last = this.have = this.told = 0;
+    this.last = this.have = this.told = this.again = 0;
     if (all.length) this.around.moved();
     for (const it of all) it.end(it.answer?.ended ?? { end: "unknown" });
   }
@@ -200,7 +200,7 @@ export class Requests {
   }
   private said(it: Asked, message: ResultMessage | Finished, final: Final | null): void {
     if (it.answer) return;
-    if (final?.end === "ok") this.around.answered(it.command, final.reply);
+    if (final?.end === "ok" && message.serial > this.again) this.around.answered(it.command, final.reply);
     if (final) return this.answer(it, endedBy(final), message.needs);
     if ("result" in message && message.result.state === "needs_confirmation") it.ask = message.result.ask;
     this.has(it);

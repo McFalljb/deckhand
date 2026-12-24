@@ -17,7 +17,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Core } from "../src/net/core.ts";
 import { readFrame, textOf, writeFrame, writeMessage, type StreamFrame } from "../src/net/frames.ts";
-import { CHUNK_BYTES_MAX, type AskId, type AskRow, type ClientMessage, type Command, type CommandName, type Commands, type CoreMessage, type ErrorCode, type Final, type Hello, type Refusal, type RequestId, type Said, type Streamed, type ViewName, type ViewRev, type Views, type ViewsDelta } from "../src/net/protocol.ts";
+import { CHUNK_BYTES_MAX, type Again, type AskId, type AskRow, type ClientMessage, type Command, type CommandName, type Commands, type CoreMessage, type ErrorCode, type Final, type Hello, type Refusal, type RequestId, type Said, type Streamed, type ViewName, type ViewRev, type Views, type ViewsDelta } from "../src/net/protocol.ts";
 import { SHAPES, VIEW_NAMES, type Shape } from "../src/net/replica.ts";
 import type { OnSocket, Socket, World } from "../src/net/world.ts";
 
@@ -36,8 +36,14 @@ export class No {
   }
 }
 export const refuse = (code: ErrorCode, message = `It is ${code}.`): No => new No({ code, message });
-/** `large`: something that goes after the answer in pieces. */
-export type Does<C extends CommandName> = (args: Commands[C]["arguments"], it: { id: RequestId; large(bytes: Uint8Array | string): Streamed }) => Commands[C]["reply"] | No | typeof LATER;
+/** For a field of a reply that is too large for it: these bytes go after the answer, in pieces. */
+export function large(bytes: Uint8Array | string): Streamed {
+  const marker: Streamed = { channel: 0, bytes: 0, hash: "" };
+  larges.set(marker, typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes);
+  return marker;
+}
+const larges = new WeakMap<object, Uint8Array>();
+export type Does<C extends CommandName> = (args: Commands[C]["arguments"]) => Commands[C]["reply"] | No | typeof LATER;
 
 const json = (value: unknown) => JSON.stringify(value);
 const copy = <T>(value: T): T => structuredClone(value);
@@ -98,7 +104,7 @@ class Judge {
     const message: ClientMessage | ({ type: "hello" } & Hello) = JSON.parse(textOf(frame.bytes));
     if (message.type === "hello") {
       this.expect(!link && message.client.kind === "browser", "a second hello, or not a browser's");
-      const { run, received } = message.resume!;
+      const { id: run, received } = message.run!;
       this.links.set(wire, { run, isIn: false, terminals: new Set() });
       return this.acknowledged(run, received, "a hello");
     }
@@ -129,8 +135,8 @@ class Judge {
     if (message.type === "welcome") {
       link.isIn = true;
       // (what is said to be gone needn't come; without this the core counts from 1 again)
-      const gone = message.answers_from ?? 0;
-      const before = message.answers_from === undefined ? [] : (this.answers.get(link.run) ?? []);
+      const gone = message.again?.after ?? 0;
+      const before = message.again ? (this.answers.get(link.run) ?? []) : [];
       this.answers.set(link.run, new Set([...before, ...Array.from({ length: gone }, (_, n) => n + 1)]));
     }
     if (message.type === "terminal.attached") link.terminals.add(message.channel);
@@ -309,7 +315,6 @@ interface Client {
   key: string;
   serial: number;
   kept: Kept[];
-  rev: number;
   end: End | null;
 }
 /** The core's end of a link. */
@@ -343,6 +348,8 @@ export class ScriptedCore {
   isDown = false;
   keys = new Set(["1".repeat(64)]);
   epoch = 7;
+  /** The last revision that anybody was given. */
+  private rev = 0;
   storeEpoch = 1;
   /** All that it did, in order. A command that was refused isn't here. */
   readonly did: { readonly id: RequestId; readonly command: Command }[] = [];
@@ -392,7 +399,7 @@ export class ScriptedCore {
       if (!end.shown || end.shown.waits !== room) continue;
       end.shown.waits = !room;
       if (room) this.whole(end, "full");
-      else end.shown.rev++;
+      else end.shown.rev = ++this.rev;
     }
   }
   /** The id of the command that isn't over, for `finish`. */
@@ -404,7 +411,7 @@ export class ScriptedCore {
   finish(id: RequestId, said: Commands[CommandName]["reply"] | No): void {
     const it = this.requests.get(id);
     assert.equal(it?.state, "running", `${id} isn't running`);
-    this.over(it!, said, []);
+    this.over(it!, said);
   }
   /** Says something by itself, to every page. */
   say(message: CoreMessage): void {
@@ -428,6 +435,7 @@ export class ScriptedCore {
   restart({ store = true, version = this.version }: { store?: boolean; version?: string } = {}): void {
     for (const browser of this.browsers) if (browser.wires.length) browser.wire.lose();
     this.epoch++;
+    this.rev = 0;
     this.version = version;
     this.views = { ...this.views, ...(this.views.confirmations ? { confirmations: {} } : {}) };
     for (const [id, it] of this.requests) {
@@ -464,7 +472,6 @@ export class ScriptedCore {
     const client = this.clientOf(end);
     if (client?.end !== end) return;
     client.end = null;
-    client.rev = Math.max(client.rev, end.shown?.rev ?? 0);
   }
   private clientOf(end: End): Client | undefined {
     return end.client === null ? undefined : this.clients.get(end.client);
@@ -486,21 +493,22 @@ export class ScriptedCore {
     if (!this.keys.has(key)) return this.endLink(end, refuse("not_accepting").refusal);
     if (this.refusesHello) return this.endLink(end, this.refusesHello);
     end.isIn = true;
-    const run = hello.resume!.run, client = this.clients.get(run);
+    const { id: run, received } = hello.run!, client = this.clients.get(run);
     const back = client?.key === key ? client : undefined;
-    let again: Kept[] = [], answers_from: number | undefined;
+    let kept: Kept[] = [], again: Again | undefined;
     if (back) {
       if (back.end) back.end.wire.lose(); // whoever comes later is the one that lives
       [end.client, back.end] = [run, end];
-      this.acknowledged(back, hello.resume!.received);
+      this.acknowledged(back, received);
       const first = back.kept.length ? back.kept[0].serial - 1 : back.serial;
-      answers_from = Math.min(Math.max(first, hello.resume!.received), back.serial);
-      again = back.kept.filter((it) => it.serial > answers_from!);
+      const after = Math.min(Math.max(first, received), back.serial);
+      again = { after, up_to: back.serial };
+      kept = back.kept.filter((it) => it.serial > after);
     }
     const core = { machine: "0123456789abcdef", name: "Studio", epoch: `${this.epoch}`, os: "macos", arch: "arm64", managed: true, ...(this.version === undefined ? {} : { version: this.version }) };
     const commands = BROWSERS_COMMANDS as CommandName[];
-    this.send(end, { type: "welcome", protocol: 2, core, store_epoch: this.storeEpoch.toString(16).padStart(16, "0"), caller: { kind: "user_in_browser", device: "dev_1" }, commands, ...(answers_from === undefined ? {} : { answers_from }) });
-    for (const it of again) this.sendKept(back!, it);
+    this.send(end, { type: "welcome", protocol: 2, core, store_epoch: this.storeEpoch.toString(16).padStart(16, "0"), caller: { kind: "user_in_browser", device: "dev_1" }, commands, ...(again && { again }) });
+    for (const it of kept) this.sendKept(back!, it);
   }
   private endLink(end: End, refusal: Refusal): void {
     this.send(end, { type: "refused", protocol: { speaks: 2, accepts: 2 }, refusal });
@@ -524,7 +532,7 @@ export class ScriptedCore {
       }
       case "view.subscribe": {
         const names = message.views.flatMap((it) => (it.kind === "view" ? [it.view] : []));
-        end.shown = { names, views: {}, rev: end.shown?.rev ?? this.clientOf(end)?.rev ?? 0, waits: false };
+        end.shown = { names, views: {}, rev: 0, waits: false };
         return this.whole(end, "full");
       }
       case "ping":
@@ -545,14 +553,15 @@ export class ScriptedCore {
     if (moved === null) return this.whole(end, as === "large" ? "large" : "full"); // a view came or went
     if (as !== "delta") return this.whole(end, as);
     if (!Object.keys(moved).length) return;
-    const after = shown.rev++;
+    const after = shown.rev;
+    shown.rev = ++this.rev;
     shown.views = views;
     this.send(end, { type: "view.delta", after, at: this.at(shown.rev), moved });
   }
   private whole(end: End, as: "full" | "large"): void {
     const shown = end.shown!;
     shown.views = this.seenBy(end);
-    const at = this.at(++shown.rev);
+    const at = this.at((shown.rev = ++this.rev));
     if (as === "full") return this.send(end, { type: "view.full", at, views: shown.views });
     const { of, frames } = this.cut(json(shown.views));
     this.send(end, { type: "view.large", at, views: of });
@@ -573,7 +582,7 @@ export class ScriptedCore {
     // (one link is of one run of a page, and nobody takes another's: such a request gets no answer)
     if (end.client === null) {
       if (this.clients.has(run)) return;
-      this.clients.set(run, { key: end.browser.stored ?? "", serial: 0, kept: [], rev: end.shown?.rev ?? 0, end });
+      this.clients.set(run, { key: end.browser.stored ?? "", serial: 0, kept: [], end });
       end.client = run;
     }
     if (end.client !== run) return;
@@ -588,6 +597,7 @@ export class ScriptedCore {
       const row = this.views.confirmations?.[command.ask], token = row?.asked.kind === "confirm" ? row.asked.token : undefined;
       if (!row) return this.say1(it.id, { state: "final", answer: no("already_answered") });
       if (command.type === "confirm.accept" && (token === undefined || token !== command.token)) return this.say1(it.id, { state: "final", answer: no("not_permitted") });
+      if (command.type === "confirm.cancel" && !(row.asked.kind === "confirm" && row.asked.may_cancel)) return this.say1(it.id, { state: "final", answer: no("user_only") });
       this.done(it);
       this.decided(command.ask, command.type === "confirm.accept");
       return this.say1(it.id, { state: "final", answer: ok({}) });
@@ -596,10 +606,10 @@ export class ScriptedCore {
     if (summary === undefined) return this.start(it, false);
     const ask: AskId = `ask_${++this.lastAsk}`, token = may === "ask" ? {} : { token: `token-${ask}` };
     this.requests.set(it.id, { ...it, state: "asks" });
-    const row: AskRow = { ask, by: { kind: "user_in_browser", device: "dev_1" }, at: this.clock.now, asked: { kind: "confirm", command: command.type, summary, ...token } };
+    const row: AskRow = { ask, by: { kind: "user_in_browser", device: "dev_1" }, at: this.clock.now, asked: { kind: "confirm", command: command.type, summary, may_cancel: true, ...token } };
     this.show({ confirmations: { ...this.views.confirmations, [ask]: row } });
     this.asks.set(ask, it.id);
-    this.say1(it.id, { state: "needs_confirmation", ask, summary, ...token });
+    this.say1(it.id, { state: "needs_confirmation", ask, summary, may_cancel: true, ...token });
   }
   private readonly asks = new Map<AskId, RequestId>();
   private decided(ask: AskId, yes: boolean): void {
@@ -609,28 +619,30 @@ export class ScriptedCore {
     const it = this.requests.get(this.asks.get(ask)!);
     if (it?.state !== "asks") return; // a row that the test put there
     if (yes) return this.start({ ...it, state: "running" }, true);
-    this.over(it, refuse("declined"), []);
+    this.over(it, refuse("declined"));
   }
   /** `wasSaid`: its `result` is out already, so the answer comes as `finished`. */
   private start(it: Request, wasSaid: boolean): void {
-    const streams: StreamFrame[] = [];
-    const large = (bytes: Uint8Array | string) => {
-      const { of, frames } = this.cut(bytes);
-      streams.push(...frames);
-      return of;
-    };
     this.requests.set(it.id, it);
     const { type, ...args } = it.command;
-    const said = this.does.get(type)?.(args as never, { id: it.id, large }) ?? {};
+    const said = this.does.get(type)?.(args as never) ?? {};
     if (!(said instanceof No)) this.done(it);
-    if (said !== LATER) return this.over(it, said as object, streams, !wasSaid);
+    if (said !== LATER) return this.over(it, said as object, !wasSaid);
     if (!wasSaid) this.say1(it.id, { state: "pending" });
   }
   private done({ id, command }: Request): void {
     this.judge.does(id);
     this.did.push({ id, command });
   }
-  private over(it: Request, said: object, streams: StreamFrame[], atOnce = false): void {
+  private over(it: Request, reply: object, atOnce = false): void {
+    const streams: StreamFrame[] = [];
+    const said = reply instanceof No ? reply : Object.fromEntries(Object.entries(reply).map(([field, value]) => {
+      const bytes = typeof value === "object" && value !== null ? larges.get(value) : undefined;
+      if (!bytes) return [field, value];
+      const { of, frames } = this.cut(bytes);
+      streams.push(...frames);
+      return [field, of];
+    }));
     const final: Final = said instanceof No ? { end: "refused", refusal: said.refusal } : ok(said);
     // (the real one keeps nothing of what did nothing)
     if (said instanceof No && atOnce) this.requests.delete(it.id);
@@ -644,7 +656,7 @@ export class ScriptedCore {
   private answer(id: RequestId, message: (serial: number, needs: ViewRev) => CoreMessage, streams: StreamFrame[]): void {
     const client = this.clients.get(id.split("_")[2]);
     if (!client) return;
-    const rev = client.end?.shown?.rev ?? (client.rev && client.rev + 1);
+    const rev = client.end?.shown?.rev ?? this.rev + 1;
     const it = { serial: ++client.serial, id, bytes: writeMessage(message(client.serial, this.at(rev))) };
     client.kept.push(it);
     if (!client.end) return;

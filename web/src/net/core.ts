@@ -77,8 +77,6 @@ export class Core {
   private awaiting = false;
   /** The one that comes in pieces now. */
   private large: ViewLarge | null = null;
-  /** No view came over this link yet. So an answer that comes can be one from before, whose streams went with their link. */
-  private isNew = true;
   private readonly payloads = new WeakMap<Streamed, Promise<Payload>>();
   private readonly listeners = new Map<string, Set<(message: never) => void>>();
   private readonly onLives = new Set<() => void>();
@@ -100,7 +98,8 @@ export class Core {
       moved: () => this.publish(this.shown.getState().views),
     });
     this.link = new Link(world, {
-      resume: () => this.requests.resume(),
+      run: () => this.requests.inHello(),
+      beginRun: () => this.requests.giveUp(),
       welcome: (welcome) => this.welcome(welcome),
       message: (message) => this.message(message),
       frame: (frame) => this.channels.frame(frame),
@@ -223,7 +222,6 @@ export class Core {
     const otherVersion = this.version.is !== version;
     if (otherVersion && !this.hasUnsent()) return this.reload();
     this.shown.setState({ welcome, otherVersion });
-    this.isNew = true;
     this.awaiting = false;
     this.askForAll();
     this.requests.welcome(welcome);
@@ -268,12 +266,13 @@ export class Core {
     for (const listener of [...(this.listeners.get(message.type) ?? [])]) listener(message as never);
   }
 
-  /** What an answer announces comes right behind it. So it is taken in at once, however long the answer waits for its view. */
+  /** What a new answer announces comes right behind it. So it is taken in at once, however long the answer waits for its
+   *  view. (What came over an earlier link went with it: `payload` says so.) */
   private expect(command: CommandName, reply: unknown): void {
     const large: { readonly [field: string]: number } | undefined = LARGE[command as WithLarge];
     for (const [field, max] of Object.entries(large ?? {})) {
       const of = (reply as { readonly [field: string]: Streamed | undefined })[field];
-      if (of && !this.isNew) this.payloads.set(of, new Promise((done) => this.channels.receive(of, max, done)));
+      if (of) this.payloads.set(of, new Promise((done) => this.channels.receive(of, max, done)));
     }
   }
 
@@ -297,7 +296,6 @@ export class Core {
   private whole(replica: Replica): void {
     this.awaiting = false;
     this.large = null;
-    this.isNew = false;
     this.show(replica);
     if (this.link.live()) for (const listener of [...this.onLives]) listener();
   }

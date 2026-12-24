@@ -8,7 +8,7 @@ import { asks, type Confirm } from "../src/net/asks.ts";
 import type { Core } from "../src/net/core.ts";
 import type { AskRow, CoreMessage, Views } from "../src/net/protocol.ts";
 import type { Ended } from "../src/net/requests.ts";
-import { connected, LATER, refuse } from "./core.ts";
+import { connected, large, LATER, refuse } from "./core.ts";
 
 const BACK = 1030; // the next dial is after 1 s
 /** What became of it, as a word, and how often. */
@@ -159,7 +159,7 @@ test("after a restart: what was done is known, what was running is unknown, and 
 
 test("one whose reply is too large to be kept is said to be done, without it", async () => {
   const { core, page } = await connected();
-  core.on("doc.open", (_, { large }) => ({ text: large("x") }) as never);
+  core.on("doc.open", () => ({ text: large("x") }) as never);
   const it = follow(page.run("doc.open", {} as never));
   await core.clock.pass(1);
   core.restart();
@@ -221,7 +221,7 @@ test("another pairing gets nothing of the last one's: what is open ends as unkno
   core.keys.add(browser.stored);
   await core.clock.pass(BACK);
   assert.deepEqual([it, core.did.length], [{ is: "unknown", times: 1 }, 0]);
-  assert.notEqual(core.hellos[0].resume!.run, core.hellos[1].resume!.run);
+  assert.notEqual(core.hellos[0].run!.id, core.hellos[1].run!.id);
   core.check();
 });
 
@@ -264,7 +264,7 @@ test("a page doesn't wait for ever on a link that looks healthy: a pong proves t
 
 // ---- approvals
 
-const row = (ask: string, at: number, token?: string): AskRow => ({ ask, by: { kind: "user_in_browser", device: "dev_1" }, at, asked: { kind: "confirm", command: "file.trash", summary: "Sure?", ...(token && { token }) } }) as AskRow;
+const row = (ask: string, at: number, token?: string, may_cancel = token !== undefined): AskRow => ({ ask, by: { kind: "user_in_browser", device: "dev_1" }, at, asked: { kind: "confirm", command: "file.trash", summary: "Sure?", may_cancel, ...(token && { token }) } }) as AskRow;
 
 test("a command that asks first waits for the user, and ends once with what became of it", async () => {
   const { core, page } = await connected({ views: { confirmations: {} } });
@@ -283,17 +283,18 @@ test("a command that asks first waits for the user, and ends once with what beca
 });
 
 test("the questions are shown oldest first, as the same objects, and each says what this browser can answer", async () => {
-  const confirmations = { ask_10: row("ask_10", 5, "a"), ask_9: row("ask_9", 5), ask_1: row("ask_1", 7, "b") } as Views["confirmations"];
+  const confirmations = { ask_10: row("ask_10", 5, "a"), ask_9: row("ask_9", 5), ask_1: row("ask_1", 7, undefined, true) } as Views["confirmations"];
   const { core, page } = await connected({ views: { confirmations } });
   const all = confirms(page);
   assert.deepEqual(all.map((it) => it.row.ask), ["ask_9", "ask_10", "ask_1"]);
   core.show({ docs: {} } as Views);
   await core.clock.pass(5);
   confirms(page).forEach((it, n) => assert.equal(it, all[n]));
-  assert.deepEqual(all.map((it) => it.may), ["nothing_here", "yes_or_no", "yes_or_no"]);
+  assert.deepEqual(all.map((it) => it.may), ["nothing_here", "yes_or_no", "only_no"]);
   assert.equal(await atOnce(page.decide(all[0], true)), "not_allowed");
   assert.equal(await atOnce(page.decide(all[0], false)), "not_allowed", "that one is answered at the machine");
-  const no = follow(page.decide(all[1], false));
+  assert.equal(await atOnce(page.decide(all[2], true)), "not_allowed", "of that one there is only a no");
+  const no = follow(page.decide(all[2], false));
   await core.clock.pass(5);
   assert.equal(no.is, "ok");
   core.check();
@@ -404,7 +405,7 @@ test("every command ends exactly once or is shown as unknown, and none is done t
   await fc.assert(fc.asyncProperty(fc.array(step, { minLength: 5, maxLength: 60, size: "max" }), async (steps) => {
     const { core, browser, page } = await connected({ views: { confirmations: {}, docs: {} } });
     core.on("agent.start", () => LATER);
-    core.on("doc.open", (_, { large }) => ({ text: large("x".repeat(70_000)) }) as never);
+    core.on("doc.open", () => ({ text: large("x".repeat(70_000)) }) as never);
     core.asksFirst("file.trash", "Sure?");
     const all: { it: ReturnType<typeof follow>; tag: string }[] = [];
     let n = 0;

@@ -2,7 +2,7 @@
 // is a link with a number of its own, and nothing that belongs to an older one is heard any more.
 
 import { readFrame, textOf, writeMessage, type StreamFrame } from "./frames.ts";
-import { PROTOCOL, type CoreMessage, type ErrorCode, type Refusal, type Resume, type Welcome } from "./protocol.ts";
+import { PROTOCOL, type CoreMessage, type ErrorCode, type ClientRun, type Refusal, type Welcome } from "./protocol.ts";
 import type { Socket, World } from "./world.ts";
 
 /** A link that was up for a while dials this soon once: most of what drops is a blip. */
@@ -17,13 +17,17 @@ export const IDLE_MS = 22_000;
 export const IDLE_ANSWER_MS = 3000;
 /** The same, when it is looked at again or the network is back. */
 export const WAKE_ANSWER_MS = 2500;
-/** Why a core ends a link, as its last message there. The pairing is gone: */
-const NOT_LET_IN: readonly ErrorCode[] = ["not_accepting", "unknown_token"];
-/** This page is of another build than the core: */
-const OTHER_BUILD: readonly ErrorCode[] = ["client_outdated", "core_outdated"];
-/** Web access was turned off. The pairing holds, and only the user tries again: */
-const SWITCHED_OFF: ErrorCode = "switched_off";
-// Whatever else it says, the page comes back by itself.
+/**
+ * What to do when the core ends a link, by the code in its last message (promise 6, `message.rs` in the protocol crate).
+ * `forget`: the pairing is gone. `reload`: this page is of another build. `stop`: the pairing holds, and only the user tries
+ * again. `new_run`: this run of the page is somebody else's, so it begins another. For all others it comes back by itself.
+ */
+const AFTER: { readonly [C in ErrorCode]?: "forget" | "reload" | "stop" | "new_run" } = {
+  not_accepting: "forget", unknown_token: "forget",
+  client_outdated: "reload", core_outdated: "reload",
+  switched_off: "stop", not_deckhand: "stop", bad_message: "stop", hello_first: "stop",
+  already_exists: "new_run",
+};
 
 /**
  * `no`: which link it is; it goes up with each dial. `is`: only while it is `live` are the views those of now, and only
@@ -38,7 +42,10 @@ export interface LinkState {
 }
 
 export interface LinkHooks {
-  resume(): Resume;
+  /** Which run of the page this is, for the hello. */
+  run(): ClientRun;
+  /** Another one: the core says that this one is somebody else's. */
+  beginRun(): void;
   welcome(welcome: Welcome): void;
   message(message: CoreMessage): void;
   frame(frame: StreamFrame): void;
@@ -164,7 +171,7 @@ export class Link {
     this.watch();
   }
   private hello(key: string): void {
-    this.socket!.send(writeMessage({ type: "hello", protocol: PROTOCOL, client: { kind: "browser", key }, resume: this.hooks.resume() }));
+    this.socket!.send(writeMessage({ type: "hello", protocol: PROTOCOL, client: { kind: "browser", key }, run: this.hooks.run() }));
   }
   private drop(): void {
     this.retryTimer();
@@ -225,10 +232,12 @@ export class Link {
     this.hooks.welcome(message);
   }
   private refused(refusal: Refusal): void {
-    if (NOT_LET_IN.includes(refusal.code)) this.notLetIn();
-    else if (OTHER_BUILD.includes(refusal.code)) this.hooks.otherBuild(refusal);
-    else if (refusal.code === SWITCHED_OFF) this.stop(refusal);
-    else this.retry(refusal.message, false);
+    const what = AFTER[refusal.code];
+    if (what === "forget") return this.notLetIn();
+    if (what === "reload") return this.hooks.otherBuild(refusal);
+    if (what === "stop") return this.stop(refusal);
+    if (what === "new_run") this.hooks.beginRun();
+    this.retry(refusal.message, false);
   }
 
   // ---- whether the other end is still there

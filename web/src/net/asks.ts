@@ -47,4 +47,4 @@ function shownAs(row: AskRow, link: Shown["link"]): AskShown {
   return now;
 }
 const isConfirm = (row: AskRow): row is ConfirmRow => row.asked.kind === "confirm";
-const mayAnswer = ({ asked }: ConfirmRow): May => (asked.token !== undefined ? "yes_or_no" : "nothing_here");
+const mayAnswer = ({ asked }: ConfirmRow): May => (asked.token !== undefined ? "yes_or_no" : asked.may_cancel ? "only_no" : "nothing_here");

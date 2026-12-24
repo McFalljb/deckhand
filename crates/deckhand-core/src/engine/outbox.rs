@@ -28,6 +28,7 @@ enum Waits {
     View(Vec<u8>, Option<Sending>),
     /// The next view goes here.
     Place,
+    Call(Vec<u8>),
 }
 
 /// What the writer of a link does next.
@@ -68,7 +69,12 @@ impl Outbox {
             .flatten()
             .collect();
         self.bytes = (0, self.bytes.0 + self.bytes.1);
-        self.send(Sending::Message(message))
+        if self.bytes.1 >= OUTBOX_BYTES_MAX {
+            return Sent::No;
+        }
+        self.bytes.1 += message.len();
+        self.waits.push_back(Waits::Call(message));
+        Sent::Yes
     }
     pub fn view(&mut self, message: Vec<u8>, beside: Option<Sending>) -> Sent {
         let bytes = view_bytes(&message, &beside);
@@ -93,6 +99,13 @@ impl Outbox {
     pub fn ends(&mut self) {
         self.waits.retain(|waits| !matches!(waits, Waits::Place));
     }
+    /// What may go between two pieces of a stream (`deckhand_protocol::stream`), so that nobody waits for all of it: the next
+    /// message, unless it is about what the stream may bring. That is a view, and what the core asks of the client.
+    pub fn take_between(&mut self) -> Option<Vec<u8>> {
+        let Some(Waits::Other(Sending::Message(message))) = self.waits.pop_front_if(|next| matches!(next, Waits::Other(Sending::Message(_)))) else { return None };
+        self.bytes.1 -= message.len();
+        Some(message)
+    }
     /// What it gives out is on its way: nothing takes its place any more.
     pub fn take(&mut self) -> Next {
         if let Some(Waits::Place) = self.waits.front() {
@@ -110,6 +123,10 @@ impl Outbox {
                     self.bytes.1 += beside.bytes();
                     self.waits.push_front(Waits::Other(beside));
                 }
+                Next::Send(Sending::Message(message))
+            }
+            Some(Waits::Call(message)) => {
+                self.bytes.1 -= message.len();
                 Next::Send(Sending::Message(message))
             }
             Some(Waits::Place) => unreachable!("looked at above"),
@@ -161,6 +178,20 @@ pub(super) mod tests {
         assert_eq!((outbox.view(b"whole".into(), None), outbox.call(b"another".into())), (Sent::Yes, Sent::Yes));
         let all_of_it = [message(&half), stream(b"beside"), message(b"call"), message(b"whole"), message(b"another")].map(Next::Send);
         assert_eq!((all(&mut outbox), outbox.bytes), (all_of_it.into(), (0, 0)));
+    }
+
+    /// An answer does, and neither a view, nor a call that is about one, nor whatever stands behind such a one.
+    #[test]
+    fn only_what_is_about_no_view_goes_between_the_pieces_of_a_stream() {
+        let mut outbox = Outbox::default();
+        assert_eq!((outbox.send(message(b"answer")), outbox.view(b"view".into(), None), outbox.send(message(b"another"))), (Sent::Yes, Sent::Yes, Sent::Yes));
+        assert_eq!((outbox.take_between(), outbox.take_between()), (Some(b"answer".into()), None));
+        assert_eq!((outbox.call(b"call".into()), outbox.send(stream(b"beside")), outbox.send(message(b"last"))), (Sent::Yes, Sent::Yes, Sent::Yes));
+        assert_eq!(outbox.take(), Next::Send(message(b"view")));
+        assert_eq!((outbox.take_between(), outbox.take_between()), (Some(b"another".into()), None));
+        assert_eq!(outbox.take(), Next::Send(message(b"call")));
+        assert_eq!((outbox.take_between(), outbox.take()), (None, Next::Send(stream(b"beside"))));
+        assert_eq!((outbox.take_between(), outbox.take_between(), outbox.bytes), (Some(b"last".into()), None, (0, 0)));
     }
 
     #[test]

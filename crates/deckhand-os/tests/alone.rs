@@ -315,7 +315,12 @@ fn a_group_is_known_when_whoever_led_it_is_gone() {
     assert!(left(100), "it has the pipe still");
     assert_eq!(ends.signal(child, libc::SIGKILL, true).map(|sent| sent.is_ok()), Some(true));
     assert!(!left(2000), "it is gone");
-    assert!(ends.signal(child, libc::SIGKILL, true).unwrap().is_err(), "nobody is left");
+    // (until somebody has reaped it, it is in the group still)
+    let until = Instant::now() + Duration::from_secs(5);
+    while ends.signal(child, libc::SIGKILL, true).unwrap().is_ok() {
+        assert!(Instant::now() < until, "nobody is left");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     ends.unwatch(child);
     assert!(ends.signal(child, libc::SIGKILL, true).is_none());
 }

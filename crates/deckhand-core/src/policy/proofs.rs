@@ -9,6 +9,7 @@ use deckhand_protocol::{
     command::Command,
     error::ErrorCode,
     id::AgentId,
+    message::{ClientMessage, Request},
     policy::{Act, Bounds, Capability, Control, Decision, PolicyAct, PolicyCapability, PolicyControl, PolicyFollow, PolicyReach, PolicyScript, Preset, Reach, Starting},
     text::Line,
     view::ViewName,
@@ -22,7 +23,7 @@ use crate::{
         testing::{Heard::*, *},
         tokens::{Gets, Good, Token},
     },
-    probe::Rest,
+    probe::{Rest, a_script},
 };
 
 const TAB: AgentRole = AgentRole::TabAgent;
@@ -456,7 +457,7 @@ fn an_agent_from_elsewhere_follows_the_settings_here() {
 }
 
 /// The user takes something away while a command waits: for their yes, for a worker's place, for a worker, for the window, for a
-/// word, or for its part. From then on nothing more of it is done.
+/// word, or for its part. From then on nothing more of it is done, also if the core is killed first and the agent sends it again.
 #[test]
 fn a_change_holds_for_whatever_waits() {
     let less = || choose(Some(project(1)), PolicyChange::Control(PolicyControl { role: TAB, control: Control::OwnWork }));
@@ -470,7 +471,7 @@ fn a_change_holds_for_whatever_waits() {
         ("for a word", "wait; set a 1"),
         ("for a part that works", "do (look mine; set a 1); set a 1"),
     ] {
-        for restored in [false, true] {
+        for (restored, killed) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut desk = Desk::new();
             let mut window = desk.window();
             let mut client = desk.agent(1, Level::Free);
@@ -481,7 +482,7 @@ fn a_change_holds_for_whatever_waits() {
             if waits == "for a place" {
                 (0..4).for_each(|n| _ = desk.runs(&mut window, &format!("look other {n}")));
             }
-            desk.runs(&mut client, script);
+            let id = desk.runs(&mut client, script);
             let first = desk.answer(&mut client);
             assert!(matches!(first, Pending | Asks(..)), "{waits}: {first:?}");
             let call = desk.heard(&mut window).into_iter().find_map(|it| if let Called(call) = it { Some(call) } else { None });
@@ -495,6 +496,15 @@ fn a_change_holds_for_whatever_waits() {
             let ended = desk.heard(&mut client);
             assert_eq!(ended, if asks { vec![refused()] } else { vec![] }, "{waits}");
             assert_eq!(desk.question(&mut window), None, "{waits}");
+            if killed {
+                desk.restart(Ends::Killed);
+                [&mut window, &mut client].into_iter().for_each(|it| desk.comes_back(it));
+                desk.says(&client, &ClientMessage::Command(Request { id, command: a_script(script) }));
+                // (what was refused before stays refused)
+                let want = if restored && !asks { Pending } else { Refused(ErrorCode::NotPermitted) };
+                assert_eq!((desk.answer(&mut client), desk.model().probe.row("a")), (want, Some("0")), "{waits}, {restored}");
+                continue;
+            }
             match waits {
                 "for a place" => {
                     assert!(!desk.there.0.borrow().trail.iter().any(|it| it.contains("mine")));

@@ -17,9 +17,10 @@ import sys
 from pathlib import Path
 
 CORE = Path("crates/deckhand-core/src")
-# What the core may use of deckhand-files: it is data, or works only on what it is given. All else there reads, writes, locks
-# or starts git, and so may whatever is new.
-PURE = ["parsers", "transcript", "save::Saved", "save::Why"]
+# What the core may use of our other crates: it is data, or works only on what it is given. All else may read, write, lock,
+# connect or start something, and so may whatever is new.
+PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
+PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
 
 failed = False
 
@@ -143,7 +144,8 @@ lines = re.findall(r"(\w+)\s*:\s*(\w+)\s*\[([^\]]*)\]", table("domains"))
 domain_of_state = {state: domain for domain, state, _ in lines}
 line_of = {domain: [domain_of_state[state] for state in uses.split()] for domain, _, uses in lines}
 order = list(line_of)
-owner = {command: domain for domain, commands in re.findall(r"(\w+)\s*:([^;]*);", table("commands")) for command in commands.split()}
+commands = re.findall(r"(\w+)\s*:([^;]*);", table("commands"))
+owner = {command: domain for domain, its in commands for command in its.split()}
 assert line_of and owner, "the lists in tables.rs aren't written as this reads them"
 
 
@@ -151,7 +153,8 @@ def domain_in(path):
     """The domain whose thing this whole path names: `crate::docs::save`, `crate::model::News::Docs`."""
     if path[0] == "crate" and len(path) > 1 and path[1] in line_of:
         return path[1]
-    return next((domain_of_state.get(state) for at, news, state in zip(path, path[1:], path[2:]) if at in ("model", "tables") and news == "News"), None)
+    states = (state for at, news, state in zip(path, path[1:], path[2:]) if at in ("model", "tables") and news == "News")
+    return domain_of_state.get(next(states, None))
 
 
 # ---- a domain and its line
@@ -185,7 +188,8 @@ def check_line(domain, its):
     for other, where in uses.items():
         if order.index(other) > order.index(domain):
             fail("domains", where, f"`{domain}` uses `{other}`, which comes after it in `domains!` (tables.rs)",
-                 f"Neither can that be added to its line. Let `{other}` call `{domain}`, tell it beforehand, or hear its news: plan §3.1 has four rules for this.")
+                 f"It can't be added to the line, either: that would be a circle. Let `{other}` call `{domain}`, tell it beforehand, or hear "
+                 "its news. Plan §3.1 has four rules for this.")
         elif other not in line_of[domain]:
             fail("domains", where, f"`{domain}` uses `{other}`, which isn't on its line in `domains!` (tables.rs)",
                  "Add it to that line, which is seen in review, or do without.")
@@ -203,7 +207,8 @@ def check_line(domain, its):
 def check_door(domain, its):
     front = sources[(domain,)]
     for it in re.finditer(rf"{PUB}mod\s+(\w+)", front.code):
-        fail("door", front.at(it.start()), f"everybody can reach into the part `{it[1]}` of `{domain}`", f"Write `mod {it[1]};`, and say with `pub use` in mod.rs what others need of it.")
+        fail("door", front.at(it.start()), f"everybody can reach into the part `{it[1]}` of `{domain}`",
+             f"Write `mod {it[1]};`, and say with `pub use` in mod.rs what others need of it.")
     # The compiler keeps others out of a part, but not from the methods that it gives a type of mod.rs.
     types = set(re.findall(r"\b(?:struct|enum)\s+(\w+)", front.code))
     method = re.compile(r"\bpub\b\s*(?!\(\s*(?:super|self|in)\b)(?:\([^)]*\)\s*)?(?:(?:const|async|unsafe)\s+)*(?:fn|const)\s+(\w+)")
@@ -211,7 +216,8 @@ def check_door(domain, its):
         for block in re.finditer(r"\bimpl\b(?:\s*<[^{;]*?>)?\s+(?:\w+::)*(\w+)\s*(?:<[^{;]*>\s*)?\{", part.code):
             if part is not front and block[1] in types:
                 for it in method.finditer(part.code, block.end(), end_of(part.code, block.start())):
-                    fail("door", part.at(it.start()), f"a part of `{domain}` offers everybody `{block[1]}::{it[1]}`", "mod.rs says what others may use: write it there, or make this one `pub(super)`.")
+                    fail("door", part.at(it.start()), f"a part of `{domain}` offers everybody `{block[1]}::{it[1]}`",
+                         "mod.rs says what others may use: write it there, or make this one `pub(super)`.")
 
 
 def check_passed_on(source):
@@ -219,7 +225,8 @@ def check_passed_on(source):
         path = source.whole(path)
         other = domain_in(path)
         if other and other != source.home:
-            fail("passed-on", source.at(at), f"`{'::'.join(path)}` is offered here, and is `{other}`'s", f"Whoever needs it takes it from `{other}` itself, and has that on their line.")
+            fail("passed-on", source.at(at), f"`{'::'.join(path)}` is offered here, and is `{other}`'s",
+                 f"Whoever needs it takes it from `{other}` itself, and has that on their line.")
 
 
 # ---- where a handler stands, and what reaches the system
@@ -236,21 +243,20 @@ def check_handlers(source):
                  f"Move the handler into the folder of `{owner[command]}`, or the command to the line of the highest domain that it touches.")
 
 
-def reaches_out(path):
-    if path[0] == "deckhand_files":
-        its = "::".join([*path[1:], ""])
-        return not any(its.startswith(f"{pure}::") or f"{pure}::".startswith(its) for pure in PURE)
-    return path[:2] in (["deckhand_release", "CoreArchive"], ["deckhand_release", "*"])
+def is_pure(path):
+    path = f"{path}::"
+    return any(path.startswith(f"{pure}::") or f"{pure}::".startswith(path) for pure in PURE)
 
 
 def check_files(source):
     first = {}
     for at, path in source.paths:
-        first.setdefault(tuple(source.whole(path)), at)
+        first.setdefault("::".join(source.whole(path)), at)
     for path, at in first.items():
-        if reaches_out(list(path)):
-            fail("files", source.at(at), f"`{'::'.join(path)}` may reach files or programs, and the core has none of its own",
-                 "Let a `Work` ask its `Outside` for it (engine/io.rs). If it is data, or works only on what it is given, add it to PURE in scripts/check-rust-domains.py.")
+        if re.match(r"deckhand_\w+::", path) and not is_pure(path):
+            fail("files", source.at(at), f"`{path}` may reach files or programs, and the core has none of its own",
+                 "Let a `Work` ask its `Outside` for it (engine/io.rs). "
+                 "If it is data, or works only on what it is given, add it to PURE in scripts/check-rust-domains.py.")
 
 
 for domain in line_of:

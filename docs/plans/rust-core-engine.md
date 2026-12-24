@@ -147,7 +147,7 @@ The list, and the four rules for two that seem to need each other, are in plan Â
 3. **Parts are private:** `mod text;`, never `pub mod`. What others use stands in your `mod.rs`, or is named there: `pub use text::Text`. A method that a part gives to a type of `mod.rs` is `pub(super)`.
 4. **Nobody passes on what is another domain's,** with `pub use` or `pub type`. Whoever needs it takes it from there.
 5. **A handler, and its stub, is in the folder of the domain** that has the command in `commands!`.
-6. **Of `deckhand-files` only data, and what works on nothing but what it is given.** `PURE` in the script lists it; add what else is like that. For the rest a `Work` asks its `Outside`.
+6. **Of our other crates only data, and what works on nothing but what it is given.** `PURE` in the script lists it; add what else is like that. For the rest a `Work` asks its `Outside`. (Clippy says the same of the standard library.)
 7. **Tests may name anybody.** What is under `#[cfg(test)]` isn't looked at, and doesn't count as a use.
 
 ## 4. What lasts

@@ -159,6 +159,9 @@ pub struct Kid {
     pub read_out: bool,
 
     pub exit: Option<Exit>,
+    /// Something that it started is in its group still.
+    pub left: bool,
+    /// It was reaped.
     pub named: bool,
     pub closed: bool,
     /// Only `KILL` ends it, or not even that.
@@ -185,7 +188,7 @@ impl Kid {
     /// Its first process ends. `alone`: nothing it started still has its streams.
     pub fn exits(&mut self, exit: Exit, alone: bool) {
         assert!(self.runs());
-        self.exit = Some(exit);
+        (self.exit, self.left) = (Some(exit), !alone);
         if alone {
             (self.out_closed, self.err_closed) = (true, true);
         }
@@ -208,6 +211,8 @@ pub struct World {
     pub windows: BTreeSet<LinkId>,
     pub kids: BTreeMap<ChildKey, Kid>,
     pub lock: Option<Token>,
+    /// It was named as one that has ended, and is to be reaped next.
+    ends: Option<ChildKey>,
     /// The most that one read or write moves.
     pub piece: usize,
     pub previous_core: bool,
@@ -238,6 +243,7 @@ impl World {
             windows: BTreeSet::new(),
             kids: BTreeMap::new(),
             lock: None,
+            ends: None,
             piece: usize::MAX,
             previous_core: false,
             cores_start: true,
@@ -429,6 +435,7 @@ impl Children for World {
             own: None,
             read_out: false,
             exit: None,
+            left: false,
             named: false,
             closed: false,
             stubborn: false,
@@ -520,13 +527,20 @@ impl Children for World {
         kid.front
     }
     fn signal(&mut self, key: ChildKey, signal: u8, whom: Whom) -> bool {
+        let ends = self.ends == Some(key);
         let kid = self.kid(key);
         assert!(!kid.named, "a signal for a process that was reaped");
+        if ends {
+            assert_eq!((signal, whom, kid.kind), (KILL, Whom::Group, Kind::Stdio), "it has ended, and this is for what it left");
+            kid.left = false;
+            return true;
+        }
         if signal > 60 {
             return false;
         }
         kid.late |= kid.start.is_none() && kid.signals.is_empty();
         kid.signals.push((signal, whom));
+        kid.left &= (signal, whom) != (KILL, Whom::Group);
         if kid.exit.is_some() || kid.stuck || (kid.stubborn && signal != KILL) || !matches!(signal, 1 | 9 | 15) {
             return true;
         }
@@ -538,12 +552,19 @@ impl Children for World {
         }
         true
     }
-    fn ended(&mut self) -> Option<(ChildKey, Exit)> {
+    fn ended(&mut self) -> Option<ChildKey> {
         self.touch();
-        let (key, kid) = self.kids.iter_mut().find(|(_, k)| Self::can_be_reaped(k))?;
+        assert_eq!(self.ends, None, "the one before is reaped first");
+        let (key, kid) = self.kids.iter().find(|(_, k)| Self::can_be_reaped(k))?;
         assert!(matches!(kid.start, Some(Started::Running(_))));
+        self.ends = Some(*key);
+        self.ends
+    }
+    fn reap(&mut self, key: ChildKey) -> Exit {
+        assert_eq!(self.ends.take(), Some(key), "nobody else has ended");
+        let kid = self.kid(key);
         kid.named = true;
-        Some((*key, kid.exit.unwrap()))
+        kid.exit.unwrap()
     }
     fn close(&mut self, key: ChildKey) {
         let kid = self.kid(key);

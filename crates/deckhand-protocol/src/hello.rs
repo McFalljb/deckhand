@@ -75,9 +75,10 @@ wire! {
     /// it.
     pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; again: Again, door: AppDoor }
     /// The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
-    /// number twice: none.) If `after` is more than the client has, the ones between are gone: it asks what became of those
-    /// requests. What comes again names its streams, and they don't come a second time. Every answer after `up_to` is a new
-    /// one, and brings them. (All of it: `message`, 4.)
+    /// number twice: none.) The client takes `after` as its own, whatever it is. If it is more than the `received` of its
+    /// hello, the ones between are gone: it asks what became of those requests. If it is less, the core counts anew, and all
+    /// that comes now is new. What comes again names its streams, and they don't come a second time. Every answer after `up_to`
+    /// is a new one, and brings them. (All of it: `message`, 4.)
     #[derive(Copy)]
     pub struct Again { after: Count, up_to: Count }
     /// `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.

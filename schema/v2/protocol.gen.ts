@@ -795,9 +795,10 @@ export type AdoptionRow = { backup: AdoptionId, name: Line, kind: Line, at: Wall
 export type AdoptionsReply = { backups: Array<AdoptionRow>, };
 /**
  * The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
- * number twice: none.) If `after` is more than the client has, the ones between are gone: it asks what became of those
- * requests. What comes again names its streams, and they don't come a second time. Every answer after `up_to` is a new
- * one, and brings them. (All of it: `message`, 4.)
+ * number twice: none.) The client takes `after` as its own, whatever it is. If it is more than the `received` of its
+ * hello, the ones between are gone: it asks what became of those requests. If it is less, the core counts anew, and all
+ * that comes now is new. What comes again names its streams, and they don't come a second time. Every answer after `up_to`
+ * is a new one, and brings them. (All of it: `message`, 4.)
  */
 export type Again = { after: Count, up_to: Count, };
 export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
@@ -2019,7 +2020,11 @@ export type LibrarySupport = { kind: Line, can: Array<Line>, applies: Applies, m
  * `pinned`: the place keeps what the template is now. If not, it follows every later edit of it.
  */
 export type LibraryTemplateApply = { template: TemplateId, place: TemplatePlace, pinned: boolean, preview?: boolean, };
-export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, sync?: boolean, };
+/**
+ * Whatever follows it keeps what it has, until `library.template_sync`: that writes into projects, and takes another
+ * permission.
+ */
+export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, };
 export type LibraryTemplateSync = { template: TemplateId, preview?: boolean, };
 export type LibraryTemplateUnlink = { place: TemplatePlace, };
 /**
@@ -2575,9 +2580,10 @@ export type Point = { x: number, y: number, };
  */
 export type PointerReply = { page: PageAfter, at: Point, };
 /**
- * Everything the user set. What holds in a project: `within`.
+ * Everything the user set. What holds in a project: `within`. `unread`: where nobody can read what they chose. `everywhere`
+ * is `Policy::unread` then, and such a project isn't among `projects`.
  */
-export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, approvals: Array<StandingApproval>, next_approval: Count, };
+export type Policies = { everywhere: Policy, projects: Array<ProjectPolicy>, unread: Array<Place>, approvals: Array<StandingApproval>, next_approval: Count, };
 /**
  * A role that isn't there may nothing.
  */
@@ -2593,7 +2599,11 @@ export type PolicyControl = { role: AgentRole, control: Control, };
  * The project follows what holds everywhere again.
  */
 export type PolicyFollow = Record<symbol, never>;
-export type PolicyPreset = { preset: Level, };
+/**
+ * Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The
+ * level is one for the place, and stays. Without it: every role, the scripts and the level.
+ */
+export type PolicyPreset = { preset: Level, role?: AgentRole, };
 export type PolicyReach = { role: AgentRole, reach: Reach, };
 /**
  * Scripts belong to no project.
@@ -2601,13 +2611,15 @@ export type PolicyReach = { role: AgentRole, reach: Reach, };
 export type PolicyScript = { act: Act, decision: Decision, };
 export type PolicySet = { change: PolicyChange, place: Place, };
 /**
- * `name`: what to call `set.everywhere`.
+ * What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,
+ * and can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until
+ * they choose anew there, every agent asks before everything. `set`: each single choice.
  */
-export type PolicyView = { name: Preset, set: Policies, within: Array<PolicyWithin>, };
+export type PolicyView = { level: Level, names: { [key in AgentRole]?: Preset }, within: Array<PolicyWithin>, unread: Array<Place>, set?: OnlyHere<Policies>, };
 /**
  * What it comes to in a project that chose otherwise.
  */
-export type PolicyWithin = { project: ProjectId, name: Preset, policy: Policy, };
+export type PolicyWithin = { project: ProjectId, level: Level, names: { [key in AgentRole]?: Preset }, policy?: OnlyHere<Policy>, };
 export type Pong = { n: Count, };
 /**
  * `background`: it was asked to open behind, with ⌘. `pane`: where the link was dropped.
@@ -2619,7 +2631,7 @@ export type PopupReply = { tab?: TabId, };
  */
 export type PresentDetail = { text: Text, };
 /**
- * The name of a policy as it is now. `Custom` is what a level is called once something was changed.
+ * What to call what a role has now: `Custom`, once something of it was changed.
  */
 export type Preset = "strict" | "balanced" | "free" | "custom";
 /**
@@ -2720,10 +2732,10 @@ export type RecoverableRow = { path: FileArg, rev: Count, at: Wall, bytes: Count
 export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
 export type Rect = { x: number, y: number, w: number, h: number, };
 /**
- * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
- * can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
- * sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
- * is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
+ * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift can't be made without
+ * naming it, and no other can name one. Only somebody who may not hear more is told such a code by itself (`only_code`).
+ * Whoever reads one always gets the code and the sentence: a setting or a detail of a later build is left out. It is never
+ * large: a longer sentence or detail is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
  */
 export type Refusal = { code: ErrorCode, message: string, lift?: Lift, detail?: Detail, };
 /**
@@ -2783,8 +2795,10 @@ export type RolePolicy = { control: Control, reach: Reach, capabilities: { [key 
  * What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,
  * so they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where
  * it is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.
+ * `unread`: where nobody can read what the user chose. While that counts, this is the least, and only a new choice there
+ * makes it more.
  */
-export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, placed: Reach, own?: ProjectPolicy, };
+export type RoleRights = { role: AgentRole, level: Level, allows: RolePolicy, over_link: boolean, placed: Reach, own?: ProjectPolicy, unread?: Place, };
 export type RoleSum = { runs: Count, tokens: Count, usd: number, };
 /**
  * Without `role`: the agents that aren't subagents. `average_ms`: how long one run takes, if there was one.
@@ -3218,7 +3232,7 @@ export type TemplatePlace = { "chats": Yes } | { "project": ProjectId };
 /**
  * `links`: the places that follow it, or the one it is used in.
  */
-export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, synced?: ChangeId, links?: Array<TemplateLink>, };
+export type TemplateReply = { template: TemplateId, rev: number, change?: ChangeId, links?: Array<TemplateLink>, };
 /**
  * `rev` counts up with every edit. `model`: the harness's own without one.
  */

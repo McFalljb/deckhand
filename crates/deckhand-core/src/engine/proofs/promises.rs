@@ -8,10 +8,11 @@ use std::{
 
 use deckhand_protocol::{
     command::Replied,
+    error::{Detail, Liftable, PresentDetail},
     frame::Channel,
     hello::{Again, BrowserHello, Client as Kind, ClientRun, Hello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
-    id::ClientId,
-    message::{CallWhat, CopyText, FromCore, Ping, Received, ViewSubscribe, read_core},
+    id::{AgentId, ClientId},
+    message::{AgentRequest, CallWhat, CopyText, FromCore, Ping, Received, ViewSubscribe, read_core},
     plugin::PluginCapability,
     text::Text,
     version::OrNew,
@@ -20,9 +21,13 @@ use deckhand_protocol::{
 use proptest::prelude::*;
 
 use super::{
-    super::stand_in::{self, Out, Shows, StandIn, Then, Who},
+    super::{
+        life::At,
+        stand_in::{self, Out, Shows, StandIn, Then, Who},
+    },
     *,
 };
+use crate::policy;
 
 // ---- 1. a link is of one run
 
@@ -157,7 +162,7 @@ fn an_older_link_doesnt_get_the_run_when_the_newer_one_is_gone() {
 }
 /// After a start of the core a run goes on for the same caller, also with a new token. A plugin that was given less since isn't
 /// told what it couldn't ask for now, neither by asking what became of a request nor by sending it again: it hears that it was
-/// done. An agent that was resumed is told all.
+/// done, or refused with which code. An agent that was resumed is told all.
 #[test]
 fn a_reply_is_told_later_only_to_whoever_may_ask_for_it_now() {
     let package = Sha256([5; 32]);
@@ -165,29 +170,47 @@ fn a_reply_is_told_later_only_to_whoever_may_ask_for_it_now() {
     let agent = |token: &str| Who::Agent(AgentId::here(1), Level::Free, Secret::new(token));
     let shows = serde_json::json!({ "tabs": {} });
     let nothing = serde_json::json!({ "projects": [], "sessions": [], "tabs": [], "agents": [], "asks": [], "machines": [] });
-    let done = move |of: CommandName| Then::Done(stand_in::Done::read(of, nothing.clone(), BTreeMap::new()).unwrap());
-    let mut desks = Desks::of(move |_, _, it| stand_in::Does { shows: Shows::read(shows.as_object().unwrap()).unwrap(), then: done(it.name()) });
+    let done = Then::Done(stand_in::Done::read(CommandName::StateGet, nothing, BTreeMap::new()).unwrap());
+    // (with a word, a setting and a detail that say something of what was asked)
+    let lift = serde_json::from_str(r#"{"setting":{"kind":"switch","command":"web.set_access"},"also":[]}"#).unwrap();
+    let detail = Detail::Present(PresentDetail { text: Text::new("the taxes").unwrap() });
+    let refused = Then::Refused(Refusal::liftable(Liftable::NotPermitted, "Not while the taxes are open.", lift).with(detail));
+    let shows = Shows::read(shows.as_object().unwrap()).unwrap();
+    let mut desks = Desks::of(move |_, _, _| stand_in::Does { shows: shows.clone(), then: Then::Later { did: true } });
     let command: Command = serde_json::from_str(r#"{"type":"state.get"}"#).unwrap();
-    for (before, now, is_told) in [
+    let cases = [
         (plugin(&[PluginCapability::ReadState], "p"), plugin(&[PluginCapability::ReadState], "p"), true),
         (plugin(&[PluginCapability::ReadState], "p"), plugin(&[], "p"), false),
         (agent("a"), agent("b"), true),
-    ] {
-        let mut first = desks.comes(&before);
-        let said = desks.asks(&mut first, command.clone());
-        let Said::Final(Finally { answer: Final::Ok(_) }) = &said else { panic!("{said:?}") };
+    ];
+    for ((before, now, is_told), then) in cases.iter().flat_map(|case| [&done, &refused].map(|then| (case, then))) {
+        let mut first = desks.comes(before);
+        assert!(matches!(desks.asks(&mut first, command.clone()), Said::Pending(_)));
         let id = RequestId { epoch: first.welcome.store_epoch, client: first.run, seq: first.seq.into() };
+        desks.core.finish(id, &stand_in::Does { shows: Shows::default(), then: then.clone() }).unwrap();
         // (nobody but whoever has this very token goes on with the run, until the core is started anew)
         desks.core.restart(true, None);
         desks.core.out();
-        let mut again = desks.goes_on(&first, &now);
+        let mut again = desks.goes_on(&first, now);
         let Said::Final(Finally { answer }) = desks.asks(&mut again, RequestOutcome { request: id }.into()) else { panic!() };
-        let RequestOutcomeReply::Done(it) = answer.read::<RequestOutcome>().unwrap() else { panic!("{now:?}") };
-        assert_eq!(matches!(&*it.answer, Replied::StateGet(_)), is_told, "{:?} for {now:?}", it.answer);
-        let twice = desks.says(again.link, write(&ClientMessage::Command(Request { id, command: command.clone() })));
-        let [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] = &twice[..] else { panic!("{twice:?}") };
-        let code = if let Final::Refused(it) = answer { Some(it.refusal.code()) } else { None };
-        assert_eq!(code, (!is_told).then_some(ErrorCode::AlreadyDone), "{now:?}");
+        let outcome = answer.read::<RequestOutcome>().unwrap();
+        let mut twice = desks.says(again.link, write(&ClientMessage::Command(Request { id, command: command.clone() })));
+        let Some(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: twice }), .. })) = twice.pop() else { panic!("{twice:?}") };
+        match (then, outcome, twice) {
+            (Then::Done(_), RequestOutcomeReply::Done(it), twice) => {
+                assert_eq!(matches!(&*it.answer, Replied::StateGet(_)), *is_told, "{:?} for {now:?}", it.answer);
+                let code = if let Final::Refused(it) = twice { Some(it.refusal.code()) } else { None };
+                assert_eq!(code, (!is_told).then_some(ErrorCode::AlreadyDone), "{now:?}");
+            }
+            (Then::Refused(all), RequestOutcomeReply::Refused(it), Final::Refused(twice)) => {
+                for told in [it.refusal, twice.refusal] {
+                    let is_all = told == *all;
+                    let is_code = told.code() == all.code() && told.lift().is_none() && told.detail().is_none() && !told.message().contains("taxes");
+                    assert_eq!((is_all, is_code), (*is_told, !is_told), "{told:?} for {now:?}");
+                }
+            }
+            other => panic!("{other:?}"),
+        }
         desks.core.close(again.link, true).unwrap();
     }
 }
@@ -226,6 +249,7 @@ fn a_message_that_cant_be_read_costs_only_itself() {
             String::from_utf8(write_hello(&Hello { protocol: PROTOCOL, client: client.end().1, version: None, run: Some(ClientRun { id: ClientId(client.run), received: Count::default() }) }))
                 .unwrap(),
             r#"{"type":"hello"}"#.into(),
+            format!(r#"{{"type":"hello"{reused}}}"#),
             // Said as it should be, by whoever it isn't for.
             if client.welcome.caller.is_user() { "7".into() } else { r#"{"type":"terminal.attach","tab":"tab_1","formats":["vt"]}"#.into() },
         ];
@@ -256,35 +280,56 @@ fn a_message_that_cant_be_read_costs_only_itself() {
     }
 }
 
-/// Its first `result` is the one of the request. Another, about a message that only names it, would be taken for that.
+/// Its first `result` is the one of the request. Another, about a message that only names it, would be taken for that. That is
+/// so wherever the request is just then.
 #[test]
 fn what_cant_be_read_says_nothing_of_a_request_that_runs() {
     let mut desk = Desk::new();
+    let mut window = desk.window();
     let mut agent = desk.agent(1, Level::Free);
     let mut machine = desk.pairs(a_machine()).unwrap();
+    let rights = policy::rights_of(desk.model(), &AgentId::here(1)).unwrap().clone();
+    let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    let unreadable = [r#"{"type":"tab.close"}"#, r#"{"type":"set_pi_inline","on":false}"#, "7", &format!(r#"{{"type":"tab.close","tab":{deep}}}"#)];
+    let sent_as = |id: RequestId, command: &str| format!(r#"{{"type":"command","id":"{id}","command":{command}}}"#).into_bytes();
+    // (or it is another command, or somebody else's)
+    let others = |id: RequestId| {
+        let another = ClientMessage::Command(Request { id, command: RequestOutcome { request: id }.into() });
+        let an_agents = ClientMessage::AgentCommand(AgentRequest { id, agent: AgentId::here(1), rights: rights.clone(), command: a_script("x") });
+        [another, an_agents].map(|it| write(&it))
+    };
     for client in [&mut agent, &mut machine] {
-        let id = desk.runs(client, "look x; set a 1");
-        assert_eq!(desk.answer(client), Pending);
-        let notes = desk.there.0.borrow().notes.len();
-        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
-        let bad = [r#"{"type":"tab.close"}"#.into(), r#"{"type":"set_pi_inline","on":false}"#.into(), "7".into(), format!(r#"{{"type":"tab.close","tab":{deep}}}"#)];
-        for command in &bad {
-            desk.turn(Event::Said { link: client.link, bytes: format!(r#"{{"type":"command","id":"{id}","command":{command}}}"#).into() });
+        for (place, nth) in (0..3).flat_map(|place| (0..unreadable.len() + 2).map(move |nth| (place, nth))) {
+            desk.does(|cx| if place == 0 { cx.model.probe.unset("lost") } else { cx.model.probe.set("lost", "npm") });
+            let id = desk.runs(client, "look x; set a 1");
+            assert!(matches!((place, desk.answer(client)), (0, Pending) | (1 | 2, Asks(..))));
+            let mut yes = desk.question(&mut window).map(|(ask, _, token)| ConfirmAccept { ask, token });
+            if place == 2 {
+                // So the next turn begins with it.
+                life::backlog(&mut desk);
+                desk.asks(&mut window, yes.take().unwrap());
+            }
+            let is_at = match desk.core.life.request(id).at {
+                At::Waits(_) => 0,
+                At::Asks(_) => 1,
+                At::Next => 2,
+            };
+            assert_eq!(is_at, place);
+            let bytes = unreadable.iter().map(|it| sent_as(id, it)).chain(others(id)).nth(nth).unwrap();
+            let notes = desk.there.0.borrow().notes.len();
+            desk.turn(Event::Said { link: client.link, bytes });
+            assert_eq!(desk.heard(client), [], "{nth} at {place}");
+            assert!(desk.there.0.borrow().notes.len() > notes);
+            assert_eq!(outcome(&mut desk, client, id), "running");
+            if let Some(yes) = yes {
+                desk.asks(&mut window, yes);
+            }
+            desk.works("x");
+            assert_eq!(desk.answer(client), finished(Done));
+            // Once it is over, whoever waits for this one hears what is wrong with it.
+            desk.turn(Event::Said { link: client.link, bytes: sent_as(id, "7") });
+            assert_eq!(desk.answer(client), Refused(ErrorCode::BadMessage));
         }
-        // So is one that is another command, or somebody else's.
-        desk.says(client, &ClientMessage::Command(Request { id, command: RequestOutcome { request: id }.into() }));
-        if matches!(client.welcome.caller, Caller::UserElsewhere { .. }) {
-            let its = deckhand_protocol::message::AgentRequest { id, agent: AgentId::here(1), rights: rights(Level::Free, None), command: a_script("x") };
-            desk.says(client, &ClientMessage::AgentCommand(its));
-        }
-        assert_eq!(desk.hears(client), []);
-        assert!(desk.there.0.borrow().notes.len() > notes + bad.len());
-        assert_eq!(outcome(&mut desk, client, id), "running");
-        desk.works("x");
-        assert_eq!(desk.answer(client), finished(Done));
-        // Once it is over, whoever waits for this one hears what is wrong with it.
-        desk.turn(Event::Said { link: client.link, bytes: format!(r#"{{"type":"command","id":"{id}","command":7}}"#).into() });
-        assert_eq!(desk.answer(client), Refused(ErrorCode::BadMessage));
     }
 }
 
@@ -375,6 +420,8 @@ struct Talk {
     counted: Option<(u32, u32)>,
     /// What the welcome is to say.
     again: Option<Again>,
+    /// Since the last welcome that this client read, the core was started anew or has forgotten this run. So it counts anew.
+    is_anew: bool,
     /// How often each was begun.
     begun: Rc<RefCell<BTreeMap<RequestId, u32>>>,
 }
@@ -398,7 +445,7 @@ impl Talk {
         };
         let core = StandIn::new(None, None, Box::new(asks)).unwrap();
         let (link, epoch, stream, counted) = (None, None, None, None);
-        Self { core, link, begun, again: None, links: 0, epoch, on_its_way: VecDeque::new(), due: VecDeque::new(), sent: BTreeMap::new(), pings: 0, has: 0, up_to: 0, stream, counted }
+        Self { core, link, begun, again: None, is_anew: false, links: 0, epoch, on_its_way: VecDeque::new(), due: VecDeque::new(), sent: BTreeMap::new(), pings: 0, has: 0, up_to: 0, stream, counted }
     }
     /// With an image that says whose it is.
     fn done(id: RequestId) -> Then {
@@ -456,6 +503,7 @@ impl Talk {
             // (it is forgotten at once if there is nothing to come back for)
             let known = |of: &Self| of.waits().next().is_some() || of.sent.values().any(|it| it.is_kept);
             self.counted = self.counted.filter(|(counted, had)| had < counted || known(self));
+            self.is_anew |= self.counted.is_none();
         }
     }
     fn comes(&mut self) {
@@ -516,7 +564,7 @@ impl Talk {
             (Step::Restarts, _) => {
                 self.core.restart(true, None);
                 self.core.out();
-                (self.link, self.counted) = (None, None);
+                (self.link, self.counted, self.is_anew) = (None, None, true);
                 for it in self.sent.values_mut() {
                     // (what it hasn't been told by now it hears only if it asks once more)
                     if !it.is_over {
@@ -541,6 +589,9 @@ impl Talk {
             CoreMessage::Welcome(it) => {
                 self.epoch = Some(it.store_epoch);
                 assert_eq!(it.again, self.again);
+                let is_below = it.again.is_some_and(|again| small(again.after) < self.has);
+                assert!(!is_below || self.is_anew, "{:?}, and it has {}", it.again, self.has);
+                self.is_anew = false;
                 (self.has, self.up_to) = it.again.map_or((0, 0), |it| (small(it.after), small(it.up_to)));
             }
             CoreMessage::Pong(it) => assert_eq!(self.due.pop_front(), Some(Due::Pong(it.n))),
@@ -631,18 +682,43 @@ fn a_link_that_breaks_right_after_its_hello_costs_nothing() {
         holds([Step::Sends(How::Done)].into_iter().chain(flickers(reads)));
     }
 }
+/// The core forgets a run that has nothing to come back for. When that comes again all the same and its first link breaks, the
+/// next one says less than what the client has, as after a start of the core.
+#[test]
+fn a_run_that_was_forgotten_is_counted_anew() {
+    holds([Step::Sends(How::Done), Step::Reads(2), Step::SaysWhatItHas, Step::Leaves, Step::ComesBack(false), Step::ComesBack(true), Step::Sends(How::Done)]);
+}
+/// Of too many answers the first are let go. The welcome says after which it goes on, and a `finished` can come without its
+/// `pending`.
+#[test]
+fn what_was_let_go_is_a_gap_that_the_welcome_names() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let late = desk.runs(&mut agent, "look x; set a 1");
+    (1..crate::limits::ANSWERS_KEPT_MAX).for_each(|_| _ = desk.runs(&mut agent, "set a 1"));
+    desk.leaves(&agent);
+    desk.works("x");
+    desk.comes_back(&mut agent);
+    let last = 1 + crate::limits::ANSWERS_KEPT_MAX as u32;
+    assert_eq!(agent.welcome.again, Some(Again { after: 1.into(), up_to: last.into() }));
+    let said = desk.reads(agent.link);
+    assert!(matches!(said.last(), Some(CoreMessage::Finished(it)) if it.id == late), "{:?}", said.last());
+    assert!(!said.iter().any(|it| matches!(it, CoreMessage::Result(it) if it.id == late)));
+}
 /// The answers of a client that never says what it has are as many as are kept. The one that runs is one more, and at the next
-/// core it is over.
+/// core it is over: nobody can say how, and so it is the first to go. Not the one that came last, though it was sent first.
 #[test]
 fn a_core_starts_with_no_more_than_it_keeps_of_a_client() {
     let mut desk = Desk::new();
     let mut agent = desk.agent(1, Level::Free);
+    let early = desk.runs(&mut agent, "set a 1; look x");
     let runs = desk.runs(&mut agent, "set a 1; wait");
-    let ids: Vec<_> = (0..crate::limits::ANSWERS_KEPT_MAX).map(|_| desk.runs(&mut agent, "set a 1")).collect();
+    let ids: Vec<_> = (1..crate::limits::ANSWERS_KEPT_MAX).map(|_| desk.runs(&mut agent, "set a 1")).collect();
+    desk.works("x");
     desk.restart(Ends::Killed);
     desk.comes_back(&mut agent);
     // (each answer to these is kept as well, and pushes the oldest out)
-    assert_eq!([ids[0], runs, *ids.last().unwrap()].map(|id| outcome(&mut desk, &mut agent, id)), ["done", "unknown", "done"]);
+    assert_eq!([early, ids[0], runs, *ids.last().unwrap()].map(|id| outcome(&mut desk, &mut agent, id)), ["done", "done", "unknown", "done"]);
 }
 /// Not even if both wait for a client that doesn't read. So whoever sent a command and has the `pong` of a later `ping`, but no
 /// `result`, knows that something was lost.
@@ -862,6 +938,7 @@ fn a_question_says_what_its_reader_may_answer() {
                     let said = desks.asks(&mut all[reader], answer);
                     assert_eq!(ok(&said), may, "{name} of {:?}, yes: {says_yes}, for {:?}: {said:?}", all[asker].who, all[reader].who);
                     assert!(says_yes || may || !matches!(all[reader].who, Who::Window), "the user at this machine may drop any");
+                    assert!(says_yes || may || reader != asker, "{name}: {:?} may drop what it asked itself", all[asker].who);
                     each[usize::from(says_yes) * 2 + usize::from(may)] += 1;
                     if !may {
                         desks.core.decide(told.ask, false).unwrap();
@@ -900,10 +977,10 @@ fn kinds() -> impl Iterator<Item = Caller> {
 fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
     let mut desk = Desk::new();
     desk.does(|cx| cx.model.probe.set("lost", "x"));
+    desk.does(|cx| may(cx, 1, Level::Free, None));
     let mut runs = BTreeMap::new();
     for (run, caller) in (1..).zip(kinds()) {
         let gets = match &caller {
-            Caller::Agent { .. } => tokens::Gets::Rights(Box::new(rights(Level::Free, None))),
             Caller::Plugin { .. } => tokens::Gets::Plugin { package: Sha256([5; 32]), may: PluginCapability::ALL.into() },
             _ => tokens::Gets::Nothing,
         };
@@ -929,6 +1006,7 @@ fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
             let told = question.told(&See { model: &desk.core.model, who: &runs[&reader] }).may_cancel;
             sends(&mut desk, reader, ConfirmCancel { ask }.into());
             assert_eq!(asks(&desk).is_none(), told, "asked by {:?}, for {:?}", runs[&asker], runs[&reader]);
+            assert!(told || reader != asker, "{:?} may drop what it asked itself", runs[&asker]);
             each[usize::from(told)] += 1;
             if !told {
                 desk.does(|cx| cx.turn_down(ask, full()));

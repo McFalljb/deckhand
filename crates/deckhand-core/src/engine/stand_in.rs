@@ -6,18 +6,17 @@
 use std::{cell::RefCell, collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 use deckhand_protocol::{
-    agent::Confinement,
     authority::Target,
     caller::{AgentRole, Caller},
     command::{Command, CommandName, Replied},
     error::{ErrorCode, Refusal},
     frame::Channel,
-    id::{AgentId, AskId, DeviceId, PluginId, RequestId},
+    id::{AgentId, AskId, DeviceId, PluginId, ProjectId, RequestId},
     json::Typed,
     limits::FRAME_BYTES_MAX,
     message::{CoreMessage, FromCore, read_core, write},
     plugin::PluginCapability,
-    policy::{Level, Policies, Policy},
+    policy::Level,
     stream::Streamed,
     text::{Line, Secret, Sha256},
     view::{ViewName, Views},
@@ -31,7 +30,7 @@ use super::{
     io::Peer,
     on,
     outbox::{Next, Sending},
-    testing::{Desk, Ends, program, setup, signed},
+    testing::{Desk, Ends, is_on, program, setup, signed},
     tokens::{self, Gets, Good, Token},
 };
 use crate::{model::Model, tables, views::See};
@@ -151,14 +150,14 @@ fn reads(given: &Value, read: impl Fn(&str) -> Made<Value>) -> Made<Value> {
     let is = read(&given.to_string())?;
     let mut nulls = vec![];
     nothing_else(given, &is, "", &mut nulls)?;
-    // (a `null` says of a field that there is none, and it isn't written. So it is said twice, which only a field that is
-    // known doesn't take.)
+    // (a `null` says of a field that there is none, and it isn't written. So it is said twice. A field that is known can't be:
+    // nothing is read then, or without what the field is in. Of one that isn't known nobody sees a thing.)
     for (at, name) in nulls {
         const NULL: &str = "\u{e000}";
         let mut twice = given.clone();
         *twice.pointer_mut(&at).expect("it is there") = NULL.into();
         let twice = twice.to_string().replace(&json(&NULL).to_string(), &format!("null,{}:null", json(&name)));
-        if read(&twice).is_ok() {
+        if read(&twice).is_ok_and(|twice| twice == is) {
             return wrong(format_args!("there is no field {at}"));
         }
     }
@@ -295,11 +294,6 @@ pub enum Who {
     Script(Secret),
     Plugin(PluginId, Sha256, Vec<PluginCapability>, Secret),
 }
-/// The one place where a stand-in's agent gets its rights.
-fn has_rights_of(cx: &mut Cx<'_>, agent: &AgentId, level: Level) {
-    let rights = Policies::new(Policy::preset(level)).rights(None, AgentRole::TabAgent, Confinement::None, true);
-    tokens::change_rights(cx, agent, &rights.expect("a tab's agent has some"));
-}
 impl Who {
     fn is(&self, caller: &Caller) -> bool {
         match (self, caller) {
@@ -322,7 +316,8 @@ impl Who {
             Self::Window => return Peer::Program { line: vec![program(100)], ours: signed("a build") },
             Self::Agent(agent, level, token) => {
                 has(Caller::Agent { agent, role: AgentRole::TabAgent }, Gets::Nothing, &token);
-                has_rights_of(cx, &agent, level);
+                // (in a project of its own, so that no other has what the user chose for it)
+                is_on(cx, agent, ProjectId::here(agent.local), level, []);
             }
             Self::Script(token) => has(Caller::Script {}, Gets::Nothing, &token),
             Self::Plugin(plugin, package, may, token) => has(Caller::Plugin { plugin }, Gets::Plugin { package, may }, &token),

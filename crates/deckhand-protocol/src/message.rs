@@ -8,7 +8,8 @@
 //! 1. **A link is of one run of a client, and its hello says which** (`hello::ClientRun`), on the first link too. A run is one
 //!    start of a program, or one loading of a page. Whoever starts makes an id of its own, and never copies one to another page
 //!    or program, nor how far its request ids have come. A run has one link at a time: the one that was opened last. Every other
-//!    ends, and so does one whose hello comes late, also if the newer one is gone by then.
+//!    ends, and so does one whose hello comes late, also if the newer one is gone by then. All of this holds for as long as the
+//!    core knows the run. It forgets one that has no link and nothing to come back for.
 //!    - The core knows the run: it goes on, with the answers that it missed (4).
 //!    - It doesn't: the run is this client's from now on.
 //!    - The run asked something of the core before that was started anew: its answers aren't there any more, and
@@ -21,7 +22,7 @@
 //! 2. **Nothing is passed over in silence.** Whoever waits for an answer gets one, or loses the link and hears why:
 //!    - a command that can't be read or is too large, too deep or has too many keys: that request is refused, if the message
 //!      says its id. The link goes on;
-//!    - one that doesn't, or whose id isn't of this link's run, and a second hello: the link ends;
+//!    - one that doesn't, or whose id isn't of this link's run, and a second hello, whatever it says: the link ends;
 //!    - a hint that nobody waits for (`panes`, `facts`), or a kind of message of a later build: the core notes it in its log.
 //! 3. **Each command has its `result` before anything is answered that came after it:** `final`, `pending` or
 //!    `needs_confirmation`. After `pending` and `needs_confirmation` one `finished` follows, in any order with others.
@@ -35,13 +36,20 @@
 //!    Every answer after that is new. Without `again` the core has nothing of this run, and counts from 1.
 //!    - A client keeps the serial up to which it has every answer, and says it in `received` and in its next hello. It isn't the
 //!      highest one that it has seen: what is missing before that would never come.
-//!    - **It sends nothing else before it has read the welcome:** only that says from where the core counts now.
-//!    - What comes again can begin with a `finished` whose `pending` was read on an earlier link.
+//!    - **It sends nothing else before it has read the welcome:** only that says from where the core counts now. Whatever `after`
+//!      is, the client takes it as its own and goes on from there:
+//!      - more than the `received` of its hello: the answers between were let go, and never come. It asks with
+//!        `request.outcome` what became of each request that is still open.
+//!      - less than that: the core counts anew, for it was started anew or had forgotten this run. All that comes now is new,
+//!        also under a number that was there before. (Whoever took the larger one would pass over the next answers, and then
+//!        say that it has them.)
+//!    - What comes again can begin with a `finished` whose `pending` was read on an earlier link, or was let go and never came.
+//!      It is taken like any other.
 //!    - A new answer brings its streams, right behind it. What comes again brings none, also if they were cut off with their
 //!      link: whoever still needs one reads it anew, with a new id.
 //!    - It is what was said, also if its reader couldn't ask for it any more. But whoever asks for it once more, with
 //!      `request.outcome` or with the same id, has to be somebody who may send such a command now. Everybody else hears only
-//!      that it was done.
+//!      that it was done, or that it was refused and with which code.
 //!    - The core keeps the answers for an hour without a link at the longest, and fewer if they are too many.
 //!    - A second welcome, or an answer to an id that this client never sent, is a mistake of the core's: end the link.
 //! 5. **`Welcome.commands` are those that this caller can do something with,** at once or after the user's yes, as of the
@@ -523,9 +531,10 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
     read.map_err(|(code, message)| {
         let [kind, id] = json::words(bytes, [&["type"], &["id"]]);
         let waits = match (id.as_str().and_then(|id| id.parse().ok()), kind.as_str()) {
+            // (one who says hello waits for a welcome, whatever else it says, and there is only one on a link)
+            (_, Some("hello")) => Waits::Somebody,
             (Some(request), _) => Waits::Request(request),
-            // (one who says hello waits for a welcome, and there is only one on a link)
-            (None, Some(kind)) if HINTS.contains(&kind) || !ClientMessage::KINDS.contains(&kind) && kind != "hello" => Waits::Nobody,
+            (None, Some(kind)) if HINTS.contains(&kind) || !ClientMessage::KINDS.contains(&kind) => Waits::Nobody,
             (None, _) => Waits::Somebody,
         };
         BadMessage { refusal: Refusal::new(code, message), waits }

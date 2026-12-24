@@ -1,0 +1,619 @@
+//! A core in memory, with everything around it made up: a store, files, workers, a clock and clients. Nothing happens in
+//! it by itself: a test says when a job ends, a commit fails, a link is slow or the power goes.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+use deckhand_files::{
+    read::Stamp,
+    save::{Saved, Why},
+};
+use deckhand_protocol::{
+    caller::AgentRole,
+    command::files::{DiskHas, DiskHasNothing, OnDisk},
+    frame::Channel,
+    hello::{BrowserHello, Client as Kind, Hello, MachineHello, ProgramHello, Resume, Welcome, WindowHello, write_hello},
+    id::AgentId,
+    message::{Answer, FromCore, Received, ViewSubscribe, read_core},
+    policy::{AgentRights, Control, Level, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
+    stream::{Incoming, Streamed},
+    text::{Secret, Wall},
+    version::PROTOCOL,
+    view::{OneView, Replica, Selector, ViewName},
+};
+
+use sha2::Digest as _;
+
+use super::{
+    io::*,
+    outbox::{Next, Outbox, Sending},
+    tokens::*,
+    *,
+};
+use crate::{
+    model::rows::Change,
+    probe::{self, a_script},
+};
+
+/// Folders that nobody elsewhere may be told of: the user's own, and others.
+pub const HOME: &str = "/home/ada";
+const FOLDERS: [&str; 4] = [HOME, "/srv/work", "/tmp/", "/Volumes/"];
+pub const WINDOW: &str = "the window's token";
+
+type Table = BTreeMap<(String, String), String>;
+
+#[derive(Default)]
+pub struct World {
+    /// In milliseconds.
+    pub now: u64,
+    pub store: Table,
+    /// What of it survives a power cut.
+    pub on_drive: Table,
+    /// Since the last power cut nothing was stored.
+    pub may_lack: bool,
+    pub unreadable: bool,
+    pub revision: u64,
+    /// The last commit that the holder was told of.
+    marked: u64,
+    /// The store after each commit, for whoever wants to be killed just then.
+    pub snapshots: Option<Vec<Table>>,
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// Why nothing can be written.
+    pub trouble: Option<Refusal>,
+    /// Whoever doesn't read lets it fill.
+    pub links: BTreeMap<LinkId, Outbox>,
+    pub dropped: BTreeSet<LinkId>,
+    elsewhere: BTreeSet<LinkId>,
+    pub jobs: BTreeMap<Slot, Box<dyn Job>>,
+    pub cancelled: BTreeSet<Slot>,
+    pub runs: BTreeSet<ProcessId>,
+    pub notes: Vec<String>,
+    /// The lines of `commands.log`.
+    pub happened: Vec<String>,
+    /// Everything that left the core, in its order.
+    pub trail: Vec<String>,
+    /// The bytes of all messages and streams.
+    pub said: Vec<u8>,
+    /// The requests for which something left that does more than look.
+    pub did: BTreeSet<RequestId>,
+    random: u8,
+}
+impl World {
+    /// Whether the store has something of this request, or says that it was let go.
+    fn knows(&self, id: RequestId) -> bool {
+        let row = |table: &str, key: String| self.store.get(&(table.into(), key));
+        let up_to = |row: &String| serde_json::from_str::<serde_json::Value>(row).unwrap()["up_to"].as_u64().unwrap();
+        row("requests", format!("\"{id}\"")).is_some() || row("let_go", id.client.to_string()).is_some_and(|row| up_to(row) >= id.seq.get())
+    }
+}
+#[derive(Clone, Default)]
+pub struct There(pub Rc<RefCell<World>>);
+
+impl Clock for There {
+    fn now(&self) -> Now {
+        let ms = self.0.borrow().now;
+        Now { mono: Moment(ms * 1_000_000), wall: Wall::at(ms as i64) }
+    }
+}
+impl Chance for There {
+    fn random(&mut self) -> [u8; 32] {
+        let mut world = self.0.borrow_mut();
+        world.random += 1;
+        sha2::Sha256::digest([world.random]).into()
+    }
+}
+impl Storage for There {
+    fn load(&mut self) -> Result<Found, String> {
+        let world = self.0.borrow();
+        if world.unreadable {
+            return Err("it isn't a store".into());
+        }
+        let row = |((table, key), row): (&(String, String), &String)| Stored { table: table.clone(), key: key.clone(), row: row.clone() };
+        Ok(Found { rows: world.store.iter().map(row).collect(), may_lack: world.may_lack })
+    }
+    fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
+        let mut world = self.0.borrow_mut();
+        if let Some(why) = &world.trouble {
+            return Err(why.clone());
+        }
+        for change in changes {
+            let at = (change.table.into(), change.key.clone());
+            match &change.row {
+                Some(row) => drop(world.store.insert(at, row.clone())),
+                None => drop(world.store.remove(&at)),
+            }
+        }
+        if lasts == Lasts::PowerCut {
+            world.on_drive = world.store.clone();
+        }
+        world.may_lack = false;
+        world.trail.push(format!("commit {lasts:?}"));
+        let now = world.snapshots.is_some().then(|| world.store.clone());
+        world.snapshots.iter_mut().for_each(|all| all.extend(now.clone()));
+        world.revision += 1;
+        Ok(world.revision)
+    }
+}
+impl There {
+    fn sends(&mut self, to: LinkId, message: &[u8]) {
+        let mut world = self.0.borrow_mut();
+        assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
+        let text = String::from_utf8(message.to_vec()).expect("JSON");
+        assert!(!world.elsewhere.contains(&to) || !FOLDERS.iter().any(|folder| text.contains(folder)), "somebody elsewhere is told a folder: {text}");
+        world.said.extend(message);
+        let what = serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"].as_str().unwrap().to_string();
+        world.trail.push(format!("{what} {}", to.0));
+    }
+}
+impl MessageBus for There {
+    fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
+        self.sends(to, &message);
+        self.0.borrow_mut().links.entry(to).or_default().send(Sending::Message(message))
+    }
+    fn call(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
+        self.sends(to, &message);
+        self.0.borrow_mut().links.entry(to).or_default().call(message)
+    }
+    fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent {
+        self.sends(to, &message);
+        self.0.borrow_mut().links.entry(to).or_default().view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes)))
+    }
+    fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
+        let mut world = self.0.borrow_mut();
+        world.said.extend(&*bytes);
+        world.links.entry(to).or_default().send(Sending::Stream(channel, bytes))
+    }
+    fn drop_link(&mut self, link: LinkId) {
+        let mut world = self.0.borrow_mut();
+        world.dropped.insert(link);
+        world.links.entry(link).or_default().ends();
+    }
+}
+impl Process for There {
+    fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
+        let mut world = self.0.borrow_mut();
+        assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
+        world.trail.push(format!("start {job:?}"));
+        assert!(world.jobs.insert(slot, job).is_none(), "two jobs in one place");
+    }
+    fn cancel(&mut self, slot: Slot) {
+        self.0.borrow_mut().cancelled.insert(slot);
+    }
+    fn runs(&self, process: ProcessId) -> bool {
+        self.0.borrow().runs.contains(&process)
+    }
+    fn stored(&mut self, mark: Mark) {
+        self.0.borrow_mut().marked = mark.revision;
+    }
+}
+impl Log for There {
+    fn note(&mut self, line: &str) {
+        assert!(!FOLDERS.iter().any(|folder| line.contains(folder)), "the log has a folder in it: {line}");
+        self.0.borrow_mut().notes.push(line.into());
+    }
+    fn happened(&mut self, line: &[u8]) {
+        self.0.borrow_mut().happened.push(String::from_utf8(line.into()).expect("JSON"));
+    }
+    fn leaves(&mut self, effect: Effect, of: Option<RequestId>) {
+        let mut world = self.0.borrow_mut();
+        assert!(effect < Effect::Acts || world.on_drive == world.store, "something acts, and the drive doesn't have what it came from");
+        if let Some(id) = of {
+            assert!(world.knows(id), "{id} does something, and the store doesn't know of it");
+            world.did.insert(id);
+        }
+    }
+}
+struct Worker {
+    there: There,
+    cancelled: bool,
+}
+impl Outside for Worker {
+    fn read(&mut self, _: &Place, _: usize) -> Result<Vec<u8>, Refusal> {
+        Ok(vec![])
+    }
+    fn save(&mut self, save: &Save) -> Saved {
+        let mut world = self.there.0.borrow_mut();
+        let to = save.to.path().display().to_string();
+        if let Some(why) = &world.trouble {
+            return Saved::Untouched(Why::Failed(std::io::Error::other(why.message().to_string())));
+        }
+        if on_disk(world.files.get(&to).map(|file| &**file)) != save.instead_of {
+            return Saved::Untouched(Why::Changed);
+        }
+        world.files.insert(to, save.text.to_vec());
+        Saved::Saved(Stamp { dev: 1, ino: 1, size: save.text.len() as u64, written: 0, mode: 0o644 })
+    }
+    fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
+    file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
+}
+
+/// How a core ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends {
+    Killed,
+    /// What wasn't on the drive is gone.
+    PowerCut,
+}
+
+pub struct Desk {
+    pub core: Core,
+    pub there: There,
+    links: u64,
+}
+
+/// Whoever is at one end of a link, and what they were told.
+#[derive(Clone)]
+pub struct Someone {
+    pub link: LinkId,
+    pub run: u64,
+    pub welcome: Welcome,
+    /// What its request ids begin with.
+    pub epoch: StoreEpoch,
+    peer: Peer,
+    kind: Kind,
+    seq: u64,
+    /// The last answer that it has.
+    pub serial: Count,
+    pub views: Replica,
+    pub watches: Vec<ViewName>,
+    /// Whether this link has brought them once.
+    pub has_views: bool,
+}
+
+pub fn start(there: &There) -> Result<Core, String> {
+    let text = |text: &str| Line::new(text).unwrap();
+    let setup = Setup {
+        home: Place::new(HOME).unwrap(),
+        name: text("desk"),
+        os: text("linux"),
+        arch: text("x86_64"),
+        version: None,
+        managed: false,
+        runs_without_login: true,
+        window: tokens::hash(&Secret::new(WINDOW)),
+    };
+    let mut core = Core::start(Box::new(there.clone()), setup)?;
+    core.handlers = probe::handlers;
+    core.check();
+    Ok(core)
+}
+/// What a tab's agent may on this level, and maybe further than its session.
+pub fn rights(level: Level, reach: Option<Reach>) -> AgentRights {
+    let (mut policies, role) = (Policies::new(Policy::preset(level)), AgentRole::TabAgent);
+    // (a script is the command of somebody who may handle the whole workspace)
+    let changes = [Some(PolicyChange::Control(PolicyControl { role, control: Control::Workspace })), reach.map(|reach| PolicyChange::Reach(PolicyReach { role, reach }))];
+    changes.into_iter().flatten().for_each(|change| policies.change(None, change).unwrap());
+    policies.rights(None, role, deckhand_protocol::agent::Confinement::None, true).unwrap()
+}
+pub fn program(pid: u32) -> ProcessId {
+    ProcessId { pid, started: 1 }
+}
+
+impl Desk {
+    pub fn new() -> Self {
+        let there = There::default();
+        Self { core: start(&there).unwrap(), there, links: 0 }
+    }
+    /// A core that ended, and the next one.
+    pub fn restart(&mut self, how: Ends) {
+        {
+            let mut world = self.there.0.borrow_mut();
+            if how == Ends::PowerCut {
+                world.store = world.on_drive.clone();
+                world.may_lack = true;
+            }
+            let all: Vec<_> = (1..=self.links).map(LinkId).collect();
+            world.dropped.extend(all);
+            (world.jobs, world.cancelled, world.links) = Default::default();
+        }
+        self.core = start(&self.there).unwrap();
+        self.check();
+    }
+    /// What the core holds of itself, and what the world saw it do: nobody is ever told that such a request never ran.
+    fn check(&self) {
+        self.core.check();
+        let own = &self.core.model.engine;
+        for id in &self.there.0.borrow().did {
+            assert!(own.requests.get(id).is_some() || !own.never_ran(*id), "{id} did something, and is said to have never run");
+        }
+    }
+
+    pub fn model(&self) -> &Model {
+        &self.core.model
+    }
+    pub fn turn(&mut self, event: Event) {
+        self.core.turn(event).unwrap();
+        self.check();
+    }
+    /// Something that the world does to the model, in a turn of its own.
+    pub fn does(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
+        // (the engine catches every panic: one in here is the test's own)
+        let mut is_through = false;
+        self.core
+            .unit(None, |cx| {
+                what(cx);
+                is_through = true;
+                Ok(Told::Later)
+            })
+            .unwrap();
+        assert!(is_through, "what the test does or claims in here is wrong");
+        self.core.go_on_with_all().unwrap();
+        self.check();
+    }
+    /// The time goes on, and whatever is due then is done.
+    pub fn later(&mut self, by: Duration) {
+        let end = self.there.0.borrow().now + by.as_millis() as u64;
+        for _ in 0..100 {
+            let next = self.core.next_deadline().map(|at| at.0.div_ceil(1_000_000)).filter(|at| *at <= end);
+            let Some(next) = next else {
+                self.there.0.borrow_mut().now = end;
+                return;
+            };
+            {
+                let mut world = self.there.0.borrow_mut();
+                world.now = world.now.max(next);
+            }
+            self.turn(Event::Deadline);
+        }
+        panic!("something is due again and again: {:?}", self.core.next_deadline());
+    }
+
+    // ---- workers
+    /// Ends the job whose text has this in it.
+    pub fn works(&mut self, job: &str) {
+        let (slot, job, cancelled) = {
+            let mut world = self.there.0.borrow_mut();
+            let found = world.jobs.iter().find(|(_, it)| format!("{it:?}").contains(job)).map(|(slot, _)| *slot);
+            let slot = found.unwrap_or_else(|| panic!("{job} doesn't run: {:?}", world.jobs));
+            (slot, world.jobs.remove(&slot).unwrap(), world.cancelled.remove(&slot))
+        };
+        let made = job.run(&mut Worker { there: self.there.clone(), cancelled });
+        self.turn(Event::Done { slot, made });
+    }
+
+    // ---- clients
+    pub fn window(&mut self) -> Someone {
+        let kind = Kind::Window(WindowHello { token: Secret::new(WINDOW) });
+        let mut window = self.opens(Peer::Program { line: vec![program(100)], ours: true }, kind).unwrap();
+        self.watch(&mut window, &[ViewName::Notifications, ViewName::Confirmations, ViewName::Client]);
+        window
+    }
+    /// Somebody else who sees the bell.
+    pub fn another_user(&mut self) -> Someone {
+        let mut other = self.browser();
+        self.watch(&mut other, &[ViewName::Notifications]);
+        other
+    }
+    /// An agent with a tab of its own, and with the rights that it has on this level.
+    pub fn agent(&mut self, n: u64, level: Level) -> Someone {
+        let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
+        self.program(Token { caller, gets: Gets::Rights(Box::new(rights(level, None))), tab: None, session: None, good: Good::Anywhere })
+    }
+    /// Whoever has such a token.
+    pub fn program(&mut self, token: Token) -> Someone {
+        let mut secret = None;
+        self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
+        self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
+    }
+    /// The user in a paired browser. (Pairing isn't the engine's.)
+    pub fn browser(&mut self) -> Someone {
+        let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
+        let browser = self.program(script);
+        self.there.0.borrow_mut().elsewhere.insert(browser.link);
+        self.does(|cx| cx.model.engine.links.change(&browser.link).unwrap().caller = Some(Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }));
+        browser
+    }
+    pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
+        self.links += 1;
+        let run = 0x1000 + self.links;
+        self.says_hello(peer, kind, run, None)
+    }
+    /// The same client on a new link, with the answers that it has.
+    pub fn comes_back(&mut self, client: &mut Someone) {
+        self.links += 1;
+        let resume = Resume { run: format!("{:016x}", client.run), received: client.serial };
+        let back = self.says_hello(client.peer.clone(), client.kind.clone(), client.run, Some(resume)).unwrap();
+        let from = back.welcome.answers_from;
+        client.link = back.link;
+        if from.is_none() {
+            // (a new run of the core, or it was away for too long)
+            (client.serial, client.epoch) = (Count::default(), back.welcome.store_epoch);
+        }
+        client.welcome = back.welcome;
+        client.has_views = false;
+        self.watches(client);
+    }
+    fn says_hello(&mut self, peer: Peer, kind: Kind, run: u64, resume: Option<Resume>) -> Result<Someone, Refusal> {
+        let link = LinkId(self.links);
+        self.turn(Event::Opened { link, peer: peer.clone() });
+        if !matches!(peer, Peer::Program { .. }) {
+            self.there.0.borrow_mut().elsewhere.insert(link);
+        }
+        let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, resume };
+        self.turn(Event::Said { link, bytes: write_hello(&hello) });
+        match self.next(link).expect("a hello is answered") {
+            CoreMessage::Welcome(welcome) => {
+                Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false })
+            }
+            CoreMessage::Refused(refused) => Err(refused.refusal),
+            other => panic!("{other:?} before the hello was answered"),
+        }
+    }
+    pub fn says(&mut self, client: &Someone, message: &ClientMessage) {
+        self.turn(Event::Said { link: client.link, bytes: write(message) });
+    }
+    pub fn watch(&mut self, client: &mut Someone, views: &[ViewName]) {
+        client.watches = views.into();
+        self.watches(client);
+        assert_eq!(self.hears(client), []);
+    }
+    fn watches(&mut self, client: &Someone) {
+        let views: Vec<_> = client.watches.iter().map(|view| Selector::View(OneView { view: *view })).collect();
+        if !views.is_empty() {
+            self.says(client, &ClientMessage::ViewSubscribe(ViewSubscribe { views }));
+        }
+    }
+    pub fn asks(&mut self, client: &mut Someone, command: impl Into<Command>) -> RequestId {
+        client.seq += 1;
+        let id = RequestId { epoch: client.epoch, client: client.run, seq: client.seq.into() };
+        self.says(client, &ClientMessage::Command(Request { id, command: command.into() }));
+        id
+    }
+    /// Has a script run: see `probe`.
+    pub fn runs(&mut self, client: &mut Someone, script: &str) -> RequestId {
+        self.asks(client, a_script(script))
+    }
+    pub fn answers(&mut self, client: &Someone, call: Count, answer: impl Into<Final>) {
+        self.says(client, &ClientMessage::Answer(Answer { call, answer: answer.into() }));
+    }
+    pub fn has(&mut self, client: &Someone) {
+        self.says(client, &ClientMessage::Received(Received { serial: client.serial }));
+    }
+    /// Its link is lost, and it may come back.
+    pub fn leaves(&mut self, client: &Someone) {
+        self.turn(Event::Closed { link: client.link, by_them: false });
+    }
+    pub fn hangs_up(&mut self, client: &Someone) {
+        self.turn(Event::Closed { link: client.link, by_them: true });
+    }
+    /// The next message on its link. There is room again once it is read.
+    fn next(&mut self, link: LinkId) -> Option<CoreMessage> {
+        loop {
+            let next = self.there.0.borrow_mut().links.entry(link).or_default().take();
+            match next {
+                Next::Send(Sending::Message(message)) => match read_core(&message) {
+                    Ok(FromCore::Message(message)) => return Some(message),
+                    other => panic!("not a message: {other:?}"),
+                },
+                Next::Send(Sending::Stream(..)) => panic!("bytes that nothing told of"),
+                Next::AskForView => self.turn(Event::Room { link }),
+                Next::Nothing => return None,
+            }
+        }
+    }
+    fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
+        let next = self.there.0.borrow_mut().links.entry(link).or_default().take();
+        let Next::Send(Sending::Stream(channel, bytes)) = next else { panic!("they come beside it: {next:?}") };
+        let mut incoming = Incoming::new(of.clone(), u64::MAX >> 11).unwrap();
+        assert_eq!(channel, of.channel);
+        incoming.piece(0, &bytes).unwrap();
+        incoming.done().unwrap()
+    }
+    /// What a client was sent, but for its views, which it takes in. It holds an answer until it has the view that this
+    /// speaks of, as every client does. Only on a new link can one come before its view, and none is lost.
+    pub fn hears(&mut self, client: &mut Someone) -> Vec<CoreMessage> {
+        self.hears_until(client, |_| false)
+    }
+    /// The same, and it reads no further than this message.
+    pub fn hears_until(&mut self, client: &mut Someone, last: impl Fn(&CoreMessage) -> bool) -> Vec<CoreMessage> {
+        let mut others = vec![];
+        let mut held: Vec<(ViewRev, CoreMessage)> = vec![];
+        while let Some(message) = self.next(client.link) {
+            match &message {
+                CoreMessage::ViewDelta(delta) => client.views.delta(delta.clone()).expect("each change follows the one before"),
+                CoreMessage::ViewFull(full) => {
+                    client.views.full(full.clone());
+                    client.has_views = true;
+                }
+                CoreMessage::ViewLarge(large) => {
+                    let bytes = self.bytes(client.link, &large.views);
+                    client.views.large(large.at, &bytes).unwrap();
+                    client.has_views = true;
+                }
+                CoreMessage::Result(ResultMessage { needs, serial, .. }) | CoreMessage::Finished(Finished { needs, serial, .. }) => {
+                    assert_eq!(serial.get(), client.serial.get() + 1, "an answer is missing, or came twice: {message:?}");
+                    client.serial = *serial;
+                    let has_it = client.watches.is_empty() || client.views.covers(*needs);
+                    assert!(has_it || !client.has_views, "it came before its view: {message:?}");
+                    if has_it {
+                        others.push(message)
+                    } else {
+                        held.push((*needs, message))
+                    }
+                    continue;
+                }
+                _ => others.push(message),
+            }
+            if others.last().is_some_and(&last) {
+                break;
+            }
+            others.extend(held.extract_if(.., |(needs, _)| client.views.covers(*needs)).map(|(_, message)| message));
+        }
+        assert!(held.is_empty(), "the views of an answer never came: {held:?}");
+        others
+    }
+    /// Its answers and calls, in short.
+    pub fn heard(&mut self, client: &mut Someone) -> Vec<Heard> {
+        self.hears(client).into_iter().map(Heard::of).collect()
+    }
+    /// What the user is asked now, by the engine, and what a yes needs.
+    pub fn question(&mut self, window: &mut Someone) -> Option<(AskId, String, deckhand_protocol::authority::AcceptToken)> {
+        self.hears(window);
+        let (ask, row) = window.views.views().confirmations.as_ref()?.0.first_key_value()?;
+        let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { panic!("{row:?}") };
+        Some((*ask, it.summary.to_string(), it.token.clone()?))
+    }
+    /// The answer to a `C`, which is all that it was sent.
+    pub fn reply<C: deckhand_protocol::command::CommandArgs>(&mut self, client: &mut Someone) -> C::Reply {
+        match &mut self.hears(client)[..] {
+            [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] => answer.clone().read::<C>().unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+    /// The only thing it was sent, which is an answer.
+    pub fn answer(&mut self, client: &mut Someone) -> Heard {
+        let mut said = self.hears(client);
+        assert_eq!(said.len(), 1, "{said:?}");
+        Heard::of(said.pop().unwrap())
+    }
+}
+
+/// An answer, in short.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Heard {
+    Done,
+    Refused(ErrorCode),
+    Pending,
+    Asks(AskId, String, Option<deckhand_protocol::authority::AcceptToken>),
+    Finished(Box<Heard>),
+    Called(Count),
+}
+impl Heard {
+    pub fn of(message: CoreMessage) -> Self {
+        let of = |answer: Final| match answer {
+            Final::Ok(_) => Self::Done,
+            Final::Refused(refused) => Self::Refused(refused.refusal.code()),
+        };
+        match message {
+            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) => of(answer),
+            CoreMessage::Result(ResultMessage { result: Said::Pending(_), .. }) => Self::Pending,
+            CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(it), .. }) => Self::Asks(it.ask, it.summary.as_str().into(), it.token),
+            CoreMessage::Finished(Finished { answer, .. }) => Self::Finished(Box::new(of(answer))),
+            CoreMessage::Call(call) => Self::Called(call.call),
+            other => panic!("not an answer: {other:?}"),
+        }
+    }
+}
+pub fn finished(how: Heard) -> Heard {
+    Heard::Finished(Box::new(how))
+}
+
+pub fn done() -> Final {
+    Final::ok::<deckhand_protocol::command::desk::ConfirmCancel>(&deckhand_protocol::command::desk::Done {})
+}
+pub fn a_browser() -> (Peer, Kind) {
+    (Peer::Browser { device: "dev_a1".parse().unwrap() }, Kind::Browser(BrowserHello { key: Secret::new("k") }))
+}
+pub fn a_machine() -> (Peer, Kind) {
+    let machine = MachineId([7; 8]);
+    (Peer::Machine { machine }, Kind::Machine(MachineHello { machine, name: Line::new("attic").unwrap() }))
+}

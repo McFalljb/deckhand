@@ -188,7 +188,7 @@ mod tests {
         assert!(matches!(Frame::split(&frame, FRAME_BYTES_MAX), Ok(Some((Frame::Unknown { kind: 99, .. }, 11)))));
 
         assert_eq!(core(json!({ "type": "sung", "song": 1 })), Ok(None), "a message");
-        let event = |what: Value| core(json!({ "type": "event", "seq": 1, "at": 1, "what": what }));
+        let event = |what: Value| core(json!({ "type": "event", "place": { "epoch": "1", "seq": 1 }, "at": 1, "what": what }));
         assert_eq!(event(json!({ "event": "moon.rose", "phase": 3 })), Ok(None), "an event");
         assert!(event(json!({ "event": "core.tick", "phase": 3 })).unwrap().is_some());
         assert!(event(json!({ "event": "tab.exited" })).is_err(), "one we know, and it lacks something");

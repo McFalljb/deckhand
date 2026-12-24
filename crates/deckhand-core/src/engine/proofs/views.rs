@@ -1,0 +1,162 @@
+//! The views, as each client gets them.
+
+use super::*;
+
+/// Each fills in what is its own, and the view moves with each of them. What the user is asked has ids of one kind, whoever
+/// asks, and nobody can answer one of another.
+#[test]
+fn a_view_can_be_of_several_domains() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Balanced));
+    let asks = |window: &Someone| window.views.views().confirmations.as_ref().unwrap().0.keys().copied().collect::<Vec<_>>();
+    desk.does(|cx| {
+        let ask: AskId = cx.new_id();
+        cx.model.probe.set("question", &ask.to_string());
+        cx.model.probe.set("lost", "x");
+    });
+    desk.hears(&mut window);
+    let [its] = asks(&window)[..] else { panic!() };
+    desk.runs(&mut agent, "set a 1");
+    desk.hears(&mut window);
+    assert!(asks(&window).len() == 2 && asks(&window).contains(&its));
+    desk.asks(&mut window, ConfirmCancel { ask: its });
+    assert_eq!((desk.answer(&mut window), asks(&window).len()), (Refused(ErrorCode::AlreadyAnswered), 2));
+    desk.does(|cx| cx.model.probe.unset("question"));
+    desk.hears(&mut window);
+    assert!(asks(&window).len() == 1 && !asks(&window).contains(&its));
+}
+
+/// Like the files, while no checkout is chosen. Nobody subscribes anew for it.
+#[test]
+fn a_view_that_wasnt_there_and_now_is_comes_whole() {
+    let mut desk = Desk::new();
+    let (window, agent) = (desk.window(), desk.agent(1, Level::Free));
+    let rights = rights(Level::Free, Some(Reach::AllLocal));
+    let mut all = [window, agent];
+    desk.does(|cx| cx.model.probe.set("recoverable", "no"));
+    // (who sees what is looked at again for the agent, when its rights are written down)
+    for rights_too in [false, true] {
+        desk.does(|cx| tokens::change_rights(cx, &AgentId::here(1), &rights));
+        all.iter_mut().for_each(|client| desk.watch(client, &[ViewName::Recoverable, ViewName::Notifications]));
+        for (is_there, bells) in [("yes", 1), ("yes", 2), ("no", 3), ("yes", 4), ("no", 5)] {
+            desk.does(|cx| {
+                cx.model.probe.set("recoverable", is_there);
+                crate::activity::post(cx, NoticeKind::Finished, "x", None);
+                if rights_too {
+                    tokens::change_rights(cx, &AgentId::here(1), &rights);
+                }
+            });
+            for client in &mut all {
+                assert_eq!(desk.hears(client), []);
+                assert_eq!((client.views.views().recoverable.is_some(), unread(client)), (is_there == "yes", bells + if rights_too { 5 } else { 0 }), "{:?}", client.welcome.caller);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slow_reader_gets_one_whole_view_and_every_answer() {
+    let mut desk = Desk::new();
+    let (mut window, mut other) = (desk.window(), desk.another_user());
+    desk.does(|cx| (0..200).for_each(|n| crate::activity::post(cx, NoticeKind::Finished, &format!("{n} {}", "x".repeat(400)), None)));
+    let (mut said, mut sent) = (0, 0);
+    while sent < 2 * crate::limits::OUTBOX_VIEW_BYTES_MAX {
+        desk.runs(&mut window, "bell one more");
+        desk.hears(&mut other);
+        (said, sent) = (said + 1, sent + 200 * 400);
+    }
+    assert!(desk.core.shown[&window.link].waits() && !desk.core.shown[&other.link].waits());
+    // It asks for other views while it has no room, and even for none.
+    let trail = desk.there.0.borrow().trail.len();
+    for views in [vec![], vec![ViewName::Notifications]] {
+        window.watches = views.clone();
+        let views = views.into_iter().map(|view| Selector::View(deckhand_protocol::view::OneView { view })).collect();
+        desk.says(&window, &ClientMessage::ViewSubscribe(deckhand_protocol::message::ViewSubscribe { views }));
+    }
+    assert_eq!(desk.there.0.borrow().trail.len(), trail);
+    window.has_views = false;
+    assert_eq!(desk.heard(&mut window), vec![Done; said]);
+    assert_eq!((unread(&window), &window.views.views().notifications), (200 + said as u64, &other.views.views().notifications));
+}
+
+/// However slow the window is. Else a click could come to a page that has changed since.
+#[test]
+fn what_a_window_is_asked_for_comes_with_the_view_of_that_moment() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+    let one_more = |desk: &mut Desk| desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, &"x".repeat(900), None));
+    for calls in [1, 2] {
+        // (it has no room any more, and asked the core for a view)
+        while !desk.core.shown[&window.link].waits() {
+            one_more(&mut desk);
+        }
+        let mut then = vec![];
+        for _ in 0..calls {
+            one_more(&mut desk);
+            desk.runs(&mut agent, "copy x");
+            one_more(&mut desk);
+        }
+        for _ in 0..calls {
+            desk.hears_until(&mut window, |it| matches!(it, CoreMessage::Call(_)));
+            then.push(unread(&window));
+        }
+        desk.hears(&mut window);
+        let now = unread(&window);
+        assert_eq!(then, (0..calls as u64).map(|n| now - 2 * (calls as u64 - n) + 1).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn whoever_reads_nothing_at_all_is_dropped_and_can_come_back() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.watch(&mut window, &[]);
+    let text = "x".repeat(200 << 10);
+    let mut asked = 0;
+    while !desk.there.0.borrow().dropped.contains(&window.link) {
+        desk.does(|cx| {
+            cx.send(
+                window.link,
+                CoreMessage::Call(Call {
+                    call: 1.into(),
+                    what: deckhand_protocol::message::CallWhat::CopyText(deckhand_protocol::message::CopyText { text: deckhand_protocol::text::Text::new(&*text).unwrap() }),
+                }),
+            )
+        });
+        asked += 1;
+        assert!(asked < 200);
+    }
+    let last = desk.runs(&mut window, "set a 1");
+    desk.leaves(&window);
+    desk.comes_back(&mut window);
+    assert_eq!((desk.heard(&mut window).pop(), outcome(&mut desk, &mut window, last)), (Some(Done), "done"));
+}
+
+#[test]
+fn only_what_moved_is_built_again() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut built = |desk: &mut Desk, what: &dyn Fn(&mut Cx<'_>)| {
+        desk.core.shown.get_mut(&window.link).unwrap().built.clear();
+        desk.does(what);
+        desk.hears(&mut window);
+        desk.core.shown[&window.link].built.clone()
+    };
+    let tab = |cx: &mut Cx<'_>| {
+        cx.model.sessions.put(deckhand_protocol::id::TabId::here(1), crate::sessions::Tab { session: deckhand_protocol::id::SessionId::here(1), title: Line::new("sh").unwrap(), child: None })
+    };
+    let bell = |cx: &mut Cx<'_>| crate::activity::post(cx, NoticeKind::Finished, "x", None);
+    assert_eq!(built(&mut desk, &tab), [], "nobody looks at tabs here");
+    assert_eq!(built(&mut desk, &bell), [ViewName::Notifications]);
+    // (a domain that only fills something in counts as well)
+    assert_eq!(built(&mut desk, &|cx| cx.model.probe.set("a", "1")), [ViewName::Confirmations]);
+
+    // It is sent once for each time that it moved, and not when nothing did.
+    let mut agent = desk.agent(1, Level::Free);
+    let sent = |desk: &Desk| desk.there.0.borrow().trail.iter().filter(|it| **it == format!("view.delta {}", window.link.0)).count();
+    for (script, moves) in [("bell x", 1), ("set a 1", 0), ("bell y; refuse no", 0), ("look x", 0), ("bell y", 1)] {
+        let before = sent(&desk);
+        desk.runs(&mut agent, script);
+        assert_eq!(sent(&desk) - before, moves, "{script}");
+    }
+}

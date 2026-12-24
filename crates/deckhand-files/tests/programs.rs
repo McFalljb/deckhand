@@ -14,6 +14,8 @@ use std::{
 };
 
 const LIMITS: TreeLimits = TreeLimits { entries: 20, depth: 4, file_bytes: 1 << 20, bytes: 2 << 20 };
+/// With this test's own program in it.
+const LARGE: TreeLimits = TreeLimits { file_bytes: 1 << 30, bytes: 1 << 30, ..LIMITS };
 
 struct Place {
     _guard: tempfile::TempDir,
@@ -41,7 +43,7 @@ fn parts(from: &Path) -> Vec<Part> {
 }
 /// What is in a folder.
 fn all_of(folder: PathBuf) -> FileList {
-    list(&[Part { from: folder, to: String::new() }], LIMITS, Of::Deckhand).unwrap()
+    list(&[Part { from: folder, to: String::new() }], LARGE, Of::Deckhand).unwrap()
 }
 fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<_> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
@@ -105,11 +107,16 @@ fn a_copy_that_gets_no_name_leaves_nothing() {
 
 #[test]
 fn a_folder_that_has_the_name_is_exchanged_and_what_runs_there_goes_on() {
+    // what runs there is a copy of this very test. (A program of the system's can be one of many in one file, and go by its name)
+    let own = std::env::current_exe().unwrap();
+    if own.file_name() == Some(OsStr::new("b")) {
+        return std::thread::sleep(std::time::Duration::from_secs(20));
+    }
     let place = place();
-    fs::copy("/bin/sleep", place.from.join("b")).unwrap();
-    let new = || copy(&parts(&place.from), &place.to, TreeLimits { file_bytes: 1 << 30, bytes: 1 << 30, ..LIMITS }, Of::Deckhand).unwrap();
+    fs::copy(own, place.from.join("b")).unwrap();
+    let new = || copy(&parts(&place.from), &place.to, LARGE, Of::Deckhand).unwrap();
     new().put(OsStr::new("1.0")).unwrap();
-    let mut runs = std::process::Command::new(place.to.join("1.0/b")).arg("20").spawn().unwrap();
+    let mut runs = std::process::Command::new(place.to.join("1.0/b")).args(["--exact", "a_folder_that_has_the_name_is_exchanged_and_what_runs_there_goes_on"]).spawn().unwrap();
     let changed = place.to.join("1.0/more/x");
     fs::set_permissions(&changed, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&changed, "changed").unwrap();

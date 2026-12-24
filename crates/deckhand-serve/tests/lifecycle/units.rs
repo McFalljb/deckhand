@@ -302,9 +302,11 @@ fn systemd_reads_any_path_as_it_is() {
         let text = unit_text(&program, &place, &place).unwrap();
         let unit = folder.path().join(format!("u{n}.service"));
         fs::write(&unit, &text).unwrap();
+        // what it says of this unit. (It also complains of the machine's own)
         let verify = || {
             let done = Command::new("systemd-analyze").args(["verify", "--man=no"]).arg(&unit).output().expect("systemd-analyze is needed for this");
-            (done.status.success(), String::from_utf8_lossy(&done.stderr).into_owned())
+            let said = String::from_utf8_lossy(&done.stderr).into_owned();
+            (done.status.success(), said.lines().filter(|line| line.contains(&format!("u{n}.service"))).collect::<Vec<_>>().join("\n"))
         };
         // it names the program that it looked for
         let (is_fine, said) = verify();

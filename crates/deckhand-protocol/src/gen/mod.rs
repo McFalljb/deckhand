@@ -8,8 +8,9 @@ pub mod smt;
 mod typescript;
 
 use std::{
-    collections::BTreeMap,
-    fs, io,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -32,44 +33,63 @@ fn files() -> Files {
     own.into_iter().map(|(name, text)| (name.into(), text)).chain(agent).collect()
 }
 
-/// What in `folder`, and in the folders in it, isn't as it should be: missing, changed by hand, or nobody's.
+/// What in `folder` isn't as it should be: a file that is missing or was changed by hand, and whatever else stands there,
+/// an empty folder included. Only plain files are opened: a link leads elsewhere, and a pipe never ends.
 pub fn stale(folder: &Path, files: &Files) -> io::Result<Vec<PathBuf>> {
-    let mut there = vec![];
-    each_file(folder, &mut there)?;
-    let extra = there.into_iter().filter(|path| !files.keys().any(|name| folder.join(name) == *path));
-    let mut stale: Vec<_> = extra.collect();
-    for (name, text) in files {
-        let path = folder.join(name);
-        match fs::read(&path) {
-            Ok(found) if found == text.as_bytes() => {}
-            Ok(_) => stale.push(path),
-            Err(why) if matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => stale.push(path),
-            Err(why) => return Err(why),
+    let (needed, mut missing) = (folders(files), files.clone());
+    let (mut stale, mut left) = (vec![], vec![PathBuf::new()]);
+    while let Some(inside) = left.pop() {
+        let there = match fs::read_dir(folder.join(&inside)) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
+            there => there?,
+        };
+        for entry in there {
+            let (entry, is) = entry.and_then(|entry| Ok((inside.join(entry.file_name()), entry.file_type()?)))?;
+            let wanted = if is.is_file() { entry.to_str().and_then(|name| missing.remove(name)) } else { None };
+            if is.is_dir() && needed.contains(&entry) {
+                left.push(entry);
+            } else if wanted.is_none_or(|text| !fs::read(folder.join(&entry)).is_ok_and(|found| found == text.as_bytes())) {
+                stale.push(folder.join(entry));
+            }
         }
     }
+    stale.extend(missing.keys().map(|name| folder.join(name)).filter(|path| !stale.contains(path)).collect::<Vec<_>>());
     stale.sort();
     Ok(stale)
 }
 
-/// Whatever isn't a folder, a link to one included.
-fn each_file(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
-    let there = match fs::read_dir(folder) {
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
-        there => there?,
-    };
-    for entry in there {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() { each_file(&entry.path(), found)? } else { found.push(entry.path()) }
-    }
-    Ok(())
+/// The folders in which the files are, each before those in it.
+fn folders(files: &Files) -> BTreeSet<PathBuf> {
+    files.keys().flat_map(|name| Path::new(name).ancestors().skip(1)).filter(|folder| *folder != Path::new("")).map(Into::into).collect()
 }
 
-/// Writes every file. One that nobody makes any more is left for a person to delete, and `stale` names it.
+/// Writes every file beside its place and then puts all of them there, so a link in a file's place is replaced and never
+/// followed, and nothing is changed if one can't be written. What nobody makes any more is left for a person to delete:
+/// `stale` names it.
 pub fn write(folder: &Path, files: &Files) -> io::Result<()> {
-    for (name, text) in files {
-        let path = folder.join(name);
-        fs::create_dir_all(path.parent().expect("it is in the folder"))?;
-        fs::write(path, text)?;
+    let is_folder = |path: &Path| fs::symlink_metadata(path).map(|is| is.is_dir());
+    let in_the_way = |path: &Path| Err(io::Error::other(format!("{} is in the way", path.display())));
+    fs::create_dir_all(folder)?;
+    for path in folders(files).iter().map(|inside| folder.join(inside)) {
+        match is_folder(&path) {
+            Ok(true) => {}
+            Ok(false) => return in_the_way(&path),
+            Err(_) => fs::create_dir(&path)?,
+        }
     }
-    Ok(())
+    let places = files.keys().map(|name| folder.join(name));
+    if let Some(path) = places.clone().find(|path| is_folder(path).unwrap_or(false)) {
+        return in_the_way(&path);
+    }
+    let new: Vec<_> = places.map(|path| (path.with_added_extension("new"), path)).collect();
+    let written = new.iter().zip(files.values()).try_for_each(|((beside, _), text)| {
+        // (one that was left behind goes, whatever it leads to)
+        let _ = fs::remove_file(beside);
+        fs::File::create_new(beside)?.write_all(text.as_bytes())
+    });
+    if written.is_err() {
+        new.iter().for_each(|(beside, _)| drop(fs::remove_file(beside)));
+    }
+    written?;
+    new.iter().try_for_each(|(beside, path)| fs::rename(beside, path))
 }

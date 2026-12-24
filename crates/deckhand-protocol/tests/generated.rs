@@ -2,7 +2,9 @@
 
 use std::{
     fs,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use deckhand_protocol::{
@@ -44,20 +46,62 @@ fn a_hand_edit_a_missing_file_and_a_strange_one_are_found() {
     for gone in ["protocol.gen.ts", "agent/pi.gen.ts"] {
         fs::remove_file(folder.join(gone)).unwrap();
     }
+    // (an empty folder, too)
     fs::create_dir(folder.join("agent/skills")).unwrap();
-    for strange in ["old.gen.ts", "agent/mcp/cursor.json", "agent/skills/old.md"] {
+    for strange in ["old.gen.ts", "agent/mcp/cursor.json"] {
         fs::write(folder.join(strange), "").unwrap();
     }
-    let all = ["agent/mcp/claude.json", "agent/mcp/cursor.json", "agent/pi.gen.ts", "agent/skills/old.md", "deckhand.d.ts", "old.gen.ts", "protocol.gen.ts"];
+    let all = ["agent/mcp/claude.json", "agent/mcp/cursor.json", "agent/pi.gen.ts", "agent/skills", "deckhand.d.ts", "old.gen.ts", "protocol.gen.ts"];
     assert_eq!(left(), all);
     // Written anew only the strange ones are left. They are somebody's to delete.
     write(folder, &files).unwrap();
-    assert_eq!(left(), ["agent/mcp/cursor.json", "agent/skills/old.md", "old.gen.ts"]);
-    // And a folder where a file belongs is no file.
-    fs::remove_file(folder.join("agent/pi.gen.ts")).unwrap();
-    fs::create_dir(folder.join("agent/pi.gen.ts")).unwrap();
-    assert!(stale(folder, &files).is_err() || left().contains(&"agent/pi.gen.ts".into()));
-    assert!(write(folder, &files).is_err());
+    assert_eq!(left(), ["agent/mcp/cursor.json", "agent/skills", "old.gen.ts"]);
+}
+
+/// A link is replaced and never followed, a pipe is named without being opened, and where something is in the way nothing
+/// is written at all.
+#[test]
+fn only_plain_files_are_read_and_written() {
+    let (there, elsewhere, files) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), files());
+    let folder = there.path();
+    let left = || stale(folder, &files).unwrap().iter().map(|path| path.strip_prefix(folder).unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
+    write(folder, &files).unwrap();
+    let (theirs, linked) = (elsewhere.path().join("theirs"), folder.join("agent/mcp/claude.json"));
+    // (with the same text, so only what it is can give it away)
+    fs::rename(&linked, &theirs).unwrap();
+    symlink(&theirs, &linked).unwrap();
+    symlink(&theirs, folder.join("agent/mcp/claude.json.new")).unwrap();
+    let pipe = folder.join("protocol.gen.ts");
+    fs::remove_file(&pipe).unwrap();
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    assert_eq!(left(), ["agent/mcp/claude.json", "agent/mcp/claude.json.new", "protocol.gen.ts"]);
+    fs::write(&theirs, "theirs").unwrap();
+    write(folder, &files).unwrap();
+    assert_eq!((left(), &*fs::read_to_string(&theirs).unwrap()), (vec![], "theirs"));
+
+    // In the way: a folder where a file belongs, and a link where a folder does.
+    let edited = folder.join("agent/commands.md");
+    for (at, link) in [("protocol.schema.json", false), ("agent/mcp", true)] {
+        let at = folder.join(at);
+        fs::write(&edited, "edited").unwrap();
+        fs::rename(&at, elsewhere.path().join("before")).unwrap();
+        if link {
+            symlink(elsewhere.path(), &at).unwrap()
+        } else {
+            fs::create_dir(&at).unwrap()
+        }
+        assert!(stale(folder, &files).unwrap().contains(&at), "{}", at.display());
+        assert!(write(folder, &files).unwrap_err().to_string().ends_with("is in the way"));
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "edited");
+        if link {
+            fs::remove_file(&at).unwrap()
+        } else {
+            fs::remove_dir(&at).unwrap()
+        }
+        fs::rename(elsewhere.path().join("before"), &at).unwrap();
+    }
+    write(folder, &files).unwrap();
+    assert_eq!(left(), [""; 0]);
 }
 
 /// The plugin SDK has everything a plugin can meet, and nothing it isn't shown.

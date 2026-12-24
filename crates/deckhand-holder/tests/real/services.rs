@@ -32,7 +32,7 @@ fn a_service_is_started_once_and_says_so_in_its_log() {
     core.spawn(2, shell(role.clone(), "echo again"));
     core.until("it is told", |core| core.kids[&2].process() != Process::Starting);
     assert_eq!(core.kids[&2].process(), Process::Failed { step: Step::Lock, errno: libc::EWOULDBLOCK });
-    assert!(!rig.read(log).contains("again"));
+    assert_eq!(rig.read(log), format!("{text}— already running: another one of this service has its run lock\n"));
 
     // SAFETY: a system call with numbers only; the process is one of this test's.
     unsafe { libc::kill(left, libc::SIGKILL) };

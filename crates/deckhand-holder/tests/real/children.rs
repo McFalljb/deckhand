@@ -120,6 +120,7 @@ fn a_start_that_fails_says_where_and_leaves_nothing() {
     std::fs::remove_file(place.join("current.log")).unwrap();
     symlink(rig.path("data/text"), place.join("run.lock")).unwrap();
     fails(6, touch(its.clone()), Step::Lock, libc::ELOOP);
+    assert_eq!(std::fs::read_to_string(place.join("current.log")).unwrap(), format!("— could not take its run lock: error {}\n", libc::ELOOP));
     std::fs::remove_file(place.join("run.lock")).unwrap();
     fails(7, Launch { argv: vec!["/no/such/program".into()], ..touch(its) }, Step::Program, libc::ENOENT);
     let log = std::fs::read_to_string(place.join("current.log")).unwrap();

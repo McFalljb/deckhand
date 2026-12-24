@@ -107,6 +107,7 @@ struct Files {
     /// What may be said in the log, each with room for a number and what follows it: no memory is asked for after the fork.
     started: Vec<u8>,
     spec: String,
+    no_lock: Vec<u8>,
     failed: Vec<u8>,
 }
 
@@ -142,8 +143,8 @@ fn connect(role: &Role) -> io::Result<(Streams, Connection)> {
                 line.extend_from_slice(text.as_bytes());
                 line
             };
-            let (started, failed) = (line("— started pid "), line("— could not start its program: error "));
-            (Streams::default(), Connection::Service(Files { null, log: text(log)?, lock: text(run_lock)?, started, spec, failed }))
+            let (started, no_lock, failed) = (line("— started pid "), line("— could not take its run lock: error "), line("— could not start its program: error "));
+            (Streams::default(), Connection::Service(Files { null, log: text(log)?, lock: text(run_lock)?, started, spec, no_lock, failed }))
         }
     })
 }
@@ -268,28 +269,38 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
     unsafe { libc::execve(plan.argv.pointers[0], plan.argv.pointers.as_ptr(), plan.env.pointers.as_ptr()) };
     let error = Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::IO);
     if let Connection::Service(files) = &mut plan.connection {
-        push_number(&mut files.failed, error.raw_os_error().unsigned_abs());
-        files.failed.push(b'\n');
-        let _ = rustix::io::write(rustix::stdio::stdout(), &files.failed);
+        say_in_log(&mut files.failed, error);
     }
     Err((Step::Program, error))
 }
 
-/// Its output goes to the log, and it has the lock for as long as it or anything it starts lives.
-fn open_files(files: &Files) -> Result<(), (Step, Errno)> {
+/// Its output goes to the log, and it has the lock for as long as it or anything it starts lives. If it can't have it, the log
+/// says why.
+fn open_files(files: &mut Files) -> Result<(), (Step, Errno)> {
     let new = Mode::RUSR | Mode::WUSR;
     // through no link: whoever can put one there could have anything overwritten
     let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let step = |step| move |error| (step, error);
-    let log = ManuallyDrop::new(rustix::fs::open(files.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, new).map_err(step(Step::Log))?);
-    rustix::stdio::dup2_stdout(&*log).map_err(step(Step::Log))?;
-    rustix::stdio::dup2_stderr(&*log).map_err(step(Step::Log))?;
-    let lock = ManuallyDrop::new(rustix::fs::open(files.lock.as_c_str(), OFlags::RDWR | flags, new).map_err(step(Step::Lock))?);
-    rustix::fs::flock(&*lock, FlockOperation::NonBlockingLockExclusive).map_err(step(Step::Lock))?;
+    let no_log = |error| (Step::Log, error);
+    let log = ManuallyDrop::new(rustix::fs::open(files.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, new).map_err(no_log)?);
+    rustix::stdio::dup2_stdout(&*log).map_err(no_log)?;
+    rustix::stdio::dup2_stderr(&*log).map_err(no_log)?;
+    take_lock(&files.lock, flags, new).map_err(|error| {
+        if error == Errno::WOULDBLOCK {
+            let _ = rustix::io::write(rustix::stdio::stdout(), "— already running: another one of this service has its run lock\n".as_bytes());
+        } else {
+            say_in_log(&mut files.no_lock, error);
+        }
+        (Step::Lock, error)
+    })
+}
+
+fn take_lock(path: &CStr, flags: OFlags, new: Mode) -> Result<(), Errno> {
+    let lock = ManuallyDrop::new(rustix::fs::open(path, OFlags::RDWR | flags, new)?);
+    rustix::fs::flock(&*lock, FlockOperation::NonBlockingLockExclusive)?;
     // SAFETY: only numbers. All above the standard ones were closed, so nobody has that one, and the copy isn't closed when
     // the program starts.
     if unsafe { libc::dup2(lock.as_raw_fd(), LOCK_AT) } == -1 {
-        return Err((Step::Lock, Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::BADF)));
+        return Err(Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::BADF));
     }
     Ok(())
 }
@@ -299,6 +310,13 @@ fn raise_files() {
     let its = getrlimit(Resource::Nofile);
     let most = if cfg!(target_os = "macos") { Some(its.maximum.unwrap_or(u64::MAX).min(fd::OPEN_MOST)) } else { its.maximum };
     let _ = rustix::process::setrlimit(Resource::Nofile, Rlimit { current: most, ..its });
+}
+
+/// `line` with the error's number. A child has no other way to say it: the system's words for it take memory.
+fn say_in_log(line: &mut Vec<u8>, error: Errno) {
+    push_number(line, error.raw_os_error().unsigned_abs());
+    line.push(b'\n');
+    let _ = rustix::io::write(rustix::stdio::stdout(), line);
 }
 
 const DIGITS_MOST: usize = 10;
@@ -343,7 +361,9 @@ mod tests {
             let before = files.started.as_ptr();
             let line = files.start_line(u32::MAX);
             assert_eq!((str::from_utf8(line).unwrap(), line.as_ptr()), (&*format!("— started pid {}, spec {spec}…\n", u32::MAX), before));
-            assert!(files.failed.capacity() - files.failed.len() > DIGITS_MOST);
+            for line in [&files.no_lock, &files.failed] {
+                assert!(line.capacity() - line.len() > DIGITS_MOST);
+            }
         }
     }
 

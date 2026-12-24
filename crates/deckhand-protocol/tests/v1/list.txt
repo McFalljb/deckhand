@@ -3,11 +3,703 @@
 get_state
   field version
   field next_id
-  field projects
-  field open_sessions
   field current_session
-  field layout
-  field settings
+  field projects.id
+  field projects.machine
+  field projects.cwd
+  field projects.label
+  field projects.name
+  field projects.dir
+  field projects.missing
+  field projects.hidden_reason
+  field projects.repo
+  field projects.temp
+  field projects.parent
+  field projects.group_dir
+  field projects.group_in
+  field projects.group_up
+  field projects.group
+  field selected_project
+  field sessions.id
+  field sessions.path
+  field sessions.when
+  field sessions.title
+  field chats.id
+  field chats.path
+  field chats.when
+  field chats.title
+  field sidebar.pinned_projects
+  field sidebar.pinned_sessions
+  field sidebar.hidden_projects
+  field sidebar.hidden_sessions
+  field sidebar.sort.projects
+  field sidebar.sort.sessions
+  field sidebar.sort.chats
+  field sidebar.folded.open
+  field sidebar.folded.projects
+  field sidebar.folded.chats
+  field sidebar.folded.this_mac
+  field sidebar.folded.usage
+  field sidebar.view
+  field sidebar.show_hidden
+  field sidebar.expanded
+  field sidebar.filter.text
+  field sidebar.filter.running
+  field sidebar.filter.waiting
+  field sidebar.filter.pinned
+  field open_sessions.id
+  field open_sessions.machine
+  field open_sessions.agent
+  field open_sessions.claude_session_id
+  field open_sessions.pi_session_id
+  field open_sessions.session_dir
+  field open_sessions.session_file
+  field open_sessions.project_id
+  field open_sessions.cwd
+  field open_sessions.active_tab
+  field open_sessions.focused_pane
+  field open_sessions.zoomed_pane
+  field open_sessions.panes.id
+  field open_sessions.panes.slot
+  field open_sessions.panes.active_tab
+  field open_sessions.panes.tabs
+  field open_sessions.panes.rect.x
+  field open_sessions.panes.rect.y
+  field open_sessions.panes.rect.w
+  field open_sessions.panes.rect.h
+  field open_sessions.layout.pane
+  field open_sessions.layout.split
+  field open_sessions.layout.dir
+  field open_sessions.layout.ratio
+  field open_sessions.layout.a
+  field open_sessions.layout.b
+  field open_sessions.ide.active_tab
+  field open_sessions.ide.focused_pane
+  field open_sessions.ide.zoomed_pane
+  field open_sessions.ide.panes.id
+  field open_sessions.ide.panes.slot
+  field open_sessions.ide.panes.active_tab
+  field open_sessions.ide.panes.tabs
+  field open_sessions.ide.panes.rect.x
+  field open_sessions.ide.panes.rect.y
+  field open_sessions.ide.panes.rect.w
+  field open_sessions.ide.panes.rect.h
+  field open_sessions.ide.layout.pane
+  field open_sessions.ide.layout.split
+  field open_sessions.ide.layout.dir
+  field open_sessions.ide.layout.ratio
+  field open_sessions.ide.layout.a
+  field open_sessions.ide.layout.b
+  field open_sessions.missing
+  field open_sessions.home
+  field open_sessions.origin.job
+  field open_sessions.origin.run
+  field open_sessions.comments.id
+  field open_sessions.comments.source
+  field open_sessions.comments.tab_id
+  field open_sessions.comments.what
+  field open_sessions.comments.text
+  field open_sessions.comments.crop
+  field open_sessions.comments.file
+  field open_sessions.comments.line
+  field open_sessions.comments.end_line
+  field open_sessions.comments.hunk
+  field open_sessions.comments.resolved
+  field open_sessions.comments.created
+  field open_sessions.comments_wait
+  field open_sessions.comments_sending
+  field open_sessions.agent_status
+  field open_sessions.tabs.id
+  field open_sessions.tabs.machine
+  field open_sessions.tabs.kind
+  field open_sessions.tabs.title
+  field open_sessions.tabs.status
+  field open_sessions.tabs.pinned
+  field open_sessions.tabs.view
+  field open_sessions.tabs.pane
+  field open_sessions.tabs.on_screen
+  field open_sessions.tabs.exit
+  field open_sessions.tabs.holder_term
+  field open_sessions.tabs.pid
+  field open_sessions.tabs.inexact
+  field open_sessions.tabs.holder_lost
+  field open_sessions.tabs.holder_degraded
+  field open_sessions.tabs.cwd
+  field open_sessions.tabs.path
+  field open_sessions.tabs.preview
+  field open_sessions.tabs.dirty
+  field open_sessions.tabs.root
+  field open_sessions.tabs.mode
+  field open_sessions.tabs.annot_ready
+  field open_sessions.tabs.doc_url
+  field open_sessions.tabs.markers.comment_id
+  field open_sessions.tabs.markers.n
+  field open_sessions.tabs.markers.kind
+  field open_sessions.tabs.markers.selector
+  field open_sessions.tabs.markers.url
+  field open_sessions.tabs.markers.box
+  field open_sessions.tabs.markers.where
+  field open_sessions.tabs.markers.badge
+  field open_sessions.tabs.zoom
+  field open_sessions.tabs.crashed
+  field open_sessions.tabs.devtools
+  field open_sessions.tabs.dialog.kind
+  field open_sessions.tabs.dialog.message
+  field open_sessions.tabs.dialog.origin
+  field open_sessions.tabs.permission.what
+  field open_sessions.tabs.permission.origin
+  field open_sessions.tabs.download_ask.id
+  field open_sessions.tabs.download_ask.name
+  field open_sessions.tabs.popups_blocked
+  field open_sessions.tabs.find.text
+  field open_sessions.tabs.find.matches
+  field open_sessions.tabs.find.active
+  field open_sessions.tabs.downloads.id
+  field open_sessions.tabs.downloads.name
+  field open_sessions.tabs.downloads.path
+  field open_sessions.tabs.downloads.state
+  field open_sessions.tabs.downloads.received
+  field open_sessions.tabs.downloads.total
+  field open_sessions.tabs.downloads.dismissed
+  field open_sessions.tabs.downloads.quarantined
+  field open_sessions.tabs.agent.who
+  field open_sessions.tabs.agent.doing
+  field open_sessions.tabs.agent.busy
+  field open_sessions.tabs.agent.recording
+  field open_sessions.tabs.agent.target
+  field open_sessions.tabs.agent.acting
+  field open_sessions.tabs.agent.control
+  field open_sessions.tabs.upload_ask.files
+  field open_sessions.tabs.upload_ask.who
+  field open_sessions.tabs.url
+  field open_sessions.tabs.loading
+  field open_sessions.tabs.can_back
+  field open_sessions.tabs.can_forward
+  field open_sessions.tabs.blocked_popup
+  field open_sessions.tabs.opened_by_mod
+  field open_sessions.tabs.opened_by_name
+  field open_sessions.tabs.page
+  field open_sessions.tabs.app_status
+  field open_sessions.tabs.exit_code
+  field open_sessions.tabs.frames
+  field open_sessions.tabs.inspect
+  field open_sessions.tabs.boxes
+  field open_sessions.tabs.ring_gen
+  field open_sessions.tabs.ring_w
+  field open_sessions.tabs.ring_h
+  field open_sessions.tabs.claude_session_id
+  field open_sessions.tabs.turn
+  field open_sessions.tabs.held
+  field open_sessions.tabs.typed
+  field open_sessions.tabs.argc
+  field open_sessions.tabs.harness
+  field open_sessions.tabs.account
+  field open_sessions.tabs.model
+  field open_sessions.tabs.permission_mode
+  field open_sessions.tabs.background
+  field open_sessions.tabs.hooks
+  field open_sessions.tabs.signed_out
+  field open_sessions.tabs.claude_version_old
+  field open_sessions.tabs.codex_version_old
+  field open_sessions.tabs.held_wait
+  field open_sessions.tabs.source
+  field open_sessions.tabs.line
+  field open_sessions.tabs.links
+  field open_sessions.tabs.headings
+  field open_sessions.tabs.matches
+  field open_sessions.tabs.agent_status.dot
+  field open_sessions.tabs.agent_status.source
+  field open_sessions.tabs.agent_status.unseen
+  field open_sessions.tabs.agent_status.at
+  field open_sessions.tabs.agent_status.osc7501.state
+  field open_sessions.tabs.agent_status.osc7501.kind
+  field open_sessions.tabs.agent_status.osc7501.progress
+  field open_sessions.tabs.agent_status.osc7501.app
+  field open_sessions.tabs.agent_status.osc7501.id
+  field open_sessions.tabs.agent_status.osc7501.title
+  field open_sessions.tabs.agent_status.osc7501.message
+  field open_sessions.tabs.agent_status.osc7501.records
+  field open_sessions.tabs.agent_status.osc7501.at
+  field open_sessions.tabs.waiting
+  field open_sessions.tabs.question
+  field open_sessions.tabs.thinking
+  field open_sessions.tabs.blockers
+  field open_sessions.tabs.reload.stale
+  field open_sessions.tabs.reload.queued
+  field open_sessions.tabs.reload.step
+  field open_sessions.tabs.reload.version
+  field open_sessions.tabs.reload.note
+  field open_sessions.tabs.panels.panel
+  field open_sessions.tabs.panels.title
+  field open_sessions.tabs.panels.rows.text
+  field open_sessions.tabs.panels.rows.tone
+  field open_sessions.tabs.panels.rows.head
+  field open_sessions.tabs.panels.rows.id
+  field open_sessions.tabs.panels.rows.copy_id
+  field open_sessions.tabs.panels.rows.title
+  field open_sessions.tabs.panels.rows.subtitle
+  field open_sessions.tabs.panels.rows.badge
+  field open_sessions.tabs.panels.rows.chips.label
+  field open_sessions.tabs.panels.rows.chips.tone
+  field open_sessions.tabs.panels.rows.started_ms
+  field open_sessions.tabs.panels.rows.ended_ms
+  field open_sessions.tabs.panels.rows.clickable
+  field open_sessions.tabs.panels.rows.actions.id
+  field open_sessions.tabs.panels.rows.actions.label
+  field open_sessions.tabs.panels.rows.actions.tone
+  field open_sessions.tabs.panels.rows.actions.confirm
+  field open_sessions.tabs.panels.rows.actions.prompt
+  field open_sessions.tabs.panels.rows.progress
+  field open_sessions.tabs.panels.rows.progress_tone
+  field open_sessions.tabs.panels.rows.cost_text
+  field open_sessions.tabs.panels.rows.indent
+  field open_sessions.tabs.panels.rows.collapsed
+  field open_sessions.tabs.panels.rows.group_id
+  field open_sessions.tabs.panels.rows.worktree_cwd
+  field open_sessions.tabs.panels.rows.task
+  field open_sessions.tabs.panels.rows.output
+  field open_sessions.tabs.panels.rows.cwd
+  field open_sessions.tabs.panels.rows.exit_code
+  field open_sessions.tabs.panels.rows.skills
+  field open_sessions.tabs.panels.rows.tokens_in
+  field open_sessions.tabs.panels.rows.tokens_out
+  field open_sessions.tabs.panels.rows.tokens_cache
+  field open_sessions.tabs.panels.rows.context_tokens
+  field open_sessions.tabs.panels.rows.context_limit
+  field open_sessions.tabs.panels.rows.thinking
+  field shown_before
+  field pi_installed
+  field claude_installed
+  field codex_installed
+  field agy_installed
+  field claude_accounts
+  field codex_accounts.label
+  field codex_accounts.dir
+  field codex_accounts.source
+  field codex_accounts.default
+  field codex_accounts.chosen
+  field antigravity_accounts.name
+  field antigravity_accounts.label
+  field antigravity_accounts.dir
+  field antigravity_accounts.method
+  field antigravity_accounts.source
+  field antigravity_accounts.signed_in
+  field antigravity_accounts.keyring
+  field antigravity_accounts.chosen
+  field antigravity_accounts.models
+  field machines.no
+  field machines.name
+  field machines.status
+  field machines.version
+  field machines.os
+  field machines.arch
+  field machines.error
+  field machines.job
+  field machines.job_note
+  field machines.update
+  field machines.linger
+  field machines.codex
+  field machines.agy
+  field machines.checklist.id
+  field machines.checklist.state
+  field machines.checklist.version
+  field machines.checklist.command
+  field usage.key
+  field usage.source
+  field usage.home
+  field usage.label
+  field usage.plan
+  field usage.status
+  field usage.credits
+  field usage.limit_hit
+  field usage.read_at
+  field usage.tried_at
+  field usage.reading
+  field usage.stale
+  field usage.error
+  field usage.via
+  field usage.extra_at
+  field usage.no_limits_why
+  field usage.live_note
+  field usage.also
+  field usage.windows.name
+  field usage.windows.used_percent
+  field usage.windows.window_mins
+  field usage.windows.resets_at
+  field usage.bars.label
+  field usage.bars.percent
+  field usage.bars.level
+  field usage.bars.passed
+  field usage.bars.note
+  field usage.note
+  field usage.line
+  field usage.provider
+  field usage.today.turns
+  field usage.today.input
+  field usage.today.output
+  field usage.today.cache_read
+  field usage.today.cache_write
+  field usage.today.total_tokens
+  field usage.today.cost
+  field usage.week.turns
+  field usage.week.input
+  field usage.week.output
+  field usage.week.cache_read
+  field usage.week.cache_write
+  field usage.week.total_tokens
+  field usage.week.cost
+  field usage.month.turns
+  field usage.month.input
+  field usage.month.output
+  field usage.month.cache_read
+  field usage.month.cache_write
+  field usage.month.total_tokens
+  field usage.month.cost
+  field usage.models.model
+  field usage.models.turns
+  field usage.models.total_tokens
+  field usage.models.cost
+  field subagent_summary.subagent_runs
+  field subagent_summary.parent_today.turns
+  field subagent_summary.parent_today.input
+  field subagent_summary.parent_today.output
+  field subagent_summary.parent_today.cache_read
+  field subagent_summary.parent_today.cache_write
+  field subagent_summary.parent_today.total_tokens
+  field subagent_summary.parent_today.cost
+  field subagent_summary.parent_week.turns
+  field subagent_summary.parent_week.input
+  field subagent_summary.parent_week.output
+  field subagent_summary.parent_week.cache_read
+  field subagent_summary.parent_week.cache_write
+  field subagent_summary.parent_week.total_tokens
+  field subagent_summary.parent_week.cost
+  field subagent_summary.parent_month.turns
+  field subagent_summary.parent_month.input
+  field subagent_summary.parent_month.output
+  field subagent_summary.parent_month.cache_read
+  field subagent_summary.parent_month.cache_write
+  field subagent_summary.parent_month.total_tokens
+  field subagent_summary.parent_month.cost
+  field subagent_summary.subagent_today.turns
+  field subagent_summary.subagent_today.input
+  field subagent_summary.subagent_today.output
+  field subagent_summary.subagent_today.cache_read
+  field subagent_summary.subagent_today.cache_write
+  field subagent_summary.subagent_today.total_tokens
+  field subagent_summary.subagent_today.cost
+  field subagent_summary.subagent_week.turns
+  field subagent_summary.subagent_week.input
+  field subagent_summary.subagent_week.output
+  field subagent_summary.subagent_week.cache_read
+  field subagent_summary.subagent_week.cache_write
+  field subagent_summary.subagent_week.total_tokens
+  field subagent_summary.subagent_week.cost
+  field subagent_summary.subagent_month.turns
+  field subagent_summary.subagent_month.input
+  field subagent_summary.subagent_month.output
+  field subagent_summary.subagent_month.cache_read
+  field subagent_summary.subagent_month.cache_write
+  field subagent_summary.subagent_month.total_tokens
+  field subagent_summary.subagent_month.cost
+  field subagent_summary.roles.role
+  field subagent_summary.roles.runs
+  field subagent_summary.roles.today_runs
+  field subagent_summary.roles.week_runs
+  field subagent_summary.roles.avg_duration_ms
+  field subagent_summary.roles.today.turns
+  field subagent_summary.roles.today.input
+  field subagent_summary.roles.today.output
+  field subagent_summary.roles.today.cache_read
+  field subagent_summary.roles.today.cache_write
+  field subagent_summary.roles.today.total_tokens
+  field subagent_summary.roles.today.cost
+  field subagent_summary.roles.week.turns
+  field subagent_summary.roles.week.input
+  field subagent_summary.roles.week.output
+  field subagent_summary.roles.week.cache_read
+  field subagent_summary.roles.week.cache_write
+  field subagent_summary.roles.week.total_tokens
+  field subagent_summary.roles.week.cost
+  field subagent_summary.roles.month.turns
+  field subagent_summary.roles.month.input
+  field subagent_summary.roles.month.output
+  field subagent_summary.roles.month.cache_read
+  field subagent_summary.roles.month.cache_write
+  field subagent_summary.roles.month.total_tokens
+  field subagent_summary.roles.month.cost
+  field claude_sessions.id
+  field claude_sessions.cwd
+  field claude_sessions.project
+  field claude_sessions.title
+  field claude_sessions.model
+  field claude_sessions.used
+  field claude_sessions.open
+  field claude_sessions.harness
+  field claude_sessions.account
+  field claude_sessions.gone
+  field claude_sessions.created
+  field claude_sessions.found
+  field home.session
+  field home.tab_id
+  field home.open
+  field agent.unread
+  field agent.needs_user
+  field agent.model
+  field agent.notified
+  field notifications.count
+  field notifications.unread
+  field notifications.os_notified
+  field update.checks
+  field update.current
+  field update.phase
+  field update.available
+  field update.latest
+  field update.skipped
+  field update.dismissed
+  field update.can_install
+  field update.last_check
+  field update.message
+  field jobs.id
+  field jobs.model
+  field jobs.prompt
+  field jobs.access
+  field jobs.notify
+  field jobs.timeout
+  field jobs.max_turns
+  field jobs.steps
+  field jobs.name
+  field jobs.path
+  field jobs.project
+  field jobs.folder
+  field jobs.owner
+  field jobs.owner_name
+  field jobs.owner_path
+  field jobs.owner_unmatched
+  field jobs.schedule
+  field jobs.enabled
+  field jobs.paused
+  field jobs.running
+  field jobs.queued
+  field jobs.next_due
+  field jobs.last_at
+  field jobs.unread
+  field jobs.paused_why
+  field jobs.error
+  field jobs.last_status
+  field jobs.last_headline
+  field jobs.last_run
+  field jobs.progress
+  field jobs.warnings
+  field jobs.recent
+  field jobs.needs_you
+  field jobs.needs_you_handled
+  field jobs_unread
+  field jobs_notified
+  field machine_jobs.id
+  field machine_jobs.machine
+  field machine_jobs.name
+  field machine_jobs.owner
+  field machine_jobs.owner_name
+  field machine_jobs.schedule
+  field machine_jobs.enabled
+  field machine_jobs.paused
+  field machine_jobs.running
+  field machine_jobs.next_due
+  field machine_jobs.last_at
+  field machine_jobs.last_status
+  field machine_jobs.last_headline
+  field machine_jobs.unread
+  field machine_jobs.needs_you
+  field reload.gen
+  field reload.changed
+  field reload.changed_more
+  field reload.from_save
+  field reload.dismissed
+  field reload.pi_version
+  field reload.restart_dismissed
+  field reload.claude.gen
+  field reload.claude.changed
+  field reload.claude.changed_more
+  field reload.claude.from_save
+  field reload.claude.dismissed
+  field reload.claude.version
+  field reload.claude.update_dismissed
+  field reload.codex.gen
+  field reload.codex.changed
+  field reload.codex.changed_more
+  field reload.codex.from_save
+  field reload.codex.dismissed
+  field reload.codex.version
+  field reload.codex.update_dismissed
+  field reload.agy.gen
+  field reload.agy.changed
+  field reload.agy.changed_more
+  field reload.agy.from_save
+  field reload.agy.dismissed
+  field reload.agy.version
+  field reload.agy.update_dismissed
+  field reload.copilot.gen
+  field reload.copilot.changed
+  field reload.copilot.changed_more
+  field reload.copilot.from_save
+  field reload.copilot.dismissed
+  field reload.copilot.version
+  field reload.copilot.update_dismissed
+  field focus.kind
+  field focus.id
+  field focus.step
+  field focus.steps
+  field focus.error
+  field focus.agents.id
+  field focus.agents.harness
+  field focus.agents.kind
+  field focus.agents.need
+  field focus.agents.state
+  field focus.agents.version
+  field focus.agents.layout
+  field focus.agents.action
+  field focus.agents.command
+  field focus.agents.runnable
+  field focus.run.item
+  field focus.run.status
+  field focus.run.code
+  field focus.accounts.label
+  field focus.accounts.dir
+  field focus.accounts.name
+  field focus.accounts.keep
+  field focus.accounts.marked
+  field focus.accounts.default
+  field focus.accounts.added
+  field focus.agy_accounts.label
+  field focus.agy_accounts.dir
+  field focus.agy_accounts.name
+  field focus.agy_accounts.keep
+  field focus.agy_accounts.marked
+  field focus.agy_accounts.default
+  field focus.agy_accounts.added
+  field focus.message
+  field focus.tab_id
+  field layout.left_width
+  field layout.right_width
+  field layout.left_open
+  field layout.right_open
+  field layout.drawer_width
+  field layout.drawer_pinned
+  field layout.panels
+  field layout.collapsed
+  field layout.left_tab
+  field page_detail.page
+  field page_detail.id
+  field files.filter
+  field files.hide_ignored
+  field files.expanded.root
+  field files.expanded.dirs
+  field files.checkouts.base
+  field files.checkouts.path
+  field pending_confirmations.summary
+  field pending_confirmations.caller
+  field pending_confirmations.class
+  field pending_confirmations.id
+  field pending_confirmations.command
+  field comments_ask.session
+  field comments_ask.tab_id
+  field settings.confirm.tab_close
+  field settings.confirm.session_restart
+  field settings.confirm.settings_write
+  field settings.confirm.app_quit
+  field settings.confirm.delete
+  field settings.confirm.fs_write
+  field settings.confirm.open_link
+  field settings.confirm.panel_action
+  field settings.confirm.library_write
+  field settings.confirm_close.pi
+  field settings.confirm_close.shell
+  field settings.confirm_close.editor
+  field settings.confirm_close.changes
+  field settings.confirm_close.markdown
+  field settings.confirm_close.browser
+  field settings.confirm_close.app
+  field settings.confirm_close.claude
+  field settings.confirm_close.atlas_view
+  field settings.theme
+  field settings.reduce_motion
+  field settings.dim_panes
+  field settings.terminal_text_size
+  field settings.appearance
+  field settings.light
+  field settings.text_size
+  field settings.claude_skip_permissions
+  field settings.codex_full_access
+  field settings.claude_usage_statusline
+  field settings.claude_usage_background
+  field settings.pi_extensions
+  field settings.agent_model
+  field settings.agent_name
+  field settings.notify
+  field settings.tidy_projects
+  field settings.keep_sessions
+  field settings.remote_machines
+  field settings.machines_reachable
+  field settings.web_access
+  field settings.web_listen
+  field settings.bell.finished
+  field settings.bell.waiting
+  field settings.bell.errors
+  field settings.bell.jobs
+  field settings.bell.os
+  field settings.bell.macos.finished
+  field settings.bell.macos.waiting
+  field settings.bell.macos.errors
+  field settings.bell.macos.jobs
+  field settings.bell.sound.finished
+  field settings.bell.sound.waiting
+  field settings.bell.sound.errors
+  field settings.bell.sound.jobs
+  field settings.bell.dock
+  field settings.home_dir
+  field settings.setup_seen
+  field settings.folders.jobs
+  field settings.folders.memory
+  field settings.folders.atlas
+  field settings.folders.chats.path
+  field settings.folders.chats.custom
+  field settings.notes_env.value
+  field settings.pi_path
+  field settings.jobs_paused
+  field settings.job_limits.max_cost
+  field settings.job_limits.timeout
+  field settings.job_limits.max_turns
+  field settings.job_limits.day
+  field settings.job_limits.week
+  field settings.job_limits.month
+  field settings.job_limits.concurrency
+  field settings.job_limits.loop_calls
+  field settings.job_limits.stall
+  field settings.job_limits.fail_pause
+  field settings.permission_level
+  field settings.dial_mods
+  field settings.dial_atlas_memory
+  field settings.dial_atlas_skills
+  field settings.atlas_learns
+  field settings.mods_enabled
+  field settings.mods_paused
+  field settings.prompt_recall_enabled
+  field settings.memory_project_links.a
+  field settings.memory_project_links.b
+  field settings.memory_fts_retention_days
+  field settings.mod_allow_hide_rows
+  field services.id
+  field services.owner
+  field services.name
+  field services.name_is_data
+  field services.status
+  field services.health
+  field services.ports
+  field services.open
+  field services.restarts
+  field services.last_exit.code
+  field services.last_exit.signal
 list_commands
   field commands.type
   field commands.args
@@ -46,6 +738,8 @@ new_chat
   arg launch_revision
   arg use_default_for_now
   field created_id
+  field project_id
+  field harness
 focus_session
   arg session!
 show_no_session
@@ -130,6 +824,7 @@ set_panel_collapsed
   arg collapsed!
 set_home
   arg open!
+  field created_id
 start_home
   field created_id
 set_agent_name
@@ -139,6 +834,7 @@ set_agent_model
   arg model!
   arg confirm
 agent_model_picker
+  field created_id
 set_notify
   arg on!
 copy_control_token
@@ -206,6 +902,7 @@ pi_handoff_part
   field created_id
 machine_login
   arg no!
+  field created_id
 holder_replace
   arg stop!
 holder_recover
@@ -290,6 +987,8 @@ session_info
   field model
   field text
   field cwd
+  field agent
+  field used
 copy_path
   arg project_id!
   arg pi_session_id
@@ -314,6 +1013,7 @@ pi_rename
 pi_restart
   arg tab_id!
   arg pick_model
+  field created_id
 pi_reload
   arg tab_id!
   arg confirm
@@ -325,11 +1025,13 @@ pi_reload_all
   field reloading
   field queued
   field no_bridge
+  field restarting
 pi_restart_updated
   arg confirm
   field restarting
   field queued
   field no_bridge
+  field reloading
 claude_restart_changed
   arg update
   arg all
@@ -459,6 +1161,12 @@ panel.action
   arg confirm
   arg text
   field focus_tab_id
+  field hint
+  field kind
+  field path
+  field session
+  field already_open
+  field created_id
 action_items.set
   arg tab_id
   arg items.id
@@ -512,8 +1220,6 @@ editor_state
   field indent
   field cursor.line
   field cursor.col
-  field selection.from
-  field selection.to
   field selection.bytes
   field selection.text
   field visible.from
@@ -524,6 +1230,10 @@ editor_state
   field git.added
   field git.modified
   field git.removed
+  field selection.from.line
+  field selection.from.col
+  field selection.to.line
+  field selection.to.col
 save_file
   arg tab_id!
 goto
@@ -661,6 +1371,9 @@ doc_recover
   field disk
   field diverged
   field missing
+  field doc_id
+  field rev
+  field mod_override
 forget_workspace
   arg path!
 open_workspace
@@ -723,6 +1436,8 @@ worktree_session
   arg path!
   arg use_default_for_now
   field created_id
+  field project_id
+  field harness
 worktrees_done (v1's own)
   arg common!
   arg out!
@@ -766,13 +1481,67 @@ job_list
   field jobs.warnings
   field jobs.recent
   field jobs.needs_you
+  field jobs.model
+  field jobs.prompt
+  field jobs.access
+  field jobs.notify
+  field jobs.timeout
+  field jobs.max_turns
+  field jobs.steps
+  field jobs.needs_you_handled
 job_runs
   arg job!
   arg limit
-  field runs
+  field job
+  field runs.run
+  field runs.summary_path
+  field runs.meta.v
+  field runs.meta.job
+  field runs.meta.status
+  field runs.meta.scheduled_at
+  field runs.meta.started
+  field runs.meta.ended
+  field runs.meta.exit
+  field runs.meta.cost
+  field runs.meta.turns
+  field runs.meta.tokens
+  field runs.meta.no_summary
+  field runs.meta.delivered
+  field runs.meta.read
+  field runs.meta.headline
+  field runs.meta.needs_you
+  field runs.meta.blocked.tool
+  field runs.meta.blocked.command
+  field runs.meta.blocked.cwd
+  field runs.meta.blocked.sha256
+  field runs.meta.opened.kind
+  field runs.meta.opened.id
+  field runs.meta.opened.cwd
+  field runs.meta.opened.pi_session_id
+  field runs.meta.handoff.key
+  field runs.meta.handoff.status
+  field runs.meta.handoff.folder
+  field runs.meta.handoff.reason
+  field runs.meta.handoff.detail
+  field runs.meta.handoff.session
+  field runs.meta.handoff.pi_session_id
+  field runs.meta.steps.kind
+  field runs.meta.steps.name
+  field runs.meta.steps.status
+  field runs.meta.steps.seconds
 job_run_report
   arg job!
   arg run
+  field job
+  field run
+  field status
+  field headline
+  field turns
+  field cost
+  field read
+  field truncated
+  field summary
+  field needs_you
 job_follow_up
   arg job!
   arg run
@@ -794,6 +1563,7 @@ job_save
   arg text!
   arg based_on
   arg confirm
+  field path
 job_create
   arg name
   arg schedule
@@ -822,6 +1592,7 @@ job_owner_reassign
 job_open
   arg job!
   arg what!
+  field created_id
 set_pi_path
   arg path!
 set_job_limits
@@ -901,6 +1672,19 @@ notifications_list
   field entries.job
   field entries.at
   field entries.read
+  field notifications.id
+  field notifications.time
+  field notifications.kind
+  field notifications.read
+  field notifications.title
+  field notifications.machine
+  field notifications.job_id
+  field notifications.status
+  field notifications.summary
+  field notifications.project
+  field notifications.session_id
+  field notifications.tab_id
+  field notifications.pi_session_id
 notifications_mark_read
   arg id
   arg session
@@ -1062,6 +1846,10 @@ markdown_link
   arg tab_id!
   arg url!
   arg confirm
+  field follow
+  field path
+  field anchor
+  field created_id
 new_app_tab
   arg session
   arg name
@@ -1142,6 +1930,7 @@ restore_session (v1's own)
   arg session_dir!
   arg tabs!
   arg home
+  field created_id
 comment_add (v1's own)
   arg source!
   arg tab_id!
@@ -1152,6 +1941,7 @@ comment_add (v1's own)
   arg line
   arg end_line
   arg hunk
+  field created_id
 inspect_comment
   arg session!
   arg component!
@@ -1166,6 +1956,7 @@ inspect_comment
   arg width!
   arg height!
   arg text!
+  field created_id
 comment_edit
   arg comment_id!
   arg text!
@@ -1232,8 +2023,11 @@ browser_screenshot
   field h
   field bytes
   field scale
-  field rect
   field on_screen
+  field rect.x
+  field rect.y
+  field rect.w
+  field rect.h
   refusal bad_args
   refusal busy
   refusal no_frame
@@ -1271,7 +2065,9 @@ browser_network
   field entries.failed
   field entries.done
   field next
-  field recording
+  field recording.on
+  field recording.started_now
+  field recording.for_s
 browser_comments
   arg tab_id
   arg session
@@ -1325,12 +2121,19 @@ browser_type
   arg clear
   arg submit
   field action
-  field hit
   field chars
   field submitted
   field url
   field navigated
   field loading
+  field hit.role
+  field hit.name
+  field hit.tag
+  field hit.ref
+  field download
+  field dialog
+  field popup
+  field clipboard_changed
   refusal not_a_field
   refusal page_changed
   refusal sensitive_field
@@ -1339,12 +2142,18 @@ browser_press
   arg keys!
   arg selector
   field action
-  field hit
   field keys
   field url
   field navigated
   field loading
   field download
+  field hit.role
+  field hit.name
+  field hit.tag
+  field hit.ref
+  field dialog
+  field popup
+  field clipboard_changed
   refusal bad_keys
   refusal not_a_field
   refusal page_changed
@@ -1356,20 +2165,38 @@ browser_scroll
   arg dx
   arg dy
   field action
-  field hit
   field scroll_x
   field scroll_y
   field moved
   field url
+  field hit.role
+  field hit.name
+  field hit.tag
+  field hit.ref
+  field navigated
+  field loading
+  field download
+  field dialog
+  field popup
+  field clipboard_changed
 browser_select
   arg tab_id!
   arg selector!
   arg label
   arg value
   field action
-  field hit
   field chosen.label
   field url
+  field hit.role
+  field hit.name
+  field hit.tag
+  field hit.ref
+  field navigated
+  field loading
+  field download
+  field dialog
+  field popup
+  field clipboard_changed
   refusal sensitive_field
 browser_hover
   arg tab_id!
@@ -1377,18 +2204,36 @@ browser_hover
   arg x
   arg y!
   field action
-  field hit
   field x
   field y
   field url
+  field hit.role
+  field hit.name
+  field hit.tag
+  field hit.ref
+  field navigated
+  field loading
+  field download
+  field dialog
+  field popup
+  field clipboard_changed
 browser_upload
   arg tab_id!
   arg selector!
   arg paths!
   field action
-  field hit
   field files
   field url
+  field hit.role
+  field hit.name
+  field hit.tag
+  field hit.ref
+  field navigated
+  field loading
+  field download
+  field dialog
+  field popup
+  field clipboard_changed
   refusal bad_args
   refusal bad_file
   refusal busy
@@ -1415,6 +2260,14 @@ new_claude_tab
   arg account
   arg use_default_for_now
   field created_id
+  field project_id
+  field harness
+  field retry.type
+  field retry.project_id
+  field retry.session
+  field retry.harness
+  field retry.use_default_for_now
+  field retry.command
 add_claude_account
   arg dir!
   arg label
@@ -1453,6 +2306,13 @@ new_claude_session
   arg launch_revision
   arg use_default_for_now
   field created_id
+  field project_id
+  field harness
+  field retry.type
+  field retry.project_id
+  field retry.harness
+  field retry.use_default_for_now
+  field retry.command
 claude_resume
   arg claude_session_id!
   field created_id
@@ -1519,6 +2379,7 @@ claude.attached
 claude_restart
   arg tab_id!
   arg pick_model
+  field created_id
 claude.todos
   arg tab_id
   arg agent_id
@@ -1579,6 +2440,7 @@ browser_popup_open (v1's own)
   arg url!
   arg background
   arg pane
+  field created_id
 browser_zoom
   arg tab_id!
   arg step!
@@ -1622,12 +2484,53 @@ memory_note
   arg text!
   arg project_id
   arg source
+  field seq
+  field scope
+  field next_nap.lo
+  field next_nap.hi
+  field next_nap.width
+  field next_nap.rev
+  field next_nap.children.lo
+  field next_nap.children.hi
+  field next_nap.children.width
+  field next_nap.children.kind
+  field next_nap.children.text
 memory_timeline
   arg project_id
   arg scope
   arg block
   arg max_lines
   arg pending_only
+  field total_pending
+  field scopes.scope
+  field scopes.project_id
+  field scopes.pending_count
+  field scopes.label
+  field scopes.next_nap.lo
+  field scopes.next_nap.hi
+  field scopes.next_nap.width
+  field scopes.next_nap.rev
+  field scopes.next_nap.children.lo
+  field scopes.next_nap.children.hi
+  field scopes.next_nap.children.width
+  field scopes.next_nap.children.kind
+  field scopes.next_nap.children.text
+  field scope
+  field omitted_entries
+  field lines.lo
+  field lines.hi
+  field lines.width
+  field lines.kind
+  field lines.text
+  field next_nap.lo
+  field next_nap.hi
+  field next_nap.width
+  field next_nap.rev
+  field next_nap.children.lo
+  field next_nap.children.hi
+  field next_nap.children.width
+  field next_nap.children.kind
+  field next_nap.children.text
 memory_nap
   arg project_id
   arg scope
@@ -1636,12 +2539,32 @@ memory_nap
   arg rev!
   arg text!
   arg source
+  field scope
+  field lo
+  field hi
+  field width
+  field rev
+  field next_nap.lo
+  field next_nap.hi
+  field next_nap.width
+  field next_nap.rev
+  field next_nap.children.lo
+  field next_nap.children.hi
+  field next_nap.children.width
+  field next_nap.children.kind
+  field next_nap.children.text
 memory_forget_block
   arg project_id
   arg scope
   arg lo!
   arg width!
   arg confirm
+  field scope
+  field lo
+  field hi
+  field width
+  field new_rev
+  field invalidated
 memory_search
   arg query!
   arg limit
@@ -1838,6 +2761,7 @@ remember
   field chars
   field change_id
   field note
+  field superseded_id
 memory_loaded
   arg project_id
   arg model
@@ -1937,6 +2861,16 @@ skill_list
   field active_count
   field draft_count
   field total
+  field edit.path
+  field edit.name
+  field edit.description
+  field edit.text
+  field edit.hash
+  field edit.project_roots
+  field edit.harnesses
+  field edit.projects
+  field edit.scope_invalid
+  field edit.version
 skill_write
   arg op!
   arg name!
@@ -1960,6 +2894,8 @@ skill_write
   field pinned
   field path
   field change_id
+  field hash
+  field project_roots
 skill_lint
   arg content!
   field ok
@@ -2050,6 +2986,8 @@ ledger_list
   field changes.diff_summary
   field changes.ts
   field changes.undoable
+  field changes.linked_change_id
+  field changes.group_id
 ledger_check
   arg id
   arg kind
@@ -2081,6 +3019,9 @@ ledger_record
   field entry.ts
   field entry.change_id
   field change_id
+  field entry.snapshot_path
+  field entry.last_oob
+  field entry.pre_oob_status
 ledger_undo
   arg change_id
   arg id
@@ -2125,10 +3066,39 @@ instructions_get
   field global.lines
   field global.hash
   field global.estimated_tokens
-  field harnesses
   field agy.read_only
   field agy.note
-  field agy.native_files
+  field harnesses.mode
+  field harnesses.override_path
+  field harnesses.override_exists
+  field harnesses.override_text
+  field harnesses.override_hash
+  field harnesses.effective_text
+  field harnesses.effective_bytes
+  field harnesses.estimated_tokens
+  field harnesses.truncated
+  field harnesses.hook_cap_warning
+  field harnesses.duplicate_warning
+  field harnesses.native_files.harness
+  field harnesses.native_files.account
+  field harnesses.native_files.source_path
+  field harnesses.native_files.filename
+  field harnesses.native_files.bytes
+  field harnesses.native_files.digest
+  field harnesses.native_files.has_symlink_ancestor
+  field harnesses.native_files.can_archive
+  field harnesses.native_files.read_only
+  field harnesses.native_files.linked_paths
+  field agy.native_files.harness
+  field agy.native_files.account
+  field agy.native_files.source_path
+  field agy.native_files.filename
+  field agy.native_files.bytes
+  field agy.native_files.digest
+  field agy.native_files.has_symlink_ancestor
+  field agy.native_files.can_archive
+  field agy.native_files.read_only
+  field agy.native_files.linked_paths
 instructions_set
   arg target!
   arg mode
@@ -2234,7 +3204,6 @@ subagent_profiles_get
   field profiles.bytes
   field profiles.lines
   field profiles.estimated_tokens
-  field profiles.shadowed_by
   field archived.role
   field archived.slug
   field archived.scope_kind
@@ -2251,7 +3220,6 @@ subagent_profiles_get
   field custom_files.format
   field custom_files.can_archive
   field custom_files.already_in_deckhand
-  field custom_files.shadows
   field custom_files.bytes
   field custom_files.lines
   field custom_files.estimated_tokens
@@ -2264,6 +3232,69 @@ subagent_profiles_get
   field templates.tools
   field templates.skills
   field templates.mcp_servers
+  field edit.path
+  field edit.role
+  field edit.scope
+  field edit.project_cwd
+  field edit.project_roots
+  field edit.text
+  field edit.frontmatter
+  field edit.description
+  field edit.model
+  field edit.thinking
+  field edit.mode
+  field edit.cross_provider
+  field edit.harnesses
+  field edit.projects
+  field edit.skills
+  field edit.mcp_servers
+  field edit.tools
+  field edit.exclude_tools
+  field edit.fallback_models
+  field edit.hash
+  field profiles.shadowed_by.harness
+  field profiles.shadowed_by.account
+  field profiles.shadowed_by.source_path
+  field profiles.shadowed_by.scope_kind
+  field profiles.shadowed_by.pi_native_wins
+  field profiles.shadowed_by.reason
+  field profiles.archived_ts
+  field archived.is_builtin
+  field archived.title
+  field archived.description
+  field archived.read_only
+  field archived.mode
+  field archived.model
+  field archived.thinking
+  field archived.fallback_models
+  field archived.cross_provider
+  field archived.tools
+  field archived.exclude_tools
+  field archived.skills
+  field archived.mcp_servers
+  field archived.harnesses
+  field archived.projects
+  field archived.async
+  field archived.timeout_ms
+  field archived.exists
+  field archived.customized
+  field archived.text
+  field archived.default_text
+  field archived.bytes
+  field archived.lines
+  field archived.estimated_tokens
+  field archived.shadowed_by.harness
+  field archived.shadowed_by.account
+  field archived.shadowed_by.source_path
+  field archived.shadowed_by.scope_kind
+  field archived.shadowed_by.pi_native_wins
+  field archived.shadowed_by.reason
+  field custom_files.shadows.harness
+  field custom_files.shadows.account
+  field custom_files.shadows.source_path
+  field custom_files.shadows.scope_kind
+  field custom_files.shadows.pi_native_wins
+  field custom_files.shadows.reason
 subagent_profile_set
   arg role!
   arg scope
@@ -2298,6 +3329,9 @@ subagent_profile_set
   field lines
   field estimated_tokens
   field change_id
+  field project_roots
+  field scope_projects
+  field scope_harnesses
 subagent_profile_create
   arg slug!
   arg template
@@ -2395,11 +3429,21 @@ subagents_adopt_all
   arg scope
   arg project_cwd
   arg confirm
-  field adopted
-  field skipped
   field adopted_count
   field skipped_count
   field archived_count
+  field adopted.slug
+  field adopted.harness
+  field adopted.scope_kind
+  field adopted.source_path
+  field adopted.dest_path
+  field adopted.archived
+  field adopted.adoption_id
+  field adopted.change_id
+  field skipped.source_path
+  field skipped.harness
+  field skipped.name
+  field skipped.reason
 skills_inventory
   arg project_id
   field scope
@@ -2445,6 +3489,8 @@ skills_inventory
   field native_skills.asset_files
   field native_skills.linked_paths
   field native_skills.already_in_deckhand
+  field deckhand_skills.last_used_ts
+  field deckhand_skills.evidence
 skill_set_scope
   arg name!
   arg harnesses
@@ -2462,6 +3508,8 @@ skill_set_scope
   field queued
   field proposal_id
   field summary
+  field hash
+  field project_roots
 skill_trust_assets
   arg name!
   arg expected_manifest_sha256
@@ -2511,21 +3559,44 @@ skills_adopt_all
   field digest
   field count
   field adopted_count
-  field items
-  field adopted
-  field skipped
-  field failed
   field queued
   field proposal_id
   field summary
+  field items.slug
+  field items.source_path
+  field items.harness
+  field items.account
+  field items.digest
+  field items.file_count
+  field items.can_archive
+  field items.linked_paths
+  field skipped.name
+  field skipped.source_path
+  field skipped.harness
+  field skipped.reason
+  field adopted.slug
+  field adopted.adopt_id
+  field adopted.source_path
+  field adopted.dest_path
+  field adopted.archived
+  field adopted.assets_trusted
+  field adopted.file_count
+  field adopted.removed_symlinks
+  field adopted.kept_symlinks
+  field failed.slug
+  field failed.source_path
+  field failed.error
 skills_trust_all
   arg expected_digest
   field trusted_count
-  field trusted
-  field failed
   field queued
   field proposal_id
   field summary
+  field trusted.name
+  field trusted.manifest_sha256
+  field trusted.file_count
+  field failed.name
+  field failed.error
 skill_remove
   arg kind!
   arg name
@@ -2610,10 +3681,90 @@ proposal_dismiss
   field remembered
   field rejection_id
 mod_list
+  field enabled
+  field paused
+  field dial
+  field mods.id
+  field mods.name
+  field mods.version
+  field mods.description
+  field mods.created_by
+  field mods.claim
+  field mods.metric
+  field mods.status
+  field mods.hold
+  field mods.hash
+  field mods.approved_hash
+  field mods.has_previous
+  field mods.caps
+  field mods.pending_caps
+  field mods.errors
+  field mods.use_count
+  field mods.error_count_total
+  field mods.total_ms
+  field mods.last_used_ts
+  field mods.first_seen_ts
+  field mods.baseline_metric
+  field mods.current_metric
+  field mods.archived
+  field mods.last_error
+  field mods.host_mode
+  field mods.icon
+  field mods.open
+  field mods.contributes.actions.id
+  field mods.contributes.actions.label
+  field mods.contributes.actions.shortcut
+  field mods.contributes.actions.description
+  field mods.contributes.actions.handler
+  field mods.contributes.events
+  field mods.contributes.panes.id
+  field mods.contributes.panes.title
+  field mods.contributes.panes.kind
+  field mods.contributes.panes.placement
+  field mods.contributes.panes.entry
+  field mods.contributes.panes.command
+  field mods.contributes.panes.args
+  field mods.contributes.panes.cwd
+  field mods.contributes.link_handlers.id
+  field mods.contributes.link_handlers.pattern
+  field mods.contributes.link_handlers.action
+  field mods.contributes.link_handlers.pane
+  field mods.pending_contributes.actions.id
+  field mods.pending_contributes.actions.label
+  field mods.pending_contributes.actions.shortcut
+  field mods.pending_contributes.actions.description
+  field mods.pending_contributes.actions.handler
+  field mods.pending_contributes.events
+  field mods.pending_contributes.panes.id
+  field mods.pending_contributes.panes.title
+  field mods.pending_contributes.panes.kind
+  field mods.pending_contributes.panes.placement
+  field mods.pending_contributes.panes.entry
+  field mods.pending_contributes.panes.command
+  field mods.pending_contributes.panes.args
+  field mods.pending_contributes.panes.cwd
+  field mods.pending_contributes.link_handlers.id
+  field mods.pending_contributes.link_handlers.pattern
+  field mods.pending_contributes.link_handlers.action
+  field mods.pending_contributes.link_handlers.pane
+  field mods.actions.action_id
+  field mods.actions.title
+  field mods.actions.subtitle
   refusal disabled
 mod_check
+  field ok
+  field checked
+  field clean
+  field out_of_band.id
+  field out_of_band.kind
+  field out_of_band.expected_hash
+  field out_of_band.actual_hash
+  field out_of_band.missing
 mod_reload
   arg id
+  field id
+  field status
+  field count
   refusal disabled
 mod_propose
   arg id!
@@ -2628,42 +3779,75 @@ mod_propose
   field preview.current_hash
   field preview.manifest_changed
   field preview.script_changed
+  field id
+  field status
+  field unchanged
+  field host_mode
+  field grant
+  field group
   refusal disabled
 mod_approve
   arg id!
   arg hash
+  field id
+  field status
+  field host_mode
   refusal disabled
 mod_disable
   arg id
   arg all
+  field disabled
+  field warning
+  field id
+  field status
   refusal disabled
 mod_revert
   arg id!
+  field id
+  field status
+  field reverted
   refusal disabled
 mod_register_action
   arg action_id!
   arg title!
   arg subtitle
+  field mod_id
+  field action_id
+  field actions
 mod_report_error
   arg error!
   arg kind
   arg mod_id
+  field mod_id
+  field disabled
 mod_ui_prompt
   arg kind!
   arg prompt!
   arg placeholder
   arg items
   arg timeout_ms
+  field ok
+  field reason
 mod_ui_prompt_reply
   arg request_id!
   arg accepted!
   arg value
 restart_without_mods
+  field mods_paused
 set_page_detail
   arg page!
   arg id
 mod_open
   arg mod_id!
+  field mod_id
+  field opened
+  field asked
+  field note
+  field action_id
+  field payload_len
+  field tab_id
+  field again
+  field created_id
 service_list
   arg id
   field services.id
@@ -2689,6 +3873,30 @@ service_list
   field services.note
   field keep_sessions
   field max
+  field service.id
+  field service.name
+  field service.description
+  field service.owner
+  field service.status
+  field service.health
+  field service.ports
+  field service.open
+  field service.pid
+  field service.started_at
+  field service.restarts
+  field service.last_exit.known
+  field service.last_exit.code
+  field service.last_exit.signal
+  field service.hash
+  field service.changed
+  field service.stopped_by_user
+  field service.start
+  field service.restart
+  field service.wildcard
+  field service.note
+  field spec
+  field argv0
+  field changed_spec
 service_logs
   arg id!
   arg since
@@ -2748,13 +3956,32 @@ mod_exec_status
   field duration_ms
   field stdout
   field stderr
+  field error
+  field stdout_bytes
+  field stderr_bytes
 mod_exec_cancel
   arg exec_id!
+  field exec_id
+  field state
 harness_overlay_list
-  field overlays
   field active_count
   field pending_count
   field total
+  field overlays.overlay_id
+  field overlays.owner_kind
+  field overlays.mod_id
+  field overlays.harness
+  field overlays.row_id
+  field overlays.status
+  field overlays.min_version
+  field overlays.install_cmd
+  field overlays.update_cmd
+  field overlays.expanded_install_cmd
+  field overlays.expanded_update_cmd
+  field overlays.why
+  field overlays.created_ts
+  field overlays.status_rules.match_text
+  field overlays.status_rules.target_status
 harness_overlay_set
   arg harness!
   arg row_id!
@@ -2776,12 +4003,27 @@ harness_overlay_set
   field expanded_update_cmd
   field why
   field created_ts
-  field status_rules
+  field owner_kind
+  field status_rules.match_text
+  field status_rules.target_status
 harness_overlay_approve
   arg overlay_id!
   arg reject
   field overlay_id
   field status
+  field owner_kind
+  field mod_id
+  field harness
+  field row_id
+  field min_version
+  field install_cmd
+  field update_cmd
+  field expanded_install_cmd
+  field expanded_update_cmd
+  field why
+  field created_ts
+  field status_rules.match_text
+  field status_rules.target_status
 harness_overlay_remove
   arg overlay_id!
   field overlay_id
@@ -2795,6 +4037,9 @@ mod_panel_set
   arg rows
   arg markdown
   arg buttons
+  field mod_id
+  field panel_id
+  field session_id
 mod_panel_remove
   arg session_id
   arg panel_id!
@@ -2803,12 +4048,19 @@ mod_panel_action
   arg panel_id!
   arg action_id!
   arg session_id
+  field mod_id
+  field panel_id
+  field action_id
+  field session_id
 bar.set
   arg session_id
   arg bar_id!
   arg text!
   arg tone
   arg action_id
+  field mod_id
+  field bar_id
+  field session_id
 bar.remove
   arg session_id
   arg bar_id!
@@ -2820,6 +4072,8 @@ mod_style_set
   arg order
   arg has_order
   arg hidden
+  field mod_id
+  field target_kind
 mod_style_clear
   arg target_kind
   arg target_id
@@ -2886,6 +4140,19 @@ pi_tab_close
   arg tab_id!
 harness_capabilities
   arg harness
+  field ops
+  field adapters.id
+  field adapters.name
+  field adapters.isolation_support
+  field adapters.isolation_note
+  field adapters.builtin
+  field adapters.terminals
+  field adapters.instruction_order
+  field adapters.rows.kind
+  field adapters.rows.ops
+  field adapters.rows.apply
+  field adapters.rows.externally_managed
+  field adapters.rows.note
 catalog_list
   arg project_id
   arg harness
@@ -2893,6 +4160,53 @@ catalog_list
   arg kind
   arg trace
   arg compare
+  field workspace
+  field harness
+  field digest
+  field managed_only_default
+  field managed_only_here
+  field managed_only_effective
+  field tab_observed
+  field tools.name
+  field tools.owner
+  field tools.origin
+  field tools.version
+  field tools.local
+  field tools.locked
+  field tools.resolution.id
+  field tools.resolution.kind
+  field tools.resolution.on
+  field tools.resolution.source
+  field tools.resolution.reason
+  field tools.resolution.global
+  field tools.resolution.workspace
+  field tools.resolution.origin
+  field tools.resolution.runtime
+  field tools.resolution.apply
+  field tools.resolution.next_action
+  field tools.resolution.steps.step
+  field tools.resolution.steps.outcome
+  field trace.id
+  field trace.in.workspace
+  field trace.in.resolution.id
+  field trace.in.resolution.kind
+  field trace.in.resolution.on
+  field trace.in.resolution.source
+  field trace.in.resolution.reason
+  field trace.in.resolution.global
+  field trace.in.resolution.workspace
+  field trace.in.resolution.origin
+  field trace.in.resolution.runtime
+  field trace.in.resolution.apply
+  field trace.in.resolution.next_action
+  field trace.in.resolution.steps.step
+  field trace.in.resolution.steps.outcome
+  field compare.workspaces
+  field compare.tools.id
+  field compare.tools.in.on
+  field compare.tools.in.source
+  field compare.tools.global_on
+  field compare.tools.differs
 catalog_set_activation
   arg project_id
   arg tool_id!
@@ -2900,11 +4214,37 @@ catalog_set_activation
   arg confirm
   field change_id
   field workspace
-  field resolution
+  field resolution.id
+  field resolution.kind
+  field resolution.on
+  field resolution.source
+  field resolution.reason
+  field resolution.global
+  field resolution.workspace
+  field resolution.origin
+  field resolution.runtime
+  field resolution.apply
+  field resolution.next_action
+  field resolution.steps.step
+  field resolution.steps.outcome
 catalog_set_activations
   arg changes!
   arg confirm
   field change_id
+  field workspace
+  field resolution.id
+  field resolution.kind
+  field resolution.on
+  field resolution.source
+  field resolution.reason
+  field resolution.global
+  field resolution.workspace
+  field resolution.origin
+  field resolution.runtime
+  field resolution.apply
+  field resolution.next_action
+  field resolution.steps.step
+  field resolution.steps.outcome
 catalog_set_policy
   arg project_id
   arg managed_only!
@@ -2923,11 +4263,37 @@ prompt_create
   arg confirm
   field path
   field change_id
+  field doc_id
 instruction_plan
   arg project_id
   arg harness
   arg apply
   arg confirm
+  field workspace
+  field plans.harness
+  field plans.apply
+  field plans.layers.kind
+  field plans.layers.path
+  field plans.layers.digest
+  field plans.layers.bytes
+  field plans.layers.delivery
+  field plans.layers.reason
+  field plans.conflicts
+  field plans.managed_text
+  field plans.managed_digest
+  field plans.destination
+  field plans.evidence.status
+  field plans.evidence.reason
+  field plans.evidence.change_id
+  field plans.evidence.applied
+  field unsupported
+  field evidence_error
+  field targets.harness
+  field targets.destination
+  field targets.status
+  field targets.error
+  field targets.change_id
+  field partial
 setup_template_save
   arg id
   arg name!
@@ -2940,39 +4306,79 @@ setup_template_save
   field id
   field rev
   field change_id
-  field previews
   field synced
   field sync_change_id
+  field previews.project_id
+  field previews.mode
+  field previews.rev
+  field previews.items.id
+  field previews.items.mode
+  field previews.items.status
+  field previews.items.reason
+  field previews.items.change
+  field previews.removed
 setup_template_apply
   arg template_id!
   arg project_id!
   arg mode
   arg preview
   arg confirm
-  field preview
   field change_id
+  field preview.project_id
+  field preview.mode
+  field preview.rev
+  field preview.items.id
+  field preview.items.mode
+  field preview.items.status
+  field preview.items.reason
+  field preview.items.change
+  field preview.removed
 setup_template_sync
   arg template_id!
   arg preview
   arg confirm
   field template_id
-  field previews
   field synced
   field change_id
+  field previews.project_id
+  field previews.mode
+  field previews.rev
+  field previews.items.id
+  field previews.items.mode
+  field previews.items.status
+  field previews.items.reason
+  field previews.items.change
+  field previews.removed
 setup_template_unlink
   arg project_id!
   arg confirm
+  field template_id
+  field change_id
 dry_dock_create
   arg name
   arg resources
   arg recipe_id
   arg open
   arg confirm
-  field dock
   field project_id
   field tools.applied
   field tools.missing
   field tools.error
+  field dock.id
+  field dock.name
+  field dock.workspace_id
+  field dock.recipe_id
+  field dock.created_at
+  field dock.last_opened_at
+  field dock.root_dir
+  field dock.resources.alias
+  field dock.resources.method
+  field dock.resources.branch
+  field dock.resources.live_write
+  field dock.resources.live_write_warning
+  field dock.resources.source_path
+  field dock.resources.mount_path
+  field created_id
 dry_dock_list
   arg query
   field docks.id
@@ -2993,7 +4399,11 @@ dry_dock_list
   field recipes.name
   field recipes.description
   field recipes.tool_overrides
-  field recipes.resources
+  field recipes.resources.alias
+  field recipes.resources.method
+  field recipes.resources.branch
+  field recipes.resources.live_write
+  field recipes.resources.source_path
 dry_dock_add_resource
   arg dock_id!
   arg alias!
@@ -3001,13 +4411,39 @@ dry_dock_add_resource
   arg source_path!
   arg branch
   arg confirm
-  field dock
+  field dock.id
+  field dock.name
+  field dock.workspace_id
+  field dock.recipe_id
+  field dock.created_at
+  field dock.last_opened_at
+  field dock.root_dir
+  field dock.resources.alias
+  field dock.resources.method
+  field dock.resources.branch
+  field dock.resources.live_write
+  field dock.resources.live_write_warning
+  field dock.resources.source_path
+  field dock.resources.mount_path
 dry_dock_remove_resource
   arg dock_id!
   arg alias!
   arg confirm
   field removed
-  field dock
+  field dock.id
+  field dock.name
+  field dock.workspace_id
+  field dock.recipe_id
+  field dock.created_at
+  field dock.last_opened_at
+  field dock.root_dir
+  field dock.resources.alias
+  field dock.resources.method
+  field dock.resources.branch
+  field dock.resources.live_write
+  field dock.resources.live_write_warning
+  field dock.resources.source_path
+  field dock.resources.mount_path
 dry_dock_recipe_save
   arg id
   arg name!
@@ -3015,7 +4451,15 @@ dry_dock_recipe_save
   arg resources!
   arg tool_overrides
   arg confirm
-  field recipe
+  field recipe.id
+  field recipe.name
+  field recipe.description
+  field recipe.tool_overrides
+  field recipe.resources.alias
+  field recipe.resources.method
+  field recipe.resources.branch
+  field recipe.resources.live_write
+  field recipe.resources.source_path
 dry_dock_recipe_delete
   arg id!
   arg confirm
@@ -3028,6 +4472,7 @@ grant_create
   arg duration!
   arg created_from!
   field id
+  field created_id
 grant_list
   arg all
   field grants.id
@@ -3056,8 +4501,12 @@ grant_list
   field error
 grant_pause
   arg id!
+  field id
+  field changed
 grant_resume
   arg id!
+  field id
+  field changed
 grant_revoke
   arg id!
   field id
@@ -3066,6 +4515,8 @@ grant_narrow
   arg id!
   arg actions
   arg targets
+  field id
+  field changed
 grant_undo_group
   arg group!
   field undone
@@ -3098,6 +4549,8 @@ peer_send
   field ok
   field mail_id
   field status
+  field ask_id
+  field expires_in_s
   refusal inbox_full
   refusal target_muted
 peer_ask
@@ -3175,6 +4628,14 @@ peer_set_mute
   field tab_id
   field muted
 *
+  field ok
+  field error
+  field pending
+  field needs_confirmation.token
+  field needs_confirmation.summary
+  field needs_confirmation.by
+  field needs_confirmation.id
+  field machine
   refusal already_answered
   refusal browser_not_here
   refusal capacity

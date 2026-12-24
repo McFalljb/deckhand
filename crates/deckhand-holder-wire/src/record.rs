@@ -115,7 +115,7 @@ pub enum Step {
     Lock,
     Folder,
     Program,
-    /// It took too long, and was killed.
+    /// It took too long, was killed, and is certain never to have run.
     Time,
 }
 

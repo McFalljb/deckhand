@@ -10,7 +10,7 @@ use super::{
     ANSWER_BYTES, Arg, Does, Entry,
     Many::{Again, Rest},
     Offer, Own, READING_BYTES,
-    Takes::{Folder, Json, Long, Mark, Number, Path, Picture, Text, TextOr, Word},
+    Takes::{Folder, Json, Line, Long, Mark, Number, Path, Picture, Text, TextOr, Word},
 };
 use crate::{command::CommandName, error::ErrorCode};
 
@@ -117,7 +117,7 @@ const THING_SESSION: Arg = SESSION.into("what.session").kind("session").one_of(T
 const THING_CONVERSATION: Arg = CONVERSATION.into("what.conversation").kind("conversation").one_of(THING);
 const WHICH_AGENTS: &str = "{--agent}, or a {--harness} with {--changed} or {--all}";
 const ONE_AGENT: Arg = AGENT.into("which.agent").kind("one").one_of(WHICH_AGENTS).placed();
-const OF_HARNESS: Arg = HARNESS.into("which.harness").may("it is about one {--agent}");
+const OF_HARNESS: Arg = HARNESS.into("which.harness").flag().with(&[("changed", ""), ("all", "")]);
 const CHANGED_AGENTS: Arg = must(
     "changed",
     Text,
@@ -155,10 +155,10 @@ const TOLD_EVERYONE: Arg = must("everyone", Mark("\"everyone\""), "what every ha
 const MODE: Arg = may("mode", Text, "how a harness's own text goes with the shared one: `inherit`, `append` or `replace`", "it stays as it is");
 const LEDGER_KIND: Arg = may("kind", Text, "only these: `plugin`, `skill`, `memory`, `prompt`, `tools`, `grant` or `settings`", "all kinds");
 const PREVIEW: Arg = on("preview", "only show what would change", "it is done");
-const OPTIONS: Arg = must("options", TextOr("label"), "the answers to choose from: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
+const OPTIONS: Arg = must("options", TextOr(&["label", "about"]), "the answers to choose from: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
 const SEVERAL: Arg = on("several", "more than one can be chosen", "one");
 const FREE_TEXT: Arg = on("free_text", "the user may write an answer instead", "only if there are no options");
-const ITEM: Arg = must("item", Text, "your own name for the question, like `database`");
+const ITEM: Arg = must("item", Line, "your own name for the question, like `database`");
 const WHICH_ENDED: &str = "{--agent} or {--conversation}";
 const TOOL_CHOICES: &str = "{--tool} with {--set}, or {--choices}";
 const ANY_PLACE: &str = "wherever nothing else was chosen";
@@ -205,10 +205,10 @@ pub(super) const fn of(command: CommandName) -> Offer {
             AGENT.into("select.agent").kind("agent").may("every agent, in short"),
             AFTER,
         ] "--session ses_3"),
-        Help => gets!(Reads [must("command", Text, "a command or only its first word, as in {deckhand help agent inbox}").many(Rest).may("all of them, in short").placed()] "browser click"),
+        Help => gets!(Reads [must("command", Line, "a command or only its first word, as in {deckhand help agent inbox}").many(Rest).may("all of them, in short").placed()] "browser click"),
         ProjectAdd => gets!(Changes [
             FOLDER.into("what.folder").kind("folder").one_of("{--folder} or {--dock}").placed(),
-            must("machine", Text, "the paired machine it is on").into("what.machine").may("this machine"),
+            must("machine", Text, "the paired machine it is on").into("what.machine").may("this machine").with(&[("folder", "")]),
             DOCK.into("what.dock").kind("dock").one_of("{--folder} or {--dock}"),
         ] "~/code/web").or(&[E::AlreadyExists, E::NoAccess]),
         ProjectSelect => gets!(Changes [PROJECT] "prj_2"),
@@ -288,7 +288,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ] "tab_7 'git status' --submit").or(&[E::NotNow, E::TakenOver]),
 
         // What the window shows
-        ViewFocus => gets!(Changes [must("widget", Text, "the part of the window, like `files`")] "files"),
+        ViewFocus => gets!(Changes [must("widget", Line, "the part of the window, like `files`")] "files"),
         ViewLayout => gets!(Shows [
             on("left_open", "whether the left column shows", "it stays"),
             on("right_open", "whether the right column shows", "it stays"),
@@ -297,8 +297,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
             may("drawer_width", Number, "in pixels", "it stays"),
             on("drawer_pinned", "whether the drawer stays open", "it stays"),
         ] "--right-open"),
-        ViewPanel => gets!(Shows [must("panel", Text, "a panel's name"), say("open", "whether it is open")] "files --open"),
-        ViewPanelCollapse => gets!(Shows [must("panel", Text, "a panel's name"), say("collapsed", "whether it is folded")] "files --collapsed"),
+        ViewPanel => gets!(Shows [must("panel", Line, "a panel's name"), say("open", "whether it is open")] "files --open"),
+        ViewPanelCollapse => gets!(Shows [must("panel", Line, "a panel's name"), say("collapsed", "whether it is folded")] "files --collapsed"),
         ViewFold => gets!(Shows [
             must("section", Text, "`open`, `projects`, `sessions`, `chats` or `this_mac`"),
             say("folded", "whether it is folded"),
@@ -309,7 +309,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             must("by", Text, "`recent`, `name`, `created` or `attention`"),
         ] "projects name"),
         ViewFilter => gets!(Shows [
-            may("text", Text, "only rows with this text", "it stays"),
+            may("text", Line, "only rows with this text", "it stays"),
             on("running", "only what runs", "it stays"),
             on("waiting", "only what waits for the user", "it stays"),
             on("pinned", "only what is pinned", "it stays"),
@@ -331,7 +331,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AtlasSetName => gets!(Changes [NAME] "Jarvis"),
         AtlasOverview => gets!(Reads [] ""),
 
-        NoticeList => gets!(Reads [limit("20"), AFTER.about("where to go on: the `next` of the last answer")] "--limit 10"),
+        NoticeList => gets!(Reads [limit("20"), AFTER.takes(Text).about("where to go on: the `next` of the last answer")] "--limit 10"),
         NoticeMarkRead => gets!(Changes [
             must("notice", Text, "a notice's id, like `ntc_3`").into("which.notice").one_of("{--notice}, {--session} or {--all}").placed(),
             SESSION.into("which.session").one_of("{--notice}, {--session} or {--all}"),
@@ -343,7 +343,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         RequestOutcome => gets!(Reads [REQUEST] "req_3f9a0c11d2e4b5a6_0123456789abcdef_7"),
 
         SettingSet => gets!(Changes [
-            NAME.about("`theme`, `appearance`, `text_size`, `terminal_text_size`, `reduce_motion` or `dim_panes`").into("setting.name"),
+            NAME.takes(Text).about("`theme`, `appearance`, `text_size`, `terminal_text_size`, `reduce_motion` or `dim_panes`").into("setting.name"),
             must("value", Json, "its new value. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`").into("setting.value"),
         ] "appearance dark"),
         SetupRefreshShellEnv => gets!(Changes [] ""),
@@ -355,10 +355,10 @@ pub(super) const fn of(command: CommandName) -> Offer {
             HARNESS,
             may("prompt", Long, "what it is to do, with all it has to know", "it waits for a message").placed(),
             must("place", Text, "`child`: yours, beside your work. `tab`: a tab of its own. `session`: a session of its own").into("place.kind").usually("child"),
-            may("reason", Text, "for a `tab`: why the user should see one", "a `tab` is refused").into("place.reason"),
-            SESSION.about("for a `tab`: the session it opens in").into("place.session").may("your own session"),
-            PROJECT.about("for a `session`: its project").into("place.project").may("a chat, in no project"),
-            may("key", Text, "your own name for it: the same again gives you the agent that already runs", "each call starts another one"),
+            may("reason", Line, "why the user should see a tab", "a `tab` is refused").into("place.reason").with(&[("place", "tab")]),
+            SESSION.about("the session it opens in").into("place.session").may("your own session").with(&[("place", "tab")]),
+            PROJECT.about("the new session's project").into("place.project").may("a chat, in no project").with(&[("place", "session")]),
+            may("key", Line, "your own name for it: the same again gives you the agent that already runs", "each call starts another one"),
             TITLE.may("the beginning of the prompt"),
             PROFILE.into("profile").may("an agent without a profile"),
             MODEL.may("the profile's, or the harness's own"),
@@ -372,8 +372,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
             AGENT.about("one that has ended, like `agt_5`. It stays what it was: yours, in its place, with its rights").into("what.agent").kind("agent").one_of(WHICH_ENDED).placed(),
             may("prompt", Long, "what it is to do now", "it waits for a message").placed(),
             CONVERSATION.about("an old conversation instead, by its id, which starts with `conv_`").into("what.conversation").kind("conversation").one_of(WHICH_ENDED),
-            SESSION.about("for a {--conversation}: the session it opens in").into("what.session").kind("conversation").may("a session of its own"),
-            ACCOUNT.about("for a {--conversation}: an account of the harness, by its name in Deckhand").into("what.account").kind("conversation").may("the account it was with"),
+            SESSION.about("the session it opens in").into("what.session").may("a session of its own").with(&[("conversation", "")]),
+            ACCOUNT.into("what.account").may("the account it was with").with(&[("conversation", "")]),
             MODEL.may("the model it had"),
         ] "agt_5 'The tests fail now. Repair what you changed.'").or(RESUMES),
         AgentStop => gets!(Changes [AGENT] "agt_5")
@@ -437,7 +437,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             HARNESS,
             MODEL.into("set.model").kind("model").one_of(CONFIGURED),
             THINKING.into("set.thinking").kind("model").one_of(CONFIGURED),
-            must("flags", Text, "flags for its command line, in one text").into("set.flags").kind("flags").one_of(CONFIGURED),
+            must("flags", Line, "flags for its command line, in one text").into("set.flags").kind("flags").one_of(CONFIGURED),
             ACCOUNT.into("set.account").kind("account").one_of(CONFIGURED),
             must("unset", Text, "`model`, `flags` or `account`: the harness's own again").into("set.kind").one_of(CONFIGURED),
             IN_PROJECT,
@@ -448,7 +448,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentReport | PanelSet | PanelRemove | CommentTake | SkillRecordUse => Offer::Integration,
         ActionItemSet => gets!(Changes [
             ITEM.about("your own name for the question, like `database`. The same name again changes it, all of it"),
-            must("question", Long, "the question, in one line"),
+            must("question", Line, "the question, in one line"),
             may("context", Long, "what the user has to know to answer it", "the question says it all"),
             OPTIONS,
             SEVERAL,
@@ -472,7 +472,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         // Files, documents and git
         FileList => gets!(Reads [PATH.about("the folder"), on("ignored", "also what git ignores", "without that")] "src").or(FILE),
-        FileFind => gets!(Reads [must("query", Text, "parts of the path, in their order").many(Rest), FOLDER.about("where to look").into("root").may("your session's folder"), limit("100")] "login test"),
+        FileFind => gets!(Reads [must("query", Line, "parts of the path, in their order").many(Rest), FOLDER.about("where to look").into("root").may("your session's folder"), limit("100")] "login test"),
         FileCreate => gets!(Changes [PATH.about("the new file")] "notes/plan.md").or(NEW_FILE),
         FileCreateFolder => gets!(Changes [PATH.about("the new folder")] "notes").or(NEW_FILE),
         FileMove => gets!(Changes [FROM, TO] "old.md notes/new.md").or(NEW_FILE),
@@ -497,7 +497,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             PATH.about("the checkout to show").may("the project's own folder").placed(),
             must("base", Path, "the project's own folder that it is a checkout of").may("the selected project's"),
         ] "~/code/web-fix"),
-        FileTreeFilter => gets!(Shows [must("text", Text, "only files with this in their name. Empty: all of them")] "test"),
+        FileTreeFilter => gets!(Shows [must("text", Line, "only files with this in their name. Empty: all of them")] "test"),
 
         DocOpen => gets!(Changes [DOC_PATH, DOC_TAB] "notes/plan.md").long().or(FILE),
         DocEdit => gets!(Changes [
@@ -534,20 +534,20 @@ pub(super) const fn of(command: CommandName) -> Offer {
             RECIPE.may("without a recipe"),
             on("open", "open it as a project, too", "it is only made"),
         ] r#"review --resources '[{"alias": "web", "method": "worktree", "source": "~/code/web"}]'"#).or(NEW_FILE),
-        DockList => gets!(Reads [may("query", Text, "only those with this in their name", "all of them").placed()] ""),
+        DockList => gets!(Reads [may("query", Line, "only those with this in their name", "all of them").placed()] ""),
         DockAddResource => gets!(Changes [
             DOCK,
-            must("alias", Text, "what it is called in the dock").into("resource.alias"),
+            must("alias", Line, "what it is called in the dock").into("resource.alias"),
             must("method", Text, "`worktree`: a checkout of its own. `copy`. `symlink`: the original itself").into("resource.method"),
             must("source", Path, "the folder or file it is made of").into("resource.source"),
-            must("branch", Text, "the branch of a `worktree`").into("resource.branch").may("a new one"),
+            must("branch", Line, "the branch of a `worktree`").into("resource.branch").may("a new one"),
         ] "dock_review web worktree ~/code/web").or(NEW_FILE),
-        DockRemoveResource => gets!(Changes [DOCK, must("alias", Text, "what it is called in the dock")] "dock_review web").or(&[E::NotNow, E::NoAccess]),
+        DockRemoveResource => gets!(Changes [DOCK, must("alias", Line, "what it is called in the dock")] "dock_review web").or(&[E::NotNow, E::NoAccess]),
         DockRecipeSave => gets!(Changes [
             NAME,
             RESOURCES,
             RECIPE.may("a new one"),
-            must("description", Text, "what it is for, in one sentence").may("none"),
+            must("description", Line, "what it is for, in one sentence").may("none"),
             TOOLS.may("no choice about tools"),
         ] r#"review --resources '[{"alias": "web", "method": "copy", "source": "~/code/web"}]'"#),
         DockRecipeDelete => gets!(Changes [RECIPE] "recipe_review"),
@@ -571,7 +571,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             PAGE_TAB,
             must("loaded", Mark("\"loaded\""), "until the page has loaded").into("until.kind").one_of(PAGE_SHOWS),
             SELECTOR.about("until something like this is there: a simple CSS selector").into("until.selector").kind("selector").one_of(PAGE_SHOWS),
-            must("text", Text, "until this text is there").into("until.text").kind("text").one_of(PAGE_SHOWS),
+            must("text", Line, "until this text is there").into("until.text").kind("text").one_of(PAGE_SHOWS),
             URL.about("until its address has this in it").into("until.url").kind("url").one_of(PAGE_SHOWS),
             TIMEOUT.may("10 seconds"),
         ] "tab_7 --loaded").or(PAGE),
@@ -595,7 +595,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ] "tab_7 'blue shoes' --selector ref=e4 --submit").or(IN_PAGE),
         BrowserPress => gets!(ActsInTab [
             PAGE_TAB,
-            must("keys", Text, "keys one after the other: `ArrowDown Enter`, `Shift+Tab`").many(Rest),
+            must("keys", Line, "keys one after the other: `ArrowDown Enter`, `Shift+Tab`").many(Rest),
             IN_FIELD,
         ] "tab_7 ArrowDown Enter").or(IN_PAGE),
         BrowserScroll => gets!(ActsInTab [
@@ -619,7 +619,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AppOpen => gets!(Changes [
             NAME.about("one of the project's apps").into("app.name").kind("listed").one_of("{--name}, or {--argv}").placed(),
             must("argv", Text, "a program and its arguments, for one that isn't listed").many(Again).into("app.argv").kind("one_off").one_of("{--name}, or {--argv}"),
-            FOLDER.about("with {--argv}: where it runs, from the folder of the {--session} you name, or else from the one you are in").into("app.folder").may("the session's folder"),
+            FOLDER.about("where it runs, from the folder of the {--session} you name, or else from the one you are in").into("app.folder").may("the session's folder").with(&[("argv", "")]),
             OWN_SESSION,
             TITLE.may("the app's own name"),
         ] "sandbox").or(&[E::NoWindow, E::TooManyTabs]).know(&["{app.list} has the names of the apps."]),
@@ -632,7 +632,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             "Places are in the tab's logical pixels, from its top left.",
             "Keys have small names: `a`, `1`, `space`, `enter`, `left`, `left_shift`, `f6`. One stays down until its `up`, so release each that you press.",
         ]),
-        AppEvents => gets!(Reads [OPEN_APP, must("topic", Text, "which events, like `log`"), AFTER_SEQ, limit("100")] "tab_9 log").or(APP),
+        AppEvents => gets!(Reads [OPEN_APP, must("topic", Line, "which events, like `log`"), AFTER_SEQ, limit("100")] "tab_9 log").or(APP),
         AppCall => gets!(ActsInTab [
             OPEN_APP,
             must("method", Text, "one of the app's own methods. `tab.describe` lists them, so call that one first"),
@@ -644,7 +644,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         // Memory and the library
         MemorySearch => gets!(Reads [
-            must("words", Text, "any of these words").many(Rest).may("the chats, newest first").placed(),
+            must("words", Line, "any of these words").many(Rest).may("the chats, newest first").placed(),
             must("notes", Mark("\"notes\""), "only notes").into("only").may("notes, chats and skills"),
             must("chats", Mark("\"chats\""), "only chats").into("only").may("notes, chats and skills"),
             must("skills", Mark("\"skills\""), "only skills").into("only").may("notes, chats and skills"),
@@ -688,7 +688,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         SkillWrite => gets!(Changes [
             must("op", Text, "`add`, `update`, `archive` or `unarchive`"),
             SKILL,
-            must("description", Text, "when to use it, in one sentence").may("it stays as it is. A new one needs it"),
+            must("description", Line, "when to use it, in one sentence").may("it stays as it is. A new one needs it"),
             must("body", Long, "its text, in Markdown").may("it stays as it is. A new one needs it"),
             NEW_SCOPE[0],
             NEW_SCOPE[1],
@@ -753,11 +753,11 @@ pub(super) const fn of(command: CommandName) -> Offer {
             PROFILE_PROJECT,
             PROFILE_EVERYWHERE,
             FIELDS.may("it is refused: `harnesses` has to be in it"),
-            must("template", Text, "a profile to begin with, as the list names it").may("an empty one"),
+            must("template", Line, "a profile to begin with, as the list names it").may("an empty one"),
             must("body", Long, "what it is told").may("what the {--template} says"),
         ] r#"reviewer --everywhere --fields '{"description": "Reads a diff", "harnesses": {"all": true}}' --body 'List only real bugs.'"#).or(LIBRARY).know(FIELDS_SHOWN),
         AgentProfileClone => gets!(Changes [
-            must("from", Text, "the profile it is made of"),
+            must("from", Line, "the profile it is made of"),
             PROFILE.about("the new one's name"),
             PROJECT.about("the project of the one it is made of, like `prj_2`").into("from_scope.project").kind("project").named("from_project").one_of("{--from_project}, or {--from_everywhere}"),
             must("from_everywhere", Mark("\"everywhere\""), "the one it is made of is for every project").into("from_scope.kind").one_of("{--from_project}, or {--from_everywhere}"),
@@ -792,12 +792,12 @@ pub(super) const fn of(command: CommandName) -> Offer {
             DEFAULT.about("wherever nothing else was chosen").may("the same"),
             HARNESS.may("every harness"),
             MODEL.may("every model"),
-            may("kind", Text, "only this kind, like `skills`", "all kinds"),
-            may("trace", Text, "one tool: how it is in each project, and why", "no tool"),
+            may("kind", Line, "only this kind, like `skills`", "all kinds"),
+            may("trace", Line, "one tool: how it is in each project, and why", "no tool"),
             on("compare", "show where projects differ", "only the one asked for"),
         ] "--project prj_2 --harness claude"),
         LibraryToolActivate => gets!(Changes [
-            some("tool", "a tool's id, like `skill:deploy`, or several").into("choices[].tool").one_of(TOOL_CHOICES).placed(),
+            some("tool", "a tool's id, like `skill:deploy`, or several").takes(Line).into("choices[].tool").one_of(TOOL_CHOICES).placed(),
             must("set", Text, INHERITED).into("choices[].set").may(EACH_CHOICE).placed(),
             PROJECT.into("choices[].place.project").may(EACH_CHOICE),
             IN_CHATS.into("choices[].place.chats").may(EACH_CHOICE),
@@ -805,7 +805,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             must("choices", Json, "different ones in one go, which are undone together: a list of `{\"tool\": …, \"set\": \"on\", \"off\" or \"inherit\", \"place\": {\"project\": …}, {\"chats\": true} or {\"default\": true}}`").one_of(TOOL_CHOICES),
         ] "skill:deploy on --project prj_2").or(LIBRARY),
         LibraryToolPolicy => gets!(Changes [must("managed_only", Text, INHERITED), IN_PROJECT, DEFAULT] "on --default"),
-        LibraryPromptCreate => gets!(Changes [HARNESS, NAME, PROFILE_PROJECT, PROFILE_EVERYWHERE, must("from", Text, "another prompt to begin with").may("an empty one")] "claude release --everywhere").or(LIBRARY),
+        LibraryPromptCreate => gets!(Changes [HARNESS, NAME, PROFILE_PROJECT, PROFILE_EVERYWHERE, must("from", Line, "another prompt to begin with").may("an empty one")] "claude release --everywhere").or(LIBRARY),
         LibraryTemplateSave => gets!(Changes [
             NAME,
             HARNESS,
@@ -822,7 +822,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         LibraryAdoptionRestore => gets!(Changes [BACKUP, on("remove_copy", "remove what was made of it in Deckhand", "that stays"), on("overwrite", "also if something is there now", "it is refused then")] "adopt_81a4").or(LIBRARY),
         LibraryAdoptionPurge => gets!(Changes [BACKUP] "adopt_81a4"),
 
-        LedgerList => gets!(Reads [LEDGER_KIND, limit("50"), AFTER.about("where to go on: the last change you have, like `chg_8`")] "--kind skill"),
+        LedgerList => gets!(Reads [LEDGER_KIND, limit("50"), AFTER.takes(Text).about("where to go on: the last change you have, like `chg_8`")] "--kind skill"),
         LedgerCheck => gets!(Reads [LEDGER_KIND, PATH.may("every file on record")] ""),
         LedgerUndo => gets!(Changes [
             must("change", Text, "a change's id, like `chg_8`").into("what.change").kind("change").one_of("{--change} or {--since}").placed(),
@@ -844,7 +844,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         JobCreate => gets!(Changes [
             NAME.may("the beginning of its prompt, or else `New job`").placed(),
             may("prompt", Long, "what it is to do", "you write it into its note"),
-            may("schedule", Text, "when it runs: `every 2h`, `at 2026-12-24 09:00`, or cron's `0 7 * * 1-5`", "only when somebody starts it"),
+            may("schedule", Line, "when it runs: `every 2h`, `at 2026-12-24 09:00`, or cron's `0 7 * * 1-5`", "only when somebody starts it"),
             FOLDER.about("where it runs").may("its owner's folder"),
             JOB_OWNER.may("its folder decides"),
             OWNER_PROJECT.may("its folder decides"),
@@ -874,7 +874,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ] "word-count ./word-count --why 'Counts the words of a note'").or(LIBRARY),
         PluginAction => gets!(Changes [
             PLUGIN,
-            must("action", Text, "one of its actions, by its name"),
+            must("action", Line, "one of its actions, by its name"),
             PLUGIN_PACKAGE,
             must("args", Json, "what the action takes").flag().may("nothing"),
             OWN_SESSION,

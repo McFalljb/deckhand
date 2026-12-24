@@ -12,13 +12,16 @@ use deckhand_protocol::{
     },
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
+    limits::LINE_CHARS_MAX,
 };
 use serde_json::{Value, json};
 
 /// An agent in `/work/web`, and how it gives what it says: on a line, or by a tool.
 struct Here(Reader<'static>);
 const LINE: Here = Here(Reader::Line);
-const CALL: Here = Here(Reader::Agent(Agent { profile: Profile { harness: Harness::Pi, shell: false }, given: &[Tool::Read, Tool::Run], may: &[] }));
+const CALL: Here = Here(Reader::Agent(AGENT));
+/// It has the two tools that take a line, and may use nothing.
+const AGENT: Agent<'_> = Agent { profile: Profile { harness: Harness::Pi, shell: false }, given: &[Tool::Read, Tool::Run], may: &[] };
 impl Edge for Here {
     fn reader(&self) -> Reader<'_> {
         self.0
@@ -158,10 +161,8 @@ fn a_mistake_is_named() {
         let both = why(typed(line));
         assert!(both.contains("doesn't go with `"), "{line}: {both}");
     }
-    // Nor does a list go with what goes into its items, or a place with an agent that has one.
-    for (line, one, other) in [("library tool-activate skill:review on --default --choices '[]'", "--choices", "<tool>"), ("agent resume agt_5 --session ses_3", "--session", "<agent>")] {
-        assert_eq!(why(typed(line)), format!("`{one}` doesn't go with `{other}`. Give one of them."), "{line}");
-    }
+    // Nor does a list go with what goes into its items.
+    assert_eq!(why(typed("library tool-activate skill:review on --default --choices '[]'")), "`--choices` doesn't go with `<tool>`. Give one of them.");
     assert!(why(typed("library tool-activate skill:review --default")).contains("`set`"));
     assert!(why(typed("skill scope deploy")).starts_with("Say one of these: "));
     // Nothing that was said is lost for want of an item to be in.
@@ -263,6 +264,10 @@ fn each_kindness_to_a_harness_that_doesnt_check() {
         ("one that isn't in a list", Wait, json!({ "task": "task_3" }), json!({ "task": ["task_3"] })),
         ("several in one text", Wait, json!({ "task": "task_3, task_4" }), json!({ "task": ["task_3", "task_4"] })),
         ("a list for one text", MemorySearch, json!({ "words": ["login", "timeout"] }), json!({ "words": "login timeout" })),
+        ("a break and what nobody sees in a line", AgentStart, json!({ "harness": "pi", "title": " one\n two\u{200b}" }), json!({ "harness": "pi", "title": "one two" })),
+        ("the same in an option", AskUser, ask(json!({ "label": "One\r\n", "about": "a\tb" })), ask(json!({ "label": "One", "about": "a b" }))),
+        ("the same in a text for one", AskUser, ask(json!("One\ntwo")), ask(json!({ "label": "One two" }))),
+        ("a long object as a text", AskUser, ask(json!(json!({ "label": "x".repeat(500), "about": "There" }).to_string())), ask(json!({ "label": "x".repeat(500), "about": "There" }))),
         ("numbers in a list", BrowserScreenshot, page(json!([0, 0, 8, 6])), page(json!("0,0,8,6"))),
         ("numbers by their names", BrowserScreenshot, page(json!({ "x": 0, "y": 0, "w": 8, "h": 6 })), page(json!("0,0,8,6"))),
         // These two a schema does let through: it can't tell a whole number from one, nor a text from another.
@@ -272,10 +277,67 @@ fn each_kindness_to_a_harness_that_doesnt_check() {
         assert_eq!(sent(called(command, is.clone())), sent(called(command, stands_for)), "{kind}: {is}");
     }
     // What only looks like JSON is a text, and so is an object that nobody can have meant.
-    for text in ["{rust}", "{", "{}", "{\"rust\": 1}", "{\"label\": 1}", "[draft]"] {
+    let almost =
+        [r#"{"label": "A", "example": 1}"#, r#"{"label": "A", "example": "B"}"#, r#"{"label": "A", "about": 5}"#, r#"{"label": "A", "about": ["B"]}"#, r#"{"about": "B"}"#, r#"{"label": null}"#];
+    for text in ["{rust}", "{", "{}", "{\"rust\": 1}", "{\"label\": 1}", "[draft]"].into_iter().chain(almost) {
         assert_eq!(sent(called(AskUser, ask(json!(text))))["options"], json!([{ "label": text }]));
         assert_eq!(sent(typed(&format!("ask-user Which? --options '{text}'")))["options"], json!([{ "label": text }]));
     }
+}
+
+/// A line has a largest length, and nothing of it is cut. A long text has none here, and keeps its breaks.
+#[test]
+fn a_line_is_a_line() {
+    let start = |name: &str, text: &str| called(CommandName::AgentStart, json!({ "harness": "pi", name: text }));
+    let ask = |option: Value| called(CommandName::AskUser, json!({ "question": "Q?\nWhy?", "options": [option] }));
+    let (fits, long) = ("ä".repeat(LINE_CHARS_MAX), "ä".repeat(LINE_CHARS_MAX + 1));
+    assert_eq!(sent(start("title", &fits))["title"], fits.as_str());
+    assert_eq!(why(start("title", &long)), "`title` is longer than a line may be (512 characters).");
+    assert_eq!(sent(start("prompt", &format!("{long}\n{long}")))["prompt"], format!("{long}\n{long}"));
+    // (one that has only too many breaks fits, once it is a line)
+    assert_eq!(sent(start("title", &format!("{fits}\n\n")))["title"], fits.as_str());
+    assert_eq!(sent(ask(json!({ "label": fits, "about": fits })))["options"], json!([{ "label": fits, "about": fits }]));
+    assert_eq!(sent(ask(json!("A")))["question"], "Q?\nWhy?");
+    for option in [json!(long), json!({ "label": long }), json!({ "label": "A", "about": long })] {
+        assert_eq!(why(ask(option)), "`options` is longer than a line may be (512 characters).");
+    }
+    // Two spaces in what is a line already are meant.
+    assert_eq!(sent(typed("browser wait tab_7 --text 'a  b'"))["until"]["text"], "a  b");
+}
+
+/// What goes only with something else is refused without it, by both names. Its own text says the same.
+#[test]
+fn what_goes_only_with_something_else_says_so() {
+    let whole = "9f3c01aa9f3c01aa";
+    for (line, name, with) in [
+        ("agent start pi --reason a", "--reason", "`--place` `tab`"),
+        ("agent start pi --reason a --place child", "--reason", "`--place` `tab`"),
+        ("agent start pi --reason a --place session", "--reason", "`--place` `tab`"),
+        ("agent start pi --session ses_3", "--session", "`--place` `tab`"),
+        ("agent start pi --project prj_2", "--project", "`--place` `session`"),
+        ("agent start pi --project prj_2 --place tab", "--project", "`--place` `session`"),
+        ("agent restart --harness claude", "--harness", "`--changed` or `--all`"),
+        ("agent reload agt_5 --harness claude --all=false", "--harness", "`--changed` or `--all`"),
+        ("agent resume agt_5 --session ses_3", "--session", "`--conversation`"),
+        ("agent resume agt_5 --account work", "--account", "`--conversation`"),
+        ("app open sandbox --folder web", "--folder", "`--argv`"),
+        (&format!("project add --dock dock_a --machine {whole}"), "--machine", "`<folder>`"),
+    ] {
+        assert_eq!(why(typed(line)), format!("`{name}` goes only with {with}. Say that, too, or leave `{name}` out."), "{line}");
+        let typed = given::split(line).unwrap();
+        let args = given::find(&typed).unwrap().0.args();
+        let arg = args.iter().find(|arg| *arg.name == name[2..]).unwrap();
+        assert!(arg.needed(args, Reader::Line).contains(&format!(" with {with}, else refused.")), "{line}: {}", arg.needed(args, Reader::Line));
+    }
+    assert!(why(typed("agent restart --changed files")).starts_with("`--harness` is missing: ") && why(typed("agent restart --all")).ends_with(" It is needed with `--changed` or `--all`."));
+    // A tool's reader sees both as they give them.
+    let start = |json: Value| called(CommandName::AgentStart, json);
+    assert_eq!(why(start(json!({ "harness": "pi", "reason": "hello" }))), "`reason` goes only with `place` `tab`. Say that, too, or leave `reason` out.");
+    assert_eq!(sent(start(json!({ "harness": "pi", "place": "tab", "reason": "a", "session": "ses_3" })))["place"], json!({ "kind": "tab", "reason": "a", "session": "ses_3" }));
+    assert_eq!(sent(typed("agent start pi --place session --project prj_2"))["place"], json!({ "kind": "session", "project": "prj_2" }));
+    assert_eq!(sent(typed("agent restart --harness claude --all"))["which"], json!({ "kind": "all", "harness": "claude" }));
+    assert_eq!(sent(typed("app open --argv ./run --folder web"))["app"], json!({ "kind": "one_off", "argv": ["./run"], "folder": "/work/web/web" }));
+    assert_eq!(sent(typed(&format!("project add a --machine {whole}")))["what"], json!({ "kind": "folder", "folder": "/work/web/a", "machine": whole }));
 }
 
 /// What the CLI does by itself, and a harness's own tool, have no type of the core's. Their arguments are held all the same.
@@ -348,7 +410,19 @@ fn the_two_tools_start_no_program() {
             read += 1;
         } else {
             let no = by_read.unwrap_err();
-            assert!(no.code() == ErrorCode::BadArguments && no.message().contains("`deckhand_run`"), "{command}: {}", no.message());
+            assert!(no.code() == ErrorCode::BadArguments && no.message().ends_with("changes something, and this tool only reads."), "{command}: {}", no.message());
+            // Whoever may use it, and has the tool for it, is told of that. Nobody else is.
+            let told = |given, may| {
+                let why = tools::line(Tool::Read, &names::line(named, named.entry().example), Some("a text"), &Here(Reader::Agent(Agent { given, may, ..AGENT }))).unwrap_err();
+                why.message().strip_prefix(no.message()).unwrap().to_string()
+            };
+            const EACH: [CommandName; 1] = [CommandName::TabClose];
+            if command == EACH[0] {
+                assert_eq!(told(AGENT.given, &EACH), " Use `deckhand_run` with `deckhand tab close`.");
+                assert_eq!(told(&[Tool::Read], &EACH), "");
+            } else {
+                assert_eq!(told(AGENT.given, &EACH), "", "{command}");
+            }
             assert_eq!(by_run.unwrap().name(), command);
             run += 1;
         }

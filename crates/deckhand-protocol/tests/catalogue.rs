@@ -59,7 +59,25 @@ fn a_mistake_in_an_entry_is_found() {
         args.push(new);
         check(command, &Entry { args: args.leak(), ..entry(command) })
     };
+    // An argument that is there, changed.
+    let other = |command: CommandName, name: &str, change: &dyn Fn(&mut Arg)| {
+        let mut args = entry(command).args.to_vec();
+        change(args.iter_mut().find(|arg| arg.name == name).unwrap());
+        check(command, &Entry { args: args.leak(), ..entry(command) })
+    };
     for (planted, found) in [
+        ("one that goes only with a word, and doesn't say so", (other(AgentStart, "reason", &|arg| arg.with = &[]), "`reason` goes with ")),
+        ("one that says another word", (other(AgentStart, "project", &|arg| arg.with = &[("place", "tab")]), "`project` goes with ")),
+        ("one that leaves a word out", (other(AgentRestart, "harness", &|arg| arg.with = &[("all", "")]), "`harness` goes with ")),
+        ("one that is needed there, and doesn't say so", (other(AgentRestart, "harness", &|arg| arg.need = Need::May("one agent")), "`harness` goes with ")),
+        ("one that can't stand there alone", (other(AgentResume, "session", &|arg| (arg.with, arg.beside) = (&[], Some(("kind", "conversation")))), "`session` goes with ")),
+        ("one that goes with everything", (other(AgentStart, "title", &|arg| arg.with = &[("place", "tab")]), "`title` goes with None")),
+        ("one that goes with what isn't there", (other(AgentStart, "reason", &|arg| arg.with = &[("spot", "tab")]), "`reason` goes with what isn't there")),
+        ("one line that isn't said to be one", (other(AgentStart, "title", &|arg| arg.takes = Takes::Text), "`title` is one line")),
+        ("one line that is said to be long", (other(AgentStart, "title", &|arg| arg.takes = Takes::Long), "`title` is one line")),
+        ("a long text that is said to be a line", (other(AgentStart, "prompt", &|arg| arg.takes = Takes::Line), "`prompt` isn't one line")),
+        ("an option without one of its fields", (other(AskUser, "options", &|arg| arg.takes = Takes::TextOr(&["label"])), "`options` has other fields in the command")),
+        ("an option with another needed field", (other(AskUser, "options", &|arg| arg.takes = Takes::TextOr(&["about", "label"])), "`options` has other fields in the command")),
         ("no example", (check(BrowserClick, &Entry { example: "", ..click }), "its example doesn't work: `<tab>` is missing")),
         ("an example of another command", (check(BrowserClick, &Entry { example: "tab_7 --dy 5", ..click }), "There is no argument `dy`")),
         ("a second name for a tab", (args(&|args| args[at("tab")].name = "window"), "`window` is a TabId, which is called `tab` everywhere else")),

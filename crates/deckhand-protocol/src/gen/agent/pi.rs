@@ -2,7 +2,7 @@
 //! function that says it, and does nothing when it is loaded: another extension may have a tool of the same name, and Pi
 //! doesn't start with two of them, so the extension looks before it registers one.
 
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::json;
@@ -10,9 +10,10 @@ use serde_json::json;
 use super::tools::{PiData, pi, with_all};
 use crate::{
     catalogue::{
+        Does,
         given::Named,
         names::{Names, Piece, Reader, each_sentence, pieces},
-        tools::{Agent, Harness, Profile, TOGETHER, Tool},
+        tools::{Agent, Harness, Profile, TOGETHER, Tool, by_line},
     },
     command::CommandName,
     error::{ErrorCode, NextStep},
@@ -47,65 +48,47 @@ struct Needs {
 }
 
 impl Needs {
-    fn many(&self) -> usize {
-        usize::from(self.shell) + self.tools.len() + self.commands.len()
-    }
-    fn has(&self, other: &Self) -> bool {
-        (self.shell || !other.shell) && other.tools.iter().all(|tool| self.tools.contains(tool)) && other.commands.iter().all(|command| self.commands.contains(command))
+    fn and(&self, other: &Self) -> Self {
+        Self { shell: self.shell || other.shell, tools: [&self.tools[..], &other.tools].concat(), commands: [&self.commands[..], &other.commands].concat() }
     }
     fn agent(&self) -> Agent<'_> {
         Agent { profile: Profile { harness: Harness::Pi, shell: self.shell }, given: &self.tools, may: &self.commands }
     }
 }
 
-/// Everything that decides how these sentences are told: one `Needs` for each single thing.
-fn decides(sentence: &str) -> Vec<Needs> {
-    let shell = || Needs { shell: true, ..Needs::default() };
-    let tool = |tool| Needs { tools: vec![tool], ..Needs::default() };
-    let mut found = vec![];
-    for piece in pieces(sentence) {
-        let more = match piece {
-            Piece::Names(Names::Tool(named)) => vec![tool(named)],
-            Piece::Names(Names::Named(Named::Command(named)) | Names::Line(Named::Command(named), _)) => match named.entry() {
-                Some(entry) if entry.native => vec![tool(Tool::Command(named))],
-                Some(_) => vec![shell(), tool(Tool::Read), tool(Tool::Run), Needs { commands: vec![named], ..Needs::default() }],
-                None => vec![],
-            },
-            Piece::Names(Names::Named(Named::Own(_)) | Names::Line(Named::Own(_), _)) => vec![shell()],
-            Piece::Names(Names::Arg(_)) | Piece::Text(_) | Piece::Nothing(_) => vec![],
-        };
-        found.extend(more.into_iter().filter(|more| !found.contains(more)).collect::<Vec<_>>());
+/// With what an agent can be told a name: any one of these, in the order in which `Agent::says` looks for them. None: only
+/// the user has it.
+fn any_of(names: Names<'_>) -> Vec<Needs> {
+    let (shell, tool) = (Needs { shell: true, ..Needs::default() }, |tool| Needs { tools: vec![tool], ..Needs::default() });
+    match names {
+        Names::Arg(_) => vec![Needs::default()],
+        Names::Tool(named) => vec![tool(named)],
+        Names::Named(Named::Own(_)) | Names::Line(Named::Own(_), _) => vec![shell],
+        Names::Named(Named::Command(command)) | Names::Line(Named::Command(command), _) => match command.entry() {
+            None => vec![],
+            Some(entry) if entry.native => vec![tool(Tool::Command(command))],
+            Some(entry) => {
+                let by = [Some(shell), (entry.does == Does::Reads).then(|| tool(Tool::Read)), by_line(command).then(|| tool(Tool::Run))];
+                by.into_iter().flatten().map(|by| Needs { commands: vec![command], ..by }).collect()
+            }
+        },
     }
-    found
 }
 
 /// A sentence in all the ways in which agents in Pi read it. `say`: how one with these things is told it.
 fn ways(sentence: &str, say: impl Fn(Agent<'_>) -> String) -> Sentence {
-    let single = decides(sentence);
-    let all = (0..1usize << single.len()).map(|set| {
-        single.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1).fold(Needs::default(), |mut all, (_, one)| {
-            all.shell |= one.shell;
-            all.tools.extend(&one.tools);
-            all.commands.extend(&one.commands);
-            all
-        })
-    });
-    let mut ways: Vec<_> = all.map(|needs| Way { say: say(needs.agent()), needs }).collect();
-    ways.sort_by_key(|way| (Reverse(way.needs.many()), !way.needs.shell));
-    // One that says what a later one says is left out, as long as everybody still reads the same.
-    let everybody = ways.clone();
-    for at in (0..ways.len()).rev() {
-        let one = ways.remove(at);
-        if everybody.iter().any(|agent| said(&ways, &agent.needs) != agent.say) {
-            ways.insert(at, one);
-        }
+    // First whoever has all that it names. Then whoever has the first of it and lacks the next: that is what is said to be missing.
+    let mut ways = vec![Needs::default()];
+    let mut has = ways.clone();
+    for names in pieces(sentence).into_iter().filter_map(|piece| if let Piece::Names(names) = piece { Some(names) } else { None }) {
+        let any = any_of(names);
+        has = has.iter().flat_map(|has| any.iter().map(|more| has.and(more))).collect();
+        // (whoever has a shell types every line in it)
+        has.retain(|has| !has.shell || !has.tools.iter().any(|tool| matches!(tool, Tool::Read | Tool::Run)));
+        ways.splice(0..0, has.clone());
     }
-    ways
-}
-
-/// What `said` in the file finds for an agent with these things.
-fn said<'a>(sentence: &'a [Way], has: &Needs) -> &'a str {
-    sentence.iter().find(|way| has.has(&way.needs)).map_or("", |way| &way.say)
+    ways.dedup();
+    ways.into_iter().map(|needs| Way { say: say(needs.agent()), needs }).filter(|way| !way.say.is_empty()).collect()
 }
 
 fn guidelines(tool: Tool) -> Vec<Vec<Sentence>> {
@@ -186,7 +169,8 @@ export function promptGuidelines(tool: AgentTool, agent: Agent): string[] {{
 
 /** What this agent can do about a refusal. */
 export function nextStep(code: string, agent: Agent): string {{
-  return said(NEXT_STEPS[code] ?? NEXT_STEPS["{later}"], agent);
+  // (a code of a later build has any name, one that every object has included)
+  return said(NEXT_STEPS[Object.hasOwn(NEXT_STEPS, code) ? code : "{later}"], agent);
 }}
 "#,
         tools = pretty(&tools),
@@ -205,6 +189,14 @@ fn pretty(value: &impl Serialize) -> String {
 mod tests {
     use super::*;
     use crate::catalogue::commands;
+
+    fn has_all(agent: &Needs, needs: &Needs) -> bool {
+        (agent.shell || !needs.shell) && needs.tools.iter().all(|tool| agent.tools.contains(tool)) && needs.commands.iter().all(|command| agent.commands.contains(command))
+    }
+    /// What `said` in the file finds for an agent with these things.
+    fn said<'a>(sentence: &'a [Way], has: &Needs) -> &'a str {
+        sentence.iter().find(|way| has_all(has, &way.needs)).map_or("", |way| &way.say)
+    }
 
     /// What the file says is what `Agent` says, whatever an agent has: everything, nothing, one tool, or one thing less.
     #[test]

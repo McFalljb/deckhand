@@ -102,23 +102,30 @@ fn as_given(call: &Map<String, Value>) -> Given {
 /// *Prove first*, 3. Every argument of every command, on a line and in a call. What the one is refused, the other is.
 #[test]
 fn a_call_and_a_line_make_the_same_command() {
-    let (mut commands, mut all, mut refused) = (0, 0, 0);
+    let (mut commands, mut all, mut taken, mut never) = (0, 0, 0, vec![]);
     let whatever = |sent: Result<Command, Refusal>| sent.map(|command| serde_json::to_value(command).unwrap()).map_err(|why| why.code());
     for (command, entry) in catalogue::commands() {
         let calls = calls::of(command);
+        let mut said = BTreeSet::new();
         for call in &calls {
             let is = whatever(given::command(command, as_given(&call.given), &CALL));
             assert_eq!(whatever(typed(&call.line)), is, "{}\n{:?}", call.line, call.given);
-            refused += usize::from(is.is_err());
+            if is.is_ok() {
+                taken += 1;
+                said.extend(call.given.keys().map(String::as_str));
+            }
         }
+        // (nobody asked Deckhand when they were made)
+        never.extend(entry.args.iter().filter(|arg| !said.contains(arg.name)).map(|arg| format!("{command}: {}", arg.name)));
         for arg in entry.args.iter().filter(|arg| arg.takes == Takes::Truth) {
             assert!([true, false].iter().all(|yes| calls.iter().any(|call| call.given.get(arg.name) == Some(&json!(yes)))), "{command}: `{}` is said in only one way", arg.name);
         }
         commands += 1;
         all += calls.len();
     }
-    println!("{commands} commands, {all} calls, {refused} refused");
-    assert!(commands > 100 && all > 800 && refused < 20);
+    assert_eq!(never, [""; 0], "arguments that are in no call that is taken");
+    println!("{commands} commands, {all} calls, {taken} taken");
+    assert!(commands > 100 && taken > 800 && all > taken + 800);
 }
 
 /// And the validator has calls of every tool, with each of its arguments, that Deckhand takes, and others that it refuses.
@@ -409,6 +416,17 @@ fn the_help_has_everything() {
     }
     let unknown = help(&["agent".into(), "begin".into()], |_| true).unwrap_err();
     assert_eq!((unknown.code(), unknown.message()), (ErrorCode::UnknownCommand, "There is no command “agent begin”."));
+}
+
+/// What an agent has to know before it plays with an app. Which facts, and not in which words.
+#[test]
+fn the_page_of_app_input_has_what_it_takes() {
+    let page = |words: &str| help(&given::split(words).unwrap(), |_| true).unwrap();
+    let input = page("app input");
+    for fact in ["logical pixels", "top left", "`move` (`x`, `y`)", "`scroll` (`dx`, `dy`, `x`, `y`)", "`enter`", "`left_shift`", "`down` or `up`", "release"] {
+        assert!(input.contains(fact), "{fact} isn't in:\n{input}");
+    }
+    assert!(page("app screenshot").contains("ended") && page("app screenshot").contains("last frame"));
 }
 
 /// Of the list everything can be seen at a glance.

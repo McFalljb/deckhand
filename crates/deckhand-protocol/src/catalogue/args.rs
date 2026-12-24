@@ -5,7 +5,7 @@ use super::{Arg, Many, Need, Takes, names::Reader};
 
 /// One that has to be given, and goes by its place on a command line.
 pub const fn must(name: &'static str, takes: Takes, about: &'static str) -> Arg {
-    Arg { name, takes, many: Many::One, by_place: true, need: Need::Must, about, into: name, beside: None, from_outside: false }
+    Arg { name, takes, many: Many::One, by_place: true, need: Need::Must, about, into: name, beside: None, with: &[], from_outside: false }
 }
 /// One that can be left out: `without` says what happens then.
 pub const fn may(name: &'static str, takes: Takes, about: &'static str, without: &'static str) -> Arg {
@@ -47,6 +47,9 @@ impl Arg {
     pub const fn beside(self, key: &'static str, value: &'static str) -> Self {
         Self { beside: Some((key, value)), ..self }
     }
+    pub const fn with(self, with: &'static [(&'static str, &'static str)]) -> Self {
+        Self { with, ..self }
+    }
     pub const fn from_outside(self) -> Self {
         Self { from_outside: true, ..self }
     }
@@ -56,6 +59,10 @@ impl Arg {
     /// Under another name than its idea has, because both are arguments of the command.
     pub const fn named(self, name: &'static str) -> Self {
         Self { name, ..self }
+    }
+    /// Of another kind than its idea, because the command has another type there.
+    pub const fn takes(self, takes: Takes) -> Self {
+        Self { takes, ..self }
     }
     pub const fn about(self, about: &'static str) -> Self {
         Self { about, ..self }
@@ -68,8 +75,21 @@ impl Arg {
         let mut rest = about.chars();
         rest.next().map_or(String::new(), |first| first.to_uppercase().chain(rest).chain(['.']).collect())
     }
-    /// Whether it is needed, and what happens without it.
+    /// Nothing works without it.
+    pub fn is_always_needed(&self) -> bool {
+        self.need == Need::Must && self.with.is_empty()
+    }
+    /// With what it goes: "`place` `tab`", "`--changed` or `--all`".
+    pub fn goes_with(&self, args: &[Self], reader: Reader<'_>) -> String {
+        let others = self.with.iter().map(|(name, word)| (args.iter().find(|arg| arg.name == *name).expect("held by `gen::catalogue`"), word));
+        others.map(|(other, word)| if word.is_empty() { reader.arg(other) } else { format!("{} `{word}`", reader.arg(other)) }).collect::<Vec<_>>().join(" or ")
+    }
+    /// Whether it is needed, with what it goes, and what happens without it.
     pub fn needed(&self, args: &[Self], reader: Reader<'_>) -> String {
+        if !self.with.is_empty() {
+            let (with, alone) = (self.goes_with(args, reader), Self { with: &[], ..*self });
+            return if self.need == Need::Must { format!("Needed with {with}, else refused.") } else { format!("Only with {with}, else refused. {}", alone.needed(args, reader)) };
+        }
         match self.need {
             Need::Must => "Needed.".into(),
             Need::May(without) => format!("Without it: {}.", reader.text(without, args)),
@@ -80,7 +100,7 @@ impl Arg {
 }
 
 use Many::{Again, Commas};
-use Takes::{Long, Mark, Number, Path, Text, Time};
+use Takes::{Line, Long, Mark, Number, Path, Text, Time};
 
 pub const TAB: Arg = must("tab", Text, "a tab's id, like `tab_7`");
 pub const SESSION: Arg = must("session", Text, "a session's id, like `ses_3`");
@@ -103,7 +123,7 @@ pub const SKILL: Arg = must("skill", Text, "a skill's name");
 pub const NOTE: Arg = must("note", Text, "a note's whole id as it was printed, like `note_k3x9#9f3c01aa`");
 pub const REQUEST: Arg = must("request", Text, "a request's id, starting with `req_`");
 /// (in the command it is its `role`)
-pub const PROFILE: Arg = must("profile", Text, "an agent profile's name, like `reviewer`").into("role");
+pub const PROFILE: Arg = must("profile", Line, "an agent profile's name, like `reviewer`").into("role");
 pub const TEMPLATE: Arg = must("template", Text, "a setup template's id, starting with `tpl_`");
 pub const BACKUP: Arg = must("backup", Text, "a backup's id, starting with `adopt_`");
 
@@ -116,18 +136,18 @@ pub const TO: Arg = must("to", Path, "where it goes: the whole new path, with it
 /// What a harness keeps itself.
 pub const SOURCE: Arg = must("source", Path, "the path of the harness's own file or folder");
 pub const TEXT: Arg = must("text", Long, "the text");
-pub const NAME: Arg = must("name", Text, "a name");
-pub const TITLE: Arg = must("title", Text, "a title of a few words");
-pub const URL: Arg = must("url", Text, "a web address: `example.com`, `http://localhost:3000`");
+pub const NAME: Arg = must("name", Line, "a name");
+pub const TITLE: Arg = must("title", Line, "a title of a few words");
+pub const URL: Arg = must("url", Line, "a web address: `example.com`, `http://localhost:3000`");
 pub const LINE: Arg = must("line", Number, "a line's number, counted from 1");
-pub const ANCHOR: Arg = must("anchor", Text, "a heading's id: `setup` for `## Setup`");
-pub const MODEL: Arg = must("model", Text, "a model, as its harness names it");
-pub const THINKING: Arg = must("thinking", Text, "how much it thinks, as its harness names it");
-pub const ACCOUNT: Arg = must("account", Text, "an account of the harness, by its name in Deckhand");
+pub const ANCHOR: Arg = must("anchor", Line, "a heading's id: `setup` for `## Setup`");
+pub const MODEL: Arg = must("model", Line, "a model, as its harness names it");
+pub const THINKING: Arg = must("thinking", Line, "how much it thinks, as its harness names it");
+pub const ACCOUNT: Arg = must("account", Line, "an account of the harness, by its name in Deckhand");
 pub const HASH: Arg = must("hash", Text, "the hash of the text you changed, so that nobody's edit is lost").may("it isn't checked whether somebody changed it");
 pub const VERSION: Arg = must("version", Number, "the version you saw, so that nobody's edit is lost").may("it isn't checked whether somebody changed it");
 pub const DIGEST: Arg = must("digest", Text, "the digest of the preview you agree to").may("nothing is changed, and you see what would be");
-pub const WHY: Arg = must("why", Text, "why, in one sentence, for the user").may("the record has no reason");
+pub const WHY: Arg = must("why", Line, "why, in one sentence, for the user").may("the record has no reason");
 pub const LINKS_TOO: Arg = on("links_too", "remove the links that lead to it, too", "links to it stay");
 pub const ARCHIVE_SOURCE: Arg = on("archive_source", "put the harness's own away, so that only Deckhand's is left", "both stay");
 
@@ -135,7 +155,7 @@ pub const ARCHIVE_SOURCE: Arg = on("archive_source", "put the harness's own away
 pub const fn limit(usual: &'static str) -> Arg {
     must("limit", Number, "how many at most").usually(usual)
 }
-pub const AFTER: Arg = may("after", Text, "where to go on: what the last answer ended with", "from the start");
+pub const AFTER: Arg = may("after", Line, "where to go on: what the last answer ended with", "from the start");
 pub const AFTER_SEQ: Arg = may("after", Number, "where to go on: the `next` of the last answer", "from the oldest that is kept");
 pub const TIMEOUT: Arg = must("timeout_ms", Number, "how long to wait at most, in milliseconds");
 pub const SINCE: Arg = must("since", Time, "a day or a time, like `2026-12-24`");
@@ -158,7 +178,7 @@ pub const OWNER_FOLDER: Arg = FOLDER.into("owner.folder").kind("folder");
 pub const JOB_OWNER: Arg = must("owner", Text, "`atlas`, `chats` or `nobody`, or leave it out and name a {--project}").into("owner.kind");
 
 // In a page. What says a point and what says a selector go into the same object, so both together are refused.
-pub const SELECTOR: Arg = must("selector", Text, "a simple CSS selector (tags, `#id`, `.class`, with spaces or `>` between them), or a reference of the last outline, like `ref=e12`");
+pub const SELECTOR: Arg = must("selector", Line, "a simple CSS selector (tags, `#id`, `.class`, with spaces or `>` between them), or a reference of the last outline, like `ref=e12`");
 const TARGET: &str = "{--selector}, or {--x} and {--y}";
 pub const AT: Arg = SELECTOR.into("at.selector").kind("selector").one_of(TARGET).placed();
 pub const X: Arg = must("x", Number, "pixels from the left of what is shown").into("at.x").kind("point").one_of(TARGET);
@@ -180,7 +200,7 @@ macro_rules! scope {
             EVERYWHERE.into(concat!($within, ".all")).$need($says),
             some("projects", "only in these projects, like `prj_2`").into(concat!($within, ".projects")).$need($says),
             some("harnesses", "only with these harnesses").into(concat!($within, ".harnesses")).$need($says),
-            some("models", "only for these models").into(concat!($within, ".models")).$need($says),
+            some("models", "only for these models").takes(Line).into(concat!($within, ".models")).$need($says),
         ]
     };
 }

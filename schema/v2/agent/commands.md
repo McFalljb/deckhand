@@ -96,9 +96,9 @@ What `deckhand agent start` starts knows nothing of your conversation, so its pr
   <harness>        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.
   <prompt>         What it is to do, with all it has to know. `-` reads it from the input. Without it: it waits for a message.
   --place TEXT     `child`: yours, beside your work. `tab`: a tab of its own. `session`: a session of its own. Without it: `child`.
-  --reason TEXT    For a `tab`: why the user should see one. Without it: a `tab` is refused.
-  --session TEXT   For a `tab`: the session it opens in. Without it: your own session.
-  --project TEXT   For a `session`: its project. Without it: a chat, in no project.
+  --reason TEXT    Why the user should see a tab. Only with `--place` `tab`, else refused. Without it: a `tab` is refused.
+  --session TEXT   The session it opens in. Only with `--place` `tab`, else refused. Without it: your own session.
+  --project TEXT   The new session's project. Only with `--place` `session`, else refused. Without it: a chat, in no project.
   --key TEXT       Your own name for it: the same again gives you the agent that already runs. Without it: each call starts another one.
   --title TEXT     A title of a few words. Without it: the beginning of the prompt.
   --profile TEXT   An agent profile's name, like `reviewer`. Without it: an agent without a profile.
@@ -122,8 +122,8 @@ Go on with an agent that has ended, or with an old conversation.
   <prompt>             What it is to do now. `-` reads it from the input. Without it: it waits for a message.
   --conversation TEXT  An old conversation instead, by its id, which starts with `conv_`.
                        One of these is needed: `<agent>` or `--conversation`.
-  --session TEXT       For a `--conversation`: the session it opens in. Without it: a session of its own.
-  --account TEXT       For a `--conversation`: an account of the harness, by its name in Deckhand. Without it: the account it was with.
+  --session TEXT       The session it opens in. Only with `--conversation`, else refused. Without it: a session of its own.
+  --account TEXT       An account of the harness, by its name in Deckhand. Only with `--conversation`, else refused. Without it: the account it was with.
   --model TEXT         A model, as its harness names it. Without it: the model it had.
 
 Example:
@@ -152,7 +152,7 @@ deckhand agent restart [<agent>] [FLAGS]
 Start agents again on the same conversation.
 
   <agent>               An agent: its id, like `agt_5`, its tab, `parent` or `atlas`.
-  --harness TEXT        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: it is about one `<agent>`.
+  --harness TEXT        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed with `--changed` or `--all`, else refused.
   --changed TEXT        The harness's agents that started before a change of: the `files` they read at their start, the harness's `version`, Deckhand's own `integration` in it, its `extensions`, or its `tools`.
   --all                 All of the harness's agents.
                         One of these is needed: `<agent>`, or a `--harness` with `--changed` or `--all`.
@@ -170,7 +170,7 @@ deckhand agent reload [<agent>] [FLAGS]
 Have agents read their changed settings, once they are idle.
 
   <agent>         An agent: its id, like `agt_5`, its tab, `parent` or `atlas`.
-  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: it is about one `<agent>`.
+  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed with `--changed` or `--all`, else refused.
   --changed TEXT  The harness's agents that started before a change of: the `files` they read at their start, the harness's `version`, Deckhand's own `integration` in it, its `extensions`, or its `tools`.
   --all           All of the harness's agents.
                   One of these is needed: `<agent>`, or a `--harness` with `--changed` or `--all`.
@@ -544,7 +544,7 @@ deckhand action-item set <item> <question> [FLAGS]
 Leave the user a question and go on, or change one that you left.
 
   <item>               Your own name for the question, like `database`. The same name again changes it, all of it. Needed.
-  <question>           The question, in one line. `-` reads it from the input. Needed.
+  <question>           The question, in one line. Needed.
   --context TEXT       What the user has to know to answer it. `-` reads it from the input. Without it: the question says it all.
   --options TEXT       The answers to choose from: a text, or `{"label": …, "about": …}`. The flag again for each. Without it: the user writes the answer.
   --several[=false]    More than one can be chosen. Without it: one.
@@ -896,7 +896,7 @@ Open an app of the project, or a program that draws into a tab.
   <name>          One of the project's apps.
   --argv TEXT     A program and its arguments, for one that isn't listed. The flag again for each.
                   One of these is needed: `<name>`, or `--argv`.
-  --folder PATH   With `--argv`: where it runs, from the folder of the `--session` you name, or else from the one you are in. Without it: the session's folder.
+  --folder PATH   Where it runs, from the folder of the `--session` you name, or else from the one you are in. Only with `--argv`, else refused. Without it: the session's folder.
   --session TEXT  A session's id, like `ses_3`. Without it: your own session.
   --title TEXT    A title of a few words. Without it: the app's own name.
 
@@ -1647,7 +1647,7 @@ deckhand project add [<folder>] [FLAGS]
 Add a folder or a Dry Dock as a project and select it.
 
   <folder>        A folder: a whole path, `~/…`, or one from the folder you are in.
-  --machine TEXT  The paired machine it is on. Without it: this machine.
+  --machine TEXT  The paired machine it is on. Only with `<folder>`, else refused. Without it: this machine.
   --dock TEXT     A Dry Dock's id, starting with `dock_`.
                   One of these is needed: `<folder>` or `--dock`.
 

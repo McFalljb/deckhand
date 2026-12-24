@@ -1,7 +1,7 @@
 //! Calls of every tool, for a validator that isn't Deckhand's (`tests/formal/smt/tool_calls.mjs`), and what Deckhand says to
 //! each. A harness checks a call against the tool's schema before Deckhand sees it, so the two have to mean the same. The
-//! calls are made without asking what Deckhand takes: right ones, and each of their arguments in every other way that a
-//! model could write it.
+//! calls are made without asking what Deckhand takes, or they couldn't show where it differs: each argument with every value
+//! that could be meant for it, in every other way that a model could write it, and with and without what it goes with.
 //!
 //! The same file has a typed example of each command (`examples`), as the core takes it: its own help shows them (W2-H).
 
@@ -19,6 +19,7 @@ use crate::{
     command::{Command, CommandName},
     error::Refusal,
     r#gen::catalogue::{CALLED, TYPED, cached},
+    limits::{LINE_CHARS_MAX, PATH_BYTES_MAX},
 };
 
 /// The arguments of one call, as a model writes them.
@@ -59,13 +60,17 @@ fn taken(tool: Tool, call: &Args) -> Result<(), Refusal> {
     if let Tool::Local(_) = tool { given::values(tool.args(), as_given(call), &CALLED).map(drop) } else { tools::call(tool, as_given(call), &CALLED).map(drop) }
 }
 
-/// Right calls that together have every argument, and then each argument in every other way, wrong ones included.
+/// Calls with every argument, and then each argument in every other way, wrong ones included.
 fn of_tool(tool: Tool) -> Vec<(&'static str, Args)> {
     let object = |call: Value| serde_json::from_value(call).expect("an object");
-    let right: Vec<Args> = match tool {
-        Tool::Command(command) => right(command),
-        // Every command there is, by its example, whether the tool takes it or not.
-        Tool::Read | Tool::Run => commands().map(|(command, entry)| object(json!({ "command": names::line(Named::Command(command), entry.example), "input": "a text" }))).collect(),
+    let whole: Vec<Args> = match tool {
+        Tool::Command(command) => tried(command),
+        // Every command there is, by its example, whether the tool takes it or not. And what goes only with something else.
+        Tool::Read | Tool::Run => {
+            let examples = commands().map(|(command, entry)| names::line(Named::Command(command), entry.example));
+            let company = commands().flat_map(|(command, entry)| in_company(command).into_iter().map(move |call| line(command, entry.args, &call)));
+            examples.chain(company).map(|line| object(json!({ "command": line, "input": "a text" }))).collect()
+        }
         Tool::Local(Local::BgShell) => [
             json!({ "command": "cargo test", "watch": "error", "folder": "web", "timeout_ms": 600_000 }),
             json!({ "command": "docker build .", "detached": true, "elsewhere": true }),
@@ -80,25 +85,45 @@ fn of_tool(tool: Tool) -> Vec<(&'static str, Args)> {
             [json!({ "steps": [review, [review, review]], "prompt": "the last commit", "folder": "web", "worktrees": true })].map(object).into()
         }
     };
-    let mut calls: Vec<_> = right.iter().map(|call| ("as it is", call.clone())).collect();
+    let mut calls: Vec<_> = whole.iter().map(|call| ("as it is", call.clone())).collect();
     for arg in tool.args() {
-        let call = right.iter().find(|call| call.contains_key(arg.name)).unwrap_or_else(|| panic!("{}: no call has `{}`", tool.name(), arg.name));
-        let with = |value: Value| call.iter().map(|(name, there)| (name.clone(), if name == arg.name { value.clone() } else { there.clone() })).collect::<Args>();
-        calls.push(("left out", call.iter().filter(|(name, _)| *name != arg.name).map(|(name, value)| (name.clone(), value.clone())).collect()));
-        calls.extend(others(arg, &call[arg.name]).into_iter().map(|(how, value)| (how, with(value))));
+        let call = match tool {
+            Tool::Command(command) => with(&beside(command, arg), arg, first(command, arg)),
+            _ => whole.iter().find(|call| call.contains_key(arg.name)).unwrap_or_else(|| panic!("{}: no call has `{}`", tool.name(), arg.name)).clone(),
+        };
+        calls.push(("left out", without(&call, arg.name)));
+        calls.extend(others(arg, &call[arg.name]).into_iter().map(|(how, value)| (how, with(&call, arg, value))));
         for (alias, _) in ALIASES.iter().filter(|(_, name)| *name == arg.name) {
             let renamed: Args = call.iter().map(|(name, value)| (if name == arg.name { alias } else { name.as_str() }.to_string(), value.clone())).collect();
             let beside = |value: Value| call.clone().into_iter().chain([(alias.to_string(), value)]).collect();
             calls.extend([("by another name", renamed), ("by both names", beside(call[arg.name].clone())), ("by both names, and they differ", beside(json!("another")))]);
         }
     }
-    let strange = right[0].clone().into_iter().chain([("nobody_has_this".to_string(), json!(1))]);
+    let strange = whole[0].clone().into_iter().chain([("nobody_has_this".to_string(), json!(1))]);
     calls.push(("with a name that nobody has", strange.collect()));
     calls
 }
 
+fn with(call: &Args, arg: &Arg, value: Value) -> Args {
+    let mut call = call.clone();
+    call.insert(arg.name.into(), value);
+    call
+}
+fn without(call: &Args, name: &str) -> Args {
+    let mut call = call.clone();
+    call.remove(name);
+    call
+}
+
 /// The numbers at which a type can end, and one that isn't whole.
 const NUMBERS: [&str; 11] = ["-1", "0", "1", "1.0", "0.5", "255", "256", "4294967295", "4294967296", "9007199254740991", "9007199254740992"];
+
+/// Texts at which some type ends: one line and the longest there is, and what looks like something else.
+fn texts() -> Vec<(&'static str, Value)> {
+    let all = ["a text", "{rust}", "{\"rust\": 1}", "@types/node", "one\ntwo", " one\ttwo\u{200b} ", "a\0b"].map(String::from);
+    let long = [LINE_CHARS_MAX, LINE_CHARS_MAX + 1].map(|many| "ä".repeat(many));
+    all.into_iter().chain(long).map(|text| ("a text", json!(text))).collect()
+}
 
 /// Everything else that a model could write for an argument that is `right`.
 fn others(arg: &Arg, right: &Value) -> Vec<(&'static str, Value)> {
@@ -117,18 +142,29 @@ fn others(arg: &Arg, right: &Value) -> Vec<(&'static str, Value)> {
             ("a text", json!("maybe")),
             ("a number", json!(1)),
         ],
-        Takes::TextOr(field) => vec![
-            ("a text", json!("Here")),
-            ("a text that begins like JSON", json!("{rust}")),
-            ("a text that begins like JSON", json!("{\"rust\": 1}")),
-            ("an object as a text", json!(json!({ field: "Here" }).to_string())),
-            ("an object", json!({ field: "Here" })),
-            ("an object with more in it", json!({ field: "Here", "about": "There" })),
-            ("an object with nothing in it", json!({ field: "Here", "about": null })),
-            ("an object without what it needs", json!({ "about": "There" })),
-            ("an object with a name that nobody has", json!({ field: "Here", "nobody_has_this": 1 })),
-            ("a number", json!(5)),
-        ],
+        Takes::TextOr(_) => {
+            // As it is, and in a text.
+            let objects = [
+                json!({ "label": "Here" }),
+                json!({ "label": "Here", "about": "There" }),
+                json!({ "label": "Here", "about": "one\ntwo" }),
+                json!({ "label": "one\ntwo" }),
+                json!({ "label": "x".repeat(LINE_CHARS_MAX + 1) }),
+                json!({ "label": "Here", "about": "x".repeat(LINE_CHARS_MAX + 1) }),
+                json!({ "label": "Here", "about": 5 }),
+                json!({ "label": "Here", "about": ["There"] }),
+                json!({ "label": 5 }),
+                json!({ "label": null }),
+                json!({ "about": "There" }),
+                json!({ "label": "Here", "nobody_has_this": 1 }),
+                json!({ "label": "Here", "nobody_has_this": "There" }),
+                json!({}),
+            ];
+            let as_texts = objects.iter().map(|object| ("an object as a text", json!(object.to_string())));
+            let long = json!({ "label": "x".repeat(LINE_CHARS_MAX), "about": "There" });
+            let more = [("an object with nothing in it", json!({ "label": "Here", "about": null })), ("a long object as a text", json!(long.to_string())), ("an object", long), ("a number", json!(5))];
+            texts().into_iter().chain(as_texts).chain(more).chain(objects.iter().map(|object| ("an object", object.clone()))).collect()
+        }
         Takes::Numbers(names) => {
             let numbers = names.iter().map(|_| json!(40)).collect::<Vec<_>>();
             vec![
@@ -139,8 +175,9 @@ fn others(arg: &Arg, right: &Value) -> Vec<(&'static str, Value)> {
             ]
         }
         Takes::Json => vec![("an empty list", json!([])), ("an empty object", json!({})), ("a text", json!("a text"))],
-        Takes::Text | Takes::Long | Takes::Path | Takes::Time | Takes::Picture | Takes::Folder | Takes::Word(_) => {
-            vec![("a text", json!("a text")), ("a text that begins like JSON", json!("{rust}")), ("an empty text", json!("")), ("a number", json!(5)), ("a yes", json!(true))]
+        Takes::Text | Takes::Line | Takes::Long | Takes::Path | Takes::Time | Takes::Picture | Takes::Folder | Takes::Word(_) => {
+            let long = (arg.takes == Takes::Path).then(|| ("a long path", json!("x".repeat(PATH_BYTES_MAX + 1))));
+            texts().into_iter().chain([("an empty text", json!("")), ("a number", json!(5)), ("a yes", json!(true))]).chain(long).collect()
         }
     });
     if !matches!(arg.many, Many::Commas | Many::Again) {
@@ -155,56 +192,59 @@ fn others(arg: &Arg, right: &Value) -> Vec<(&'static str, Value)> {
     all
 }
 
-/// The example of a command, and more calls, so that every argument is in one of them, with each of the words it can be,
-/// and as a yes and as a no.
+/// Calls of a command, on a line and as a tool: some that Deckhand takes with every argument, and some that it doesn't.
 pub fn of(command: CommandName) -> Vec<Call> {
-    let args = command.entry().expect("agents get this command").args;
-    right(command).into_iter().map(|given| Call { line: line(command, args, &given), given }).collect()
+    tried(command).into_iter().map(|given| Call { line: line(command, args_of(command), &given), given }).collect()
 }
 
-/// # Panics
-/// If nothing is known that can be given for one.
-fn right(command: CommandName) -> Vec<Args> {
-    let entry = command.entry().expect("agents get this command");
-    let first = example(&entry);
-    let mut calls = vec![first.clone()];
-    let with = |rest: &Args, arg: &Arg, value: Value| {
-        let mut call = rest.clone();
-        call.insert(arg.name.into(), value);
-        call
-    };
-    for arg in entry.args {
-        let few = |keep: &dyn Fn(&Arg) -> bool| {
-            first.iter().filter(|(name, _)| entry.args.iter().any(|other| other.name == *name && keep(other))).map(|(name, value)| (name.clone(), value.clone())).collect::<Args>()
-        };
-        // With as much of the example as goes with it, or with what is needed. Then with one more, which it may need beside it.
-        let all_but = entry.args.iter().map(|gone| few(&|other| other.name != gone.name && !given::exclude(other, arg)));
-        let mut rests: Vec<_> = [few(&|other| !given::exclude(other, arg))].into_iter().chain(all_but).chain([few(&|other| other.need == Need::Must)]).collect();
-        rests.dedup();
-        // (first the one that says of which kind something is, like `place`)
-        let (kinds, others): (Vec<_>, Vec<_>) = entry.args.iter().filter(|more| more.name != arg.name).partition(|more| !words(command, more).is_empty());
-        let more = kinds.into_iter().chain(others).flat_map(|more| values(command, more).into_iter().map(move |value| (more, value)));
-        let more = more.flat_map(|(more, value)| rests.iter().map(move |rest| with(rest, more, value.clone())));
-        let all = values(command, arg);
-        let taken = rests.iter().cloned().chain(more).find_map(|rest| {
-            let calls = all.iter().map(|value| with(&rest, arg, value.clone()));
-            Some(calls.filter(|call| sent(command, call).is_ok()).collect::<Vec<_>>()).filter(|calls| !calls.is_empty())
-        });
-        // (texts are all alike, and one of them is enough)
-        let several = !words(command, arg).is_empty() || matches!(arg.takes, Takes::Word(_) | Takes::TextOr(_));
-        let mut taken: Vec<_> = taken.into_iter().flatten().take(if several { usize::MAX } else { 1 }).collect();
-        // A no is said as clearly as a yes, whether it is taken or not.
-        if arg.takes == Takes::Truth {
-            taken.extend(taken.first().map(|yes| with(yes, arg, json!(false))));
-        }
-        for call in taken {
-            if !calls.contains(&call) {
-                calls.push(call);
-            }
+fn args_of(command: CommandName) -> &'static [Arg] {
+    command.entry().expect("agents get this command").args
+}
+
+/// The example, and each argument with every value that could be meant for it.
+fn tried(command: CommandName) -> Vec<Args> {
+    let mut calls = vec![example(&command.entry().expect("agents get this command"))];
+    let each = args_of(command).iter().flat_map(|arg| values(command, arg).into_iter().map(move |value| with(&beside(command, arg), arg, value)));
+    for call in each.chain(in_company(command)) {
+        if !calls.contains(&call) {
+            calls.push(call);
         }
     }
-    let missing: Vec<_> = entry.args.iter().map(|arg| arg.name).filter(|name| !calls.iter().any(|call| call.contains_key(*name))).collect();
-    assert!(missing.is_empty(), "{command}: no call has {missing:?}");
+    calls
+}
+
+/// What stands beside an argument, by the catalogue and the command's type: as much of the example as goes with it, and what
+/// it needs there.
+fn beside(command: CommandName, arg: &Arg) -> Args {
+    let args = args_of(command);
+    if let Some((name, word)) = arg.with.first() {
+        let other = args.iter().find(|other| other.name == *name).expect("held by `problems`");
+        return with(&beside(command, other), other, if word.is_empty() { first(command, other) } else { json!(word) });
+    }
+    let (types, takes) = (cached(), cached().command(command));
+    let mut call = example(&command.entry().expect("agents get this command"));
+    call.retain(|name, _| args.iter().any(|other| other.name == *name && !given::exclude(other, arg) && types.fit(takes, other, arg)));
+    // (a point is both, `x` and `y`)
+    let same_kind = |other: &Arg| other.name != arg.name && other.beside.is_some() && other.beside == arg.beside && given::object_of(other) == given::object_of(arg);
+    let needs = |other: &&Arg| same_kind(other) || other.need == Need::Must && other.with.iter().any(|(name, _)| *name == arg.name);
+    for other in args.iter().filter(needs) {
+        call.insert(other.name.into(), first(command, other));
+    }
+    call
+}
+
+/// Each argument that goes only with something else: with every word that this can be, and without it.
+fn in_company(command: CommandName) -> Vec<Args> {
+    let args = args_of(command);
+    let mut calls = vec![];
+    for arg in args.iter().filter(|arg| !arg.with.is_empty()) {
+        let whole = with(&beside(command, arg), arg, first(command, arg));
+        let alone = arg.with.iter().fold(whole, |call, (name, _)| without(&call, name));
+        for other in args.iter().filter(|other| arg.with.iter().any(|(name, _)| *name == other.name)) {
+            calls.extend(values(command, other).into_iter().map(|value| with(&alone, other, value)));
+        }
+        calls.push(alone);
+    }
     calls
 }
 
@@ -238,26 +278,38 @@ fn words(command: CommandName, arg: &Arg) -> Vec<String> {
 }
 
 /// Of each kind that no text shows whole: a hash, a machine, a note, a notice.
-const TEXTS: &[&str] = &["a text", "2026-12-24", "docs/plan.md", "a", "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "9f3c01aa9f3c01aa", "note_k3x9#9f3c01aa", "ntc_3"];
+const TEXTS: &[&str] = &["a text", "a", "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "9f3c01aa9f3c01aa", "note_k3x9#9f3c01aa", "ntc_3"];
 const JSON: &[&str] = &[r#"[{"tool": "skill:deploy", "set": "on", "place": {"default": true}}]"#, r#"{"run": "3", "offset": 400}"#, "{}", "[]", "\"a text\"", "1"];
 
-/// What could be given for an argument. Whether the command takes it is seen when it is tried.
+/// What could be meant for an argument, the likeliest first. Nobody asked whether the command takes it.
 fn values(command: CommandName, arg: &Arg) -> Vec<Value> {
     // What its own text shows, and then what the texts of others of its name do.
     let others = commands().flat_map(|(_, entry)| entry.args).filter(|other| other.name == arg.name);
     let shown = [arg].into_iter().chain(others).flat_map(|arg| arg.about.split('`').skip(1).step_by(2));
-    let shown: Vec<String> = shown.map(|shown| if shown.ends_with('_') { format!("{shown}81a4") } else { shown.into() }).collect();
-    let texts = || words(command, arg).into_iter().chain(shown.clone()).chain(TEXTS.iter().map(ToString::to_string)).map(Value::from);
+    let mut shown: Vec<String> = shown.map(|shown| if shown.ends_with('_') { format!("{shown}81a4") } else { shown.into() }).collect();
+    let words = words(command, arg);
     let one: Vec<Value> = match arg.takes {
-        Takes::Text | Takes::Long | Takes::Path | Takes::Time | Takes::Folder | Takes::Picture => texts().collect(),
+        Takes::Text if !words.is_empty() => words.into_iter().map(Value::from).collect(),
+        Takes::Text => {
+            shown.extend(TEXTS.iter().map(ToString::to_string));
+            shown.into_iter().map(Value::from).collect()
+        }
+        Takes::Line | Takes::Long => vec![json!("a text")],
+        Takes::Path | Takes::Folder | Takes::Picture => vec![json!("docs/plan.md")],
+        Takes::Time => vec![json!("2026-12-24")],
         Takes::Numbers(names) => vec![json!(vec!["40"; names.len()].join(","))],
         Takes::TextOr(_) => vec![json!("Here"), json!({ "label": "There", "about": "as before" })],
         Takes::Number => vec![json!(3), json!(400), json!(0.5)],
-        Takes::Truth | Takes::Mark(_) => vec![json!(true)],
+        Takes::Truth => vec![json!(true), json!(false)],
+        Takes::Mark(_) => vec![json!(true)],
         Takes::Word(words) => words.iter().map(|word| json!(word)).collect(),
         Takes::Json => shown.iter().map(String::as_str).chain(JSON.iter().copied()).filter_map(|text| serde_json::from_str(text).ok()).collect(),
     };
-    if matches!(arg.many, Many::Commas | Many::Again) { [json!(one)].into_iter().chain(one.iter().map(|value| json!([value]))).collect() } else { one }
+    if matches!(arg.many, Many::Commas | Many::Again) && arg.takes != Takes::Json { one.iter().map(|value| json!([value])).chain([one[..one.len().min(2)].into()]).collect() } else { one }
+}
+
+fn first(command: CommandName, arg: &Arg) -> Value {
+    values(command, arg).swap_remove(0)
 }
 
 /// The call as a line, each argument by its flag.

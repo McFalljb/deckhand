@@ -81,39 +81,46 @@
         "type": "string"
       },
       "reason": {
-        "description": "For a `tab`: why the user should see one. Without it: a `tab` is refused.",
+        "description": "Why the user should see a tab. Only with `place` `tab`, else refused. Without it: a `tab` is refused.",
+        "maxLength": 512,
         "type": "string"
       },
       "session": {
-        "description": "For a `tab`: the session it opens in. Without it: your own session.",
+        "description": "The session it opens in. Only with `place` `tab`, else refused. Without it: your own session.",
         "type": "string"
       },
       "project": {
-        "description": "For a `session`: its project. Without it: a chat, in no project.",
+        "description": "The new session's project. Only with `place` `session`, else refused. Without it: a chat, in no project.",
         "type": "string"
       },
       "key": {
         "description": "Your own name for it: the same again gives you the agent that already runs. Without it: each call starts another one.",
+        "maxLength": 512,
         "type": "string"
       },
       "title": {
         "description": "A title of a few words. Without it: the beginning of the prompt.",
+        "maxLength": 512,
         "type": "string"
       },
       "profile": {
         "description": "An agent profile's name, like `reviewer`. Without it: an agent without a profile.",
+        "maxLength": 512,
         "type": "string"
       },
       "model": {
         "description": "A model, as its harness names it. Without it: the profile's, or the harness's own.",
+        "maxLength": 512,
         "type": "string"
       },
       "thinking": {
         "description": "How much it thinks, as its harness names it. Without it: the profile's, or the harness's own.",
+        "maxLength": 512,
         "type": "string"
       },
       "account": {
         "description": "An account of the harness, by its name in Deckhand. Without it: the project's, or the harness's own.",
+        "maxLength": 512,
         "type": "string"
       },
       "folder": {
@@ -183,15 +190,18 @@
         "items": {
           "anyOf": [
             {
+              "maxLength": 512,
               "type": "string"
             },
             {
               "additionalProperties": false,
               "properties": {
                 "about": {
+                  "maxLength": 512,
                   "type": "string"
                 },
                 "label": {
+                  "maxLength": 512,
                   "type": "string"
                 }
               },

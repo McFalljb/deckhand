@@ -26,6 +26,7 @@ use crate::{
     json::{self, Json, Typed},
     limits::JSON,
     number::Count,
+    text::Line,
 };
 
 /// Arguments by their names, as a tool call has them: each still as it was written. JSON that is for somebody else, like an
@@ -301,6 +302,7 @@ fn fields(args: &[Arg], given: Given, edge: &impl Edge) -> Result<BTreeMap<Strin
     let reader = edge.reader();
     let of = |arg| Of { arg, args, reader };
     let mut given = named(args, given, reader)?;
+    together(args, &given, reader)?;
     complete(args, &given, reader)?;
     let in_session = given.contains_key("session");
     let mut fields = BTreeMap::new();
@@ -322,11 +324,29 @@ fn fields(args: &[Arg], given: Given, edge: &impl Edge) -> Result<BTreeMap<Strin
     Ok(fields)
 }
 
+/// Whether something is there that this argument goes with (`Arg::with`).
+fn goes(arg: &Arg, args: &[Arg], given: &BTreeMap<&'static str, Typed>) -> bool {
+    let said = |name: &str| match (given.get(name), args.iter().find(|arg| arg.name == name)?.need) {
+        (Some(value), _) => Some(value.read::<Value>().ok()?.as_str().map_or(value.text().into(), String::from)),
+        (None, Need::Usually(value)) => Some(value.into()),
+        (None, _) => None,
+    };
+    arg.with.is_empty() || arg.with.iter().any(|(name, word)| said(name).is_some_and(|said| if word.is_empty() { said != "false" } else { said == *word }))
+}
+
+/// Whether each argument stands beside what it goes with.
+fn together(args: &[Arg], given: &BTreeMap<&'static str, Typed>, reader: Reader<'_>) -> Result<(), Refusal> {
+    match args.iter().find(|arg| given.contains_key(arg.name) && !goes(arg, args, given)) {
+        Some(arg) => Err(Of { arg, args, reader }.bad(format!("goes only with {}. Say that, too, or leave {} out.", arg.goes_with(args, reader), reader.arg(arg)))),
+        None => Ok(()),
+    }
+}
+
 /// Whether everything is there that has to be.
 fn complete(args: &[Arg], given: &BTreeMap<&'static str, Typed>, reader: Reader<'_>) -> Result<(), Refusal> {
     for arg in args {
         let there = match arg.need {
-            Need::Must => given.contains_key(arg.name),
+            Need::Must => given.contains_key(arg.name) || !goes(arg, args, given),
             Need::OneOf(which) => args.iter().any(|other| other.need == Need::OneOf(which) && given.contains_key(other.name)),
             Need::May(_) | Need::Usually(_) => true,
         };
@@ -335,14 +355,15 @@ fn complete(args: &[Arg], given: &BTreeMap<&'static str, Typed>, reader: Reader<
             Need::OneOf(which) => return Err(bad(format!("Say one of these: {}.", reader.text(which, args)))),
             _ => {
                 let of = Of { arg, args, reader };
-                return Err(of.bad(format!("is missing: {}.", of.about())));
+                let with = if arg.with.is_empty() { String::new() } else { format!(" It is needed with {}.", arg.goes_with(args, reader)) };
+                return Err(of.bad(format!("is missing: {}.{with}", of.about())));
             }
         }
     }
     Ok(())
 }
 
-fn object_of(arg: &Arg) -> &'static str {
+pub(crate) fn object_of(arg: &Arg) -> &'static str {
     arg.into.rsplit_once('.').map_or("", |(object, _)| object)
 }
 /// Whether only one of these can be given: one says of which kind something is and nothing else, like `unset`, and the other
@@ -412,7 +433,7 @@ fn value_of(of: Of<'_>, value: &Typed, in_session: bool, edge: &impl Edge) -> Re
     let one = |value: Value| one_value(of, value, in_session, edge);
     // (Kindness: `5` for `"5"`. The text is what was written.)
     let is_number = value.text().starts_with(|c: char| c == '-' || c.is_ascii_digit());
-    let value = if is_number && matches!(arg.takes, Takes::Text | Takes::Long) { value.text().into() } else { value.read().map_err(unread)? };
+    let value = if is_number && matches!(arg.takes, Takes::Text | Takes::Line | Takes::Long) { value.text().into() } else { value.read().map_err(unread)? };
     let value = match (arg.many, arg.takes, value) {
         (_, Takes::Mark(stands_for), value) => {
             return Ok(truth(of, &value)?.then(|| Part::Value(serde_json::from_str(stands_for).expect("checked by `gen::catalogue`"))));
@@ -421,7 +442,7 @@ fn value_of(of: Of<'_>, value: &Typed, in_session: bool, edge: &impl Edge) -> Re
         (Many::Commas, _, Value::String(text)) => text.split(',').map(str::trim).filter(|one| !one.is_empty()).map(|text| one(text.into())).collect::<Result<Vec<_>, _>>()?.into(),
         (Many::Commas | Many::Again, _, Value::Array(values)) => values.into_iter().map(one).collect::<Result<Vec<_>, _>>()?.into(),
         (Many::Again | Many::Commas, _, value) => vec![one(value)?].into(),
-        (Many::Rest, _, Value::Array(values)) => values.iter().map(|value| plain(of, value)).collect::<Result<Vec<_>, _>>()?.join(" ").into(),
+        (Many::Rest, _, Value::Array(values)) => one(values.iter().map(|value| plain(of, value)).collect::<Result<Vec<_>, _>>()?.join(" ").into())?,
         (Many::Rest | Many::One, _, value) => one(value)?,
     };
     if matches!(arg.need, Need::Must | Need::OneOf(_)) && value.as_array().is_some_and(Vec::is_empty) {
@@ -435,6 +456,7 @@ fn one_value(of: Of<'_>, value: Value, in_session: bool, edge: &impl Edge) -> Re
     let in_edge = |why: String| of.bad(format!("can't be read: {why}"));
     Ok(match of.arg.takes {
         Takes::Text | Takes::Long => plain(of, &value)?.into(),
+        Takes::Line => line(of, &plain(of, &value)?)?.into(),
         Takes::Path if in_session => path(of, &value)?.into(),
         Takes::Path => edge.whole(&path(of, &value)?).into(),
         Takes::Picture => serde_json::to_value(edge.picture(&edge.whole(&path(of, &value)?)).map_err(in_edge)?).expect("a picture is JSON"),
@@ -442,12 +464,19 @@ fn one_value(of: Of<'_>, value: Value, in_session: bool, edge: &impl Edge) -> Re
         Takes::Number => number(&value).ok_or_else(|| wrong("a number"))?,
         Takes::Truth => truth(of, &value)?.into(),
         Takes::Time => value.as_str().and_then(moment).ok_or_else(|| wrong("a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`"))?.into(),
-        Takes::TextOr(field) => {
-            // (On a line an object is a text, too. One without the field isn't meant as one: `{rust}` is an answer to choose.)
-            let typed = value.as_str().and_then(|text| json::read::<Value>(text.as_bytes(), JSON).ok()).filter(|object| object[field].is_string());
-            match typed.unwrap_or(value) {
-                object @ Value::Object(_) => object,
-                text => Map::from_iter([(field.to_string(), plain(of, &text)?.into())]).into(),
+        Takes::TextOr(fields) => {
+            // On a line an object is a text, too. It is one only if nothing in it is wrong: `{rust}` and `{"label": 1}` are
+            // answers to choose, as they were written.
+            let is_one = |object: &Value| {
+                let fits = |(name, value): (&String, &Value)| fields.contains(&name.as_str()) && (value.is_string() || value.is_null() && name != fields[0]);
+                object.get(fields[0]).is_some() && object.as_object().is_some_and(|object| object.iter().all(fits))
+            };
+            match value.as_str().and_then(|text| json::read::<Value>(text.as_bytes(), JSON).ok()).filter(is_one).unwrap_or(value) {
+                Value::Object(object) => {
+                    let field = |(name, value): (String, Value)| Ok((name, if let Value::String(text) = value { line(of, &text)?.into() } else { value }));
+                    object.into_iter().map(field).collect::<Result<Map<_, _>, Refusal>>()?.into()
+                }
+                text => Map::from_iter([(fields[0].to_string(), line(of, &plain(of, &text)?)?.into())]).into(),
             }
         }
         Takes::Numbers(names) => {
@@ -492,6 +521,11 @@ fn plain(of: Of<'_>, value: &Value) -> Result<String, Refusal> {
         Value::Number(_) | Value::Bool(_) => Ok(value.to_string()),
         _ => Err(of.bad(format!("is a text: {}.", of.about()))),
     }
+}
+
+/// One line. (Kindness: breaks and characters that nobody sees are no mistake. The schema says only how long it can be.)
+fn line(of: Of<'_>, text: &str) -> Result<String, Refusal> {
+    Line::of(text).map(Line::into_string).map_err(|why| of.bad(format!("is {why}.")))
 }
 
 /// A number. (Kindness: its digits as a text.) A whole one is whole however it is written: a schema can't tell `3.0` from `3`.

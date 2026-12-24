@@ -1,7 +1,8 @@
 /**
  * What agents are given to call (`schema/v2/agent/`), as a harness takes it: it checks each call against the tool's schema
- * before Deckhand sees it. So the schema and Deckhand have to mean the same, on calls that were made without asking either
- * (`schema/smt/tool_calls.json`, with what Deckhand says to each). Where they differ, it is for one of the reasons here.
+ * before Deckhand sees it. So the schema and Deckhand have to mean the same. The calls (`schema/smt/tool_calls.json`, with
+ * what Deckhand says to each) were made without asking either: each argument with every value that could be meant for it,
+ * and in every way to get it wrong. Where the two differ, it is for one of the reasons here.
  * And each command's example has to fit the schema of the protocol, which the core's own help is cut out of.
  */
 
@@ -17,8 +18,14 @@ const read = (path) => JSON.parse(fs.readFileSync(new URL(path, v2), 'utf8'));
 
 /** What no schema can say, by what Deckhand says then. */
 const ONLY_DECKHAND_KNOWS = {
-  'a text that is no id or name': /isn't an? \w+: that starts with \w+_\.$|^a harness is a short lower-case word/,
+  'a text that is no id or name': /isn't an? \w+: that starts with \w+_\.$|^a harness is a short lower-case word|^a machine is 16 digits/,
+  'the id of something else': / is an? \w+, and an? \w+ is wanted\.$/,
   'an empty path': /is a path, and an empty one names nothing\.$/,
+  // (its limit is in bytes, and a schema counts characters)
+  'a path that is too long or has a zero byte': /not a path: empty, too long, or with a zero byte/,
+  'a path that begins like the handle of a checkout': /not a handle: /,
+  // (some harnesses flatten conditions between arguments, or drop them)
+  'goes only with something else': /goes only with /,
   'numbers in a text': /is 4 numbers, `x,y,w,h`, and not/,
   'one of several has to be there': /^Say one of these: /,
   // (an argument with another name isn't among the needed ones, and others than those with a name are let through)
@@ -30,7 +37,7 @@ const ONLY_DECKHAND_KNOWS = {
 };
 
 /** What Deckhand takes besides, for a harness that doesn't check. The schema promises none of it (`catalogue::given`). */
-const KINDNESSES = ['nothing', 'an object with nothing in it', 'a number', 'a yes', 'a number as a text', 'a yes or no as a text', 'one that isn\'t in a list', 'several in one text', 'numbers in a list', 'numbers by their names'];
+const KINDNESSES = ['nothing', 'an object with nothing in it', 'a number', 'a yes', 'a long object as a text', 'a number as a text', 'a yes or no as a text', 'one that isn\'t in a list', 'several in one text', 'numbers in a list', 'numbers by their names'];
 
 /** Where a schema and Deckhand don't mean the same. `used`: the reasons that were needed. */
 function differ(schema, calls, used = new Set()) {
@@ -83,6 +90,7 @@ function caught(schemas, calls) {
     'no largest number': (schema) => each(schema, without('maximum')),
     'any number': (schema) => each(schema, (property) => (property.type === 'integer' ? { ...property, type: 'number' } : property)),
     'any word': (schema) => each(schema, without('enum')),
+    'no longest line': (schema) => JSON.parse(JSON.stringify(schema, (key, value) => (key === 'maxLength' ? undefined : value))),
     'any kind of value': (schema) => each(schema, without('type')),
     'only texts in a list': (schema) => each(schema, (property) => (property.items?.anyOf ? { ...property, items: { type: 'string' } } : property)),
   };
@@ -98,7 +106,9 @@ function caught(schemas, calls) {
 function promptTexts({ TOOLS, OFFERED, nextStep, promptGuidelines }) {
   const { commands, errors } = read('protocol.schema.json');
   const words = Object.fromEntries(Object.keys(commands).map((command) => [command === 'state.get' ? 'state' : command.replaceAll('.', ' ').replaceAll('_', '-'), command]));
-  const codes = [...Object.keys(errors), 'a_code_of_a_later_build'];
+  // (a code of a later build can have a name that every object has)
+  const later = ['a_code_of_a_later_build', 'constructor', '__proto__', 'toString'];
+  const codes = [...Object.keys(errors), ...later];
   const every = Object.keys(commands);
   const [done, counted] = [[], { everything: 0, nothing: 0 }];
   for (const [shell, offered] of [[true, OFFERED.shell], [false, OFFERED.noShell]]) {
@@ -108,6 +118,7 @@ function promptTexts({ TOOLS, OFFERED, nextStep, promptGuidelines }) {
     for (const [who, given, may] of agents) {
       const agent = { shell, has: (tool) => given.includes(tool), may: (command) => may.includes(command) };
       const texts = [...codes.map((code) => nextStep(code, agent)), ...given.flatMap((name) => promptGuidelines(TOOLS[name], agent))];
+      if (later.some((code) => nextStep(code, agent) !== nextStep('unrecognised', agent))) throw new Error(`tool-calls: Pi with ${who} is told something else for a code that it doesn't know`);
       if (texts.some((text) => text.length < 15 || /[{}]|undefined/.test(text))) throw new Error(`tool-calls: Pi with ${who}: ${texts.find((text) => text.length < 15 || /[{}]|undefined/.test(text))}`);
       for (const text of texts) {
         for (const [, named] of text.matchAll(/`([^`]+)`/g)) {

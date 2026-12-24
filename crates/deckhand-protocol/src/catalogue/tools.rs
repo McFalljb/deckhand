@@ -364,7 +364,7 @@ impl Local {
 
 /// Whether these two tools take it. The core refuses such an agent a command that starts a program, too, whichever way it
 /// asks. One that only may start one is left to the core.
-fn by_line(command: CommandName) -> bool {
+pub(crate) fn by_line(command: CommandName) -> bool {
     row(command).effect != Effect::Programs
 }
 
@@ -395,7 +395,8 @@ pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Re
     }
     let entry = command.entry().expect("`find` knows only those with one");
     if tool == Tool::Read && entry.does != Does::Reads {
-        let other = edge.reader().says(Names::Tool(Tool::Run), &[]).map_or(String::new(), |run| format!(" The one for that is {run}."));
+        // (only for whoever may use the command, as every text that names one)
+        let other = edge.reader().says(Names::Named(named), &[]).map_or(String::new(), |how| format!(" Use {how}."));
         return refuse(ErrorCode::BadArguments, &format!("changes something, and this tool only reads.{other}"));
     }
     let edge = WithInput { edge, input };

@@ -137,6 +137,10 @@ pub struct Arg {
     pub into: &'static str,
     /// What is said beside it there: `kind` is `selector`.
     pub beside: Option<(&'static str, &'static str)>,
+    /// It goes only with one of these other arguments, and with that word of it if there is one: `("place", "tab")`. Its text
+    /// and the refusal say so. No schema does: some harnesses flatten conditions between arguments, or drop them. With
+    /// `Need::Must` it is needed there.
+    pub with: &'static [(&'static str, &'static str)],
     /// A path that says what it is by a name. Not `.`, `..`, `~` or `/`: nobody puts away the folder they are in by mistake.
     pub from_outside: bool,
 }
@@ -157,8 +161,10 @@ pub enum Need {
 /// which words there are, what an id looks like.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Takes {
-    /// A short text: an id, a name, one of a few words.
+    /// A short text: an id, one of a few words, or whatever else its own type holds it to.
     Text,
+    /// A name, a title: one line. One with breaks is made one.
+    Line,
     /// Of a file or folder. Whoever takes the command from the agent makes it a whole one, from the folder the agent is in.
     Path,
     /// A long one. On a command line `-` stands for what is on its standard input.
@@ -172,8 +178,8 @@ pub enum Takes {
     Mark(&'static str),
     /// Any JSON. A text that isn't any stands for itself.
     Json,
-    /// An object, or only a text for this field of it.
-    TextOr(&'static str),
+    /// An object of one line for each of these fields, or only a text for the first, which is needed.
+    TextOr(&'static [&'static str]),
     /// Numbers with these names. On a command line with commas between them.
     Numbers(&'static [&'static str]),
     /// The path of a picture. Whoever takes the command from the agent reads the file and sends what is in it.

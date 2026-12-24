@@ -128,12 +128,50 @@ impl Types {
         self.fields(schema, "", &mut fields);
         fields.iter().flat_map(|field| field.split(['.', '=', '[', ']'])).filter(|name| !name.is_empty()).map(Into::into).collect()
     }
-    /// The object it is, or each item of it, if its fields are plain.
-    fn object(&self, at: &[At<'_>]) -> Option<Value> {
-        let forms = at.iter().flat_map(|at| self.forms(at.schema)).flat_map(|form| if form["items"].is_object() { self.forms(&form["items"]) } else { vec![form] });
-        let object = forms.into_iter().find(|form| form["properties"].is_object())?;
-        let fields: Map<_, _> = object["properties"].as_object()?.iter().map(|(name, field)| (name.clone(), json!({ "type": self.forms(field)[0]["type"] }))).collect();
-        Some(json!({ "type": "object", "properties": fields, "required": object["required"], "additionalProperties": false }))
+    /// Every form of what stands there, or of each item if it is a list.
+    fn each<'a>(&'a self, at: &[At<'a>]) -> Vec<&'a Value> {
+        let forms = at.iter().flat_map(|at| self.forms(at.schema));
+        forms.flat_map(|form| if form["items"].is_object() { self.forms(&form["items"]) } else { vec![form] }).collect()
+    }
+    /// A text. What the type calls one line has its largest length in it.
+    fn text(&self, forms: &[&Value]) -> Value {
+        let longest = forms.iter().find_map(|form| form.get("maxLength"));
+        longest.map_or(json!({ "type": "string" }), |longest| json!({ "type": "string", "maxLength": longest }))
+    }
+    /// The object it is, or each item of it, and its fields, which are lines.
+    fn object(&self, at: &[At<'_>], fields: &[&str]) -> Value {
+        let object = self.each(at).into_iter().find(|form| form["properties"].is_object()).expect("held by `of_text`");
+        let line = |name: &&str| (name.to_string(), self.text(&self.forms(&object["properties"][name])));
+        json!({ "type": "object", "properties": fields.iter().map(line).collect::<Map<_, _>>(), "required": fields[..1], "additionalProperties": false })
+    }
+    /// Whether some form of the object that two arguments go into has both.
+    pub fn fit(&self, takes: &Value, one: &Arg, other: &Arg) -> bool {
+        let object = given::object_of(one);
+        // (each makes an item of its own in a list)
+        if object.is_empty() || object != given::object_of(other) || object.ends_with("[]") {
+            return true;
+        }
+        let has = |form: &Value, arg: &Arg| {
+            let is = |key: &str, word: &str| form["properties"][key]["const"].as_str().is_none_or(|is| is == word);
+            let field = arg.into.rsplit('.').next().unwrap_or(arg.into);
+            let marked = if let Takes::Mark(word) = arg.takes { is(field, word.trim_matches('"')) } else { true };
+            form["properties"].get(field).is_some() && marked && arg.beside.is_none_or(|(key, word)| is(key, word))
+        };
+        self.each(&self.at(takes, object)).iter().any(|form| has(form, one) && has(form, other))
+    }
+    /// Which words of the union around it an argument goes with, if it can't be given without one. `true`: it is needed there.
+    /// It goes with all of them, or says its own (`beside`), or it is what says the word: then it is `None`.
+    fn goes_with<'a>(&'a self, takes: &'a Value, arg: &Arg) -> Option<(BTreeSet<&'a str>, bool)> {
+        let (object, field) = arg.into.rsplit_once('.')?;
+        let forms = self.each(&self.at(takes, object));
+        let word = |form: &'a Value, key: &str| form["properties"][key]["const"].as_str();
+        let key = forms.first()?["properties"].as_object()?.keys().find(|key| word(forms[0], key).is_some())?;
+        let has: Vec<_> = forms.iter().filter(|form| form["properties"].get(field).is_some()).collect();
+        let needs = |form: &Value, other: &dyn Fn(&str) -> bool| form["required"].as_array().is_some_and(|needed| needed.iter().filter_map(Value::as_str).any(other));
+        let needed = has.iter().all(|form| needs(form, &|name| name == field));
+        // (one that says its word can still not stand there alone: the conversation is missing)
+        let alone = if arg.beside.is_some() { needed || !has.iter().any(|form| needs(form, &|name| name != key)) } else { has.len() == forms.len() };
+        if field == key || alone { None } else { Some((has.iter().filter_map(|form| word(form, key)).collect(), needed)) }
     }
     /// A number: any, or a whole one with its least and its largest. Where there is no type, it is a `Count` (`given::values`).
     fn number(&self, at: &[At<'_>]) -> Value {
@@ -157,7 +195,7 @@ impl Types {
     /// The words it can be, if it is one of a few, but for those that agents don't say.
     pub fn words(&self, arg: &Arg, at: &[At<'_>]) -> Vec<String> {
         let mut words = vec![];
-        for form in at.iter().flat_map(|at| self.forms(at.schema)).flat_map(|form| if form["items"].is_object() { self.forms(&form["items"]) } else { vec![form] }) {
+        for form in self.each(at) {
             words.extend(form["enum"].as_array().into_iter().flatten().chain(form.get("const")).filter_map(Value::as_str).map(String::from));
         }
         words.retain(|word| !NOT_GIVEN.iter().any(|(field, _)| *field == format!("{}={word}", arg.into)));
@@ -224,7 +262,7 @@ pub fn check(command: CommandName, entry: &Entry) -> Vec<String> {
 fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
     let mut found = of_args(entry.args);
     let takes = types.command(command);
-    let needed = |arg: &Arg| takes["required"].as_array().is_some_and(|needed| needed.iter().any(|field| field == first_of(arg)));
+    let needed = |arg: &Arg| arg.with.is_empty() && takes["required"].as_array().is_some_and(|needed| needed.iter().any(|field| field == first_of(arg)));
     for arg in entry.args {
         let at = types.at(takes, arg.into);
         if at.is_empty() {
@@ -244,9 +282,11 @@ fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
         let said = entry.args.iter().any(|other| first_of(other) == first_of(arg) && !matches!(other.need, Need::May(_)));
         match arg.need {
             Need::May(_) if needed(arg) && !said => found.push(format!("`{}` can't be left out: the command needs it", arg.name)),
-            Need::Must if !needed(arg) => found.push(format!("`{}` can be left out: say what happens then", arg.name)),
+            Need::Must if arg.with.is_empty() && !needed(arg) => found.push(format!("`{}` can be left out: say what happens then", arg.name)),
             _ => {}
         }
+        found.extend(of_company(types, takes, arg, entry.args));
+        found.extend(of_text(types, arg, &at));
         // (what agents read has to name the words that the type has, all of them and no others)
         let words: BTreeSet<_> = types.words(arg, &at).into_iter().collect();
         if !words.is_empty() && !matches!(arg.takes, Takes::Mark(_)) {
@@ -276,6 +316,43 @@ fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
     found.extend(fields.iter().filter(|field| !given_by(entry.args, field)).map(|field| format!("nobody can give `{field}`: it has no argument, and `NOT_GIVEN` doesn't say why")));
     found.extend(of_example(Named::Command(command), entry));
     found
+}
+
+/// What an argument goes only with, as the command's type has it.
+fn of_company(types: &Types, takes: &Value, arg: &Arg, args: &[Arg]) -> Option<String> {
+    // The word that stands in the command if this other argument says it.
+    let said = |(name, word): &(&'static str, &'static str)| {
+        let other = args.iter().find(|other| other.name == *name)?;
+        match other.takes {
+            _ if !word.is_empty() => Some(*word),
+            Takes::Mark(word) => Some(word.trim_matches('"')),
+            _ => other.beside.map(|(_, word)| word),
+        }
+    };
+    let says: Option<BTreeSet<_>> = arg.with.iter().map(said).collect();
+    let is = types.goes_with(takes, arg);
+    let same = match &is {
+        None => arg.with.is_empty(),
+        Some((words, needed)) => says.as_ref() == Some(words) && *needed == (arg.need == Need::Must),
+    };
+    (!same).then(|| format!("`{}` goes with {is:?} in the command, and `with` says {says:?}: `true` is `Need::Must`", arg.name))
+}
+
+/// Whether a text is one line, and which fields an object has.
+fn of_text(types: &Types, arg: &Arg, at: &[At<'_>]) -> Option<String> {
+    let is_line = |forms: &[&Value]| types.text(forms).get("maxLength").is_some();
+    match arg.takes {
+        Takes::Text | Takes::Long if is_line(&types.each(at)) => Some(format!("`{}` is one line: `Takes::Line`", arg.name)),
+        Takes::Line if !is_line(&types.each(at)) => Some(format!("`{}` isn't one line in the command", arg.name)),
+        Takes::TextOr(fields) => {
+            let object = types.each(at).into_iter().find(|form| form["properties"].is_object())?;
+            let there: BTreeSet<_> = object["properties"].as_object()?.keys().map(String::as_str).collect();
+            let lines = object["properties"].as_object()?.values().all(|field| is_line(&types.forms(field)));
+            let same = there == fields.iter().copied().collect() && object["required"] == json!(fields[..1]) && lines;
+            (!same).then(|| format!("`{}` has other fields in the command than {fields:?}, or others are needed, or they aren't lines: {object}", arg.name))
+        }
+        _ => None,
+    }
 }
 
 fn of_example(named: Named, entry: &Entry) -> Option<String> {
@@ -324,6 +401,8 @@ fn of_args(args: &[Arg]) -> Vec<String> {
             found.push(format!("`{}` is from the folder of the `session` if there is one, and doesn't say so", arg.name));
         }
     }
+    let there = |(name, _): &(&str, &str)| args.iter().any(|arg| arg.name == *name);
+    found.extend(args.iter().filter(|arg| !arg.with.iter().all(there)).map(|arg| format!("`{}` goes with what isn't there", arg.name)));
     let mut names = BTreeSet::new();
     let mut last_place: Option<&Arg> = None;
     for arg in args {
@@ -365,7 +444,7 @@ fn of_names(all: &[(String, &[Arg])]) -> Vec<String> {
     let mut found = vec![];
     // An argument is given in the same way wherever it is.
     let way = |takes: Takes| match takes {
-        Takes::Text | Takes::Long | Takes::Word(_) | Takes::Mark(_) => "a text",
+        Takes::Text | Takes::Line | Takes::Long | Takes::Word(_) | Takes::Mark(_) => "a text",
         Takes::Path | Takes::Folder => "a path",
         Takes::Picture => "a picture",
         Takes::Number => "a number",
@@ -475,7 +554,7 @@ pub fn takes(tool: Tool, reader: Reader<'_>) -> Schema {
     Schema {
         r#type: "object",
         properties: args.iter().map(property).collect(),
-        required: args.iter().filter(|arg| arg.need == Need::Must && !has_alias(arg)).map(|arg| arg.name).collect(),
+        required: args.iter().filter(|arg| arg.is_always_needed() && !has_alias(arg)).map(|arg| arg.name).collect(),
         others: args.iter().any(has_alias),
     }
 }
@@ -492,7 +571,11 @@ fn of_arg(arg: &Arg, at: &[At<'_>]) -> Value {
     let words = types.words(arg, at);
     let one = match arg.takes {
         Takes::Text | Takes::Long | Takes::Path | Takes::Time | Takes::Picture | Takes::Folder | Takes::Numbers(_) => json!({ "type": "string" }),
-        Takes::TextOr(_) => json!({ "anyOf": [{ "type": "string" }, types.object(at).expect("the command has an object there")] }),
+        Takes::Line => types.text(&types.each(at)),
+        Takes::TextOr(fields) => {
+            let object = types.object(at, fields);
+            json!({ "anyOf": [object["properties"][fields[0]], object] })
+        }
         Takes::Number => types.number(at),
         Takes::Truth | Takes::Mark(_) => json!({ "type": "boolean" }),
         Takes::Word(words) => json!({ "type": "string", "enum": words }),

@@ -6,6 +6,7 @@
       "description": "What `confirm.accept` takes: whoever has it may say yes. Only somebody who `may_answer` is told it."
     },
     "AccountName": {
+      "maxLength": 512,
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "type": "string"
     },
@@ -28142,6 +28143,7 @@
       "type": "object"
     },
     "Line": {
+      "maxLength": 512,
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "type": "string"
     },

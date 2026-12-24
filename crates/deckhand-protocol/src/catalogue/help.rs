@@ -96,7 +96,7 @@ fn example() -> (String, String) {
 
 /// `deckhand browser click <tab> [<selector>] [FLAGS]`
 fn usage(named: Named) -> String {
-    let must = |arg: &Arg| arg.need == Need::Must;
+    let must = Arg::is_always_needed;
     let mut line = names::line(named, "") + &places(named);
     for arg in named.args().iter().filter(|arg| !arg.by_place && must(arg)) {
         line += &format!(" {}", label(arg));
@@ -107,7 +107,7 @@ fn usage(named: Named) -> String {
 /// ` <tab> [<selector>]`
 fn places(named: Named) -> String {
     let places = named.args().iter().filter(|arg| arg.by_place);
-    places.map(|arg| if arg.need == Need::Must { format!(" {}", label(arg)) } else { format!(" [{}]", label(arg)) }).collect()
+    places.map(|arg| if arg.is_always_needed() { format!(" {}", label(arg)) } else { format!(" [{}]", label(arg)) }).collect()
 }
 
 /// `<tab>`, `--timeout-ms NUMBER`, `--submit[=false]`
@@ -119,7 +119,7 @@ fn label(arg: &Arg) -> String {
     let value = match arg.takes {
         Takes::Mark(_) => return flag,
         Takes::Truth => return flag + "[=false]",
-        Takes::Text | Takes::Long | Takes::Word(_) | Takes::TextOr(_) => "TEXT",
+        Takes::Text | Takes::Line | Takes::Long | Takes::Word(_) | Takes::TextOr(_) => "TEXT",
         Takes::Path | Takes::Picture | Takes::Folder => "PATH",
         Takes::Number => "NUMBER",
         Takes::Time => "TIME",

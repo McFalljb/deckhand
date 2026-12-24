@@ -148,39 +148,46 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "string"
         },
         "reason": {
-          "description": "For a `tab`: why the user should see one. Without it: a `tab` is refused.",
+          "description": "Why the user should see a tab. Only with `place` `tab`, else refused. Without it: a `tab` is refused.",
+          "maxLength": 512,
           "type": "string"
         },
         "session": {
-          "description": "For a `tab`: the session it opens in. Without it: your own session.",
+          "description": "The session it opens in. Only with `place` `tab`, else refused. Without it: your own session.",
           "type": "string"
         },
         "project": {
-          "description": "For a `session`: its project. Without it: a chat, in no project.",
+          "description": "The new session's project. Only with `place` `session`, else refused. Without it: a chat, in no project.",
           "type": "string"
         },
         "key": {
           "description": "Your own name for it: the same again gives you the agent that already runs. Without it: each call starts another one.",
+          "maxLength": 512,
           "type": "string"
         },
         "title": {
           "description": "A title of a few words. Without it: the beginning of the prompt.",
+          "maxLength": 512,
           "type": "string"
         },
         "profile": {
           "description": "An agent profile's name, like `reviewer`. Without it: an agent without a profile.",
+          "maxLength": 512,
           "type": "string"
         },
         "model": {
           "description": "A model, as its harness names it. Without it: the profile's, or the harness's own.",
+          "maxLength": 512,
           "type": "string"
         },
         "thinking": {
           "description": "How much it thinks, as its harness names it. Without it: the profile's, or the harness's own.",
+          "maxLength": 512,
           "type": "string"
         },
         "account": {
           "description": "An account of the harness, by its name in Deckhand. Without it: the project's, or the harness's own.",
+          "maxLength": 512,
           "type": "string"
         },
         "folder": {
@@ -346,15 +353,18 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "items": {
             "anyOf": [
               {
+                "maxLength": 512,
                 "type": "string"
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "about": {
+                    "maxLength": 512,
                     "type": "string"
                   },
                   "label": {
+                    "maxLength": 512,
                     "type": "string"
                   }
                 },
@@ -796,7 +806,7 @@ const NEXT_STEPS: Readonly<Record<string, Sentences>> = {
   not_downloaded: [[{"needs":{},"say":"Ask the user to download the file from iCloud first."}]],
   slow_place: [[{"needs":{},"say":"Agents can't open files on network drives."}],[{"needs":{},"say":"Work with a copy."}]],
   too_many_tabs: [[{"needs":{"commands":["tab.close"],"shell":true},"say":"Close tabs you opened and no longer need: `deckhand tab close`."},{"needs":{"commands":["tab.close"],"tools":["deckhand_run"]},"say":"Close tabs you opened and no longer need: `deckhand_run` with `deckhand tab close`."},{"needs":{},"say":"Ask the user to close a tab."}]],
-  conflict: [[{"needs":{"commands":["doc.compare"],"shell":true},"say":"Compare with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_read"]},"say":"Compare with `deckhand_read` with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_run"]},"say":"Compare with `deckhand_run` with `deckhand doc compare`."},{"needs":{},"say":"Ask the user to get the text on disk, in the recovery copy or in git, to compare with."}],[{"needs":{"commands":["doc.keep","doc.reload"],"shell":true},"say":"Then keep yours with `deckhand doc keep`, or take the file's with `deckhand doc reload`."},{"needs":{"commands":["doc.keep","doc.reload"],"tools":["deckhand_run"]},"say":"Then keep yours with `deckhand_run` with `deckhand doc keep`, or take the file's with `deckhand_run` with `deckhand doc reload`."},{"needs":{"commands":["doc.keep"],"shell":true},"say":"Ask the user to take the file's text from the disk again."},{"needs":{"commands":["doc.keep"],"tools":["deckhand_run"]},"say":"Ask the user to take the file's text from the disk again."},{"needs":{},"say":"Ask the user to keep the document's text although the file changed on disk."}]],
+  conflict: [[{"needs":{"commands":["doc.compare"],"shell":true},"say":"Compare with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_read"]},"say":"Compare with `deckhand_read` with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_run"]},"say":"Compare with `deckhand_run` with `deckhand doc compare`."},{"needs":{},"say":"Ask the user to get the text on disk, in the recovery copy or in git, to compare with."}],[{"needs":{"commands":["doc.keep","doc.reload"],"shell":true},"say":"Then keep yours with `deckhand doc keep`, or take the file's with `deckhand doc reload`."},{"needs":{"commands":["doc.keep","doc.reload"],"tools":["deckhand_run","deckhand_run"]},"say":"Then keep yours with `deckhand_run` with `deckhand doc keep`, or take the file's with `deckhand_run` with `deckhand doc reload`."},{"needs":{"commands":["doc.keep"],"shell":true},"say":"Ask the user to take the file's text from the disk again."},{"needs":{"commands":["doc.keep"],"tools":["deckhand_run"]},"say":"Ask the user to take the file's text from the disk again."},{"needs":{},"say":"Ask the user to keep the document's text although the file changed on disk."}]],
   unsaved_changes: [[{"needs":{},"say":"Say for each document whether to save or discard it."}]],
   unsent_comments: [[{"needs":{},"say":"Say whether to send or drop them."}]],
   disk_full: [[{"needs":{},"say":"Nothing was changed."}],[{"needs":{},"say":"Ask the user to make room on the disk."}]],
@@ -842,5 +852,6 @@ export function promptGuidelines(tool: AgentTool, agent: Agent): string[] {
 
 /** What this agent can do about a refusal. */
 export function nextStep(code: string, agent: Agent): string {
-  return said(NEXT_STEPS[code] ?? NEXT_STEPS["unrecognised"], agent);
+  // (a code of a later build has any name, one that every object has included)
+  return said(NEXT_STEPS[Object.hasOwn(NEXT_STEPS, code) ? code : "unrecognised"], agent);
 }

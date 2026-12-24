@@ -31,6 +31,7 @@ export async function toolCalls(tools = load('tool_calls')) {
   }
   const { inputSchema: ask, calls } = tools.ask_user;
   const object = calls.find((call) => call.options?.some((option) => typeof option === 'object'));
+  if (!object) throw new Error('tool-calls: ask_user has no example with an object as an option');
   const texts = { ...ask, properties: { ...ask.properties, options: { type: 'array', items: { type: 'string' } } } };
   caught('ask_user whose options are only texts', texts, object);
   return done;

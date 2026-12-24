@@ -405,7 +405,7 @@ fn path(arg: &Arg, value: &Value) -> Result<String, Refusal> {
         return Err(bad(format!("`{}` is a path, and an empty one names nothing.", arg.name)));
     }
     // What is left of it when each `..` has taken back the name before it.
-    let below = path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/')).unwrap_or(&path);
+    let below = path.strip_prefix('~').unwrap_or(&path);
     let names = below.split('/').fold(0_usize, |names, part| match part {
         "" | "." => names,
         ".." => names.saturating_sub(1),

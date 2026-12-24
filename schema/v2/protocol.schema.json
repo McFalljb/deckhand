@@ -44828,10 +44828,20 @@
       "type": "object"
     },
     "StatusView": {
-      "description": "`not_saved`: why the last change didn't reach the disk. What is shown is what is there.",
+      "description": "`not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many\nsessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and\nfolders outside of what is open, like the harnesses' own settings, whose changes this machine's window tells\n(`tab.report` with `files`). Nobody else is given that list.",
       "properties": {
         "holder": {
           "$ref": "#/$defs/HolderState"
+        },
+        "holder_sessions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "not_saved": {
           "anyOf": [
@@ -44858,6 +44868,15 @@
         },
         "version": {
           "$ref": "#/$defs/Line"
+        },
+        "watch": {
+          "items": {
+            "$ref": "#/$defs/HostPath"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

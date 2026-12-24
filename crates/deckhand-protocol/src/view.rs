@@ -712,8 +712,11 @@ wire! {
     pub struct WebView { on: bool, listening: bool, browsers: Vec<BrowserRow> ; listen: ListenAt, address: Line, pairing: Wall, problem: Line }
     pub struct BrowserRow { device: DeviceId, name: Line, paired: Wall ; seen: Wall, connected: bool, this_one: bool }
 
-    /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
-    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView ; not_saved: Line, shell_env_problem: Line }
+    /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
+    /// sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
+    /// folders outside of what is open, like the harnesses' own settings, whose changes this machine's window tells
+    /// (`tab.report` with `files`). Nobody else is given that list.
+    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView ; holder_sessions: Count, not_saved: Line, shell_env_problem: Line, watch: Vec<HostPath> }
     /// `checks`: Deckhand looks for one by itself. `later`: the user said so, so no bar offers it, and its page still does.
     /// `signed`: that release is, else it can't be installed. `problem`: why it didn't work, or why this copy can't be
     /// replaced. `effects`: what the restart stops, once it is ready.

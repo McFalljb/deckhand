@@ -481,8 +481,10 @@ fn who_follows_a_setup_is_said() {
             json!({ "overridden": ["skill:review"], "blocked": ["mcp:db"], "changes": [{ "tool": "skill:review", "set": "on", "why_not": "This project chose otherwise." }, { "tool": "mcp:db", "set": "off", "why_not": "It isn't there." }] }),
         ),
     ];
-    assert_eq!(comes_back_as::<ToolsView>(&json!({ "harnesses": [], "tools": [], "templates": [setup], "links": links })), Ok(()));
-    let unread = json!({ "harnesses": [], "tools": [], "templates": [], "links": [], "templates_problem": "setup-templates.json can't be read." });
+    let view = |templates: Value, links: Value| json!({ "harnesses": [], "tools": [], "managed_only": { "everywhere": false, "here": "inherit", "on": false }, "instruction_files": [], "templates": templates, "links": links });
+    assert_eq!(comes_back_as::<ToolsView>(&view(json!([setup]), json!(links))), Ok(()));
+    let mut unread = view(json!([]), json!([]));
+    unread["templates_problem"] = json!("setup-templates.json can't be read.");
     assert_eq!(comes_back_as::<ToolsView>(&unread), Ok(()));
     let reply = json!({ "template": "tpl_1", "rev": 3, "projects": links });
     assert_eq!(comes_back_as::<TemplateReply>(&reply), Ok(()));
@@ -511,7 +513,7 @@ fn each_account_says_how_it_is() {
         row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         row
     };
-    let limit = json!([{ "name": "", "used": { "percent": 40.0 } }]);
+    let limit = json!([{ "name": "", "percent": 40.0, "minutes": 300 }, { "name": "", "resets": 9 }]);
     let rows = [
         row(json!({ "kind": "not_read" }), json!({ "refreshing": true })),
         row(json!({ "kind": "read" }), json!({ "at": 5, "limits": limit })),

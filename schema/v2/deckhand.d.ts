@@ -724,9 +724,12 @@ declare module "deckhand" {
    */
   export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, };
   /**
-   * `not_saved`: why the last change didn't reach the disk. What is shown is what is there.
+   * `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
+   * sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
+   * folders outside of what is open, like the harnesses' own settings, whose changes this machine's window tells
+   * (`tab.report` with `files`). Nobody else is given that list.
    */
-  export type StatusView = { version: Line, holder: HolderState, update: UpdateView, not_saved?: Line, shell_env_problem?: Line, };
+  export type StatusView = { version: Line, holder: HolderState, update: UpdateView, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: Array<HostPath>, };
   export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
   export type Stopped = { by: Caller, };
   /**

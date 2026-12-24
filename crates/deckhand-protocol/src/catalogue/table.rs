@@ -108,13 +108,13 @@ const JOBS: &[ErrorCode] = {
 
 // ---- arguments of one or two commands
 const COMMENTS: Arg = may("comments", Text, "what becomes of the user's unsent comments there: `send` or `drop`", "it is refused if there are any");
-const THING: &str = "`project`, `session` or `conversation`";
+const THING: &str = "{--project}, {--session} or {--conversation}";
 const THING_PROJECT: Arg = PROJECT.into("what.project").kind("project").one_of(THING);
 const THING_SESSION: Arg = SESSION.into("what.session").kind("session").one_of(THING);
 const THING_CONVERSATION: Arg = CONVERSATION.into("what.conversation").kind("conversation").one_of(THING);
-const WHICH_AGENTS: &str = "`agent`, or a `harness` with `changed` or `all`";
+const WHICH_AGENTS: &str = "{--agent}, or a {--harness} with {--changed} or {--all}";
 const ONE_AGENT: Arg = AGENT.into("which.agent").kind("one").one_of(WHICH_AGENTS).placed();
-const OF_HARNESS: Arg = HARNESS.into("which.harness").may("it is about one `agent`");
+const OF_HARNESS: Arg = HARNESS.into("which.harness").may("it is about one {--agent}");
 const CHANGED_AGENTS: Arg = must(
     "changed",
     Text,
@@ -125,10 +125,10 @@ const CHANGED_AGENTS: Arg = must(
 .one_of(WHICH_AGENTS);
 const ALL_AGENTS: Arg = must("all", Mark("\"all\""), "all of the harness's agents").into("which.kind").one_of(WHICH_AGENTS);
 const WATCHED: &str = "an agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Or a tab without one, like a shell's";
-const WHICH_JOB: &str = "`job`, or `all`";
+const WHICH_JOB: &str = "{--job}, or {--all}";
 const ONE_JOB: Arg = JOB.into("which.job").one_of(WHICH_JOB).placed();
 const ALL_JOBS: Arg = ALL.about("all jobs").one_of(WHICH_JOB);
-const DOC_AT: &str = "`path` or `tab`";
+const DOC_AT: &str = "{--path} or {--tab}";
 const DOC_PATH: Arg = PATH.into("target.path").kind("path").one_of(DOC_AT).placed();
 const DOC_TAB: Arg = TAB.into("target.tab").kind("tab").one_of(DOC_AT);
 const COMPARED: Arg = must("with", Text, "`head` for the last commit, `disk`, or `recovery` for the copy kept after a crash");
@@ -138,13 +138,13 @@ const PAGE_TAB: Arg = TAB.about("a browser tab's id, like `tab_7`");
 const RESOURCES: Arg = must("resources", Json, "a list of `{\"alias\": …, \"method\": \"worktree\", \"copy\" or \"symlink\", \"source\": a path, \"branch\": …}`").flag();
 const TOOLS: Arg = must("tools", Json, "a list of `{\"tool\": …, \"set\": \"on\", \"off\" or \"inherit\"}`").flag();
 const INHERITED: &str = "`on`, `off`, or `inherit` for what holds without this choice";
-const IN_SCOPE: &str = "`project`, or `everywhere`";
+const IN_SCOPE: &str = "{--project}, or {--everywhere}";
 const PROFILE_PROJECT: Arg = PROJECT.into("scope.project").kind("project").one_of(IN_SCOPE);
 const PROFILE_EVERYWHERE: Arg = must("everywhere", Mark("\"everywhere\""), "in every project").into("scope.kind").one_of(IN_SCOPE);
 const FIELDS: Arg =
-    must("fields", Json, "an object with what to set: `description`, `model`, `thinking`, `tools`, `skills`, `harnesses`, `projects` and more, as `deckhand agent profile list --profile` prints them")
+    must("fields", Json, "an object with what to set: `description`, `model`, `thinking`, `tools`, `skills`, `harnesses`, `projects` and more, as {deckhand agent.profile.list --profile reviewer} prints them")
         .flag();
-const TOLD: &str = "`harness`, or `everyone`";
+const TOLD: &str = "{--harness}, or {--everyone}";
 const TOLD_HARNESS: Arg = HARNESS.into("harness.harness").kind("harness").one_of(TOLD);
 const TOLD_EVERYONE: Arg = must("everyone", Mark("\"everyone\""), "what every harness is told").into("harness.kind").one_of(TOLD);
 const MODE: Arg = may("mode", Text, "how a harness's own text goes with the shared one: `inherit`, `append` or `replace`", "it stays as it is");
@@ -154,15 +154,15 @@ const OPTIONS: Arg = must("options", TextOr("label"), "the answers to choose fro
 const SEVERAL: Arg = on("several", "more than one can be chosen", "one");
 const FREE_TEXT: Arg = on("free_text", "the user may write an answer instead", "only if there are no options");
 const ITEM: Arg = must("item", Text, "your own name for the question, like `database`");
-const WHICH_ENDED: &str = "`agent` or `conversation`";
-const TOOL_CHOICES: &str = "`tool` with `set`, or `choices`";
+const WHICH_ENDED: &str = "{--agent} or {--conversation}";
+const TOOL_CHOICES: &str = "{--tool} with {--set}, or {--choices}";
 const ANY_PLACE: &str = "wherever nothing else was chosen";
 /// What can follow a template.
 const FOLLOWS: Arg = PROJECT.into("place.project").one_of(FOLLOWER).placed();
-const FOLLOWER: &str = "`project`, or `chats`";
-const EACH_CHOICE: &str = "each of `choices` says it";
+const FOLLOWER: &str = "{--project}, or {--chats}";
+const EACH_CHOICE: &str = "each of {--choices} says it";
 const WAIT_ENDS: &str = "anything you started ends it";
-const PLUGIN_PACKAGE: Arg = must("package", Text, "the plugin's package, as `deckhand plugin list` prints it");
+const PLUGIN_PACKAGE: Arg = must("package", Text, "the hash of the plugin's package, from the list of the plugins");
 
 pub(super) const fn own(own: Own) -> Entry {
     match own {
@@ -174,13 +174,13 @@ pub(super) const fn own(own: Own) -> Entry {
             may("max_steps", Number, "how many steps of its program it may take", "100 million"),
             must("script_args", Text, "what the script gets as `deck.args`").many(Again).may("it gets none").placed(),
         ] "steps.js --cap read_state"),
-        Own::Shot => entry!(Reads [
+        Own::Shot => entry!(Changes [
             must("path", Path, "the PNG file to write").may("a new file, whose path is printed").placed(),
             must("panel", Text, "only this panel").may("the whole window"),
-            on("live", "with what Deckhand shows now, as far as you may see it. Not together with `panel`", "nothing of the user's is in it"),
+            on("live", "with what Deckhand shows now, as far as you may see it. Not together with {--panel}", "nothing of the user's is in it"),
             may("theme", Text, "in this theme", "in the one that the user chose"),
             may("mode", Word(&["dark", "light"]), "`dark` or `light`", "as the user has it"),
-            may("size", Text, "the window's size in pixels, like `1200x800`: each side from 320 to 4096", "960x640, or 1440x960 for a `panel`"),
+            may("size", Text, "the window's size in pixels, like `1200x800`: each side from 320 to 4096", "960x640, or 1440x960 for a {--panel}"),
         ] "window.png"),
         Own::Diagnostics => entry!(Reads [
             must("log", Word(&["core", "window", "holder"]), "only this log").may("all of them"),
@@ -194,23 +194,23 @@ pub(super) const fn of(command: CommandName) -> Offer {
     match command {
         // The desk
         StateGet => gets!(Reads [
-            must("needs_me", Mark("\"needs_me\""), "only what waits for the user, instead of a `project`, a `session` or an `agent`").into("select.kind").may("everything, in short"),
+            must("needs_me", Mark("\"needs_me\""), "only what waits for the user, instead of a {--project}, a {--session} or an {--agent}").into("select.kind").may("everything, in short"),
             PROJECT.into("select.project").kind("project").may("every project, in short"),
             SESSION.into("select.session").kind("session").may("every session, in short"),
             AGENT.into("select.agent").kind("agent").may("every agent, in short"),
             AFTER,
         ] "--session ses_3"),
-        Help => gets!(Reads [must("command", Text, "a command, like `browser click`").many(Rest).may("all of them, in short").placed()] "browser click"),
+        Help => gets!(Reads [must("command", Text, "a command, like {deckhand agent.inbox}, or only its first word").many(Rest).may("all of them, in short").placed()] "browser click"),
         ProjectAdd => gets!(Changes [
-            FOLDER.into("what.folder").kind("folder").one_of("`folder` or `dock`").placed(),
+            FOLDER.into("what.folder").kind("folder").one_of("{--folder} or {--dock}").placed(),
             must("machine", Text, "the paired machine it is on").into("what.machine").may("this machine"),
-            DOCK.into("what.dock").kind("dock").one_of("`folder` or `dock`"),
+            DOCK.into("what.dock").kind("dock").one_of("{--folder} or {--dock}"),
         ] "~/code/web").or(&[E::AlreadyExists, E::NoAccess]),
         ProjectSelect => gets!(Changes [PROJECT] "prj_2"),
         ProjectRename => gets!(Changes [PROJECT, NAME] "prj_2 Website"),
         ProjectForgetMissing => gets!(Changes [
-            some("projects", "these projects").into("which.projects").one_of("`projects`, or `all`"),
-            ALL.about("every project whose folder is gone").one_of("`projects`, or `all`"),
+            some("projects", "these projects, like `prj_2`").into("which.projects").one_of("{--projects}, or {--all}"),
+            ALL.about("every project whose folder is gone").one_of("{--projects}, or {--all}"),
         ] "--projects prj_2,prj_5"),
         ProjectRescan => gets!(Changes [] ""),
         WorktreeList => gets!(Reads [PATH.about("any folder of the repository").may("your session's folder").placed()] ""),
@@ -250,7 +250,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         ShellOpen => gets!(Changes [
             SESSION,
-            FOLDER.about("where it starts: a whole path, `~/…`, or one from the `session`'s folder").may("the session's folder"),
+            FOLDER.about("where it starts: a whole path, `~/…`, or one from the {--session}'s folder").may("the session's folder"),
             PANE.may("the pane that had the keyboard last"),
         ] "ses_3 --folder ~/code/web").or(&[E::TooManyTabs, E::NoAccess]),
         TabClose => gets!(Changes [TAB, COMMENTS] "tab_7").or(&[E::TakenOver, E::UnsavedChanges]),
@@ -259,15 +259,15 @@ pub(super) const fn of(command: CommandName) -> Offer {
         TabMove => gets!(Changes [TAB, PANE.about("the pane it goes to, like `pane_4`"), may("index", Number, "its place among that pane's tabs, counted from 0", "the last one")] "tab_7 pane_4"),
         PaneSplit => gets!(Changes [
             must("direction", Text, "where the new pane goes: `left`, `right`, `up` or `down`"),
-            TAB.about("the tab to move there").into("content.move").one_of("`tab`, or `shell`"),
-            must("shell", Mark("{}"), "a new shell").into("content.shell").one_of("`tab`, or `shell`"),
+            TAB.about("the tab to move there").into("content.move").one_of("{--tab}, or {--shell}"),
+            must("shell", Mark("{}"), "a new shell").into("content.shell").one_of("{--tab}, or {--shell}"),
             PANE.about("the pane to split").may("the pane that had the keyboard last"),
             on("focus", "whether the new pane gets the keyboard", "it does"),
         ] "right --tab tab_7 --focus=false"),
         PaneClose => gets!(Changes [PANE] "pane_4"),
         PaneFocus => gets!(Changes [
-            PANE.one_of("`pane` or `step`").placed(),
-            must("step", Text, "from the one that has it: `left`, `right`, `up`, `down`, `next` or `previous`").one_of("`pane` or `step`"),
+            PANE.one_of("{--pane} or {--step}").placed(),
+            must("step", Text, "from the one that has it: `left`, `right`, `up`, `down`, `next` or `previous`").one_of("{--pane} or {--step}"),
         ] "pane_4"),
         PaneResize => gets!(Changes [
             must("split", Text, "the divider's id, like `split_2`"),
@@ -328,9 +328,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         NoticeList => gets!(Reads [limit("20"), AFTER.about("where to go on: the `next` of the last answer")] "--limit 10"),
         NoticeMarkRead => gets!(Changes [
-            must("notice", Text, "a notice's id, like `ntc_3`").into("which.notice").one_of("`notice`, `session` or `all`").placed(),
-            SESSION.into("which.session").one_of("`notice`, `session` or `all`"),
-            ALL.about("every notice").one_of("`notice`, `session` or `all`"),
+            must("notice", Text, "a notice's id, like `ntc_3`").into("which.notice").one_of("{--notice}, {--session} or {--all}").placed(),
+            SESSION.into("which.session").one_of("{--notice}, {--session} or {--all}"),
+            ALL.about("every notice").one_of("{--notice}, {--session} or {--all}"),
         ] "ntc_3"),
         NoticeClear => gets!(Changes [] ""),
         ConfirmCancel => gets!(Changes [must("ask", Text, "the question's id, like `ask_3`")] "ask_3").or(&[E::AlreadyAnswered]),
@@ -359,14 +359,14 @@ pub(super) const fn of(command: CommandName) -> Offer {
             MODEL.may("the profile's, or the harness's own"),
             THINKING.may("the profile's, or the harness's own"),
             ACCOUNT.may("the project's, or the harness's own"),
-            FOLDER.about("where it works, from the folder of the `session` you name, or else from the one you are in").may("your own folder"),
+            FOLDER.about("where it works, from the folder of the {--session} you name, or else from the one you are in").may("your own folder"),
         ] "claude 'Review the diff of this branch. List only real bugs.' --key review").native().or(STARTS),
         AgentResume => gets!(Changes [
             AGENT.about("one that has ended, like `agt_5`. It stays what it was: yours, in its place, with its rights").into("what.agent").kind("agent").one_of(WHICH_ENDED).placed(),
             may("prompt", Long, "what it is to do now", "it waits for a message").placed(),
             CONVERSATION.about("an old conversation instead, by its id, which starts with `conv_`").into("what.conversation").kind("conversation").one_of(WHICH_ENDED),
-            SESSION.about("for a `conversation`: the session it opens in").into("what.session").kind("conversation").may("a session of its own"),
-            ACCOUNT.about("for a `conversation`: an account of the harness, by its name in Deckhand").into("what.account").kind("conversation").may("the account it was with"),
+            SESSION.about("for a {--conversation}: the session it opens in").into("what.session").kind("conversation").may("a session of its own"),
+            ACCOUNT.about("for a {--conversation}: an account of the harness, by its name in Deckhand").into("what.account").kind("conversation").may("the account it was with"),
             MODEL.may("the model it had"),
         ] "agt_5 'The tests fail now. Repair what you changed.'").or(RESUMES),
         AgentStop => gets!(Changes [AGENT] "agt_5").native().or(&[E::TakenOver, E::AlreadyDone]),
@@ -382,7 +382,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             AGENT.into("to"),
             TEXT.about("the message, with all the other agent has to know"),
             on("wake", "start a turn if it is idle", "it reads the message with its next turn"),
-            on("expects_reply", "you want an answer, which ends your `wait`", "it is only told"),
+            on("expects_reply", "you want an answer, which ends your {wait}", "it is only told"),
             may("expires_ms", Number, "how long it can be answered or read, in milliseconds", "two minutes if you want an answer, or else until it is read"),
             must("images", Picture, "the paths of pictures to send with it").many(Again).may("only the text"),
             CONVERSATION.about("send it only if this is still the conversation there").may("whatever conversation is there"),
@@ -396,14 +396,14 @@ pub(super) const fn of(command: CommandName) -> Offer {
             some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("all three"),
         ] "tab_12 --for finished"),
         AgentUnwatch => gets!(Changes [
-            AGENT.about(WATCHED).into("which.agent").one_of("`agent`, or `all`").placed(),
-            ALL.about("all that you watch").one_of("`agent`, or `all`"),
+            AGENT.about(WATCHED).into("which.agent").one_of("{--agent}, or {--all}").placed(),
+            ALL.about("all that you watch").one_of("{--agent}, or {--all}"),
         ] "tab_12"),
         AgentInbox => gets!(Reads [MAIL.may("a list of all, without their texts").placed()] "mail_3"),
         AgentMailCancel => gets!(Changes [MAIL] "mail_3").or(&[E::AlreadyAnswered, E::AlreadyDone]),
         Wait => gets!(Reads [
             some("task", "until one of these tasks ends, like `task_3`").into("any[].task").kind("task").may(WAIT_ENDS),
-            some("agent", "until one of these agents is done or needs the user").into("any[].agent").kind("agent").may(WAIT_ENDS),
+            some("agent", "until one of these agents is done or needs the user, like `agt_5`").into("any[].agent").kind("agent").may(WAIT_ENDS),
             some("mail", "until one of these messages is answered, like `mail_3`").into("any[].mail").kind("reply").may(WAIT_ENDS),
             must("time_ms", Number, "until so many milliseconds have passed").into("any[].ms").kind("time").may(WAIT_ENDS),
             TIMEOUT.may("as long as your harness lets a call take"),
@@ -447,8 +447,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         CommentClear => gets!(Changes [SESSION] "ses_3"),
         CommentSend => gets!(Changes [
             SESSION,
-            TAB.about("only those made in this tab").into("which.tab").one_of("`tab`, or `all`"),
-            ALL.about("all of the session's").one_of("`tab`, or `all`"),
+            TAB.about("only those made in this tab").into("which.tab").one_of("{--tab}, or {--all}"),
+            ALL.about("all of the session's").one_of("{--tab}, or {--all}"),
         ] "ses_3 --all").or(&[E::NotNow]),
         CommentList => gets!(Reads [OWN_SESSION, TAB.may("all of the session's").placed()] ""),
 
@@ -474,7 +474,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         FileShow => gets!(Shows [PATH_THERE, LINE.may("from the top"), ANCHOR.may("from the top"), OWN_SESSION] "docs/plan.md --anchor setup").or(OPENS),
         FileTreeExpand => gets!(Shows [PATH.about("the folder"), say("expanded", "whether it is open")] "src --expanded"),
         FileTreeCollapseAll => gets!(Shows [FOLDER.about("the folder the tree shows").into("root")] "~/code/web"),
-        FileTreeReveal => gets!(Shows [PATH.may("the file of `tab`").placed(), TAB.may("the file at `path`")] "src/main.rs"),
+        FileTreeReveal => gets!(Shows [PATH.may("the file of {--tab}").placed(), TAB.may("the file at {--path}")] "src/main.rs"),
         FileTreeSetRoot => gets!(Shows [
             PATH.about("the checkout to show").may("the project's own folder").placed(),
             must("base", Path, "the project's own folder that it is a checkout of").may("the selected project's"),
@@ -495,19 +495,19 @@ pub(super) const fn of(command: CommandName) -> Offer {
         DocRedo => gets!(Changes [DOC] "doc_4").or(&[E::AlreadyDone]),
         DocClose => gets!(Changes [
             DOC,
-            TAB.about("only in this tab").into("which.tab").one_of("`tab`, or `all`"),
-            ALL.about("every view of it that you have").one_of("`tab`, or `all`"),
+            TAB.about("only in this tab").into("which.tab").one_of("{--tab}, or {--all}"),
+            ALL.about("every view of it that you have").one_of("{--tab}, or {--all}"),
         ] "doc_4 --all").or(DOCUMENT),
         DocState => gets!(Reads [DOC_PATH, DOC_TAB] "--tab tab_7"),
         DocGoto => gets!(Changes [EDITOR, LINE, may("column", Number, "a column in that line, counted from 1", "the line's start")] "tab_7 40"),
         DocWrap => gets!(Shows [EDITOR, say("on", "whether long lines are wrapped")] "tab_7 --on"),
         DocOpenMarkdown => gets!(Changes [PATH_THERE.may("Deckhand's own guide").placed(), OWN_SESSION, ANCHOR.may("from the top")] "docs/plan.md --anchor setup").or(OPENS),
         DocViewSource => gets!(Shows [EDITOR, say("as_source", "whether its source shows, and not the page").into("source")] "tab_7 --as-source"),
-        DocScroll => gets!(Shows [EDITOR, ANCHOR.may("to the `line`"), LINE.may("to the `anchor`")] "tab_7 --anchor setup"),
+        DocScroll => gets!(Shows [EDITOR, ANCHOR.may("to the {--line}"), LINE.may("to the {--anchor}")] "tab_7 --anchor setup"),
         DocFollowLink => gets!(Changes [EDITOR, URL.about("the link, as the document has it")] "tab_7 ./setup.md").or(OPENS),
 
-        ChangesOpen => gets!(Changes [OWN_SESSION, PATH_THERE.about("a file whose change is shown first, from the folder of the `session` you name, or else from the one you are in").may("the first change")] "--path src/main.rs"),
-        ChangesList => gets!(Reads [PATH.about("the checkout's folder").may("your session's folder").placed(), TAB.about("the checkout of this Changes tab").may("the one at `path`")] ""),
+        ChangesOpen => gets!(Changes [OWN_SESSION, PATH_THERE.about("a file whose change is shown first, from the folder of the {--session} you name, or else from the one you are in").may("the first change")] "--path src/main.rs"),
+        ChangesList => gets!(Reads [PATH.about("the checkout's folder").may("your session's folder").placed(), TAB.about("the checkout of this Changes tab").may("the one at {--path}")] ""),
         ChangesDiffFile => gets!(Changes [EDITOR, COMPARED] "tab_7 head"),
 
         DockCreate => gets!(Changes [
@@ -588,16 +588,16 @@ pub(super) const fn of(command: CommandName) -> Offer {
         BrowserSelect => gets!(ActsInTab [
             PAGE_TAB,
             SELECTOR.about("the list: a CSS selector or `ref=e12`"),
-            must("label", Text, "the option, by the text that shows").into("option.label").beside("by", "label").one_of("`label` or `value`"),
-            must("value", Text, "the option, by its value in the page").into("option.value").beside("by", "value").one_of("`label` or `value`"),
+            must("label", Text, "the option, by the text that shows").into("option.label").beside("by", "label").one_of("{--label} or {--value}"),
+            must("value", Text, "the option, by its value in the page").into("option.value").beside("by", "value").one_of("{--label} or {--value}"),
         ] "tab_7 ref=e9 --label Large").or(IN_PAGE),
         BrowserUpload => gets!(ActsInTab [PAGE_TAB, SELECTOR.about("the file field: a CSS selector or `ref=e12`"), paths("the files")] "tab_7 ref=e30 build/report.pdf")
             .or(&[E::NoWindow, E::NoPage, E::NotOnPage, E::PageChanged, E::PageNotAllowed, E::UserHasControl, E::Stopped, E::NotAField, E::NotReadable, E::CredentialsFile, E::OutsideProject, E::Busy]),
 
         AppOpen => gets!(Changes [
-            NAME.about("one of the project's apps, as `deckhand app list` names it").into("app.name").kind("listed").one_of("`name`, or `argv`").placed(),
-            must("argv", Text, "a program and its arguments, for one that isn't listed").many(Again).into("app.argv").kind("one_off").one_of("`name`, or `argv`"),
-            FOLDER.about("with `argv`: where it runs, from the folder of the `session` you name, or else from the one you are in").into("app.folder").may("the session's folder"),
+            NAME.about("one of the project's apps, as {app.list} names it").into("app.name").kind("listed").one_of("{--name}, or {--argv}").placed(),
+            must("argv", Text, "a program and its arguments, for one that isn't listed").many(Again).into("app.argv").kind("one_off").one_of("{--name}, or {--argv}"),
+            FOLDER.about("with {--argv}: where it runs, from the folder of the {--session} you name, or else from the one you are in").into("app.folder").may("the session's folder"),
             OWN_SESSION,
             TITLE.may("the app's own name"),
         ] "sandbox").or(&[E::NoWindow, E::TooManyTabs]),
@@ -686,22 +686,22 @@ pub(super) const fn of(command: CommandName) -> Offer {
             HASH,
         ] "deploy --projects prj_2").or(LIBRARY),
         SkillTrust => gets!(Changes [
-            SKILL.into("which.skill").one_of("`skill`, or `all`").placed(),
-            ALL.about("every skill with files").one_of("`skill`, or `all`"),
+            SKILL.into("which.skill").one_of("{--skill}, or {--all}").placed(),
+            ALL.about("every skill with files").one_of("{--skill}, or {--all}"),
             must("files", Text, "the hash of the files as you saw them").may("it isn't checked whether they changed"),
         ] "deploy").or(LIBRARY),
         SkillVerify => gets!(Changes [
             SKILL,
             PROJECT.may("your own project"),
             on("run", "run the checks", "you only see them"),
-            must("checks", Text, "with `run`: the `digest` of the checks you saw").may("`run` is refused"),
+            must("checks", Text, "with {--run}: the digest of the checks you saw").may("{--run} is refused"),
         ] "deploy --project prj_2").or(LIBRARY),
         SkillRemove => gets!(Changes [SKILL, PATH.about("a harness's own skill of that name, instead of Deckhand's").into("native").may("Deckhand's"), LINKS_TOO, VERSION] "deploy").or(LIBRARY),
         SkillPurge => gets!(Changes [SKILL, VERSION] "deploy").or(LIBRARY),
         SkillAdopt => gets!(Changes [
-            SOURCE.into("which.source").one_of("`source`, or `all`").placed(),
-            ALL.about("every one that isn't in Deckhand yet").one_of("`source`, or `all`"),
-            some("except", "with `all`: not these skills").may("none is left out"),
+            SOURCE.into("which.source").one_of("{--source}, or {--all}").placed(),
+            ALL.about("every one that isn't in Deckhand yet").one_of("{--source}, or {--all}"),
+            some("except", "with {--all}: not these skills").may("none is left out"),
             SCOPE[0],
             SCOPE[1],
             SCOPE[2],
@@ -717,7 +717,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             PROFILE_PROJECT,
             PROFILE_EVERYWHERE,
             FIELDS.may("they stay as they are"),
-            TEXT.about("the whole file, instead of `fields`").may("only the `fields` change"),
+            TEXT.about("the whole file, instead of {--fields}").may("only the {--fields} change"),
             on("reset", "a built-in one as it came", "it isn't set back"),
             HASH,
         ] r#"reviewer --everywhere --fields '{"model": "claude-opus-5-6"}'"#).or(LIBRARY),
@@ -725,15 +725,15 @@ pub(super) const fn of(command: CommandName) -> Offer {
             PROFILE,
             PROFILE_PROJECT,
             PROFILE_EVERYWHERE,
-            FIELDS.may("it is refused: `harnesses` has to be said"),
+            FIELDS.may("it is refused: `harnesses` has to be in it"),
             must("template", Text, "a profile to begin with, as the list names it").may("an empty one"),
-            must("body", Long, "what it is told").may("what the `template` says"),
+            must("body", Long, "what it is told").may("what the {--template} says"),
         ] r#"reviewer --everywhere --fields '{"description": "Reads a diff", "harnesses": {"all": true}}' --body 'List only real bugs.'"#).or(LIBRARY),
         AgentProfileClone => gets!(Changes [
             must("from", Text, "the profile it is made of"),
             PROFILE.about("the new one's name"),
-            PROJECT.about("the project of the one it is made of").into("from_scope.project").kind("project").named("from_project").one_of("`from_project`, or `from_everywhere`"),
-            must("from_everywhere", Mark("\"everywhere\""), "the one it is made of is for every project").into("from_scope.kind").one_of("`from_project`, or `from_everywhere`"),
+            PROJECT.about("the project of the one it is made of, like `prj_2`").into("from_scope.project").kind("project").named("from_project").one_of("{--from_project}, or {--from_everywhere}"),
+            must("from_everywhere", Mark("\"everywhere\""), "the one it is made of is for every project").into("from_scope.kind").one_of("{--from_project}, or {--from_everywhere}"),
             PROFILE_PROJECT,
             PROFILE_EVERYWHERE,
         ] "reviewer strict-reviewer --from-everywhere --project prj_2").or(LIBRARY),
@@ -741,8 +741,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentProfileArchive => gets!(Changes [PROFILE, PROFILE_PROJECT, PROFILE_EVERYWHERE, say("archived", "whether it is put away"), HASH] "reviewer --everywhere --archived").or(LIBRARY),
         AgentProfilePurge => gets!(Changes [PROFILE, PROFILE_PROJECT, PROFILE_EVERYWHERE] "reviewer --everywhere").or(LIBRARY),
         AgentProfileAdopt => gets!(Changes [
-            SOURCE.into("which.source").one_of("`source`, or `all`").placed(),
-            ALL.about("every one that isn't in Deckhand yet").one_of("`source`, or `all`"),
+            SOURCE.into("which.source").one_of("{--source}, or {--all}").placed(),
+            ALL.about("every one that isn't in Deckhand yet").one_of("{--source}, or {--all}"),
             PROFILE_PROJECT,
             PROFILE_EVERYWHERE,
             PROFILE.about("the name it gets").may("the one it has"),
@@ -754,8 +754,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         LibraryInstructionsAdopt => gets!(Changes [SOURCE, TOLD_HARNESS, TOLD_EVERYONE, MODE, ARCHIVE_SOURCE, LINKS_TOO, DIGEST] "~/.claude/CLAUDE.md --harness claude").or(LIBRARY),
         LibraryInstructionPlan => gets!(Reads [HARNESS.may("every harness"), PROJECT.may("where there is no project")] "--harness claude --project prj_2").long(),
         LibraryInstructionApply => gets!(Changes [
-            HARNESS.into("which.harness").one_of("`harness`, or `all`").placed(),
-            ALL.about("every harness").one_of("`harness`, or `all`"),
+            HARNESS.into("which.harness").one_of("{--harness}, or {--all}").placed(),
+            ALL.about("every harness").one_of("{--harness}, or {--all}"),
             IN_PROJECT,
             DEFAULT,
         ] "claude --project prj_2").or(LIBRARY),
@@ -798,8 +798,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         LedgerList => gets!(Reads [LEDGER_KIND, limit("50"), AFTER.about("where to go on: the last change you have, like `chg_8`")] "--kind skill"),
         LedgerCheck => gets!(Reads [LEDGER_KIND, PATH.may("every file on record")] ""),
         LedgerUndo => gets!(Changes [
-            must("change", Text, "a change's id, like `chg_8`").into("what.change").kind("change").one_of("`change` or `since`").placed(),
-            SINCE.about("everything since this day or time").into("what.since").kind("since").one_of("`change` or `since`"),
+            must("change", Text, "a change's id, like `chg_8`").into("what.change").kind("change").one_of("{--change} or {--since}").placed(),
+            SINCE.about("everything since this day or time").into("what.since").kind("since").one_of("{--change} or {--since}"),
         ] "chg_8").or(&[E::Conflict, E::AlreadyDone]),
         ProposalList => gets!(Reads [must("limit", Number, "how many at most").may("all of them")] ""),
         ProposalRejected => gets!(Reads [] ""),
@@ -875,6 +875,6 @@ pub(super) const fn of(command: CommandName) -> Offer {
     }
 }
 
-const CONFIGURED: &str = "`model`, `thinking`, `flags`, `account` or `unset`";
-const PAGE_SHOWS: &str = "`loaded`, `selector`, `text` or `url`";
-const OWNERS: &str = "`owner`, `project` or `folder`";
+const CONFIGURED: &str = "{--model}, {--thinking}, {--flags}, {--account} or {--unset}";
+const PAGE_SHOWS: &str = "{--loaded}, {--selector}, {--text} or {--url}";
+const OWNERS: &str = "{--owner}, {--project} or {--folder}";

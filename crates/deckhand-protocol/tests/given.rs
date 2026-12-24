@@ -7,16 +7,22 @@ use deckhand_protocol::{
     catalogue::{
         Does, Many, Own, Takes,
         given::{self, ALIASES, Edge, Given, Named},
-        tools::{self, Profile, Tool},
+        names::{self, Reader},
+        tools::{self, Harness, Profile, Tool},
     },
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
 };
 use serde_json::{Value, json};
 
-/// An agent in `/work/web`.
-struct Here;
+/// An agent in `/work/web`, and how it gives what it says: on a line, or by a tool.
+struct Here(Reader<'static>);
+const LINE: Here = Here(Reader::Line);
+const CALL: Here = Here(Reader::Agent(Profile { harness: Harness::Pi, shell: false }, &[Tool::Read, Tool::Run]));
 impl Edge for Here {
+    fn reader(&self) -> Reader<'_> {
+        self.0
+    }
     fn whole(&self, path: &str) -> String {
         if path.starts_with(['/', '~']) { path.into() } else { format!("/work/web/{path}") }
     }
@@ -34,14 +40,14 @@ impl Edge for Here {
 fn typed(line: &str) -> Result<Command, Refusal> {
     let typed = given::split(line)?;
     let Some((Named::Command(command), rest)) = given::find(&typed) else { panic!("no command: {line}") };
-    given::command(command, given::words(command.entry().unwrap().args, rest, &Here)?, &Here)
+    given::command(command, given::words(command.entry().unwrap().args, rest, &LINE)?, &LINE)
 }
 /// A tool call's arguments, as a harness writes them.
 fn args(json: &str) -> Given {
     serde_json::from_str(json).unwrap()
 }
 fn called(command: CommandName, given: Value) -> Result<Command, Refusal> {
-    given::command(command, args(&given.to_string()), &Here)
+    given::command(command, args(&given.to_string()), &CALL)
 }
 fn sent(command: Result<Command, Refusal>) -> Value {
     serde_json::to_value(command.unwrap()).unwrap()
@@ -59,8 +65,8 @@ fn however_it_is_given_it_is_the_same_command() {
         let Named::Command(command) = named else { continue };
         let entry = command.entry().unwrap();
         let words = given::split(entry.example).unwrap();
-        let given = given::words(entry.args, &words, &Here).unwrap();
-        let one = sent(given::command(command, given.clone(), &Here));
+        let given = given::words(entry.args, &words, &LINE).unwrap();
+        let one = sent(given::command(command, given.clone(), &LINE));
 
         assert_eq!(one, sent(typed(&format!("deckhand {} {}", named.words(), entry.example))), "{command}");
         let mut flags = vec![];
@@ -71,7 +77,7 @@ fn however_it_is_given_it_is_the_same_command() {
                 flags.push(format!("--{}={}", name.replace('_', "-"), value.as_str().map_or(value.to_string(), Into::into)));
             }
         }
-        assert_eq!(one, sent(given::words(entry.args, &flags, &Here).and_then(|given| given::command(command, given, &Here))), "{command}: {flags:?}");
+        assert_eq!(one, sent(given::words(entry.args, &flags, &LINE).and_then(|given| given::command(command, given, &LINE))), "{command}: {flags:?}");
     }
 }
 
@@ -83,7 +89,7 @@ fn an_alias_stands_for_its_name() {
         let mut used = 0;
         for args in lists.iter().filter(|args| args.iter().any(|arg| arg.name == *name)) {
             let named = |given: Value| {
-                let named = given::named(args, self::args(&given.to_string()))?;
+                let named = given::named(args, self::args(&given.to_string()), CALL.0)?;
                 Ok::<_, Refusal>(named.into_iter().map(|(name, value)| (name, value.read().unwrap())).collect::<BTreeMap<_, Value>>())
             };
             let right = BTreeMap::from([(*name, json!("a"))]);
@@ -102,15 +108,15 @@ fn an_alias_stands_for_its_name() {
 #[test]
 fn a_mistake_is_named() {
     for (line, said) in [
-        ("browser click", "`tab` is missing: a browser tab's id, like `tab_7`."),
+        ("browser click", "`<tab>` is missing: a browser tab's id, like `tab_7`."),
         ("browser click tab_7 a b", "“b” is too much here. Put a text with spaces between quotes."),
-        ("browser click tab_7 a --softly", "There is no argument `softly` here. There are: `tab`, `selector`, `x`, `y`, `button`, `double`, `modifiers`."),
+        ("browser click tab_7 a --softly", "There is no argument `softly` here. There are: `<tab>`, `<selector>`, `--x`, `--y`, `--button`, `--double`, `--modifiers`."),
         ("browser click tab_7 a --button", "A value is missing after --button: `left`, `middle` or `right`."),
         ("browser click tab_7 a --button left --button right", "`button` is there twice."),
-        ("browser click tab_7 a --x here", "`x` is a number, and not \"here\"."),
-        ("browser click tab_7 a --double=maybe", "`double` is true or false."),
-        ("memory search --since yesterday", "`since` is a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`, and not \"yesterday\"."),
-        ("app call tab_9 game.pause '{on'", "`params` isn't JSON:"),
+        ("browser click tab_7 a --x here", "`--x` is a number, and not \"here\"."),
+        ("browser click tab_7 a --double=maybe", "`--double` is true or false."),
+        ("memory search --since yesterday", "`--since` is a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`, and not \"yesterday\"."),
+        ("app call tab_9 game.pause '{on'", "`<params>` isn't JSON:"),
         ("app list 'tab_9", "A ' is missing at the end of a text."),
         ("browser read tab_7 | head", "This isn't a shell: it takes one command, without |."),
         ("browser read \"$TAB\"", "This isn't a shell, so $ and ` do nothing in it."),
@@ -146,14 +152,14 @@ fn a_mistake_is_named() {
     }
     // One place in the command, and two things for it.
     let both = why(typed("browser click tab_7 ref=e1 --x 5 --y 6"));
-    assert!(both.contains("doesn't go with `selector`"), "{both}");
+    assert!(both.contains("doesn't go with `<selector>`"), "{both}");
     // What only says of which kind it is doesn't go with what has that kind, whatever it says.
     for line in ["agent configure claude --model A --unset model --default", "memory move note_k3x9#9f3c01aa --owner project --project prj_2"] {
         let both = why(typed(line));
         assert!(both.contains("doesn't go with `"), "{line}: {both}");
     }
     // Nor does a list go with what goes into its items, or a place with an agent that has one.
-    for (line, one, other) in [("library tool-activate skill:review on --default --choices '[]'", "choices", "tool"), ("agent resume agt_5 --session ses_3", "session", "agent")] {
+    for (line, one, other) in [("library tool-activate skill:review on --default --choices '[]'", "--choices", "<tool>"), ("agent resume agt_5 --session ses_3", "--session", "<agent>")] {
         assert_eq!(why(typed(line)), format!("`{one}` doesn't go with `{other}`. Give one of them."), "{line}");
     }
     assert!(why(typed("library tool-activate skill:review --default")).contains("`set`"));
@@ -165,7 +171,7 @@ fn a_mistake_is_named() {
     assert_eq!(sent(called(CommandName::AskUser, json!({ "question": "Which port?", "options": [] })))["question"], "Which port?");
     // Of a choice, one has to be there. It names them all.
     let none = why(typed("browser wait tab_7"));
-    assert!(none.starts_with("Say one of these: ") && none.contains("`selector`"), "{none}");
+    assert!(none.starts_with("Say one of these: ") && none.contains("`--selector`"), "{none}");
     assert_eq!(called(CommandName::PolicySet, json!({})).unwrap_err().code(), ErrorCode::UserOnly);
 }
 
@@ -175,7 +181,7 @@ fn what_a_value_can_look_like() {
     assert_eq!(sent(called(CommandName::BrowserClick, json!({ "tab": "tab_7", "x": "5", "y": 6, "selector": null }))), sent(typed("browser click tab_7 --x 5 --y 6")));
     assert_eq!(sent(typed("agent reply mail_3 3000"))["text"], "3000");
     assert_eq!(sent(called(CommandName::AgentReply, json!({ "mail": "mail_3", "text": 3000 })))["text"], "3000");
-    assert_eq!(sent(given::command(CommandName::AgentReply, args(r#"{"mail": "mail_3", "text": 18446744073709551617}"#), &Here))["text"], "18446744073709551617");
+    assert_eq!(sent(given::command(CommandName::AgentReply, args(r#"{"mail": "mail_3", "text": 18446744073709551617}"#), &CALL))["text"], "18446744073709551617");
     // `-` is what stands on the input, without the line's end that every program puts there.
     assert_eq!(sent(typed("agent reply mail_3 -"))["text"], "two\nlines");
     assert_eq!(sent(typed("agent reply mail_3 -- --no"))["text"], "--no");
@@ -238,7 +244,7 @@ fn what_a_value_can_look_like() {
     }
     assert_eq!(since("2026-12-24T09:30:00.25Z"), 1_798_104_600_250);
     for text in ["2026-13-01", "2026-02-29", "2100-02-29", "2026-12-24T24:00", "26-12-24", "2026-12-24T09:30:00+25:00", "2026-12-24T"] {
-        assert!(why(typed(&format!("memory search --since {text}"))).starts_with("`since` is a day or a time"), "{text}");
+        assert!(why(typed(&format!("memory search --since {text}"))).starts_with("`--since` is a day or a time"), "{text}");
     }
 }
 
@@ -249,7 +255,7 @@ fn json_that_is_somebody_elses_arrives_as_it_was_written() {
     let written = |command: Result<Command, Refusal>| serde_json::to_string(&command.unwrap()).unwrap();
     let typed_and_called = |command: CommandName, before: &str, name: &str, rest: &str, json: &str| {
         let line = typed(&format!("{} {before} '{json}'", command.words()));
-        let call = given::command(command, args(&format!("{{{rest}, \"{name}\": {json}}}")), &Here);
+        let call = given::command(command, args(&format!("{{{rest}, \"{name}\": {json}}}")), &CALL);
         [written(line), written(call)]
     };
     let app = r#""tab": "tab_9", "method": "game.pause""#;
@@ -265,7 +271,7 @@ fn json_that_is_somebody_elses_arrives_as_it_was_written() {
     }
     // A text in a tool call is that text, and not what stands in it.
     let text = r#"{"plugin": "word-count", "action": "count", "package": "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "args": "[draft] 5"}"#;
-    assert_eq!(sent(given::command(CommandName::PluginAction, args(text), &Here))["args"], "[draft] 5");
+    assert_eq!(sent(given::command(CommandName::PluginAction, args(text), &CALL))["args"], "[draft] 5");
 }
 
 /// An agent whose shell is off starts nothing with these two, whatever it asks for (§3.14 C).
@@ -273,13 +279,7 @@ fn json_that_is_somebody_elses_arrives_as_it_was_written() {
 fn the_two_tools_start_no_program() {
     let (mut refused, mut read, mut run) = (0, 0, 0);
     for named in Named::all() {
-        let line = |tool| {
-            let example = match named {
-                Named::Command(command) => command.entry().unwrap().example,
-                Named::Own(own) => own.entry().example,
-            };
-            tools::line(tool, &format!("deckhand {} {example}", named.words()), Some("a text"), &Here)
-        };
+        let line = |tool| tools::line(tool, &names::line(named, named.entry().example), Some("a text"), &CALL);
         let Named::Command(command) = named else {
             assert_eq!([line(Tool::Read), line(Tool::Run)].map(|sent| sent.unwrap_err().code()), [ErrorCode::UserOnly; 2], "{named:?}");
             continue;
@@ -301,11 +301,11 @@ fn the_two_tools_start_no_program() {
     }
     println!("{refused} refused, {read} read, {run} run");
     assert!(refused >= 10 && read >= 30 && run >= 50);
-    assert_eq!(tools::line(Tool::Run, "sudo reboot", None, &Here).unwrap_err().code(), ErrorCode::UnknownCommand);
+    assert_eq!(tools::line(Tool::Run, "sudo reboot", None, &CALL).unwrap_err().code(), ErrorCode::UnknownCommand);
     assert!(Own::ALL.contains(&Own::Do));
 
     // A long text comes beside the line.
-    let reply = |input| tools::line(Tool::Run, "deckhand agent reply mail_3 -", input, &Here);
+    let reply = |input| tools::line(Tool::Run, "deckhand agent reply mail_3 -", input, &CALL);
     assert_eq!(sent(reply(Some("it's $5 | ok")))["text"], "it's $5 | ok");
     assert_eq!(why(reply(None)), "A `-` stands for `input`, and there is none.");
 }

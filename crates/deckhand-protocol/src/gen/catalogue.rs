@@ -1,18 +1,20 @@
 //! The catalogue held against the commands themselves: `problems` has a sentence for each place where the two don't
-//! agree, and `deckhand-gen` writes nothing while there is one. And what a tool is to a harness: `definition`.
+//! agree, and `deckhand-gen` writes nothing while there is one. And the schema of a tool's arguments: `takes`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use super::schema;
+use super::{agent, schema};
 use crate::{
     catalogue::{
         Arg, Entry, GROUPS, Many, NOT_GIVEN, Need, Takes,
         given::{self, ALIASES, Edge, Named},
-        tools::{DEFINITIONS_BYTES_MAX, Local, Profile, TOOLS_MAX, Tool},
+        names::Reader,
+        tools::{DEFINITIONS_BYTES_MAX, Profile, TOOLS_MAX, Tool},
     },
     command::{CommandName, agents::ImageData},
+    text::Line,
 };
 
 /// What each argument of these types is called, whichever command it is of: the first name, or another one where a command
@@ -61,24 +63,24 @@ const ALSO: &[(&str, &str)] = &[
     ("value", "of a setting, or of an option in a page"),
 ];
 
-struct Types(Value);
+pub(super) struct Types(Value);
 
 /// What stands at one place of a command's arguments.
-struct At<'a> {
-    schema: &'a Value,
+pub(super) struct At<'a> {
+    pub schema: &'a Value,
     /// The object it is a field of.
     of: &'a Value,
 }
 
 impl Types {
-    fn command(&self, command: CommandName) -> &Value {
+    pub fn command(&self, command: CommandName) -> &Value {
         self.whole(&self.0["commands"][command.as_str()]["arguments"])
     }
     fn whole<'a>(&'a self, schema: &'a Value) -> &'a Value {
         schema["$ref"].as_str().and_then(|path| path.strip_prefix("#/$defs/")).map_or(schema, |name| self.whole(&self.0["$defs"][name]))
     }
     /// Every form that a value can have.
-    fn forms<'a>(&'a self, schema: &'a Value) -> Vec<&'a Value> {
+    pub fn forms<'a>(&'a self, schema: &'a Value) -> Vec<&'a Value> {
         let schema = self.whole(schema);
         let several: Vec<_> = ["anyOf", "oneOf"].iter().filter_map(|key| schema[*key].as_array()).flatten().flat_map(|form| self.forms(form)).collect();
         if several.is_empty() { vec![schema] } else { several }
@@ -89,7 +91,7 @@ impl Types {
         own.or_else(|| schema["anyOf"].as_array()?.iter().find_map(|form| self.name(form))).or_else(|| self.name(schema.get("items")?))
     }
     /// The places that `path` leads to: several if several forms have it.
-    fn at<'a>(&'a self, schema: &'a Value, path: &str) -> Vec<At<'a>> {
+    pub fn at<'a>(&'a self, schema: &'a Value, path: &str) -> Vec<At<'a>> {
         let (first, rest) = path.split_once('.').map_or((path, None), |(first, rest)| (first, Some(rest)));
         let name = first.trim_end_matches("[]");
         let found = self.forms(schema).into_iter().filter_map(|of| Some(At { schema: of["properties"].get(name)?, of }));
@@ -120,6 +122,12 @@ impl Types {
             }
         }
     }
+    /// The names and words of whatever is in it.
+    pub fn inside(&self, schema: &Value) -> BTreeSet<String> {
+        let mut fields = BTreeSet::new();
+        self.fields(schema, "", &mut fields);
+        fields.iter().flat_map(|field| field.split(['.', '=', '[', ']'])).filter(|name| !name.is_empty()).map(Into::into).collect()
+    }
     /// The object it is, or each item of it, if its fields are plain.
     fn object(&self, at: &[At<'_>]) -> Option<Value> {
         let forms = at.iter().flat_map(|at| self.forms(at.schema)).flat_map(|form| if form["items"].is_object() { self.forms(&form["items"]) } else { vec![form] });
@@ -128,7 +136,7 @@ impl Types {
         Some(json!({ "type": "object", "properties": fields, "required": object["required"], "additionalProperties": false }))
     }
     /// The words it can be, if it is one of a few, but for those that agents don't say.
-    fn words(&self, arg: &Arg, at: &[At<'_>]) -> Vec<String> {
+    pub fn words(&self, arg: &Arg, at: &[At<'_>]) -> Vec<String> {
         let mut words = vec![];
         for form in at.iter().flat_map(|at| self.forms(at.schema)).flat_map(|form| if form["items"].is_object() { self.forms(&form["items"]) } else { vec![form] }) {
             words.extend(form["enum"].as_array().into_iter().flatten().chain(form.get("const")).filter_map(Value::as_str).map(String::from));
@@ -139,8 +147,11 @@ impl Types {
 }
 
 /// Stands for whoever would read files: for the examples.
-struct Nowhere;
+pub(super) struct Nowhere;
 impl Edge for Nowhere {
+    fn reader(&self) -> Reader<'_> {
+        Reader::Line
+    }
     fn whole(&self, path: &str) -> String {
         path.into()
     }
@@ -148,7 +159,7 @@ impl Edge for Nowhere {
         Ok("a text".into())
     }
     fn picture(&self, _: &str) -> Result<ImageData, String> {
-        Err("an example has no pictures".into())
+        Ok(ImageData { mime: Line::new("image/png").expect("it is a line"), data: "iVBORw0KGgo=".into() })
     }
     fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
         Ok([(path.into(), String::new())].into())
@@ -157,11 +168,16 @@ impl Edge for Nowhere {
 
 /// What is wrong with the catalogue. Nothing, or nothing is generated.
 pub fn problems() -> Vec<String> {
-    let types = Types(schema::whole());
+    // (a text that names nothing can't be shown to anybody, and the rest shows texts)
+    let found = agent::texts::problems();
+    if !found.is_empty() {
+        return found;
+    }
+    let types = cached();
     let mut found: Vec<_> = Named::all()
         .flat_map(|named| {
             let of = match named {
-                Named::Command(command) => of_entry(&types, command, &command.entry().expect("one of those that have one")),
+                Named::Command(command) => of_entry(types, command, &command.entry().expect("one of those that have one")),
                 Named::Own(own) => of_args(own.entry().args),
             };
             of.into_iter().map(move |problem| format!("{}: {problem}", named.words()))
@@ -171,7 +187,7 @@ pub fn problems() -> Vec<String> {
     found.extend(of_names(&args));
     found.extend(of_words(Named::all().map(Named::words).collect()));
     found.extend(of_groups());
-    found.extend(Profile::all().flat_map(|profile| of_tools(&format!("{profile:?}"), &profile.tools())));
+    found.extend(Profile::all().flat_map(|profile| of_tools(profile, &profile.tools())));
     found.sort();
     found.dedup();
     found
@@ -179,7 +195,7 @@ pub fn problems() -> Vec<String> {
 
 /// Whether an entry is what the command takes, for `problems` and for the tests, which plant mistakes.
 pub fn check(command: CommandName, entry: &Entry) -> Vec<String> {
-    of_entry(&Types(schema::whole()), command, entry)
+    of_entry(cached(), command, entry)
 }
 
 fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
@@ -212,9 +228,11 @@ fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
         let words: BTreeSet<_> = types.words(arg, &at).into_iter().collect();
         if !words.is_empty() && !matches!(arg.takes, Takes::Mark(_)) {
             let named: BTreeSet<_> = arg.about.split('`').skip(1).step_by(2).map(String::from).collect();
-            // (or it speaks of another argument, or of what that one can be)
-            let of_args = |word: &String| entry.args.iter().any(|other| other.name == word || other.name != arg.name && other.about.contains(&format!("`{word}`")));
-            found.extend(words.difference(&named).map(|word| format!("`{}` can be `{word}`, and doesn't say so", arg.name)));
+            // (or it speaks of what another argument can be)
+            let of_args = |word: &String| entry.args.iter().any(|other| other.name != arg.name && other.about.contains(&format!("`{word}`")));
+            // (or it names the argument that says it, like `{--project}` for `project`)
+            let by_other = |word: &String| arg.about.contains(&format!("{{--{word}}}"));
+            found.extend(words.difference(&named).filter(|word| !by_other(word)).map(|word| format!("`{}` can be `{word}`, and doesn't say so", arg.name)));
             found.extend(named.difference(&words).filter(|word| !of_args(word)).map(|word| format!("`{}` can't be `{word}`, as it says", arg.name)));
         }
         let type_names: BTreeSet<_> = at.iter().filter_map(|at| types.name(at.schema)).collect();
@@ -264,7 +282,7 @@ fn of_args(args: &[Arg]) -> Vec<String> {
     let mut found = vec![];
     let named_by = |arg: &Arg, name: &str| {
         let says = if let Need::May(says) | Need::OneOf(says) = arg.need { says } else { "" };
-        [arg.about, says].iter().any(|text| text.contains(&format!("`{name}`")))
+        [arg.about, says].iter().any(|text| text.contains(&format!("{{--{name}}}")))
     };
     for (i, arg) in args.iter().enumerate() {
         for other in &args[..i] {
@@ -303,7 +321,7 @@ fn of_args(args: &[Arg]) -> Vec<String> {
         }
         if let Need::OneOf(which) = arg.need {
             // Whoever reads the one learns of the others.
-            let named = |name: &str| which.contains(&format!("`{name}`"));
+            let named = |name: &str| which.contains(&format!("{{--{name}}}"));
             if !named(arg.name) {
                 wrong("the words of its choice don't name it");
             }
@@ -360,26 +378,35 @@ fn of_words(mut words: Vec<String>) -> Vec<String> {
 fn of_groups() -> Vec<String> {
     let first = |words: String| words.split(' ').next().unwrap_or_default().to_string();
     let used: BTreeSet<_> = Named::all().map(|named| first(named.words())).collect();
-    let there: BTreeSet<_> = GROUPS.iter().map(|(group, _)| group.to_string()).collect();
+    let groups = || GROUPS.iter().flat_map(|(_, groups)| *groups).map(|(group, _)| group.to_string());
+    let there: BTreeSet<_> = groups().collect();
+    assert_eq!(there.len(), groups().count(), "a group is there twice");
     used.symmetric_difference(&there).map(|group| format!("{group}: `GROUPS` and the commands don't agree")).collect()
 }
 
 /// Whether a harness can be given these tools.
-pub fn of_tools(whose: &str, tools: &[Tool]) -> Vec<String> {
+pub fn of_tools(profile: Profile, tools: &[Tool]) -> Vec<String> {
+    let whose = agent::tools::name(profile);
     let mut found = vec![];
     if tools.len() > TOOLS_MAX {
         found.push(format!("{whose}: {} tools, and {TOOLS_MAX} are the most", tools.len()));
     }
-    let bytes: usize = tools.iter().map(|tool| definition(*tool).to_string().len()).sum();
+    let bytes = agent::tools::told(profile, tools).len();
     if bytes > DEFINITIONS_BYTES_MAX {
         found.push(format!("{whose}: {bytes} bytes of definitions, and {DEFINITIONS_BYTES_MAX} are the most"));
     }
     for tool in tools {
-        found.extend(of_args(tool.args()).into_iter().map(|problem| format!("{}: {problem}", tool.name())));
+        let name = tool.name();
+        found.extend(of_args(tool.args()).into_iter().map(|problem| format!("{name}: {problem}")));
         if let Tool::Command(command) = tool
             && command.entry().is_none()
         {
-            found.push(format!("{}: a tool is a command that agents may use, or one of the harness's own", tool.name()));
+            found.push(format!("{name}: a tool is a command that agents may use, or one of the harness's own"));
+        }
+        // (as long as most harnesses' own models take, with what the harness puts before it)
+        let shown = profile.harness.prefix().unwrap_or(LONGEST_PREFIX).len() + name.len();
+        if shown > NAME_MAX || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            found.push(format!("{whose}: {name}: a name is of a to z, 0 to 9 and _, and has at most {NAME_MAX} with the harness's prefix"));
         }
     }
     let names: BTreeSet<_> = tools.iter().map(|tool| tool.name()).collect();
@@ -388,110 +415,55 @@ pub fn of_tools(whose: &str, tools: &[Tool]) -> Vec<String> {
     }
     found
 }
+const NAME_MAX: usize = 64;
+/// Of the prefixes that are known. For a harness whose own isn't.
+const LONGEST_PREFIX: &str = "mcp__plugin_deckhand_deckhand__";
 
-/// A tool as MCP lists it: its name without the harness's prefix, what it does, and its arguments. Pi takes the same schema.
+/// The schema of a tool's arguments, which stay in the order of the catalogue.
 ///
 /// A harness checks a call against this before Deckhand sees it. So an argument that has an alias isn't among the needed
 /// ones, and others than those named are let through: `given::command` says what is missing and what doesn't exist.
-pub fn definition(tool: Tool) -> Value {
-    let types = if let Tool::Command(_) = tool { Some(cached()) } else { None };
-    let mut fields = Map::new();
-    let mut needed = vec![];
-    let mut aliased = false;
-    for arg in tool.args() {
-        let (words, object) = match (tool, types) {
-            (Tool::Command(command), Some(types)) => {
-                let at = types.at(types.command(command), arg.into);
-                (types.words(arg, &at), types.object(&at))
-            }
-            _ => (vec![], None),
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Schema {
+    r#type: &'static str,
+    #[serde(serialize_with = "in_order")]
+    properties: Vec<(&'static str, Value)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    required: Vec<&'static str>,
+    #[serde(rename = "additionalProperties", skip_serializing_if = "std::clone::Clone::clone")]
+    others: bool,
+}
+
+fn in_order<S: serde::Serializer>(fields: &[(&'static str, Value)], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_map(fields.iter().map(|(name, value)| (name, value)))
+}
+
+pub fn takes(tool: Tool, reader: Reader<'_>) -> Schema {
+    let args = tool.args();
+    let has_alias = |arg: &Arg| ALIASES.iter().any(|(_, name)| *name == arg.name);
+    let property = |arg: &Arg| {
+        let (words, object) = if let Tool::Command(command) = tool {
+            let at = cached().at(cached().command(command), arg.into);
+            (cached().words(arg, &at), cached().object(&at))
+        } else {
+            (vec![], None)
         };
-        fields.insert(arg.name.into(), of_arg(arg, words, object));
-        let has_alias = ALIASES.iter().any(|(_, name)| *name == arg.name);
-        aliased |= has_alias;
-        if arg.need == Need::Must && !has_alias {
-            needed.push(arg.name);
-        }
-    }
-    let mut takes = json!({ "type": "object", "properties": fields });
-    if !needed.is_empty() {
-        takes["required"] = needed.into();
-    }
-    if !aliased {
-        takes["additionalProperties"] = false.into();
-    }
-    json!({ "name": tool.name(), "description": tool.about(), "inputSchema": takes })
-}
-
-/// Each tool's schema, and calls that it has to let through, for a real validator (`tests/formal/smt/tool_calls.mjs`): what the
-/// tool's texts show, and the same under each alias of a name in it.
-pub fn calls() -> String {
-    let tools: BTreeMap<_, _> = Profile::all().flat_map(Profile::tools).map(|tool| (tool.name(), tool)).collect();
-    let lines = tools.iter().map(|(name, tool)| {
-        let mut calls = examples(*tool);
-        for (alias, of) in ALIASES {
-            let renamed =
-                calls.iter().filter(|call| call.contains_key(*of)).map(|call| call.iter().map(|(name, value)| (if name == of { alias } else { name.as_str() }.to_string(), value.clone())).collect());
-            let renamed: Vec<Map<_, _>> = renamed.collect();
-            calls.extend(renamed);
-        }
-        format!("{}: {}", json!(name), json!({ "inputSchema": definition(*tool)["inputSchema"], "calls": calls }))
-    });
-    format!("{{\n{}\n}}\n", lines.collect::<Vec<_>>().join(",\n"))
-}
-
-/// Calls as a model writes them.
-fn examples(tool: Tool) -> Vec<Map<String, Value>> {
-    let more = match tool {
-        Tool::Command(CommandName::AskUser) => vec![json!({ "question": "Where?", "options": ["Here", { "label": "There", "about": "as before" }] })],
-        Tool::Command(_) => vec![],
-        Tool::Read => vec![json!({ "command": "deckhand browser read tab_7" })],
-        Tool::Run => vec![json!({ "command": "deckhand comment edit com_2 -", "input": "It is too small." })],
-        Tool::Local(Local::BgShell) => {
-            vec![json!({ "command": "cargo test", "timeout_ms": 600_000 }), json!({ "id": "task_3", "watch": "error" }), json!({ "after_ms": 60_000, "prompt": "Look again." })]
-        }
-        Tool::Local(Local::BgControl) => vec![json!({ "action": "list" }), json!({ "action": "stop", "id": "task_3", "watch_only": true })],
-        Tool::Local(Local::Workflow) => vec![json!({ "steps": [{ "agent": "reviewer", "prompt": "Review it." }], "worktrees": true })],
+        let mut property = of_arg(arg, words, object);
+        property["description"] = format!("{} {}", arg.is(args, reader), arg.needed(args, reader)).into();
+        (arg.name, property)
     };
-    let typed = if let Tool::Command(command) = tool {
-        let entry = command.entry().expect("a tool has one");
-        let given = given::split(entry.example).and_then(|typed| given::words(entry.args, &typed, &Nowhere)).expect("held by `problems`");
-        let of = |name: &str| entry.args.iter().find(|arg| arg.name == name).expect("held by `problems`");
-        let call = given.into_iter().map(|(name, value)| {
-            let value: Value = value.read().expect("it was written here");
-            let value = match (of(&name).many, of(&name).takes, value.as_str()) {
-                (Many::Commas, _, Some(several)) => several.split(',').collect(),
-                (_, Takes::Number, Some(number)) => serde_json::from_str(number).expect("a number"),
-                _ => value,
-            };
-            (name, value)
-        });
-        Some(call.collect())
-    } else {
-        None
-    };
-    typed.into_iter().chain(more.into_iter().map(|call| serde_json::from_value(call).expect("an object"))).collect()
+    Schema {
+        r#type: "object",
+        properties: args.iter().map(property).collect(),
+        required: args.iter().filter(|arg| arg.need == Need::Must && !has_alias(arg)).map(|arg| arg.name).collect(),
+        others: args.iter().any(has_alias),
+    }
 }
 
-fn cached() -> &'static Types {
+/// The commands' own types.
+pub(super) fn cached() -> &'static Types {
     static TYPES: std::sync::LazyLock<Types> = std::sync::LazyLock::new(|| Types(schema::whole()));
     &TYPES
-}
-
-/// What is said of an argument: what it is, and what happens without it. For a tool's schema and for the help.
-pub fn about(arg: &Arg) -> String {
-    let about = capital(arg.about);
-    match arg.need {
-        Need::Must => format!("{about}. Needed."),
-        Need::May(without) => format!("{about}. Without it: {without}."),
-        Need::OneOf(which) => format!("{about}. One of these is needed: {which}."),
-        Need::Usually(value) => format!("{about}. Without it: `{value}`."),
-    }
-}
-
-fn capital(text: &str) -> String {
-    let mut rest = text.chars();
-    rest.next().map_or(String::new(), |first| first.to_uppercase().chain(rest).collect())
 }
 
 fn of_arg(arg: &Arg, words: Vec<String>, object: Option<Value>) -> Value {
@@ -503,12 +475,8 @@ fn of_arg(arg: &Arg, words: Vec<String>, object: Option<Value>) -> Value {
         Takes::Word(words) => json!({ "type": "string", "enum": words }),
         Takes::Json => json!({}),
     };
-    let mut one = if words.is_empty() || arg.takes != Takes::Text { one } else { json!({ "type": "string", "enum": words }) };
-    if matches!(arg.many, Many::Commas | Many::Again) {
-        one = json!({ "type": "array", "items": one });
-    }
-    one["description"] = about(arg).into();
-    one
+    let one = if words.is_empty() || arg.takes != Takes::Text { one } else { json!({ "type": "string", "enum": words }) };
+    if matches!(arg.many, Many::Commas | Many::Again) { json!({ "type": "array", "items": one }) } else { one }
 }
 
 #[cfg(test)]

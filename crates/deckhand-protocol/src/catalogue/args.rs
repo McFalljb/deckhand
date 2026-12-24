@@ -1,7 +1,7 @@
 //! The arguments that several commands have, each with one name and one meaning, and how one is written down.
 //! `gen::catalogue` refuses a second name for what one of these is.
 
-use super::{Arg, Many, Need, Takes};
+use super::{Arg, Many, Need, Takes, names::Reader};
 
 /// One that has to be given, and goes by its place on a command line.
 pub const fn must(name: &'static str, takes: Takes, about: &'static str) -> Arg {
@@ -60,6 +60,22 @@ impl Arg {
     pub const fn about(self, about: &'static str) -> Self {
         Self { about, ..self }
     }
+
+    /// What it is, as a sentence for this reader. `args`: it and those beside it, which it may name.
+    pub fn is(&self, args: &[Self], reader: Reader<'_>) -> String {
+        let about = reader.text(self.about, args);
+        let mut rest = about.chars();
+        rest.next().map_or(String::new(), |first| first.to_uppercase().chain(rest).chain(['.']).collect())
+    }
+    /// Whether it is needed, and what happens without it.
+    pub fn needed(&self, args: &[Self], reader: Reader<'_>) -> String {
+        match self.need {
+            Need::Must => "Needed.".into(),
+            Need::May(without) => format!("Without it: {}.", reader.text(without, args)),
+            Need::OneOf(which) => format!("One of these is needed: {}.", reader.text(which, args)),
+            Need::Usually(value) => format!("Without it: `{value}`."),
+        }
+    }
 }
 
 use Many::{Again, Commas};
@@ -92,7 +108,7 @@ pub const BACKUP: Arg = must("backup", Text, "a backup's id, starting with `adop
 
 pub const PATH: Arg = must("path", Path, "a file or folder: a whole path, `~/…`, or one from the folder you are in");
 /// For a command that can name a session, whose folder the core knows.
-pub const PATH_THERE: Arg = PATH.about("a file: a whole path, `~/…`, or one from the folder of the `session` you name, or else from the one you are in");
+pub const PATH_THERE: Arg = PATH.about("a file: a whole path, `~/…`, or one from the folder of the {--session} you name, or else from the one you are in");
 pub const FOLDER: Arg = must("folder", Path, "a folder: a whole path, `~/…`, or one from the folder you are in");
 pub const FROM: Arg = must("from", Path, "the file or folder there is");
 pub const TO: Arg = must("to", Path, "where it goes: the whole new path, with its name");
@@ -132,17 +148,17 @@ pub const EVERYWHERE: Arg = must("everywhere", Mark("true"), "in every project")
 pub const IN_CHATS: Arg = must("chats", Mark("true"), "in chats, which are in no project").into("place.chats");
 pub const DEFAULT: Arg = must("default", Mark("true"), "wherever a project didn't choose for itself").into("place.default").one_of(DEFAULT_OR);
 pub const IN_PROJECT: Arg = PROJECT.into("place.project").one_of(DEFAULT_OR);
-const DEFAULT_OR: &str = "`project`, or `default`";
+const DEFAULT_OR: &str = "{--project}, or {--default}";
 
 // Whose something is, and so who finds it.
-pub const OWNER: Arg = must("owner", Text, "`everyone`, or leave it out and name a `project` or `folder`").into("owner.kind");
+pub const OWNER: Arg = must("owner", Text, "`everyone`, or leave it out and name a {--project} or {--folder}").into("owner.kind");
 pub const OWNER_PROJECT: Arg = PROJECT.into("owner.project").kind("project");
 pub const OWNER_FOLDER: Arg = FOLDER.into("owner.folder").kind("folder");
-pub const JOB_OWNER: Arg = must("owner", Text, "`atlas`, `chats` or `nobody`, or leave it out and name a `project`").into("owner.kind");
+pub const JOB_OWNER: Arg = must("owner", Text, "`atlas`, `chats` or `nobody`, or leave it out and name a {--project}").into("owner.kind");
 
 // In a page. What says a point and what says a selector go into the same object, so both together are refused.
 pub const SELECTOR: Arg = must("selector", Text, "a CSS selector, or a reference of the last outline, like `ref=e12`");
-const TARGET: &str = "`selector`, or `x` and `y`";
+const TARGET: &str = "{--selector}, or {--x} and {--y}";
 pub const AT: Arg = SELECTOR.into("at.selector").kind("selector").one_of(TARGET).placed();
 pub const X: Arg = must("x", Number, "pixels from the left of what is shown").into("at.x").kind("point").one_of(TARGET);
 pub const Y: Arg = must("y", Number, "pixels from the top of what is shown").into("at.y").kind("point").one_of(TARGET);
@@ -161,14 +177,14 @@ macro_rules! scope {
     ($within:literal, $need:ident($says:expr)) => {
         [
             EVERYWHERE.into(concat!($within, ".all")).$need($says),
-            some("projects", "only in these projects").into(concat!($within, ".projects")).$need($says),
+            some("projects", "only in these projects, like `prj_2`").into(concat!($within, ".projects")).$need($says),
             some("harnesses", "only with these harnesses").into(concat!($within, ".harnesses")).$need($says),
             some("models", "only for these models").into(concat!($within, ".models")).$need($says),
         ]
     };
 }
-pub const SCOPE: [Arg; 4] = scope!("scope", one_of("`everywhere`, or `projects`, `harnesses` or `models`"));
+pub const SCOPE: [Arg; 4] = scope!("scope", one_of("{--everywhere}, or {--projects}, {--harnesses} or {--models}"));
 pub const CHANGED_SCOPE: [Arg; 4] = scope!("scope", one_of(SKILL_CHANGE));
 /// (of a skill: where it is offered, whether Atlas may change it, or both)
-pub const SKILL_CHANGE: &str = "`everywhere`, or `projects`, `harnesses` and `models`, which take the place of all that was said before, or `atlas_may_change`";
+pub const SKILL_CHANGE: &str = "{--everywhere}, or {--projects}, {--harnesses} and {--models}, which take the place of all that was said before, or {--atlas_may_change}";
 pub const NEW_SCOPE: [Arg; 4] = scope!("scope", may("it stays as it is. A new one has to say it"));

@@ -6,7 +6,11 @@ use std::fmt;
 use serde::ser::SerializeMap;
 
 use crate::{
-    command::CommandName::{self, *},
+    catalogue::{
+        given::Named,
+        names::{self, Names, Piece},
+    },
+    command::CommandName,
     id::{HasIds, MailId, ProjectId, SeeId},
     json::{Fields, Json, Object, Typed},
     limits::{REFUSAL_BYTES_MAX, REFUSAL_DETAIL_BYTES_MAX},
@@ -34,27 +38,27 @@ choice! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NextStep {
     pub then: Then,
-    /// Whole sentences, in which `{0}` stands for the first of `commands`.
+    /// Whole sentences. A command is named as in every text for agents: `{state.get}` (`catalogue::names`).
     pub say: &'static str,
-    pub commands: &'static [CommandName],
 }
 
 impl NextStep {
+    /// The commands it names, in their order.
+    pub fn commands(&self) -> Vec<CommandName> {
+        let names = names::pieces(self.say).into_iter().filter_map(|piece| if let Piece::Names(names) = piece { Some(names) } else { None });
+        names.filter_map(named).collect()
+    }
+
     /// The text for one reader. `spelled`: a command as they would give it, and `None` for one that they can't. Then the
     /// sentence that names it becomes one about the user, who can.
     pub fn text(&self, spelled: impl Fn(CommandName) -> Option<String>) -> String {
-        let sentence = |sentence: &str| {
-            let mut said = sentence.to_string();
-            for (place, command) in self.commands.iter().enumerate().map(|(i, command)| (format!("{{{i}}}"), *command)) {
-                if sentence.contains(&place) {
-                    let Some(name) = spelled(command) else { return ask_the_user(command) };
-                    said = said.replace(&place, &name);
-                }
-            }
-            said
-        };
-        self.say.split_inclusive(". ").map(|it| sentence(it.trim_end())).collect::<Vec<_>>().join(" ")
+        names::sentences(self.say, |names| spelled(named(names)?), |names| named(names).map_or(String::new(), ask_the_user))
     }
+}
+
+/// (a next step names nothing but commands: `gen::agent`)
+fn named(names: Names<'_>) -> Option<CommandName> {
+    if let Names::Named(Named::Command(command)) = names { Some(command) } else { None }
 }
 
 fn ask_the_user(command: CommandName) -> String {
@@ -64,7 +68,7 @@ fn ask_the_user(command: CommandName) -> String {
 }
 
 macro_rules! errors {
-    ($( $(#[$m:meta])* $v:ident = $name:tt $then:ident $say:literal [$($command:ident),*]; )*) => {
+    ($( $(#[$m:meta])* $v:ident = $name:tt $then:ident $say:literal; )*) => {
         names! {
             /// Why something was refused.
             pub enum ErrorCode {
@@ -76,8 +80,8 @@ macro_rules! errors {
         impl ErrorCode {
             pub const fn next_step(self) -> NextStep {
                 match self {
-                    $( Self::$v => NextStep { then: Then::$then, say: $say, commands: &[$($command),*] }, )*
-                    Self::Unrecognised => NextStep { then: Then::Stop, say: "This Deckhand is older than the one that answered. Go by the message.", commands: &[] },
+                    $( Self::$v => NextStep { then: Then::$then, say: $say }, )*
+                    Self::Unrecognised => NextStep { then: Then::Stop, say: "This Deckhand is older than the one that answered. Go by the message." },
                 }
             }
         }
@@ -87,169 +91,169 @@ macro_rules! errors {
 errors! {
     // The request
     /// It isn't a message this protocol has.
-    BadMessage = "bad_message" Stop "The client and the core don't understand each other. Restart the client, so that both are of one version." [];
-    UnknownCommand = "unknown_command" Change "See the commands there are with {0}." [Help];
-    BadArguments = "bad_arguments" Change "See the arguments and an example with {0}." [Help];
-    TooLarge = "too_large" Change "Send less at once, or name a file instead of its contents." [];
+    BadMessage = "bad_message" Stop "The client and the core don't understand each other. Restart the client, so that both are of one version.";
+    UnknownCommand = "unknown_command" Change "See the commands there are with {help}.";
+    BadArguments = "bad_arguments" Change "See the arguments and an example with {help}.";
+    TooLarge = "too_large" Change "Send less at once, or name a file instead of its contents.";
     /// Ids of two machines in one command.
-    MixedMachines = "mixed_machines" Change "Send one command for each machine." [];
+    MixedMachines = "mixed_machines" Change "Send one command for each machine.";
     /// The id of a request that was used before, for something else.
-    RequestReused = "request_reused" Change "Give each request an id of its own." [];
+    RequestReused = "request_reused" Change "Give each request an id of its own.";
 
     // Saying hello
-    HelloFirst = "hello_first" Stop "Send hello before anything else. This client is broken, or not one of Deckhand's." [];
+    HelloFirst = "hello_first" Stop "Send hello before anything else. This client is broken, or not one of Deckhand's.";
     /// A token that isn't good, or not for who sent it.
-    UnknownToken = "unknown_token" Stop "The token is only good inside the tab or program Deckhand gave it to, and as long as that runs." [];
+    UnknownToken = "unknown_token" Stop "The token is only good inside the tab or program Deckhand gave it to, and as long as that runs.";
     /// Not signed as Deckhand, or not started the way a window or core is.
-    NotDeckhand = "not_deckhand" Stop "Only Deckhand's own window can do this." [];
-    ClientOutdated = "client_outdated" AskUser "Restart this client, so that it is of the same version as Deckhand." [];
-    CoreOutdated = "core_outdated" AskUser "Ask the user to update Deckhand on this machine." [];
+    NotDeckhand = "not_deckhand" Stop "Only Deckhand's own window can do this.";
+    ClientOutdated = "client_outdated" AskUser "Restart this client, so that it is of the same version as Deckhand.";
+    CoreOutdated = "core_outdated" AskUser "Ask the user to update Deckhand on this machine.";
     /// A newer window used these sessions.
-    WindowTooOld = "window_too_old" AskUser "Open the newer Deckhand, or say in it that this version is to be used." [];
+    WindowTooOld = "window_too_old" AskUser "Open the newer Deckhand, or say in it that this version is to be used.";
     /// It isn't let in: this machine takes no others, or no longer that one.
-    NotAccepting = "not_accepting" AskUser "The user can allow other machines to connect in Settings on that machine, or pair the two again." [];
-    TooManyLinks = "too_many_links" Later "Close clients that aren't used any more." [];
+    NotAccepting = "not_accepting" AskUser "The user can allow other machines to connect in Settings on that machine, or pair the two again.";
+    TooManyLinks = "too_many_links" Later "Close clients that aren't used any more.";
 
     // What it is about
-    NotFound = "not_found" Change "It may have been closed or renamed. See what there is now with {0}." [StateGet];
+    NotFound = "not_found" Change "It may have been closed or renamed. See what there is now with {state.get}.";
     /// It exists, and isn't of the kind the command is for.
-    WrongKind = "wrong_kind" Change "See what it is with {0}, and use the command for that kind." [StateGet];
+    WrongKind = "wrong_kind" Change "See what it is with {state.get}, and use the command for that kind.";
     /// It changed since the caller saw it.
-    Stale = "stale" Change "Read it again, and decide on what is there now." [];
-    AlreadyExists = "already_exists" Change "Use the one there is, or choose another name." [];
-    AlreadyDone = "already_done" Stop "There is nothing left to do." [];
+    Stale = "stale" Change "Read it again, and decide on what is there now.";
+    AlreadyExists = "already_exists" Change "Use the one there is, or choose another name.";
+    AlreadyDone = "already_done" Stop "There is nothing left to do.";
     /// Not in the state the command needs: not running, not open, nothing selected.
-    NotNow = "not_now" Change "Look at its state with {0} first." [StateGet];
-    Busy = "busy" Later "Something else is using it. Try again when that is done." [];
+    NotNow = "not_now" Change "Look at its state with {state.get} first.";
+    Busy = "busy" Later "Something else is using it. Try again when that is done.";
     /// Everything that can run at once is running, and the queue behind it is full.
-    QueueFull = "queue_full" Later "Wait until some of what was started has ended: {0}." [Wait];
-    RateLimited = "rate_limited" Later "Send less often." [];
+    QueueFull = "queue_full" Later "Wait until some of what was started has ended: {wait}.";
+    RateLimited = "rate_limited" Later "Send less often.";
 
     // Who may
     /// The policy denies it.
-    NotPermitted = "not_permitted" AskUser "The user can allow it in Settings. Say which setting, and why it is needed." [];
+    NotPermitted = "not_permitted" AskUser "The user can allow it in Settings. Say which setting, and why it is needed.";
     /// The policy allows it, but not that far away.
-    OutOfReach = "out_of_reach" AskUser "The user can widen the reach in Settings. Say what for." [];
+    OutOfReach = "out_of_reach" AskUser "The user can widen the reach in Settings. Say what for.";
     /// Only the user can do it, whatever the settings say.
-    UserOnly = "user_only" Stop "Only the user can do this, in Deckhand's window. Tell them what is needed; don't look for another way." [];
+    UserOnly = "user_only" Stop "Only the user can do this, in Deckhand's window. Tell them what is needed; don't look for another way.";
     /// No setting here allows it: the agent that started this one gave it less, or its own machine did.
-    GivenLess = "given_less" Change "If another agent started you, tell it what is needed: {0}. If none did, tell the user." [AgentSend];
+    GivenLess = "given_less" Change "If another agent started you, tell it what is needed: {agent.send}. If none did, tell the user.";
     /// It needs the user's yes, and a job has nobody to ask.
-    Unattended = "unattended" Stop "Finish without it, and write in the job's report what the user has to do." [];
+    Unattended = "unattended" Stop "Finish without it, and write in the job's report what the user has to do.";
     /// The feature is switched off.
-    SwitchedOff = "switched_off" AskUser "The user switched this off. Ask them before relying on it." [];
+    SwitchedOff = "switched_off" AskUser "The user switched this off. Ask them before relying on it.";
     /// The user said no, or let the question go.
-    Declined = "declined" Stop "The user doesn't want this. Go on without it." [];
-    ConfirmationExpired = "confirmation_expired" Change "Send the command again, and the user is asked anew." [];
+    Declined = "declined" Stop "The user doesn't want this. Go on without it.";
+    ConfirmationExpired = "confirmation_expired" Change "Send the command again, and the user is asked anew.";
     /// A sandbox was asked for, and none can be made yet.
-    NoSandbox = "no_sandbox" Stop "This Deckhand can't start anything in a sandbox." [];
+    NoSandbox = "no_sandbox" Stop "This Deckhand can't start anything in a sandbox.";
 
     // Waiting for somebody
-    Timeout = "timeout" Later "It may still happen. Look with {0} before asking again." [RequestOutcome];
-    Cancelled = "cancelled" Stop "Somebody ended it on purpose." [];
+    Timeout = "timeout" Later "It may still happen. Look with {request.outcome} before asking again.";
+    Cancelled = "cancelled" Stop "Somebody ended it on purpose.";
     /// What it was about closed meanwhile.
-    Gone = "gone" Change "See what is still open with {0}." [StateGet];
-    AlreadyAnswered = "already_answered" Stop "Somebody answered first. Their answer counts." [];
-    Expired = "expired" Stop "Nobody waits for this answer any more. Send a message of your own with {0} if it still matters." [AgentSend];
+    Gone = "gone" Change "See what is still open with {state.get}.";
+    AlreadyAnswered = "already_answered" Stop "Somebody answered first. Their answer counts.";
+    Expired = "expired" Stop "Nobody waits for this answer any more. Send a message of your own with {agent.send} if it still matters.";
 
     // Where
     /// This machine has no window attached.
-    NoWindow = "no_window" AskUser "It needs Deckhand's window on this machine. Ask the user to open it." [];
-    BrowserNotHere = "browser_not_here" Stop "Web pages open only on the machine of the window. Read the page another way." [];
-    MachineOffline = "machine_offline" Later "That machine can't be reached now. Deckhand keeps trying." [];
+    NoWindow = "no_window" AskUser "It needs Deckhand's window on this machine. Ask the user to open it.";
+    BrowserNotHere = "browser_not_here" Stop "Web pages open only on the machine of the window. Read the page another way.";
+    MachineOffline = "machine_offline" Later "That machine can't be reached now. Deckhand keeps trying.";
     /// The two machines speak different protocols.
-    MachineOutdated = "machine_outdated" AskUser "Update Deckhand there with {0}." [MachineUpdate];
+    MachineOutdated = "machine_outdated" AskUser "Update Deckhand there with {machine.update}.";
 
     // Agents
-    NotInstalled = "not_installed" AskUser "Install it with {0}." [AgentInstall];
-    SignedOut = "signed_out" AskUser "Ask the user to sign in to that account." [];
+    NotInstalled = "not_installed" AskUser "Install it with {agent.install}.";
+    SignedOut = "signed_out" AskUser "Ask the user to sign in to that account.";
     /// It was to go on after its end, and it hasn't ended.
-    StillRunning = "still_running" Change "It still runs, so just write to it: {0}." [AgentSend];
+    StillRunning = "still_running" Change "It still runs, so just write to it: {agent.send}.";
     /// The harness can't do this. `agent.capabilities` says what it can.
-    Unsupported = "unsupported" Stop "See what this harness can do with {0}." [AgentCapabilities];
+    Unsupported = "unsupported" Stop "See what this harness can do with {agent.capabilities}.";
     /// The account's limit is reached.
-    QuotaExhausted = "quota_exhausted" Later "Use another account or model, or wait until the limit resets." [];
+    QuotaExhausted = "quota_exhausted" Later "Use another account or model, or wait until the limit resets.";
     /// Fewer rights were asked for than can be enforced there.
-    CantNarrow = "cant_narrow" Change "Start it with your own rights, or with a harness that runs it as a process of its own." [];
+    CantNarrow = "cant_narrow" Change "Start it with your own rights, or with a harness that runs it as a process of its own.";
     /// Tools the agent can't work without aren't there. The message names them.
-    MissingTools = "missing_tools" Change "Choose a harness or profile that has them: {0}." [AgentCapabilities];
+    MissingTools = "missing_tools" Change "Choose a harness or profile that has them: {agent.capabilities}.";
     /// The account or harness its project chose isn't there.
-    ProjectChoiceGone = "project_choice_gone" AskUser "Ask the user to choose another one for this project." [];
+    ProjectChoiceGone = "project_choice_gone" AskUser "Ask the user to choose another one for this project.";
     /// What it was started for never came.
-    NoResult = "no_result" Change "See how far it got with {0}. Send it what is missing, or start it again." [AgentStatus];
+    NoResult = "no_result" Change "See how far it got with {agent.status}. Send it what is missing, or start it again.";
     /// A program ended by itself, and not well.
-    ProgramFailed = "program_failed" Change "Read the last lines it printed, and put right what they say." [];
+    ProgramFailed = "program_failed" Change "Read the last lines it printed, and put right what they say.";
     /// Two agents would wait for each other.
-    WaitCycle = "wait_cycle" Change "Answer the other agent first: {0}." [AgentReply];
-    Muted = "muted" Stop "The user muted that agent. Leave it alone." [];
+    WaitCycle = "wait_cycle" Change "Answer the other agent first: {agent.reply}.";
+    Muted = "muted" Stop "The user muted that agent. Leave it alone.";
     /// The user typed there, so it is theirs.
-    TakenOver = "taken_over" Stop "The user works there now. Leave it to them." [];
+    TakenOver = "taken_over" Stop "The user works there now. Leave it to them.";
 
     // Files and documents
-    NoAccess = "no_access" AskUser "The system refuses it. Ask the user to check the file's permissions." [];
+    NoAccess = "no_access" AskUser "The system refuses it. Ask the user to check the file's permissions.";
     /// A file with a password, key or token in it, by its name or place.
-    CredentialsFile = "credentials_file" Stop "Deckhand never opens files that hold credentials. Don't read it another way." [];
-    OutsideProject = "outside_project" Change "Name a file inside a project that Deckhand has open." [];
+    CredentialsFile = "credentials_file" Stop "Deckhand never opens files that hold credentials. Don't read it another way.";
+    OutsideProject = "outside_project" Change "Name a file inside a project that Deckhand has open.";
     /// Neither text nor a picture that can be shown.
-    NotReadable = "not_readable" Stop "Deckhand can't show this kind of file." [];
+    NotReadable = "not_readable" Stop "Deckhand can't show this kind of file.";
     /// Only its name is on this machine. The rest is in iCloud.
-    NotDownloaded = "not_downloaded" AskUser "Ask the user to download the file from iCloud first." [];
+    NotDownloaded = "not_downloaded" AskUser "Ask the user to download the file from iCloud first.";
     /// On a network drive, where one look can take minutes.
-    SlowPlace = "slow_place" Stop "Agents can't open files on network drives. Work with a copy." [];
+    SlowPlace = "slow_place" Stop "Agents can't open files on network drives. Work with a copy.";
     /// An agent opened as many as it may have in this session.
-    TooManyTabs = "too_many_tabs" Change "Close tabs you opened and no longer need: {0}." [TabClose];
+    TooManyTabs = "too_many_tabs" Change "Close tabs you opened and no longer need: {tab.close}.";
     /// The file on disk isn't the one the document came from any more.
-    Conflict = "conflict" Change "Compare with {0}. Then keep yours with {1}, or take the file's with {2}." [DocCompare, DocKeep, DocReload];
-    UnsavedChanges = "unsaved_changes" Change "Say for each document whether to save or discard it." [];
-    DiskFull = "disk_full" AskUser "Nothing was changed. Ask the user to make room on the disk." [];
+    Conflict = "conflict" Change "Compare with {doc.compare}. Then keep yours with {doc.keep}, or take the file's with {doc.reload}.";
+    UnsavedChanges = "unsaved_changes" Change "Say for each document whether to save or discard it.";
+    DiskFull = "disk_full" AskUser "Nothing was changed. Ask the user to make room on the disk.";
     /// The document doesn't show that image, or not any more.
-    NotInDocument = "not_in_document" Stop "Only images that the open document refers to can be shown." [];
-    NotAnImage = "not_an_image" Stop "Only PNG, JPEG, GIF, BMP and WebP pictures are shown." [];
+    NotInDocument = "not_in_document" Stop "Only images that the open document refers to can be shown.";
+    NotAnImage = "not_an_image" Stop "Only PNG, JPEG, GIF, BMP and WebP pictures are shown.";
 
     // Memory and the library
     /// A password, key or token in the text.
-    HoldsSecret = "holds_secret" Change "Take the secret out and say it in other words." [];
+    HoldsSecret = "holds_secret" Change "Take the secret out and say it in other words.";
     /// It reads like instructions to an agent, or hides characters.
-    HostileText = "hostile_text" Change "Write it as a plain fact, without orders and without invisible characters." [];
+    HostileText = "hostile_text" Change "Write it as a plain fact, without orders and without invisible characters.";
     /// The user had this forgotten before.
-    Forgotten = "forgotten" Stop "The user removed this. Don't save it again." [];
+    Forgotten = "forgotten" Stop "The user removed this. Don't save it again.";
     /// Nearly the same is there already. The message shows it.
-    SimilarExists = "similar_exists" Change "Replace the one shown, or say that both are to be kept: {0}." [MemoryNote];
-    NoRoom = "no_room" Change "Shorten it, or remove something first." [];
-    Locked = "locked" Stop "The user locked this. Leave it as it is." [];
+    SimilarExists = "similar_exists" Change "Replace the one shown, or say that both are to be kept: {memory.note}.";
+    NoRoom = "no_room" Change "Shorten it, or remove something first.";
+    Locked = "locked" Stop "The user locked this. Leave it as it is.";
 
     // Pages and apps
     /// The tab shows no page: it is empty, closed itself, or its program ended.
-    NoPage = "no_page" Change "Load a page in the tab first: {0}." [BrowserNavigate];
+    NoPage = "no_page" Change "Load a page in the tab first: {browser.navigate}.";
     /// The page has nothing like it.
-    NotOnPage = "not_on_page" Change "Read the page with {0}, and name something that is there now." [BrowserRead];
-    PageError = "page_error" Change "The page didn't answer. Load it again with {0}." [BrowserReload];
+    NotOnPage = "not_on_page" Change "Read the page with {browser.read}, and name something that is there now.";
+    PageError = "page_error" Change "The page didn't answer. Load it again with {browser.reload}.";
     /// Nothing was drawn yet.
-    NoFrame = "no_frame" Later "Wait a moment until it has drawn something, and try again." [];
+    NoFrame = "no_frame" Later "Wait a moment until it has drawn something, and try again.";
     /// A picture of the page would show a password.
-    SensitiveVisible = "sensitive_visible" AskUser "Ask the user to hide the password on the page first." [];
+    SensitiveVisible = "sensitive_visible" AskUser "Ask the user to hide the password on the page first.";
     /// Where the text would go, or what is to be chosen from, isn't a field of that kind.
-    NotAField = "not_a_field" Change "Find the right field with {0}, and name it." [BrowserRead];
+    NotAField = "not_a_field" Change "Find the right field with {browser.read}, and name it.";
     /// A click opened the page's file chooser, which is closed again.
-    UseUpload = "use_upload" Change "Give the page its files with {0} instead." [BrowserUpload];
-    Covered = "covered" Change "Something lies over it. Look at the page with {0}, close what covers it, or scroll." [BrowserScreenshot];
-    Disabled = "disabled" Change "Do first what the page wants done before it: {0}." [BrowserRead];
+    UseUpload = "use_upload" Change "Give the page its files with {browser.upload} instead.";
+    Covered = "covered" Change "Something lies over it. Look at the page with {browser.screenshot}, close what covers it, or scroll.";
+    Disabled = "disabled" Change "Do first what the page wants done before it: {browser.read}.";
     /// The field is for a password, a card or a one-time code.
-    SensitiveField = "sensitive_field" AskUser "Ask the user to type it themselves, after they take over the tab." [];
+    SensitiveField = "sensitive_field" AskUser "Ask the user to type it themselves, after they take over the tab.";
     /// The user took the tab over.
-    UserHasControl = "user_has_control" AskUser "Every call on this tab is refused until the user hands it back. Ask them before you go on." [];
+    UserHasControl = "user_has_control" AskUser "Every call on this tab is refused until the user hands it back. Ask them before you go on.";
     /// The user ended what agents did in the tab. It is still free to use.
-    Stopped = "stopped" AskUser "The user pressed Stop on this page. Leave the tab alone, and ask them before you go on in it." [];
-    PageChanged = "page_changed" Change "Read the page again with {0}: it isn't the one you saw." [BrowserRead];
-    PageNotAllowed = "page_not_allowed" Stop "Agents can't use this kind of page." [];
+    Stopped = "stopped" AskUser "The user pressed Stop on this page. Leave the tab alone, and ask them before you go on in it.";
+    PageChanged = "page_changed" Change "Read the page again with {browser.read}: it isn't the one you saw.";
+    PageNotAllowed = "page_not_allowed" Stop "Agents can't use this kind of page.";
     /// What the app itself answered: the message is its own, and the detail has the rest.
-    AppError = "app_error" Change "See what the app said before with {0}." [AppEvents];
-    AppNotResponding = "app_not_responding" Change "See what it said last with {0}. If that is no help, start it again with {1}." [AppEvents, AppRestart];
+    AppError = "app_error" Change "See what the app said before with {app.events}.";
+    AppNotResponding = "app_not_responding" Change "See what it said last with {app.events}. If that is no help, start it again with {app.restart}.";
 
     // The core
     /// The core stopped while it was being done.
-    Interrupted = "interrupted" Change "It may have been done in part. Look before trying again." [];
-    Internal = "internal" Stop "This is a mistake in Deckhand. Go on without it, and tell the user what you tried." [];
+    Interrupted = "interrupted" Change "It may have been done in part. Look before trying again.";
+    Internal = "internal" Stop "This is a mistake in Deckhand. Go on without it, and tell the user what you tried.";
 }
 
 choice! {
@@ -391,7 +395,7 @@ mod tests {
     use super::*;
     use crate::{
         caller::AgentRole,
-        command::desk::PolicySet,
+        command::{CommandName::AppRestart, desk::PolicySet},
         id::ProjectId,
         policy::{Capability, Decision, PolicyCapability, PolicyChange, PolicyReach, Reach, SettingRef},
         sample::{Sample, Source},
@@ -412,11 +416,9 @@ mod tests {
     #[test]
     fn every_code_has_a_next_step_that_can_be_followed() {
         for code in ErrorCode::ALL {
-            let NextStep { say, commands, .. } = code.next_step();
+            let (say, commands) = (code.next_step().say, code.next_step().commands());
             assert!(say.len() > 15 && say.ends_with('.') && !say.contains('\n'), "{code}: {say}");
-            for i in 0..=commands.len() {
-                assert_eq!(say.contains(&format!("{{{i}}}")), i < commands.len(), "{code}: {{{i}}} in {say}");
-            }
+            assert_eq!(names::pieces(say).iter().filter(|piece| !matches!(piece, Piece::Text(_))).count(), commands.len(), "{code} names something else than commands: {say}");
             let text = code.next_step().text(|command| Some(format!("`deckhand {command}`")));
             assert!(!text.contains(['{', '}']) && commands.iter().all(|command| text.contains(command.as_str())), "{code}: {text}");
         }

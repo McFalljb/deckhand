@@ -8,18 +8,18 @@ use deckhand_protocol::{
         Arg, Does, Entry, Need, Offer, Own,
         given::{self, Named},
         mistake,
-        tools::{self, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
+        names::Reader,
+        tools::{self, Harness, Profile, TOOLS_MAX, Tool},
     },
     command::{
         CommandName::{self, *},
         agents::ImageData,
     },
     error::{ErrorCode, Then},
-    r#gen::catalogue::{calls, check, definition, of_tools, problems},
+    r#gen::catalogue::{check, of_tools, problems},
     plugin::PluginCapability,
     settings::SettingName,
 };
-use serde_json::Value;
 
 #[test]
 fn the_catalogue_agrees_with_the_commands() {
@@ -28,19 +28,12 @@ fn the_catalogue_agrees_with_the_commands() {
 }
 
 #[test]
-fn every_profile_keeps_its_budget() {
-    let mut most = (0, 0);
-    for profile in Profile::all() {
-        let tools = profile.tools();
-        let bytes: usize = tools.iter().map(|tool| definition(*tool).to_string().len()).sum();
-        println!("{profile:?}: {} tools, {bytes} bytes", tools.len());
-        most = (most.0.max(tools.len()), most.1.max(bytes));
-    }
-    assert!(most.0 <= TOOLS_MAX && most.1 <= DEFINITIONS_BYTES_MAX, "{most:?}");
-    let pi: BTreeSet<_> = Profile { harness: Harness::Pi, shell: true }.tools().into_iter().map(Tool::name).collect();
+fn pi_has_twelve_tools() {
+    let pi: BTreeSet<_> = PI.tools().into_iter().map(Tool::name).collect();
     let nine = ["agent_reply", "agent_send", "agent_start", "agent_status", "agent_stop", "app_screenshot", "ask_user", "browser_screenshot", "wait"];
     assert_eq!(pi, nine.into_iter().chain(["bg_shell", "bg_control", "workflow"]).map(String::from).collect());
 }
+const PI: Profile = Profile { harness: Harness::Pi, shell: true };
 
 fn entry(command: CommandName) -> Entry {
     command.entry().unwrap()
@@ -66,7 +59,7 @@ fn a_mistake_in_an_entry_is_found() {
         check(command, &Entry { args: args.leak(), ..entry(command) })
     };
     for (planted, found) in [
-        ("no example", (check(BrowserClick, &Entry { example: "", ..click }), "its example doesn't work: `tab` is missing")),
+        ("no example", (check(BrowserClick, &Entry { example: "", ..click }), "its example doesn't work: `<tab>` is missing")),
         ("an example of another command", (check(BrowserClick, &Entry { example: "tab_7 --dy 5", ..click }), "There is no argument `dy`")),
         ("a second name for a tab", (args(&|args| args[at("tab")].name = "window"), "`window` is a TabId, which is called `tab` everywhere else")),
         ("a name that means something else", (args(&|args| args[at("button")].name = "session"), "`session` is a ")),
@@ -129,14 +122,14 @@ fn an_entry_that_contradicts_its_row_doesnt_compile() {
 
 #[test]
 fn a_profile_with_a_mistake_is_found() {
-    let pi = Profile { harness: Harness::Pi, shell: true }.tools();
-    assert_eq!(of_tools("pi", &pi), [""; 0]);
-    let with = |tool: Tool| of_tools("pi", &[&pi[..], &[tool]].concat()).join("\n");
+    let pi = PI.tools();
+    assert_eq!(of_tools(PI, &pi), [""; 0]);
+    let with = |tool: Tool| of_tools(PI, &[&pi[..], &[tool]].concat()).join("\n");
     assert!(with(Tool::Command(BrowserClick)).contains("pi: 13 tools, and 12 are the most"));
     // One that is neither a command that agents have nor one of the harness's own.
     assert!(with(Tool::Command(PolicySet)).contains("policy_set: a tool is a command that agents may use, or one of the harness's own"));
     assert!(with(Tool::Command(PanelSet)).contains("panel_set: a tool is a command that agents may use"));
-    let large = of_tools("pi", &[Tool::Command(AgentStart); TOOLS_MAX]).join("\n");
+    let large = of_tools(PI, &[Tool::Command(AgentStart); TOOLS_MAX]).join("\n");
     assert!(large.contains("bytes of definitions, and 16384 are the most") && large.contains("two tools of one name"), "{large}");
 }
 
@@ -194,7 +187,7 @@ fn a_next_step_is_one_its_reader_can_take() {
             assert!(given.contains(&tool) || !text.contains(&profile.shows(tool)), "{code}, {profile:?}: it wasn't given `{}`: {text}", tool.name());
         }
         assert!(!text.contains(['{', '}']), "{code}: {text}");
-        for command in step.commands {
+        for command in &step.commands() {
             // (as an agent takes it from there: the command after `deckhand`, or the tool)
             let line = format!("deckhand {}", command.words());
             let example = command.entry().map(|entry| format!("{line} {}", entry.example));
@@ -222,34 +215,11 @@ fn a_next_step_is_one_its_reader_can_take() {
     assert!(named > 300 && asked > 20);
 }
 
-/// What a harness has to let through (`tests/formal/smt/tool_calls.mjs` holds each of these against its schema), Deckhand
-/// takes, and under another name of an argument as the same.
-#[test]
-fn every_call_that_is_shown_is_taken() {
-    let shown: BTreeMap<String, Value> = serde_json::from_str(&calls()).unwrap();
-    let (mut names, mut aliased) = (BTreeSet::new(), 0);
-    for tool in Profile::all().flat_map(Profile::tools).filter(|tool| names.insert(tool.name())) {
-        let mut taken = vec![];
-        for call in shown[&tool.name()]["calls"].as_array().unwrap() {
-            let given = given::named(tool.args(), serde_json::from_str(&call.to_string()).unwrap()).unwrap();
-            let all = given.into_iter().map(|(name, value)| (name.to_string(), value.read::<Value>().unwrap()));
-            let all: BTreeMap<_, _> = all.collect();
-            let given = serde_json::from_value(serde_json::to_value(&all).unwrap());
-            match tool {
-                Tool::Command(command) => drop(given::command(command, given.unwrap(), &Nowhere).unwrap()),
-                Tool::Read | Tool::Run => drop(tools::line(tool, all["command"].as_str().unwrap(), all.get("input").and_then(Value::as_str), &Nowhere).unwrap()),
-                Tool::Local(_) => {}
-            }
-            aliased += usize::from(taken.contains(&all));
-            taken.push(all);
-        }
-    }
-    assert_eq!(names, shown.into_keys().collect());
-    assert!(aliased >= 9, "{aliased}");
-}
-
 struct Nowhere;
 impl given::Edge for Nowhere {
+    fn reader(&self) -> Reader<'_> {
+        Reader::Line
+    }
     fn whole(&self, path: &str) -> String {
         path.into()
     }

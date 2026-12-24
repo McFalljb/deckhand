@@ -295,7 +295,7 @@ fn mixed(many: usize) -> Vec<Policies> {
         let role = AgentRole::ALL[any(3)];
         let decision = Decision::ALL[any(3)];
         match any(9) {
-            0 => PolicyChange::Preset(PolicyPreset { preset: Level::ALL[any(3)] }),
+            0 => PolicyChange::Preset(PolicyPreset { preset: Level::ALL[any(3)], role: [None, Some(role)][any(2)] }),
             1 | 2 => PolicyChange::Control(PolicyControl { role, control: Control::ALL[any(3)] }),
             3 | 4 => PolicyChange::Reach(PolicyReach { role, reach: Reach::ALL[any(5)] }),
             5 | 6 => PolicyChange::Capability(PolicyCapability { role, capability: Capability::ALL[any(Capability::ALL.len())], decision }),
@@ -407,7 +407,7 @@ fn a_lift_keeps_the_agent_where_it_is_and_says_where_to_set_it() {
     };
     let atlas = Target::new(Reach::OwnSession, Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: true });
     let refused = ask(&child(&policies, Reach::AllLocal, 2).unwrap(), AgentSend, atlas);
-    assert_eq!(named(&refused), [default(PolicyChange::Preset(PolicyPreset { preset: Level::Balanced })), default(far)]);
+    assert_eq!(named(&refused), [default(PolicyChange::Preset(PolicyPreset { preset: Level::Balanced, role: None })), default(far)]);
 
     let deny = |decision| PolicyChange::Capability(PolicyCapability { role, capability: Capability::Files, decision });
     let mut policies = Policies::new(policy());
@@ -416,7 +416,7 @@ fn a_lift_keeps_the_agent_where_it_is_and_says_where_to_set_it() {
     let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), FileShow, file);
     assert_eq!(named(&refused), [SettingRef::Policy(PolicySet { change: deny(Decision::Ask), place: Place::Project(project(1)) })]);
     // Where it holds everywhere, that is where it is changed, whatever else the project set.
-    policies.change(Some(&project(1)), PolicyChange::Preset(PolicyPreset { preset: Level::Balanced })).unwrap();
+    policies.change(Some(&project(1)), PolicyChange::Preset(PolicyPreset { preset: Level::Balanced, role: None })).unwrap();
     policies.change(None, deny(Decision::Deny)).unwrap();
     let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), FileShow, file);
     assert_eq!(named(&refused), [default(deny(Decision::Ask))]);
@@ -430,7 +430,7 @@ fn an_agent_for_a_job_is_a_job_s_whoever_starts_it() {
     let mut policies = Policies::new(policy());
     policies.change(None, PolicyChange::Capability(PolicyCapability { role, capability: Capability::Git, decision: Decision::Deny })).unwrap();
     let mut later = policies.clone();
-    later.change(None, PolicyChange::Preset(PolicyPreset { preset: Level::Free })).unwrap();
+    later.change(None, PolicyChange::Preset(PolicyPreset { preset: Level::Free, role: None })).unwrap();
     later.change(None, PolicyChange::Capability(PolicyCapability { role, capability: Capability::Browser, decision: Decision::Deny })).unwrap();
     for (policies, denied) in [(&policies, Capability::Git), (&later, Capability::Browser)] {
         for parent in [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job] {
@@ -1184,10 +1184,17 @@ fn the_presets_are_v1s_levels() {
         let policy = Policy::preset(*level);
         assert_eq!(policy, Settings::level(*level).policy());
         assert_eq!(policy.level, *level);
-        assert_ne!(policy.name(), Preset::Custom);
         let mut changed = policy.clone();
         changed.roles.get_mut(&AgentRole::Atlas).unwrap().reach = Reach::OwnSession;
-        assert_eq!(changed.name(), Preset::Custom);
+        for role in AgentRole::ALL {
+            let name = match level {
+                Level::Strict => Preset::Strict,
+                Level::Balanced => Preset::Balanced,
+                Level::Free => Preset::Free,
+            };
+            assert_eq!(policy.name(*role), name, "no two presets give a role the same");
+            assert_eq!(changed.name(*role), if *role == AgentRole::Atlas { Preset::Custom } else { name }, "each role has its own");
+        }
         assert_eq!(serde_json::from_value::<Policy>(serde_json::to_value(&policy).unwrap()).unwrap(), policy);
     }
     // A stricter level gives nobody more.
@@ -1211,7 +1218,7 @@ fn a_projects_choice_wins_and_the_rest_follows() {
     assert_eq!([Some(1), Some(2), None].map(|at| decided(&policies, at, Act::Delete)), [Decision::Allow, Decision::Deny, Decision::Deny]);
     assert_eq!(decided(&policies, Some(1), Act::Quit), Decision::Allow, "what the project left open follows");
 
-    policies.change(Some(&one), PolicyChange::Preset(PolicyPreset { preset: Level::Strict })).unwrap();
+    policies.change(Some(&one), PolicyChange::Preset(PolicyPreset { preset: Level::Strict, role: None })).unwrap();
     assert_eq!(policies.within(Some(&one)), Policy::preset(Level::Strict));
     policies.change(Some(&one), PolicyChange::Follow(PolicyFollow {})).unwrap();
     assert_eq!(policies.within(Some(&one)), policies.everywhere);
@@ -1226,6 +1233,36 @@ fn a_projects_choice_wins_and_the_rest_follows() {
         policies.change(None, change).unwrap();
         assert_ne!(policies.everywhere, before);
     }
+}
+
+/// Whatever was set before, everywhere and in the project: a preset for one role is all that this role has afterwards, and
+/// neither another role nor a script nor the level is any different. One for all of them leaves nothing as it was.
+#[test]
+fn a_preset_sets_anew_all_that_it_covers_and_nothing_else() {
+    let (mut kept, mut replaced) = (0, 0);
+    for before in mixed(300) {
+        for at in [None, Some(project(1)), Some(project(3))] {
+            let was = before.within(at.as_ref());
+            for (level, role) in Level::ALL.iter().flat_map(|level| AgentRole::ALL.iter().map(move |role| (*level, *role))) {
+                let mut after = before.clone();
+                after.change(at.as_ref(), PolicyChange::Preset(PolicyPreset { preset: level, role: Some(role) })).unwrap();
+                let now = after.within(at.as_ref());
+                let mut expected = was.clone();
+                expected.roles.insert(role, Policy::preset(level).roles[&role].clone());
+                assert_eq!(now, expected, "{at:?}: {role:?} on {level:?}");
+                kept += usize::from(was.level != level);
+                // (what the project had set of this role went with it)
+                if let Some(own) = after.projects.iter().find(|own| Some(own.project) == at) {
+                    let of_role = |change: &&PolicyChange| serde_json::to_value(change).unwrap()["role"] == json!(role);
+                    assert_eq!(own.changes.iter().filter(of_role).count(), 1, "{:?}", own.changes);
+                    replaced += usize::from(before.projects.iter().any(|was| was.project == own.project && was.changes.iter().filter(of_role).count() > 0));
+                }
+                after.change(at.as_ref(), PolicyChange::Preset(PolicyPreset { preset: level, role: None })).unwrap();
+                assert_eq!(after.within(at.as_ref()), Policy::preset(level), "{at:?}");
+            }
+        }
+    }
+    assert!(kept > 1000 && replaced > 100, "{kept} {replaced}");
 }
 
 #[test]

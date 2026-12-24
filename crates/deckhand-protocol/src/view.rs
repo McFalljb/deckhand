@@ -21,7 +21,7 @@ use crate::{
     activity::Exit,
     agent::{AgentRow, ContextUse, Todo, WaitsFor},
     authority::AcceptToken,
-    caller::{Caller, Placement},
+    caller::{AgentRole, Caller, Placement},
     command::{
         Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, OfferKind, PanelRow},
@@ -735,10 +735,10 @@ wire! {
     pub struct ExtensionRow { harness: HarnessId, extension: Line, on: bool }
     /// Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.
     pub struct UsageSourceRow { harness: HarnessId, status_line: bool, background: bool }
-    /// `name`: what to call `set.everywhere`.
-    pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
+    /// `names`: what to call what each role has in `set.everywhere`. Its level holds beside that, and can be another.
+    pub struct PolicyView { names: BTreeMap<AgentRole, Preset>, set: Policies, within: Vec<PolicyWithin> }
     /// What it comes to in a project that chose otherwise.
-    pub struct PolicyWithin { project: ProjectId, name: Preset, policy: Policy }
+    pub struct PolicyWithin { project: ProjectId, names: BTreeMap<AgentRole, Preset>, policy: Policy }
     /// `can_remove`: it isn't the one the user's own shell has, which stays. `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
     pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool, can_remove: bool ; signed_in: bool, method: Line, models: u32, folder: OnlyHere<HostPath>, problem: Line }
     /// `listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until

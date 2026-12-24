@@ -608,7 +608,11 @@ declare module "deckhand" {
    * The project follows what holds everywhere again.
    */
   export type PolicyFollow = Record<symbol, never>;
-  export type PolicyPreset = { preset: Level, };
+  /**
+   * Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The
+   * level is one for the place, and stays. Without it: every role, the scripts and the level.
+   */
+  export type PolicyPreset = { preset: Level, role?: AgentRole, };
   export type PolicyReach = { role: AgentRole, reach: Reach, };
   /**
    * Scripts belong to no project.
@@ -616,19 +620,19 @@ declare module "deckhand" {
   export type PolicyScript = { act: Act, decision: Decision, };
   export type PolicySet = { change: PolicyChange, place: Place, };
   /**
-   * `name`: what to call `set.everywhere`.
+   * `names`: what to call what each role has in `set.everywhere`. Its level holds beside that, and can be another.
    */
-  export type PolicyView = { name: Preset, set: Policies, within: Array<PolicyWithin>, };
+  export type PolicyView = { names: { [key in AgentRole]?: Preset }, set: Policies, within: Array<PolicyWithin>, };
   /**
    * What it comes to in a project that chose otherwise.
    */
-  export type PolicyWithin = { project: ProjectId, name: Preset, policy: Policy, };
+  export type PolicyWithin = { project: ProjectId, names: { [key in AgentRole]?: Preset }, policy: Policy, };
   /**
    * What is there now, for a caller that saw something older.
    */
   export type PresentDetail = { text: Text, };
   /**
-   * The name of a policy as it is now. `Custom` is what a level is called once something was changed.
+   * What to call what a role has now: `Custom`, once something of it was changed.
    */
   export type Preset = "strict" | "balanced" | "free" | "custom";
   export type ProjectId = `prj_${number}` | `prj_${number}@${string}`;

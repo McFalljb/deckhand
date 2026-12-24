@@ -34406,6 +34406,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The\nlevel is one for the place, and stays. Without it: every role, the scripts and the level.",
           "properties": {
             "kind": {
               "const": "preset",
@@ -34413,6 +34414,16 @@
             },
             "preset": {
               "$ref": "#/$defs/Level"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -34568,10 +34579,13 @@
       "type": "object"
     },
     "PolicyView": {
-      "description": "`name`: what to call `set.everywhere`.",
+      "description": "`names`: what to call what each role has in `set.everywhere`. Its level holds beside that, and can be another.",
       "properties": {
-        "name": {
-          "$ref": "#/$defs/Preset"
+        "names": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Preset"
+          },
+          "type": "object"
         },
         "set": {
           "$ref": "#/$defs/Policies"
@@ -34584,7 +34598,7 @@
         }
       },
       "required": [
-        "name",
+        "names",
         "set",
         "within"
       ],
@@ -34593,8 +34607,11 @@
     "PolicyWithin": {
       "description": "What it comes to in a project that chose otherwise.",
       "properties": {
-        "name": {
-          "$ref": "#/$defs/Preset"
+        "names": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Preset"
+          },
+          "type": "object"
         },
         "policy": {
           "$ref": "#/$defs/Policy"
@@ -34605,7 +34622,7 @@
       },
       "required": [
         "project",
-        "name",
+        "names",
         "policy"
       ],
       "type": "object"
@@ -34649,7 +34666,7 @@
       "type": "object"
     },
     "Preset": {
-      "description": "The name of a policy as it is now. `Custom` is what a level is called once something was changed.",
+      "description": "What to call what a role has now: `Custom`, once something of it was changed.",
       "enum": [
         "strict",
         "balanced",

@@ -84,7 +84,7 @@ choice! {
     /// How careful Deckhand is. In order: a later one allows more. It holds beside a matrix that was changed
     /// by hand, for the rules that no matrix loosens.
     pub enum Level { Strict, Balanced, Free }
-    /// The name of a policy as it is now. `Custom` is what a level is called once something was changed.
+    /// What to call what a role has now: `Custom`, once something of it was changed.
     pub enum Preset { Strict, Balanced, Free, Custom }
 }
 
@@ -170,7 +170,9 @@ args! {
 
 // ---- changing it
 args! {
-    pub struct PolicyPreset { preset: Level }
+    /// Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The
+    /// level is one for the place, and stays. Without it: every role, the scripts and the level.
+    pub struct PolicyPreset { preset: Level ; role: AgentRole }
     pub struct PolicyCapability { role: AgentRole, capability: Capability, decision: Decision }
     pub struct PolicyAct { role: AgentRole, act: Act, decision: Decision }
     pub struct PolicyControl { role: AgentRole, control: Control }
@@ -215,20 +217,21 @@ impl Policy {
         crate::authority::v1::Settings::level(level).policy()
     }
 
-    /// What to call it.
-    pub fn name(&self) -> Preset {
-        match self.level {
-            _ if *self != Self::preset(self.level) => Preset::Custom,
-            Level::Strict => Preset::Strict,
-            Level::Balanced => Preset::Balanced,
-            Level::Free => Preset::Free,
+    /// What to call what agents of this role have. The level holds beside it, and can be another.
+    pub fn name(&self, role: AgentRole) -> Preset {
+        match Level::ALL.iter().find(|level| Self::preset(**level).roles.get(&role) == self.roles.get(&role)) {
+            Some(Level::Strict) => Preset::Strict,
+            Some(Level::Balanced) => Preset::Balanced,
+            Some(Level::Free) => Preset::Free,
+            None => Preset::Custom,
         }
     }
 
     fn change(&mut self, change: &PolicyChange) {
         let mut role = |role: &AgentRole, set: &dyn Fn(&mut RolePolicy)| self.roles.get_mut(role).into_iter().for_each(set);
         match change {
-            PolicyChange::Preset(to) => *self = Self::preset(to.preset),
+            PolicyChange::Preset(PolicyPreset { preset, role: None }) => *self = Self::preset(*preset),
+            PolicyChange::Preset(PolicyPreset { preset, role: Some(role) }) => self.roles.extend(Self::preset(*preset).roles.remove_entry(role)),
             PolicyChange::Capability(to) => role(&to.role, &|policy| _ = policy.capabilities.insert(to.capability, to.decision)),
             PolicyChange::Act(to) => role(&to.role, &|policy| _ = policy.acts.insert(to.act, to.decision)),
             PolicyChange::Control(to) => role(&to.role, &|policy| policy.control = to.control),
@@ -240,20 +243,24 @@ impl Policy {
 }
 
 impl PolicyChange {
+    /// The one role that it is about, if it is only about one.
+    const fn role(&self) -> Option<AgentRole> {
+        match self {
+            Self::Preset(to) => to.role,
+            Self::Capability(to) => Some(to.role),
+            Self::Act(to) => Some(to.role),
+            Self::Control(to) => Some(to.role),
+            Self::Reach(to) => Some(to.role),
+            Self::Script(_) | Self::Follow(_) => None,
+        }
+    }
     /// Whether it changes what agents of this role may do.
     fn is_about(&self, role: AgentRole) -> bool {
-        match self {
-            Self::Preset(_) => true,
-            Self::Capability(to) => to.role == role,
-            Self::Act(to) => to.role == role,
-            Self::Control(to) => to.role == role,
-            Self::Reach(to) => to.role == role,
-            Self::Script(_) | Self::Follow(_) => false,
-        }
+        self.role() == Some(role) || matches!(self, Self::Preset(PolicyPreset { role: None, .. }))
     }
 }
 
-/// Whether two changes set the same thing, so that the later one replaces the other.
+/// Whether `other` sets all that `one` does, so that it replaces it if it comes later.
 fn same_setting(one: &PolicyChange, other: &PolicyChange) -> bool {
     use PolicyChange::*;
     match (one, other) {
@@ -261,8 +268,7 @@ fn same_setting(one: &PolicyChange, other: &PolicyChange) -> bool {
         (Act(a), Act(b)) => (a.role, a.act) == (b.role, b.act),
         (Control(a), Control(b)) => a.role == b.role,
         (Reach(a), Reach(b)) => a.role == b.role,
-        // A preset sets everything.
-        (_, Preset(_)) => true,
+        (_, Preset(all)) => all.role.is_none() || all.role == one.role(),
         _ => false,
     }
 }
@@ -440,7 +446,7 @@ impl RoleRights {
     /// The same, once this preset is chosen where the level comes from. What a project set besides stays as it is.
     fn under(&self, level: Level) -> Option<Self> {
         let mut policy = Policy::preset(level);
-        if self.place_of(&PolicyChange::Preset(PolicyPreset { preset: level })) == Place::Default(Yes) {
+        if self.place_of(&PolicyChange::Preset(PolicyPreset { preset: level, role: None })) == Place::Default(Yes) {
             self.own.iter().flat_map(|own| &own.changes).for_each(|change| policy.change(change));
         }
         Some(Self { level, allows: policy.roles.remove(&self.role)?, ..self.clone() })
@@ -545,7 +551,7 @@ impl AgentRights {
         })
     }
     pub(crate) fn lifts_level(&self, needed: Level) -> Option<Vec<SettingRef>> {
-        self.lifts(self.bounds.level >= needed, |it| (it.level < needed).then_some(PolicyChange::Preset(PolicyPreset { preset: needed })))
+        self.lifts(self.bounds.level >= needed, |it| (it.level < needed).then_some(PolicyChange::Preset(PolicyPreset { preset: needed, role: None })))
     }
     /// To get that far, and to be where it is at all, which another preset can end.
     pub(crate) fn lifts_reach(&self, at: Reach) -> Option<Vec<SettingRef>> {

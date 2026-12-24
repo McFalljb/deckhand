@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_protocol::{
-    authority::{Plugins, row},
+    authority::{Is, Plugins, row},
     catalogue::{
         Arg, EVERYWHERE, Entry, Need, Offer, mistake, offer,
         tools::{DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
@@ -12,6 +12,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Then},
     r#gen::catalogue::{check, definition, of_tools, problems},
     plugin::PluginCapability,
+    settings::SettingName,
 };
 
 #[test]
@@ -59,11 +60,23 @@ fn a_mistake_in_an_entry_is_found() {
         ("a field that isn't there", (args(&|args| args[at("double")].into = "twice"), "`double` goes to `twice`, which the command doesn't have")),
         ("a needed one that may be left out", (args(&|args| args[at("tab")].need = Need::May("the one in front")), "`tab` can't be left out")),
         ("one that may be left out, and it doesn't say so", (args(&|args| args[at("button")].need = Need::Must), "`button` can be left out")),
+        ("words that the type hasn't", (args(&|args| args[at("button")].about = "`left`, `middle`, `right` or `thumb`"), "`button` can't be `thumb`, as it says")),
+        ("a word that it doesn't say", (args(&|args| args[at("button")].about = "`left` or `right`"), "`button` can be `middle`, and doesn't say so")),
         ("nothing about what happens without it", (args(&|args| args[at("button")].need = Need::May("")), "it has to say what it is and what happens without it")),
         ("one of the CLI's own names", (args(&|args| args[at("button")].name = "json"), "the CLI has that name for itself")),
         ("the same name twice", (args(&|args| args[at("button")].name = "tab"), "it is there twice")),
     ] {
         assert!(found.0.iter().any(|problem| problem.contains(found.1)), "{planted}: {:?}", found.0);
+    }
+}
+
+/// `setting.set` names the settings that the core lets agents set, and no other.
+#[test]
+fn the_settings_that_are_named_are_an_agents() {
+    let name = entry(SettingSet).args[0];
+    for setting in SettingName::ALL {
+        let guarded = matches!(Is::setting(*setting), Is::Setting { guarded: true, .. });
+        assert_eq!(name.about.contains(&format!("`{setting}`")), !guarded, "{setting}");
     }
 }
 

@@ -202,6 +202,11 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("set.kind=skip_permissions", "only the user sets it"),
     ("set.kind=use", "only the user sets it"),
     ("set.on", "only the user sets it"),
+    ("setting.name=keep_sessions", "only the user sets it"),
+    ("setting.name=tidy_projects", "only the user sets it"),
+    ("setting.name=atlas_notifications", "only the user sets it"),
+    ("setting.name=notifications", "only the user sets it"),
+    ("setting.name=close_confirm", "only the user sets it"),
     ("owner.kind=unknown", "nobody gives a note to nobody"),
 ];
 

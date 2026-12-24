@@ -200,6 +200,15 @@ fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
             Need::Must if !needed(arg) => found.push(format!("`{}` can be left out: say what happens then", arg.name)),
             _ => {}
         }
+        // (what agents read has to name the words that the type has, all of them and no others)
+        let words: BTreeSet<_> = types.words(arg, &at).into_iter().collect();
+        if !words.is_empty() && !matches!(arg.takes, Takes::Mark(_)) {
+            let named: BTreeSet<_> = arg.about.split('`').skip(1).step_by(2).map(String::from).collect();
+            // (or it speaks of another argument, or of what that one can be)
+            let of_args = |word: &String| entry.args.iter().any(|other| other.name == word || other.name != arg.name && other.about.contains(&format!("`{word}`")));
+            found.extend(words.difference(&named).map(|word| format!("`{}` can be `{word}`, and doesn't say so", arg.name)));
+            found.extend(named.difference(&words).filter(|word| !of_args(word)).map(|word| format!("`{}` can't be `{word}`, as it says", arg.name)));
+        }
         let type_names: BTreeSet<_> = at.iter().filter_map(|at| types.name(at.schema)).collect();
         for name in type_names {
             let idea = IDEAS.iter().find(|(idea, _)| *idea == name);

@@ -260,7 +260,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "forgets" => drop(go_on(cx, on::work(Looks(with.into())), "")?),
             "refuse" => return Err(Refusal::new(ErrorCode::NotNow, with)),
             "panic" => panic!("as the test wants"),
-            "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.split(';').any(|word| word.trim().strip_prefix(with).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))),
+            "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),
             "begin" => begin(cx, with, "")?,
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),

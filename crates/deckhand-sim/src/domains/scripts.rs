@@ -38,7 +38,7 @@ const SCRIPTS: &[&str] = &[
     "do (of q#; act a#); set k# 1",
     "act a#; do (of q#; act b#); set k# 1",
     "save /w/s#.md text; set k# 1",
-    "wait w#; act a#; set k# 1",
+    "wait w#; look w#z; act a#; set k# 1",
     "act a#; refuse no",
     "act a#; look l#; refuse no",
     "set j# 1; act a#; refuse no",
@@ -46,7 +46,7 @@ const SCRIPTS: &[&str] = &[
     "look l#; set k# 1 or set k# 2",
     "act a#; set k# 1 or set k# 2",
     "set j# 1; begin g#; act a#; set k# 1",
-    "do (wait w#; act a#); set k# 1",
+    "do (wait w#; look w#z; act a#); set k# 1",
 ];
 
 #[derive(Default)]
@@ -119,10 +119,10 @@ impl Scripts {
         run.does(|cx| probe::does(cx, &what));
         Some(())
     }
-    /// What some wait for by a word comes.
+    /// What some wait for by a word comes. (With a `z`: `w1` stands in `w12`, too.)
     fn word(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("wait") && !run.book[**n].is_over()))?.0;
-        run.does(|cx| probe::does(cx, &format!("end act a{n}")));
+        run.does(|cx| probe::does(cx, &format!("end look w{n}z")));
         Some(())
     }
 }

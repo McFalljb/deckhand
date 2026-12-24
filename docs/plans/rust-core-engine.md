@@ -12,7 +12,7 @@ What a lane does, in ten lines:
 5. **`run` changes the model and answers.** It may refuse anywhere: the engine takes back what it did. What the user is told, but for `Refusal`s, is `Words` as soon as a path can be in it.
 6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`. What your job made is there even if your step never hears of it (its thing went, the core was killed): find it again by its id or its place.
 7. **What nobody asked for:** `cx.begin(on::…, step)`, from `hear` or `due`. Its step is `Unasked`: `still` says whether it is wanted when it gets its place. For what somebody takes back, that has to be no. When you want to be woken, `next` says so, worked out from the state.
-8. **Others:** call the domains on your line; tell the ones above with `cx.tell(News::…)`; hear in `hear`, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
+8. **Others:** call the domains on your line, and only those (a check looks: section 3); tell the ones above with `cx.tell(News::…)`; hear in `hear`, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
 9. **A view** is a function of `See`. A path is a `Place`, and only `See` turns one into something that can be sent. Where others make the view and you know a part of it, you have an `in_<view>` that fills in yours.
 10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder.
 
@@ -139,6 +139,16 @@ The list, and the four rules for two that seem to need each other, are in plan �
 - **A proposal is a stored command.** `proposal.approve` waits with `on::command(…)`: the engine does it as the caller's own, just as if they had sent it now, by their rights, for what it is about now, and with a question if something would be lost. So `ledger` names none of those whose changes are proposed.
 - **A grant answers in one way:** as a fact in the target. Every command that a grant can cover is about `Is::LibraryItem { granted }` and stands in a domain above `ledger`. Its `about` asks `ledger` whether a grant covers this agent, this act and this item. `decide` can turn an *ask* into a yes with it, and never a *refuse*. A standing approval decides nothing: agents are told it.
 - **Another machine's things.** This side's gate decides about a command that names them, by this side's rights. Only then does `machines` pass it on, and no domain here sees it. A few are done here all the same, because they are about what is shown here: selecting a project, showing a session, copying a selection, a click on a link in a terminal; or because they go from this machine to the other, like a copy of a conversation (`stays_here` in `tables.rs`). They alone may name things of two machines.
+
+**Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
+
+1. **Name a domain only if it is on your line:** `crate::docs`, `cx.model.docs`, `News::Docs`. One that comes before you in `domains!` you can add to your line, and a review sees it. One that comes after you can't be added: the four rules of plan §3.1 say what to do instead.
+2. **Your line has what you use, and no more.** While your domain has a `stubs!` it can name what is still to be built. When your last command is built, take off what you don't use. If another lane still builds a part, leave an empty `stubs! {}`.
+3. **Parts are private:** `mod text;`, never `pub mod`. What others use stands in your `mod.rs`, or is named there: `pub use text::Text`. A method that a part gives to a type of `mod.rs` is `pub(super)`.
+4. **Nobody passes on what is another domain's,** with `pub use` or `pub type`. Whoever needs it takes it from there.
+5. **A handler, and its stub, is in the folder of the domain** that has the command in `commands!`.
+6. **Of `deckhand-files` only data, and what works on nothing but what it is given.** `PURE` in the script lists it; add what else is like that. For the rest a `Work` asks its `Outside`.
+7. **Tests may name anybody.** What is under `#[cfg(test)]` isn't looked at, and doesn't count as a use.
 
 ## 4. What lasts
 All `Kept` tables are in one SQLite file, a row of JSON for each row. A unit is one transaction. **If that fails** (a full disk), it depends on what the unit was:

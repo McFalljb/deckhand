@@ -254,7 +254,9 @@ args! {
     pub struct LibraryToolActivate { choices: NonEmpty<PlacedChoice> }
     pub struct LibraryToolPolicy { managed_only: Inherited, place: Place }
     pub struct LibraryPromptCreate { harness: HarnessId, name: Line, scope: ProfileScope ; from: Line }
-    pub struct LibraryTemplateSave { name: Line, harness: HarnessId ; template: TemplateId, model: Line, choices: Vec<ToolChoice>, created_from: ProjectId, sync: bool }
+    /// Whatever follows it keeps what it has, until `library.template_sync`: that writes into projects, and takes another
+    /// permission.
+    pub struct LibraryTemplateSave { name: Line, harness: HarnessId ; template: TemplateId, model: Line, choices: Vec<ToolChoice>, created_from: ProjectId }
     /// `pinned`: the place keeps what the template is now. If not, it follows every later edit of it.
     pub struct LibraryTemplateApply { template: TemplateId, place: TemplatePlace, pinned: bool ; preview: bool }
     pub struct LibraryTemplateSync { template: TemplateId ; preview: bool }
@@ -313,7 +315,7 @@ wire! {
     pub struct ToolElsewhere { tool: Line, place: ToolPlace, on: bool, why: ToolRule ; reason: Line }
     pub struct PromptReply { path: HostPath, change: ChangeId }
     /// `links`: the places that follow it, or the one it is used in.
-    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, synced: ChangeId, links: Vec<TemplateLink> }
+    pub struct TemplateReply { template: TemplateId, rev: u32 ; change: ChangeId, links: Vec<TemplateLink> }
     /// `rev` counts up with every edit. `model`: the harness's own without one.
     pub struct TemplateRow { template: TemplateId, rev: u32, name: Line, harness: HarnessId, choices: Vec<ToolChoice> ; model: Line }
     /// A place that follows a template. `pinned_rev`: it keeps that revision. Without it, later edits reach it.

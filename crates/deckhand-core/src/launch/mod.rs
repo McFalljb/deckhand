@@ -57,7 +57,7 @@ pub struct Start {
     pub how: How,
     /// The holder that it was sent to.
     holder: Instance,
-    /// The agent that it is, if it is one: what it may is worked out from this, anew each time.
+    /// The agent that it is, if it is one: `policy` is asked for what that may, anew each time.
     agent: Option<AgentId>,
     /// Its token, by what names that.
     token: Option<Sha256>,
@@ -154,8 +154,8 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
     let (users, child) = (users(cx)?, cx.new_child());
     let (mut own, mut agent, mut token) = (BTreeMap::new(), None, None);
     if let Some(Speaks { speaker, tab, session }) = speaks {
-        let (caller, gets) = speaks_as(cx.model, speaker)?;
-        let secret = tokens::give(cx, Token { caller, gets, tab, session, good: Good::Inside(vec![]) });
+        let caller = speaks_as(cx.model, speaker)?;
+        let secret = tokens::give(cx, Token { caller, gets: Gets::Nothing, tab, session, good: Good::Inside(vec![]) });
         if let Speaker::Agent(it) = speaker {
             agent = Some(it);
         }
@@ -184,14 +184,14 @@ pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
     spec.launch(&*users(cx)?, BTreeMap::new(), Role::Stdio, String::new()).map(Look)
 }
 
-/// Who it is when it asks for something, and what it is given for that now.
-fn speaks_as(model: &Model, speaker: Speaker) -> Result<(Caller, Gets), Refusal> {
+/// Who it is when it asks for something. An agent that may nothing now is nobody.
+fn speaks_as(model: &Model, speaker: Speaker) -> Result<Caller, Refusal> {
     match speaker {
-        Speaker::Script => Ok((Caller::Script {}, Gets::Nothing)),
+        Speaker::Script => Ok(Caller::Script {}),
         Speaker::Agent(agent) => {
             let none = || Refusal::new(ErrorCode::GivenLess, "Whoever starts this agent may not start one there any more.");
             let rights = policy::rights_of(model, &agent).ok_or_else(none)?;
-            Ok((Caller::Agent { agent, role: rights.role }, Gets::Rights(Box::new(rights))))
+            Ok(Caller::Agent { agent, role: rights.role })
         }
     }
 }
@@ -268,12 +268,12 @@ fn goes_on(cx: &mut Cx<'_>, child: ChildKey, how: How) -> Start {
     start.how = how;
     start.clone()
 }
-/// Its token is good from now on: for this program, and for what it may at this moment.
+/// Its token is good from now on, for this program: if its agent may still do anything.
 fn runs(cx: &mut Cx<'_>, child: ChildKey, program: ProcessId) {
     let Start { owner, agent, token, .. } = goes_on(cx, child, How::Runs(program));
     if let Some(token) = token {
         match speaks_as(cx.model, agent.map_or(Speaker::Script, Speaker::Agent)) {
-            Ok((_, gets)) => tokens::bind(cx, &token, program, gets),
+            Ok(_) => tokens::bind(cx, &token, program),
             // (it runs, and may nothing)
             Err(_) => tokens::take_back(cx, &token),
         }

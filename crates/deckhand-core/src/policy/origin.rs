@@ -1,0 +1,65 @@
+//! Where an agent's rights come from: whoever started it, and what they gave it.
+
+use deckhand_protocol::{
+    agent::Confinement,
+    caller::AgentRole,
+    id::{AgentId, ProjectId},
+    policy::{AgentRights, Bounds, Policies, Reach, Starting},
+};
+use serde::{Deserialize, Serialize};
+
+/// What it takes to work out an agent's rights again, whatever the user has set by then. (Whoever adds a limit here sees to it
+/// that an older Deckhand can't read a row that has one: then its agent may nothing there, instead of too much.)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub by: StartedBy,
+    /// Where it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    pub confinement: Confinement,
+    /// It has one.
+    pub shell: bool,
+    /// It has ended, and somebody that it started is still there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) ended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum StartedBy {
+    /// The user, or Deckhand itself. It has what is set for its role.
+    User { role: AgentRole },
+    /// Another agent, and it never has more than that one. The rest is as in `Starting`.
+    Agent {
+        agent: AgentId,
+        place: Reach,
+        beside: bool,
+        for_job: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<Box<Bounds>>,
+    },
+    /// It runs on another machine and asks for something here. `rights`: what it has there.
+    Elsewhere { rights: Box<AgentRights> },
+}
+
+impl Origin {
+    pub fn new(by: StartedBy, project: Option<ProjectId>, confinement: Confinement, shell: bool) -> Self {
+        Self { by, project, confinement, shell, ended: false }
+    }
+    pub(super) fn parent(&self) -> Option<&AgentId> {
+        if let StartedBy::Agent { agent, .. } = &self.by { Some(agent) } else { None }
+    }
+    /// `parent`: what whoever started it has. `None`: it may nothing.
+    pub(super) fn rights(&self, parent: Option<&AgentRights>, set: &Policies) -> Option<AgentRights> {
+        let (project, confinement, shell) = (self.project.as_ref(), self.confinement, self.shell);
+        match &self.by {
+            StartedBy::User { role } => set.rights(project, *role, confinement, shell),
+            StartedBy::Agent { place, beside, for_job, asked, .. } => {
+                let asked = asked.as_deref();
+                parent?.child(&Starting { place: *place, beside: *beside, for_job: *for_job, policies: set, project, confinement, shell, asked })
+            }
+            StartedBy::Elsewhere { rights } => rights.visiting(set),
+        }
+    }
+}

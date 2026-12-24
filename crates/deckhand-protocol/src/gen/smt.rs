@@ -295,11 +295,23 @@ fn safety_dial() -> String {
         .iter()
         .map(|level| {
             let policy = Policy::preset(*level);
-            let change = PolicyChange::Preset(PolicyPreset { preset: *level });
+            let change = PolicyChange::Preset(PolicyPreset { preset: *level, role: None });
             let roles: BTreeMap<_, _> = AgentRole::ALL.iter().map(|role| (*role, json!(policy.roles[role]))).collect();
             (json!(level).as_str().expect("a word").into(), json!({ "change": change, "roles": roles, "scripts": policy.scripts }))
         })
         .collect();
+    // A preset for one role, or for all of them, over another: which one each role has then, and the scripts, and the level.
+    let one_after_another = Level::ALL.iter().flat_map(|before| {
+        let to = Level::ALL.iter().flat_map(|preset| [None].into_iter().chain(AgentRole::ALL.iter().map(|role| Some(*role))).map(move |role| PolicyPreset { preset: *preset, role }));
+        to.map(move |to| {
+            let mut policies = Policies::new(Policy::preset(*before));
+            policies.change(None, PolicyChange::Preset(to.clone())).expect("it can be chosen");
+            let now = policies.everywhere;
+            let scripts = Level::ALL.iter().find(|level| Policy::preset(**level).scripts == now.scripts);
+            let roles: BTreeMap<_, _> = AgentRole::ALL.iter().map(|role| (*role, now.name(*role))).collect();
+            json!({ "before": before, "chosen": to, "roles": roles, "scripts": scripts, "level": now.level }).to_string()
+        })
+    });
     let every =
         Level::ALL.iter().flat_map(|level| Level::ALL.iter().flat_map(move |mods| Level::ALL.iter().flat_map(move |memory| Level::ALL.iter().map(move |skills| (*level, *mods, *memory, *skills)))));
     let mut choices = Choices(11);
@@ -315,5 +327,5 @@ fn safety_dial() -> String {
     });
     let mut scales = scales();
     scales["mode"] = json!(v1::Mode::ALL);
-    lines(json!({ "scales": scales, "presets": presets }), &[("examples", examples.collect())])
+    lines(json!({ "scales": scales, "presets": presets }), &[("chosen", one_after_another.collect()), ("examples", examples.collect())])
 }

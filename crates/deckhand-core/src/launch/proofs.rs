@@ -9,13 +9,12 @@ use deckhand_holder_wire::{
     record::{Program, Step as At},
 };
 use deckhand_protocol::{
-    agent::Confinement,
     caller::{AgentRole, Caller, Placement},
     command::desk::Done,
     error::{ErrorCode, Refusal},
     hello::{Client, ProgramHello},
     id::{AgentId, SandboxId, SessionId, TabId},
-    policy::{AgentRights, Level, Policies, Policy},
+    policy::Level,
     text::Secret,
 };
 
@@ -25,7 +24,7 @@ use crate::{
         Outcome, Step, Unasked,
         io::Peer,
         on,
-        testing::{Desk, Ends, program},
+        testing::{self, Desk, Ends, program},
     },
     model::place::Place,
     policy,
@@ -33,24 +32,22 @@ use crate::{
 
 const AGENT: u64 = 7;
 
-fn rights(level: Level) -> AgentRights {
-    Policies::new(Policy::preset(level)).rights(None, AgentRole::TabAgent, Confinement::None, true).unwrap()
-}
-fn may(desk: &mut Desk, rights: Option<AgentRights>) {
-    desk.does(|cx| policy::put(cx.model, AgentId::here(AGENT), rights));
+/// Whether the agent may anything from now on.
+fn may(desk: &mut Desk, anything: bool) {
+    desk.does(|cx| if anything { testing::may(cx, AGENT, Level::Balanced, None) } else { policy::ends(cx, &AgentId::here(AGENT)) });
 }
 /// A core with a link to its holder, an agent that may be started, and a user with a shell.
 fn desk() -> Desk {
     let mut desk = Desk::new();
     desk.attaches();
     knows(&mut desk);
+    may(&mut desk, true);
     desk
 }
-/// What `harness` and `policy` tell a new core.
+/// What `harness` tells a new core.
 fn knows(desk: &mut Desk) {
     let users = [("HOME", "/home/ada"), ("PATH", "/home/ada/bin:/bin"), ("EDITOR", "vi"), ("API_KEY", "the user's secret")];
     desk.does(|cx| users_environment(cx, users.map(|(name, is)| (name.into(), is.into())).into()));
-    may(desk, Some(rights(Level::Balanced)));
 }
 fn spec() -> Spec {
     let place = |path: &str| Place::new(path).unwrap();
@@ -230,9 +227,9 @@ fn what_cant_be_started_is_refused_and_nothing_is_begun() {
         why.code()
     };
     assert_eq!(refused(LaunchPlan { placement: Placement::Sandbox(SandboxId::new(1u64)), ..plan(agent) }, &mut desk), ErrorCode::NoSandbox);
-    may(&mut desk, None);
+    may(&mut desk, false);
     assert_eq!(refused(plan(agent), &mut desk), ErrorCode::GivenLess, "nobody may start it any more");
-    may(&mut desk, Some(rights(Level::Free)));
+    may(&mut desk, true);
     let with = |env: Env| LaunchPlan { spec: Spec { env, ..spec() }, ..plan(agent) };
     for name in ["", "A=B", "=A"] {
         assert_eq!(refused(with(Env { is_for: For::User, sets: [(name.to_string(), Some("1".to_string()))].into() }), &mut desk), ErrorCode::BadArguments, "{name:?}");
@@ -258,21 +255,18 @@ fn nothing_starts_in_the_unit_of_something_that_has_happened() {
     assert_eq!((left(&desk), desk.there.0.borrow().holder.unread()), ((0, 0), 0));
 }
 
-/// While a start is on its way, what the agent may can change, or be over. It gets what holds when it runs.
+/// While a start is on its way, its agent can lose all that it may. Its program runs then, and may nothing.
 #[test]
-fn a_token_is_good_for_what_the_agent_may_when_it_runs() {
-    let (agent, less) = (Speaker::Agent(AgentId::here(AGENT)), rights(Level::Strict));
-    for now in [Some(less.clone()), None] {
+fn a_token_is_good_only_if_its_agent_may_anything_when_it_runs() {
+    for anything in [true, false] {
         let mut desk = desk();
-        let child = begins(&mut desk, 1, plan(agent)).unwrap();
-        may(&mut desk, now.clone());
+        let child = begins(&mut desk, 1, plan(Speaker::Agent(AgentId::here(AGENT)))).unwrap();
+        may(&mut desk, anything);
         desk.holder(|holder| holder.reads_all());
         desk.holder(|holder| vec![holder.starts(child)]);
         let (token, ran) = last(&desk);
         let pid = is_there(&desk, ran.pid);
-        let gets = tokens::get(desk.model(), &tokens::hash(&token)).map(|token| token.gets.clone());
-        assert_eq!(gets, now.clone().map(|less| Gets::Rights(Box::new(less))));
-        assert_eq!(gets_in(&mut desk, &token, &[pid]).is_ok(), now.is_some());
+        assert_eq!((gets_in(&mut desk, &token, &[pid]).is_ok(), left(&desk)), (anything, (1, usize::from(anything))));
         assert_eq!(heard(&mut desk), [says(child, "runs 1000")], "it runs all the same");
     }
 }

@@ -19,7 +19,7 @@ use super::{
     Cx, Own,
     io::{Peer, ProcessId},
 };
-use crate::model::Model;
+use crate::{model::Model, policy};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Token {
@@ -33,17 +33,13 @@ pub struct Token {
     pub session: Option<SessionId>,
     pub good: Good,
 }
-/// What somebody was given with it.
+/// What somebody was given with it. An agent's rights aren't here: `policy` knows them, and they change while it runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Gets {
     /// What the table of authority says of such a caller.
     Nothing,
-    Rights(Box<AgentRights>),
     /// Of the package with this hash, and of no other version.
-    Plugin {
-        package: Sha256,
-        may: Vec<PluginCapability>,
-    },
+    Plugin { package: Sha256, may: Vec<PluginCapability> },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Good {
@@ -73,24 +69,15 @@ pub fn give(cx: &mut Cx<'_>, token: Token) -> Secret {
     cx.model.engine.tokens.insert(hash(&secret), token);
     secret
 }
-/// This program runs with the token that was made for it, and that is what it may now. An agent with two programs has a token
-/// for each: so no program gets what was made for another one.
-pub fn bind(cx: &mut Cx<'_>, token: &Sha256, program: ProcessId, gets: Gets) {
-    let Some(token) = cx.model.engine.tokens.change(token) else { return };
-    token.gets = gets;
-    if let Some(programs) = token.good.programs()
+/// This program runs with the token that was made for it. An agent with two programs has a token for each: so no program gets
+/// what was made for another one.
+pub fn bind(cx: &mut Cx<'_>, token: &Sha256, program: ProcessId) {
+    if let Some(token) = cx.model.engine.tokens.change(token)
+        && let Some(programs) = token.good.programs()
         && !programs.contains(&program)
     {
         programs.push(program);
     }
-}
-/// What an agent may do from now on.
-pub fn change_rights(cx: &mut Cx<'_>, agent: &AgentId, rights: &AgentRights) {
-    cx.model.engine.tokens.change_each(|_, token| {
-        if matches!(&token.caller, Caller::Agent { agent: of, .. } if of == agent) {
-            token.gets = Gets::Rights(Box::new(rights.clone()));
-        }
-    });
 }
 /// They are over, and so are their links.
 pub fn revoke(cx: &mut Cx<'_>, whose: impl Fn(&Caller) -> bool) {
@@ -139,14 +126,11 @@ impl Own {
     }
 }
 
-/// What callers were given, for `decide`.
+/// What callers may, for `decide`.
 pub(crate) struct Given<'a>(pub &'a Model);
 impl Holds for Given<'_> {
     fn agent(&self, agent: &AgentId) -> Option<&AgentRights> {
-        self.0.engine.tokens.iter().find_map(|(_, token)| match (&token.caller, &token.gets) {
-            (Caller::Agent { agent: of, .. }, Gets::Rights(rights)) if of == agent => Some(&**rights),
-            _ => None,
-        })
+        policy::rights_of(self.0, agent)
     }
     fn everywhere(&self) -> &Policy {
         self.0.policy.everywhere()

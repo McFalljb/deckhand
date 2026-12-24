@@ -1,5 +1,13 @@
 //! Who is there.
 
+use deckhand_protocol::{
+    caller::AgentRole,
+    command::desk::PolicySet,
+    id::ProjectId,
+    policy::{Control, PolicyChange, PolicyControl},
+    which,
+};
+
 use super::*;
 
 #[test]
@@ -158,7 +166,7 @@ fn a_token_ends_with_its_program_and_so_does_its_link() {
     assert!(opens(&mut desk, &of_running, &[7]).is_err(), "for nobody yet");
     desk.there.0.borrow_mut().runs.insert(program(7));
     for token in [&of_running, &of_inside] {
-        desk.does(|cx| tokens::bind(cx, &tokens::hash(token), program(7), tokens::Gets::Nothing));
+        desk.does(|cx| tokens::bind(cx, &tokens::hash(token), program(7)));
     }
     assert!(opens(&mut desk, &of_running, &[30]).is_ok() && opens(&mut desk, &of_inside, &[30]).is_err() && opens(&mut desk, &of_inside, &[31, 7, 1]).is_ok());
 
@@ -184,9 +192,8 @@ fn a_change_of_rights_counts_at_once() {
     let mut desk = Desk::new();
     let mut agent = desk.agent(1, Level::Free);
     desk.runs(&mut agent, "look x; set a 1");
-    let none = deckhand_protocol::policy::Policies::new(deckhand_protocol::policy::Policy::preset(Level::Free));
-    let less = none.rights(None, deckhand_protocol::caller::AgentRole::TabAgent, deckhand_protocol::agent::Confinement::None, true).unwrap();
-    desk.does(|cx| tokens::change_rights(cx, &"agt_1".parse().unwrap(), &less));
+    let less = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::OwnWork });
+    desk.does(|cx| drop(PolicySet { change: less, place: which::Place::Project(ProjectId::here(1)) }.run(cx).unwrap()));
     desk.works("x");
     assert_eq!((desk.heard(&mut agent), row(&desk, "a")), (vec![Pending, finished(Refused(ErrorCode::NotPermitted))], None));
 }

@@ -608,7 +608,11 @@ declare module "deckhand" {
    * The project follows what holds everywhere again.
    */
   export type PolicyFollow = Record<symbol, never>;
-  export type PolicyPreset = { preset: Level, };
+  /**
+   * Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The
+   * level is one for the place, and stays. Without it: every role, the scripts and the level.
+   */
+  export type PolicyPreset = { preset: Level, role?: AgentRole, };
   export type PolicyReach = { role: AgentRole, reach: Reach, };
   /**
    * Scripts belong to no project.
@@ -616,19 +620,21 @@ declare module "deckhand" {
   export type PolicyScript = { act: Act, decision: Decision, };
   export type PolicySet = { change: PolicyChange, place: Place, };
   /**
-   * `name`: what to call `set.everywhere`.
+   * What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,
+   * and can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until
+   * they choose anew there, every agent asks before everything. `set`: each single choice.
    */
-  export type PolicyView = { name: Preset, set: Policies, within: Array<PolicyWithin>, };
+  export type PolicyView = { level: Level, names: { [key in AgentRole]?: Preset }, within: Array<PolicyWithin>, unread: Array<Place>, set?: OnlyHere<Policies>, };
   /**
    * What it comes to in a project that chose otherwise.
    */
-  export type PolicyWithin = { project: ProjectId, name: Preset, policy: Policy, };
+  export type PolicyWithin = { project: ProjectId, level: Level, names: { [key in AgentRole]?: Preset }, policy?: OnlyHere<Policy>, };
   /**
    * What is there now, for a caller that saw something older.
    */
   export type PresentDetail = { text: Text, };
   /**
-   * The name of a policy as it is now. `Custom` is what a level is called once something was changed.
+   * What to call what a role has now: `Custom`, once something of it was changed.
    */
   export type Preset = "strict" | "balanced" | "free" | "custom";
   export type ProjectId = `prj_${number}` | `prj_${number}@${string}`;

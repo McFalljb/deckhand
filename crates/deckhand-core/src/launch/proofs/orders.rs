@@ -144,8 +144,8 @@ impl Seen {
             }
             TimeGoes => desk.later(WAIT),
             Rights => {
-                let now = policy::rights_of(desk.model(), &AgentId::here(AGENT));
-                may(desk, if now.is_some() { None } else { Some(rights(Level::Balanced)) });
+                let nothing = policy::rights_of(desk.model(), &AgentId::here(AGENT)).is_none();
+                may(desk, nothing);
             }
             Reads | TurnsAway | LinkGoes(_) | LinkComes => return false,
         }
@@ -220,7 +220,7 @@ impl Seen {
         let holder = &world.holder;
         let starts = model.launch.starts.iter().map(|(child, start)| {
             let token = start.token.as_ref().and_then(|token| tokens::get(model, token));
-            format!("{child:?} {start:?} {:?}\n", token.map(|token| (&token.good, token.gets != Gets::Nothing)))
+            format!("{child:?} {start:?} {:?}\n", token.map(|token| &token.good))
         });
         let mut state = format!("{:?} {:?} {}\n", [self.of_tab(1), self.of_tab(2)], policy::rights_of(model, &AgentId::here(AGENT)).is_some(), self.desk.owes_nothing());
         state += &starts.collect::<String>();

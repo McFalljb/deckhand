@@ -9,7 +9,8 @@
 //! an example of every table's rows, which a test reads; lines are added there, and never changed.
 //!
 //! **A row that this core can't read stays in the store as it is.** Its table names it (`unread`), and nothing is written
-//! over it. Whoever finds no row where one is `unread` allows less for it, never more.
+//! over it, unless the user decides anew about what it was for (`let_go_of`). Whoever finds no row where one is `unread`
+//! allows less for it, never more.
 
 use std::{
     cell::Cell,
@@ -153,8 +154,10 @@ pub struct Kept<K, V> {
     name: &'static str,
     rows: Rows<K, V>,
     unread: BTreeSet<String>,
-    /// The rows that the store has otherwise, because it couldn't be written.
-    owed: BTreeSet<K>,
+    /// Of `unread`, since the last `settle`: their rows go.
+    let_go: BTreeSet<String>,
+    /// The keys whose rows the store has otherwise, because it couldn't be written.
+    owed: BTreeSet<String>,
 }
 /// A table that ends with this run of the core.
 pub struct Live<K, V>(Rows<K, V>);
@@ -169,13 +172,26 @@ pub struct Loose<K, V> {
 
 impl<K, V> Kept<K, V> {
     pub fn named(name: &'static str) -> Self {
-        Self { name, rows: Rows::default(), unread: BTreeSet::new(), owed: BTreeSet::new() }
+        Self { name, rows: Rows::default(), unread: BTreeSet::new(), let_go: BTreeSet::new(), owed: BTreeSet::new() }
     }
 }
 impl<K: DeserializeOwned, V> Kept<K, V> {
     /// The keys of the rows that this core can't read. (One whose key it can't read either has none to tell.)
     pub fn unread(&self) -> impl Iterator<Item = K> {
+        self.rows.seen.set(true);
         self.unread.iter().filter_map(|key| serde_json::from_str(key).ok())
+    }
+    /// Whether there is a row whose very key this core can't read, so nobody can say what it is about.
+    pub fn has_unread_key(&self) -> bool {
+        self.rows.seen.set(true);
+        self.unread.iter().any(|key| serde_json::from_str::<K>(key).is_err())
+    }
+    /// Takes rows that this core can't read out of the store: the user has decided anew about what they were for. `which`: by
+    /// their key, if it can be read.
+    pub fn let_go_of(&mut self, which: impl Fn(Option<&K>) -> bool) {
+        let gone: Vec<_> = self.unread.extract_if(.., |key| which(serde_json::from_str(key).ok().as_ref())).collect();
+        self.rows.generation += u64::from(!gone.is_empty());
+        self.let_go.extend(gone);
     }
 }
 impl<K, V> Default for Loose<K, V> {
@@ -252,15 +268,6 @@ macro_rules! the_same_for_both {
         fn take_seen(&self) -> bool {
             self.$rows.seen.replace(false)
         }
-        fn touched(&self) -> bool {
-            !self.$rows.before.is_empty()
-        }
-        fn settle(&mut self) {
-            self.$rows.before.clear();
-        }
-        fn undo(&mut self) {
-            self.$rows.undo();
-        }
     };
 }
 
@@ -273,7 +280,20 @@ impl<K: Ord + Clone + Serialize + DeserializeOwned, V: Clone + PartialEq + Seria
     fn kept(&self) -> Option<&'static str> {
         Some(self.name)
     }
+    fn touched(&self) -> bool {
+        !self.rows.before.is_empty() || !self.let_go.is_empty()
+    }
+    fn settle(&mut self) {
+        self.rows.before.clear();
+        self.let_go.clear();
+    }
+    fn undo(&mut self) {
+        self.rows.undo();
+        self.unread.append(&mut self.let_go);
+    }
     fn changes(&self, to: &mut Vec<Change>) -> Result<(), Refusal> {
+        // (first: another row can take the place of one)
+        to.extend(self.let_go.iter().map(|key| Change { table: self.name, key: key.clone(), row: None }));
         for (key, before) in &self.rows.before {
             let now = self.rows.rows.get(key);
             if now == before.as_ref() {
@@ -288,10 +308,12 @@ impl<K: Ord + Clone + Serialize + DeserializeOwned, V: Clone + PartialEq + Seria
         Ok(())
     }
     fn owe(&mut self) {
-        self.owed.extend(std::mem::take(&mut self.rows.before).into_keys());
+        self.owed.extend(std::mem::take(&mut self.rows.before).keys().map(json));
+        self.owed.append(&mut self.let_go);
     }
     fn owed(&self, to: &mut Vec<Change>) {
-        to.extend(self.owed.iter().map(|key| Change { table: self.name, key: json(key), row: self.rows.rows.get(key).map(json) }));
+        let row = |key: &String| self.rows.rows.get(&serde_json::from_str(key).ok()?).map(json);
+        to.extend(self.owed.iter().map(|key| Change { table: self.name, key: key.clone(), row: row(key) }));
     }
     fn paid(&mut self) {
         self.owed.clear();
@@ -306,6 +328,15 @@ impl<K: Ord + Clone + Serialize + DeserializeOwned, V: Clone + PartialEq + Seria
 }
 impl<K: Ord + Clone, V: Clone + PartialEq> Table for Live<K, V> {
     the_same_for_both!(self.0);
+    fn touched(&self) -> bool {
+        !self.0.before.is_empty()
+    }
+    fn settle(&mut self) {
+        self.0.before.clear();
+    }
+    fn undo(&mut self) {
+        self.0.undo();
+    }
 }
 
 /// A domain's part of the model: its tables.

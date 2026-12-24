@@ -1424,7 +1424,6 @@ fn nobody_hears_of_themselves() {
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Rights(Box::new(rights(Level::Free, Some(Reach::AllLocal)))), ..script(1, 1) };
     // (the agent has two clients: its CLI is another one than its integration)
     let mut all = [desk.window(), desk.program(agent.clone()), desk.program(agent), desk.program(script(2, 1)), desk.program(script(3, 2))];
-    let start = events_after(&mut desk, &mut all[0], None).1;
     all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
     let title = Line::new("site").unwrap();
     desk.does(|cx| {
@@ -1438,15 +1437,16 @@ fn nobody_hears_of_themselves() {
     }
     // By their number: 1 and 2 as above, then a command of the window, the agent, the script in tab 2 and the one in tab 3.
     for (n, want) in [vec![1, 2, 4, 5, 6], vec![1], vec![1], vec![1], vec![2, 3, 4, 5]].into_iter().enumerate() {
-        let live: Vec<_> = events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect();
-        let (later, _) = events_after(&mut desk, &mut all[n], Some(start));
-        assert_eq!((live, later), (want.clone(), want), "{n}");
+        let live = numbers(desk.hears(&mut all[n]));
+        desk.says(&all[n], &ClientMessage::EventsSubscribe(listens_since(&desk, 0)));
+        assert_eq!((live, numbers(desk.hears(&mut all[n]))), (want.clone(), want), "{n}");
     }
     // Nor of another session than the one that they asked for, or of another kind.
-    let only = |only, session| EventsSubscribe { only, session, since: Some(Count::new(start).unwrap()), ..listens() };
+    let all_there_are = listens_since(&desk, 0);
+    let only = |only, session| EventsSubscribe { only, session, ..all_there_are.clone() };
     for (asks, want) in [(only(None, Some(SessionId::here(2))), vec![1]), (only(Some(vec![deckhand_protocol::message::EventName::TabExited]), None), vec![2])] {
         desk.says(&all[0], &ClientMessage::EventsSubscribe(asks));
-        assert_eq!(events(desk.hears(&mut all[0])).iter().map(|event| event.seq.get() - start).collect::<Vec<_>>(), want);
+        assert_eq!(numbers(desk.hears(&mut all[0])), want);
     }
     // A tab whose dot moves is about that tab, too, and it and the end of a session are of a harness.
     let [pi, claude] = ["pi", "claude"].map(|id| Some(id.parse().unwrap()));
@@ -1457,19 +1457,31 @@ fn nobody_hears_of_themselves() {
         cx.happened(Happened::SessionClosed(SessionClosed { session, by, emptied: true, project: None, harness: claude.clone(), conversation: None }));
     });
     for (n, want) in [vec![7, 8], vec![8], vec![8], vec![8], vec![7]].into_iter().enumerate() {
-        assert_eq!(events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect::<Vec<_>>(), want, "{n}");
+        assert_eq!(numbers(desk.hears(&mut all[n])), want, "{n}");
     }
     for (harness, want) in [(pi, vec![7]), (claude, vec![8])] {
-        desk.says(&all[0], &ClientMessage::EventsSubscribe(EventsSubscribe { harness, since: Count::new(start), ..listens() }));
-        assert_eq!(events(desk.hears(&mut all[0])).iter().map(|event| event.seq.get() - start).collect::<Vec<_>>(), want);
+        desk.says(&all[0], &ClientMessage::EventsSubscribe(EventsSubscribe { harness, ..all_there_are.clone() }));
+        assert_eq!(numbers(desk.hears(&mut all[0])), want);
     }
-    // After a restart whoever asks hears that they missed some, though nothing has happened since.
+}
+/// Though nothing has happened since, or as much as before, and though the clock was set back.
+#[test]
+fn after_a_restart_whoever_listened_hears_that_they_missed_some() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
     desk.later(Duration::from_secs(1));
-    desk.restart(Ends::Killed);
-    desk.comes_back(&mut all[0]);
-    desk.says(&all[0], &ClientMessage::EventsSubscribe(EventsSubscribe { since: Some(Count::new(start + 8).unwrap()), ..listens() }));
-    let said = desk.hears(&mut all[0]);
-    assert!(matches!(&said[..], [CoreMessage::Missed(missed)] if missed.from.get() == start + 9), "{said:?}");
+    for happens in [0, 3] {
+        desk.does(|cx| (0..3).for_each(|_| cx.happened(Happened::Tick(Tick {}))));
+        let heard = listens_since(&desk, 3);
+        desk.there.0.borrow_mut().now -= 5;
+        desk.restart(Ends::Killed);
+        desk.comes_back(&mut window);
+        desk.does(|cx| (0..happens).for_each(|_| cx.happened(Happened::Tick(Tick {}))));
+        desk.says(&window, &ClientMessage::EventsSubscribe(heard.clone()));
+        let said = desk.hears(&mut window);
+        let [CoreMessage::Missed(missed), events @ ..] = &said[..] else { panic!("{said:?}") };
+        assert_eq!((Some(missed.since), Some(missed.to), events.len()), (heard.since, listens_since(&desk, 0).since, happens));
+    }
 }
 /// What a command names is known by its type. Else a text that looks like an id would be told, and the names in what goes
 /// through to an app.
@@ -1509,7 +1521,6 @@ fn a_command_is_about_what_was_there_when_it_came() {
     // (it is in no tab)
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Rights(Box::new(rights(Level::Free, Some(Reach::AllLocal)))), tab: None, session: None, good: tokens::Good::Anywhere };
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];
-    let start = events_after(&mut desk, &mut all[0], None).1;
     for client in &all {
         let session = (client.link == all[2].link).then_some(session);
         desk.says(client, &ClientMessage::EventsSubscribe(EventsSubscribe { session, ..listens() }));
@@ -1528,18 +1539,18 @@ fn a_command_is_about_what_was_there_when_it_came() {
     desk.does(|cx| [1, 2].map(changed).into_iter().for_each(|it| cx.happened(Happened::AgentChanged(it))));
     // By their number: the tab, the agent that is to stop, and what two agents do.
     for (n, want) in [(1, vec![2, 3, 4]), (2, vec![1]), (3, vec![1, 4])] {
-        let live: Vec<_> = events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect();
-        let since = EventsSubscribe { session: (n == 2).then_some(session), since: Count::new(start), ..listens() };
-        desk.says(&all[n], &ClientMessage::EventsSubscribe(since));
-        let later: Vec<_> = events(desk.hears(&mut all[n])).iter().map(|event| event.seq.get() - start).collect();
-        assert_eq!((live, later), (want.clone(), want), "{n}");
+        let live = numbers(desk.hears(&mut all[n]));
+        let again = EventsSubscribe { session: (n == 2).then_some(session), ..listens_since(&desk, 0) };
+        desk.says(&all[n], &ClientMessage::EventsSubscribe(again));
+        assert_eq!((live, numbers(desk.hears(&mut all[n]))), (want.clone(), want), "{n}");
     }
 }
-/// The numbers of the events after `since`, and the last one that there is.
-fn events_after(desk: &mut Desk, client: &mut Someone, since: Option<u64>) -> (Vec<u64>, u64) {
-    let from = since.unwrap_or_else(|| desk.core.run().get() * 1000);
-    desk.says(client, &ClientMessage::EventsSubscribe(EventsSubscribe { since: Count::new(from), ..listens() }));
-    (events(desk.hears(client)).iter().map(|event| event.seq.get() - from).collect(), from)
+fn numbers(said: Vec<CoreMessage>) -> Vec<u64> {
+    events(said).iter().map(|event| event.place.seq.get()).collect()
+}
+/// From after the event `seq` of this run on.
+fn listens_since(desk: &Desk, seq: u64) -> EventsSubscribe {
+    EventsSubscribe { since: Some(deckhand_protocol::message::EventPlace { epoch: desk.core.run(), seq: Count::new(seq).unwrap() }), ..listens() }
 }
 
 /// The change belongs to the undo group of the grant that answered for the user, and not of one that nobody needed.

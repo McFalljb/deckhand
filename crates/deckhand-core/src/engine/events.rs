@@ -8,7 +8,7 @@ use deckhand_protocol::{
     error::ErrorCode,
     id::{AgentId, HasIds, MachineId, ProjectId, SessionId, TabId},
     json::Typed,
-    message::{CommandEvent, Event, Final, Happened, Missed, WithRefusal, write},
+    message::{CommandEvent, Event, EventPlace, Final, Happened, Missed, WithRefusal, write},
     number::{Count, Serial},
     text::{HarnessId, Wall},
     version::OrNew,
@@ -27,7 +27,8 @@ use crate::{
 pub(super) struct Events {
     kept: VecDeque<Kept>,
     bytes: usize,
-    last: Count,
+    /// Of the last one.
+    last: EventPlace,
 }
 /// An event, for whoever asks for it now or later.
 pub(super) struct Kept {
@@ -56,15 +57,13 @@ pub(super) struct Named {
 }
 
 impl Events {
-    /// The numbers of a run are above all those of the runs before it, so each says of which one it is: a run's own number is
-    /// its beginning in milliseconds, or more, and there are never a thousand events in each of them.
     pub fn of(run: Serial) -> Self {
-        Self { kept: VecDeque::new(), bytes: 0, last: count(run.get() * 1000) }
+        Self { kept: VecDeque::new(), bytes: 0, last: EventPlace { epoch: run, seq: Count::default() } }
     }
     /// As a line for the log, too.
     pub fn add(&mut self, about: About, client: Option<u64>, at: Wall, what: Happened) -> (&Kept, Vec<u8>) {
-        self.last = count(self.last.get() + 1);
-        let event = Event { seq: self.last, at, what };
+        self.last.seq = count(self.last.seq.get() + 1);
+        let event = Event { place: self.last, at, what };
         let line = write(&event);
         self.bytes += line.len();
         self.kept.push_back(Kept { event, bytes: line.len(), client, about });
@@ -76,11 +75,14 @@ impl Events {
     pub fn check(&self) {
         assert!(self.kept.len() <= EVENTS_KEPT_MAX && self.bytes <= EVENTS_KEPT_BYTES_MAX, "too many events are kept");
     }
-    /// What somebody missed since that event, who may have heard it from another run of the core.
-    pub fn since(&self, since: Count) -> (Option<Missed>, impl Iterator<Item = &Kept>) {
-        let first = self.kept.front().map_or(self.last.get() + 1, |kept| kept.event.seq.get());
-        let missed = (since.get() + 1 < first).then(|| Missed { from: count(since.get() + 1), to: count(first - 1) });
-        (missed, self.kept.iter().filter(move |kept| kept.event.seq > since))
+    /// What there is since that event, and whether somebody who heard it last missed some. It can be one of another run, or
+    /// none that this run ever had: then they missed whatever isn't kept.
+    pub fn since(&self, since: EventPlace) -> (Option<Missed>, impl Iterator<Item = &Kept>) {
+        let ours = since.epoch == self.last.epoch && since.seq <= self.last.seq;
+        let gone = self.last.seq.get() - self.kept.len() as u64;
+        let after = if ours { since.seq.get() } else { 0 };
+        let missed = (!ours || after < gone).then(|| Missed { since, to: EventPlace { epoch: self.last.epoch, seq: count(gone) } });
+        (missed, self.kept.iter().filter(move |kept| kept.event.place.seq.get() > after))
     }
 }
 fn count(n: u64) -> Count {
@@ -234,18 +236,23 @@ pub(super) mod tests {
 
     #[test]
     pub fn whoever_missed_some_is_told_which() {
+        let place = |epoch: u32, seq| EventPlace { epoch: epoch.into(), seq: count(seq) };
         let mut events = Events::of(7.into());
-        let ask = |events: &Events, since: u64| {
-            let (missed, rest) = events.since(count(since));
-            (missed.map(|it| (it.from.get(), it.to.get())), rest.count())
+        let ask = |events: &Events, epoch, seq| {
+            let (missed, rest) = events.since(place(epoch, seq));
+            assert!(missed.as_ref().is_none_or(|it| it.since == place(epoch, seq)));
+            (missed.map(|it| it.to), rest.count())
         };
-        assert_eq!((ask(&events, 7_000), ask(&events, 6_004)), ((None, 0), (Some((6_005, 7_000)), 0)), "of the run before, and nothing has happened yet");
+        assert_eq!([ask(&events, 7, 0), ask(&events, 6, 0), ask(&events, 6, 4)], [(None, 0), (Some(place(7, 0)), 0), (Some(place(7, 0)), 0)]);
         for _ in 0..EVENTS_KEPT_MAX + 2 {
             events.add(About::default(), None, Wall::at(0), Happened::Tick(deckhand_protocol::message::Tick {}));
         }
-        let last = 7_000 + EVENTS_KEPT_MAX as u64 + 2;
-        assert_eq!([last, last - 1, 7_002].map(|since| ask(&events, since)), [(None, 0), (None, 1), (None, EVENTS_KEPT_MAX)]);
-        assert_eq!(ask(&events, 7_001), (Some((7_002, 7_002)), EVENTS_KEPT_MAX));
+        let last = EVENTS_KEPT_MAX as u64 + 2;
+        assert_eq!([last, last - 1, 2].map(|seq| ask(&events, 7, seq)), [(None, 0), (None, 1), (None, EVENTS_KEPT_MAX)]);
+        // One too old, one that this run never had, and those of a run before and after: its clock can be set back.
+        for (epoch, seq) in [(7, 1), (7, last + 1), (6, last), (6, last + 9), (8, last)] {
+            assert_eq!(ask(&events, epoch, seq), (Some(place(7, 2)), EVENTS_KEPT_MAX), "{epoch} {seq}");
+        }
     }
 
     #[test]

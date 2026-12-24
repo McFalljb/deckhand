@@ -315,6 +315,7 @@ A new protocol and state format, keeping v1's hard-won safety rules.
   - **A new epoch begins** when the store is opened after a reboot, when it is marked `restored`, and when old request ids are cleaned out. A client asks with the epoch it sent under: its request ids hold it. A missing id from an earlier epoch is `unknown`, never `not_run`, and a command that arrives with one is not started.
   Messages, fields and the order of commits are in `REPORT.md` on `rust/spike-u10` until W1-B has them in `schema/holder-v2.json` (U10).
 - **A small frozen core.** A running holder outlives app updates, so the frame's header, `HELLO`, `WELCOME`, `REFUSED` (a code beside its text) and `UPGRADE` (with the file's path) freeze at the first v2 release in `schema/holder-v2.json`. `HELLO` and `UPGRADE` name the oldest and the newest version the core speaks, so an upgrade to a holder it couldn't talk to is refused. Everything else is versioned and may only grow.
+- **There is one holder for a runtime folder because of its lock,** `<run>/v2/holder.lock`. The holder takes it before it has a socket and has it for its whole life, through every upgrade; a keeper that adopts has it then. The core does the same with `<data dir>/v2/core.lock`, first of all and before anything slow. One that finds another waits 3 s for it, which may just be ending, and then ends with **exit code 3: there is one already**. Whoever starts them can't see to that, because nobody knows whether a start that was asked for earlier still comes. So a launcher may start one twice; after a 3 it waits for the other one's answer and says which process it is.
 - **Live upgrades between v2 holders keep the proven sequence** (`src/holder/upgrade.odin`, `keeper.odin`): check the file, dry-run the new image, fork a keeper that holds the descriptors, `execve` in place, hand over, and serve only after `GO`. The pid stays, so sessions stay its children. Never downgrade.
   - Nobody reads the terminals during an upgrade, and macOS throws away the last output of a program that ends while nobody reads for about 0.6 s. With 200 children an upgrade takes about 0.1 s there (longest of 202: 0.16 s; one earlier run, unexplained: 0.59 s). Up to the 5 s that the holder may stand still, that output can be lost, as in v1.
   - **A program's file is never written over in place:** macOS then forgets the signature of the running one and refuses its next upgrade. Each version gets a folder of its own (W2-D, W4-H).
@@ -868,10 +869,14 @@ Memory tells the next agent **what happened here**: what was said, decided, trie
 
 | | v1 | v2 |
 |---|---|---|
-| Installed cores, with `current` and `previous` | `<data dir>/core/` | `<data dir>/v2/core/` |
+| Installed cores, with `current` and `previous` | `<data dir>/core/` | `<data dir>/v2/core/`, with a third link, `turned-away` |
+| Locks for "one of these runs" ([§3.4](#34-holder-v2)) | `<data dir>/core.lock`, `<data dir>/instance.lock` | `<data dir>/v2/core.lock`, `<run>/v2/holder.lock` |
 | Sockets, where `<run>` is v1's runtime folder | `<run>/core.sock`, `<run>/holder-*.sock` | the same names under `<run>/v2/`, checked against the socket path limit |
 | launchd label prefixes | `dev.deckhand.core.`, `dev.deckhand.hold.` | `dev.deckhand.v2.core.`, `dev.deckhand.v2.hold.` |
 | systemd user unit and scopes | `deckhand-core.service`, `deckhand-{core,holder}-<rand>.scope` | `deckhand-core-v2.service`, `deckhand-v2-{core,holder}-<rand>.scope` |
+
+- **`current` is the core that is started, always.** The unit, the launcher, the holder and the window look at nothing else. `previous` is the other one that is kept. *Use previous core* changes the two around, and notes in `turned-away` which version the user doesn't want: an install of that one, which the app does at every start, leaves `current` alone. Any other version that is installed becomes `current` and ends that.
+- **`<data dir>/v2` and `<data dir>/v2/core` have to be real folders of this user's.** A link there would lead an install, or the removal of old versions, into v1's. What is above them is the user's business.
 
 The code-signing identity stays `dev.deckhand.core` ([§3.1](#31-two-workspaces-15-crates)).
 

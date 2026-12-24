@@ -1745,7 +1745,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
 
     // One that is too large for the store is said once, and later only that it was done.
-    let asked = |id| Asked::new(id, agent.welcome.caller.clone(), None, a_script("x"));
+    let asked = |id| Asked::new(id, agent.welcome.caller.clone(), None, a_script("x"), UnitNo::default());
     let answer = |bytes: usize| Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"x".repeat(bytes)) });
     let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
     for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {

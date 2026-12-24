@@ -45,7 +45,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use command::{Handle, Outcome, Warning};
-pub use cx::{Cx, Step};
+pub use cx::{Cx, Step, UnitNo};
 pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
 pub(crate) use requests::{in_status, questions};
@@ -158,6 +158,8 @@ pub struct Core {
     shown: BTreeMap<LinkId, Shown>,
     events: Events,
     last_channel: Cell<u32>,
+    /// The last one that was done.
+    unit: UnitNo,
     /// The drive doesn't have all commits yet.
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
@@ -194,6 +196,7 @@ impl Core {
             shown: BTreeMap::new(),
             events: Events::of(0.into()),
             last_channel: Cell::new(0),
+            unit: UnitNo::default(),
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
@@ -356,7 +359,7 @@ impl Core {
                     self.io.note(&format!("a request of {caller:?} has the id of another client"));
                     return Ok(());
                 }
-                self.command(Asked::new(id, caller, of.token, command))
+                self.command(Asked::new(id, caller, of.token, command, self.unit))
             }
             M::AgentCommand(it) => {
                 if !self.knows_client(link, &caller, it.id) {
@@ -365,7 +368,7 @@ impl Core {
                 let mut agent = Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."));
                 self.news(None, |cx| agent = machines::agent_command(cx, &caller, &it))?;
                 match agent {
-                    Ok(agent) => self.command(Asked::new(it.id, agent, None, it.command)),
+                    Ok(agent) => self.command(Asked::new(it.id, agent, None, it.command, self.unit)),
                     Err(refusal) => {
                         self.say(it.id, &caller, |_| Said::Final(Finally { answer: refusal.into() }));
                         Ok(())
@@ -513,7 +516,20 @@ impl Core {
         let caller = asked.map(|asked| &asked.caller).or(by.map(|by| &by.caller)).unwrap_or(&Caller::Core {});
         let token = asked.map_or(by.and_then(|by| by.token), |asked| asked.token);
         let now = self.io.now();
-        let mut cx = Cx { model: &mut self.model, caller, token, asked, granted: false, now, turn, io: &mut *self.io, waits: &self.waits, handlers: self.handlers, last_channel: &self.last_channel };
+        let mut cx = Cx {
+            model: &mut self.model,
+            caller,
+            token,
+            asked,
+            granted: false,
+            now,
+            unit: self.unit,
+            turn,
+            io: &mut *self.io,
+            waits: &self.waits,
+            handlers: self.handlers,
+            last_channel: &self.last_channel,
+        };
         catch_unwind(AssertUnwindSafe(|| run(&mut cx)))
     }
     fn mistake(&mut self, asked: Option<&Asked>) -> Refusal {
@@ -531,6 +547,7 @@ impl Core {
     /// Runs it and stores what it did. Nothing of it has left yet.
     fn attempt(&mut self, asked: Option<&Asked>, by: Option<&By>, if_not: IfNotStored, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Result<Unit, Broken> {
         let mut turn = Turn::default();
+        self.unit.0 += 1;
         let ran = self.with(asked, by, &mut turn, |cx| {
             let told = run(cx);
             while let Some(news) = cx.turn.news.pop_front() {
@@ -704,7 +721,7 @@ impl Core {
                 Leaves::Job(_) => {}
                 Leaves::Command(command) => {
                     let asked = asked.expect("only a request does another command");
-                    self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(asked.id, asked.caller, asked.token, command) }));
+                    self.ready.push_back(Ready::Command(Asked { part_of: Some(wait), ..Asked::new(asked.id, asked.caller, asked.token, command, asked.after) }));
                 }
                 Leaves::Nothing => {}
             }

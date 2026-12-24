@@ -5,12 +5,11 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{CommentId, SessionId, TabId},
     table::Table,
-    text::Wall,
     view::SessionRow,
 };
 
 use crate::{
-    engine::{Cx, Warning, command::stubs},
+    engine::{Cx, UnitNo, Warning, command::stubs},
     model::{Domain, rows::state},
     sessions::{Closes, InTabs},
     views::See,
@@ -26,7 +25,8 @@ state! {
 pub struct Unsent {
     /// Where it was made.
     tab: TabId,
-    at: Wall,
+    /// In which unit it was written, or changed last.
+    since: UnitNo,
 }
 
 /// Those in tabs that close.
@@ -34,7 +34,7 @@ pub struct InClosing;
 impl InTabs for InClosing {
     fn lost(&self, cx: &Cx<'_>, closes: &Closes) -> Result<Option<Warning>, Refusal> {
         let these: Vec<_> = cx.model.comments.unsent.iter().filter(|(_, it)| closes.tabs.contains(&it.tab)).collect();
-        let decided = closes.comments.filter(|_| these.iter().all(|(_, it)| it.at <= closes.at));
+        let decided = closes.comments.filter(|_| these.iter().all(|(_, it)| it.since <= closes.after));
         let count = these.len();
         let words = if count == 1 { "A comment there wasn't sent to its agent".into() } else { format!("{count} comments there weren't sent to their agent") };
         match decided {
@@ -58,8 +58,14 @@ impl Comments {
 }
 #[cfg(test)]
 pub(crate) fn comment(cx: &mut Cx<'_>, tab: TabId) {
-    let (id, at) = (cx.new_id(), cx.now().wall);
-    cx.model.comments.unsent.insert(id, Unsent { tab, at });
+    let (id, since) = (cx.new_id(), cx.unit());
+    cx.model.comments.unsent.insert(id, Unsent { tab, since });
+}
+/// The user writes something else in those of a tab.
+#[cfg(test)]
+pub(crate) fn edit(cx: &mut Cx<'_>, tab: TabId) {
+    let now = cx.unit();
+    cx.model.comments.unsent.change_each(|_, it| it.since = if it.tab == tab { now } else { it.since });
 }
 #[derive(Debug)]
 pub enum News {}

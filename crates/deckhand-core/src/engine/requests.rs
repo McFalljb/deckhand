@@ -28,7 +28,7 @@ use std::rc::Rc;
 use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
     command::{Told, stubs},
-    cx::{Ready, Turn},
+    cx::{Ready, Turn, UnitNo},
     gate::Seen,
     io::Effect,
     tokens::{self, Given},
@@ -48,6 +48,8 @@ pub(super) struct Asked {
     /// What they came with, if they had to have one.
     pub token: Option<Sha256>,
     pub command: Rc<Command>,
+    /// `Cx::came_after`.
+    pub after: UnitNo,
     /// What the user said, once they were asked.
     pub user: Option<TheUser>,
     /// Its sender doesn't want it any more. What was begun goes to its end, and nothing new is waited for.
@@ -59,8 +61,8 @@ impl Asked {
     pub fn has_agreed_to(&self, seen: &Seen) -> bool {
         matches!(&self.user, Some(TheUser::Agreed(agreed)) if agreed.covers(seen))
     }
-    pub fn new(id: RequestId, caller: Caller, token: Option<Sha256>, command: Command) -> Self {
-        Self { id, caller, token, command: Rc::new(command), user: None, cancelled: false, part_of: None }
+    pub fn new(id: RequestId, caller: Caller, token: Option<Sha256>, command: Command, after: UnitNo) -> Self {
+        Self { id, caller, token, command: Rc::new(command), after, user: None, cancelled: false, part_of: None }
     }
 }
 

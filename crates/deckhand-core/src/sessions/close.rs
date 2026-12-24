@@ -12,13 +12,12 @@ use deckhand_protocol::{
     error::Refusal,
     id::{DocId, TabId},
     policy::Reach,
-    text::Wall,
 };
 
 use super::News;
 use crate::{
     docs,
-    engine::{Cx, Handle, Outcome, Step, Warning, on},
+    engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
     tables::IN_TABS,
     terminal,
 };
@@ -30,8 +29,8 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 pub struct Closes {
     pub tabs: Vec<TabId>,
     pub comments: Option<CommentsFate>,
-    /// When the user decided. What is newer than this they didn't decide about.
-    pub at: Wall,
+    /// What was changed in a later unit nobody decided about.
+    pub after: UnitNo,
 }
 /// Something in a tab that belongs to a domain above this one, and goes with the tab: comments that nobody was sent, a job
 /// that runs there, a page's half filled form. `tables::IN_TABS` names whoever has such a thing.
@@ -43,7 +42,7 @@ pub trait InTabs: Sync {
     fn let_go(&self, cx: &mut Cx<'_>, closes: &Closes);
 }
 fn closes(it: &TabClose, cx: &Cx<'_>) -> Closes {
-    Closes { tabs: vec![it.tab], comments: it.comments, at: cx.now().wall }
+    Closes { tabs: vec![it.tab], comments: it.comments, after: cx.came_after() }
 }
 /// What would be lost of all that belongs to domains above.
 fn lost_above(cx: &Cx<'_>, closes: &Closes) -> Result<Option<Warning>, Refusal> {
@@ -274,35 +273,40 @@ mod tests {
     }
 
     /// An agent that drops the user's comment has to ask, in one question with the rest. A yes to both is one to the
-    /// comment as well, once the program has ended.
+    /// comment as well, once the program has ended. Whatever was written after the command came, nobody decided about: before
+    /// the yes, after it, and all in one moment.
     #[test]
     fn a_comment_that_came_after_the_decision_is_not_lost() {
-        for (by_agent, another) in [(false, false), (false, true), (true, false), (true, true)] {
-            let mut desk = Desk::new();
-            let (mut window, mut agent) = (desk.window(), desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
-            commented(&mut desk, true);
-            let who = if by_agent { &mut agent } else { &mut window };
-            let said = closes_with(&mut desk, who, Some(CommentsFate::Drop));
-            let (ask, token) = match &said[..] {
-                [Asks(ask, words, Some(token))] => {
-                    assert!(!by_agent && words.contains("npm still runs") && !words.contains("comment"), "{words}");
-                    (*ask, token.clone())
-                }
-                _ => {
-                    let (ask, words, token) = desk.question(&mut window).unwrap_or_else(|| panic!("{said:?}"));
-                    assert!(by_agent && words.contains("npm still runs") && words.contains("A comment there wasn't sent to its agent, and would be lost."), "{words}");
-                    (ask, token)
-                }
-            };
-            desk.asks(&mut window, ConfirmAccept { ask, token });
-            desk.heard(&mut window);
-            assert!(desk.model().terminal.is_stopping(child()));
-            desk.later(Duration::from_millis(5));
-            if another {
-                desk.does(|cx| comments::comment(cx, TabId::here(TAB)));
+        let new: fn(&mut Cx<'_>) = |cx| comments::comment(cx, TabId::here(TAB));
+        let edited: fn(&mut Cx<'_>) = |cx| comments::edit(cx, TabId::here(TAB));
+        for by_agent in [false, true] {
+            for (before_yes, after_yes) in [(None, None), (Some(new), None), (Some(edited), None), (None, Some(new)), (None, Some(edited))] {
+                let mut desk = Desk::new();
+                let (mut window, mut agent) = (desk.window(), desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+                commented(&mut desk, true);
+                let who = if by_agent { &mut agent } else { &mut window };
+                let said = closes_with(&mut desk, who, Some(CommentsFate::Drop));
+                let (ask, token) = match &said[..] {
+                    [Asks(ask, words, Some(token))] => {
+                        assert!(!by_agent && words.contains("npm still runs") && !words.contains("comment"), "{words}");
+                        (*ask, token.clone())
+                    }
+                    _ => {
+                        let (ask, words, token) = desk.question(&mut window).unwrap_or_else(|| panic!("{said:?}"));
+                        assert!(by_agent && words.contains("npm still runs") && words.contains("A comment there wasn't sent to its agent, and would be lost."), "{words}");
+                        (ask, token)
+                    }
+                };
+                let another = before_yes.or(after_yes).is_some();
+                before_yes.into_iter().for_each(|writes| desk.does(writes));
+                desk.asks(&mut window, ConfirmAccept { ask, token });
+                desk.heard(&mut window);
+                assert_eq!(desk.model().terminal.is_stopping(child()), before_yes.is_none(), "nothing stops for a yes to something else");
+                after_yes.into_iter().for_each(|writes| desk.does(writes));
+                exits(&mut desk);
+                let (is_there, comments) = is_open(&desk);
+                assert_eq!((is_there, comments > 0), (another, another), "by an agent: {by_agent}, before: {}, after: {}", before_yes.is_some(), after_yes.is_some());
             }
-            exits(&mut desk);
-            assert_eq!(is_open(&desk), if another { (true, 2) } else { (false, 0) }, "{by_agent} {another}");
         }
     }
 

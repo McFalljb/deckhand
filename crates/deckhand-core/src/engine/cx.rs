@@ -67,6 +67,11 @@ impl<S: Step> AnyStep for S {
     }
 }
 
+/// In which unit of this core something came, or was changed last. A clock couldn't say what was first: two things can be
+/// in one moment, and it can be set back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnitNo(pub(super) u64);
+
 /// Something to wait for, and what goes on then.
 #[derive(Debug)]
 pub(super) struct Begun {
@@ -122,6 +127,7 @@ pub struct Cx<'a> {
     /// See `Cx::granted`.
     pub(super) granted: bool,
     pub(super) now: Now,
+    pub(super) unit: UnitNo,
     pub(super) turn: &'a mut Turn,
     pub(super) io: &'a mut dyn Io,
     pub(super) waits: &'a Waits,
@@ -132,6 +138,15 @@ pub struct Cx<'a> {
 impl Cx<'_> {
     pub fn now(&self) -> Now {
         self.now
+    }
+    /// This unit: for whatever a user may decide about later, when it changes.
+    pub fn unit(&self) -> UnitNo {
+        self.unit
+    }
+    /// The last unit that was done when this command came, however long ago by now. Its sender decided about what was there
+    /// then, and about nothing newer.
+    pub fn came_after(&self) -> UnitNo {
+        self.asked.map_or(self.unit, |asked| asked.after)
     }
     /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
     pub fn link(&self) -> Option<LinkId> {

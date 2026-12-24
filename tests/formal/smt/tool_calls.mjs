@@ -19,7 +19,8 @@ const read = (path) => JSON.parse(fs.readFileSync(new URL(path, v2), 'utf8'));
 /** What no schema can say, by what Deckhand says then. */
 const ONLY_DECKHAND_KNOWS = {
   'a text that is no id or name': /isn't an? \w+: that starts with \w+_\.$|^a harness is a short lower-case word|^a machine is 16 digits/,
-  'the id of something else': / is an? \w+, and an? \w+ is wanted\.$/,
+  // (a kind can have several words: a question to the user)
+  'the id of something else': / is an? [a-z ]+, and an? [a-z ]+ is wanted\.$/,
   'an empty path': /is a path, and an empty one names nothing\.$/,
   // (its limit is in bytes, and a schema counts characters)
   'a path that is too long or has a zero byte': /not a path: empty, too long, or with a zero byte/,

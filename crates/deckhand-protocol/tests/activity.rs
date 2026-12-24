@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use deckhand_protocol::{
-    activity::{Activity, ActivityState, ENDED_MAX, Exit, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, TURN_WAIT_MS},
-    agent::{Fact, Fit, Integration, TaskKind},
+    activity::{Activity, ActivityState, ENDED_MAX, Exit, HOOK_MAX_MS, NeedsUser, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, TURN_WAIT_MS},
+    agent::{Fact, Fit, Integration, TaskKind, WaitsFor},
     caller::{AgentRole, Caller},
     error::ErrorCode,
     id::{AgentId, AskId, TaskId},
@@ -148,9 +148,9 @@ impl Step {
             Self::Began(i) => saw(began(TASKS[i].0, TASKS[i].1)),
             Self::Ended(i) => saw(json!({ "fact": "task_ended", "task": TASKS[i].0, "exit": { "code": 0 } })),
             Self::AllGone => saw(json!({ "fact": "tasks", "running": [] })),
-            Self::Child => Report::ChildStarted { agent: agent(2), title: line("a child") },
+            Self::Child => Report::ChildRuns { agent: agent(2), title: line("a child") },
             Self::ChildEnded => Report::ChildEnded { agent: agent(2), outcome: serde_json::from_value(json!({ "result": "done", "warnings": [] })).unwrap() },
-            Self::Asked => Report::Asked(ask()),
+            Self::Asked => Report::Asked(NeedsUser { ask: ask(), waits_for: Some(WaitsFor::Question) }),
             Self::AskEnded => Report::AskEnded(ask()),
             Self::Dialog => saw(json!({ "fact": "dialog_opened", "dialog": "d", "question": "May it?" })),
             Self::DialogClosed => saw(json!({ "fact": "dialog_closed", "dialog": "d" })),
@@ -182,8 +182,6 @@ struct Plain {
     held: [bool; 3],
     /// Which of them ended with it, and nobody has said since how.
     lost: [bool; 3],
-    /// The child's end is known, perhaps before its start is.
-    child_over: bool,
 }
 
 impl Plain {
@@ -216,8 +214,8 @@ impl Plain {
             Step::Began(i) => self.held[i] = true,
             Step::Ended(i) => self.held[i] = false,
             Step::AllGone => self.held = [false, false, self.held[2]],
-            Step::Child => self.held[2] = !self.child_over,
-            Step::ChildEnded => (self.held[2], self.child_over) = (false, true),
+            Step::Child => self.held[2] = true,
+            Step::ChildEnded => self.held[2] = false,
             Step::Asked => self.asked = true,
             Step::AskEnded => self.asked = false,
             Step::Dialog => self.dialog = true,
@@ -316,10 +314,8 @@ fn every_order(reporter: Reporter, answers: bool) {
                     }
                     *reached.entry(said).or_default() += 1;
                 }
-                // Only its ids tell some states apart, and those make no difference. Nor do the reports it keeps:
-                // here none was overtaken (`tests/order.rs`).
-                let facts = format!("{activity:?}");
-                let same = format!("{plain:?} {}", facts.split(", recent: ").next().unwrap()).replace(|c: char| c.is_ascii_digit(), "");
+                // Only its ids and times tell some states apart, and those make no difference.
+                let same = format!("{plain:?} {activity:?}").replace(|c: char| c.is_ascii_digit(), "");
                 if seen.insert(same) {
                     next.push((activity, ids, plain, path));
                 }
@@ -341,6 +337,30 @@ fn the_first_that_fits_is_told() {
     let told = |n: usize| word(&after(Reporter::Link, true, everything[..n].iter().map(|step| step.report())).0.state(at(8000)));
     let told: Vec<_> = (0..=everything.len()).map(told).collect();
     assert_eq!(told, ["not_started", "unknown", "idle", "waiting_on_background", "working", "parked", "needs_user", "unknown", "exited failed"]);
+}
+
+/// It says for what, of the question that was asked first. One that is told again is the same one.
+#[test]
+fn who_needs_the_user_says_for_what() {
+    let opens = |dialog: &str, waits_for: Value| saw(json!({ "fact": "dialog_opened", "dialog": dialog, "question": "?", "waits_for": waits_for }));
+    let closes = |dialog: &str| saw(json!({ "fact": "dialog_closed", "dialog": dialog }));
+    let asks = || Report::Asked(NeedsUser { ask: ask(), waits_for: Some(WaitsFor::Question) });
+    let needs = |reports: Vec<Report>| match after(Reporter::Link, false, [Report::Started, Step::Now.report()].into_iter().chain(reports)).0.state(at(0)) {
+        ActivityState::NeedsUser(needs) => Some((needs.ask == ask(), needs.waits_for)),
+        _ => None,
+    };
+    let permission = || opens("d", json!("permission"));
+    assert_eq!(needs(vec![permission()]), Some((false, Some(WaitsFor::Permission))));
+    assert_eq!(needs(vec![opens("d", Value::Null), asks()]), Some((false, None)), "nobody said for what");
+    assert_eq!(needs(vec![asks(), permission()]), Some((true, Some(WaitsFor::Question))));
+    assert_eq!(needs(vec![permission(), asks(), closes("d")]), Some((true, Some(WaitsFor::Question))));
+    assert_eq!(needs(vec![permission(), closes("d")]), None);
+    let now = saw(json!({ "fact": "now", "turn": true, "running": [], "dialogs": [{ "dialog": "d", "question": "?", "waits_for": "sign_in" }] }));
+    assert_eq!(needs(vec![now]), Some((false, Some(WaitsFor::SignIn))));
+
+    // One turn can ask for as many permissions as it likes, one after the other.
+    let many = (0..100).flat_map(|i| [opens(&format!("d{i}"), json!("permission")), closes(&format!("d{i}"))]);
+    assert_eq!(needs(many.chain([permission()]).collect()), Some((false, Some(WaitsFor::Permission))));
 }
 
 /// The two rules for a harness without a link.
@@ -399,6 +419,20 @@ fn a_subagent_has_the_title_it_was_asked_for_with() {
     }
 }
 
+/// The core says it in its own order, so what contradicts that is a mistake of the core's, and shows.
+#[test]
+fn a_child_that_ended_can_go_on() {
+    let (runs, ends) = (|| Step::Child.report(), || Step::ChildEnded.report());
+    let lost = || Report::ChildEnded { agent: agent(2), outcome: serde_json::from_value(json!({ "result": "lost" })).unwrap() };
+    let (activity, said) = after(Reporter::Link, false, [Report::Started, Step::Now.report(), ends(), runs(), runs(), lost(), lost(), runs(), ends(), ends()]);
+    assert_eq!(said[2..], [Err(Odd::Unknown), Ok(0), Err(Odd::Started), Ok(1), Err(Odd::Ended), Ok(0), Ok(1), Err(Odd::Ended)]);
+    let rows: Vec<_> = activity.tasks().map(|row| (row.task.to_string(), word_of(row.outcome.as_ref()))).collect();
+    assert_eq!(rows, [("task_1".into(), "lost".into()), ("task_2".into(), "done".into())], "each run has an id of its own");
+}
+fn word_of(outcome: Option<&Outcome>) -> String {
+    serde_json::to_value(outcome).unwrap()["result"].as_str().unwrap().into()
+}
+
 #[test]
 fn it_stays_small_and_forgets_nothing_that_runs() {
     let (mut activity, mut ids) = (one(Reporter::Link, false), Ids::default());
@@ -410,9 +444,11 @@ fn it_stays_small_and_forgets_nothing_that_runs() {
         assert_eq!(say(saw(began(&format!("t{i}"), TaskKind::Command))), Ok(0));
     }
     assert_eq!(say(saw(began("one more", TaskKind::Command))), Err(Odd::TooMany));
-    // All that a list ends is there to be read, and gone with the next report.
+    // All that a list ends is there to be read, and gone when no hook can speak of it any more.
     assert_eq!(say(saw(json!({ "fact": "tasks", "running": [task("t0", TaskKind::Command)] }))), Ok(RUNNING_MAX - 1));
-    say(Report::Warned(line("later"))).unwrap();
+    activity.report(now(HOOK_MAX_MS as u32), Report::Warned(line("later")), &mut ids).unwrap();
+    assert_eq!(activity.tasks().count(), RUNNING_MAX);
+    activity.report(now(HOOK_MAX_MS as u32 + 1), Report::Warned(line("later")), &mut ids).unwrap();
     assert_eq!((activity.tasks().count(), activity.held().count()), (ENDED_MAX + 1, 1));
 }
 

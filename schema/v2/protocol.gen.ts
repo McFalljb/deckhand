@@ -879,7 +879,8 @@ export type AgentReloadLater = { harness: HarnessId, offer: OfferKind, };
 export type AgentReply = { mail: MailId, text: Text, };
 /**
  * `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
- * can come after a later one, and then what it says of the same thing doesn't count.
+ * can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
+ * beginning (`activity`).
  */
 export type AgentReport = { facts: Array<Fact>, began?: Serial, };
 /**

@@ -1641,7 +1641,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one, and then what it says of the same thing doesn't count.",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its\nbeginning (`activity`).",
       "properties": {
         "began": {
           "anyOf": [

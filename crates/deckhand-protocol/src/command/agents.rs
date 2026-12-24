@@ -248,7 +248,8 @@ wire! {
 // ---- what an integration says and shows
 args! {
     /// `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
-    /// can come after a later one, and then what it says of the same thing doesn't count.
+    /// can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
+    /// beginning (`activity`).
     pub struct AgentReport { facts: Vec<Fact> ; began: Serial }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }

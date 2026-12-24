@@ -1,0 +1,110 @@
+0..27 Comment // Package desk opens tabs.
+28..35 Keyword package
+42..48 Keyword import
+52..57 String "fmt"
+63..72 String "strings"
+76..81 Keyword const
+88..89 Operator =
+90..92 Number 10
+93..98 Keyword const
+107..111 Type Side
+112..113 Operator =
+114..118 Constant iota
+129..133 Keyword type
+134..138 Type Side
+139..142 Type int
+143..147 Keyword type
+148..152 Type Name
+153..154 Operator =
+155..161 Type string
+162..166 Keyword type
+167..171 Type Desk
+172..181 Keyword interface
+185..189 Property Open
+195..201 Type string
+203..208 Type error
+211..215 Keyword type
+216..220 Type Pane
+223..226 Type any
+228..234 Keyword struct
+238..242 Property Name
+244..250 Type string
+251..264 String `json:"name"`
+266..270 Property next
+272..273 Operator *
+273..277 Type Pane
+278..279 Type T
+282..287 Property Lines
+288..291 Keyword map
+292..298 Type string
+301..304 Type int
+308..311 Keyword var
+320..321 Operator =
+322..323 Operator &
+323..327 Type Pane
+328..331 Type int
+339..341 String "a
+341..343 Escape \n
+343..344 String "
+353..356 Constant nil
+359..363 Keyword func
+367..368 Operator *
+368..372 Type Pane
+373..374 Type T
+377..381 Property Open
+387..393 Type string
+400..405 Type error
+410..415 Keyword const
+422..423 Operator =
+424..427 String 'x'
+429..434 Keyword defer
+435..439 Keyword func
+444..451 Function recover
+459..461 Keyword go
+464..469 Property close
+470..474 Number 0x1F
+476..481 Number 1.5e3
+483..485 Number 2i
+488..491 Keyword for
+497..499 Operator :=
+500..505 Keyword range
+515..517 Keyword if
+520..522 Operator ==
+529..531 Operator &&
+534..536 Operator <=
+543..545 Operator ||
+546..547 Operator !
+547..551 Constant true
+557..565 Keyword continue
+574..580 Keyword select
+584..588 Keyword case
+591..593 Operator :=
+594..596 Operator <-
+596..600 Function make
+601..605 Keyword chan
+606..609 Type int
+616..623 Property Println
+627..632 String `raw`
+635..642 Keyword default
+648..654 Keyword return
+659..665 Property Errorf
+666..674 String "no: %w"
+684..697 Comment /* Closes. */
+698..702 Keyword func
+703..708 Function Close
+715..718 Operator ...
+718..724 Type string
+730..731 Operator =
+732..735 Function len
+740..744 Property Join
+752..754 String ""
+outline
+9-9 0 const Limit
+11-11 0 const Left
+12-12 0 const Right
+15-15 0 type Side
+16-16 0 type Name
+17-19 0 iface Desk
+20-24 0 struct Pane
+28-42 0 method Open
+45-45 0 fn Close

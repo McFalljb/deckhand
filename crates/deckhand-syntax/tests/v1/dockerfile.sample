@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+ARG VERSION=1.98
+FROM --platform=linux/amd64 rust:${VERSION}-slim@sha256:0123456789abcdef AS build
+LABEL maintainer="desk" "a b"='c'
+ENV PATH=/opt/bin:$PATH LIMIT=10
+WORKDIR /src
+COPY --from=0 --chown=1:1 . .
+RUN apt-get update && \
+    apt-get install -y git
+RUN <<EOF
+echo hi
+EOF
+EXPOSE 80/tcp 443
+VOLUME ["/data"]
+USER nobody:nogroup
+HEALTHCHECK --interval=5s CMD curl -f http://localhost/
+ARG TARGET
+ENTRYPOINT ["desk", "--serve"]
+ONBUILD RUN make
+STOPSIGNAL SIGTERM

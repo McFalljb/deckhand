@@ -1,0 +1,39 @@
+/* A small stack. */
+#include <stdio.h>
+#define STACK_MAX 0x40
+#define PUSHED(s) ((s)->count > 0)
+
+typedef unsigned long size;
+typedef struct { int x, y; } Point;
+typedef int (*Compare)(const void *, const void *);
+
+struct Stack {
+	size count;
+	int items[STACK_MAX];
+};
+union Word { char bytes[4]; unsigned value; };
+enum Colour { RED, GREEN = 'g' };
+
+static const char *NAMES[] = {"red", "gr\teen", NULL};
+
+// Pushes; false when full.
+static int push(struct Stack *s, int item) {
+	if (s->count == STACK_MAX) return 0;
+	s->items[s->count++] = item;
+	return 1;
+}
+
+char **split(const char *text) {
+	for (size i = 0; text[i] != '\0'; i++) {
+		switch (text[i]) {
+		case 'a': printf("%s\n", text); break;
+		default: goto done;
+		}
+	}
+done:
+	return sizeof(text) > 1.5f ? 0 : (char **)text;
+}
+#if defined(DEBUG)
+void dump(void);
+int debug(void) { return 1; }
+#endif

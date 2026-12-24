@@ -1,0 +1,80 @@
+0..9 Attribute %YAML 1.2
+10..13 Punctuation ---
+14..32 Comment # Runs the checks.
+33..37 Property name
+37..38 Punctuation :
+39..45 String checks
+46..50 Property "on"
+50..51 Punctuation :
+52..53 Punctuation {
+53..57 Property push
+57..58 Punctuation :
+59..60 Punctuation [
+60..64 String main
+64..65 Punctuation ,
+66..73 String "rel/*"
+73..75 Punctuation ],
+76..84 Property schedule
+84..85 Punctuation :
+86..90 Constant null
+90..91 Punctuation }
+92..100 Property 'quoted'
+100..101 Punctuation :
+102..105 String yes
+106..109 Property env
+109..110 Punctuation :
+111..112 Punctuation &
+112..115 Constant env
+118..123 Property LIMIT
+123..124 Punctuation :
+125..127 Number 10
+130..134 Property RATE
+134..135 Punctuation :
+136..142 Number -1.5e3
+145..149 Property WHEN
+149..150 Punctuation :
+151..161 String 2026-12-23
+162..166 Property jobs
+166..167 Punctuation :
+170..174 Property test
+174..175 Punctuation :
+180..182 Property <<
+182..183 Punctuation :
+184..185 Punctuation *
+185..188 Constant env
+193..200 Property runs-on
+200..201 Punctuation :
+202..209 Type !custom
+210..216 String ubuntu
+221..226 Property steps
+226..227 Punctuation :
+234..235 Punctuation -
+236..239 Property run
+239..240 Punctuation :
+241..242 Punctuation |
+242..278 String \n          echo "a"\n          echo b
+285..286 Punctuation -
+287..291 Property name
+291..292 Punctuation :
+293..295 Punctuation >-
+295..317 String \n          folded text
+326..328 Property if
+328..329 Punctuation :
+330..334 Constant true
+335..336 Punctuation ?
+337..344 Property complex
+345..346 Punctuation :
+347..352 String value
+353..356 Punctuation ---
+357..363 Property second
+363..364 Punctuation :
+365..373 String document
+374..377 Punctuation ...
+outline
+4-4 0 key name
+5-5 0 key on
+6-6 0 key quoted
+7-10 0 key env
+11-21 0 key jobs
+22-23 0 key complex
+25-25 0 key second

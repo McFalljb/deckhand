@@ -1189,18 +1189,30 @@ fn the_brand_mark_is_in_full_colour_at_every_size() {
     }
 
     let mut h = Harness::open(|_, _| Page(BrandMarkSize::default(), Rc::default()));
-    for (name, mark, edge) in [("sm", BrandMarkSize::Sm, 18.), ("md", BrandMarkSize::Md, 24.), ("lg", BrandMarkSize::Lg, 48.), ("xl", BrandMarkSize::Xl, 64.)] {
-        h.update(|page, _, cx| {
-            page.0 = mark;
-            cx.notify();
-        });
-        h.settle();
-        assert_eq!(h.update(|page, _, _| page.1.get()), size(px(edge), px(edge)), "{name}");
-        let image = h.cx.capture_screenshot(h.window).unwrap();
-        image.save(format!("{}/kit-brand-{name}.png", env!("CARGO_TARGET_TMPDIR"))).unwrap();
-        for (part, colour) in [("cap", [0xff, 0x88, 0x54]), ("eyes", [0x57, 0xe1, 0xcb])] {
-            let drawn = image.pixels().filter(|pixel| colour.iter().zip(pixel.0).all(|(a, b)| b.abs_diff(*a) <= 24)).count();
-            assert!(drawn > 0, "{name}: no {part}");
+    for scale in [1., 2.] {
+        h.cx.simulate_window_scale_factor_change(h.window, scale);
+        for (name, mark, edge) in [("sm", BrandMarkSize::Sm, 18.), ("md", BrandMarkSize::Md, 24.), ("lg", BrandMarkSize::Lg, 48.), ("xl", BrandMarkSize::Xl, 64.)] {
+            h.update(|page, _, cx| {
+                page.0 = mark;
+                cx.notify();
+            });
+            h.settle();
+            assert_eq!(h.update(|page, _, _| page.1.get()), size(px(edge), px(edge)), "{name}");
+            let image = h.cx.capture_screenshot(h.window).unwrap();
+            image.save(format!("{}/kit-brand-{name}-{scale}x.png", env!("CARGO_TARGET_TMPDIR"))).unwrap();
+            // pixel for pixel the picture of that size: one scaled as it is drawn has ragged edges
+            let width = (edge * scale) as u32;
+            let file = format!("{}/assets/skipper/{width}.png", env!("CARGO_MANIFEST_DIR"));
+            let png = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, std::fs::read(&file).unwrap());
+            let png = h.update(|_, _, cx| png.to_image_data(cx.svg_renderer())).unwrap();
+            assert_eq!((png.size(0).width.0, png.size(0).height.0), (width as i32, width as i32), "{file}");
+            let (mut solid, mut other) = (0, 0);
+            for (at, bgra) in png.as_bytes(0).unwrap().chunks_exact(4).enumerate().filter(|(_, bgra)| bgra[3] == 255) {
+                let drawn = image.get_pixel(at as u32 % width, at as u32 / width).0;
+                solid += 1;
+                other += usize::from([bgra[2], bgra[1], bgra[0]].iter().zip(drawn).any(|(a, b)| a.abs_diff(b) > 2));
+            }
+            assert!(solid > width * width / 2 && other == 0, "{name} at {scale}x: {other} of {solid} pixels are not those of {file}");
         }
     }
 }

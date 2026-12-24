@@ -1,0 +1,10 @@
+const a = 1;
+comptime {
+    const b = 2;
+    {
+        const c = 3;
+    }
+}
+const S = struct {
+    const d = 4;
+};

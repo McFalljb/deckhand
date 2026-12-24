@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use crate::{
     activity::Outcome,
     caller::Placement,
-    id::{ChangeId, ConversationId, ExecId, GrantId, JobId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
-    macros::{args, choice, union, wire},
+    id::{ChangeId, ConversationId, ExecId, GrantId, JobId, MachineId, PluginId, ProjectId, RunId, ServiceId, SessionId, TabId},
+    limits::SERVICE_TOML_BYTES_MAX,
+    macros::{args, checked, choice, one_of, union, wire},
     message::StreamPlace,
     number::Count,
-    plugin::{LogStream, ManifestAction, PluginCall, PluginCapability, PluginStyle, StoredValue, StyledRow},
+    plugin::{LogStream, ManifestAction, PluginCall, PluginCapability, PluginStyle, StoredValue, StyledKind},
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
+    which::{OneJob, OnePlugin, OrAll},
 };
 
 // ---- jobs
@@ -21,18 +23,16 @@ args! {
     pub struct JobReport { job: JobId ; run: RunId }
     pub struct JobFollowUp { job: JobId ; run: RunId }
     pub struct JobRun { job: JobId }
-    /// Without `job`: every job that runs.
-    pub struct JobStop { ; job: JobId }
-    pub struct JobPause { ; job: JobId }
-    pub struct JobResume { ; job: JobId }
-    /// The form, for this job or a new one.
-    pub struct JobEdit { open: bool ; job: JobId, owner: JobOwner }
+    pub struct JobStop { which: OrAll<OneJob> }
+    pub struct JobPause { which: OrAll<OneJob> }
+    pub struct JobResume { which: OrAll<OneJob> }
     /// `hash`: of the text it was made from.
     pub struct JobSave { text: Text ; job: JobId, hash: Sha256 }
     pub struct JobCreate { ; name: Line, schedule: Line, prompt: Text, folder: FileArg, owner: JobOwner }
-    pub struct JobMarkRead { ; job: JobId, run: RunId, handled: bool }
-    pub struct JobEnable { job: JobId, on: bool }
-    pub struct JobDelete { job: JobId }
+    /// `run`: only that one. `handled`: the open points, too.
+    pub struct JobMarkRead { which: OrAll<OneJob> ; run: RunId, handled: bool }
+    pub struct JobSetEnabled { job: JobId, on: bool }
+    pub struct JobTrash { job: JobId }
     pub struct JobSetOwner { job: JobId ; owner: JobOwner }
     pub struct JobOpen { job: JobId, what: JobPart }
     pub struct JobSetPiPath { ; path: HostPath }
@@ -102,6 +102,7 @@ wire! {
 
 // ---- services
 args! {
+    /// With `service`: only that one, looked at anew, and with its text.
     pub struct ServiceList { ; service: ServiceId }
     /// Whole lines, from where the last answer ended (`after`: its `next`), or the newest of `log`. A log that got
     /// too long is put aside and another begun, so a place names its log, and the rest of the old one comes first.
@@ -109,9 +110,16 @@ args! {
     pub struct ServiceStart { service: ServiceId }
     pub struct ServiceStop { service: ServiceId }
     pub struct ServiceRestart { service: ServiceId }
+    pub struct ServiceDelete { service: ServiceId }
+}
+checked! {
     /// Saving is approving. Without `service`: a new one.
     pub struct ServiceSave { toml: Text ; service: ServiceId, hash: Sha256 }
-    pub struct ServiceDelete { service: ServiceId }
+}
+impl ServiceSave {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.toml.as_str().len() > SERVICE_TOML_BYTES_MAX { Err("a service.toml has at most 64 KiB") } else { Ok(()) }
+    }
 }
 choice! {
     pub enum ServiceStatus {
@@ -129,10 +137,14 @@ choice! {
     }
 }
 wire! {
-    pub struct ServiceListReply { services: Vec<ServiceRow> }
+    pub struct ServiceListReply { services: Vec<ServiceRow> ; text: ServiceText }
+    /// Its `service.toml` as it was approved, and as the file is now if that is another text. Both as they are
+    /// written, comments included, and the file's also when no spec can be read from it.
+    pub struct ServiceText { approved: Text ; file: Text }
+    /// `changed`: the file isn't what was approved. What runs is what was, `spec`.
     pub struct ServiceRow {
-        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, spec: crate::plugin::ServiceSpec, hash: Sha256, placement: Placement
-        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit_code: i32, signal: i32, note: Line, open: Line, plugin: PluginId, changed: crate::plugin::ServiceSpec, every_interface: bool
+        service: ServiceId, name: Line, status: ServiceStatus, health: ServiceHealth, restarts: u32, stopped_by_user: bool, changed: bool, spec: crate::plugin::ServiceSpec, hash: Sha256, placement: Placement
+        ; program: HostPath, since: Wall, pid: u32, last_exit: Outcome, exit_code: i32, signal: i32, note: Line, open: Line, plugin: PluginId, every_interface: bool
     }
     pub struct ServiceStateReply { service: ServiceId, status: ServiceStatus }
     /// `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
@@ -147,11 +159,15 @@ args! {
     pub struct PluginList {}
     /// Compares every plugin with what was approved.
     pub struct PluginCheck {}
-    pub struct PluginReload { ; plugin: PluginId }
+    pub struct PluginReload { which: OrAll<OnePlugin> }
     /// Files by their path in the package. It waits for the user's review.
     pub struct PluginPropose { plugin: PluginId, files: BTreeMap<String, String> ; why: Line, instead_of: Sha256 }
     pub struct PluginApprove { plugin: PluginId, package: Sha256 }
-    pub struct PluginDisable { ; plugin: PluginId }
+    /// As the user saw it: the plugin by its id on that machine, and the hash of its package. Another version needs
+    /// another yes.
+    pub struct PluginApproveRemotePanel { machine: MachineId, plugin: PluginId, package: Sha256 }
+    pub struct PluginRevokeRemotePanel { package: Sha256 }
+    pub struct PluginDisable { which: OrAll<OnePlugin> }
     pub struct PluginRevert { plugin: PluginId ; restore_data: bool }
     pub struct PluginOpen { plugin: PluginId }
     pub struct PluginSetEnabled { on: bool }
@@ -168,8 +184,7 @@ args! {
     pub struct PluginBarSet { bar: crate::plugin::PluginBar }
     pub struct PluginBarRemove { bar: Line ; session: SessionId }
     pub struct PluginStyleSet { style: PluginStyle }
-    /// Without `on`: all of the plugin's.
-    pub struct PluginStyleClear { ; on: StyledRow }
+    pub struct PluginStyleClear { which: OrAll<TheseStyles> }
     /// The caller's own store. What `set` maps to `null` is removed.
     pub struct PluginStore { ; set: BTreeMap<String, Option<StoredValue>>, get: Vec<String> }
 
@@ -181,6 +196,20 @@ union! {
     pub enum ExecCommand {
         Argv(ExecArgv) = "argv",
         Shell(ExecShell) = "shell",
+    }
+}
+one_of! {
+    pub enum TheseStyles {
+        Match(StyleMatch) = "match",
+    }
+}
+checked! {
+    /// Of these rows, of the row with this id (a session's id, or a file's path), or both.
+    pub struct StyleMatch { ; kind: StyledKind, id: String }
+}
+impl StyleMatch {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.kind.is_some() || self.id.as_ref().is_some_and(|id| !id.is_empty()) { Ok(()) } else { Err("say the `kind`, the `id` or both") }
     }
 }
 /// `plugin.action`: a click in a plugin's panel, bar or menu, or another client's call of its action.

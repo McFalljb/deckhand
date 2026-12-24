@@ -1,9 +1,11 @@
 //! What `setting.set` changes: one setting at a time, each with a value of its own type. Settings with an
 //! effect of their own (web access, accounts, the agent policy) have commands of their own.
 
+use serde::de::Error as _;
+
 use crate::{
     id::{HasIds, SeeId},
-    json::{Fields, Object},
+    json::{self, Fields, Object, Typed},
     macros::{args, by_fields, choice, names},
     text::Line,
 };
@@ -67,6 +69,32 @@ settings! {
 
 impl HasIds for Setting {
     fn each_id(&mut self, _: SeeId<'_>) {}
+}
+
+/// All of them, as they are. One of a later build is left out.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct Settings(pub Vec<Setting>);
+
+impl<'de> serde::Deserialize<'de> for Settings {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let mut all = vec![];
+        for one in Vec::<Typed>::deserialize(from)? {
+            let [name] = json::words(one.text().as_bytes(), [&["name"]]);
+            if name.as_str().is_none_or(|name| SettingName::from_name(name).is_some()) {
+                all.push(one.read().map_err(D::Error::custom)?);
+            }
+        }
+        Ok(Self(all))
+    }
+}
+crate::id::no_ids!(Settings);
+#[cfg(test)]
+impl crate::sample::Sample for Settings {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        Self(crate::sample::Sample::sample(from))
+    }
 }
 
 choice! {

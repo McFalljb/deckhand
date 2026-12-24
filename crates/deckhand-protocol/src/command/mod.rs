@@ -13,8 +13,9 @@ pub mod pages;
 use self::{agents::*, automation::*, desk::*, files::*, library::*, pages::*};
 use crate::{
     id::{HasIds, SeeId},
-    json::{BadJson, Fields, Json, Object},
+    json::{BadJson, Fields, Object, Typed},
     macros::{by_fields, names, union},
+    version::OrNew,
 };
 
 /// A command's arguments: its name, and what a caller gets back.
@@ -46,11 +47,11 @@ macro_rules! commands {
                 match self { $( Self::$v => $about ),* }
             }
             /// Shows `see` the ids in a reply to this command, for one that comes from another machine.
-            pub fn ids_in_reply(self, reply: &mut Json, see: SeeId<'_>) -> Result<(), BadJson> {
-                fn each<R: Wire>(reply: &mut Json, see: SeeId<'_>) -> Result<(), BadJson> {
+            pub fn ids_in_reply(self, reply: &mut Typed, see: SeeId<'_>) -> Result<(), BadJson> {
+                fn each<R: Wire>(reply: &mut Typed, see: SeeId<'_>) -> Result<(), BadJson> {
                     let mut typed: R = reply.read()?;
                     typed.each_id(see);
-                    *reply = Json::of(&typed);
+                    *reply = Typed::of(&typed);
                     Ok(())
                 }
                 match self { $( Self::$v => each::<<$v as CommandArgs>::Reply>(reply, see) ),* }
@@ -61,23 +62,33 @@ macro_rules! commands {
         #[derive(Debug, Clone, PartialEq)]
         #[cfg_attr(feature = "export", derive(ts_rs::TS), ts(tag = "command", content = "reply"))]
         #[allow(clippy::large_enum_variant, reason = "one at a time")]
-        pub enum Replied { $( #[cfg_attr(feature = "export", ts(rename = $name))] $v($reply) ),* }
+        pub enum Replied {
+            $( #[cfg_attr(feature = "export", ts(rename = $name))] $v($reply), )*
+            /// To a command of a later build: only its name, and so that it was done. Nobody here can tell what
+            /// the rest says, or whose ids are in it.
+            #[cfg_attr(feature = "export", ts(skip))]
+            New(String),
+        }
         impl Replied {
-            pub fn new(command: CommandName, reply: &Json) -> Result<Self, BadJson> {
+            pub fn new(command: CommandName, reply: &Typed) -> Result<Self, BadJson> {
                 match command { $( CommandName::$v => reply.read().map(Self::$v) ),* }
             }
-            fn parts(&self) -> (CommandName, Json) {
-                match self { $( Self::$v(reply) => (CommandName::$v, Json::of(reply)) ),* }
+            fn parts(&self) -> (&str, Option<Typed>) {
+                match self {
+                    $( Self::$v(reply) => ($name, Some(Typed::of(reply))), )*
+                    Self::New(name) => (name, None),
+                }
             }
         }
         impl HasIds for Replied {
             fn each_id(&mut self, see: SeeId<'_>) {
-                match self { $( Self::$v(reply) => reply.each_id(see) ),* }
+                match self { $( Self::$v(reply) => reply.each_id(see), )* Self::New(_) => {} }
             }
         }
         #[cfg(test)]
         impl crate::sample::Sample for Replied {
             fn sample(from: &mut crate::sample::Source) -> Self {
+                if from.byte() > 250 { return Self::New("later.thing".into()) }
                 match CommandName::sample(from) { $( CommandName::$v => Self::$v(crate::sample::Sample::sample(from)) ),* }
             }
         }
@@ -101,12 +112,15 @@ macro_rules! commands {
 
 impl Object for Replied {
     fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
-        Self::new(fields.needed("command")?, &fields.needed("reply")?).map_err(serde::de::Error::custom)
+        match fields.needed("command")? {
+            OrNew::Known(command) => Self::new(command, &fields.needed("reply")?).map_err(serde::de::Error::custom),
+            OrNew::New(name) => Ok(Self::New(name)),
+        }
     }
     fn put_fields<M: serde::ser::SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
         let (command, reply) = self.parts();
-        to.serialize_entry("command", &command)?;
-        to.serialize_entry("reply", &reply)
+        to.serialize_entry("command", command)?;
+        reply.iter().try_for_each(|reply| to.serialize_entry("reply", reply))
     }
 }
 by_fields!(Replied);
@@ -133,7 +147,8 @@ impl schemars::JsonSchema for Replied {
         }
         let mut kinds = Kinds(types, vec![]);
         each_command(&mut kinds);
-        schemars::json_schema!({ "oneOf": kinds.1 })
+        kinds.1.push(serde_json::json!({ "type": "object", "properties": { "command": { "type": "string", "not": kinds.0.subschema_for::<CommandName>() } }, "required": ["command"] }));
+        schemars::json_schema!({ "anyOf": kinds.1 })
     }
 }
 
@@ -173,7 +188,7 @@ commands! {
     "project.select" ProjectSelect -> Done;
     #[doc = "Give a project another name in Deckhand."]
     "project.rename" ProjectRename -> Done;
-    #[doc = "Drop projects whose folder is gone."]
+    #[doc = "Drop projects whose folder is gone: those you name, or all of them."]
     "project.forget_missing" ProjectForgetMissing -> CountReply;
     #[doc = "Look for projects and conversations again."]
     "project.rescan" ProjectRescan -> Done;
@@ -204,14 +219,21 @@ commands! {
     "session.hide" SessionHide -> Done;
     #[doc = "Pin a project, session or conversation to the top, or take it off."]
     "session.pin" SessionPin -> Done;
-    #[doc = "Mark a session as finished and not seen, or as seen."]
+    #[doc = "Mark a session as seen with all its tabs, or its active tab as finished and not seen."]
     "session.mark_unread" SessionMarkUnread -> Done;
     #[doc = "Mark everything that finished as seen, on every machine."]
     "session.mark_all_read" SessionMarkAllRead -> CountReply;
-    #[doc = "Show where a conversation is kept, its model and its dates."]
-    "session.info" SessionInfo -> SessionInfoReply;
+
     #[doc = "Search the user's old chats while they type."]
-    "session.search" SessionSearch -> SessionSearchReply;
+    "conversation.search" ConversationSearch -> ConversationSearchReply;
+    #[doc = "Show where a conversation is kept, its model and its dates."]
+    "conversation.info" ConversationInfo -> ConversationInfoReply;
+    #[doc = "Give a conversation another title."]
+    "conversation.rename" ConversationRename -> Done;
+    #[doc = "Go on with a copy of a conversation on another machine."]
+    "conversation.resume_copy" ConversationResumeCopy -> SessionReply;
+    #[doc = "Take in the copy of a conversation that another machine sends, piece by piece."]
+    "conversation.receive_copy" ConversationReceiveCopy -> ConversationReceiveCopyReply;
 
     #[doc = "Open a shell in a session."]
     "shell.open" ShellOpen -> TabReply;
@@ -223,7 +245,7 @@ commands! {
     "tab.keep" TabKeep -> Done;
     #[doc = "Move a tab to another place or pane of its session."]
     "tab.move" TabMove -> Done;
-    #[doc = "Split a pane, and move a tab into the new one if you name it."]
+    #[doc = "Split a pane, and move a tab into the new one or start a shell there."]
     "pane.split" PaneSplit -> PaneReply;
     #[doc = "Close a pane. Its tabs join the one beside it."]
     "pane.close" PaneClose -> Done;
@@ -263,23 +285,25 @@ commands! {
     "view.filter" ViewFilter -> Done;
     #[doc = "Choose what the left column shows."]
     "view.left_tab" ViewLeftTab -> Done;
-    #[doc = "Show another page of the Files tree."]
-    "view.page" ViewPage -> Done;
     #[doc = "Show one plugin or service in detail on its page."]
     "view.page_detail" ViewPageDetail -> Done;
+    #[doc = "Open or close the form for a job."]
+    "view.job_form" ViewJobForm -> Done;
 
     #[doc = "Show or hide Atlas."]
-    "home.show" HomeShow -> Done;
+    "atlas.show" AtlasShow -> Done;
     #[doc = "Start Atlas without showing it."]
-    "home.start" HomeStart -> SessionReply;
+    "atlas.start" AtlasStart -> SessionReply;
     #[doc = "Open the model chooser of Atlas."]
-    "home.pick_model" HomePickModel -> Done;
+    "atlas.pick_model" AtlasPickModel -> Done;
     #[doc = "Choose the model Atlas starts with."]
-    "home.set_model" HomeSetModel -> Done;
+    "atlas.set_model" AtlasSetModel -> Done;
     #[doc = "Give Atlas another name."]
-    "home.set_name" HomeSetName -> Done;
+    "atlas.set_name" AtlasSetName -> Done;
     #[doc = "Count what waits for the user's decision."]
-    "home.overview" HomeOverview -> HomeOverviewReply;
+    "atlas.overview" AtlasOverview -> AtlasOverviewReply;
+    #[doc = "Put what is known of a conversation into Atlas's prompt, without sending it."]
+    "atlas.draft" AtlasDraft -> AtlasDraftReply;
 
     #[doc = "List the bell's notices, newest first."]
     "notice.list" NoticeList -> NoticeListReply;
@@ -305,12 +329,16 @@ commands! {
     "setting.set" SettingSet -> Done;
     #[doc = "Change what agents may do and how far they reach."]
     "policy.set" PolicySet -> Done;
+    #[doc = "Tells agents what you approve. Doesn't change their permissions."]
+    "standing_approval.add" StandingApprovalAdd -> Done;
+    #[doc = "Take back a standing approval, so that agents aren't told it any more."]
+    "standing_approval.revoke" StandingApprovalRevoke -> Done;
     #[doc = "Open or close the setup page."]
     "setup.open" SetupOpen -> Done;
     #[doc = "Read the login shell's environment again, for new tabs."]
     "setup.refresh_shell_env" SetupRefreshShellEnv -> Done;
     #[doc = "Quit Deckhand."]
-    "app.quit" AppQuit -> Done;
+    "quit" Quit -> Done;
     #[doc = "Copy a new control token for scripts to the clipboard."]
     "token.copy_control" TokenCopyControl -> Done;
     #[doc = "Look for a newer Deckhand."]
@@ -333,13 +361,13 @@ commands! {
     "holder.restart" HolderRestart -> Done;
     #[doc = "Read every account's limits and use now."]
     "usage.refresh" UsageRefresh -> UsageReply;
-    #[doc = "Choose how Claude Code's use is read."]
-    "usage.set" UsageSet -> Done;
+    #[doc = "Choose where a harness's use is read from."]
+    "usage.set_sources" UsageSetSources -> Done;
 
     // Browsers and other machines
     #[doc = "Let paired browsers reach this machine, or stop that."]
     "web.set_access" WebSetAccess -> Done;
-    #[doc = "Choose the address browsers connect to."]
+    #[doc = "Choose the address browsers connect to, or every interface."]
     "web.set_listen" WebSetListen -> Done;
     #[doc = "Show a code to pair a browser with."]
     "web.pair" WebPair -> WebPairReply;
@@ -377,14 +405,8 @@ commands! {
     "agent.restart" AgentRestart -> AgentSetReply;
     #[doc = "Have agents read their changed settings, once they are idle."]
     "agent.reload" AgentReload -> AgentSetReply;
-    #[doc = "Hide the reload bar until the next change."]
+    #[doc = "Hide the reload bar until the next change, and drop the reloads and restarts that wait."]
     "agent.reload_later" AgentReloadLater -> Done;
-    #[doc = "Give a conversation another title."]
-    "agent.rename" AgentRename -> Done;
-    #[doc = "Go on with a copy of a conversation on another machine."]
-    "agent.move" AgentMove -> SessionReply;
-    #[doc = "Take in a conversation that another machine sends, piece by piece."]
-    "agent.receive" AgentReceive -> AgentReceiveReply;
     #[doc = "Close the banner on an agent's tab until there is something new."]
     "agent.dismiss_banner" AgentDismissBanner -> Done;
     #[doc = "Send a message to an agent."]
@@ -395,6 +417,10 @@ commands! {
     "agent.status" AgentStatus -> AgentStatusReply;
     #[doc = "List the agents you can reach."]
     "agent.list" AgentList -> AgentListReply;
+    #[doc = "Be told once when another agent finishes, needs the user or ends."]
+    "agent.watch" AgentWatch -> WatchReply;
+    #[doc = "Stop watching an agent, or all of them."]
+    "agent.unwatch" AgentUnwatch -> WatchReply;
     #[doc = "Read the messages sent to you."]
     "agent.inbox" AgentInbox -> AgentInboxReply;
     #[doc = "Let a message through that waits for the user."]
@@ -431,13 +457,15 @@ commands! {
     #[doc = "Show what each harness can do."]
     "agent.capabilities" AgentCapabilities -> AgentCapabilitiesReply;
     #[doc = "List the rules plugins brought for harnesses."]
-    "agent.rule_list" AgentRuleList -> AgentRuleListReply;
-    #[doc = "Propose a rule for a harness."]
-    "agent.rule_set" AgentRuleSet -> AgentRuleListReply;
-    #[doc = "Approve or reject a proposed rule."]
-    "agent.rule_approve" AgentRuleApprove -> Done;
+    "agent.rule.list" AgentRuleList -> AgentRuleListReply;
+    #[doc = "Set a rule for a harness. A plugin's waits for the user's approval."]
+    "agent.rule.set" AgentRuleSet -> AgentRuleListReply;
+    #[doc = "Approve a rule that a plugin proposes."]
+    "agent.rule.approve" AgentRuleApprove -> Done;
+    #[doc = "Turn down a rule that a plugin proposes."]
+    "agent.rule.reject" AgentRuleReject -> Done;
     #[doc = "Remove a rule for a harness."]
-    "agent.rule_remove" AgentRuleRemove -> Done;
+    "agent.rule.remove" AgentRuleRemove -> Done;
 
     #[doc = "Tell Deckhand what happened in this agent. For integrations."]
     "agent.report" AgentReport -> ReportReply;
@@ -462,7 +490,7 @@ commands! {
     "comment.resolve" CommentResolve -> Done;
     #[doc = "Delete all of a session's comments that weren't sent."]
     "comment.clear" CommentClear -> Done;
-    #[doc = "Send a session's comments to its agent now."]
+    #[doc = "Send a session's comments to its agent now: those of one tab, or all."]
     "comment.send" CommentSend -> Done;
     #[doc = "Keep what was about to close, and its comments."]
     "comment.keep" CommentKeep -> Done;
@@ -491,7 +519,7 @@ commands! {
     #[doc = "Put something from the Trash back."]
     "file.restore" FileRestore -> PathReply;
     #[doc = "Show a file or folder in the file manager."]
-    "file.reveal" FileReveal -> Done;
+    "file.reveal_outside" FileRevealOutside -> Done;
     #[doc = "Copy a path to the clipboard."]
     "file.copy_path" FileCopyPath -> Done;
     #[doc = "Open a file in an editor tab."]
@@ -499,17 +527,19 @@ commands! {
     #[doc = "Show the user a file, beside what they are looking at."]
     "file.show" FileShow -> FileShowReply;
     #[doc = "Open or close a folder in the Files tree."]
-    "files.expand" FilesExpand -> Done;
+    "file_tree.expand" FileTreeExpand -> Done;
     #[doc = "Close every folder in the Files tree."]
-    "files.collapse_all" FilesCollapseAll -> Done;
+    "file_tree.collapse_all" FileTreeCollapseAll -> Done;
     #[doc = "Show a file in the Files tree."]
-    "files.reveal" FilesReveal -> Done;
+    "file_tree.reveal" FileTreeReveal -> Done;
     #[doc = "Show another checkout in the Files tree."]
-    "files.set_root" FilesSetRoot -> Done;
+    "file_tree.set_root" FileTreeSetRoot -> Done;
     #[doc = "Filter the Files tree."]
-    "files.filter" FilesFilter -> Done;
+    "file_tree.filter" FileTreeFilter -> Done;
     #[doc = "Hide or show ignored files in the Files tree."]
-    "files.hide_ignored" FilesHideIgnored -> Done;
+    "file_tree.hide_ignored" FileTreeHideIgnored -> Done;
+    #[doc = "Show another page of the Files tree."]
+    "file_tree.page" FileTreePage -> Done;
 
     #[doc = "Open a file as a document that every client edits together."]
     "doc.open" DocOpen -> DocOpenReply;
@@ -527,7 +557,7 @@ commands! {
     "doc.undo" DocUndo -> DocRevReply;
     #[doc = "Redo what you undid last."]
     "doc.redo" DocRedo -> DocRevReply;
-    #[doc = "Let go of a document. Unsaved text is kept unless you say otherwise."]
+    #[doc = "Let go of a document in one tab or everywhere. Unsaved text is kept unless you say otherwise."]
     "doc.close" DocClose -> DocCloseReply;
     #[doc = "Restore, compare or discard text that wasn't saved before Deckhand ended."]
     "doc.recover" DocRecover -> DocRecoverReply;
@@ -554,12 +584,10 @@ commands! {
     "changes.list" ChangesList -> ChangesListReply;
     #[doc = "Show a changed file's diff in a Changes tab."]
     "changes.select" ChangesSelect -> Done;
-    #[doc = "Stage a changed file."]
+    #[doc = "Stage a changed file, or one part of it."]
     "changes.stage" ChangesStage -> Done;
-    #[doc = "Take a file out of what is staged."]
+    #[doc = "Take a file, or one part of it, out of what is staged."]
     "changes.unstage" ChangesUnstage -> Done;
-    #[doc = "Stage or unstage one part of a changed file."]
-    "changes.stage_hunk" ChangesStageHunk -> Done;
     #[doc = "Throw away a file's uncommitted changes."]
     "changes.discard" ChangesDiscard -> Done;
     #[doc = "Commit what is staged."]
@@ -699,7 +727,7 @@ commands! {
     "skill.graduate" SkillGraduate -> SkillReply;
     #[doc = "Choose where a skill is offered."]
     "skill.scope" SkillScope -> SkillReply;
-    #[doc = "Trust the files beside a skill as they are now."]
+    #[doc = "Trust the files beside a skill, or beside all of them, as they are now."]
     "skill.trust" SkillTrust -> SkillsTrusted;
     #[doc = "Run the checks a skill names."]
     "skill.verify" SkillVerify -> SkillVerifyReply;
@@ -709,24 +737,24 @@ commands! {
     "skill.purge" SkillPurge -> Done;
     #[doc = "Count that a skill was used."]
     "skill.record_use" SkillRecordUse -> Done;
-    #[doc = "Take a harness's own skill over into Deckhand."]
+    #[doc = "Take a harness's own skills over into Deckhand: one, or all."]
     "skill.adopt" SkillAdopt -> AdoptReply;
-    #[doc = "List the subagents."]
-    "subagent.list" SubagentList -> SubagentListReply;
-    #[doc = "Change a subagent."]
-    "subagent.set" SubagentSet -> ProfileReply;
-    #[doc = "Create a subagent."]
-    "subagent.create" SubagentCreate -> ProfileReply;
-    #[doc = "Create a subagent from another one."]
-    "subagent.clone" SubagentClone -> ProfileReply;
-    #[doc = "Delete a subagent, or set a built-in one back."]
-    "subagent.delete" SubagentDelete -> ProfileReply;
-    #[doc = "Archive a subagent, or bring it back."]
-    "subagent.archive" SubagentArchive -> ProfileReply;
-    #[doc = "Delete an archived subagent for good."]
-    "subagent.purge" SubagentPurge -> Done;
-    #[doc = "Take a harness's own subagent over into Deckhand."]
-    "subagent.adopt" SubagentAdopt -> AdoptReply;
+    #[doc = "List the agent profiles: what a subagent can be started as."]
+    "agent.profile.list" AgentProfileList -> AgentProfileListReply;
+    #[doc = "Change an agent profile."]
+    "agent.profile.set" AgentProfileSet -> ProfileReply;
+    #[doc = "Create an agent profile."]
+    "agent.profile.create" AgentProfileCreate -> ProfileReply;
+    #[doc = "Create an agent profile from another one."]
+    "agent.profile.clone" AgentProfileClone -> ProfileReply;
+    #[doc = "Remove an agent profile, or set a built-in one back. This can be undone."]
+    "agent.profile.remove" AgentProfileRemove -> ProfileReply;
+    #[doc = "Archive an agent profile, or bring it back."]
+    "agent.profile.archive" AgentProfileArchive -> ProfileReply;
+    #[doc = "Delete an archived agent profile for good."]
+    "agent.profile.purge" AgentProfilePurge -> Done;
+    #[doc = "Take a harness's own agent profiles over into Deckhand: one, or all."]
+    "agent.profile.adopt" AgentProfileAdopt -> AdoptReply;
 
     #[doc = "Show the instructions every harness gets."]
     "library.instructions" LibraryInstructions -> InstructionsReply;
@@ -734,8 +762,10 @@ commands! {
     "library.instructions_set" LibraryInstructionsSet -> InstructionReply;
     #[doc = "Take a harness's own instruction file over into Deckhand."]
     "library.instructions_adopt" LibraryInstructionsAdopt -> AdoptReply;
-    #[doc = "Show what each harness is told in a project, and write it if you say so."]
+    #[doc = "Show what each harness would be told in a project."]
     "library.instruction_plan" LibraryInstructionPlan -> InstructionPlanReply;
+    #[doc = "Write what a harness, or every one, is told in a project where it reads it."]
+    "library.instruction_apply" LibraryInstructionApply -> InstructionPlanReply;
     #[doc = "List the tools a project's agents have, and why."]
     "library.tools" LibraryTools -> ToolsReply;
     #[doc = "Switch tools on or off, everywhere or in one project."]
@@ -803,24 +833,22 @@ commands! {
     "job.follow_up" JobFollowUp -> Done;
     #[doc = "Run a job now."]
     "job.run" JobRun -> JobReply;
-    #[doc = "Stop a running job, or all of them."]
+    #[doc = "Stop a job that runs, or all of them."]
     "job.stop" JobStop -> CountReply;
-    #[doc = "Pause a job, or all of them."]
+    #[doc = "Start no more runs of a job, or of any. What runs now is finished."]
     "job.pause" JobPause -> Done;
-    #[doc = "Go on with a paused job, or all of them."]
+    #[doc = "Go on with a paused job, or with all of them."]
     "job.resume" JobResume -> Done;
-    #[doc = "Open or close the form for a job."]
-    "job.edit" JobEdit -> Done;
     #[doc = "Save the text of a job's note."]
     "job.save" JobSave -> JobReply;
     #[doc = "Create a job."]
     "job.create" JobCreate -> JobReply;
-    #[doc = "Mark a job's runs as read, or its open points as handled."]
+    #[doc = "Mark runs as read, or their open points as handled: of one job, or of all."]
     "job.mark_read" JobMarkRead -> Done;
     #[doc = "Switch a job on or off."]
-    "job.enable" JobEnable -> Done;
-    #[doc = "Move a job's note to the Trash."]
-    "job.delete" JobDelete -> Done;
+    "job.set_enabled" JobSetEnabled -> Done;
+    #[doc = "Move a job's note to the Trash. What is known of its runs stays."]
+    "job.trash" JobTrash -> Done;
     #[doc = "Give a job to a project, Atlas or the chats."]
     "job.set_owner" JobSetOwner -> Done;
     #[doc = "Open a job's note, last report or run folder."]
@@ -849,21 +877,25 @@ commands! {
     "plugin.list" PluginList -> PluginListReply;
     #[doc = "Compare the plugins with what was approved."]
     "plugin.check" PluginCheck -> PluginListReply;
-    #[doc = "Read a plugin's files again."]
+    #[doc = "Read the files of a plugin, or of all, again."]
     "plugin.reload" PluginReload -> PluginListReply;
     #[doc = "Propose a plugin or a new version. It waits for the user's review."]
     "plugin.propose" PluginPropose -> PluginReply;
     #[doc = "Approve this version of a plugin, or switch it on again."]
     "plugin.approve" PluginApprove -> PluginReply;
-    #[doc = "Stop a plugin, or all of them."]
+    #[doc = "Let this version of another machine's plugin draw its panel here. Nothing of it runs here."]
+    "plugin.approve_remote_panel" PluginApproveRemotePanel -> Done;
+    #[doc = "Take back that another machine's plugin may draw its panel here."]
+    "plugin.revoke_remote_panel" PluginRevokeRemotePanel -> Done;
+    #[doc = "Stop a plugin, or every one, until you approve it again."]
     "plugin.disable" PluginDisable -> Done;
     #[doc = "Go back to a plugin's previous version."]
     "plugin.revert" PluginRevert -> PluginReply;
     #[doc = "Do what a click on a plugin does."]
     "plugin.open" PluginOpen -> PluginOpenReply;
-    #[doc = "Switch plugins on or off."]
+    #[doc = "Switch plugins on or off altogether. This is the switch in Settings."]
     "plugin.set_enabled" PluginSetEnabled -> Done;
-    #[doc = "Pause every plugin, or go on."]
+    #[doc = "Stop every plugin until you go on, also after a restart. Each stays approved."]
     "plugin.pause_all" PluginPauseAll -> Done;
     #[doc = "Let plugins hide rows, or not."]
     "plugin.allow_hide_rows" PluginAllowHideRows -> Done;
@@ -889,7 +921,7 @@ commands! {
     "plugin.bar_remove" PluginBarRemove -> Done;
     #[doc = "Give a session or file row a colour, icon or place. For plugins."]
     "plugin.style_set" PluginStyleSet -> Done;
-    #[doc = "Take a plugin's styles away."]
+    #[doc = "Take the plugin's styles away: those that match, or all."]
     "plugin.style_clear" PluginStyleClear -> Done;
     #[doc = "Read or write the plugin's own data. Its panels see a change at once."]
     "plugin.store" PluginStore -> StoreReply;

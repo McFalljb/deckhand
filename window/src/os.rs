@@ -69,6 +69,40 @@ pub fn on_quit_event(ask: impl Fn() + 'static) {
     }
 }
 
+/// The name of the clipboard a scene's window has instead of the user's.
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+static SCENE_BOARD: OnceLock<String> = OnceLock::new();
+
+/// Gives this process a clipboard of its own in place of the user's, for a scene script: whatever asks AppKit
+/// for the general one, GPUI's own copies too, gets it. Before GPUI starts, which keeps the one it finds.
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+pub fn leave_the_clipboard() {
+    use objc2::{
+        ClassType as _, ffi,
+        runtime::{AnyClass, Imp, Sel},
+        sel,
+    };
+    extern "C-unwind" fn own(_: &AnyClass, _: Sel) -> *mut NSPasteboard {
+        let name = SCENE_BOARD.get().expect("it is named before AppKit has this");
+        Retained::autorelease_return(NSPasteboard::pasteboardWithName(&NSString::from_str(name)))
+    }
+    type General = extern "C-unwind" fn(&AnyClass, Sel) -> *mut NSPasteboard;
+    SCENE_BOARD.get_or_init(|| format!("dev.deckhand.scene.{}", std::process::id()));
+    let class = NSPasteboard::class().metaclass();
+    // SAFETY: the function is what the types say, id (Class, SEL), as the one it takes the place of.
+    unsafe { ffi::class_replaceMethod(std::ptr::from_ref(class).cast_mut(), sel!(generalPasteboard), std::mem::transmute::<General, Imp>(own), c"@@:".as_ptr()) };
+    assert!(SCENE_BOARD.get().is_some_and(|name| NSPasteboard::generalPasteboard().name().to_string() == *name), "a scene would write the user's clipboard");
+}
+
+/// Its clipboard goes with the scene. (A named one outlives the process.)
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+pub fn drop_the_clipboard() {
+    if SCENE_BOARD.get().is_some() {
+        // SAFETY: made by this process, which ends. The method takes nothing and gives nothing.
+        let _: () = unsafe { objc2::msg_send![&*NSPasteboard::generalPasteboard(), releaseGlobally] };
+    }
+}
+
 /// What a quit from the Dock runs, for a scene script. False: nobody asked for it.
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 pub fn quit_event() -> bool {
@@ -208,6 +242,9 @@ pub struct Machine {
     /// the last link opened, for a scene script
     #[cfg(feature = "test-hooks")]
     pub opened: String,
+    /// ...and the last path shown in the Finder
+    #[cfg(feature = "test-hooks")]
+    pub revealed: String,
     /// whose notifications it shows ([`About::core`])
     pub core: String,
     /// what a quiet one would have done
@@ -224,6 +261,8 @@ impl Machine {
             notified: 0,
             #[cfg(feature = "test-hooks")]
             opened: String::new(),
+            #[cfg(feature = "test-hooks")]
+            revealed: String::new(),
             core: String::new(),
             #[cfg(test)]
             did: Vec::new(),
@@ -258,6 +297,10 @@ impl Machine {
 
     #[cfg(target_os = "macos")]
     fn board(&self) -> Retained<NSPasteboard> {
+        #[cfg(feature = "test-hooks")]
+        if SCENE_BOARD.get().is_some() {
+            return NSPasteboard::generalPasteboard(); // (the scene's, which GPUI has too)
+        }
         if self.quiet { self.own_board.get_or_init(NSPasteboard::pasteboardWithUniqueName).clone() } else { NSPasteboard::generalPasteboard() }
     }
 
@@ -384,12 +427,25 @@ impl Machine {
         }
     }
 
+    /// Opens a file in the app that is for it.
+    pub fn open_file(&mut self, path: &Path, cx: &App) {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.opened = path.to_string_lossy().into_owned();
+        }
+        if !self.hush("open", &path.to_string_lossy()) {
+            cx.open_with_system(path);
+        }
+    }
+
     /// Shows a file or a folder in the Finder. False: there is none.
     pub fn reveal(&mut self, path: &str, cx: &App) -> bool {
         let there = Path::new(path);
         if !there.is_absolute() || there.symlink_metadata().is_err() {
             return false;
         }
+        #[cfg(feature = "test-hooks")]
+        path.clone_into(&mut self.revealed);
         if self.hush("reveal", path) {
             return true;
         }

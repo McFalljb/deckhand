@@ -5,12 +5,14 @@
 //! token and its signature, a browser its cookie and key, a machine the key its connection was made with.
 //! A kind that isn't here is refused, a sandbox's included.
 
+use serde_json::Value;
+
 use crate::{
     agent::Integration,
     caller::Caller,
     command::CommandName,
     error::{ErrorCode, Refusal},
-    id::{HasIds, MachineId, SeeId},
+    id::{HasIds, MachineId, SeeId, StoreEpoch},
     json::{self, BadJson},
     limits::{HELLO_BYTES_MAX, HELLO_JSON},
     macros::{args, union, wire},
@@ -39,7 +41,7 @@ args! {
     /// The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).
     pub struct AppHello { token: Secret }
 
-    /// A link that was lost, taken up again. `run`: the client's part of its request ids. `received`: the
+    /// A link that was lost, taken up again. `run`: the client's own part of its request ids. `received`: the
     /// serial of the last answer it has.
     pub struct Resume { run: String, received: Count }
 }
@@ -63,8 +65,9 @@ union! {
 }
 
 wire! {
-    /// The core knows who this is. `answers_from`: a resumed link gets again what came after that serial.
-    pub struct Welcome { protocol: u16, core: CoreInfo, caller: Caller, commands: Vec<OrNew<CommandName>> ; answers_from: Count }
+    /// The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a
+    /// resumed link gets again what came after that serial.
+    pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; answers_from: Count }
     /// `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.
     pub struct CoreInfo { machine: MachineId, name: Line, epoch: Serial, os: Line, arch: Line, managed: bool ; version: Line, runs_without_login: bool }
     /// Why not. The link closes after it.
@@ -86,32 +89,23 @@ pub enum FirstMessage {
     Refuse(Refused),
 }
 
-/// All that stays the same in every version of the hello, so that two versions can always tell each other
-/// apart. v1's had none.
-#[derive(serde::Deserialize)]
-struct AnyHello {
-    r#type: String,
-    protocol: Option<AnyProtocol>,
-}
-#[derive(serde::Deserialize)]
-struct AnyProtocol {
-    speaks: u16,
-    accepts: u16,
-}
-
-/// Reads a link's first message. Versions are compared before anything else is looked at.
+/// Reads a link's first message. Versions are compared before anything else is looked at: its type and its protocol's
+/// two numbers are all that stays the same in every version of it, so that two can always tell each other apart.
 pub fn read_hello(bytes: &[u8]) -> FirstMessage {
     let refuse = |code, message: &str| FirstMessage::Refuse(Refused { protocol: PROTOCOL, refusal: Refusal::new(code, message) });
     if bytes.len() > HELLO_BYTES_MAX as usize {
         return refuse(ErrorCode::TooLarge, "The first message is too large.");
     }
-    let any = match json::read::<AnyHello>(bytes, HELLO_JSON) {
-        Ok(any) if any.r#type == "hello" => any,
-        Ok(_) => return refuse(ErrorCode::HelloFirst, "The first message has to be hello."),
-        Err(BadJson(why)) => return refuse(ErrorCode::HelloFirst, &format!("The first message has to be hello: {why}.")),
-    };
-    let theirs = any.protocol.map_or(Protocol { speaks: 1, accepts: 1 }, |AnyProtocol { speaks, accepts }| Protocol { speaks, accepts });
-    let protocol = match PROTOCOL.agree(theirs) {
+    if let Err(BadJson(why)) = json::check(bytes, HELLO_JSON) {
+        return refuse(ErrorCode::HelloFirst, &format!("The first message has to be hello: {why}."));
+    }
+    let [kind, speaks, accepts] = json::words(bytes, [&["type"], &["protocol", "speaks"], &["protocol", "accepts"]]);
+    if kind != "hello" {
+        return refuse(ErrorCode::HelloFirst, "The first message has to be hello.");
+    }
+    // (v1's had none)
+    let version = |number: Value| number.as_u64().map_or(1, |number| number.try_into().unwrap_or(u16::MAX));
+    let protocol = match PROTOCOL.agree(Protocol { speaks: version(speaks), accepts: version(accepts) }) {
         Ok(protocol) => protocol,
         Err(Skew::TheyAreOlder) => return refuse(ErrorCode::ClientOutdated, "This client is older than Deckhand."),
         Err(Skew::TheyAreNewer) => return refuse(ErrorCode::CoreOutdated, "This client is newer than Deckhand."),
@@ -146,7 +140,7 @@ mod tests {
     use super::*;
     use crate::sample::{Sample, Source};
     use proptest::prelude::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     fn first(value: Value) -> FirstMessage {
         read_hello(&serde_json::to_vec(&value).unwrap())

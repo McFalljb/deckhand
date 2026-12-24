@@ -1,0 +1,13 @@
+const A: u8 = 1;
+mod m {
+    const B: u8 = 2;
+    mod n {
+        static C: u8 = 3;
+    }
+}
+extern "C" {
+    static D: u8;
+}
+impl X {
+    const E: u8 = 5;
+}

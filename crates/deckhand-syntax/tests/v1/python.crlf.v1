@@ -1,0 +1,12 @@
+0..5 Comment # é
+6..9 Keyword def
+10..17 Function größe
+27..33 Keyword return
+34..39 String "🎉
+39..41 Escape \n
+41..42 String "
+46..51 Keyword class
+61..65 Keyword pass
+outline
+2-3 0 fn größe
+5-6 0 class Ä

@@ -5,7 +5,7 @@
 //! | how bytes become messages, and large things travel | [`frame`], [`json`], [`number`], [`limits`], [`stream`] |
 //! | the first message and its answer | [`hello`], [`version`] |
 //! | every message after it | [`message`] |
-//! | every command, with its arguments and reply | [`command`] |
+//! | every command, with its arguments and reply | [`command`], [`which`] |
 //! | why something is refused, and what to do then | [`error`] |
 //! | what a client is shown | [`view`], [`table`] |
 //! | who asks, what they may, and who decides | [`caller`], [`policy`], [`authority`] |
@@ -49,5 +49,6 @@ pub mod table;
 pub mod text;
 pub mod version;
 pub mod view;
+pub mod which;
 #[cfg(test)]
 mod wire_tests;

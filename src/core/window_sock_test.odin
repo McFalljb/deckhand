@@ -6,6 +6,7 @@ package core
 import "base:runtime"
 import "core:os"
 import "core:fmt"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -113,6 +114,72 @@ window_request_bound_over_the_socket :: proc(t: ^testing.T) {
 	ok = window_open_url("https://example.com")
 	thread_join_answer(th)
 	testing.expect(t, ok, "answered in time: opened")
+}
+
+// The window may end a request before it answers its call pending (a page that is loaded by the time
+// browser_wait asks): the one who asked over the window's link hears the end all the same, after the
+// pending result, and once.
+@(test)
+window_command_ended_during_its_call :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	inbox_drain()
+	state = State{}
+	defer state = State{}
+	s := Open_Session{id = new_id(), cwd = "/tmp"}
+	append(&s.tabs, Tab{id = new_id(), kind = Browser_Tab{url = "https://a.example"}, title = "a", status = .Running})
+	s.active_tab = s.tabs[0].id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	testing.expect(t, core_attach_window_sock(fds[0], nil, trust.peer_read(fds[0])))
+	defer core_detach_window()
+	win: cw.Sock_Transport
+	cw.sock_open(&win, fds[1])
+	defer cw.sock_destroy(&win)
+	for round in 0 ..< 2 {
+		ask := fmt.tprintf(`{{"v":%d,"type":"command","id":"w%d","command":{{"type":"browser_wait","tab_id":%d,"for":"load"}}}}`, PROTOCOL_VERSION, round, s.tabs[0].id)
+		cw.sock_send(&win, cw.JSON_CHANNEL, .Data, transmute([]u8)ask)
+		cw.sock_flush(&win)
+		th := thread.create_and_start_with_data(&win, proc(data: rawptr) {
+			win := (^cw.Sock_Transport)(data)
+			deadline := time.tick_add(time.tick_now(), 2 * time.Second)
+			for time.tick_diff(time.tick_now(), deadline) > 0 {
+				cw.sock_wait(win, 10)
+				f, e := cw.sock_recv(win, context.temp_allocator)
+				if e != .None do continue
+				text := string(f.payload)
+				if json_path(text, "type") != "tab_host.call" do continue
+				rid, _ := strconv.parse_u64(json_path(text, "request_id"))
+				cw.sock_send(win, cw.JSON_CHANNEL, .Data, transmute([]u8)tab_host_msg_done(rid, {ok = true, data = `{"early":true}`}))
+				cw.sock_send(win, cw.JSON_CHANNEL, .Data, transmute([]u8)tab_host_msg_finished(json_path(text, "id"), {ok = true, pending = true}, false))
+				cw.sock_flush(win)
+				return
+			}
+		})
+		window_link_pump()
+		inbox_drain()
+		thread_join_answer(th)
+		window_link_io()
+		heard := make([dynamic]string, context.temp_allocator)
+		deadline := time.tick_add(time.tick_now(), 300 * time.Millisecond)
+		for time.tick_diff(time.tick_now(), deadline) > 0 {
+			cw.sock_wait(&win, 10)
+			f, e := cw.sock_recv(&win, context.temp_allocator)
+			if e != .None do continue
+			text := string(f.payload)
+			switch json_path(text, "type") {
+			case "result", "finished": append(&heard, strings.clone(text, context.temp_allocator))
+			}
+		}
+		testing.expectf(t, len(heard) == 2, "its pending result, then its end: %v", heard)
+		if len(heard) != 2 do return
+		testing.expect_value(t, json_path(heard[0], "id"), fmt.tprintf("w%d", round))
+		testing.expect_value(t, json_path(heard[0], "result.pending"), "true")
+		testing.expect_value(t, json_path(heard[1], "type"), "finished")
+		testing.expect_value(t, json_path(heard[1], "request_id"), json_path(heard[0], "request_id"))
+		testing.expect_value(t, json_path(heard[1], "result.data.early"), "true")
+	}
 }
 
 // A browser that connects on its own (a page load, a reconnect: its hello has no "take") while

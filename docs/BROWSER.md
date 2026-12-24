@@ -247,6 +247,10 @@ preconnect to search, and the spare renderer (the list is in `cef_macos.m`). Unk
 ignored silently, so recheck them against the framework's strings at each bump.
 
 - **Not `--disable-background-networking`:** it also stops Safe Browsing.
+- **`--enable-features=ForceForegroundPriorityForAllTabs`** is no network policy: a hidden page's process
+  keeps the usual priority. With macOS's background one, a page an agent opens behind the user's tab got
+  0.2 s of CPU in 15 on a busy Mac. It is hidden all the same: a page with endless timers took 0.04 s in 10.
+  Recheck the name at each bump too.
 - Web notifications stay (allowed per prompt); web push is off.
 - `tests/scripts/browser-netpolicy.sh` idles a page with the real-use switches and fails on any
   host in the net-log other than Safe Browsing's.

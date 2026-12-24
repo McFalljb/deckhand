@@ -72,8 +72,15 @@ texts! {
     FileArg file_arg "string" "^[^\\x00]+$";
     /// An account of a harness, by the name the user gave it. Never its folder or e-mail address.
     AccountName line "string" "^[^\\x00-\\x1f\\x7f]*$";
+    /// Where a program listens: an address and a port, `127.0.0.1:7433` or `[::1]:7433`.
+    SocketAddress socket_address "string" "^[^ ]+:[0-9]{1,5}$";
     /// Which harness: `pi`, `claude`, `codex`, `antigravity`, `copilot`, or another one that speaks ACP.
     HarnessId harness r#""pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {})"# "^[a-z][a-z0-9-]{0,31}$";
+}
+
+fn socket_address(text: &str) -> Result<(), BadText> {
+    let fits = text.parse::<std::net::SocketAddr>().is_ok_and(|address| address.port() != 0);
+    if fits { Ok(()) } else { Err(BadText("an address and a port, like 127.0.0.1:7433 or [::1]:7433")) }
 }
 
 fn harness(text: &str) -> Result<(), BadText> {
@@ -90,7 +97,21 @@ fn line(text: &str) -> Result<(), BadText> {
 }
 
 fn text(text: &str) -> Result<(), BadText> {
-    if text.len() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
+    let written = || {
+        text.bytes()
+            .map(|b| {
+                if matches!(b, b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12) {
+                    2
+                } else if b < b' ' {
+                    6
+                } else {
+                    1
+                }
+            })
+            .sum::<usize>()
+    };
+    // (it takes six bytes for one at most)
+    if text.len() > TEXT_BYTES_MAX / 6 && written() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
 }
 
 fn some_path(text: &str) -> Result<(), BadText> {
@@ -119,11 +140,27 @@ fn unseen(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
+/// At most `max` bytes of a text. Where it was longer, it ends with an ellipsis.
+pub(crate) fn cut(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        text.truncate(text.floor_char_boundary(max - '…'.len_utf8()));
+        text.push('…');
+        text.shrink_to_fit();
+    }
+    text
+}
+impl Text {
+    /// At most `max` bytes of it.
+    pub(crate) fn cut(self, max: usize) -> Self {
+        Self(cut(self.0, max))
+    }
+}
+
 impl Line {
-    /// What another program or machine calls something, made to fit: unseen characters go, white space is
-    /// one space, and a long one is cut with an ellipsis.
+    /// What another program or machine calls something, made to fit: unseen characters go, white space and
+    /// control characters are one space, and a long one is cut with an ellipsis.
     pub fn cleaned(text: &str) -> Self {
-        let spaced: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
+        let spaced: String = text.chars().map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).filter(|c| !unseen(*c)).collect();
         let mut words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some((cut, _)) = words.char_indices().nth(LINE_CHARS_MAX) {
             let (before, _) = words[..cut].char_indices().next_back().expect("the limit isn't 0");
@@ -257,12 +294,19 @@ mod tests {
             assert!(Line::new(bad).is_err(), "{bad:?}");
         }
         assert_eq!(Line::cleaned("  Fix\n\tthe\u{202e}  build \u{1b}[0m").as_str(), "Fix the build [0m");
+        assert_eq!(Line::cleaned("a\u{7}b\u{200b}c").as_str(), "a bc");
     }
 
     #[test]
     fn a_text_ends_where_its_limit_is() {
         assert!(Text::new("a".repeat(TEXT_BYTES_MAX)).is_ok());
         assert!(Text::new("a".repeat(TEXT_BYTES_MAX + 1)).is_err());
+        // as large as it is on its way, or no message would have room for it
+        for piece in ["\n", "\"", "\\", "\u{8}\u{c}\r\t", "\u{1}", "\u{7f}ä𝄞\u{2028}"] {
+            let size = serde_json::to_string(piece).unwrap().len() - 2;
+            let fits = piece.repeat(TEXT_BYTES_MAX / size) + &"a".repeat(TEXT_BYTES_MAX % size);
+            assert!(Text::new(fits.clone()).is_ok() && Text::new(fits + "a").is_err(), "{piece:?}");
+        }
     }
 
     #[test]

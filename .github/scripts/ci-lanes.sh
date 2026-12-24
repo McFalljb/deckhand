@@ -26,7 +26,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
         window/crates/deckhand-browser/*|src/core/browser*|src/native/cef*|src/native/browser_*|vendor/cef*|tests/web/*|tests/scripts/browser*|scripts/bundle-app.sh|scripts/fetch-cef.sh|scripts/sign.sh|scripts/entitlements/*|build.sh|.github/*) cef=true ;;
       esac
       case "$path" in
-        tests/formal/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/memory_index.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/pending_proposals.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|window/crates/deckhand-core-client/*|.github/workflows/ci.yml) formal=true ;;
+        tests/formal/*|schema/smt/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/memory_index.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/pending_proposals.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|window/crates/deckhand-core-client/*|.github/workflows/ci.yml) formal=true ;;
       esac
       # the window's own sources, and what its build and tests read outside window/. `crates` is the second
       # part of its tests (tests/window.py): no crate there uses the window itself, its shell or a panel, so
@@ -34,7 +34,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       case "$path" in
         window/defaults/themes/*) window=true crates=true ;;
         window/src/*|window/defaults/*|window/crates/deckhand-shell/src/*|tests/scripts/*.txt) window=true ;;
-        window/*|schema/*|assets/icon/*|src/native/*|src/js_sandbox/*|src/syntax/*|src/core/ui_view*|src/core/ui_palette.odin|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/window.py|scripts/window_cargo.py|scripts/linker/*|devbox.json|devbox.lock|.github/*) window=true crates=true ;;
+        window/*|schema/*|assets/icon/*|src/native/*|src/js_sandbox/*|src/syntax/*|src/core/ui_view*|src/core/ui_palette.odin|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|vendor/tree-sitter/rust/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/window.py|scripts/window_cargo.py|scripts/linker/*|devbox.json|devbox.lock|.github/*) window=true crates=true ;;
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in

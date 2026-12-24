@@ -13,8 +13,9 @@ wrong() { echo "check-rust-boundary-test: FAILED: $1"; failed=1; }
 # ---- the boundary check, on a copy
 
 copy() {
-  rm -rf "$T/tree"; mkdir -p "$T/tree/window"
+  rm -rf "$T/tree"; mkdir -p "$T/tree/window" "$T/tree/vendor/tree-sitter"
   cp -R "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" "$ROOT/rust-toolchain.toml" "$ROOT/crates" "$T/tree/"
+  cp -R "$ROOT/vendor/tree-sitter/rust" "$T/tree/vendor/tree-sitter/" # (the root Cargo.toml's [patch] names it)
   cp "$ROOT/window/Cargo.lock" "$T/tree/window/"
   (cd "$ROOT/window" && find src crates \( -name target -o -name vendor -o -name node_modules \) -prune -o -name '*.rs' -print | tar -cf - -T -) | tar -xf - -C "$T/tree/window"
 }

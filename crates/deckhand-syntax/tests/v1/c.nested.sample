@@ -1,0 +1,14 @@
+#define A 1
+#define B(x) x
+#if X
+#define C 2
+#define D(x) x
+#if Y
+#define E 3
+#define F(x) x
+#endif
+#endif
+int **********f10(void) { return 0; }
+int ***********f11(void) { return 0; }
+int ************f12(void) { return 0; }
+int *************f13(void) { return 0; }

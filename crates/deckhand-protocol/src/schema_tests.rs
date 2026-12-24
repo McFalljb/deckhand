@@ -3,7 +3,7 @@
 //! types make is asked in `tests/generated.rs`. So these need no `export`, which doubles the time to build.)
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Write as _,
     process::{Command as Program, Stdio},
 };
@@ -11,9 +11,18 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use crate::{
+    agent::Confinement,
+    caller::AgentRole,
+    command::{Command, CommandArgs, CommandName, EachCommand, Replied, each_command, files::unsaved, library::SkillWrite},
+    error::ErrorCode,
     hello::{FirstMessage, FirstWords, read_hello},
-    message::{ClientMessage, CoreMessage, read_client, read_core, write},
+    json::{self, Typed},
+    limits::{APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, JSON, JSON_BYTES_MAX, TEXT_BYTES_MAX},
+    message::{AgentRequest, Call, CallWhat, ClientMessage, CoreMessage, Final, Finished, FromCore, Request, TabCall, WithReply, read_client, read_core, read_passed_on, write},
+    number::Count,
+    policy::{AgentRights, Level, Policy, RoleRights},
     sample::{Sample, Source},
+    text::Text,
     version::PROTOCOL,
 };
 
@@ -21,8 +30,35 @@ struct Schema {
     whole: std::rc::Rc<Value>,
     /// For a text with a pattern, and a type with a rule that no schema can say: one that was sent.
     seen: BTreeMap<String, Value>,
+    /// Where in the last value something of these types stands, and in which type.
+    wanted: Wanted,
+    places: BTreeMap<Vec<String>, String>,
+    /// Where it is now: the way through the value, and the types around it.
+    at: Vec<String>,
+    within: Vec<String>,
 }
+/// Types by their name in the schema, and which field of one is meant if it isn't the whole.
+type Wanted = &'static [(&'static str, Option<&'static str>)];
+/// The lists of names that grow without a new protocol, and what is told apart by such a name.
+const GROWING: Wanted = &[
+    ("CommandName", None),
+    ("EventName", None),
+    ("ErrorCode", None),
+    ("SettingName", None),
+    ("Command", Some("type")),
+    ("Replied", Some("command")),
+    ("Happened", Some("event")),
+    ("Setting", Some("name")),
+    ("CallWhat", Some("do")),
+];
 
+/// Stands for every record, but for those of a refusal: its code and its sentence count also when the rest is of a
+/// later build.
+const RECORD: &str = "a record";
+
+fn at<'v>(value: &'v mut Value, place: &[String]) -> &'v mut Value {
+    place.iter().fold(value, |at, step| if at.is_array() { &mut at[step.parse::<usize>().unwrap()] } else { &mut at[step] })
+}
 fn name_in(schema: &Value) -> Option<&str> {
     schema["$ref"].as_str()?.strip_prefix("#/$defs/")
 }
@@ -34,13 +70,20 @@ impl Schema {
     fn fits(&mut self, of: &Value, value: &Value) -> Result<(), String> {
         if let Some(name) = name_in(of) {
             let whole = self.whole.clone();
-            if let Err(why) = self.fits(&whole["$defs"][name], value) {
-                return Err(format!("{name}: {why}"));
+            let wanted = self.wanted.iter().find(|(wanted, _)| *wanted == name);
+            if let Some((_, field)) = wanted {
+                let place = self.at.iter().cloned().chain(field.map(String::from)).collect();
+                self.places.insert(place, self.within.last().cloned().unwrap_or_default());
             }
+            self.within.push(name.into());
+            let fits = self.fits(&whole["$defs"][name], value);
+            self.within.pop();
+            fits.map_err(|why| format!("{name}: {why}"))?;
             self.seen.insert(name.into(), value.clone());
         }
         if let Some(choices) = choices(of) {
-            let tries: Vec<_> = choices.iter().map(|one| self.fits(one, value)).collect();
+            let another = |one: &Value| one["properties"].as_object().is_some_and(|fields| fields.iter().any(|(name, field)| field.get("const").is_some_and(|word| value.get(name) != Some(word))));
+            let tries: Vec<_> = choices.iter().map(|one| if another(one) { Err("another kind".into()) } else { self.fits(one, value) }).collect();
             if tries.iter().all(Result::is_err) {
                 return Err(tries.into_iter().filter_map(Result::err).max_by_key(String::len).unwrap());
             }
@@ -64,8 +107,16 @@ impl Schema {
         if value.as_array().is_some_and(|items| (items.len() as u64) < of["minItems"].as_u64().unwrap_or(0)) {
             return Err(format!("{value} has too few items"));
         }
-        for item in value.as_array().into_iter().flatten().filter(|_| of["items"].is_object()) {
-            self.fits(&of["items"], item)?;
+        if name_in(&of["not"]) == Some("CommandName") && value.as_str().and_then(CommandName::from_name).is_some() {
+            return Err(format!("{value} is {}", of["not"]));
+        }
+        // (of a pattern, what it starts with: the kind of an id)
+        let start: String = of["pattern"].as_str().and_then(|pattern| pattern.strip_prefix('^')).unwrap_or_default().chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+        if value.as_str().is_some_and(|text| !text.starts_with(&start)) {
+            return Err(format!("{value} doesn't start with {start}"));
+        }
+        for (at, item) in value.as_array().into_iter().flatten().enumerate().filter(|_| of["items"].is_object()) {
+            self.inside(&at.to_string(), &of["items"], item)?;
         }
         if let Some(fields) = value.as_object() {
             if let Some(missing) = of["required"].as_array().into_iter().flatten().find(|name| !fields.contains_key(name.as_str().unwrap())) {
@@ -73,21 +124,49 @@ impl Schema {
             }
             for (name, value) in fields {
                 match (of["properties"].get(name), &of["additionalProperties"]) {
-                    (Some(field), _) => self.fits(field, value)?,
+                    (Some(field), _) => self.inside(name, field, value)?,
                     (None, Value::Bool(false)) => return Err(format!("{name:?} isn't a field")),
-                    (None, every) if every.is_object() => self.fits(every, value)?,
+                    (None, every) if every.is_object() => self.inside(name, every, value)?,
                     _ => {}
                 }
             }
+            let record = of["type"] == "object" && !of["additionalProperties"].is_object() && !self.within.iter().any(|within| within == "Refusal");
+            if record && self.wanted.contains(&(RECORD, None)) {
+                let kind = of["properties"].as_object().into_iter().flatten().filter_map(|(_, field)| field["const"].as_str());
+                let named = self.within.last().map(String::as_str).into_iter().chain(kind).collect::<Vec<_>>().join(" ");
+                self.places.entry(self.at.clone()).or_insert(named);
+            }
         }
         Ok(())
+    }
+
+    fn inside(&mut self, step: &str, of: &Value, value: &Value) -> Result<(), String> {
+        self.at.push(step.into());
+        let fits = self.fits(of, value);
+        self.at.pop();
+        fits
+    }
+
+    /// Every type that speaks of one of `wanted`, among those that `of` leads to.
+    fn naming(&self, of: &Value, within: &str, seen: &mut BTreeSet<String>, found: &mut BTreeSet<String>) {
+        if let Some(name) = name_in(of) {
+            if self.wanted.iter().any(|(wanted, _)| *wanted == name) {
+                found.insert(within.into());
+            }
+            if seen.insert(name.into()) {
+                self.naming(&self.whole["$defs"][name], name, seen, found);
+            }
+        }
+        // (what it isn't is no place)
+        let parts = of.as_object().into_iter().flat_map(|of| of.iter().filter(|(key, _)| *key != "not").map(|(_, part)| part)).chain(of.as_array().into_iter().flatten());
+        parts.for_each(|part| self.naming(part, within, seen, found));
     }
 
     /// A value that the schema describes. `turn` chooses among several, and whether optional fields are there.
     fn example(&self, of: &Value, turn: usize, depth: usize) -> Value {
         let mut made = Value::Null;
         if let Some(name) = name_in(of) {
-            const RULES: [&str; 5] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal"];
+            const RULES: [&str; 6] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch"];
             let named = &self.whole["$defs"][name];
             let as_seen = named["type"] == "string" && named.get("enum").is_none() || depth > 12 || RULES.contains(&name) || name.ends_with("Id") || name.ends_with("Ref");
             made = match self.seen.get(name) {
@@ -123,6 +202,27 @@ impl Schema {
         }
     }
 
+    /// Shows `check` each place in what was `sent` where one of `wanted` stands: in which type, and how it is with
+    /// something else there. Each such type that `of` leads to has to come up.
+    fn at_every_place(&mut self, of: &Value, sent: impl IntoIterator<Item = Vec<u8>>, check: &mut dyn FnMut(&str, With)) {
+        let (mut reached, mut there) = (BTreeSet::new(), BTreeSet::new());
+        self.naming(of, "", &mut BTreeSet::new(), &mut there);
+        for sent in sent {
+            let value: Value = serde_json::from_slice(&sent).unwrap();
+            self.places.clear();
+            self.fits(of, &value).unwrap_or_else(|why| panic!("{why}\n{value}"));
+            for (place, within) in std::mem::take(&mut self.places) {
+                check(&within, &|other| {
+                    let mut new = value.clone();
+                    *at(&mut new, &place) = other;
+                    write(&new)
+                });
+                reached.insert(within);
+            }
+        }
+        assert_eq!(reached, there);
+    }
+
     /// Of each message there is, and of each kind of the thing in it, some examples.
     fn examples(&self, of: &Value) -> Vec<Value> {
         let mut of = of;
@@ -133,10 +233,23 @@ impl Schema {
     }
 }
 
-fn schema() -> Schema {
-    Schema { whole: serde_json::from_str::<Value>(include_str!("../../../schema/v2/protocol.schema.json")).unwrap().into(), seen: BTreeMap::new() }
+/// What was sent, with something else in one place.
+type With<'a> = &'a dyn Fn(Value) -> Vec<u8>;
+
+fn schema(wanted: Wanted) -> Schema {
+    Schema {
+        wanted,
+        whole: serde_json::from_str::<Value>(include_str!("../../../schema/v2/protocol.schema.json")).unwrap().into(),
+        seen: BTreeMap::new(),
+        places: BTreeMap::new(),
+        at: vec![],
+        within: vec![],
+    }
 }
 
+fn sample_of<T: Sample>(seed: u64) -> T {
+    made(seed + 1).last().unwrap()
+}
 /// The same for the same seed: `n` values of a type.
 fn made<T: Sample>(n: u64) -> impl Iterator<Item = T> {
     (0..n).map(|seed| {
@@ -153,7 +266,7 @@ fn made<T: Sample>(n: u64) -> impl Iterator<Item = T> {
 
 #[test]
 fn what_is_sent_is_what_is_generated() {
-    let mut schema = schema();
+    let mut schema = schema(&[]);
     let part = |schema: &Schema, name: &str| schema.whole[name].clone();
     let (hello, client, core) = (part(&schema, "hello"), part(&schema, "client"), part(&schema, "core"));
     let mut fits = |of: &Value, bytes: Vec<u8>| {
@@ -169,30 +282,204 @@ fn what_is_sent_is_what_is_generated() {
         example["protocol"] = json!(PROTOCOL);
         assert!(matches!(read_hello(&write(&example)), FirstMessage::Hello { .. }), "{:?}\n{example}", read_hello(&write(&example)));
     }
-    let mut commands = std::collections::BTreeSet::new();
+    let mut commands = BTreeSet::new();
     for example in schema.examples(&client) {
         commands.extend(example["command"]["type"].as_str().map(String::from));
         read_client(&write(&example)).unwrap_or_else(|why| panic!("{why:?}\n{example}"));
     }
-    assert_eq!(commands.len(), crate::command::CommandName::ALL.len(), "each was there");
+    assert_eq!(commands.len(), CommandName::ALL.len(), "each was there");
     for example in schema.examples(&core) {
-        assert!(matches!(read_core(&write(&example)), Ok(Some(_))), "{:?}\n{example}", read_core(&write(&example)));
+        assert!(matches!(read_core(&write(&example)), Ok(FromCore::Message(_))), "{:?}\n{example}", read_core(&write(&example)));
     }
 }
 
-/// `JSON.parse` keeps every number we send. What an app says to another isn't ours, so it can have others.
+/// Some of each command, and of each reply.
+struct Each(Vec<Command>, Vec<Replied>);
+impl EachCommand for Each {
+    fn visit<C: CommandArgs>(&mut self) {
+        self.0.extend(made::<C>(12).map(Into::into));
+        self.1.extend(made::<C::Reply>(12).map(|reply| Replied::new(C::NAME, &Typed::of(&reply)).unwrap()));
+    }
+}
+fn each() -> Each {
+    let mut each = Each(vec![], vec![]);
+    each_command(&mut each);
+    each
+}
+
+fn call(command: Command) -> CoreMessage {
+    CoreMessage::Call(Call { call: 1.into(), what: CallWhat::Tab(TabCall { command, ..sample_of(7) }) })
+}
+
+/// A core can be newer than its client, and name a command, an event, a refusal or a setting that the client never
+/// heard of: at every place where one can stand, the rest is read.
+#[test]
+fn a_new_name_can_stand_wherever_one_can() {
+    let mut schema = schema(GROWING);
+    let core = schema.whole["core"].clone();
+    let calls = each().0.into_iter().map(call);
+    schema.at_every_place(&core, made(6000).chain(calls).map(|message| write(&message)), &mut |within, with| {
+        let new = with("later.thing".into());
+        assert!(read_core(&new).is_ok(), "{within}: {}", String::from_utf8_lossy(&new));
+    });
+    let replied = json!({ "$ref": "#/$defs/Replied" });
+    let outcomes = made(400).map(Replied::RequestOutcome);
+    schema.at_every_place(&replied, each().1.into_iter().chain(outcomes).map(|reply| write(&reply)), &mut |within, with| {
+        let new = with("later.thing".into());
+        assert!(json::parse::<Replied>(&new).is_ok(), "{within}: {}", String::from_utf8_lossy(&new));
+    });
+}
+
+/// What an app, a plugin or a page says is taken up to its limit and no further, and every message that can carry it
+/// has room for it: on to another machine, to whoever it is for, and back.
+#[test]
+fn whatever_is_taken_can_be_passed_on() {
+    let nested = |depth: u32| (1..depth).fold(json!({}), |inside, _| json!({ "a": inside }));
+    let long = |bytes: usize| json!({ "a": "x".repeat(bytes - r#"{"a":""}"#.len()) });
+    let keys = |count: u32| Value::Object((0..count).map(|key| (key.to_string(), 0.into())).collect());
+    // (`app.call` takes less than the others)
+    let at_most = |within: &str| if within == "AppCall" { APP_PARAMS_BYTES_MAX } else { JSON_BYTES_MAX };
+    let mut schema = schema(&[("Json", None), ("StoredValue", None)]);
+    let client = schema.whole["client"].clone();
+    let mut tried = BTreeSet::new();
+    let commands = each().0;
+    let asked = commands.into_iter().map(|command| ClientMessage::Command(Request { id: sample_of(1), command }));
+    schema.at_every_place(&client, asked.chain(made(4000)).map(|message| write(&message)), &mut |within, with| {
+        if within == "AppErrorDetail" {
+            return read_client(&with(nested(JSON.depth))).map(drop).unwrap();
+        }
+        let passed_on = |sent: &[u8]| match read_client(sent) {
+            Ok(ClientMessage::Command(Request { command, .. }) | ClientMessage::AgentCommand(AgentRequest { command, .. })) => {
+                let relayed = write(&ClientMessage::AgentCommand(AgentRequest { command: command.clone(), ..sample_of(7) }));
+                assert!(read_passed_on(&relayed).is_ok() && matches!(read_core(&write(&call(command))), Ok(FromCore::Message(_))), "{within}");
+                true
+            }
+            _ => false,
+        };
+        assert!(passed_on(&with(nested(JSON.depth))) && !passed_on(&with(nested(JSON.depth + 1))), "{within}");
+        if tried.insert(within.to_string()) {
+            assert!(passed_on(&with(long(at_most(within)))) && !passed_on(&with(long(at_most(within) + 1))), "{within}");
+            assert!(passed_on(&with(keys(JSON.keys))) && !passed_on(&with(keys(JSON.keys + 1))), "{within}");
+        }
+    });
+    let replied = json!({ "$ref": "#/$defs/Replied" });
+    schema.at_every_place(&replied, each().1.iter().map(write), &mut |within, with| {
+        for (value, fits) in [(nested(JSON.depth), true), (nested(JSON.depth + 1), false)] {
+            let reply: Typed = json::parse(&with(value)).unwrap();
+            let last = write(&CoreMessage::Finished(Finished { answer: Final::Ok(WithReply { reply: reply.clone() }), ..sample_of(7) }));
+            // (what a refusal has besides its sentence is left out instead)
+            let fits = fits || within == "AppErrorDetail";
+            assert!(reply.read::<Replied>().is_ok() == fits && (!fits || matches!(read_core(&last), Ok(FromCore::Message(_)))), "{within}");
+        }
+    });
+    let core = schema.whole["core"].clone();
+    let sent = made(6000).chain(each().0.into_iter().map(call)).chain(made(4000).map(CoreMessage::ViewDelta));
+    schema.at_every_place(&core, sent.map(|message| write(&message)), &mut |within, with| {
+        assert!(matches!(read_core(&with(nested(JSON.depth))), Ok(FromCore::Message(_))), "{within}");
+    });
+}
+
+/// The largest message of a client still fits a frame when another machine is sent it, with an agent's rights around it.
+#[test]
+fn the_largest_message_can_be_passed_on() {
+    let skill = |body: usize, evidence: usize| {
+        let text = |bytes| Some(Text::new("x".repeat(bytes)).unwrap());
+        ClientMessage::Command(Request { id: sample_of(1), command: SkillWrite { body: text(body), evidence: text(evidence), ..sample_of(3) }.into() })
+    };
+    let room = CLIENT_BYTES_MAX as usize - write(&skill(TEXT_BYTES_MAX, 0)).len();
+    let sent = write(&skill(TEXT_BYTES_MAX, room));
+    let Ok(ClientMessage::Command(Request { id, command })) = read_client(&sent) else { panic!("{} bytes", sent.len()) };
+    assert_eq!(read_client(&write(&skill(TEXT_BYTES_MAX, room + 1))).unwrap_err().refusal.code(), ErrorCode::TooLarge);
+
+    // (one for each role, in the agent's own project and over a link)
+    let policy = Policy::preset(Level::Balanced);
+    let of = |role| policy.rights(role, Confinement::None, true);
+    let of_each = AgentRole::ALL.iter().filter_map(|role| of(*role)).flat_map(|it| it.set).flat_map(|it| [it.clone(), RoleRights { over_link: true, ..it }]);
+    let rights = AgentRights { set: of_each.collect(), ..of(AgentRole::TabAgent).unwrap() };
+    let relayed = write(&ClientMessage::AgentCommand(AgentRequest { id, agent: sample_of(5), rights, command }));
+    assert!(relayed.len() <= FRAME_BYTES_MAX as usize && read_passed_on(&relayed).is_ok(), "{} bytes", relayed.len());
+}
+
+/// Nobody reads a record from an array, which would need its fields in order; and a client can't send a field nobody
+/// knows, however deep in: it would be left out without a word. (Each type once, wherever it came first.)
+#[test]
+fn a_record_is_strict_all_the_way_down() {
+    let mut schema = schema(&[(RECORD, None)]);
+    let [client, core, hello] = ["client", "core", "hello"].map(|name| schema.whole[name].clone());
+    let mut checked = BTreeSet::new();
+    let mut check = |of: &Value, sent: Vec<u8>, strict: bool, read: &dyn Fn(&[u8]) -> bool| {
+        let value: Value = serde_json::from_slice(&sent).unwrap();
+        schema.places.clear();
+        schema.fits(of, &value).unwrap();
+        for (place, _) in std::mem::take(&mut schema.places).into_iter().filter(|(_, named)| checked.insert(named.clone())) {
+            let changed = |change: &dyn Fn(&mut Value)| {
+                let mut new = value.clone();
+                change(at(&mut new, &place));
+                (read(&write(&new)), new)
+            };
+            let (taken, new) = changed(&|record| record["no_such_field"] = 1.into());
+            assert!(!strict || !taken, "a field nobody knows: {new}");
+            let (taken, new) = changed(&|record| *record = record.as_object().unwrap().values().cloned().collect());
+            assert!(!taken, "an array for a record: {new}");
+        }
+    };
+    let asked = each().0.into_iter().map(|command| ClientMessage::Command(Request { id: sample_of(1), command }));
+    asked.chain(made(4000)).for_each(|message: ClientMessage| check(&client, write(&message), true, &|sent| read_client(sent).is_ok()));
+    made::<FirstWords>(300).for_each(|words| check(&hello, write(&words), true, &|sent| json::parse::<FirstWords>(sent).is_ok()));
+    made::<CoreMessage>(4000).for_each(|message| check(&core, write(&message), false, &|sent| matches!(read_core(sent), Ok(FromCore::Message(_)))));
+    let replied = json!({ "$ref": "#/$defs/Replied" });
+    each().1.iter().for_each(|reply| check(&replied, write(reply), false, &|sent| json::parse::<Replied>(sent).is_ok()));
+    assert!(checked.len() > 900, "{}", checked.len());
+}
+
+/// Whatever can end a document's last view takes the user's decisions, each for the revision they saw (§3.2).
+#[test]
+fn what_ends_a_document_names_what_was_agreed() {
+    let schema = schema(&[]);
+    let takes = |name: &&CommandName| {
+        let arguments = name_in(&schema.whole["commands"][name.as_str()]["arguments"]).unwrap();
+        schema.whole["$defs"][arguments]["properties"]["unsaved"].to_string().contains("#/$defs/DocDecision")
+    };
+    let taking: Vec<_> = CommandName::ALL.iter().filter(|name| takes(name)).map(|name| name.as_str()).collect();
+    assert_eq!(taking, ["worktree.remove", "session.close", "tab.close", "quit", "update.install", "file.open"]);
+}
+
+/// What a script prints that is given `lines`.
+fn javascript(script: &str, lines: String) -> String {
+    let start = |program| Program::new(program).args(["-e", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+    let mut running = start("node").or_else(|_| start("bun")).expect("node, or devbox's bun");
+    let mut to = running.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || to.write_all(lines.as_bytes()).unwrap());
+    let out = running.wait_with_output().unwrap();
+    writer.join().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A document is saved when its file has the very revision there is now. Both sides say so alike.
+#[test]
+fn a_document_is_unsaved_unless_its_file_has_this_revision() {
+    let (rule, _) = include_str!("../../../schema/v2/protocol.gen.ts").split_once("export const unsaved = ").unwrap().1.split_once('\n').unwrap();
+    let (_, rule) = rule.split_once("=> ").unwrap();
+    let count = |n| Count::new(n).unwrap();
+    let cases = [(4, Some(4), false), (4, Some(3), true), (4, None, true), (0, Some(0), false), (0, None, true)];
+    for (rev, saved, is) in cases {
+        assert_eq!(unsaved(count(rev), saved.map(count)), is, "{rev} {saved:?}");
+    }
+    let docs = json!(cases.map(|(rev, saved, _)| saved.map_or(json!({ "rev": rev }), |saved| json!({ "rev": rev, "saved": saved }))));
+    let said = javascript(&format!("console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map((doc) => {})))", rule.trim_end_matches(';')), docs.to_string());
+    assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!(cases.map(|(.., is)| is)));
+}
+
+/// `JSON.parse` keeps every number we send. What somebody else wrote is a number of JavaScript's afterwards, whatever
+/// it was, and the same one for whoever reads it there.
 #[test]
 fn javascript_changes_nothing() {
-    let ours = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().replace("18446744073709551617", "1");
-    let sent: Vec<String> = made::<ClientMessage>(4000).map(|message| ours(write(&message))).chain(made::<CoreMessage>(4000).map(|message| ours(write(&message)))).collect();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let sent: Vec<String> = made::<ClientMessage>(4000).map(|message| text(write(&message))).chain(made::<CoreMessage>(4000).map(|message| text(write(&message)))).collect();
     let script = "for (const line of require('fs').readFileSync(0, 'utf8').split('\\n')) console.log(JSON.stringify(JSON.parse(line)))";
-    let start = |program| Program::new(program).args(["-e", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
-    let mut javascript = start("node").or_else(|_| start("bun")).expect("node, or devbox's bun");
-    let (mut to, lines) = (javascript.stdin.take().unwrap(), sent.join("\n"));
-    let writer = std::thread::spawn(move || to.write_all(lines.as_bytes()).unwrap());
-    let out = javascript.wait_with_output().unwrap();
-    writer.join().unwrap();
-    let back = String::from_utf8(out.stdout).unwrap();
+    let out = javascript(script, sent.join("\n"));
+    // (the one number in somebody else's JSON that isn't exact there, and only that one: `sample`)
+    let back = out.replace("18446744073709552000", "18446744073709551617");
     assert_eq!(back.lines().count(), sent.len());
     for (sent, back) in sent.iter().zip(back.lines()) {
         let same = match read_client(sent.as_bytes()) {
@@ -201,5 +488,6 @@ fn javascript_changes_nothing() {
         };
         assert!(same, "{sent}\n{back}");
     }
-    assert!(sent.iter().any(|line| line.contains(":9007199254740991")) && sent.iter().any(|line| line.contains("\"18446744073709551615\"")), "the largest ones were sent");
+    assert!(sent.iter().any(|line| line.contains("18446744073709551617")) && sent.iter().any(|line| line.contains("0.1")), "numbers that aren't exact were sent");
+    assert!(sent.iter().any(|line| line.contains(":9007199254740991")) && sent.iter().any(|line| line.contains("\"9999999999999999999\"")), "the largest ones were sent");
 }

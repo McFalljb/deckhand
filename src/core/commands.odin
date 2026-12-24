@@ -1081,7 +1081,7 @@ settings_focus :: proc(widget: string) -> bool {
 
 FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_tools", "settings_crew", "settings_mods", "settings_instructions", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt", "atlas", "edit_ui", "picker", "fleet", "usage", "dry_dock", "inspector",
 	"palette:open_file", "palette:goto_symbol",
-	"settings:project_files", "settings:claude_default_flags", "settings:codex_default_flags", "settings:agy_default_flags", "settings:copilot_default_flags", "settings:pi_default_flags", "settings:machine_add", "settings:machines", "settings:chats_dir", "settings:main_folder", "settings:claude_accounts", "settings:codex_accounts", "settings:agy_accounts",
+	"settings:project_files", "settings:claude_default_flags", "settings:codex_default_flags", "settings:agy_default_flags", "settings:copilot_default_flags", "settings:pi_default_flags", "settings:machine_add", "settings:machines", "settings:chats_dir", "settings:main_folder", "settings:claude_accounts", "settings:codex_accounts", "settings:agy_accounts", "settings:claude_status",
 	"settings:skills", "settings:overlays", "settings:safety",
 	"atlas:chat", "atlas:inbox", "atlas:memory", "atlas:log",
 	"picker:new", "picker:choose", "picker:new_session", "picker:projects", "picker:chats", "picker:open_folder",
@@ -1599,10 +1599,11 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			if want == "" do return fail("unknown folder id"), false
 		}
 		if want == "" do return fail("cwd is empty"), false
-		if caller.hub {
-			// the user at another machine's window adding a folder of this machine (machine_route.odin):
-			// it must be one, and nothing here is relative to this core's own working directory
-			at, why := hub_folder(c.cwd)
+		if caller.hub || caller.kind == .UI && project_by_cwd(want) == nil {
+			// what the user typed, here or at another machine's window (machine_route.odin): it must be a
+			// folder (a project without one is not listed, so a typo would seem to do nothing), and nothing
+			// here is relative to this core's own working directory
+			at, why := hub_folder(want)
 			if why != "" do return fail(why), false
 			want = at
 		} else if !filepath.is_abs(want) {

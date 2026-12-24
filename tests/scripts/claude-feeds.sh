@@ -44,7 +44,7 @@ if grep -qE "ASSERT FAILED|TIMEOUT|unknown command|no element" "$W/run.log" || !
 fi
 [ -e "$W/claude-ran" ] && { echo "FAILED: the claude binary was run"; fail=1; } || echo "ok: the claude binary was never run"
 # a background command never reaches Deckhand's data (its command log) or output
-if grep -rqsF "npm run dev" "$W/data" "$W/run.log"; then echo "FAILED: a background command in Deckhand's data or output"; fail=1; else echo "ok: no background command in Deckhand's data (commands.log) or output"; fi
+if grep -rqsF --exclude=GUIDE.md "npm run dev" "$W/data" "$W/run.log"; then echo "FAILED: a background command in Deckhand's data or output"; fail=1; else echo "ok: no background command in Deckhand's data (commands.log) or output"; fi
 # The status-feed hooks are async and print nothing; no subagent prompt or tool input reaches Deckhand.
 python3 -I - "$LOG" "$W/run.log" <<'PY' || fail=1
 import json, sys

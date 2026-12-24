@@ -1,0 +1,18 @@
+0..1 Punctuation #
+2..31 Heading Größe — “Títle” 🎉
+44..56 String `códe 🎉`
+61..70 Heading **fétt**
+71..98 Link [日本](https://例え.jp)
+107..110 Punctuation ```
+110..112 Type py
+112..114 String \n
+116..117 Operator =
+118..131 String "日本 🎉"
+133..138 Comment # ü
+139..142 Punctuation ```
+142..144 String \n
+146..148 Punctuation ##
+149..151 Heading Ü
+outline
+1-10 0 heading Größe — “Títle” 🎉
+9-10 1 heading Ü

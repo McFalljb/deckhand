@@ -15,10 +15,10 @@ use crate::{
     error::ErrorCode,
     frame::{BadFrame, Frame},
     hello::{FirstMessage, read_hello},
-    id::{DocId, HasIds, MachineId, TabId, addressed_to, told_by},
-    json::{self, Json},
+    id::{DocId, HasIds, MachineId, StoreEpoch, TabId, addressed_to, told_by},
+    json::{self, Json, Typed},
     limits::{APP_PARAMS_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
-    message::{ClientMessage, CoreMessage, Final, WithReply, read_client, read_core, write},
+    message::{ClientMessage, CoreMessage, Final, FromCore, WithReply, read_client, read_core, write},
     number::Count,
     sample::{Sample, Source},
 };
@@ -107,9 +107,9 @@ fn reply<C: CommandArgs>(bytes: Vec<u8>) -> Result<(), String> {
     ids_by_name(C::NAME, reply)
 }
 /// The ids in a reply are seen too by who has the command's name alone, and in what became of an earlier request.
-fn ids_by_name(name: CommandName, reply: Json) -> Result<(), String> {
+fn ids_by_name(name: CommandName, reply: Typed) -> Result<(), String> {
     let outcome = RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(Replied::new(name, &reply).unwrap()) });
-    for (name, mut json) in [(CommandName::RequestOutcome, Json::of(&outcome)), (name, reply)] {
+    for (name, mut json) in [(CommandName::RequestOutcome, Typed::of(&outcome)), (name, reply)] {
         name.ids_in_reply(&mut json, &mut |machine| *machine = Some(THERE)).unwrap();
         names_a_machine(json.text().as_bytes())?;
     }
@@ -146,7 +146,7 @@ fn every_message() {
     values("the core's", 4000, &|bytes| {
         let message: CoreMessage = sample(bytes);
         let sent = comes_back(&message)?;
-        holds(matches!(read_core(sent.as_bytes()), Ok(Some(read)) if read == message), || sent.clone())?;
+        holds(matches!(read_core(sent.as_bytes()), Ok(FromCore::Message(read)) if read == message), || sent.clone())?;
         ids_are_all_seen(message)
     });
 }
@@ -162,6 +162,24 @@ fn every_command_has_a_name_and_a_sentence() {
     }
 }
 
+/// The id carries the store's epoch from the welcome through the command and the question to the outcome.
+#[test]
+fn a_request_from_before_a_new_epoch_is_never_said_not_to_have_run() {
+    let now = StoreEpoch(4);
+    for id in ["req_0000000000000003_00000000000000ff_7", "req_0000000000000004_00000000000000ff_7", "req_0000000000000005_00000000000000ff_7"] {
+        let read = |command: Value| match read_client(&write(&json!({ "type": "command", "id": id, "command": command }))) {
+            Ok(ClientMessage::Command(request)) => request,
+            other => panic!("{other:?}"),
+        };
+        let Command::RequestOutcome(asked) = read(json!({ "type": "request.outcome", "request": id })).command else { panic!() };
+        let sent = read(json!({ "type": "tab.close", "tab": "tab_1" }));
+        assert_eq!((asked.request, sent.id.to_string().as_str()), (sent.id, id));
+        let started = sent.may_start(now).map_err(|refusal| refusal.code());
+        let expected = if sent.id.epoch == now { (json!("not_run"), Ok(())) } else { (json!("unknown"), Err(ErrorCode::Interrupted)) };
+        assert_eq!((json!(RequestOutcomeReply::of_missing(asked.request, now))["state"].clone(), started), expected, "{id}");
+    }
+}
+
 fn bad(text: &[u8]) -> (Option<String>, ErrorCode, String) {
     let bad = read_client(text).expect_err("refused");
     (bad.request.map(|id| id.to_string()), bad.refusal.code(), bad.refusal.message().into())
@@ -169,7 +187,7 @@ fn bad(text: &[u8]) -> (Option<String>, ErrorCode, String) {
 
 #[test]
 fn a_bad_message_is_told_what_is_wrong() {
-    let id = "req_00000000000000ff_3";
+    let id = "req_0000000000000003_00000000000000ff_3";
     let ask = |command: Value| bad(&write(&json!({ "type": "command", "id": id, "command": command })));
     let (request, code, _) = ask(json!({ "type": "tab.shut", "tab": "tab_1" }));
     assert_eq!((request.as_deref(), code), (Some(id), ErrorCode::UnknownCommand));
@@ -208,7 +226,7 @@ fn the_limits_are_where_they_say() {
 /// What a command's own rule refuses, on both sides of each limit. The refusal comes from reading the message.
 #[test]
 fn a_command_is_within_its_limits() {
-    let read = |command: Command| read_client(&write(&json!({ "type": "command", "id": "req_0000000000000001_1", "command": command }))).map(drop).map_err(|bad| bad.refusal.code());
+    let read = |command: Command| read_client(&write(&json!({ "type": "command", "id": "req_0000000000000003_0000000000000001_1", "command": command }))).map(drop).map_err(|bad| bad.refusal.code());
     let refused = Err(ErrorCode::BadArguments);
     let count = |n: usize| Count::new(n as u64).unwrap();
     let edit = |inserts: &[usize]| DocEdit {
@@ -246,14 +264,15 @@ fn a_command_is_within_its_limits() {
 #[test]
 fn what_an_app_is_told_isnt_touched() {
     let theirs = r#"{ "b":18446744073709551617, "a":[1.0,  1e2,"\u00e9"] }"#;
-    let sent = format!(r#"{{"type":"command","id":"req_0000000000000001_1","command":{{"type":"app.call","tab":"tab_1","method":"scene.set","params":{theirs}}}}}"#);
+    let sent = format!(r#"{{"type":"command","id":"req_0000000000000003_0000000000000001_1","command":{{"type":"app.call","tab":"tab_1","method":"scene.set","params":{theirs}}}}}"#);
     let read = read_client(sent.as_bytes()).unwrap();
     assert!(String::from_utf8(write(&read)).unwrap().contains(theirs));
     for answer in
         [format!(r#"{{"end":"ok","reply":{{"result":{theirs}}}}}"#), format!(r#"{{"end":"refused","refusal":{{"code":"app_error","message":"No.","detail":{{"kind":"app","data":{theirs}}}}}}}"#)]
     {
-        let sent = format!(r#"{{"type":"finished","id":"req_0000000000000001_1","serial":1,"needs":{{"epoch":"1","rev":1}},"answer":{answer}}}"#);
-        assert!(String::from_utf8(write(&read_core(sent.as_bytes()).unwrap().unwrap())).unwrap().contains(theirs), "{answer}");
+        let sent = format!(r#"{{"type":"finished","id":"req_0000000000000003_0000000000000001_1","serial":1,"needs":{{"epoch":"1","rev":1}},"answer":{answer}}}"#);
+        let Ok(FromCore::Message(message)) = read_core(sent.as_bytes()) else { panic!("{answer}") };
+        assert!(String::from_utf8(write(&message)).unwrap().contains(theirs), "{answer}");
     }
     let lines: Json = serde_json::from_str("{\n  \"a\": \"x\\ny\"\r\n}").unwrap();
     assert_eq!(lines.text(), r#"{   "a": "x\ny"  }"#, "a message can be a line itself");
@@ -261,7 +280,7 @@ fn what_an_app_is_told_isnt_touched() {
 
 #[test]
 fn an_agents_command_is_never_read_as_the_users() {
-    let id = "req_0000000000000001_1";
+    let id = "req_0000000000000003_0000000000000001_1";
     let command = json!({ "type": "tab.close", "tab": "tab_1" });
     let rights_of = |role: &str, capability: &str| {
         json!({

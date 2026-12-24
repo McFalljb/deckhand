@@ -18,19 +18,39 @@ pub const CHUNK_BYTES_MAX: u32 = 64 << 10;
 
 /// The first message. `read_hello`.
 pub const HELLO_JSON: JsonLimits = JsonLimits { depth: 8, keys: 256 };
-/// What a client sends. The deepest real one nests under 20. `read_client`.
-pub const CLIENT_JSON: JsonLimits = JsonLimits { depth: 64, keys: 65_536 };
+/// Somebody else's JSON inside a message: what an app, a plugin or a page says. `json::Json`.
+///
+/// **Whatever is taken from somebody can be passed on.** So what can stand in a message has limits of its own, and
+/// each message around it has room for it, for its own fields, and for what the next one adds.
+pub const JSON: JsonLimits = JsonLimits { depth: 64, keys: 60_000 };
+pub const JSON_BYTES_MAX: usize = 1 << 20;
+/// What a client sends. A larger one is refused, and the link goes on. `read_client`.
+pub const CLIENT_BYTES_MAX: u32 = FRAME_BYTES_MAX - PASSING_ON_BYTES_MAX;
+pub const CLIENT_JSON: JsonLimits = JsonLimits { depth: 80, keys: 65_536 };
+/// The same, passed on by the Deckhand of another machine: with an agent's rights beside the command, which say
+/// at most this much. `read_passed_on`.
+pub const PASSED_ON_JSON: JsonLimits = JsonLimits { depth: 96, keys: CLIENT_JSON.keys + 1024 };
+pub const PASSING_ON_BYTES_MAX: u32 = 64 << 10;
 /// What the core sends: a view of everything can hold many rows. `read_core`, `Replica::large`.
-pub const CORE_JSON: JsonLimits = JsonLimits { depth: 64, keys: 2_000_000 };
+pub const CORE_JSON: JsonLimits = JsonLimits { depth: 96, keys: 2_000_000 };
+
+/// The most memory that reading a client's message takes, for each byte of it. `read_client`.
+pub const READ_FACTOR_MAX: usize = 5;
 
 /// A name, title or label: one line. Longer ones are refused. `text::Line`.
 pub const LINE_CHARS_MAX: usize = 512;
-/// A prompt or a message in one command. Longer ones are refused. `text::Text`.
+/// A prompt or a message in one command, as it is written in JSON: a line end takes two bytes there. Longer ones
+/// are refused. `text::Text`.
 pub const TEXT_BYTES_MAX: usize = 8 << 20;
 /// A path: what the systems we run on take. `text::HostPath`, `text::FileArg`.
 pub const PATH_BYTES_MAX: usize = 4096;
 /// The part of an id a harness, a plugin or a person chose. `id::Name`.
 pub const ID_BYTES_MAX: usize = 128;
+
+/// The sentence of a refusal, and each text or value in its detail. Longer ones are cut, whoever made them, so that
+/// every request can be refused in one frame. `Refusal`.
+pub const REFUSAL_BYTES_MAX: usize = 4 << 10;
+pub const REFUSAL_DETAIL_BYTES_MAX: usize = 64 << 10;
 
 /// Changes in one `doc.edit`, and the text they put in. A larger edit is refused and sent as several.
 /// `DocEdit::check`.
@@ -45,6 +65,9 @@ pub const IMAGE_BYTES_MAX: u64 = 20 << 20;
 pub const IMAGE_SOURCE_BYTES_MAX: usize = 4096;
 /// All views together, as JSON. `Replica::large`.
 pub const VIEWS_BYTES_MAX: u64 = 256 << 20;
+
+/// A `service.toml`. `ServiceSave::check`, and the core when it reads one.
+pub const SERVICE_TOML_BYTES_MAX: usize = 64 << 10;
 
 /// What `app.call` hands to an app. `AppCall::check`.
 pub const APP_PARAMS_BYTES_MAX: usize = 256 << 10;

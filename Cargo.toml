@@ -4,7 +4,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["window"]
+exclude = ["vendor", "window"]
 
 [workspace.package]
 version = "0.1.0"
@@ -90,6 +90,16 @@ undocumented_unsafe_blocks = "deny"
 # Enough for a backtrace's lines, not for a debugger's variables: a smaller `target` in every worktree.
 [profile.dev]
 debug = "line-tables-only"
+
+# Tree-sitter with one line of ours: vendor/tree-sitter/VERSIONS says which, and when it can go.
+[patch.crates-io]
+tree-sitter = { path = "vendor/tree-sitter/rust" }
+
+# Its tests say how long a text written to hurt may take, which says something only for optimised C and Rust.
+[profile.dev.package.deckhand-syntax]
+opt-level = 3
+[profile.dev.package.tree-sitter]
+opt-level = 3
 
 # The core and the holder catch a panic at their boundaries, so everything but the CLI unwinds. Cargo
 # can't set this for one package, so the CLI has a profile of its own:

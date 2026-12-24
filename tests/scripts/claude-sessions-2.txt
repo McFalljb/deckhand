@@ -8,8 +8,9 @@ assert_state open_sessions.0.claude_session_id 5e551011-1111-4222-8333-444455556
 assert_state open_sessions.0.id $session
 waitfor --resume 5e551011 15000
 waitstate 10000 open_sessions.0.tabs.0.turn idle
-assert_rows sessions Parser design,Tidy the README
-assert_rows open Parser design
+eventually
+assert_node sessions/"Parser design*" Parser design|proj
+assert_state sidebar.pinned_sessions.# 1
 shot claude-sessions/restored
 ui_command {"type":"quit"}
 assert_result error needs_confirmation

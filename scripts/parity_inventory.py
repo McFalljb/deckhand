@@ -33,7 +33,7 @@ OUT = REPO / "docs/plans/v1-inventory.json"
 LOGIC = "v1-logic.json"  # beside it: as large as the rest, and read by another kind of reader
 
 # Fewer than this means that a pattern broke, not that v1 shrank: about nine tenths of what was there
-# at v0.32.0, the last v1 release. Lower one only after reading why.
+# at v0.32.0. Lower one only after reading why.
 FLOORS = {
     "acp_method": 16, "agent_profile": 7, "agent_tool": 95, "authority": 477, "caller_kind": 43, "clamp": 605,
     "cli_kind": 20, "cmd_part": 126, "command": 421, "command_field": 828, "component": 73, "confirm": 56, "control": 1230,

@@ -69,7 +69,7 @@ refuses | others | set_focus | guarded | commands.odin:1871
 holds | elsewhere | set_focus | Settings and the project search open only at the machine itself | commands.odin:1876 | W2-F
 holds | everyone | set_focus | not while a sheet that has to be closed first is open | commands.odin:1882 | W5-B
 holds | atlas atlas_away job | set_focus | not while the user types to Atlas | commands.odin:1870 | W3-B
-holds | others | session_info | only the user sends it to the agent | session_info.odin:171 | W3-B
+refuses | others | session_info{to:agent} | always | session_info.odin:171
 refuses | everyone | set_appearance set_dim_panes set_reduce_motion set_terminal_text_size set_text_size set_theme | guarded | command_table.odin:130
 refuses | everyone | set_appearance set_dim_panes set_reduce_motion set_terminal_text_size set_text_size set_theme set_close_confirm set_keep_sessions set_tidy_projects | window | command_table.odin:71
 # (neither is a setting, so no fact of a setting of the window's is ever so)
@@ -128,7 +128,8 @@ refuses | others browser elsewhere | skill_write | skills=strict | skills.odin:2
 refuses | browser elsewhere atlas_away plugin | skill_set_scope skill_trust_assets skills_trust_all skill_adopt skills_adopt_all instructions_set instructions_adopt | always | customization.odin:446
 asks | atlas job tab script | skill_set_scope skill_trust_assets skills_trust_all skill_adopt skills_adopt_all instructions_set instructions_adopt | skills<free | customization.odin:466
 refuses | browser elsewhere atlas_away | catalog_set_activation catalog_set_activations catalog_set_policy setup_template_save setup_template_unlink prompt_create | always | tool_catalog.odin:1014, tool_catalog.odin:1055, setup_templates.odin:363, setup_templates.odin:463, catalog_sources.odin:523
-refuses | browser elsewhere atlas_away | instruction_plan setup_template_apply setup_template_sync | wide | tool_catalog.odin:1516, setup_templates.odin:406, setup_templates.odin:449
+refuses | browser elsewhere atlas_away | instruction_plan{apply} | always | tool_catalog.odin:1516
+refuses | browser elsewhere atlas_away | setup_template_apply setup_template_sync | wide | setup_templates.odin:406, setup_templates.odin:449
 refuses | browser elsewhere atlas_away job tab script plugin | skill_remove skill_purge skill_verify adoption_restore adoption_purge rejection_restore subagent_profile_set subagent_profile_create subagent_profile_clone subagent_profile_delete subagent_profile_archive subagent_profile_purge subagent_adopt subagents_adopt_all | always | customization_skills.odin:951, skill_verify.odin:1383, customization.odin:1730, rejections.odin:345, subagent_profiles.odin:1962
 refuses | browser elsewhere others | proposal_approve proposal_dismiss | always | pending_proposals.odin:880
 holds | others browser elsewhere | skill_list subagent_profiles_get skill_set_scope | only the user at the machine opens one to edit it, and only as it was when they opened it | skills.odin:1970, subagent_profiles.odin:1498, customization_skills.odin:1402 | W4-C

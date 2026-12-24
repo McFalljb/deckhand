@@ -25,9 +25,9 @@ use crate::{
     error::{ErrorCode, Refusal},
     frame::{Channel, Grid},
     hello::{Refused, Welcome},
-    id::{AgentId, AskId, ConversationId, DocId, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, TabId, no_ids},
-    json::{self, BadJson, Json},
-    limits::{CLIENT_JSON, CORE_JSON},
+    id::{AgentId, AskId, ConversationId, DocId, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, StoreEpoch, TabId, no_ids},
+    json::{self, BadJson, Json, JsonLimits, Typed},
+    limits::{CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, FRAME_BYTES_MAX, PASSED_ON_JSON},
     macros::{args, choice, names, union, wire},
     number::{Count, Serial},
     plugin::PluginBundle,
@@ -73,7 +73,7 @@ args! {
     pub struct Answer { call: Count, answer: Final }
 }
 
-wire! {
+args! {
     /// Where somebody is in a stream. `run`: which program it is of, since a restarted one begins at 0.
     pub struct StreamPlace { run: String, offset: Count }
 }
@@ -107,10 +107,10 @@ union! {
 }
 
 // ---- the core's answers
-wire! {
+args! {
     /// `reply` is of the command's own type: `CommandArgs::Reply`. Its ids are seen only by who knows the
     /// command: `CommandName::ids_in_reply`. Where that isn't clear from the request, `Replied` says it.
-    pub struct WithReply { reply: Json }
+    pub struct WithReply { reply: Typed }
     pub struct WithRefusal { refusal: Refusal }
 }
 union! {
@@ -124,7 +124,7 @@ union! {
 
 impl Final {
     pub fn ok<C: CommandArgs>(reply: &C::Reply) -> Self {
-        Self::Ok(WithReply { reply: Json::of(reply) })
+        Self::Ok(WithReply { reply: Typed::of(reply) })
     }
     /// The answer to a `C`. A reply that isn't one of `C`'s is a mistake of whoever sent it.
     pub fn read<C: CommandArgs>(self) -> Result<C::Reply, Refusal> {
@@ -179,7 +179,8 @@ wire! {
     /// the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
     /// unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
     /// own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
-    pub struct DocPatch { doc: DocId, rev: Count, saved_rev: Count, by: Serial, changes: Vec<DocChange> }
+    /// `saved`: `command::files::unsaved`.
+    pub struct DocPatch { doc: DocId, rev: Count, by: Serial, changes: Vec<DocChange> ; saved: Count }
     /// The batch that made `rev` can't be sent: open the document again, and send the unsent edits on that text.
     pub struct DocAnew { doc: DocId, rev: Count }
     /// The colours of the text at `rev`, for a browser that types in it. Each run is 16 times its length plus its
@@ -231,7 +232,7 @@ events! {
 wire! {
     /// `arguments` without texts and secrets, and only for a listener on this machine: nobody else could tell
     /// whose ids they are. A private reply isn't in it either.
-    pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Json, code: ErrorCode }
+    pub struct CommandEvent { command: OrNew<CommandName>, by: Caller, ok: bool ; arguments: Typed, code: ErrorCode }
     pub struct SessionOpened { session: SessionId ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionClosed { session: SessionId, by: Caller ; project: ProjectId }
     pub struct SessionFocused { session: SessionId, title: Line }
@@ -384,6 +385,15 @@ pub fn write(message: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(message).expect("a message is JSON")
 }
 
+impl Request {
+    /// Whether it may be started now that a store of epoch `now` has nothing of it. One with an id of another epoch
+    /// may have run before, and the store that knew is gone.
+    pub fn may_start(&self, now: StoreEpoch) -> Result<(), Refusal> {
+        let say = "It was sent before the last restart of that machine, and nobody can tell whether it was done.";
+        if self.id.never_ran(now) { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, say)) }
+    }
+}
+
 /// Why a client's message wasn't taken, and which request to answer, if it says so.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BadMessage {
@@ -391,33 +401,60 @@ pub struct BadMessage {
     pub refusal: Refusal,
 }
 
-/// Reads what a client sent. The link stays usable after a bad one.
+/// Reads what a client sent. The link stays usable after a bad one, which is told as exactly what is wrong as it
+/// lets us. Good or bad, it takes at most `READ_FACTOR_MAX` times its size in memory.
 pub fn read_client(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
+    read_asked(bytes, CLIENT_BYTES_MAX, CLIENT_JSON)
+}
+/// The same on the link of another machine: whatever its Deckhand took from a client is read here, too, with what it
+/// put around it.
+pub fn read_passed_on(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
+    read_asked(bytes, FRAME_BYTES_MAX, PASSED_ON_JSON)
+}
+fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessage, BadMessage> {
     let bad = |request, code, message: String| BadMessage { request, refusal: Refusal::new(code, message) };
-    json::check(bytes, CLIENT_JSON).map_err(|BadJson(why)| bad(None, ErrorCode::BadMessage, format!("This can't be read: {why}.")))?;
+    let sent = || json::words(bytes, [&["type"], &["id"], &["command", "type"]]);
+    let request = |id: &Value| id.as_str().and_then(|id| id.parse().ok());
+    if bytes.len() > most as usize {
+        let [_, id, _] = sent();
+        return Err(bad(request(&id), ErrorCode::TooLarge, format!("A message has at most {most} bytes, and this one {}.", bytes.len())));
+    }
+    json::check(bytes, limits).map_err(|BadJson(why)| bad(None, ErrorCode::BadMessage, format!("This can't be read: {why}.")))?;
     json::parse(bytes).map_err(|why| {
-        // Say what is wrong as exactly as the message lets us.
         let why = json::why(&why);
-        let any: Value = json::parse(bytes).unwrap_or_default();
-        let request = any["id"].as_str().and_then(|id| id.parse().ok());
-        let is_command = matches!(any["type"].as_str(), Some("command" | "agent_command"));
-        match any["command"]["type"].as_str() {
-            Some(name) if is_command => match CommandName::from_name(name) {
+        let [kind, id, command] = sent();
+        let request = request(&id);
+        match command.as_str() {
+            Some(name) if kind == "command" || kind == "agent_command" => match CommandName::from_name(name) {
                 Some(name) => bad(request, ErrorCode::BadArguments, format!("{name}: {why}.")),
-                None => bad(request, ErrorCode::UnknownCommand, format!("There is no command {:?}.", name.chars().take(80).collect::<String>())),
+                None => bad(request, ErrorCode::UnknownCommand, format!("There is no command {:?}.", json::short(name))),
             },
             _ => bad(request, ErrorCode::BadMessage, format!("This isn't a message that a client can send: {why}.")),
         }
     })
 }
 
-/// Reads what the core sent. `None`: a message or an event of a later build, to be skipped.
-pub fn read_core(bytes: &[u8]) -> Result<Option<CoreMessage>, BadJson> {
+/// What a client does with something that the core sent.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "one at a time")]
+pub enum FromCore {
+    Message(CoreMessage),
+    /// A message or an event of a later build.
+    Skip,
+    /// The core asks for something this build can't do. It is sent this, so that it doesn't wait.
+    Answer(Answer),
+}
+
+pub fn read_core(bytes: &[u8]) -> Result<FromCore, BadJson> {
     json::check(bytes, CORE_JSON)?;
-    json::parse(bytes).map(Some).or_else(|why| {
-        let any: Value = json::parse(bytes)?;
+    json::parse(bytes).map(FromCore::Message).or_else(|why| {
+        let why = json::why(&why);
+        let [kind, event, call] = json::words(bytes, [&["type"], &["what", "event"], &["call"]]);
         let new = |name: &Value, known: &[&str]| name.as_str().is_some_and(|name| !known.contains(&name));
-        let new = new(&any["type"], CoreMessage::KINDS) || any["type"] == "event" && new(&any["what"]["event"], Happened::KINDS);
-        if new { Ok(None) } else { Err(BadJson(json::why(&why))) }
+        match call.as_u64().and_then(Count::new) {
+            _ if new(&kind, CoreMessage::KINDS) || kind == "event" && new(&event, Happened::KINDS) => Ok(FromCore::Skip),
+            Some(call) if kind == "call" => Ok(FromCore::Answer(Answer { call, answer: Refusal::new(ErrorCode::ClientOutdated, format!("This client can't do that: {why}.")).into() })),
+            _ => Err(BadJson(why)),
+        }
     })
 }

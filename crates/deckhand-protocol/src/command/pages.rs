@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    id::{DownloadId, SessionId, TabId},
+    id::{AskId, DownloadId, SessionId, TabId},
     json::Json,
     limits::APP_PARAMS_BYTES_MAX,
     macros::{args, checked, choice, union, wire},
@@ -40,10 +40,11 @@ args! {
     pub struct BrowserDevtools { tab: TabId ; at: Point, close: bool }
     pub struct BrowserOpenOutside { tab: TabId }
     pub struct BrowserDownload { download: DownloadId, action: DownloadAction }
-    pub struct BrowserAnswerDialog { tab: TabId, accept: bool ; text: Text }
-    pub struct BrowserAnswerPermission { tab: TabId, allow: bool }
-    pub struct BrowserAnswerPopup { tab: TabId, open: bool }
-    pub struct BrowserAnswerUpload { tab: TabId, allow: bool }
+    /// The answers to what a page asks: which question, as the view has it. An earlier one is `gone`.
+    pub struct BrowserAnswerDialog { tab: TabId, ask: AskId, accept: bool ; text: Text }
+    pub struct BrowserAnswerPermission { tab: TabId, ask: AskId, allow: bool }
+    pub struct BrowserAnswerPopup { tab: TabId, ask: AskId, open: bool }
+    pub struct BrowserAnswerUpload { tab: TabId, ask: AskId, allow: bool }
     /// Ends everything agents do in the tab.
     pub struct BrowserStopAgent { tab: TabId }
     /// `on`: the user has the tab, and agents wait. Off: they may go on.

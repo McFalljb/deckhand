@@ -1,0 +1,35 @@
+//! A desk.
+const std = @import("std");
+pub const limit: usize = 0x40;
+var count: u32 = 1_000;
+
+/// One pane.
+pub const Pane = struct {
+    name: []const u8,
+    next: ?*Pane = null,
+
+    pub fn open(self: *Pane, comptime T: type) !void {
+        const inner = 1.5e3;
+        defer self.close();
+        errdefer |err| std.debug.print("{s}\n", .{@errorName(err)});
+        for (self.name, 0..) |c, i| if (c == 'a' and i >= limit) continue;
+        while (true) : (count += 1) break;
+        switch (T) { u8, i32 => {}, else => unreachable }
+        return error.Closed;
+    }
+    fn close(_: *Pane) void {}
+};
+const Side = enum(u8) { left, right, _ };
+const Any = union(enum) { int: i64, none: void };
+const Failure = error{ Closed, Full };
+extern "c" fn getpid() c_int;
+export fn add(a: i32, b: i32) callconv(.C) i32 {
+    const text =
+        \\raw
+        \\text
+    ;
+    _ = text;
+    return a +% b orelse undefined;
+}
+test "opens a pane" { try std.testing.expect(true); }
+test Pane { }

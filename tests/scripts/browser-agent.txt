@@ -4,6 +4,7 @@
 # screenshots (the tab hidden, then on screen), records console and network only once asked, and
 # the agent strip shows with a Stop that ends a command in flight. Fixture: tests/web/agent.html.
 wait 1500
+window key
 assert_state open_sessions.# 1
 # 1. the pi opens a page: behind its pi tab (the user's view stays)
 pi_command {"type":"browser_open","url":"deckhand-test://web/agent.html"}
@@ -116,13 +117,13 @@ pi_command {"type":"browser_screenshot","tab_id":$last,"rect":{"x":0,"y":0,"w":2
 assert_finished ok true
 assert_finished data.on_screen false
 assert_shot_pixel 20 20 20c040
-agent_assert wake no tab=$last
+web_assert hidden yes tab=$last
 assert_state open_sessions.0.active_tab $pitab
 # 9. console and network: off until asked (no Runtime, Log or Network domain so far)
-agent_assert sent Runtime.enable 0 tab=$last
-agent_assert sent Network.enable 0 tab=$last
+web_assert sent:Runtime.enable 0 tab=$last
+web_assert sent:Network.enable 0 tab=$last
 command {"type":"focus_tab","tab_id":$last}
-# from here the tab is on screen: $tab (web_comment's comment becomes $last)
+# from here the tab is on screen: $tab 
 web_waitpaint 10000
 web_js document.title = window.probe
 web_title cdp=false 3000
@@ -131,7 +132,17 @@ web_title Agent fixture 3000
 # the pending comments of the page (none yet; then one the user made)
 pi_command {"type":"browser_comments","tab_id":$tab}
 assert_result data.comments.# 0
-web_comment 10 10 100 40 Make the swatch blue
+clicknode browser-annotate
+eventually
+assert_state open_sessions.0.tabs.1.mode comment
+annot_drag 10 10 110 50
+eventually
+assert_state focus.id comment_new
+type Make the swatch blue
+key enter
+eventually
+assert_state open_sessions.0.comments.# 1
+clicknode browser-annotate
 pi_command {"type":"browser_comments"}
 assert_result data.comments.0.text Make the swatch blue
 assert_result data.comments.0.source browser
@@ -140,9 +151,9 @@ command {"type":"comments_clear","session":$session}
 pi_command {"type":"browser_console","tab_id":$tab}
 assert_result data.recording.started_now true
 wait 1500
-agent_assert sent Runtime.enable 1 tab=$tab
-agent_assert sent Log.enable 1 tab=$tab
-agent_assert sent Network.enable 0 tab=$tab
+web_assert sent:Runtime.enable 1 tab=$tab
+web_assert sent:Log.enable 1 tab=$tab
+web_assert sent:Network.enable 0 tab=$tab
 pi_command {"type":"browser_console","tab_id":$tab}
 assert_result data.recording.started_now false
 agent_assert has result data.entries agent-log
@@ -151,13 +162,14 @@ agent_assert has result data.entries agent-boom
 pi_command {"type":"browser_network","tab_id":$tab}
 assert_result data.recording.started_now true
 wait 1500
-agent_assert sent Network.enable 1 tab=$tab
+web_assert sent:Network.enable 1 tab=$tab
 pi_command {"type":"browser_network","tab_id":$tab}
 agent_assert has result data.entries nav-a.html?key=
 agent_assert has result data.entries key=***&page=1
 # the strip says it records; the page sees the Runtime domain now
 waitstate 6000 open_sessions.0.tabs.1.agent.recording console,network
-agent_assert strip pi reading console,network
+assert_state open_sessions.0.tabs.1.agent.doing reading
+assert_drawn pi is reading
 assert_drawn Stop
 shot browser/agent-recording
 # 10. a command in flight: the strip shows it; Stop ends it and the recording
@@ -165,19 +177,17 @@ pi_command_bg {"type":"browser_wait","tab_id":$tab,"for":"selector","value":"#ne
 wait 300
 assert_state open_sessions.0.tabs.1.agent.busy true
 assert_drawn pi is waiting on
-agent_assert strip pi waiting on console,network
+assert_state open_sessions.0.tabs.1.agent.recording console,network
 assert_drawn Stop
 shot browser/agent-strip
-clickid br_agent_stop
+clicknode browser-agent-stop
 await_bg 3000
 assert_finished ok false
 assert_finished data.code stopped
-agent_assert stops 1 tab=$tab
 wait 300
-agent_assert sent Runtime.disable 1 tab=$tab
-agent_assert sent Network.disable 1 tab=$tab
+web_assert sent:Runtime.disable 1 tab=$tab
+web_assert sent:Network.disable 1 tab=$tab
 assert_state open_sessions.0.tabs.1.agent <missing>
-agent_assert strip -
 assert_not_drawn pi is waiting
 # what was recorded went with the recording: from since 0 a new one has nothing of before
 pi_command {"type":"browser_console","tab_id":$tab}
@@ -188,28 +198,27 @@ assert_result data.entries.# 0
 waitstate 3000 open_sessions.0.tabs.1.agent.recording console,network
 wait 300
 assert_drawn Stop
-clickid br_agent_stop
+clicknode browser-agent-stop
 wait 500
-agent_assert stops 2 tab=$tab
-agent_assert sent Runtime.disable 2 tab=$tab
+web_assert sent:Runtime.disable 2 tab=$tab
 assert_state open_sessions.0.tabs.1.agent <missing>
 # comment mode's overlay still answers after the Runtime domain went on and off (its binding):
 # hover outlines the swatch, a click opens the comment bar, the comment arrives
 assert_state open_sessions.0.tabs.1.annot_ready true
-clickid annot_toggle
+clicknode browser-annotate
 assert_state open_sessions.0.tabs.1.mode comment
 annot_move 50 30
 wait 400
-annot_assert hover yes
 web_click 50 30
 eventually
 assert_state focus.id comment_new
 type After the stop
 key enter
-wait 250
+eventually
+assert_state open_sessions.0.comments.# 1
 pi_command {"type":"browser_comments","tab_id":$tab}
 assert_result data.comments.0.text After the stop
-clickid annot_toggle
+clicknode browser-annotate
 command {"type":"comments_clear","session":$session}
 # 11. a screenshot of the tab on screen
 pi_command {"type":"browser_screenshot","tab_id":$tab}

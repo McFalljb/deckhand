@@ -88,6 +88,10 @@ too_many_asks = "queue_full"
 unreadable = "internal"
 
 # ---- the desk
+[split_pane]
+args.tab_id = "content.move"
+[set_web_listen]
+args.address = "at.address"
 [get_state]
 answer.version = "after"
 answer.next_id = "gone: ids aren't handed out by a client"
@@ -171,11 +175,11 @@ args.pi_session_id = "conversation"
 args.run = "core"
 args.to_project_id = "project"
 [pi_handoff_part]
-args.offset = "agent.receive: offset"
-args.data = "agent.receive: data"
-args.last = "agent.receive: last"
+args.offset = "conversation.receive_copy: offset"
+args.data = "conversation.receive_copy: data"
+args.last = "conversation.receive_copy: last"
 [projects_forget_missing]
-args.cwds = "projects"
+args.cwds = "which.projects"
 answer.removed = "count"
 [set_pinned]
 args.cwd = "what.project"
@@ -207,10 +211,10 @@ answer.modified = "changed"
 answer.cwd = "folder"
 [reveal]
 args.project_id = "path"
-args.pi_session_id = "session.info: conversation"
+args.pi_session_id = "conversation.info: conversation"
 [copy_path]
 args.project_id = "path"
-args.pi_session_id = "session.info: conversation"
+args.pi_session_id = "conversation.info: conversation"
 [cancel_confirmation]
 args.token = "ask"
 args.id = "ask"
@@ -263,8 +267,9 @@ args.id = "plugin"
 answer.entries = "notices"
 answer."entries.id" = "notices.notice"
 [notifications_mark_read]
-args.id = "notice"
-args.all = "gone: without `notice` and `session` it is all of them"
+args.id = "which.notice"
+args.session = "which.session"
+args.all = "which.all"
 [update_env]
 is = "view.status"
 args.bundle = "gone: only the program that updates needs to know where the app is"
@@ -522,7 +527,7 @@ args.col = "column"
 answer.refused = "view.tabs: shows.error"
 [editor_state]
 args.tab_id = "target.tab"
-answer.dirty = "saved_rev"
+answer.dirty = "saved"
 answer.col = "column"
 answer.line_ending = "line_end"
 answer.eol = "line_end"
@@ -557,7 +562,8 @@ args.path = "target.path"
 args.tab_id = "target.tab"
 answer.doc_id = "doc"
 answer.eol = "line_end"
-answer.dirty = "saved_rev"
+answer.dirty = "saved"
+answer.saved_rev = "saved"
 answer.link_serial = "serial"
 answer.mine_rev = "mine"
 answer.history_rev = "oldest_base"
@@ -565,11 +571,13 @@ answer.history_rev = "oldest_base"
 args.ops = "changes"
 [doc_save]
 args.overwrite_disk = "replacing"
+answer.saved_rev = "saved"
 [doc_compare]
 args.against = "with"
 answer.against = "with"
 [doc_close]
 args.discard = "losing"
+args.tab_id = "which.tab"
 [doc_recover]
 args.journal_id = "copy"
 [list_worktrees]
@@ -597,7 +605,7 @@ args.path = "file.path"
 [changes_stage_hunk]
 args.path = "file.path"
 args.status = "file.state"
-args.reverse = "unstage"
+args.reverse = "gone: to take it out again is a command of its own, `changes.unstage`"
 [changes_discard]
 args.path = "file.path"
 args.status = "file.state"
@@ -614,6 +622,12 @@ is = "TabNews"
 args.flags = "gone: the kind of a change in the watcher's own words. The core looks at the files again either way"
 
 # ---- jobs
+[job_stop]
+args.job = "which.job"
+[jobs_pause]
+args.job = "which.job"
+[jobs_resume]
+args.job = "which.job"
 [job_list]
 args.unread = "unread_only"
 answer.notes_dir = "folder"
@@ -638,6 +652,7 @@ args.for_project = "owner"
 args.project_id = "owner.project"
 [job_mark_read]
 args.dismiss = "handled"
+args.job = "which.job"
 [job_owner_reassign]
 args.project_id = "owner.project"
 [set_job_limits]
@@ -680,7 +695,7 @@ args.url = "page.url"
 args.loading = "page.loading"
 args.can_back = "page.can_go_back"
 args.can_forward = "page.can_go_forward"
-args.blocked_popup = "page.blocked_popup"
+args.blocked_popup = "page.popup.url"
 [browser_popup_open]
 is = "TabNews"
 [comment_add]
@@ -694,6 +709,8 @@ args.end_line = "on.end_line"
 args.hunk = "on.hunk"
 
 # ---- apps, pages and comments
+[comments_send_now]
+args.tab_id = "which.tab"
 [new_app_tab]
 args.name = "app.name"
 args.argv = "app.argv"
@@ -934,12 +951,12 @@ answer.examples = "gone: `help memory.sql` has an example"
 [memory_rebuild]
 args.full = "from_scratch"
 args.async = "gone: §3.16 E: it is always done in the background, and the index stays usable"
-answer.docs = "home.overview: memory_texts"
+answer.docs = "atlas.overview: memory_texts"
 answer.chunks = "gone: how the index cuts up what `memory_texts` counts"
 answer.build_ms = "gone: §3.16 E: it is done in the background, where nobody waits for it"
-answer.db_bytes = "home.overview: memory_bytes"
+answer.db_bytes = "atlas.overview: memory_bytes"
 answer.started = "gone: done"
-answer.running = "home.overview: memory_indexing"
+answer.running = "atlas.overview: memory_indexing"
 [memory_write]
 args.op = "replace"
 args.tier = "pin"
@@ -1042,7 +1059,7 @@ answer."skills.scope_harnesses" = "skills.scope.harnesses"
 answer."skills.scope_models" = "skills.scope.models"
 answer."skills.scope_invalid" = "skills.scope_unreadable"
 answer.active_count = "gone: rest"
-answer.draft_count = "home.overview: drafts"
+answer.draft_count = "atlas.overview: drafts"
 answer.total = "gone: rest"
 [skills_inventory]
 answer.scope = "gone: echo"
@@ -1119,7 +1136,7 @@ answer.allow_atlas_patches = "gone: echo"
 answer.scope_harnesses = "gone: echo"
 answer.scope_projects = "gone: echo"
 [skill_trust_assets]
-args.name = "skill"
+args.name = "which.skill"
 args.expected_manifest_sha256 = "files"
 answer.name = "trusted"
 answer.manifest_sha256 = "skill.list: skills.files.hash"
@@ -1128,7 +1145,7 @@ answer.file_count = "skill.list: skills.files.count"
 args.expected_digest = "files"
 answer.trusted_count = "gone: rest"
 [skill_adopt]
-args.source_path = "source"
+args.source_path = "which.source"
 args.harnesses = "scope.harnesses"
 args.projects = "scope.projects"
 args.expected_digest = "digest"
@@ -1198,7 +1215,7 @@ answer."last_check.output_truncated" = "last.results.truncated"
 answer."last_check.checked_at" = "last.at"
 answer.summary = "last.summary"
 
-# ---- subagents
+# ---- agent profiles
 [subagent_profiles_get]
 args.edit_path = "edit"
 answer.agents_dir = "profiles.path"
@@ -1264,10 +1281,10 @@ args.timeout_ms = "fields.timeout_ms"
 answer.scope_kind = "gone: echo"
 answer.project_path = "path"
 answer.exists = "gone: done"
-answer.customized = "subagent.list: profiles.customized"
+answer.customized = "agent.profile.list: profiles.customized"
 answer.bytes = "gone: size"
 answer.lines = "gone: size"
-answer.estimated_tokens = "subagent.list: profiles.tokens"
+answer.estimated_tokens = "agent.profile.list: profiles.tokens"
 [subagent_profile_create]
 args.slug = "role"
 args.project_cwd = "scope.project"
@@ -1283,10 +1300,10 @@ answer.slug = "role"
 answer.scope_kind = "gone: echo"
 answer.project_path = "path"
 answer.exists = "gone: done"
-answer.customized = "subagent.list: profiles.customized"
+answer.customized = "agent.profile.list: profiles.customized"
 answer.bytes = "gone: size"
 answer.lines = "gone: size"
-answer.estimated_tokens = "subagent.list: profiles.tokens"
+answer.estimated_tokens = "agent.profile.list: profiles.tokens"
 [subagent_profile_clone]
 args.source_role = "from"
 args.target_slug = "role"
@@ -1298,23 +1315,23 @@ answer.source_role = "gone: echo"
 answer.scope_kind = "gone: echo"
 answer.project_path = "path"
 answer.exists = "gone: done"
-answer.customized = "subagent.list: profiles.customized"
+answer.customized = "agent.profile.list: profiles.customized"
 answer.bytes = "gone: size"
 answer.lines = "gone: size"
-answer.estimated_tokens = "subagent.list: profiles.tokens"
+answer.estimated_tokens = "agent.profile.list: profiles.tokens"
 [subagent_profile_delete]
 args.project_cwd = "scope.project"
 answer.scope_kind = "gone: echo"
 answer.project_path = "path"
 answer.deleted = "gone: done"
-answer.reset_builtin = "subagent.list: profiles.builtin"
+answer.reset_builtin = "agent.profile.list: profiles.builtin"
 [subagent_profile_archive]
 args.project_cwd = "scope.project"
 [subagent_profile_purge]
 args.project_cwd = "scope.project"
 answer.role = "gone: echo"
 [subagent_adopt]
-args.source_path = "source"
+args.source_path = "which.source"
 args.slug = "role"
 args.archive_native = "archive_source"
 args.project_cwd = "scope.project"
@@ -1335,6 +1352,8 @@ answer.skipped_count = "gone: rest"
 answer.archived_count = "gone: rest"
 
 # ---- instructions, tools and templates
+[instruction_plan]
+args.apply = "gone: to write is a command of its own, `library.instruction_apply`"
 [instructions_get]
 answer.global = "files"
 answer."global.exists" = "files.hash"
@@ -1349,8 +1368,6 @@ answer."agy.native_files" = "native"
 args.target = "harness"
 answer.target = "gone: echo"
 answer.file = "path"
-answer.mode = "gone: echo"
-answer.bytes = "gone: size"
 [instructions_adopt]
 args.source_path = "source"
 args.target = "harness"
@@ -1486,7 +1503,7 @@ answer.id = "gone: echo"
 answer.signature = "gone: by what the core knows it again. A person knows it by its `summary`"
 answer.target_surface = "proposal.rejected: rejected.target"
 [proposal_list]
-args.brief = "gone: it left out the details for a caller that only counts them, which `home.overview` does"
+args.brief = "gone: it left out the details for a caller that only counts them, which `atlas.overview` does"
 answer.count = "gone: rest"
 answer."proposals.id" = "proposals.proposal"
 answer."proposals.signature" = "proposals.similar_to"
@@ -1573,7 +1590,7 @@ answer.mod_id = "gone: echo"
 answer.action_id = "gone: echo"
 answer.payload_len = "gone: echo"
 [mod_reload]
-args.id = "plugin"
+args.id = "which.plugin"
 [mod_propose]
 args.id = "plugin"
 args.manifest_toml = "files"
@@ -1589,8 +1606,8 @@ answer."preview.script_changed" = "gone: whoever proposes it has both texts"
 args.id = "plugin"
 args.hash = "package"
 [mod_disable]
-args.id = "plugin"
-args.all = "plugin.pause_all: paused"
+args.id = "which.plugin"
+args.all = "which.all"
 [mod_revert]
 args.id = "plugin"
 [mod_ui_prompt]
@@ -1635,8 +1652,8 @@ args.order = "style.order"
 args.has_order = "style.order"
 args.hidden = "style.hidden"
 [mod_style_clear]
-args.target_kind = "on.kind"
-args.target_id = "on.session"
+args.target_kind = "which.match.kind"
+args.target_id = "which.match.id"
 [service_list]
 args.id = "service"
 answer."services.id" = "services.service"
@@ -1700,9 +1717,9 @@ answer.created_ts = "rules.created"
 answer.status_rules = "rules.status"
 [harness_overlay_approve]
 args.overlay_id = "rule"
-args.reject = "approve"
+args.reject = "gone: to turn one down is a command of its own, `agent.rule.reject`"
 answer.overlay_id = "gone: echo"
-answer.status = "agent.rule_list: rules.pending"
+answer.status = "agent.rule.list: rules.pending"
 [harness_overlay_remove]
 args.overlay_id = "rule"
 answer.overlay_id = "gone: echo"

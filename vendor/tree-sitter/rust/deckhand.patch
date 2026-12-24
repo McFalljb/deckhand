@@ -1,0 +1,13 @@
+--- a/src/stack.c
++++ b/src/stack.c
+@@ -412,7 +412,9 @@
+           link = node->links[0];
+           next_iterator = array_get(&self->iterators, i);
+         } else {
+-          if (self->iterators.size >= MAX_ITERATOR_COUNT) continue;
++          // DECKHAND: and no more new paths once so many are done. Each done one is a copy as long as the stack, so
++          // a few KB of syntax errors took gigabytes, in one step that can't be cancelled.
++          if (self->iterators.size >= MAX_ITERATOR_COUNT || self->slices.size >= MAX_ITERATOR_COUNT) continue;
+           link = node->links[j];
+           StackIterator current_iterator = *array_get(&self->iterators, i);
+           array_push(&self->iterators, current_iterator);

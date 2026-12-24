@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+// Opens tabs.
+import fs, { join as j } from "node:path";
+export const LIMIT = 10_000, HEX = 0xff;
+export let current = null;
+const RE = /^a[b-c]+$/giu;
+
+/** A tab. */
+export default class Tab extends Base {
+  static #count = 0n;
+  title = `tab ${LIMIT + 1} of \u0041`;
+  constructor(name) { super(); this.name = name; }
+  get label() { return this.title?.trim() ?? "none"; }
+  async *lines() { yield* [1, 2.5]; }
+}
+
+function open(tab, { force = true, ...rest } = {}) {
+  const inner = () => 1;
+  if (typeof tab === "undefined" || !force) throw new Error('no\n');
+  for (const key of Object.keys(rest)) console.log(key, arguments.length);
+  return tab instanceof Tab ? inner() : undefined;
+}
+function* ids() { yield 1; }
+const close = async (tab) => { await tab.close(); };
+const later = function () {};
+var Late = class { run() {} };
+const { a, b } = require("x");
+const page = <Tab title="x" {...rest}><b>{a}</b> text</Tab>;
+module.exports = { open, close, [a]: b, "quoted key": NaN };

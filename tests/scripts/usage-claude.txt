@@ -1,7 +1,7 @@
 # The Usage dashboard's Claude Code rows (tests/scripts/usage-claude.sh; docs/CLAUDE-TABS.md §6c):
 # the fake claude in print mode for the background reads, and in a tab for the status line.
 wait 1500
-window_active on
+window front
 command {"type":"add_project","cwd":"$homedir/proj"}
 assert_state claude_installed true
 ui_command {"type":"add_claude_account","dir":"$homedir/claude-work","label":"Work"}
@@ -13,7 +13,7 @@ assert_state sidebar.folded.usage false
 assert_state settings.claude_usage_statusline true
 assert_state settings.claude_usage_background true
 assert_state usage.0.tried_at 0
-clicknode deckhand.navigation/usage
+clicknode "Usage"
 eventually
 assert_state focus.id usage
 # 1. the background reads: each folder its own row (Key last: no plan limits)
@@ -35,13 +35,15 @@ assert_state usage.1.bars.1.level full
 assert_state usage.2.label Key
 assert_state usage.2.note no plan limits (API key)
 eventually
-assert_node account:1/info/source Background check
-assert_node account:1/bars/bar:3/label/name Opus · Weekly
+assert_drawn 30% used
+assert_drawn Opus · Weekly
+assert_drawn Claude Code · Work
+assert_drawn 85% used
+assert_drawn No plan limits (API key)
 shot usage-claude/background
-# The dialog owns the close action, not the dashboard header.
 key escape
 eventually
-assert_no_node deckhand.usage
+assert_no_node overlay-0/*
 # 2. a Claude tab of the default folder: its status line goes through deckhand statusline
 command {"type":"new_claude_tab","session":$session}
 assert_result ok true
@@ -56,26 +58,25 @@ assert_state usage.0.bars.1.percent 18
 assert_state usage.0.windows.# 3
 assert_state usage.0.windows.2.name Opus
 assert_state usage.0.live_note
-# The dashboard names the live source and preserves the weekly model window.
-clicknode deckhand.navigation/usage
+# The dashboard shows the live numbers, and keeps the weekly model window.
+clicknode "Usage"
 eventually
-assert_node account:1/info/source Claude status line
-assert_node account:1/head/plan pro
-assert_node account:1/bars/bar:1/label/used 42%
-assert_node account:1/bars/bar:2/label/used 18%
-assert_node account:1/bars/bar:3/label/name Opus · Weekly
-assert_node account:1/bars/bar:3/label/used 5%
+assert_drawn 42% used
+assert_drawn 18% used
+assert_drawn Opus · Weekly
+assert_drawn 5% used
+assert_not_drawn 30% used
 shot usage-claude/live
 key escape
 eventually
-assert_no_node deckhand.usage
+assert_no_node overlay-0/*
 # 3. Refresh usage: the background read again, even for the live row
 key k cmd
 eventually
-assert_focused deckhand.palette/query
+assert_focused overlay-0/*
 type refresh usage
 eventually
-assert_palette 0 action:refresh_usage
+assert_node palette-results/* 0 Refresh usage
 key enter
 waitstate 60000 usage.0.via background
 assert_state usage.0.bars.0.percent 30
@@ -89,6 +90,11 @@ ui_command {"type":"set_claude_usage","statusline":false}
 waitstate 5000 usage.# 0
 ui_command {"type":"set_claude_usage","statusline":true,"background":true}
 waitstate 5000 usage.# 3
+# nothing is read any more: the check of what claude did needs each read's end
+eventually 60000
+assert_state usage.0.reading false
+assert_state usage.1.reading false
+assert_state usage.2.reading false
 ui_command {"type":"quit"}
 assert_result error needs_confirmation
 ui_command {"type":"quit","confirm":"$token"}

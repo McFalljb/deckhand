@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { authority, flippedRows } from './authority.mjs';
 import { capabilities } from './capabilities.mjs';
 import { safetyDial } from './safety_dial.mjs';
-import { meantFor, scope } from './scope.mjs';
+import { scope } from './scope.mjs';
 
 /** What each is held to: the table the core decides by, or examples of the rules until the core's own code is. */
 const SUITES = [
@@ -17,7 +17,6 @@ const SUITES = [
   ['authority-flipped', flippedRows, 'the real table, with one row wrong at a time'],
   ['capabilities', capabilities, 'examples of the protocol crate; not yet the code of the core'],
   ['scope', scope, 'examples of the protocol crate; not yet the code of the core'],
-  ['scope-library', meantFor, 'nothing of the program: it has no such rule yet, and there are no examples'],
   ['safety-dial', safetyDial, 'examples of the protocol crate; not yet the code of the core'],
 ];
 

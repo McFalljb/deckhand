@@ -40,7 +40,9 @@ dockerfile camdencheek/tree-sitter-dockerfile       868e44ce378deb68aac902a9db68
 ini        justinmk/tree-sitter-ini                 f0285fe577ad298ad79f8633e643ad60646e3027 v1.4.0
 '
 
-rm -rf "$OUT"
+# rust/, the crate with our change, is kept as it is, with what VERSIONS says about it
+RUST=$(sed -n '/^# rust\/:/,$p' "$OUT/VERSIONS")
+rm -rf "$OUT/lib" "$OUT/grammars"
 mkdir -p "$OUT/grammars"
 printf '# name repo commit tag (written by scripts/vendor-tree-sitter.sh)\n' > "$OUT/VERSIONS"
 
@@ -75,4 +77,5 @@ echo "$PINS" | while read -r name repo commit tag sub; do
   lic=$(ls "$dir"/LICENSE* 2>/dev/null | head -1)
   cp "$lic" "$g/LICENSE"
 done
+printf '%s\n' "$RUST" >> "$OUT/VERSIONS"
 du -sh "$OUT"

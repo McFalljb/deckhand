@@ -30,7 +30,7 @@ push to `main` and the rest nightly, so don't run the whole suite locally to sta
 | Changing anything else | `./build.sh test --changed`: only the jobs, crates and test files that what changed since `main` can affect ([below](#only-what-changed)) | seconds to a minute |
 | Before integration | `./build.sh test`, and `./build.sh scenes --changed` if the batch touches the app or a scene. `window/` is an app input, so the scene runner may rebuild. | test: minutes, most of it the window's first Rust build; scenes ~0.5–2 min |
 | Before integrating a change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
-| A change in `tests/formal/` or modeled core/holder rules | `cd tests/formal && npm ci && npm test` (lockfile-pinned Z3 SMT proofs + Quint simulation + ITF trace replay + negative-control mutants) | ~4–10 s |
+| A change in `tests/formal/`, `schema/smt/` or modeled core/holder rules | `cd tests/formal && npm ci && npm test` (lockfile-pinned Z3 SMT proofs + Quint simulation + ITF trace replay + negative-control mutants) | ~4–10 s |
 | A scene failed | that scene by name: `./build.sh scenes NAME` (the log says the script line it stopped at) | its own time |
 | A change to an `@all` file (the build, `vendor/`, the runner) or a large refactor | `./build.sh scenes --all` | ~3 min + the build |
 | Release | `./build.sh test`, `./build.sh scenes --all`, then [Releases](DEVELOPING.md#releases) | ~4–5 min |
@@ -80,7 +80,7 @@ Scenes run the app as it ships, the window and a separate core (`deckhand-core-s
 - `window`: the tests of `window/`'s crates on macOS, in two jobs, without CEF (`scenes build` compiles the browser). `tests/window.py --part 1/2` (the window itself and `deckhand-shell`) and `2/2` (every other crate) run what `cargo test` would, but each test program as soon as it is linked, two side by side: most of them draw one test at a time, or wait. It ends with each program's seconds, by which the parts are kept equally long. A pull request that touches nothing the second part uses (only the window, its panels or `deckhand-shell`) leaves that part out; `main` runs both. Ubuntu and Windows, where Deckhand ships no window, build and test them nightly and in manual runs only;
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
 - `pi`: `scripts/test-js.sh` on Ubuntu for every native PR and `main` push (browser fake-DOM + bundled `integrations/pi` tests), or `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
-- `formal`: lockfile-pinned Z3 SMT proofs and Quint protocol specs (`cd tests/formal && npm ci && npm test` on Ubuntu, Node 22.18) when `tests/formal/**` or modeled core/holder subsystems change;
+- `formal`: lockfile-pinned Z3 SMT proofs and Quint protocol specs (`cd tests/formal && npm ci && npm test` on Ubuntu, Node 22.18) when `tests/formal/**`, `schema/smt/**` or modeled core/holder subsystems change;
 - `unit (src/core 1/1)`, `unit checks`: what `./build.sh test` runs beside the window's jobs, split over macOS jobs that start at once. `unit` compiles the core's test binary itself (`./build.sh test build src/core`: with the mod host and the signed hooks holder; cached vendor archives and `web/dist`) and runs its tests (`tests/unit.py --no-build --package src/core --shard I/N`, `UNIT_JOBS=5`: the tests mostly wait; the timing tests alone and last on shard 1). There is no hand-off of binaries between jobs, so the unit tests never wait for a runner behind the scene jobs. Shards are balanced by `tests/unit-weights.json` (below); another shard is one more matrix row. The job uploads its chunks' seconds (`unit-times-*`). `unit checks` runs `./build.sh test checks` with `DECKHAND_CI_MAC_UNIT=1`: every other test job (bindings, wires and holder, targets, the link check, the CLI and `src/js_sandbox`, guards, the runner tests), without the checks already covered by `core-boundary`, `window-defaults`, `linux`, `pi` and `scenes`. A local `./build.sh test` runs everything, the window included;
 - `linux (core unit tests)`: the core's unit test binary (`-internal-module-per-file`), with the mod host its tests run, built on Ubuntu, then the parallelized `src/core` unit tests;
 - `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`, all at once with the test binaries), the no-test-hooks core check, the wire, trust, `src/js_sandbox` and holder tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
@@ -140,6 +140,9 @@ Formal verification (`tests/formal/`, lockfile-pinned `z3-solver` + `@informalsy
 | Proof / Spec | What it proves | What it does not prove |
 |---|---|---|
 | `tests/formal/smt/authority_and_merge_gate.mjs` + `smt/odin_bind.mjs` | Odin-bound Z3 proofs for local and paired web authority, mod pause and safety dials, and fail-closed scope matching, with witnesses and guard mutants | JSON parsing and disk I/O |
+| `tests/formal/smt/authority.mjs` + `schema/smt/authority.json` | The Rust core's authority table, for every command, setting and target: the trust root is the plan's list and only the user's, no place of the user gets more than the window here, what confines an agent holds whatever is set, a job never waits for a yes, and who has fewer rights gets no more. Its model answers 3000 examples as `authority::decide` does. The same proofs fail with one row of the table wrong at a time | What the core looks up about a target |
+| `tests/formal/smt/capabilities.mjs`, `smt/scope.mjs` + `schema/smt/caps.json`, `scope.json` | An agent that another one starts, or that acts on another machine, has at most what that one has, and reaches no farther. Held to examples of `AgentRights::child`, `visiting` and `Reach::carried_to` | That the core asks these functions |
+| `tests/formal/smt/safety_dial.mjs` + `schema/smt/safety_dial.json` | What v1's level, dials and confirmations become: a stricter one never allows more, and each decides only about its own acts. Every combination is an example of `Settings::policy` | The import of v1's file |
 | `tests/formal/smt/bit_packing_and_facts.mjs` + `smt/odin_bind.mjs` | Z3 bitvector proofs for `id_pack`/`id_machine`/`id_local` round trips, disjoint local and remote IDs, and the TypeScript safe ceiling, with mask and shift mutants | Persistence |
 | `tests/formal/quint/holder_handover.qnt` + `traces/holder_handover.itf.json` + `src/holder/formal_itf_replay_test.odin` | `trust.peer_allowed` accept-time rejection before HELLO, single active core ownership per terminal, single-use successor secret exclusivity (`inv_only_secret_holder_takes_over`: even a legitimate trusted core cannot steal another core's reserved slot), and crash/handover terminal identity preservation without double-claim — verified by Quint simulation, JS ITF oracle, injected mutants, and step-by-step replay against real compiled `src/holder/` in CI | Real cross-user Unix socket peer credentials, `fork`/`setsid`/`execv`, or PTY I/O rendering (covered by `src/holder` tests and `keep-sessions`/`handover` scenes) |
 | `tests/formal/quint/window_core_reconnect.qnt` + `traces/window_core_reconnect.itf.json` + `src/core/formal_itf_replay_test.odin` | Monotonic window serials and request correlation prevent stale replies across reconnects; UI previews disarm on disconnect or version change | Socket framing, UI click wiring, reconnect timing |
@@ -571,8 +574,8 @@ run side by side. What they share, and how the runner keeps them apart (tags in 
 - **`idle`**: `browser-rlz` and `browser-netpolicy` sit idle on purpose; they take no `-j` slot (at
   most two at a time), but still a Chromium slot.
 - **`alone`**: benchmarks run with nothing beside them.
-- **The clipboard**: a script's copies and pastes use the app's own pasteboard. Only a page in
-  Chromium writes the system one.
+- **The clipboard**: a scene's window has one of its own, whatever copies: AppKit itself gives it that
+  in place of the user's (`leave_the_clipboard`, `window/src/os.rs`).
 
 Concurrency: `-j 8` on a Mac with 10+ CPUs, 4 with 8+, 2 otherwise (`SCENE_JOBS`, `SCENE_CEF_JOBS`).
 A memory budget (`--mem-gb`, `SCENE_MEM_GB`, default 3.5 GB of total RSS) holds a scene back while
@@ -605,6 +608,10 @@ A scene script waits in three ways (commands: `window/src/autotest.rs`):
 - **`wait MS`**, a fixed sleep, only where time itself is tested: something must *stay* as it was,
   a script's first line, CPU and frame windows, idle periods, and the input guards that refuse a
   click too soon (`BAR_GUARD` 300 ms, `BARS_GUARD` 500 ms, `TIP_DELAY` 500 ms).
+
+A scene's window never has the user's keyboard, so nothing in it hears that it has the focus: no field
+tells the core `focus.id`, and a page and an app take no keys. **`window key`** has it as if the window had
+the keyboard, until `window back`.
 
 To turn fixed waits into `eventually` in a new script: run its scene with `DECKHAND_WAIT_AUDIT=1`,
 then `tests/wait_audit.py --apply build/<scene>/*.log` and review the diff. It converts a wait only

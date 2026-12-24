@@ -9,6 +9,7 @@ use crate::{
     number::{Count, Serial},
     stream::Streamed,
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
+    which::{OneTab, OrAll},
 };
 
 // ---- files on disk
@@ -23,7 +24,7 @@ args! {
     pub struct FileCopy { from: FileArg, to: FileArg ; unique: bool }
     pub struct FileTrash { paths: Vec<FileArg> }
     pub struct FileRestore { trash: TrashId }
-    pub struct FileReveal { path: FileArg }
+    pub struct FileRevealOutside { path: FileArg }
     pub struct FileCopyPath { path: FileArg }
     /// `unsaved`: about the document in the preview that this one takes the place of.
     pub struct FileOpen { path: FileArg ; line: u32, column: u32, session: SessionId, preview: bool, background: bool, unsaved: Vec<DocDecision> }
@@ -49,13 +50,14 @@ wire! {
 
 // ---- the Files tree of one client
 args! {
-    pub struct FilesExpand { path: FileArg, expanded: bool }
-    pub struct FilesCollapseAll { root: FileArg }
-    pub struct FilesReveal { ; path: FileArg, tab: TabId }
+    pub struct FileTreeExpand { path: FileArg, expanded: bool }
+    pub struct FileTreeCollapseAll { root: FileArg }
+    pub struct FileTreeReveal { ; path: FileArg, tab: TabId }
     /// Without `path`: the project's own folder again.
-    pub struct FilesSetRoot { ; path: FileArg, base: FileArg }
-    pub struct FilesFilter { text: Line }
-    pub struct FilesHideIgnored { hide: bool }
+    pub struct FileTreeSetRoot { ; path: FileArg, base: FileArg }
+    pub struct FileTreeFilter { text: Line }
+    pub struct FileTreeHideIgnored { hide: bool }
+    pub struct FileTreePage { page: u32 }
 }
 
 // ---- documents
@@ -94,7 +96,8 @@ args! {
     pub struct DocCompare { doc: DocId, with: CompareWith }
     pub struct DocUndo { doc: DocId }
     pub struct DocRedo { doc: DocId }
-    pub struct DocClose { doc: DocId ; tab: TabId, losing: Count }
+    /// `all`: every view of it that this client has. Nobody else's.
+    pub struct DocClose { doc: DocId, which: OrAll<OneTab> ; losing: Count }
     /// `copy`: a key of the view `recoverable`.
     pub struct DocRecover { copy: String, action: RecoverAction }
     pub struct DocState { target: DocTarget }
@@ -130,15 +133,22 @@ union! {
         Nothing(DiskHasNothing) = "nothing",
     }
 }
+/// Whether a document has text that is only in Deckhand. `saved`, wherever a document is spoken of, is the revision
+/// that its file has. It is left out when the file has none of them: after *Keep mine*, when somebody else's text is
+/// there. (A file that is gone is `DiskState::Missing`. It doesn't make a saved text unsaved, as in v1.)
+pub fn unsaved(rev: Count, saved: Option<Count>) -> bool {
+    saved != Some(rev)
+}
+
 wire! {
     /// The whole text at `rev`. `serial` is this client's own, for the order of edits at one place;
     /// `mine` the last revision made of an edit of this client, and `oldest_base` how far back that is known, so
     /// it can tell whether one whose answer never came was taken.
-    pub struct DocOpenReply { doc: DocId, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: bool, text: Streamed, serial: Serial, oldest_base: Count ; mine: Count }
+    pub struct DocOpenReply { doc: DocId, rev: Count, line_end: LineEnd, readonly: bool, text: Streamed, serial: Serial, oldest_base: Count ; saved: Count, mine: Count }
     pub struct DocEditReply { rev: Count, rebased: bool }
     pub struct DocRevReply { rev: Count }
     /// `disk`: what is in the file now.
-    pub struct DocSaveReply { saved_rev: Count, disk: Sha256 }
+    pub struct DocSaveReply { saved: Count, disk: Sha256 }
     pub struct DocCompareReply { with: CompareWith, text: Streamed }
     pub struct DocCloseReply { closed: bool }
     /// `text`: the copy's, `disk`: the file's. `diverged`: that isn't what the copy was made from.
@@ -146,8 +156,8 @@ wire! {
     pub struct DocImageReply { kind: ImageKind, image: Streamed }
     /// From `tab` on: of the editor that was asked about, or that the user looked at last.
     pub struct DocStateReply {
-        doc: DocId, path: HostPath, rev: Count, saved_rev: Count, line_end: LineEnd, readonly: bool, disk: DiskState, lines: Count, bytes: Count
-        ; language: Line, indent: Line, git: DocGit, tab: TabId, shown_as: crate::view::DocView, line: u32, column: u32, selection: DocSelection, visible: LineRange, wrap: bool
+        doc: DocId, path: HostPath, rev: Count, line_end: LineEnd, readonly: bool, disk: DiskState, lines: Count, bytes: Count
+        ; saved: Count, language: Line, indent: Line, git: DocGit, tab: TabId, shown_as: crate::view::DocView, line: u32, column: u32, selection: DocSelection, visible: LineRange, wrap: bool
     }
     /// Lines that differ from the last commit.
     pub struct DocGit { tracked: bool, added: Count, modified: Count, removed: Count }
@@ -162,10 +172,9 @@ args! {
     pub struct ChangesOpen { ; session: SessionId, path: FileArg }
     pub struct ChangesList { ; tab: TabId, path: FileArg }
     pub struct ChangesSelect { tab: TabId, change: SelectedChange }
-    pub struct ChangesStage { tab: TabId, file: ChangedFile }
-    pub struct ChangesUnstage { tab: TabId, file: ChangedFile }
-    /// By its `@@` line, so a file that changed meanwhile is refused.
-    pub struct ChangesStageHunk { tab: TabId, file: ChangedFile, hunk: Line ; unstage: bool }
+    /// `hunk`: only that part, by its `@@` line, so a file that changed meanwhile is refused.
+    pub struct ChangesStage { tab: TabId, file: ChangedFile ; hunk: Line }
+    pub struct ChangesUnstage { tab: TabId, file: ChangedFile ; hunk: Line }
     /// `trash`: agreed for a file git doesn't have.
     pub struct ChangesDiscard { tab: TabId, file: ChangedFile ; trash: bool }
     pub struct ChangesCommit { tab: TabId, message: Text }

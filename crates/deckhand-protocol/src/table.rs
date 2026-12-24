@@ -7,9 +7,12 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned, de::Error as _};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::id::{BadId, HasIds, Id, Kind, SeeId, as_text};
+use crate::{
+    id::{HasIds, Id, Kind, SeeId},
+    number::Serial,
+};
 
 /// A part of the views.
 pub trait Part: Sized + Clone + PartialEq {
@@ -52,27 +55,10 @@ impl<K: Kind> Key for Id<K> {
 impl Key for String {
     fn each_id(&mut self, _: SeeId<'_>) {}
 }
-impl Key for Place {
+/// A place in a list that only grows, counted from 0.
+impl Key for Serial {
     fn each_id(&mut self, _: SeeId<'_>) {}
 }
-
-/// A place in a list that only grows, counted from 0. As a key it is a text, like every key in JSON.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Place(pub u32);
-
-impl std::fmt::Display for Place {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-impl std::str::FromStr for Place {
-    type Err = BadId;
-    fn from_str(text: &str) -> Result<Self, BadId> {
-        let place = text.parse().ok().map(Self).filter(|place| place.to_string() == text);
-        place.ok_or_else(|| BadId(format!("{text:?} isn't a place in a list")))
-    }
-}
-as_text!(Place, "^(0|[1-9][0-9]{0,9})$");
 
 /// Rows by their id. In JSON an object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

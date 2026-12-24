@@ -1,0 +1,14 @@
+package a
+A :: 1
+when B {
+	C :: 2
+	when D {
+		E :: 3
+	}
+}
+foreign x {
+	H :: 5
+}
+f :: proc() {
+	G :: 4
+}

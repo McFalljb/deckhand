@@ -1,6 +1,7 @@
 # The permission bar's Allow (tests/scripts/browser.sh; docs/BROWSER.md step 3), on a profile of
 # its own: Chromium keeps the answer for the site (browser-polish.txt blocks on another profile).
 wait 1500
+window key
 command {"type":"browser_open","url":"deckhand-test://web/polish.html"}
 web_waitpaint 10000
 web_title Polish 10000
@@ -8,7 +9,7 @@ web_click 100 290
 waitstate 5000 open_sessions.0.tabs.1.permission.what notifications
 assert_state open_sessions.0.tabs.1.permission.origin deckhand-test://web/
 wait 600
-clickid pg_perm_allow
+clicknode browser-permission-allow
 web_title perm=granted 5000
 assert_state open_sessions.0.tabs.1.permission <missing>
 # the grant is not kept: after a reload the page's permission is "default" again (review 1, item 5)
@@ -23,7 +24,7 @@ web_title again 3000
 web_click 100 290
 waitstate 5000 open_sessions.0.tabs.1.permission.what notifications
 wait 600
-clickid pg_perm_block
+clicknode browser-permission-block
 web_title perm=denied 5000
 assert_state open_sessions.0.tabs.1.permission <missing>
 # after a Block, Chromium itself holds the site's next asks for a while (no bar: "default")
@@ -32,5 +33,5 @@ web_title again 3000
 web_click 100 290
 web_title perm=default 5000
 assert_state open_sessions.0.tabs.1.permission <missing>
-web_assert overwrites 0
+web_assert inflight_writes 0
 quit

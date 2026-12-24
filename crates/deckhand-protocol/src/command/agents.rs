@@ -4,14 +4,16 @@ use std::collections::BTreeMap;
 
 use super::desk::StartSize;
 use crate::{
-    agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor},
+    activity::NonEmpty,
+    agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, WatchedFor},
     caller::Placement,
-    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MachineId, MailId, PluginId, ProjectId, SessionId, TabId},
+    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, SessionId, TabId},
     json::Json,
     macros::{args, choice, union, wire},
     number::{Count, Serial},
     policy::Bounds,
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
+    which::{OneTab, OrAll},
 };
 
 // ---- starting and ending
@@ -36,14 +38,8 @@ args! {
     pub struct AgentRestart { which: AgentSet ; pick_model: bool, losing_work: bool }
     /// Reads its changed settings and extensions, once it is idle.
     pub struct AgentReload { which: AgentSet }
-    /// Hides the bar until the next change.
+    /// Hides the bar until the next change. What waits for an agent of this harness to be idle is dropped with it.
     pub struct AgentReloadLater { harness: HarnessId ; update: bool }
-    pub struct AgentRename { conversation: ConversationId, title: Line }
-    /// A copy of the conversation goes on in a project of another machine, as its row was shown.
-    pub struct AgentMove { conversation: ConversationId, to: MachineId, project: ProjectId ; core: Line, folder: HostPath }
-    /// The conversation itself, from the machine it is on to the one it goes to. A piece in base64 at a time, in
-    /// order: the same one again is no mistake. The answer to the last has the session.
-    pub struct AgentReceive { project: ProjectId, harness: HarnessId, conversation: Line, offset: Count, data: String ; last: bool }
     pub struct AgentDismissBanner { agent: AgentRef }
 
     pub struct OneAgent { agent: AgentRef }
@@ -66,7 +62,6 @@ union! {
     }
 }
 wire! {
-    pub struct AgentReceiveReply { ; session: SessionId }
     pub struct AgentStarted { agent: AgentId ; tab: TabId, session: SessionId, conversation: ConversationId, already_running: bool, warnings: Vec<Line> }
     /// `now` are at it, `once_idle` follow, and `cant` have no way to.
     pub struct AgentSetReply { now: Vec<AgentId>, once_idle: Vec<AgentId>, cant: Vec<AgentId> }
@@ -80,6 +75,11 @@ args! {
     pub struct AgentReply { mail: MailId, text: Text }
     pub struct AgentStatus { agent: AgentRef }
     pub struct AgentList { ; project: ProjectId }
+    /// Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
+    /// any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
+    /// ask for.
+    pub struct AgentWatch { agent: AgentRef, on: NonEmpty<WatchedFor> }
+    pub struct AgentUnwatch { which: OrAll<OneAgent> }
     /// What was sent to the caller. With `mail`: that one, and it counts as read.
     pub struct AgentInbox { ; mail: MailId }
     pub struct AgentMailApprove { mail: MailId }
@@ -104,7 +104,11 @@ wire! {
     /// `ahead`: how many wait before it, and `waits`: for what.
     pub struct AgentSendReply { mail: MailId, state: MailState ; ahead: u32, waits: Line, expires: Wall }
     pub struct AgentStatusReply { agent: AgentRow ; result: Text }
-    pub struct AgentListReply { agents: Vec<AgentRow> }
+    /// `watching`: what the caller watches.
+    pub struct AgentListReply { agents: Vec<AgentRow> ; watching: Vec<WatchRow> }
+    /// What the caller watches now.
+    pub struct WatchReply { watching: Vec<WatchRow> }
+    pub struct WatchRow { agent: AgentId, on: Vec<WatchedFor> }
     pub struct AgentInboxReply { mail: Vec<MailRow> }
     pub struct MailRow { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: bool ; text: Text, expires: Wall }
     /// With no news: what still runs, or the last results if nothing does.
@@ -171,7 +175,8 @@ wire! {
 args! {
     pub struct AgentRuleList {}
     pub struct AgentRuleSet { harness: HarnessId, rule: Line ; min_version: Line, install: Line, update: Line, status: Vec<StatusRule>, why: Line }
-    pub struct AgentRuleApprove { rule: Line, approve: bool }
+    pub struct AgentRuleApprove { rule: Line }
+    pub struct AgentRuleReject { rule: Line }
     pub struct AgentRuleRemove { rule: Line }
     /// What a harness prints, and what it means.
     pub struct StatusRule { pattern: Line, means: Line }
@@ -230,7 +235,7 @@ args! {
     pub struct CommentDelete { comment: CommentId }
     pub struct CommentResolve { comment: CommentId, resolved: bool }
     pub struct CommentClear { session: SessionId }
-    pub struct CommentSend { session: SessionId ; tab: TabId }
+    pub struct CommentSend { session: SessionId, which: OrAll<OneTab> }
     /// The user keeps what was about to close, and its comments.
     pub struct CommentKeep {}
     pub struct CommentList { ; session: SessionId, tab: TabId }

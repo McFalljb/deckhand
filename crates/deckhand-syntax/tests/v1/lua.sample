@@ -1,0 +1,18 @@
+#!/usr/bin/env lua
+-- Opens tabs.
+local desk = require("desk")
+local LIMIT <const> = 0x40
+--[[ a long
+comment ]]
+function desk.open(name, ...)
+  local rest = { ... }
+  for i, v in ipairs(rest) do
+    if v ~= nil and not (i > LIMIT) then print(v .. "\n") else goto done end
+  end
+  ::done::
+  return #rest, [[raw]], 1.5e3, true
+end
+function desk:close() self.open = nil end
+local function helper(a) while a do a = a // 2 end end
+desk.later = function() repeat break until false end
+setmetatable(desk, { __index = _G, ["a b"] = 'c' })

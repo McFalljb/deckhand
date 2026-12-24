@@ -1,9 +1,10 @@
 #!/bin/sh
 # The left column end to end in test mode: a fake HOME and pi store, a fake pi
 # that prints its arguments, a temp data dir (never the user's).
-#   1. add a project with "+" (picker faked) and by dropping a folder, a new
-#      chat in it, Chats, pin, sort, filter, hide, the Open group, dividers
-#   2. relaunch with the same data dir: pins, sort, hidden items and widths back
+#   1. add projects by typing their folder, start and resume sessions, session
+#      info, search, pin, sort, hide, group, Chats, the columns' edges
+#   2. relaunch with the same data dir: pins, sort, hidden items and widths
+#      back; folders dropped from the Finder
 # Screenshots go to build/shots/sidebar/. Usage: tests/scripts/sidebar.sh
 set -eu
 umask 022 # the fixtures' modes as on CI, whatever the user's umask (as fresh-build.sh)

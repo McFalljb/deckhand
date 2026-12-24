@@ -6,7 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -73,6 +73,11 @@ fn run(source: &str) -> Result<String, String> {
 
 fn run_within(source: &str, budget: Budget) -> Result<String, String> {
     run_script(source, "test.js", &[], budget, &mut Fixture::default())
+}
+
+/// What this thread has computed: a script runs on it, and waiting for a processor isn't the script's doing.
+fn cpu_time() -> Duration {
+    rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime).try_into().unwrap()
 }
 
 fn load(source: &str, budget: Budget, host: &mut dyn Host) -> Result<Worker, String> {
@@ -303,9 +308,9 @@ fn time_limit_has_no_escape() {
         r#"new RegExp("[\\q{" + Array.from({length: 1e5}, (_, i) => String.fromCodePoint(0x100 + 2 * i)).join("|") + "}]", "v")"#,
     ];
     all_right(cases.map(|source| {
-        let begun = Instant::now();
+        let begun = cpu_time();
         let got = run_within(source, Budget { time: LIMIT, steps: u64::MAX, ..Budget::default() });
-        let took = begun.elapsed();
+        let took = cpu_time() - begun;
         let ok = got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())) && took < LIMIT + Duration::from_millis(900);
         right(ok, || format!("{}: {got:?} after {took:?}", source.chars().take(200).collect::<String>()))
     }));
@@ -344,10 +349,11 @@ fn time_limit_covers_the_parser() {
     let mut source = String::from("let a");
     (0..60_000).for_each(|i| write!(source, ",a{i}").unwrap());
     (0..60_000).for_each(|i| write!(source, ";a{i}").unwrap());
-    let begun = Instant::now();
+    let begun = cpu_time();
     let got = run_within(&source, Budget { memory_bytes: 64 << 20, steps: u64::MAX, time: Duration::from_millis(100) });
     assert!(got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())), "{got:?}");
-    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+    let took = cpu_time() - begun;
+    assert!(took < Duration::from_secs(1), "{took:?}");
 }
 
 #[test]

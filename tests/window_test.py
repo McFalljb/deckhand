@@ -94,6 +94,26 @@ class Window(unittest.TestCase):
         for path in sorted(files):
             self.assertEqual(self.lanes(path)["crates"], "true", f"a crate of the second part reads {path}: ci-lanes.sh")
 
+    def test_what_the_window_is_built_with_from_outside_it_starts_all_its_tests(self):
+        top = window.WINDOW.parent
+        outside = re.findall(r'path = "\.\./([^"]+)"', (window.WINDOW / "Cargo.toml").read_text())
+        self.assertIn("vendor/tree-sitter/rust", outside)
+        for folder in outside:
+            self.assertTrue((top / folder / "Cargo.toml").is_file(), folder)
+            said = self.lanes(f"{folder}/src/a")
+            self.assertEqual((said["window"], said["crates"]), ("true", "true"), f"the window is built with {folder}: ci-lanes.sh")
+            # what is not ours is compiled once for all checkouts, by the contents of its folder
+            self.assertEqual(folder.startswith("vendor/"), folder in window.window_cargo.FOLDERS, f"{folder}: window_cargo.FOLDERS")
+        # CI makes some of it look old, so that its cache is used: then the cache's key must have it
+        setup = (top / ".github/actions/setup/action.yml").read_text()
+        key = re.search(r"key: window-.*", setup)[0]
+        vendored = [re.search(rf"{name}: .*?hashFiles\((.*?)\)", setup[setup.index(key):])[1] for name in ("key", "restore-keys")]
+        self.assertEqual(*vendored, "a branch may begin with a cache of the same vendored code, and finds none: setup/action.yml")
+        old = re.search(r"run: find (.*) -exec touch", setup)[1].split()
+        self.assertIn("vendor/tree-sitter/rust", old)
+        for path in old:
+            self.assertTrue(f"'{path}'" in key or f"'{path}/**'" in key, f"{path} looks old, and the cache's key hasn't it: setup/action.yml")
+
     def test_the_cores_jobs_are_left_out_only_when_the_window_alone_changed(self):
         for alone in ["window/src/app.rs", "window/Cargo.lock", "window/defaults/themes/warm.json"]:
             said = self.lanes(alone)
@@ -108,6 +128,10 @@ class Window(unittest.TestCase):
             for line in path.read_text().splitlines():
                 named = re.search(r'"(?:[^"]*/)?window/(?:src|crates|defaults|vendor)\b', line.split("//")[0])
                 self.assertIsNone(named, f"{path.relative_to(top)} reads the window's files: ci-lanes.sh must start the core's jobs for them")
+
+    def test_the_proofs_run_when_what_they_read_changed(self):
+        for changed, formal in {"schema/smt/authority.json": "true", "tests/formal/smt/run.mjs": "true", "schema/v2/protocol.gen.ts": "false"}.items():
+            self.assertEqual(self.lanes(changed)["formal"], formal, changed)
 
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})

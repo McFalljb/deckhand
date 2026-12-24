@@ -1,0 +1,74 @@
+namespace n0 {
+namespace n1 {
+namespace n2 {
+namespace n3 {
+namespace n4 {
+namespace n5 {
+namespace n6 {
+namespace n7 {
+namespace n8 {
+namespace n9 {
+namespace n10 {
+namespace n11 {
+namespace n12 {
+namespace n13 {
+namespace n14 {
+namespace n15 {
+namespace n16 {
+namespace n17 {
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+#if X
+namespace n0 {
+namespace n1 {
+namespace n2 {
+namespace n3 {
+namespace n4 {
+namespace n5 {
+namespace n6 {
+namespace n7 {
+namespace n8 {
+namespace n9 {
+namespace n10 {
+namespace n11 {
+namespace n12 {
+namespace n13 {
+namespace n14 {
+namespace n15 {
+namespace n16 {
+namespace n17 {
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+#endif

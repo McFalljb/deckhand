@@ -53,10 +53,12 @@ set restore
 fixture dir gone-a
 set restore
 
-# -- added by hand: forgotten no more
+# -- added by hand: refused while the folder is missing, and then forgotten no more
 fixture project id=600 label=gone-x cwd=$HOME/gone-x
 set project:600.missing true
 > {"type":"projects_forget_missing","cwds":["$HOME/gone-x"]}
+> {"type":"add_project","cwd":"$HOME/gone-x"}
+fixture dir gone-x
 > {"type":"add_project","cwd":"$HOME/gone-x"}
 
 # -- an older file's forgotten_projects (plain cwds, junk): the other settings still load

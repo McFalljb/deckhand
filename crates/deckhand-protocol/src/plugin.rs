@@ -2,7 +2,7 @@
 //! A service's spec is here too, since a plugin can bring one.
 
 use crate::{
-    id::{PluginId, SessionId},
+    id::{MachineId, PluginId, SessionId},
     json::Json,
     macros::{args, checked, choice, names, wire},
     stream::Streamed,
@@ -46,9 +46,10 @@ names! {
 checked! {
     /// `service.toml`, and a plugin's `[[services]]`. A key that isn't here is refused. `argv`, or `cmd` for the
     /// login shell. Left out, `cwd` is the home folder, `restart` is `on-failure` and `start` is
-    /// `deckhand`. `health` is `tcp:` and one of `ports`.
+    /// `deckhand`. `health` is `tcp:` and one of `ports`. All of it as the file has it: `label` is what is shown of
+    /// a name or a description.
     pub struct ServiceSpec {
-        name: Line
+        name: String
         ; argv: Vec<String>, cmd: String, description: String, cwd: String, pass_env: Vec<String>, ports: Vec<u16>, open: String, health: String, restart: RestartPolicy, start: StartPolicy
     }
 }
@@ -63,29 +64,34 @@ fn port_here(open: &str) -> Option<&str> {
 }
 
 impl ServiceSpec {
+    /// A name or a description of it as it is shown: on one line, without what nobody would see.
+    pub fn label(text: &str) -> Line {
+        Line::cleaned(text)
+    }
     /// v1's rules: its files are used in place. (Not that `pass_env` can't name what only v1 set.)
     pub fn check(&self) -> Result<(), &'static str> {
         let ports = self.ports.as_deref().unwrap_or_default();
         let listed = |port: &str| port.parse().is_ok_and(|port: u16| ports.contains(&port));
         let argv = self.argv.iter().flatten();
         let bytes = argv.clone().chain(&self.cmd).map(String::len).sum::<usize>();
+        let mut texts = argv.clone().chain([&self.name]).chain(self.description.iter().chain(&self.cmd).chain(&self.cwd));
         let env_name = |name: &String| !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         let rules = [
-            (!self.name.as_str().trim().is_empty() && self.name.as_str().len() <= 80, "`name` is one line of 1 to 80 bytes"),
+            (self.name.len() <= 80 && !self.name.contains(['\r', '\n']) && !Self::label(&self.name).as_str().is_empty(), "`name` is one line of 1 to 80 bytes"),
             (self.description.as_ref().is_none_or(|text| text.len() <= 512), "`description` is over 512 bytes"),
             (self.argv.is_some() != self.cmd.is_some(), "give `argv` or `cmd`, one of them"),
             (self.argv.as_ref().is_none_or(|argv| argv.first().is_some_and(|program| !program.is_empty())), "`argv` is empty"),
             (argv.clone().next().is_none_or(|program| program.starts_with('/') || !program.contains('/')), "`argv` starts with a program's name or its whole path"),
             (self.cmd.as_ref().is_none_or(|cmd| !cmd.trim().is_empty()), "`cmd` is empty"),
             (argv.clone().count() <= 64 && bytes <= 16 << 10, "a command has at most 64 words and 16 KiB"),
-            (argv.chain(&self.cmd).chain(&self.cwd).all(|text| !text.contains('\0')), "a text has a zero byte in it"),
+            (texts.all(|text| !text.contains('\0')), "a text has a zero byte in it"),
             (self.cwd.as_ref().is_none_or(|cwd| (1..=4096).contains(&cwd.len()) && !cwd.contains(['\r', '\n'])), "`cwd` isn't a path"),
             (self.cwd.iter().all(|cwd| cwd.split('/').all(|part| part != "..")), "`cwd` can't have `..` in it"),
             (self.pass_env.as_ref().is_none_or(|names| names.len() <= 32 && names.iter().all(env_name)), "`pass_env` is at most 32 names of environment variables"),
             (self.pass_env.iter().flatten().all(|name| !name.starts_with("DECKHAND_")), "`pass_env` names a variable that is Deckhand's own"),
             (ports.len() <= 8 && ports.iter().enumerate().all(|(i, port)| *port >= 1024 && !ports[..i].contains(port)), "`ports` are at most 8 different ones from 1024 up"),
             (self.health.as_ref().is_none_or(|health| health.strip_prefix("tcp:").is_some_and(listed)), "`health` is `tcp:` and one of `ports`"),
-            (self.open.as_ref().is_none_or(|url| port_here(url).is_some_and(listed)), "`open` is a page of this machine on one of `ports`"),
+            (self.open.as_ref().is_none_or(|url| url.is_empty() || port_here(url).is_some_and(listed)), "`open` is a page of this machine on one of `ports`"),
         ];
         rules.iter().find(|(fits, _)| !fits).map_or(Ok(()), |(_, why)| Err(*why))
     }
@@ -115,20 +121,23 @@ wire! {
     pub struct LocalApproved { plugin: PluginId, package: Sha256, capabilities: Vec<PluginCapability>, at: Wall }
     /// The user reviewed a plugin of another machine: its panel may be drawn here, for that machine's
     /// plugin. Nothing of it runs here, and the same package installed here still needs its own approval.
-    pub struct RemoteUiApproved { package: Sha256, at: Wall }
+    pub struct RemoteUiApproved { package: Sha256, machine: MachineId, plugin: PluginId, at: Wall }
 
     /// What a plugin shows outside its own panel. Deckhand draws it.
     pub struct PluginShown { bars: Vec<PluginBar>, styles: Vec<PluginStyle>, actions: Vec<ManifestAction> }
-    pub struct PluginBar { id: Line, text: Line ; tone: crate::command::agents::Tone, action: Line, session: SessionId }
-    pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     /// A plugin's window code, as the core approved it.
     pub struct PluginBundle { plugin: PluginId, package: Sha256, local: bool, capabilities: Vec<PluginCapability>, files: Vec<BundleFile>, manifest: PluginManifest }
     pub struct BundleFile { path: String, code: Streamed }
 }
 
 args! {
+    pub struct PluginBar { id: Line, text: Line ; tone: crate::command::agents::Tone, action: Line, session: SessionId }
+    pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     pub struct StyledSession { session: SessionId }
     pub struct StyledFile { path: String }
+}
+crate::macros::choice! {
+    pub enum StyledKind { Session, File }
 }
 crate::macros::union! {
     "kind"

@@ -12,7 +12,7 @@ use crate::{
     agent::{AgentRow, ContextUse, LimitUse, Todo},
     caller::{Caller, Placement},
     command::{
-        CommandName, Wire,
+        Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, PanelRow},
         automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
         desk::{DetailPage, LeftTab, NoticeKind, SidebarSection, SidebarView, SortBy},
@@ -20,31 +20,28 @@ use crate::{
         library::{NativeRow, ProfileRow, ProposalRow, SkillRow, ToolRow},
         pages::PageState,
     },
-    id::{AgentId, AskId, ConversationId, DeviceId, DocId, DockId, DownloadId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, ServiceId, SessionId, SplitId, TabId, no_ids},
+    error::{ErrorCode, Refusal},
+    id::{AgentId, AskId, ConversationId, DeviceId, DocId, DockId, DownloadId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, ServiceId, SessionId, SplitId, TabId},
     json::{self, BadJson},
-    limits::CORE_JSON,
+    limits::{CORE_JSON, VIEWS_BYTES_MAX},
     macros::{args, choice, delta, names, union, wire},
     number::{Count, Serial},
-    plugin::{PluginShown, StoredValue},
+    plugin::{PluginShown, RemoteUiApproved, StoredValue},
     policy::{Policies, Policy, Preset},
-    settings::{Setting, TabKind},
+    settings::{Settings, TabKind},
     stream::Streamed,
-    table::{OutOfStep, Part, Place, Table, whole},
+    table::{OutOfStep, Part, Table, whole},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
     version::OrNew,
 };
 
-/// Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
-/// A result names the one it needs, and nobody is given the result before they have it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ViewRev {
-    /// Goes up with every start of the core. (It is first, since it counts first.)
-    pub epoch: Serial,
-    pub rev: Count,
+wire! {
+    /// Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
+    /// A result names the one it needs, and nobody is given the result before they have it.
+    /// `epoch` goes up with every start of the core. (It is first, since it counts first.)
+    #[derive(Copy, Eq, PartialOrd, Ord, Hash)]
+    pub struct ViewRev { epoch: Serial, rev: Count }
 }
-no_ids!(ViewRev);
 
 impl ViewRev {
     /// Whether somebody who has this has seen what a result that needs `needed` speaks of. A core that
@@ -132,7 +129,7 @@ views! {
     #[doc = "Texts that weren't saved when Deckhand ended, for `doc.recover`."]
     recoverable Recoverable "recoverable": Table<String, RecoverableRow>;
     #[doc = "The conversations of agents without a terminal, each by the items' places in it."]
-    chat Chat "chat": Table<AgentId, Table<Place, ChatItem>>;
+    chat Chat "chat": Table<AgentId, Table<Serial, ChatItem>>;
     #[doc = "What can be started, and with which account and model it would be."]
     start Start "start": StartView;
 
@@ -148,7 +145,7 @@ views! {
     #[doc = "The machines, the Dry Docks and the folders opened last."]
     workspaces Workspaces "workspaces": WorkspacesView;
     #[doc = "The checkout this client looks at: its files, changes and what was searched."]
-    files Files "files": FilesView;
+    file_tree FileTree "file_tree": FileTreeView;
     #[doc = "The jobs."]
     jobs Jobs "jobs": JobsView;
     #[doc = "The services."]
@@ -157,7 +154,7 @@ views! {
     plugins Plugins "plugins": Table<PluginId, PluginView>;
     #[doc = "Atlas, and the changes that agents propose."]
     atlas Atlas "atlas": AtlasView;
-    #[doc = "Skills, subagents and what harnesses keep themselves. No plugin gets this."]
+    #[doc = "Skills, agent profiles and what harnesses keep themselves. No plugin gets this."]
     library Library "library": LibraryView;
     #[doc = "The harnesses and the tools their agents have."]
     tools Tools "tools": ToolsView;
@@ -201,7 +198,7 @@ impl ViewName {
     pub fn is_for_plugins(self) -> bool {
         match self {
             Self::Projects | Self::Sessions | Self::Tabs | Self::Panes | Self::Agents | Self::History | Self::Docs | Self::Start => true,
-            Self::Attention | Self::Notifications | Self::Workspaces | Self::Files | Self::Jobs | Self::Services | Self::Atlas | Self::Tools => true,
+            Self::Attention | Self::Notifications | Self::Workspaces | Self::FileTree | Self::Jobs | Self::Services | Self::Atlas | Self::Tools => true,
             Self::Usage | Self::Settings | Self::Status | Self::Desk | Self::Navigation | Self::Client | Self::Actions => true,
             Self::Chat | Self::Recoverable | Self::Confirmations | Self::Plugins | Self::Library => false,
         }
@@ -253,6 +250,9 @@ impl Replica {
     }
     /// Everything, from the bytes that came for a `view.large`.
     pub fn large(&mut self, at: ViewRev, views: &[u8]) -> Result<(), BadJson> {
+        if views.len() as u64 > VIEWS_BYTES_MAX {
+            return Err(BadJson(format!("the views are {} bytes, and may have {VIEWS_BYTES_MAX}", views.len())));
+        }
         self.full(ViewFull { at, views: json::read(views, CORE_JSON)? });
         Ok(())
     }
@@ -270,7 +270,7 @@ impl Replica {
 }
 
 whole! {
-    ProjectRow, SessionRow, TabRow, PaneLayout, AgentRow, ConversationRow, DocRow, RecoverableRow, ChatItem, StartView, AskRow, AttentionView, NotificationsView, WorkspacesView, FilesView,
+    ProjectRow, SessionRow, TabRow, PaneLayout, AgentRow, ConversationRow, DocRow, RecoverableRow, ChatItem, StartView, AskRow, AttentionView, NotificationsView, WorkspacesView, FileTreeView,
     JobsView, ServiceRow, PluginRow, PluginShown, StoredValue, AtlasView, LibraryView, ToolsView, UsageView, SettingsView, StatusView, DeskView, NavigationView, ClientView, ActionsView,
 }
 
@@ -318,21 +318,40 @@ wire! {
     pub struct AgentTab { agent: AgentId ; held: Vec<HeldText>, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
     pub struct DocTab { view: DocView, path: FileArg ; doc: DocId }
     pub struct ChangesTab { root: FileArg }
-    pub struct BrowserTab {
-        url: String, loading: bool, page: PageState, private_page: bool, per_cent_zoom: u16
-        ; error: Line, can_go_back: bool, can_go_forward: bool, downloads: Vec<DownloadRow>, agent: AgentId, taken_over: bool, asks: PageAsks, blocked_popup: String, popups_blocked: u32, find: PageFind, devtools: bool
-    }
-    pub struct DownloadRow { download: DownloadId, name: Line, received: Count, done: bool ; total: Count, failed: Line, asks_first: bool }
-    pub struct PageFind { text: Line, matches: u32, active: u32 }
-    /// `origin`: whose page asks.
-    pub struct PageDialog { kind: DialogKind, message: Text, origin: Line }
-    pub struct PagePermission { what: Vec<Line>, origin: Line }
-    pub struct AgentUpload { files: Vec<HostPath>, by: Line, origin: Line }
     pub struct AppTab { state: AppState, argv: Vec<String> ; message: Line, inspected: bool, exit_code: i32 }
     pub struct HeldText { text: Text, at: Wall ; from: AgentId }
     pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
     /// A bar over an agent's tab: its settings changed, a newer version is there, its account is at its limit.
     pub struct Banner { kind: BannerKind, text: Line ; until: Wall }
+}
+args! {
+    /// The window says it of a page in `tab.report`, and the core everybody else.
+    pub struct BrowserTab {
+        url: String, loading: bool, page: PageState, private_page: bool, per_cent_zoom: u16
+        ; error: Line, can_go_back: bool, can_go_forward: bool, downloads: Vec<DownloadRow>, agent: AgentId, taken_over: bool, asks: PageAsks, popup: BlockedPopup, popups_blocked: u32, find: PageFind, devtools: bool
+    }
+    pub struct DownloadRow { download: DownloadId, name: Line, received: Count, done: bool ; total: Count, failed: Line, asks_first: bool }
+    pub struct PageFind { text: Line, matches: u32, active: u32 }
+    /// `ask`: each question gets one of its own, at random, from the window that has the page. The answer names it, so
+    /// that it never goes to a question that came after. `origin`: whose page asks.
+    pub struct PageDialog { ask: AskId, kind: DialogKind, message: Text, origin: Line }
+    pub struct PagePermission { ask: AskId, what: Vec<Line>, origin: Line }
+    pub struct AgentUpload { ask: AskId, files: Vec<HostPath>, by: Line, origin: Line }
+    /// The last one, which can still be opened.
+    pub struct BlockedPopup { ask: AskId, url: String }
+}
+impl BrowserTab {
+    /// Whether the page still waits for this `browser.answer_…`. One for an earlier question is refused as gone.
+    pub fn awaits(&self, answer: &Command) -> Result<(), Refusal> {
+        let waits = match (answer, &self.asks) {
+            (Command::BrowserAnswerDialog(answer), Some(PageAsks::Dialog(asked))) => answer.ask == asked.ask,
+            (Command::BrowserAnswerPermission(answer), Some(PageAsks::Permission(asked))) => answer.ask == asked.ask,
+            (Command::BrowserAnswerUpload(answer), Some(PageAsks::Upload(asked))) => answer.ask == asked.ask,
+            (Command::BrowserAnswerPopup(answer), _) => self.popup.as_ref().is_some_and(|asked| answer.ask == asked.ask),
+            _ => false,
+        };
+        if waits { Ok(()) } else { Err(Refusal::new(ErrorCode::Gone, "The page doesn't ask that any more.")) }
+    }
 }
 choice! {
     pub enum DialogKind { Alert, Confirm, Prompt, BeforeUnload }
@@ -425,9 +444,9 @@ impl PaneLayout {
 }
 
 wire! {
-    /// It has unsaved text exactly when `rev` isn't `saved_rev`. `recovery`: whether that would survive a crash.
+    /// `saved`: `command::files::unsaved` says whether it has unsaved text. `recovery`: whether that would survive a crash.
     /// `checkout`: where its file is, if not in the project's own.
-    pub struct DocRow { doc: DocId, path: FileArg, rev: Count, saved_rev: Count, disk: DiskState, line_end: LineEnd, readonly: bool, tabs: Vec<TabId>, recovery: Recovery ; language: Line, checkout: FileArg }
+    pub struct DocRow { doc: DocId, path: FileArg, rev: Count, disk: DiskState, line_end: LineEnd, readonly: bool, tabs: Vec<TabId>, recovery: Recovery ; saved: Count, language: Line, checkout: FileArg }
     /// `diverged`: the file isn't what the text was made from any more. `drawn`: it is one of the window's own
     /// panels, which isn't used before it is saved.
     pub struct RecoverableRow { path: FileArg, rev: Count, at: Wall, bytes: Count, diverged: bool, missing: bool, drawn: bool }
@@ -507,7 +526,7 @@ wire! {
         machine: MachineId, name: Line, state: MachineState, os: Line, arch: Line
         ; version: Line, problem: Line, doing: Line, can_update: bool, starts_at_login: bool, seen: Wall
     }
-    pub struct FilesView {
+    pub struct FileTreeView {
         root: FileArg, checkouts: Vec<CheckoutRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool
         ; default_branch: Line, selected: SelectedChange, diff: DiffView, search: SearchView
     }
@@ -519,7 +538,7 @@ wire! {
 
     pub struct JobsView { jobs: Vec<JobRow>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
     pub struct AtlasView { name: Line, open: bool, mark: Mark, proposals: Vec<ProposalRow>, memory_indexing: bool ; agent: AgentId, session: SessionId, tab: TabId, model: Line, thinking: Line, warning: Line }
-    pub struct LibraryView { skills: Vec<SkillRow>, subagents: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
+    pub struct LibraryView { skills: Vec<SkillRow>, profiles: Vec<ProfileRow>, native: Vec<NativeRow>, loading: bool }
     pub struct ToolsView { harnesses: Vec<HarnessRow>, tools: Vec<ToolRow> ; project: ProjectId }
 
     pub struct UsageView { rows: Vec<UsageRow>, refreshing: bool }
@@ -527,7 +546,7 @@ wire! {
     pub struct UsageLimit { name: Line, used: LimitUse }
     pub struct UsageSum { tokens: Count, turns: Count, usd: f64 }
 
-    pub struct SettingsView { settings: Vec<Setting>, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool ; job_pi: FileArg }
+    pub struct SettingsView { settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool, remote_panels: Vec<RemoteUiApproved> ; job_pi: FileArg }
     /// `name`: what to call `set.everywhere`.
     pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
     /// What it comes to in a project that chose otherwise.
@@ -549,7 +568,7 @@ choice! {
 
 // ---- one client's own
 wire! {
-    pub struct DeskView { home_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId }
+    pub struct DeskView { atlas_open: bool, left_tab: LeftTab ; project: ProjectId, session: SessionId, tab: TabId, back_to: SessionId }
     pub struct NavigationView {
         left_open: bool, right_open: bool, left_width: u32, right_width: u32, sidebar: SidebarView, folded: Vec<SidebarSection>, sort: BTreeMap<SidebarSection, SortBy>
         ; focus: Line, filter: SidebarFilter, panels: Vec<Line>, collapsed_panels: Vec<Line>, expanded: Vec<FileArg>, page: DetailPage, plugin: PluginId, service: ServiceId
@@ -600,10 +619,11 @@ impl crate::sample::Sample for ViewsDelta {
 mod tests {
     use super::*;
     use crate::{
+        command::pages::{BrowserAnswerDialog, BrowserAnswerPermission, BrowserAnswerPopup, BrowserAnswerUpload},
         frame::Channel,
         json::Json,
         limits::{FRAME_BYTES_MAX, VIEWS_BYTES_MAX},
-        message::{CoreMessage, read_core, write},
+        message::{CoreMessage, FromCore, read_core, write},
         sample::{Sample, Source},
         stream::{Incoming, pieces},
     };
@@ -613,7 +633,7 @@ mod tests {
         Count::new(n).unwrap()
     }
     fn rev(epoch: u64, rev: u64) -> ViewRev {
-        ViewRev { epoch: Serial(epoch), rev: count(rev) }
+        ViewRev { epoch: Serial::random(epoch), rev: count(rev) }
     }
 
     proptest! {
@@ -693,7 +713,7 @@ mod tests {
         assert_eq!(layout.check(), Ok(()));
         let views = Views { panes: Some(Table([(SessionId::here(1), layout.clone())].into())), ..Views::default() };
         let sent = CoreMessage::ViewFull(ViewFull { at: rev(1, 1), views });
-        assert_eq!(read_core(&write(&sent)), Ok(Some(sent)));
+        assert_eq!(read_core(&write(&sent)), Ok(FromCore::Message(sent)));
 
         let wrong = |change: &dyn Fn(&mut PaneLayout)| {
             let mut layout = layout.clone();
@@ -723,7 +743,7 @@ mod tests {
         assert!(bytes.len() > FRAME_BYTES_MAX as usize, "{}", bytes.len());
         let large = ViewLarge { at: rev(2, 5), views: Streamed::new(Channel::MIN, &bytes) };
         let sent = CoreMessage::ViewLarge(large.clone());
-        assert_eq!(read_core(&write(&sent)), Ok(Some(sent)));
+        assert_eq!(read_core(&write(&sent)), Ok(FromCore::Message(sent)));
         let (mut client, mut incoming) = (Replica::default(), Incoming::new(large.views, VIEWS_BYTES_MAX).unwrap());
         for (offset, piece) in pieces(&bytes) {
             assert!(!client.covers(large.at));
@@ -732,6 +752,42 @@ mod tests {
         client.large(large.at, &incoming.done().unwrap()).unwrap();
         assert!(client.covers(large.at) && client.views() == &views);
         assert!(client.large(large.at, &bytes[1..]).is_err());
+
+        let mut most = [b"{}".as_slice(), &vec![b' '; VIEWS_BYTES_MAX as usize - 1]].concat();
+        assert!(client.large(rev(2, 6), &most).is_err() && !client.covers(rev(2, 6)), "one byte too many");
+        most.pop();
+        client.large(rev(2, 6), &most).unwrap();
+        assert!(client.covers(rev(2, 6)));
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_question_it_was_given_to() {
+        let id = |n: u64| AskId::here(n);
+        let tab = TabId::here(1);
+        let answers = |ask: AskId| -> [Command; 4] {
+            [
+                BrowserAnswerDialog { tab, ask, accept: true, text: None }.into(),
+                BrowserAnswerPermission { tab, ask, allow: true }.into(),
+                BrowserAnswerUpload { tab, ask, allow: true }.into(),
+                BrowserAnswerPopup { tab, ask, open: true }.into(),
+            ]
+        };
+        let origin = || Line::new("https://example.com").unwrap();
+        let asked: [&dyn Fn(AskId) -> PageAsks; 3] = [
+            &|ask| PageAsks::Dialog(PageDialog { ask, kind: DialogKind::Confirm, message: Text::new("Delete it?").unwrap(), origin: origin() }),
+            &|ask| PageAsks::Permission(PagePermission { ask, what: vec![], origin: origin() }),
+            &|ask| PageAsks::Upload(AgentUpload { ask, files: vec![], by: origin(), origin: origin() }),
+        ];
+        let page = |asks: Option<PageAsks>, popup: Option<BlockedPopup>| BrowserTab { asks, popup, ..Sample::sample(&mut Source::new(vec![])) };
+        let taken = |page: &BrowserTab, ask: u64| answers(id(ask)).map(|answer| page.awaits(&answer).map_err(|refusal| refusal.code()).is_ok());
+        for (at, asked) in asked.iter().enumerate() {
+            // the same question again is another one, and so is one of another kind
+            let now = page(Some(asked(id(7))), Some(BlockedPopup { ask: id(8), url: String::new() }));
+            assert_eq!(taken(&now, 7), [0, 1, 2, 3].map(|answer| answer == at));
+            assert_eq!((taken(&now, 6), taken(&now, 8)), ([false; 4], [false, false, false, true]));
+        }
+        let refusal = page(None, None).awaits(&answers(id(7))[0]).unwrap_err();
+        assert_eq!(refusal.code(), ErrorCode::Gone);
     }
 
     #[test]
@@ -748,12 +804,12 @@ mod tests {
     fn a_plugin_sends_the_keys_that_changed() {
         let mut from = Source::new(vec![7; 200]);
         let mut old = PluginView::sample(&mut from);
-        let value = |n: u32| StoredValue::new(Json::of(&n)).unwrap();
+        let value = |n: u32| StoredValue::new(Json::of(&n).unwrap()).unwrap();
         old.data = Table([("a".into(), value(1)), ("b".into(), value(2))].into());
         let mut new = old.clone();
         new.data = Table([("a".into(), value(1)), ("c".into(), value(3))].into());
         assert_eq!(serde_json::to_value(old.diff(&new)).unwrap(), serde_json::json!({ "data": { "b": null, "c": 3 } }));
-        assert!(StoredValue::new(Json::of(&())).is_none(), "null means gone");
+        assert!(StoredValue::new(Json::of(&()).unwrap()).is_none(), "null means gone");
         assert_eq!(PluginView::begin(old.diff(&new).unwrap()), Err(OutOfStep));
     }
 

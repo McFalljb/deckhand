@@ -1,0 +1,123 @@
+0..3 Punctuation ---
+4..9 Property title
+9..10 Punctuation :
+11..17 String A desk
+18..34 Comment # with a comment
+35..39 Property tags
+39..40 Punctuation :
+41..42 Punctuation [
+42..43 String a
+43..44 Punctuation ,
+45..48 String "b"
+48..49 Punctuation ]
+50..53 Punctuation ---
+54..55 Punctuation #
+56..67 Heading Title with 
+67..73 String `code`
+73..75 Heading  #
+87..93 String `code`
+95..110 String ``two ` ticks``
+112..120 Heading **bold**
+122..134 Heading __bold too__
+167..179 Heading **, ** not**
+192..225 Link [link](https://example.com/a_(b))
+230..253 Link ![image](a.png "title")
+255..272 Link [nested [one]](x)
+315..336 Link <https://example.com>
+362..380 Comment <!-- a comment -->
+428..451 Comment <!-- over\ntwo lines -->
+468..473 String `yes`
+475..486 Heading Setext one\n
+486..496 Punctuation ==========
+498..513 Heading Setext **two**\n
+513..516 Punctuation ---
+518..520 Punctuation ##
+521..527 Heading Second
+528..531 Punctuation ###
+532..541 Heading Third ###
+568..570 Punctuation - 
+579..583 Punctuation   - 
+583..591 String `nested`
+592..599 Punctuation     ```
+599..601 Type js
+601..602 String \n
+602..606 Punctuation     
+606..611 Keyword const
+614..615 Operator =
+616..619 String "x"
+619..620 Punctuation ;
+621..633 Comment // in a list
+638..641 Punctuation ```
+641..642 String \n
+642..645 Punctuation 1. 
+649..652 Punctuation 2) 
+657..660 Punctuation > #
+661..675 Heading Quoted heading
+676..678 Punctuation > 
+678..688 Heading **quoted**
+689..695 String `code`
+696..697 Punctuation >
+698..703 Punctuation > ```
+703..705 Type py
+705..706 String \n
+706..708 Punctuation > 
+708..711 Keyword def
+712..718 Function quoted
+722..728 Keyword return
+729..730 Number 1
+731..732 Operator >
+733..736 Punctuation ```
+736..737 String \n
+738..761 String     indented **code**\n\n
+783..786 String `x`
+789..794 Heading **y**
+798..801 Punctuation ```
+801..818 Type rust title="a.rs"
+818..819 String \n
+819..821 Keyword fn
+822..826 Function main
+826..828 Punctuation ()
+829..830 Punctuation {
+831..839 Keyword println!
+839..840 Punctuation (
+840..854 String "**not bold**"
+854..856 Punctuation );
+857..858 Punctuation }
+859..862 Punctuation ```
+862..863 String \n
+864..867 Punctuation ~~~
+867..889 String \n# no heading in here\n
+889..892 Punctuation ~~~
+892..893 String \n
+894..897 Punctuation ```
+897..905 Type markdown
+905..926 String \n# nor here **bold**\n
+926..929 Punctuation ```
+929..930 String \n
+931..934 Punctuation ```
+934..941 Type unknown
+941..953 String \nlet x = 1;\n
+953..956 Punctuation ```
+956..957 String \n
+958..962 Punctuation ***\n
+963..968 Link [one]
+970..989 Link https://example.com
+990..997 String "Title"
+999..1003 Punctuation ####
+1004..1010 Heading Fourth
+1048..1051 Punctuation ```
+1051..1053 Type sh
+1053..1054 String \n
+1054..1058 Function echo
+1059..1060 String "
+1060..1061 Operator $
+1061..1065 Property HOME
+1065..1066 String "
+1067..1076 Comment # comment
+outline
+5-13 0 heading Title with `code`
+14-72 0 heading Setext one
+17-19 1 heading Setext **two**
+20-72 1 heading Second
+21-72 2 heading Third
+66-72 3 heading Fourth

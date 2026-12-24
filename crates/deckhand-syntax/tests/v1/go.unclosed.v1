@@ -1,0 +1,9 @@
+0..5 Keyword const
+8..9 Operator =
+10..11 Number 1
+14..16 Keyword if
+22..27 Keyword const
+30..31 Operator =
+32..33 Number 2
+outline
+1-1 0 const A

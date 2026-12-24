@@ -1,6 +1,7 @@
 # Browser tabs across a relaunch, run 1 (tests/scripts/browser.sh): two sessions, browser tabs in
 # each ; the second is on screen at quit, which saves them.
 wait 1500
+window key
 command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 command {"type":"open_session","project_id":$project,"pi_session_id":"rrrr-1"}

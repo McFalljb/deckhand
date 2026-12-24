@@ -1,9 +1,8 @@
 #!/bin/sh
-# The Files tree of a project that is not a repository, holding folders that
+# The Explorer over a project that is not a repository, holding folders that
 # are their own repositories (each with a commit) and also projects of their
-# own in Deckhand, a plain folder, a symlinked folder and one that cannot be
-# listed: every folder opens with a click, and the one that cannot be listed
-# says why (with Retry).
+# own in Deckhand, a plain folder, a link that leads out of the project and
+# one that cannot be listed: each opens with a click or says why it does not.
 # Fake HOME and pi, temp data dir. Usage: tests/scripts/files-nested.sh
 set -eu
 unset CLAUDE_CONFIG_DIR

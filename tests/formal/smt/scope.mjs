@@ -1,6 +1,6 @@
 /**
- * How far an agent reaches, and for whom something in the library is meant (docs/plans/rust-core-rewrite.md §3.13).
- * The first is `Reach::carried_to` of `crates/deckhand-protocol/src/policy.rs`, with every case of it as an example.
+ * How far an agent reaches, and what it hands on (docs/plans/rust-core-rewrite.md §3.13). It is `Reach::carried_to` of
+ * `crates/deckhand-protocol/src/policy.rs`, with every case of it as an example.
  */
 
 import { load, prover } from './prover.mjs';
@@ -58,23 +58,5 @@ export async function scope(table = load('scope')) {
   await p.sometimes('a child reaches another project by its own place', there, carried(p, on, reach, place).may, reaches(child, carried(p, on, reach, place).to, thing), Not(same(child, thing, 'project')));
   const [wider, widerBounds] = some('reach', 'wider');
   await p.never('a wider reach reaches at least as much', world, reachBounds, widerBounds, reach.le(wider), reaches(parent, reach, thing), Not(reaches(parent, wider, thing)));
-  return p.done;
-}
-
-/** For whom a skill or a tool is meant: three lists, each empty (everybody) or with somebody in it. Nothing in the
- * program does this yet (W4-C), so there are no examples, and what is proved is the rule alone. */
-export async function meantFor() {
-  const p = await prover('scope-library');
-  const { And, Not, Bool, Implies } = p;
-  const lists = (name) => ({ broken: Bool.const(`${name}_broken`), each: ['projects', 'harnesses', 'models'].map((list) => ({ some: Bool.const(`${name}_${list}_some`), hit: Bool.const(`${name}_${list}_hit`) })) });
-  const meant = (it, off = '') => And(off === 'broken' ? Bool.val(true) : Not(it.broken), ...it.each.map((list) => (off === 'every' ? Bool.val(true) : Implies(list.some, list.hit))));
-  const [wide, narrow] = [lists('wide'), lists('narrow')];
-  await p.never('a scope that cannot be read is meant for nobody', wide.broken, meant(wide));
-  await p.caught('a scope that cannot be read, if nobody looked', wide.broken, meant(wide, 'broken'));
-  const narrower = And(Implies(wide.broken, narrow.broken), ...wide.each.map((list, i) => Implies(list.some, And(narrow.each[i].some, Implies(narrow.each[i].hit, list.hit)))));
-  await p.never('a narrower scope is meant for nobody new', narrower, meant(narrow), Not(meant(wide)));
-  await p.caught('a narrower scope is meant for nobody new, if one list were enough', narrower, meant(narrow, 'every'), Not(meant(wide)));
-  await p.sometimes('a scope with lists is meant for somebody', ...narrow.each.map((list) => list.some), meant(narrow));
-
   return p.done;
 }

@@ -1,4 +1,4 @@
-//! Memory, skills, subagents, instructions, tools and templates, and the record of what changed in them.
+//! Memory, skills, agent profiles, instructions, tools and templates, and the record of what changed in them.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +10,7 @@ use crate::{
     memory::{MemoryRef, NoteRef},
     number::Count,
     text::{FileArg, HarnessId, HostPath, Line, Sha256, Text, Wall},
+    which::{ForOneHarness, FromSource, OneSkill, OrAll},
 };
 
 // ---- memory
@@ -105,14 +106,14 @@ args! {
     pub struct SkillLint { text: Text }
     pub struct SkillGraduate { skill: SkillId ; version: u32, pinned: bool, why: Line }
     pub struct SkillScope { skill: SkillId, scope: ToolScope ; version: u32, hash: Sha256, atlas_may_change: bool }
-    /// `files`: the hash of its other files, as the user saw them. Without `skill`: all of them.
-    pub struct SkillTrust { ; skill: SkillId, files: Sha256 }
+    /// `files`: the hash of the other files as the user saw them, of that skill or of all of them.
+    pub struct SkillTrust { which: OrAll<OneSkill> ; files: Sha256 }
     pub struct SkillVerify { skill: SkillId ; project: ProjectId, run: bool, checks: Sha256 }
     pub struct SkillRemove { skill: SkillId ; native: FileArg, version: u32, links_too: bool }
     pub struct SkillPurge { skill: SkillId ; version: u32 }
     pub struct SkillRecordUse { skill: SkillId ; version: u32, asked_by_user: bool }
-    /// Without `digest`: what it would do. Without `source`: every one that isn't in Deckhand yet.
-    pub struct SkillAdopt { ; source: FileArg, digest: Sha256, name: SkillId, scope: ToolScope, archive_source: bool, links_too: bool, except: Vec<SkillId> }
+    /// Without `digest`: what it would do. `all`: every one that isn't in Deckhand yet, but for those in `except`.
+    pub struct SkillAdopt { which: OrAll<FromSource> ; digest: Sha256, name: SkillId, scope: ToolScope, archive_source: bool, links_too: bool, except: Vec<SkillId> }
     /// Everywhere, if nothing is named.
     pub struct ToolScope { ; projects: Vec<ProjectId>, harnesses: Vec<HarnessId>, models: Vec<Line> }
 }
@@ -131,7 +132,7 @@ wire! {
     pub struct SkillFiles { count: u32, bytes: Count, trusted: bool, changed: bool ; hash: Sha256 }
     /// A harness's own of the same name. `wins`: it is the one an agent gets.
     pub struct Shadow { harness: HarnessId, path: HostPath, wins: bool ; account: Line }
-    /// A skill, subagent or instruction file that a harness keeps itself. `also`: harnesses that read the same
+    /// A skill, agent profile or instruction file that a harness keeps itself. `also`: harnesses that read the same
     /// one. `links`: other paths that lead to it. `under_link`: so it can't be archived.
     pub struct NativeRow {
         name: Line, harness: HarnessId, path: HostPath, in_deckhand: bool, can_archive: bool
@@ -154,18 +155,18 @@ wire! {
     }
 }
 
-// ---- subagents
+// ---- agent profiles: what a subagent is started as
 args! {
-    pub struct SubagentList { ; edit: Line }
+    pub struct AgentProfileList { ; edit: Line }
     /// Without a field, it stays as it is. `text` replaces the whole file.
-    pub struct SubagentSet { role: Line, scope: ProfileScope ; text: Text, fields: ProfileFields, reset: bool, hash: Sha256 }
-    pub struct SubagentCreate { role: Line, scope: ProfileScope ; template: Line, fields: ProfileFields, body: Text }
-    pub struct SubagentClone { from: Line, from_scope: ProfileScope, role: Line, scope: ProfileScope }
-    pub struct SubagentDelete { role: Line, scope: ProfileScope ; hash: Sha256 }
-    pub struct SubagentArchive { role: Line, scope: ProfileScope, archived: bool ; hash: Sha256 }
-    pub struct SubagentPurge { role: Line, scope: ProfileScope }
-    /// Without `source`: every one that isn't in Deckhand yet.
-    pub struct SubagentAdopt { scope: ProfileScope ; source: FileArg, role: Line, archive_source: bool }
+    pub struct AgentProfileSet { role: Line, scope: ProfileScope ; text: Text, fields: ProfileFields, reset: bool, hash: Sha256 }
+    pub struct AgentProfileCreate { role: Line, scope: ProfileScope ; template: Line, fields: ProfileFields, body: Text }
+    pub struct AgentProfileClone { from: Line, from_scope: ProfileScope, role: Line, scope: ProfileScope }
+    pub struct AgentProfileRemove { role: Line, scope: ProfileScope ; hash: Sha256 }
+    pub struct AgentProfileArchive { role: Line, scope: ProfileScope, archived: bool ; hash: Sha256 }
+    pub struct AgentProfilePurge { role: Line, scope: ProfileScope }
+    /// `all`: every one that isn't in Deckhand yet.
+    pub struct AgentProfileAdopt { which: OrAll<FromSource>, scope: ProfileScope ; role: Line, archive_source: bool }
     pub struct ProfileFields {
         ; description: Line, mode: Line, model: Line, thinking: Line, fallback_models: Vec<Line>, other_provider: bool, tools: Vec<Line>, without_tools: Vec<Line>,
           skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: Vec<HarnessId>, projects: Vec<ProjectId>, background: bool, timeout_ms: Count
@@ -181,7 +182,7 @@ union! {
     }
 }
 wire! {
-    pub struct SubagentListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<ProfileTemplate> }
+    pub struct AgentProfileListReply { profiles: Vec<ProfileRow>, native: Vec<NativeRow>, templates: Vec<ProfileTemplate> }
     pub struct ProfileTemplate { template: Line, title: Line, fields: ProfileFields }
     pub struct ProfileRow {
         role: Line, scope: ProfileScope, builtin: bool, customized: bool, read_only: bool, fields: ProfileFields, path: HostPath, tokens: Count
@@ -195,8 +196,9 @@ args! {
     pub struct LibraryInstructions {}
     pub struct LibraryInstructionsSet { harness: InstructionTarget ; text: Text, mode: InstructionMode, hash: Sha256 }
     pub struct LibraryInstructionsAdopt { source: FileArg, harness: InstructionTarget ; mode: InstructionMode, archive_source: bool, digest: Sha256, links_too: bool }
-    /// What each harness is told, and with `apply` writes it where they read it.
-    pub struct LibraryInstructionPlan { ; project: ProjectId, harness: HarnessId, apply: bool }
+    /// Without `harness`: each one's.
+    pub struct LibraryInstructionPlan { ; project: ProjectId, harness: HarnessId }
+    pub struct LibraryInstructionApply { which: OrAll<ForOneHarness> ; project: ProjectId }
     pub struct LibraryTools { ; project: ProjectId, harness: HarnessId, model: Line, kind: Line, trace: Line, compare: bool }
     pub struct LibraryToolActivate { choices: Vec<ToolChoice> ; project: ProjectId }
     pub struct LibraryToolPolicy { managed_only: Inherited ; project: ProjectId }
@@ -211,7 +213,6 @@ args! {
 
     pub struct ToolChoice { tool: Line, set: Inherited }
     pub struct ForEveryHarness {}
-    pub struct ForOneHarness { harness: HarnessId }
 }
 choice! {
     pub enum InstructionMode { Inherit, Append, Replace }
@@ -227,7 +228,9 @@ union! {
 wire! {
     pub struct InstructionsReply { files: Vec<InstructionRow>, native: Vec<NativeRow> }
     pub struct InstructionRow { target: InstructionTarget, mode: InstructionMode, path: HostPath, text: Text, hash: Sha256, tokens: Count, read_only: bool ; note: Line }
-    pub struct InstructionReply { path: HostPath, hash: Sha256 ; change: ChangeId, proposal: ProposalId, backup: AdoptionId }
+    /// What is in force now: `bytes` and `hash` of the file, which has none of the two if there is no such file, and
+    /// `mode` of a harness's own, also when only the other one was changed.
+    pub struct InstructionReply { path: HostPath, bytes: Count ; hash: Sha256, mode: InstructionMode, change: ChangeId, proposal: ProposalId, backup: AdoptionId }
     pub struct InstructionPlanReply { plans: Vec<InstructionPlanRow> }
     /// `to`: where it was written, and `written`, `change`: when and by which change. `stale`: why that isn't what it
     /// would be now.
@@ -283,7 +286,7 @@ args! {
 choice! {
     pub enum LedgerKind { Plugin, Skill, Memory, Prompt, Tools, Grant, Settings }
     pub enum LedgerState { Active, Pending, Reverted, ChangedOutside }
-    pub enum GrantAction { Layout, Theme, Keybinding, PluginSource, Skill, Subagent, Instructions, Memory }
+    pub enum GrantAction { Layout, Theme, Keybinding, PluginSource, Skill, AgentProfile, Instructions, Memory }
     pub enum GrantLasts { Once, Session, UntilRevoked }
     pub enum GrantGroupState { Open, Closed, Undone, Conflict }
     pub enum GrantState { Active, Paused, Suspended, Ended }

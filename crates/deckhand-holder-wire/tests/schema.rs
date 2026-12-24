@@ -76,13 +76,28 @@ fn the_bytes_in_the_file_are_read() {
         let bytes: Vec<u8> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect();
         let frame = Frame::parse(&bytes, Type::of(bytes[4]).unwrap().brings_the_lock()).unwrap();
         let says = match m["from"].as_str().unwrap() {
-            "core" => format!("{:?}", ToHolder::read(&frame).unwrap()),
+            "core" => says(&ToHolder::read(&frame).unwrap()),
             _ => format!("{:?}", ToCore::read(&frame).unwrap()),
         };
         assert_eq!(says, m["says"]);
         read += 1;
     }
     assert!(read > TYPES.len());
+}
+
+/// All that a message says. (A `Launch` doesn't print what is in it.)
+fn says(message: &ToHolder<'_>) -> String {
+    let ToHolder::Spawn { key, launch } = message else { return format!("{message:?}") };
+    let Launch { argv, env, cwd, label, role, confinement } = launch;
+    format!("Spawn {{ key: {key:?}, launch: Launch {{ argv: {argv:?}, env: {env:?}, cwd: {cwd:?}, label: {label:?}, role: {role:?}, confinement: {confinement:?} }} }}")
+}
+
+/// There can be secrets in a program's arguments and in its environment.
+#[test]
+fn a_launch_is_printed_without_what_is_in_it() {
+    let launch = Launch { argv: vec!["/bin/pi".into(), "--key=abc".into()], env: vec!["TOKEN=def".into()], cwd: "/w".into(), label: "a".into(), role: Role::Stdio, confinement: Confinement };
+    let message = ToHolder::Spawn { key: ChildKey::new(5).unwrap(), launch };
+    assert_eq!(format!("{message:?}"), "Spawn { key: ChildKey(5), launch: Launch(pi, with 1 arguments and 1 variables) }");
 }
 
 fn schema() -> Value {
@@ -195,7 +210,7 @@ fn messages() -> Vec<Value> {
         put(&mut out);
         json!({ "from": from, "says": says, "bytes": hex(&out) })
     };
-    let core = to_holder.iter().map(|m| one("core", format!("{m:?}"), &|out| m.put(out).unwrap()));
+    let core = to_holder.iter().map(|m| one("core", says(m), &|out| m.put(out).unwrap()));
     core.chain(to_core.iter().map(|m| one("holder", format!("{m:?}"), &|out| m.put(out).unwrap()))).collect()
 }
 

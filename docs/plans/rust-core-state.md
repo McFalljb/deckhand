@@ -44,8 +44,9 @@ the browser scenes included) and what a push starts at `5f6125f88`; since then o
    The ten are fixed on `rust/w1-a-answers` (`c05a79802`), the eight are being fixed there. No review round is left, so the orchestrator checks the fixes itself, with the reviewers' own steps. Then: merge by the procedure,
    remove `rust-w1-a-answers` and v1's older source tree.
 2. **After that merge, side by side:** W1-A part 3 (the agent catalogue and `Activity`), **a comparison of v1's views and events with v2's, field by field** (about 1,060 fields in 21 views of its window that nobody had compared; the first sample found a list of Settings missing), both only in `deckhand-protocol`, and **W2-A part 1** (the engine; only `deckhand-core`). W2-A's worker sends its design first and waits for the orchestrator's answer.
-3. **W2-B part 1** (`rust/w2-b` at `747d31946`, the holder's logic) is built since 2026-12-24. Its first review said *block*; the fixes are being made. **Part 2**, the real system, runs beside it on `rust/w2-b-sys`,
-   which starts at the same commit and leaves part 1's files alone; U4 (macOS) is its first step, and a no there stops it. Fixes of the review go to `rust/w2-b`; then both are joined there, reviewed a second time (`unsafe`, descriptors) and merged.
+3. **W2-B** (the holder): part 1, the logic, is done (`rust/w2-b` at `43c5c3c87`): its first review's 16 points are settled, 423 tests, 39.7 million states over the rules of both systems. It is merged into `rust/w2-b-sys`, from here on the lane's
+   only branch, where **part 2**, the real system, is well on. **U4 is answered: it works** (macOS 27.2.1). A holder that launchd starts is responsible for itself and all its children, also after an upgrade in place; v1's re-exec is needed only when something else
+   starts it; the new bundle meets the signing requirement of v1's, by which macOS keeps a grant. Then the second review (`unsafe`, descriptors, and the logic's fixes) and the merge.
 4. W1-G after W1-A part 3. That closes Wave 1.
 
 Design review of the commands, for the report: 349 commands before, 357 after. 26 proposals, all taken in whole or in part; parts of three were taken back by the reviewer after seeing v1 (setup, Atlas's model picker, *propose* for a rule, one path for Pi).
@@ -67,8 +68,8 @@ prompt. Nothing was found that isn't worth keeping. Each family has its line in 
 | W1-D syntax | merged (`6b1279eac`), with the window's half | done, both reviews used, all findings fixed. One changed line of ours in Tree-sitter (`vendor/tree-sitter/rust/`), used by core and window; 315,922 texts read the same with and without it. **No guard before the parse:** each version of it refused ordinary files, and v1 has none. The orchestrator checked the end: 38 kinds of ordinary files, all read in time but one chain of 4,700 calls; 11,912 texts written to hurt in two builds, none ended the process, up to 14 s late; 8 planted faults, all caught, one only after a new test. Full CI run 51488194445: green but for one Windows test that `main` has corrected since (#726) |
 | W1-E release signing | merged (`d637ddabe`) | both review rounds done; green on GitHub's Mac and Linux at `d73220467`; no parity row open. For W6-C: how to pack the archive is in plan §3.6 |
 | W1-F JS sandbox | merged | done: approved in the second review; the time limit holds while a regular expression is compiled, 34 patterns of the orchestrator's own stop within 111 ms of 100. Full CI green, Windows included (which also proves the corrected git tests). Known: no test holds the two guards against using a dead engine |
-| W2-B holder, part 1 | `rust/w2-b` (`747d31946`) | built: 409 tests; every order of events in four small worlds (19.7 million states), 5,000 random long runs (5 million steps) and v1's 60 handover steps without a failure; 20 planted faults caught. The search found two mistakes of its own holder. In its first review |
-| W2-B holder, part 2 | `rust/w2-b-sys` | runs: U4 first, then processes, upgrade, services' set-up, `relaunch`, the program |
+| W2-B holder, part 1 | `rust/w2-b` (`43c5c3c87`) | done and reviewed once; the fixes are checked by the orchestrator. Joined with part 2 |
+| W2-B holder, part 2 | `rust/w2-b-sys` | runs: `deckhand-core` works on both systems (links, starts, services, ends, signals, upgrade, keeper, `relaunch`); now kills at each step, faults and parity |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local, `faacd1b2b`) | done: two full runs green with the stricter checker at `6b1a83585`; results are in the plan (§3.4, §9). Keep the branch and its worktree until W2-B has taken over its wire tests and faults |
 | U1 size | in W1-D | answered, plan §9 |
@@ -81,6 +82,7 @@ prompt. Nothing was found that isn't worth keeping. Each family has its line in 
   (W2-C writes) has the form of `v1-passes.json`, with `v2_commit`.
 
 ## For the user
+- To see on a screen, some day: that macOS doesn't ask again for a privacy grant that v1's core has, once v2's holder runs (it can't be checked without raising a prompt); and v2's holder on macOS 14 and 15.
 - For your review at the end: v2's notes live in `<main folder>/agent-notes/` (v1 would index a folder below `memory/` for every project); an agent's `--pin` asks
   you, except on `Free`, since the core can't know where a text came from; the image route of #633.
 - Also for your review, who may do what (§3.13): v1's confirmation mode `trusted` becomes `Allow`; agents may report for themselves, read a job's own inbox,
@@ -132,6 +134,8 @@ prompt. Nothing was found that isn't worth keeping. Each family has its line in 
 - For W3-A: syntax runs on a bounded number of background workers; a text that ran out of time stays plain and isn't read again until it changes. A text made to be as bad as possible (512 KiB, limit 500 ms) comes back up to about 14 s late and takes up to about 600 MB for that time (572 measured), so choose the number of workers by that, and let neither closing a file nor quitting wait for one. Ordinary files are read in time; they came first when the guard before the parse was decided (W1-D's last round).
 - A test ends what it starts, also when it fails: a guard right after the spawn, and children that end by themselves. For every lane with real processes (W2-B, W2-E, W4-G, the simulator's real runs).
 - From W2-B part 1, for W2-A's simulator: step the holder by `interest`, `next_deadline` and `turn`; `Bounds` makes its buffers small. It takes over from a second core, where the model of the handover trace refuses it (§3.4 counts). For W2-D and W2-E: an upgrade is refused as *busy* while a child starts, and after a last word the holder waits up to 5 s for the other end to close first.
+- From W2-B part 2. For W2-D and W4-H: never write over a program's file in place, since macOS then forgets the signature of the one that runs and refuses the next upgrade: a new folder, or a rename. For W2-D: the launchd job is the holder itself;
+  there is no `ready` exchange and no `__detach`, a socket that answers says enough. For W2-E: on macOS a terminal's last output is thrown away if nobody reads it for about 0.6 s while its program ends.
 - For W2-A and W2-B: call `Links::next` until it is empty before the next read; if the answer to an `INPUT_IF_IDLE` is lost, its outcome is unknown.
 - For W2-A and W3-B, macOS: a shell whose file was replaced by an update counts as another program, so text that needs an idle shell is refused there.
 - For the lanes that read agents' files (W4-A, W4-B, W5-D): v1 reads transcripts nested 128 deep, mends bad UTF-8 in them and takes comments in Pi's settings; `deckhand-protocol` does none of that.

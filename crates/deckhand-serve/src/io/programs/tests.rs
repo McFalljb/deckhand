@@ -29,7 +29,7 @@ impl Shell {
         Pid::from_child(&self.child)
     }
     fn itself(&self) -> It {
-        It { pid: self.pid(), born: self.it.started, has_group: self.has_group }
+        It { pid: self.pid(), born: self.it.started, group: getpgid(Some(self.pid())).ok() }
     }
 }
 impl Drop for Shell {
@@ -105,12 +105,16 @@ fn a_program_that_isnt_there_any_more_harms_nobody() {
     assert!(life(guest.pid(), guest.it.started) == Life::Ended && other.child.try_wait().unwrap().is_none());
 }
 
-/// What is said of its life, first and after each signal. The last one stays.
+/// What is said of the program at first, and then of all that is to be gone: before any signal and after each. The last one stays.
 struct MadeUp {
+    first: Life,
     then: Vec<Life>,
     got: RefCell<Vec<i32>>,
 }
 impl Ends for MadeUp {
+    fn own_life(&self) -> Life {
+        self.first
+    }
     fn life(&self) -> Life {
         self.then[self.got.borrow().len().min(self.then.len() - 1)]
     }
@@ -123,18 +127,22 @@ impl Ends for MadeUp {
 #[test]
 fn only_what_is_surely_gone_counts_as_ended() {
     let (term, kill) = (libc::SIGTERM, libc::SIGKILL);
-    for (then, is_gone, gets) in [
-        (vec![Life::Runs, Life::Ended], true, vec![term]),
-        (vec![Life::Runs, Life::Runs, Life::Ended], true, vec![term, kill]),
+    for (first, then, is_gone, gets) in [
+        (Life::Runs, vec![Life::Runs, Life::Ended], true, vec![term]),
+        (Life::Runs, vec![Life::Runs, Life::Runs, Life::Ended], true, vec![term, kill]),
         // it may not be signalled, or stays whatever it gets
-        (vec![Life::Runs], false, vec![term, kill]),
+        (Life::Runs, vec![Life::Runs], false, vec![term, kill]),
         // whoever can't be looked at is never signalled: it may be another one
-        (vec![Life::Unknown], false, vec![]),
-        (vec![Life::Runs, Life::Unknown], false, vec![term]),
-        (vec![Life::Runs, Life::Runs, Life::Unknown], false, vec![term, kill]),
+        (Life::Runs, vec![Life::Unknown], false, vec![]),
+        (Life::Runs, vec![Life::Runs, Life::Unknown], false, vec![term]),
+        (Life::Runs, vec![Life::Runs, Life::Runs, Life::Unknown], false, vec![term, kill]),
+        // it was gone before, and whoever lives in its group may be anybody
+        (Life::Ended, vec![Life::Runs], true, vec![]),
+        (Life::Unknown, vec![Life::Runs], false, vec![]),
+        (Life::Unknown, vec![Life::Ended], false, vec![]),
     ] {
-        let it = MadeUp { then: then.clone(), got: RefCell::default() };
-        assert_eq!((end_it(&it, [Duration::from_millis(30); 2]).is_ok(), it.got.take()), (is_gone, gets), "{then:?}");
+        let it = MadeUp { first, then: then.clone(), got: RefCell::default() };
+        assert_eq!((end_it(&it, [Duration::from_millis(30); 2]).is_ok(), it.got.take()), (is_gone, gets), "{first:?} {then:?}");
     }
 }
 

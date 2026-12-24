@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
 };
 
-use deckhand_core::limits::{INBOX_MESSAGES_MAX, OUTBOX_VIEW_BYTES_MAX};
+use deckhand_core::limits::{INBOX_BYTES_MAX, INBOX_MESSAGES_MAX, OUTBOX_VIEW_BYTES_MAX};
 use deckhand_os::{fd, sock};
 use deckhand_protocol::{
     frame::Frame,
@@ -404,6 +404,37 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
         assert!(!other.is_over);
         silent.hear(usize::MAX);
         assert!(silent.is_over, "and hears that, once it reads");
+    }
+}
+
+/// The inbox was full with one large message, and with that heard it is empty. The next one has come long ago, so nothing wakes
+/// the core for it but the core.
+#[test]
+fn what_had_no_room_is_heard_without_a_wake() {
+    const LONG: Duration = Duration::from_secs(20);
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, has_frames);
+        client.say(b"hello");
+        desk.until("it is there", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let (large, mut bytes) = (vec![b'x'; INBOX_BYTES_MAX], vec![]);
+        for message in [&large[..], b"next"] {
+            if has_frames { Frame::Message(message).write(&mut bytes) } else { bytes.extend([message, b"\n"].concat()) }
+        }
+        // The end of the one comes with all of the other.
+        let (most, rest) = bytes.split_at(bytes.len() - 100);
+        let mut written = 0;
+        while desk.links.0.borrow().links[&client.link].reading.waiting() < most.len() {
+            written += client.write.as_mut().unwrap().write(&most[written..]).unwrap_or(0);
+            desk.round();
+        }
+        client.write.as_mut().unwrap().write_all(rest).unwrap();
+        let begin = Instant::now();
+        desk.waits(LONG);
+        assert!(desk.said(client.link)[1..] == [large], "one at a time");
+        desk.waits(LONG);
+        assert_eq!(desk.said(client.link)[2..], [b"next"]);
+        assert!(begin.elapsed() < LONG / 2, "{:?}", begin.elapsed());
     }
 }
 

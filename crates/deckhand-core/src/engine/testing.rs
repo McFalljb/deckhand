@@ -21,6 +21,8 @@ use deckhand_protocol::{
     view::{OneView, Replica, Selector, ViewName},
 };
 
+use sha2::Digest as _;
+
 use super::{
     io::*,
     outbox::{Next, Outbox, Sending},
@@ -72,7 +74,7 @@ impl Chance for There {
     fn random(&mut self) -> [u8; 32] {
         let mut world = self.0.borrow_mut();
         world.random += 1;
-        [world.random; 32]
+        sha2::Sha256::digest([world.random]).into()
     }
 }
 impl Storage for There {
@@ -196,9 +198,9 @@ pub struct Someone {
     /// The last answer that it has.
     pub serial: Count,
     pub views: Replica,
-    watches: Vec<ViewName>,
+    pub watches: Vec<ViewName>,
     /// Whether this link has brought them once.
-    has_views: bool,
+    pub has_views: bool,
 }
 
 fn start(there: &There) -> Core {
@@ -295,6 +297,12 @@ impl Desk {
         self.watch(&mut window, &[ViewName::Notifications, ViewName::Confirmations, ViewName::Client]);
         window
     }
+    /// Somebody else who sees the bell.
+    pub fn another_user(&mut self) -> Someone {
+        let mut other = self.browser();
+        self.watch(&mut other, &[ViewName::Notifications]);
+        other
+    }
     /// An agent with a tab of its own, and with the rights that it has on this level.
     pub fn agent(&mut self, n: u64, level: Level) -> Someone {
         let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
@@ -309,6 +317,14 @@ impl Desk {
         let mut secret = None;
         self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
         self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
+    }
+    /// The user in a paired browser. (Pairing isn't the engine's.)
+    pub fn browser(&mut self) -> Someone {
+        let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
+        let browser = self.program(script);
+        self.there.0.borrow_mut().elsewhere.insert(browser.link);
+        self.does(|cx| cx.model.engine.links.change(&browser.link).unwrap().caller = Some(Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }));
+        browser
     }
     pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
         self.links += 1;

@@ -87,6 +87,11 @@ impl Shown {
         self.waits
     }
 
+    #[cfg(test)]
+    pub(crate) fn generations(&self) -> BTreeMap<Option<ViewName>, Read> {
+        self.read.clone()
+    }
+
     /// Everything whole: at first, and where a slow reader has room again.
     pub fn all(&mut self, see: &See<'_>, to: &mut To<'_>) {
         self.build_all(see);

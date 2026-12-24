@@ -5,6 +5,8 @@ use std::time::Duration;
 use deckhand_protocol::{
     command::desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome, RequestOutcomeReply},
     policy::Level,
+    text::Secret,
+    view::ViewName,
 };
 
 use crate::probe;
@@ -451,4 +453,289 @@ fn a_command_whose_sender_went_is_done_once_and_nobody_else_hears_of_it() {
     assert_eq!(desk.core.clients.0.len(), 1);
     desk.comes_back(&mut agent);
     assert_eq!(outcome(&mut desk, &mut agent, id), "unknown");
+}
+
+// ---- who is there
+#[test]
+fn only_who_proves_it_gets_in() {
+    use deckhand_protocol::hello::{AppHello, Client as Kind, IntegrationHello, PluginHello, ProgramHello, WindowHello};
+    let mut desk = Desk::new();
+    let token = |caller, gets| Token { caller, gets, tab: None, session: None, good: tokens::Good::Anywhere };
+    let agent = Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent };
+    let plugin = Caller::Plugin { plugin: "notes".parse().unwrap() };
+    let package = Sha256([5; 32]);
+    let app = Caller::App { tab: "tab_1".parse().unwrap() };
+    let mut secrets = vec![];
+    desk.does(|cx| {
+        secrets = vec![
+            tokens::give(cx, token(agent.clone(), tokens::Gets::Nothing)),
+            tokens::give(cx, token(plugin.clone(), tokens::Gets::Plugin { package, may: vec![] })),
+            tokens::give(cx, token(app.clone(), tokens::Gets::Nothing)),
+            tokens::give(cx, token(Caller::Script {}, tokens::Gets::Nothing)),
+        ];
+    });
+    let [of_agent, of_plugin, of_app, of_script] = &secrets[..] else { panic!() };
+    let integration = || deckhand_protocol::agent::Integration { harness: "pi".parse().unwrap(), version: Line::new("1").unwrap(), tools: vec![], abilities: vec![] };
+    let window = |token: &str| Kind::Window(WindowHello { token: Secret::new(token) });
+    let program = |token: &Secret| Kind::Program(ProgramHello { token: token.clone() });
+    let here = |ours| Peer::Program { line: vec![testing::program(9)], ours };
+    let ((browser, a_key), (machine, a_name)) = (a_browser(), a_machine());
+    use ErrorCode::*;
+    for (peer, kind, want) in [
+        (here(true), window(WINDOW), Ok(Caller::UserHere {})),
+        (here(false), window(WINDOW), Err(NotDeckhand)),
+        (here(true), window("another"), Err(UnknownToken)),
+        (browser.clone(), window(WINDOW), Err(NotDeckhand)),
+        (here(true), a_key.clone(), Err(NotDeckhand)),
+        (here(true), a_name.clone(), Err(NotDeckhand)),
+        (machine.clone(), a_key.clone(), Err(NotDeckhand)),
+        (browser.clone(), a_key, Err(NotAccepting)),
+        (machine.clone(), a_name, Err(NotAccepting)),
+        (here(false), program(of_agent), Ok(agent.clone())),
+        (here(false), program(of_script), Ok(Caller::Script {})),
+        (here(false), program(of_app), Err(UnknownToken)),
+        (here(false), program(&Secret::new("guess")), Err(UnknownToken)),
+        (browser, program(of_script), Err(UnknownToken)),
+        (machine, program(of_agent), Err(UnknownToken)),
+        (here(false), Kind::Integration(IntegrationHello { token: of_agent.clone(), integration: integration() }), Ok(agent)),
+        (here(false), Kind::Integration(IntegrationHello { token: of_script.clone(), integration: integration() }), Err(UnknownToken)),
+        (here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package }), Ok(plugin)),
+        (here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package: Sha256([6; 32]) }), Err(UnknownToken)),
+        (here(false), Kind::App(AppHello { token: of_app.clone() }), Ok(app)),
+    ] {
+        let said = format!("{kind:?} of {peer:?}");
+        assert_eq!(desk.opens(peer, kind).map(|it| it.welcome.caller).map_err(|refusal| refusal.code()), want, "{said}");
+    }
+    // Nobody finds a token in the store.
+    let store = format!("{:?}", desk.there.0.borrow().store);
+    assert!(secrets.iter().all(|secret| !store.contains(secret.reveal())) && !store.contains(WINDOW));
+}
+
+#[test]
+fn before_its_hello_a_link_is_nobody() {
+    let mut desk = Desk::new();
+    let link = LinkId(1);
+    desk.turn(Event::Opened { link, peer: a_browser().0 });
+    let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
+    desk.turn(Event::Said { link, bytes: write(&ClientMessage::Command(Request { id, command: a_script("set a 1") })) });
+    assert!(desk.there.0.borrow().dropped.contains(&link) && row(&desk, "a").is_none());
+    let silent = LinkId(2);
+    desk.turn(Event::Opened { link: silent, peer: a_browser().0 });
+    desk.later(crate::limits::HELLO_WAIT);
+    assert!(desk.there.0.borrow().dropped.contains(&silent));
+    desk.turn(Event::Closed { link: silent });
+}
+
+/// Also what they had sent before that isn't done any more.
+#[test]
+fn a_token_ends_with_its_program_and_so_does_its_link() {
+    let mut desk = Desk::new();
+    let caller = Caller::Script {};
+    let give = |desk: &mut Desk, good| {
+        let mut secret = None;
+        desk.does(|cx| secret = Some(tokens::give(cx, Token { caller: caller.clone(), gets: tokens::Gets::Nothing, tab: None, session: None, good })));
+        secret.unwrap()
+    };
+    let (of_running, of_inside) = (give(&mut desk, tokens::Good::While(vec![])), give(&mut desk, tokens::Good::Inside(vec![])));
+    let opens = |desk: &mut Desk, token: &Secret, line: &[u32]| {
+        let line = line.iter().map(|pid| program(*pid)).collect();
+        desk.opens(Peer::Program { line, ours: false }, deckhand_protocol::hello::Client::Program(deckhand_protocol::hello::ProgramHello { token: token.clone() }))
+    };
+    assert!(opens(&mut desk, &of_running, &[7]).is_err(), "for nobody yet");
+    desk.there.0.borrow_mut().runs.insert(program(7));
+    desk.does(|cx| tokens::bind(cx, &caller, program(7)));
+    assert!(opens(&mut desk, &of_running, &[30]).is_ok() && opens(&mut desk, &of_inside, &[30]).is_err() && opens(&mut desk, &of_inside, &[31, 7, 1]).is_ok());
+
+    let mut it = opens(&mut desk, &of_running, &[7]).unwrap();
+    desk.restart(Ends::Killed);
+    desk.comes_back(&mut it);
+    desk.does(|cx| tokens::revoke(cx, |of| *of == Caller::Script {}));
+    desk.runs(&mut it, "set a 1");
+    assert!(desk.there.0.borrow().dropped.contains(&it.link) && row(&desk, "a").is_none());
+    assert!(opens(&mut desk, &of_running, &[7]).is_err());
+
+    let left = give(&mut desk, tokens::Good::While(vec![program(8)]));
+    desk.there.0.borrow_mut().runs.insert(program(8));
+    assert!(opens(&mut desk, &left, &[8]).is_ok());
+    desk.there.0.borrow_mut().runs.clear();
+    desk.restart(Ends::Killed);
+    assert!(desk.core.model.engine.tokens.is_empty());
+}
+
+#[test]
+fn a_change_of_rights_counts_at_once() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    desk.runs(&mut agent, "look x; set a 1");
+    let none = deckhand_protocol::policy::Policies::new(deckhand_protocol::policy::Policy::preset(Level::Free));
+    let less = none.rights(None, deckhand_protocol::caller::AgentRole::TabAgent, deckhand_protocol::agent::Confinement::None, true).unwrap();
+    desk.does(|cx| tokens::change_rights(cx, &"agt_1".parse().unwrap(), &less));
+    desk.works("x");
+    assert_eq!((all(&mut desk, &mut agent), row(&desk, "a")), (vec![Pending, finished(Refused(ErrorCode::NotPermitted))], None));
+}
+
+// ---- what may be said to whom
+#[test]
+fn whoever_isnt_here_is_told_no_folders() {
+    let mut desk = Desk::new();
+    let (mut window, mut browser) = (desk.window(), desk.browser());
+    let refused = |desk: &mut Desk, to: &mut Someone| {
+        desk.runs(to, "refuse /home/ada/work/a.md is locked");
+        let said = desk.hears(to).pop();
+        let Some(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(it) }), .. })) = said else { panic!("{said:?}") };
+        it.refusal.message().to_string()
+    };
+    assert_eq!((refused(&mut desk, &mut window), refused(&mut desk, &mut browser)), ("/home/ada/work/a.md is locked".into(), "a.md is locked".into()));
+
+    // (the world looks through all that a browser is sent)
+    desk.watch(&mut browser, &[ViewName::Confirmations]);
+    desk.does(|cx| {
+        cx.model.probe.set("lost", "x");
+        cx.model.probe.set("title", "/home/ada/work/b.md");
+    });
+    desk.runs(&mut window, "set a 1");
+    let rows = |client: &Someone| {
+        let Some((_, row)) = client.views.views().confirmations.as_ref().unwrap().0.first_key_value() else { panic!() };
+        let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { panic!() };
+        (it.summary.as_str().to_string(), it.token.is_some())
+    };
+    desk.hears(&mut window);
+    desk.hears(&mut browser);
+    assert_eq!(rows(&window), ("Do it? /home/ada/work/b.md would be lost.".into(), true));
+    assert_eq!(rows(&browser), ("Do it? b.md would be lost.".into(), true));
+
+    // What they name is one of the folders they were shown.
+    let work = Place::new("/home/ada/work").unwrap();
+    desk.does(|cx| cx.show_folder(&work));
+    let (here, there) = (Caller::UserHere {}, Caller::UserInBrowser { device: "dev_a1".parse().unwrap() });
+    let see = |who| See { model: &desk.core.model, who };
+    let file = work.inside("src/b.md").unwrap();
+    let handle = see(&there).file(&file);
+    assert!(handle.as_str().starts_with('@') && handle.as_str().ends_with("/src/b.md"));
+    assert_eq!((see(&there).place(&handle, None), see(&here).place(&handle, None)), (Ok(file.clone()), Ok(file.clone())));
+    assert_eq!(see(&here).file(&file).as_str(), "/home/ada/work/src/b.md");
+    let outside = Place::new("/home/ada/private.md").unwrap();
+    assert_eq!((see(&there).file(&outside).as_str(), see(&there).host(&outside)), ("private.md", None));
+    let root = handle.as_str().strip_suffix("/src/b.md").unwrap();
+    for no in ["/home/ada/work/src/b.md".into(), "~/work/src/b.md".into(), format!("{root}/../private.md"), format!("@{}/a", "0".repeat(32)), "src/b.md".into()] {
+        assert_eq!(see(&there).place(&no.parse().unwrap(), None).map_err(|refusal| refusal.code()), Err(ErrorCode::NotFound), "{no}");
+    }
+    assert_eq!(see(&there).place(&"src/b.md".parse().unwrap(), Some(&work)), Ok(file), "in the folder of their session");
+}
+
+#[test]
+fn listeners_hear_what_they_asked_for() {
+    let mut desk = Desk::new();
+    let (mut window, mut browser) = (desk.window(), desk.browser());
+    let mut agent = desk.agent(1, Level::Free);
+    let listen = |since| ClientMessage::EventsSubscribe(deckhand_protocol::message::EventsSubscribe { only: None, session: None, project: None, harness: None, since });
+    for client in [&window, &browser] {
+        desk.says(client, &listen(None));
+    }
+    desk.runs(&mut window, "set a 1");
+    assert_eq!(desk.answer(&mut window), Done, "it doesn't hear of its own");
+    desk.runs(&mut agent, "look x; set a 2");
+    assert_eq!((desk.hears(&mut agent).len(), desk.hears(&mut window)), (1, vec![]));
+    desk.works("x");
+    let event = |said: Vec<CoreMessage>| {
+        let [.., CoreMessage::Event(event)] = &said[..] else { panic!("{said:?}") };
+        let Happened::Command(it) = &event.what else { panic!("{event:?}") };
+        (said.len(), event.seq.get(), serde_json::to_value(it).unwrap())
+    };
+    let whole = serde_json::json!({ "command": "terminal.send_text", "by": { "kind": "agent", "agent": "agt_1", "role": "tab_agent" }, "ok": true, "arguments": { "tab": "tab_1" } });
+    let mut less = whole.clone();
+    less.as_object_mut().unwrap().remove("arguments");
+    assert_eq!(event(desk.hears(&mut window)), (1, 2, whole));
+    assert_eq!(event(desk.hears(&mut browser)), (2, 2, less));
+    // What did nothing is no news, and whoever was away hears of the rest.
+    desk.runs(&mut agent, "copy x; set b 1 or refuse no");
+    desk.hears(&mut agent);
+    desk.leaves(&window);
+    desk.comes_back(&mut window);
+    desk.says(&window, &listen(Some(1.into())));
+    let missed: Vec<_> = desk.hears(&mut window).into_iter().filter(|it| matches!(it, CoreMessage::Event(_))).collect();
+    assert_eq!(missed.len(), 1, "the change of the agent, and nothing of a call that came to nothing: {missed:?}");
+}
+
+/// This side's own rules come first, whatever the other machine would say.
+#[test]
+fn a_command_for_another_machine_passes_this_sides_gate_first() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let (mut agent, mut script) = (desk.agent(1, Level::Free), desk.browser());
+    let on = |tabs: &str| -> Command { serde_json::from_str(&format!(r#"{{"type":"terminal.send_text","text":"set a 1",{tabs}}}"#)).unwrap() };
+    let there = on(r#""tab":"tab_1@0707070707070707""#);
+    desk.asks(&mut window, there.clone());
+    assert_eq!(desk.answer(&mut window), Refused(ErrorCode::NotAccepting), "it was to be passed on");
+    desk.asks(&mut agent, there.clone());
+    assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::OutOfReach));
+    desk.asks(&mut script, there);
+    assert_eq!((desk.answer(&mut script), row(&desk, "a")), (Refused(ErrorCode::NotAccepting), None));
+}
+
+// ---- views
+#[test]
+fn a_slow_reader_gets_one_whole_view_and_every_answer() {
+    let mut desk = Desk::new();
+    let (mut window, mut other) = (desk.window(), desk.another_user());
+    desk.does(|cx| (0..200).for_each(|n| crate::activity::post(cx, deckhand_protocol::command::desk::NoticeKind::Finished, Line::new(&format!("{n} {}", "x".repeat(400))).unwrap(), None)));
+    let (mut said, mut sent) = (0, 0);
+    while sent < 2 * crate::limits::OUTBOX_VIEW_BYTES_MAX {
+        desk.runs(&mut window, "bell one more");
+        desk.hears(&mut other);
+        (said, sent) = (said + 1, sent + 200 * 400);
+    }
+    assert!(desk.core.shown[&window.link].waits() && !desk.core.shown[&other.link].waits());
+    // It asks for other views while it has no room, and even for none.
+    let trail = desk.there.0.borrow().trail.len();
+    for views in [vec![], vec![ViewName::Notifications]] {
+        window.watches = views.clone();
+        let views = views.into_iter().map(|view| Selector::View(deckhand_protocol::view::OneView { view })).collect();
+        desk.says(&window, &ClientMessage::ViewSubscribe(deckhand_protocol::message::ViewSubscribe { views }));
+    }
+    assert_eq!(desk.there.0.borrow().trail.len(), trail);
+    window.has_views = false;
+    assert_eq!(all(&mut desk, &mut window), vec![Done; said]);
+    assert_eq!((unread(&window), &window.views.views().notifications), (200 + said as u64, &other.views.views().notifications));
+}
+
+#[test]
+fn whoever_reads_nothing_at_all_is_dropped_and_can_come_back() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.watch(&mut window, &[]);
+    let text = "x".repeat(200 << 10);
+    let mut asked = 0;
+    while !desk.there.0.borrow().dropped.contains(&window.link) {
+        desk.does(|cx| {
+            cx.send(
+                window.link,
+                CoreMessage::Call(Call {
+                    call: 1.into(),
+                    what: deckhand_protocol::message::CallWhat::CopyText(deckhand_protocol::message::CopyText { text: deckhand_protocol::text::Text::new(&*text).unwrap() }),
+                }),
+            )
+        });
+        asked += 1;
+        assert!(asked < 200);
+    }
+    let last = desk.runs(&mut window, "set a 1");
+    desk.leaves(&window);
+    desk.comes_back(&mut window);
+    assert_eq!((all(&mut desk, &mut window).pop(), outcome(&mut desk, &mut window, last)), (Some(Done), "done"));
+}
+
+#[test]
+fn only_what_moved_is_built_again() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let read = |desk: &Desk| desk.core.shown[&window.link].generations();
+    let before = read(&desk);
+    desk.does(|cx| cx.model.probe.set("a", "1"));
+    assert_eq!(read(&desk), before);
+    desk.does(|cx| crate::activity::post(cx, deckhand_protocol::command::desk::NoticeKind::Finished, Line::new("x").unwrap(), None));
+    let after = read(&desk);
+    let moved: Vec<_> = before.iter().filter(|(view, read)| after[view] != **read).map(|(view, _)| *view).collect();
+    assert_eq!(moved, [Some(ViewName::Notifications)]);
+    desk.hears(&mut window);
 }

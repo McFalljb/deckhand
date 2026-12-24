@@ -95,15 +95,19 @@ impl Step for Closing {
         self.go(cx)
     }
 }
-/// Its text is in its file.
+/// Its text is in its file, or isn't. That matters only if it was to be saved.
 #[derive(Debug, Clone, PartialEq)]
-struct Saved(Closing, DocId);
+struct Saved {
+    closing: Closing,
+    doc: DocId,
+    then: UnsavedFate,
+}
 impl Step for Saved {
     type Came = Result<(), Refusal>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
-        came??;
-        self.0.go(cx)
+        came?.or_else(|why| if self.then == UnsavedFate::Save { Err(why) } else { Ok(()) })?;
+        self.closing.go(cx)
     }
 }
 /// The program has ended.
@@ -122,11 +126,15 @@ impl Closing {
     /// As far as it gets now. It looks at everything anew, so what was typed while the program ended isn't lost.
     fn go(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         lost_above(cx, &self.closes)?;
-        if let Some(doc) = cx.model.docs.lost_with(self.tab)
-            && docs::decided(cx, doc, &self.unsaved)? == UnsavedFate::Save
-        {
-            docs::save(cx, doc)?;
-            return cx.wait(on::word(docs::SAVE_WAIT), Saved(self, doc));
+        if let Some(doc) = cx.model.docs.lost_with(self.tab) {
+            let then = docs::decided(cx, doc, &self.unsaved)?;
+            let waits = match then {
+                UnsavedFate::Save => docs::save(cx, doc).map(|()| true)?,
+                UnsavedFate::Discard => docs::discard(cx, doc),
+            };
+            if waits {
+                return cx.wait(on::word(docs::SAVE_WAIT), Saved { closing: self, doc, then });
+            }
         }
         let child = cx.model.sessions.tab(self.tab)?.child();
         if let Some(child) = child.filter(|child| cx.model.terminal.running(*child).is_some()) {
@@ -146,7 +154,7 @@ pub(super) fn program_ended(cx: &mut Cx<'_>, tab: TabId, exit: &Exit) {
     cx.end(exit, |step: &Stopped| step.0.tab == tab);
 }
 pub(super) fn text_saved(cx: &mut Cx<'_>, doc: DocId, how: Result<(), Refusal>) {
-    cx.end(&how, |step: &Saved| step.1 == doc);
+    cx.end(&how, |step: &Saved| step.doc == doc);
 }
 
 #[cfg(test)]
@@ -318,7 +326,7 @@ mod tests {
         let mut desk = Desk::new();
         commented(&mut desk, false);
         desk.does(|cx| {
-            let mut sends = |session| {
+            let sends = |session| {
                 let closes = Closes { tabs: vec![TabId::here(TAB)], session, comments: Some(CommentsFate::Send), after: cx.unit() };
                 comments::InClosing.lost(cx, &closes).unwrap_err().code()
             };
@@ -363,6 +371,67 @@ mod tests {
         assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Refused(ErrorCode::Conflict)), 1));
         assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), ("theirs", Some(DocId::here(1))), "and neither is the user's");
         assert!(!desk.model().terminal.is_stopping(child()));
+    }
+
+    /// A save that waits for its place isn't begun any more, and one that has begun is waited for. Whoever wanted it is told.
+    #[test]
+    fn a_text_that_was_discarded_is_not_written_later() {
+        let unsaved = |then| Some(vec![DocDecision { doc: DocId::here(1), rev: 3.into(), then }]);
+        for begun in [false, true] {
+            let mut desk = Desk::new();
+            let (mut window, mut browser) = (desk.window(), desk.browser());
+            desk.does(|cx| cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None }));
+            types(&mut desk, "mine", 3);
+            let (places, _) = crate::limits::workers(crate::engine::io::Pool::Files);
+            if !begun {
+                (0..places).for_each(|n| _ = desk.runs(&mut browser, &format!("look {n}")));
+                desk.hears(&mut browser);
+            }
+            let mut closes = |desk: &mut Desk, who: &mut Someone, then| {
+                desk.asks(who, TabClose { tab: TabId::here(TAB), comments: None, unsaved: unsaved(then) });
+                let Called(call) = desk.heard(&mut window)[0] else { panic!() };
+                answers(desk, &window, call);
+                desk.heard(who)
+            };
+            assert_eq!(closes(&mut desk, &mut browser, UnsavedFate::Save), [Pending]);
+            let mut second = desk.browser();
+            let said = closes(&mut desk, &mut second, UnsavedFate::Discard);
+            if begun {
+                assert_eq!((said, is_open(&desk).0), (vec![Pending], true), "it may be half way through");
+                desk.works("Save");
+                assert_eq!((desk.heard(&mut browser), desk.heard(&mut second)), (vec![finished(Done)], vec![finished(Refused(ErrorCode::NotFound))]));
+                assert_eq!(file(&desk), "mine");
+            } else {
+                assert_eq!((said, is_open(&desk).0), (vec![Pending, finished(Done)], false));
+                assert_eq!(desk.heard(&mut browser), [finished(Refused(ErrorCode::NotFound))], "right away, for the tab is gone");
+                (0..places).for_each(|n| desk.works(&format!("Looks(\"{n}\")")));
+                assert!(desk.there.0.borrow().jobs.is_empty() && desk.there.0.borrow().files.is_empty(), "nobody wants it any more");
+            }
+        }
+    }
+
+    /// Discarded, and then saved after all, before the first save had its place. Those who wait now are told of theirs.
+    #[test]
+    fn a_text_can_be_saved_after_all() {
+        for more in [false, true] {
+            let mut desk = Desk::new();
+            let mut browser = desk.browser();
+            let (places, _) = crate::limits::workers(crate::engine::io::Pool::Files);
+            (0..places).for_each(|n| _ = desk.runs(&mut browser, &format!("look {n}")));
+            types(&mut desk, "mine", 3);
+            desk.does(|cx| {
+                docs::save(cx, DocId::here(1)).unwrap();
+            });
+            desk.does(|cx| assert!(!docs::discard(cx, DocId::here(1)), "it hasn't begun"));
+            if more {
+                types(&mut desk, "mine, too", 4);
+            }
+            desk.does(|cx| docs::save(cx, DocId::here(1)).unwrap());
+            (0..places).for_each(|n| desk.works(&format!("Looks(\"{n}\")")));
+            assert_eq!(desk.there.0.borrow().jobs.len(), 1);
+            desk.works("Save");
+            assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), (if more { "mine, too" } else { "mine" }, None));
+        }
     }
 
     #[test]

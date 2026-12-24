@@ -24,7 +24,7 @@ use deckhand_protocol::{
 use crate::{
     activity,
     engine::{
-        Cx, On, Outcome, Step, Warning,
+        Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
         io::{Effect, LinkId, Outside, Pool, Save, Work},
         on,
@@ -170,9 +170,6 @@ impl<C> Debug for Rest<C> {
 impl<C: Debug + 'static> Step for Rest<C> {
     type Came = C;
     type Reply = Done;
-    fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.probe.row("unwanted").is_none()
-    }
     fn go_on(self, cx: &mut Cx<'_>, came: Result<C, Refusal>) -> Outcome<Done> {
         // `or`: it goes on with this if it didn't come
         match (came, self.0.split_once(" or ")) {
@@ -181,6 +178,12 @@ impl<C: Debug + 'static> Step for Rest<C> {
             (Err(_), Some((_, rest))) => run(cx, rest),
             (Err(refusal), None) => Err(refusal),
         }
+    }
+}
+
+impl<C: Debug + 'static> Unasked for Rest<C> {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model.probe.row("unwanted").is_none()
     }
 }
 

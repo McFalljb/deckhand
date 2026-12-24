@@ -18,7 +18,7 @@ use deckhand_protocol::{
 use sha2::Digest;
 
 use crate::{
-    engine::{Cx, Outcome, Step, command::stubs, io::Save, on},
+    engine::{Cx, Outcome, Step, Unasked, command::stubs, io::Save, on},
     model::{Domain, place::Place, rows::state},
     views::See,
 };
@@ -43,8 +43,8 @@ pub struct Doc {
     saved: Option<Count>,
     /// What its text began from, or what was saved last. Only that is ever replaced.
     disk: OnDisk,
-    /// A save is on its way, of this revision or an older one.
-    saving: bool,
+    /// Which revision is being saved, or waits for its place.
+    saving: Option<Count>,
     tabs: Vec<TabId>,
 }
 
@@ -58,7 +58,8 @@ impl Docs {
     }
     #[cfg(test)]
     pub(crate) fn put(&mut self, id: DocId, place: Place, text: &str, rev: u32, disk: OnDisk, tab: TabId) {
-        self.open.insert(id, Doc { place, text: text.into(), rev: rev.into(), saved: None, disk, saving: false, tabs: vec![tab] });
+        let saving = self.open.get(&id).and_then(|doc| doc.saving);
+        self.open.insert(id, Doc { place, text: text.into(), rev: rev.into(), saved: None, disk, saving, tabs: vec![tab] });
     }
 }
 
@@ -74,12 +75,24 @@ pub const SAVE_WAIT: Duration = Duration::from_secs(120);
 
 /// Writes its text to its file. `News::Saved` follows, maybe of an older revision that is being saved already.
 pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
-    let Some(doc) = cx.model.docs.open.change(&id).filter(|doc| !doc.saving) else { return Ok(()) };
-    doc.saving = true;
+    let Some(doc) = cx.model.docs.open.get(&id).filter(|doc| doc.saving.is_none()) else { return Ok(()) };
     let (rev, text) = (doc.rev, Arc::<[u8]>::from(doc.text.clone()));
     let hash = Sha256(sha2::Sha256::digest(&text).into());
     let work = Save { to: doc.place.clone(), text, instead_of: doc.disk.clone() };
-    cx.begin(on::work(work), Saving { doc: id, rev, hash })
+    cx.begin(on::work(work), Saving { doc: id, rev, hash })?;
+    cx.model.docs.open.change(&id).expect("just seen").saving = Some(rev);
+    Ok(())
+}
+/// Its text isn't wanted any more. A save that waits for its place is taken back, and whoever waits for it is told. Whether
+/// there is one that has begun: `News::Saved` follows then.
+pub fn discard(cx: &mut Cx<'_>, id: DocId) -> bool {
+    let Some(saving) = cx.model.docs.open.get(&id).and_then(|doc| doc.saving) else { return false };
+    if !cx.is_queued(|step: &Saving| step.doc == id && step.rev == saving) {
+        return true;
+    }
+    cx.model.docs.open.change(&id).expect("just seen").saving = None;
+    cx.tell(News::Saved { doc: id, rev: Err(Refusal::new(ErrorCode::Cancelled, "Its text was discarded.")) });
+    false
 }
 /// It is a unit of its own, and refuses nothing: so nothing takes back what is known of the file.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +105,10 @@ impl Step for Saving {
     type Came = Saved;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
+        if cx.model.docs.open.get(&self.doc).is_some_and(|doc| doc.saving != Some(self.rev)) {
+            // (it was taken back)
+            return Ok(Done {}.into());
+        }
         let name = cx.model.docs.open.get(&self.doc).map_or(String::new(), |doc| cx.see().named(&doc.place));
         let rev = match came {
             // (what may not survive a power cut stays in the crash journal, too)
@@ -104,13 +121,19 @@ impl Step for Saving {
             Err(refusal) => Err(refusal),
         };
         if let Some(doc) = cx.model.docs.open.change(&self.doc) {
-            doc.saving = false;
+            doc.saving = None;
             if rev.is_ok() {
                 (doc.saved, doc.disk) = (Some(self.rev), OnDisk::File(DiskHas { hash: self.hash }));
             }
         }
         cx.tell(News::Saved { doc: self.doc, rev });
         Ok(Done {}.into())
+    }
+}
+
+impl Unasked for Saving {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model.docs.open.get(&self.doc).is_some_and(|doc| doc.saving == Some(self.rev))
     }
 }
 

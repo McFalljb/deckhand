@@ -21,7 +21,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Core, Cx, Outcome, Own, Ran, Step,
+    Core, Cx, Outcome, Own, Ran, Step, Unasked,
     cx::Ready,
     io::{LinkId, Peer, ProcessId},
     on,
@@ -167,6 +167,11 @@ impl Step for Closes {
     type Reply = Done;
     fn go_on(self, _: &mut Cx<'_>, _: Result<Done, Refusal>) -> Outcome<Done> {
         Ok(Done {}.into())
+    }
+}
+impl Unasked for Closes {
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
     }
 }
 

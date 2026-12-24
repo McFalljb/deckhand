@@ -45,7 +45,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use command::{Handle, Outcome, Warning};
-pub use cx::{Cx, Step, UnitNo};
+pub use cx::{Cx, Step, Unasked, UnitNo};
 pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
 pub(crate) use requests::{in_status, questions};

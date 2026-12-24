@@ -17,7 +17,7 @@ use super::{
     Handlers,
     command::{Answer, Later, Outcome, Told, told},
     hex,
-    io::{Effect, Io, LinkId, Now, ProcessId},
+    io::{Effect, Io, LinkId, Now, Pool, ProcessId},
     links, next_channel,
     on::{On, To, What},
     requests::Asked,
@@ -37,17 +37,20 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     ///
     /// If what it does can't be stored, it is undone, and this is called again with that as the reason.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
-    /// Whether work that nobody asked for is still wanted, once it has waited for its place. (For a request, its `about`
-    /// is asked instead.)
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
+}
+/// A step of what nobody asked for: `Cx::begin`.
+pub trait Unasked: Step {
+    /// Whether it is still wanted, once it has waited for its place. If not, it never starts. (For a request, its `about` is
+    /// asked instead.)
+    fn still(&self, cx: &Cx<'_>) -> bool;
 }
 
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
-    fn still(&self, cx: &Cx<'_>) -> bool;
+    fn still(&self, _: &Cx<'_>) -> bool {
+        unreachable!("a request's command is asked")
+    }
     fn as_any(&self) -> &dyn Any;
     fn is(&self, other: &dyn AnyStep) -> bool;
 }
@@ -56,14 +59,28 @@ impl<S: Step> AnyStep for S {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
         Step::go_on(self.clone(), cx, came).map(told)
     }
-    fn still(&self, cx: &Cx<'_>) -> bool {
-        Step::still(self, cx)
-    }
     fn as_any(&self) -> &dyn Any {
         self
     }
     fn is(&self, other: &dyn AnyStep) -> bool {
         other.as_any().downcast_ref() == Some(self)
+    }
+}
+/// The step itself, for whoever looks for it, and it can say whether it is wanted.
+#[derive(Debug)]
+struct Nobodys<S>(S);
+impl<S: Unasked> AnyStep for Nobodys<S> {
+    fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
+        AnyStep::go_on(&self.0, cx, came)
+    }
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        self.0.still(cx)
+    }
+    fn as_any(&self) -> &dyn Any {
+        &self.0
+    }
+    fn is(&self, other: &dyn AnyStep) -> bool {
+        self.0.is(other)
     }
 }
 
@@ -237,20 +254,19 @@ impl Cx<'_> {
 
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
-        if let Some(asked) = self.asked {
-            if asked.cancelled {
-                return Err(Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
-            }
-            self.model.engine.has_room(asked, self.waits)?;
+        let asked = self.asked.expect("nobody asked for this: `cx.begin`, which can say whether it is still wanted");
+        if asked.cancelled {
+            return Err(Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
         }
-        let begun = self.hold(on, step)?;
+        self.model.engine.has_room(asked, self.waits)?;
+        let begun = self.hold(on, Box::new(step))?;
         assert!(self.turn.waiting.replace(begun).is_none(), "a request waits for one thing at a time");
         Ok(Answer::Later(Later(())))
     }
     /// Begins something that nobody asked for: from `hear`, `due` or beside a request, which doesn't wait for it. The same
     /// again, while the first hasn't started, is one. If there is no room, keep a mark and come back in `due`.
-    pub fn begin<S: Step>(&mut self, on: On<S::Came>, step: S) -> Result<(), Refusal> {
-        let begun = self.hold(on, step)?;
+    pub fn begin<S: Unasked>(&mut self, on: On<S::Came>, step: S) -> Result<(), Refusal> {
+        let begun = self.hold(on, Box::new(Nobodys(step)))?;
         if let What::Job { job, pool, .. } = &begun.what {
             let of_this_unit = self.turn.begun.iter().filter_map(|other| if let What::Job { job, .. } = &other.what { Some((&**job, &*other.step)) } else { None });
             if self.waits.queued(*pool).chain(of_this_unit).any(|(other, step)| job.is(other) && begun.step.is(step)) {
@@ -260,7 +276,11 @@ impl Cx<'_> {
         self.turn.begun.push(begun);
         Ok(())
     }
-    fn hold<S: Step>(&mut self, on: On<S::Came>, step: S) -> Result<Begun, Refusal> {
+    /// Whether work with such a step still waits for its place: then nothing of it has been done.
+    pub fn is_queued<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
+        Pool::ALL.iter().flat_map(|pool| self.waits.queued(*pool)).any(|(_, step)| step.as_any().downcast_ref().is_some_and(&which))
+    }
+    fn hold<C>(&mut self, on: On<C>, step: Box<dyn AnyStep>) -> Result<Begun, Refusal> {
         let On { mut what, at_most, .. } = on;
         match &mut what {
             What::Call { to, what, .. } => {
@@ -289,7 +309,7 @@ impl Cx<'_> {
             }
             What::Command(_) | What::Word => {}
         }
-        Ok(Begun { what, at_most, step: Box::new(step) })
+        Ok(Begun { what, at_most, step })
     }
     /// What every request with such a step waited for has come. Each goes on in a unit of its own, right after this one.
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {

@@ -1,7 +1,8 @@
-//! Nothing that v1's commands took, answered or refused is lost without somebody having decided it. Three files say
-//! what became of it: `v1/list.txt` has all of it, made from v1's source; docs/plans/rust-core-parity.toml says which
-//! command of v2 does the work of which; `v1/answers.toml` says the rest. What they name is looked up in the
-//! protocol's committed schema.
+//! Nothing that v1's commands took, answered or refused is lost without somebody having decided it, nor anything that
+//! its core sent without being asked: its views, its events and its state stream. Three files say what became of it:
+//! `v1/list.txt` has all of it, made from v1's source; docs/plans/rust-core-parity.toml says which command or view of v2
+//! does the work of which; `v1/answers.toml` says the rest. What they name is looked up in the protocol's committed
+//! schema.
 
 use std::{
     cell::RefCell,
@@ -74,13 +75,21 @@ fn is_there(word: &str) -> bool {
     CommandName::from_name(word).is_some() || word.strip_prefix("view.").is_some_and(|view| ViewName::from_name(view).is_some())
 }
 
-/// The rows of v1's commands in the plan's list.
-fn rows(parity: &Value) -> BTreeMap<&str, &Value> {
-    parity["row"].as_array().unwrap().iter().filter_map(|row| Some((row["id"].as_str()?.strip_prefix("command:")?, row))).collect()
+/// What of v1 the plan's list has rows for, and how `list.txt` calls it.
+const ROWS: [(&str, &str); 4] = [("command:", ""), ("view_selector:", "view:"), ("event:", "event:"), ("state_section:", "state:")];
+
+/// The rows of v1's commands, views, events and state in the plan's list, by their names in `list.txt`.
+fn rows(parity: &Value) -> BTreeMap<String, &Value> {
+    let name = |id: &str| ROWS.iter().find_map(|(there, here)| Some(format!("{here}{}", id.strip_prefix(there)?.trim_end_matches(":<id>"))));
+    parity["row"].as_array().unwrap().iter().filter_map(|row| Some((name(row["id"].as_str()?)?, row))).collect()
+}
+/// Whether the core sent it without being asked.
+fn is_sent(name: &str) -> bool {
+    ROWS[1..].iter().any(|(_, here)| name.starts_with(here))
 }
 
 /// Of `list.txt`, so that nothing goes from it without anybody noticing.
-const LIST_SHA256: &str = "38d0c73c0902a97a8d8d73f37e21c49bfab3003c071b8dc68d54a5ec02080b86";
+const LIST_SHA256: &str = "d850f8276bc06942832bea0f9dcac149b3355fd1c340568ce7c2772a79fc6b2a";
 
 #[test]
 fn the_list_is_the_one_that_was_answered() {
@@ -95,7 +104,8 @@ const NO_COMMANDS: [&str; 2] = ["*", "hello"];
 /// note now.
 const ANOTHER: [(&str, &str); 2] = [("memory_open", "note"), ("memory_read_session", "note")];
 
-/// `list.txt`: each command with its lines, a kind and a name.
+/// `list.txt`: each command, view, event and part of the state with its lines, a kind and a name. (After the name can be
+/// where v1 writes it.)
 fn list(text: &str) -> BTreeMap<&str, Vec<(&str, &str)>> {
     let mut commands = BTreeMap::<&str, Vec<_>>::new();
     let mut command = "";
@@ -105,7 +115,7 @@ fn list(text: &str) -> BTreeMap<&str, Vec<(&str, &str)>> {
                 command = line.trim_end_matches(" (v1's own)");
                 assert!(commands.insert(command, vec![]).is_none(), "{command} is there twice");
             }
-            Some(item) => commands.get_mut(command).unwrap().push(item.trim_end_matches('!').split_once(' ').unwrap()),
+            Some(item) => commands.get_mut(command).unwrap().push(item.split(" @").next().unwrap().trim_end_matches('!').split_once(' ').unwrap()),
         }
     }
     commands
@@ -141,14 +151,15 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
     };
     let list = self::list(list);
     let differ = |one: BTreeSet<&str>, other: BTreeSet<&str>, what: &str| one.difference(&other).map(|name| format!("{name} {what}")).collect::<Vec<_>>();
-    let (listed, planned): (BTreeSet<_>, BTreeSet<_>) = (list.keys().copied().filter(|name| !NO_COMMANDS.contains(name)).collect(), rows.keys().copied().collect());
-    wrong.extend(differ(listed.clone(), planned.clone(), "has no row in rust-core-parity.toml"));
+    let (listed, planned): (BTreeSet<_>, BTreeSet<_>) = (list.keys().copied().filter(|name| !NO_COMMANDS.contains(name)).collect(), rows.keys().map(String::as_str).collect());
+    wrong.extend(differ(listed.iter().copied().filter(|name| !is_sent(name)).collect(), planned.clone(), "has no row in rust-core-parity.toml"));
     wrong.extend(differ(planned, listed, "has a row in rust-core-parity.toml, and isn't in list.txt"));
+    let state: BTreeSet<_> = list.get("get_state").into_iter().flatten().collect();
     let answered = answers.as_object().unwrap().keys().map(String::as_str).filter(|key| !["why", "words"].contains(key)).collect();
     wrong.extend(differ(answered, list.keys().copied().collect(), "has an answer, and isn't in list.txt"));
 
     for (command, items) in &list {
-        let (row, lines) = (rows.get(command).copied().unwrap_or(&Value::Null), &answers[*command]);
+        let (row, lines) = (rows.get(*command).copied().unwrap_or(&Value::Null), &answers[*command]);
         let (mut places, unknown) = named(row);
         wrong.extend(unknown.iter().map(|word| format!("{command} is {word} in rust-core-parity.toml, which isn't in v2")));
         if row["status"] == "legacy" {
@@ -157,6 +168,8 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
             }
             continue;
         }
+        // what the state stream has at the same place as `get_state` is answered there
+        let same = |item: &&(&str, &str)| command.starts_with("state:") && state.contains(item);
         asked += items.len();
         match lines["is"].as_str() {
             None if places.is_empty() && *command != "*" => wrong.push(format!("{command} isn't said to be anything")),
@@ -192,7 +205,9 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
                 said(format!("words.{part}.{last}"));
                 Some(found)
             };
-            for (_, item) in items.iter().filter(|(k, _)| *k == kind) {
+            // what is so for every line that has no answer of its own
+            let rest = lines["rest"].as_str().filter(|_| part == "answer" && command.starts_with("state:"));
+            for (_, item) in items.iter().filter(|(k, _)| *k == kind).filter(|item| !same(item)) {
                 // the longest beginning of its path that has an answer
                 let cuts = item.match_indices('.').map(|(at, _)| at).chain([item.len()]).rev();
                 let line = cuts.map(|at| (&item[..at], item[at..].trim_start_matches('.'))).find_map(|(path, rest)| Some((path, *own.get(path)?, rest)));
@@ -206,6 +221,8 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
                         let deeper = format!("{answer}.{rest}");
                         holds(&deeper, here, part == "args") || word(&deeper).is_some()
                     }
+                } else if let Some(rest) = rest {
+                    holds(rest, here, false)
                 } else if part == "refusals" {
                     let now = words.get(*item).and_then(Value::as_str);
                     if now.is_some() {
@@ -243,7 +260,7 @@ fn everything_of_v1s_commands_has_an_answer() {
     let answers = toml::read(&file("tests/v1/answers.toml")).unwrap();
     let (wrong, asked) = wrong(&schema(), &file("tests/v1/list.txt"), &parity(), &answers);
     assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(asked > 2500, "only {asked}");
+    assert!(asked > 5500, "only {asked}");
 }
 
 /// The check itself, with one mistake at a time.

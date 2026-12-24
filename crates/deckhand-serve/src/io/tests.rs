@@ -34,23 +34,31 @@ impl MessageBus for Nobody {
     fn end_link(&mut self, _: LinkId, _: Vec<u8>) {}
 }
 
-fn world(data: &std::path::Path, marks: &Rc<RefCell<Vec<Mark>>>) -> World<Nobody> {
-    let (waker, _) = wake::pair().unwrap();
-    let marks = marks.clone();
-    World {
-        store: Store::of(data),
-        workers: Workers::new(Places { data: data.into(), ..Places::default() }, waker),
-        logs: Logs::new(data, &data.join("run")),
-        bus: Nobody,
-        mark: Box::new(move |mark| marks.borrow_mut().push(mark)),
+/// Only writes down what it is told.
+#[derive(Clone, Default)]
+struct Told(Rc<RefCell<Vec<Mark>>>);
+impl Holder for Told {
+    fn tell_holder(&mut self, _: Vec<u8>) {}
+    fn has_room(&self) -> bool {
+        true
     }
+}
+impl HolderLink for Told {
+    fn stored(&mut self, mark: Mark) {
+        self.0.borrow_mut().push(mark);
+    }
+}
+
+fn world(data: &std::path::Path, marks: &Told) -> World<Nobody, Told> {
+    let (waker, _) = wake::pair().unwrap();
+    World { store: Store::of(data), workers: Workers::new(Places { data: data.into(), ..Places::default() }, waker), logs: Logs::new(data, &data.join("run")), bus: Nobody, holder: marks.clone() }
 }
 
 #[test]
 fn a_core_starts_from_what_the_one_before_it_stored() {
     let data = tempfile::tempdir().unwrap();
     fs::create_dir(places::data_v2(data.path())).unwrap();
-    let marks = Rc::default();
+    let marks = Told::default();
     let text = |text: &str| Line::new(text).unwrap();
     let start = || {
         let setup = Setup {
@@ -63,10 +71,12 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             runs_without_login: true,
             window: Sha256([7; 32]),
             large_view: FRAME_BYTES_MAX as usize,
+            installed: None,
+            socket: Place::new("/run/core.sock").unwrap(),
         };
         let mut core = Core::start(Box::new(world(data.path(), &marks)), setup).unwrap();
         core.turn(Event::Deadline).unwrap();
-        marks.take()
+        marks.0.take()
     };
     let (first, second) = (start(), start());
     assert!(!first.is_empty() && !second.is_empty());
@@ -83,7 +93,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
 #[test]
 fn its_clocks_go_on_and_its_chance_never_says_the_same() {
     let data = tempfile::tempdir().unwrap();
-    let mut world = world(data.path(), &Rc::default());
+    let mut world = world(data.path(), &Told::default());
     let before = world.now();
     std::thread::sleep(Duration::from_millis(20));
     let after = world.now();
@@ -97,7 +107,7 @@ fn its_clocks_go_on_and_its_chance_never_says_the_same() {
 #[test]
 fn a_program_runs_only_as_the_one_that_was_meant() {
     let data = tempfile::tempdir().unwrap();
-    let world = world(data.path(), &Rc::default());
+    let world = world(data.path(), &Told::default());
     let me = rustix::process::getpid();
     let (pid, started) = (me.as_raw_nonzero().get() as u32, process::born(me).unwrap());
     let runs = |pid, started| world.runs(ProcessId { pid, started });

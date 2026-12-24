@@ -3,6 +3,7 @@
 
 pub mod files;
 pub mod logs;
+pub mod programs;
 pub mod store;
 pub mod workers;
 
@@ -12,7 +13,7 @@ use std::{
 };
 
 use deckhand_core::{
-    engine::io::{Chance, Clock, Found, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage},
+    engine::io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage},
     model::rows::Change,
 };
 use deckhand_holder_wire::Moment;
@@ -25,17 +26,23 @@ use rustix::process::Pid;
 
 use self::{logs::Logs, store::Store, workers::Workers};
 
-/// Everything that a core has. `bus` is the links, and `mark` tells the session holder of each commit, without waiting.
-pub struct World<B> {
+/// The link to the session holder. It is told of every commit, and what [`Holder::tell_holder`] gives it later comes later.
+pub trait HolderLink: Holder {
+    /// It never waits.
+    fn stored(&mut self, mark: Mark);
+}
+
+/// Everything that a core has. `bus` is the links to clients.
+pub struct World<B, H> {
     pub store: Store,
     /// The loop has a copy, for what comes of the jobs.
     pub workers: Workers,
     pub logs: Logs,
     pub bus: B,
-    pub mark: Box<dyn FnMut(Mark)>,
+    pub holder: H,
 }
 
-impl<B> Clock for World<B> {
+impl<B, H> Clock for World<B, H> {
     /// `mono` stands still while the machine sleeps, as `poll::wait` does: so nothing has taken too long only because the lid
     /// was closed. The holder and an agent's hooks go by the same one. What is due at an hour of the day goes by `wall`, which
     /// the user can set.
@@ -44,14 +51,14 @@ impl<B> Clock for World<B> {
         Now { mono: Moment(machine::awake()), wall: Wall::at(wall) }
     }
 }
-impl<B> Chance for World<B> {
+impl<B, H> Chance for World<B, H> {
     fn random(&mut self) -> [u8; 32] {
         let mut bytes = [0; 32];
         machine::random(&mut bytes);
         bytes
     }
 }
-impl<B> Storage for World<B> {
+impl<B, H> Storage for World<B, H> {
     fn load(&mut self) -> Result<Found, String> {
         self.store.load()
     }
@@ -59,7 +66,7 @@ impl<B> Storage for World<B> {
         self.store.commit(changes, lasts)
     }
 }
-impl<B> Process for World<B> {
+impl<B, H: HolderLink> Process for World<B, H> {
     fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
         self.workers.start(slot, job);
     }
@@ -71,10 +78,18 @@ impl<B> Process for World<B> {
         process.started != 0 && i32::try_from(process.pid).ok().and_then(Pid::from_raw).is_some_and(|pid| life(pid, process.started) == Life::Runs)
     }
     fn stored(&mut self, mark: Mark) {
-        (self.mark)(mark);
+        self.holder.stored(mark);
     }
 }
-impl<B> Log for World<B> {
+impl<B, H: HolderLink> Holder for World<B, H> {
+    fn tell_holder(&mut self, frame: Vec<u8>) {
+        self.holder.tell_holder(frame);
+    }
+    fn has_room(&self) -> bool {
+        self.holder.has_room()
+    }
+}
+impl<B, H> Log for World<B, H> {
     fn note(&mut self, line: &str) {
         self.logs.note(line);
     }
@@ -82,7 +97,7 @@ impl<B> Log for World<B> {
         self.logs.happened(line);
     }
 }
-impl<B: MessageBus> MessageBus for World<B> {
+impl<B: MessageBus, H> MessageBus for World<B, H> {
     fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
         self.bus.send(to, message)
     }

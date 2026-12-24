@@ -14,6 +14,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How a program came to its end, and the start of what it said.
+#[derive(Debug)]
+pub struct Ended {
+    pub status: ExitStatus,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+}
+
 /// How long a program may take and how much it may say.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RunLimits {
@@ -136,7 +144,19 @@ fn read_some(from: &mut impl Read, into: &mut Vec<u8>, most: usize, is_cut: bool
 
 /// Runs it, with `input` to read, until `stop` says otherwise. An exit code other than 0 isn't an error here. When this
 /// returns, nothing that it started runs any more, unless that has left its process group.
-pub fn run(mut command: Command, mut input: &[u8], limits: RunLimits, stop: &AtomicBool) -> Result<Output, RunError> {
+pub fn run(command: Command, input: &[u8], limits: RunLimits, stop: &AtomicBool) -> Result<Output, RunError> {
+    let Ended { status, out, err } = to_its_end(command, input, limits, ERRORS, false, stop)?;
+    Ok(Output { bytes: out, code: status.code().ok_or(RunError::Killed)?, errors: String::from_utf8_lossy(&err).into_owned() })
+}
+
+/// The same for whoever wants to know how it ended, whatever that is. More output than [`RunLimits::output`], on either side, is
+/// read and thrown away.
+pub fn look(command: Command, limits: RunLimits, stop: &AtomicBool) -> Result<Ended, RunError> {
+    to_its_end(command, &[], limits, limits.output, true, stop)
+}
+
+/// `most_errors`: how much of them counts. `is_cut`: more output is no error either.
+fn to_its_end(mut command: Command, mut input: &[u8], limits: RunLimits, most_errors: usize, is_cut: bool, stop: &AtomicBool) -> Result<Ended, RunError> {
     let start = Instant::now();
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = CommandWrap::from(command).wrap(ProcessGroup::leader()).spawn()?;
@@ -146,7 +166,7 @@ pub fn run(mut command: Command, mut input: &[u8], limits: RunLimits, stop: &Ato
     stdin.as_ref().map(|pipe| ioctl_fionbio(pipe, true)).transpose().map_err(io::Error::from)?;
     stdout.as_ref().map(|pipe| ioctl_fionbio(pipe, true)).transpose().map_err(io::Error::from)?;
     stderr.as_ref().map(|pipe| ioctl_fionbio(pipe, true)).transpose().map_err(io::Error::from)?;
-    let (mut bytes, mut errors) = (Vec::new(), Vec::new());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
     loop {
         // (asked before the last read: then all that it said is there, and nobody waits for what it left behind)
         let has_ended = running.has_ended()?;
@@ -161,16 +181,16 @@ pub fn run(mut command: Command, mut input: &[u8], limits: RunLimits, stop: &Ato
             }
         }
         if let Some(pipe) = &mut stdout
-            && !read_some(pipe, &mut bytes, limits.output, false)?
+            && !read_some(pipe, &mut out, limits.output, is_cut)?
         {
             stdout = None;
         }
         if let Some(pipe) = &mut stderr
-            && !read_some(pipe, &mut errors, ERRORS, true)?
+            && !read_some(pipe, &mut err, most_errors, true)?
         {
             stderr = None;
         }
-        let why = if bytes.len() > limits.output {
+        let why = if out.len() > limits.output && !is_cut {
             RunError::TooMuch
         } else if has_ended {
             break;
@@ -193,9 +213,9 @@ pub fn run(mut command: Command, mut input: &[u8], limits: RunLimits, stop: &Ato
         running.end(limits.grace);
         return Err(why);
     }
-    errors.truncate(ERRORS);
-    let code = running.finish()?.code().ok_or(RunError::Killed)?;
-    Ok(Output { bytes, code, errors: String::from_utf8_lossy(&errors).into_owned() })
+    out.truncate(limits.output);
+    err.truncate(most_errors);
+    Ok(Ended { status: running.finish()?, out, err })
 }
 
 #[cfg(test)]

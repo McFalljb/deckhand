@@ -27,8 +27,8 @@ impl Store {
     }
     fn open(&mut self) -> Result<Found, Box<dyn std::error::Error>> {
         self.rows = None;
-        let rows = Rows::open(&self.path, &machine::this_start()?)?;
-        let all = rows.load()?.into_iter().map(|[table, key, row]| Stored { table, key, row }).collect();
+        let (rows, all) = Rows::open(&self.path, &machine::this_start()?)?;
+        let all = all.into_iter().map(|[table, key, row]| Stored { table, key, row }).collect();
         let may_lack = rows.may_lack();
         self.rows = Some(rows);
         Ok(Found { rows: all, may_lack })

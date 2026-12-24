@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         Setup,
-        io::{Chance, Clock, Found, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored},
+        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -44,7 +44,6 @@ use deckhand_protocol::{
     limits::FRAME_BYTES_MAX,
     message::{ClientMessage, CoreMessage, FromCore, Ping, Pong, Request, Said, read_core, write},
     number::Count,
-    policy::{Level, Policies, Policy},
     text::{Line, Secret, Sha256, Wall},
     version::{PROTOCOL, Release},
 };
@@ -120,6 +119,13 @@ impl MessageBus for World {
         self.links.end_link(link, last);
     }
 }
+/// There is none, and nothing here starts a program.
+impl Holder for World {
+    fn tell_holder(&mut self, _: Vec<u8>) {}
+    fn has_room(&self) -> bool {
+        false
+    }
+}
 impl Process for World {
     fn start(&mut self, _: Slot, job: Box<dyn Job>) {
         panic!("nothing here has work to do: {job:?}");
@@ -166,8 +172,13 @@ impl Home {
     fn gives(&self, caller: Caller, gets: Gets, good: Good) -> Secret {
         let mut rows = self.rows.lock().unwrap();
         let secret = Secret::new(format!("a token of a test, no. {}", rows.len()));
-        let row = serde_json::to_string(&Token { caller, gets, tab: None, session: None, good }).unwrap();
+        let row = serde_json::to_string(&Token { caller: caller.clone(), gets, tab: None, session: None, good }).unwrap();
         rows.insert(("tokens".into(), serde_json::to_string(&tokens::hash(&secret)).unwrap()), row);
+        // (what an agent may isn't in its token: it follows from who started it)
+        if let Caller::Agent { agent, role } = &caller {
+            let origin = json!({ "by": { "User": { "role": role } }, "confinement": Confinement::None, "shell": true });
+            rows.insert(("agent_origins".into(), serde_json::to_string(agent).unwrap()), origin.to_string());
+        }
         secret
     }
     fn script(&self) -> Secret {
@@ -201,6 +212,8 @@ impl Home {
                     os: text("linux"),
                     arch: text("x86_64"),
                     version: None,
+                    installed: None,
+                    socket: Place::new("/run/core.sock").unwrap(),
                     managed: false,
                     runs_without_login: true,
                     window,
@@ -419,9 +432,6 @@ fn this_process() -> ProcessId {
 fn agent() -> Caller {
     Caller::Agent { agent: "agt_1".parse().unwrap(), role: AgentRole::TabAgent }
 }
-fn rights() -> Gets {
-    Gets::Rights(Box::new(Policies::new(Policy::preset(Level::Balanced)).rights(None, AgentRole::TabAgent, Confinement::None, true).unwrap()))
-}
 
 // ---- other processes
 
@@ -545,10 +555,10 @@ fn whoever_proves_who_they_are_is_let_in() {
     let plugin = Caller::Plugin { plugin: "notes".parse().unwrap() };
     let app = Caller::App { tab: "tab_1".parse().unwrap() };
     let of_script = home.script();
-    let of_agent = home.gives(agent(), rights(), Good::Anywhere);
+    let of_agent = home.gives(agent(), Gets::Nothing, Good::Anywhere);
     let of_plugin = home.gives(plugin.clone(), Gets::Plugin { package, may: vec![] }, Good::While(vec![this_process()]));
     let of_app = home.gives(app.clone(), Gets::Nothing, Good::Anywhere);
-    let gone = home.gives(agent(), rights(), Good::While(vec![ProcessId { pid: 1, started: 1 }]));
+    let gone = home.gives(agent(), Gets::Nothing, Good::While(vec![ProcessId { pid: 1, started: 1 }]));
     let core = home.core();
     let of_window = home.window_token();
 
@@ -632,7 +642,7 @@ fn whoever_proves_who_they_are_is_let_in() {
 fn an_agents_token_is_good_inside_its_own_program() {
     let home = Home::new();
     let mut its = Played::new(&std::env::current_exe().unwrap());
-    let token = home.gives(agent(), rights(), Good::Inside(vec![its.id()]));
+    let token = home.gives(agent(), Gets::Nothing, Good::Inside(vec![its.id()]));
     let _core = home.core();
     let client = json!({ "is": "client", "socket": home.socket(), "says": String::from_utf8(hello(program(&token))).unwrap() });
     let mut elsewhere = Played::new(&std::env::current_exe().unwrap());

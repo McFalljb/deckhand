@@ -6,6 +6,12 @@ use super::*;
 use proptest::prelude::*;
 use std::{collections::BTreeMap, fs};
 
+fn open(path: &Path, start: &str) -> Result<Rows, OpenError> {
+    let (rows, all) = Rows::open(path, start)?;
+    assert!(all == rows.load().unwrap());
+    Ok(rows)
+}
+
 type Map = BTreeMap<(String, String), String>;
 
 fn map(rows: &Rows) -> Map {
@@ -31,7 +37,7 @@ enum Then {
 
 fn histories() -> impl Strategy<Value = Vec<Then>> {
     let changes = || prop::collection::vec((0..12_u8, prop::option::weighted(0.8, 0..9000_u16)), 0..6);
-    let trouble = prop::sample::select(vec![Trouble::Killed, Trouble::Full, Trouble::NoSync]);
+    let trouble = prop::sample::select(vec![Trouble::Killed, Trouble::Full, Trouble::NoSync, Trouble::LostOnce]);
     let then = prop_oneof![
         6 => (changes(), any::<bool>()).prop_map(|(changes, waits)| Then::Commit(changes, waits)),
         4 => (changes(), any::<bool>(), 0..16_usize, trouble).prop_map(|(changes, waits, at, trouble)| Then::Troubled(changes, waits, at, trouble)),
@@ -60,10 +66,19 @@ fn lasts(waits: bool) -> Lasts {
 impl Told {
     fn new(folder: &Path) -> Self {
         let path = folder.join("core.db");
-        let rows = Rows::open(&path, "0").unwrap();
+        let rows = open(&path, "0").unwrap();
         assert!(!rows.may_lack() && rows.load().unwrap().is_empty());
         drive::settle(folder);
         Self { path, start: 0, after: [(rows.revision(), Map::new())].into(), rows: Some(rows), met: BTreeMap::new() }
+    }
+    /// The next commit that waits moves it into the file.
+    fn with_a_long_log(folder: &Path) -> Self {
+        let mut told = Self::new(folder);
+        told.commits(&vec![(4, Some(1))], true);
+        // (each time another text: what is the same isn't written again)
+        (0..70).for_each(|less| told.commits(&(0..4).map(|key| (key, Some(9000 - less))).collect(), false));
+        assert!(told.rows.as_ref().unwrap().log_length() > LOG_MOST);
+        told
     }
     fn met(&mut self, what: &'static str) {
         *self.met.entry(what).or_default() += 1;
@@ -72,7 +87,7 @@ impl Told {
         self.after.last_key_value().unwrap().1
     }
     fn open(&self) -> Rows {
-        Rows::open(&self.path, &self.start.to_string()).unwrap()
+        open(&self.path, &self.start.to_string()).unwrap()
     }
     fn with(&self, changes: &Changes) -> Map {
         let mut map = self.now().clone();
@@ -96,7 +111,7 @@ impl Told {
             }
             Then::KilledAtTheStart(at) => {
                 self.rows = None;
-                let _ = drive::with(*at, Trouble::Killed, || drop(Rows::open(&self.path, &self.start.to_string())));
+                let _ = drive::with(*at, Trouble::Killed, || drop(open(&self.path, &self.start.to_string())));
                 self.rows = Some(self.open());
             }
             Then::PowerCut(seed) => self.loses_power(*seed),
@@ -242,11 +257,7 @@ fn nothing_is_lost_while_the_log_goes_into_the_file() {
     let mut met = 0;
     for at in 0.. {
         let folder = tempfile::tempdir().unwrap();
-        let mut told = Told::new(&folder.path().canonicalize().unwrap());
-        told.commits(&vec![(4, Some(1))], true);
-        // (each time another text: what is the same isn't written again)
-        (0..70).for_each(|less| told.commits(&(0..4).map(|key| (key, Some(9000 - less))).collect(), false));
-        assert!(told.rows.as_ref().unwrap().log_length() > LOG_MOST);
+        let mut told = Told::with_a_long_log(&folder.path().canonicalize().unwrap());
         told.is_troubled(&vec![(5, Some(1))], true, at, Trouble::Killed);
         let done = told.met.contains_key("done, then killed");
         told.loses_power(at as u64);
@@ -257,6 +268,47 @@ fn nothing_is_lost_while_the_log_goes_into_the_file() {
             return;
         }
     }
+}
+
+/// A drive that couldn't take something says so once, and then that all is well. Nobody who waits may believe that.
+#[test]
+fn what_the_drive_has_lost_is_given_to_it_again() {
+    drive::begin();
+    let (mut lost, mut goes_on) = (0, 0);
+    // the first one is refused, or not, and its program ends. The next one's commit waits, too, and may be killed on the way
+    for (at, killed) in (0..10).flat_map(|at| (0..16).map(move |killed| (at, killed))) {
+        for seed in 0..5 {
+            let folder = tempfile::tempdir().unwrap();
+            let mut told = Told::new(&folder.path().canonicalize().unwrap());
+            told.commits(&vec![(4, Some(1))], true);
+            told.commits(&vec![(6, Some(9000)), (7, Some(5000))], false);
+            told.is_troubled(&vec![(5, Some(1))], true, at, Trouble::LostOnce);
+            lost += usize::from(told.met.contains_key("refused"));
+            told.is_killed(0, |_| ());
+            told.is_troubled(&vec![(8, Some(1))], true, killed, Trouble::Killed);
+            goes_on += usize::from(told.met.contains_key("done, then killed"));
+            told.loses_power(seed);
+        }
+    }
+    assert!(lost > 50 && goes_on > 50, "{lost} times something was lost, and {goes_on} commits were done after that");
+}
+
+/// The same while a long log goes into the file, and in the same program.
+#[test]
+fn a_commit_that_waits_is_refused_with_the_log_before_it() {
+    drive::begin();
+    let mut refused = 0;
+    for (at, goes_on) in (0..80).flat_map(|at| [(at, false), (at, true)]) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut told = Told::with_a_long_log(&folder.path().canonicalize().unwrap());
+        told.is_troubled(&vec![(5, Some(1))], true, at, Trouble::LostOnce);
+        refused += usize::from(told.met.contains_key("refused"));
+        if goes_on {
+            told.commits(&vec![(6, Some(1))], true);
+        }
+        told.loses_power(at as u64);
+    }
+    assert!(refused > 2, "{refused}");
 }
 
 /// What it can't write it doesn't keep in part, and it goes on when there is room.
@@ -282,7 +334,7 @@ fn a_full_disk_costs_no_row_and_keeps_nobody_from_opening_it() {
     let new = folder.path().join("new.db");
     let mut refused = 0;
     for at in 0..60 {
-        match drive::with(at, Trouble::Full, || Rows::open(&new, "0").map(drop)) {
+        match drive::with(at, Trouble::Full, || open(&new, "0").map(drop)) {
             (met, Ok(())) => {
                 fs::remove_file(&new).unwrap();
                 if !met {
@@ -306,8 +358,8 @@ fn a_new_store_is_whole_or_there_is_none() {
     for at in 0..60 {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("core.db");
-        let (met, _) = drive::with(at, Trouble::Killed, || drop(Rows::open(&path, "0")));
-        let mut rows = Rows::open(&path, "0").unwrap();
+        let (met, _) = drive::with(at, Trouble::Killed, || drop(open(&path, "0")));
+        let mut rows = open(&path, "0").unwrap();
         assert!(rows.commit([("tabs", "1", Some("x"))], Lasts::PowerCut).unwrap() == 1 && !rows.may_lack());
         drop(rows);
         // (giving it its name is no step of this drive. So here one that was killed can still do that)
@@ -325,7 +377,7 @@ fn a_new_store_is_whole_or_there_is_none() {
 
 /// Has the store say one row in `path`, in one more commit that waits, and in one that doesn't.
 fn says(path: &Path, start: &str, row: &str) {
-    let mut rows = Rows::open(path, start).unwrap();
+    let mut rows = open(path, start).unwrap();
     rows.commit([("tabs", "1", Some(row))], Lasts::PowerCut).unwrap();
 }
 fn said(rows: &Rows) -> Option<String> {
@@ -338,22 +390,22 @@ fn a_store_that_was_put_back_is_known() {
     let folder = tempfile::tempdir().unwrap();
     let (path, copy) = (folder.path().join("core.db"), folder.path().join("copy.db"));
     says(&path, "1", "old");
-    assert!(!Rows::open(&path, "1").unwrap().may_lack(), "it ended, and began again");
-    assert!(Rows::open(&path, "2").unwrap().may_lack() && Rows::open(&path, "2").unwrap().may_lack(), "until something is stored after the restart");
+    assert!(!open(&path, "1").unwrap().may_lack(), "it ended, and began again");
+    assert!(open(&path, "2").unwrap().may_lack() && open(&path, "2").unwrap().may_lack(), "until something is stored after the restart");
     fs::copy(&path, &copy).unwrap();
     says(&path, "1", "new");
     // in its place, with another number or, on a disk that gives numbers again, made at another time
     fs::remove_file(&path).unwrap();
     fs::copy(&copy, &path).unwrap();
-    let mut rows = Rows::open(&path, "1").unwrap();
+    let mut rows = open(&path, "1").unwrap();
     assert_eq!((rows.may_lack(), said(&rows).as_deref()), (true, Some("old")));
     rows.commit([], Lasts::Crash).unwrap();
     drop(rows);
-    assert!(!Rows::open(&path, "1").unwrap().may_lack(), "it was told once");
+    assert!(!open(&path, "1").unwrap().may_lack(), "it was told once");
     // away and back is no other one
     fs::rename(&path, &copy).unwrap();
     fs::rename(&copy, &path).unwrap();
-    assert!(!Rows::open(&path, "1").unwrap().may_lack());
+    assert!(!open(&path, "1").unwrap().may_lack());
 }
 
 /// A program was killed, so its log is there. Somebody puts another file in the store's place, or writes over it.
@@ -364,7 +416,7 @@ fn a_file_beside_the_log_of_another_one_is_refused() {
     let at = |name: &str| folder.path().join(name);
     let path = at("core.db");
     let killed_after = |row: &str| {
-        let mut rows = Rows::open(&path, "1").unwrap();
+        let mut rows = open(&path, "1").unwrap();
         rows.commit([("tabs", "1", Some(row))], Lasts::PowerCut).unwrap();
         let _ = drive::with(0, Trouble::Killed, || drop(rows));
     };
@@ -378,25 +430,25 @@ fn a_file_beside_the_log_of_another_one_is_refused() {
     copy("core.db", "second.db");
     copy("core.db-wal", "third.db-wal");
     // its own log
-    assert_eq!(said(&Rows::open(&path, "1").unwrap()).as_deref(), Some("third"));
+    assert_eq!(said(&open(&path, "1").unwrap()).as_deref(), Some("third"));
     for (file, log) in [("old.db", "third.db-wal"), ("core.db", "third.db-wal")] {
         if file == "core.db" {
             copy("second.db", "core.db");
             copy("third.db-wal", "core.db-wal");
             says(&path, "1", "fourth"); // (now the log is the older one)
             killed_after("fifth");
-            drop(Rows::open(&path, "1").unwrap());
+            drop(open(&path, "1").unwrap());
         } else {
             copy(file, "core.db");
         }
         copy(log, "core.db-wal");
         let before = [fs::read(&path).unwrap(), fs::read(at("core.db-wal")).unwrap()];
-        assert!(matches!(Rows::open(&path, "1"), Err(OpenError::NotItsLog)), "{file} with {log}");
+        assert!(matches!(open(&path, "1"), Err(OpenError::NotItsLog)), "{file} with {log}");
         assert!([fs::read(&path).unwrap(), fs::read(at("core.db-wal")).unwrap()] == before, "and stays as it is");
     }
     // both of them are a whole store, and an older one
     copy("second.db", "core.db");
-    let rows = Rows::open(&path, "1").unwrap();
+    let rows = open(&path, "1").unwrap();
     assert_eq!(said(&rows).as_deref(), Some("third"));
 }
 
@@ -408,7 +460,7 @@ fn what_cant_be_read_is_an_error_and_stays() {
     let path = folder.path().join("core.db");
     says(&path, "1", "x");
     let good = fs::read(&path).unwrap();
-    let mut rows = Rows::open(&path, "1").unwrap();
+    let mut rows = open(&path, "1").unwrap();
     rows.commit([("tabs", "2", Some("y"))], Lasts::Crash).unwrap();
     let _ = drive::with(0, Trouble::Killed, || drop(rows));
     let log = fs::read(beside(&path, "-wal")).unwrap();
@@ -419,7 +471,7 @@ fn what_cant_be_read_is_an_error_and_stays() {
                 fs::write(&path, bytes).unwrap();
             }
         }
-        let why = Rows::open(&path, "1").and_then(|rows| Ok(rows.load().map(drop)?)).unwrap_err();
+        let why = open(&path, "1").unwrap_err();
         assert_eq!((fs::read(&path).ok().as_deref(), fs::read(beside(&path, "-wal")).ok().as_deref()), (file, log), "{why}");
         why.to_string()
     };
@@ -443,7 +495,103 @@ fn what_cant_be_read_is_an_error_and_stays() {
     assert_eq!(refused(Some(&with("DELETE FROM store")), None), damaged, "it says nothing of itself");
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    assert!(Rows::open(&path, "1").is_err());
+    assert!(open(&path, "1").is_err());
+}
+
+/// What is refused is left alone, whatever is wrong with it and wherever that shows: its log isn't moved into it. And what isn't
+/// refused is right.
+#[test]
+fn a_damaged_store_is_refused_or_right_and_stays_as_it_is() {
+    drive::begin();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("core.db");
+    let log = beside(&path, "-wal");
+    let mut rows = open(&path, "1").unwrap();
+    let all: Vec<_> = (0..12).map(|key| (key, Some(3000 + 400 * key as u16))).collect();
+    commit(&mut rows, &all, true).unwrap();
+    drop(rows);
+    let mut rows = open(&path, "1").unwrap();
+    commit(&mut rows, &vec![(3, Some(5))], false).unwrap();
+    let whole = map(&rows);
+    let good = {
+        let _ = drive::with(0, Trouble::Killed, || drop(rows));
+        [fs::read(&path).unwrap(), fs::read(&log).unwrap()]
+    };
+    let without = open(&path, "1").unwrap();
+    without.connection.execute_batch("DELETE FROM store").unwrap();
+    let _ = drive::with(0, Trouble::Killed, || drop(without));
+    let without = [fs::read(&path).unwrap(), fs::read(&log).unwrap()];
+    let cut = |to: usize| [good[0][..to].to_vec(), good[1].clone()];
+    let broken = |page: usize| {
+        let mut file = good[0].clone();
+        file[page * 4096..(page + 1) * 4096].fill(0xff); // (which is in no text)
+        [file, good[1].clone()]
+    };
+    let pages = good[0].len() / 4096;
+    let mut all: Vec<_> = (0..pages).map(|page| (format!("page {page} is broken"), broken(page))).collect();
+    all.extend([100, 4096, good[0].len() / 8192 * 4096].map(|to| (format!("cut to {to} bytes"), cut(to))));
+    all.push(("it says nothing of itself".into(), without));
+    // (somebody's empty database)
+    let other = folder.path().join("other.db");
+    Connection::open(&other).unwrap().execute_batch("PRAGMA journal_mode = wal; CREATE TABLE a (n); DROP TABLE a").unwrap();
+    all.push(("it has no tables".into(), [fs::read(&other).unwrap(), vec![]]));
+    let mut refused = 0;
+    for (what, bytes) in &all {
+        fs::write(&path, &bytes[0]).unwrap();
+        fs::write(&log, &bytes[1]).unwrap();
+        match open(&path, "1") {
+            Ok(rows) => assert!(map(&rows) == whole, "{what}, and nobody says so"),
+            Err(why) => {
+                assert!(matches!(why, OpenError::Damaged), "{what}: {why}");
+                assert!([fs::read(&path).unwrap(), fs::read(&log).unwrap()] == *bytes, "{what}: it was changed");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > pages / 2 + 4 && refused < all.len(), "{refused} of {}", all.len());
+    [&path, &log].into_iter().zip(&good).for_each(|(path, good)| fs::write(path, good).unwrap());
+    assert!(map(&open(&path, "1").unwrap()) == whole, "and it is all there when the damage is gone");
+}
+
+/// Wherever it leads, somebody made it. An empty store in its place would look as if everything were gone.
+#[test]
+fn a_link_is_no_store() {
+    drive::begin();
+    let folder = tempfile::tempdir().unwrap();
+    let (path, real) = (folder.path().join("core.db"), folder.path().join("real.db"));
+    says(&real, "1", "x");
+    let good = fs::read(&real).unwrap();
+    for (at, to) in [(path.clone(), real.clone()), (path.clone(), "/nowhere/core.db".into()), (beside(&path, "-wal"), "/nowhere/core.db-wal".into())] {
+        std::os::unix::fs::symlink(&to, &at).unwrap();
+        let why = open(&path, "1").unwrap_err();
+        assert_eq!((why.to_string().as_str(), fs::read_link(&at).unwrap()), ("there is a link in its place, which Deckhand never follows", to));
+        assert!(fs::read(&real).unwrap() == good && fs::read_dir(folder.path()).unwrap().count() == 2, "nothing was made or changed");
+        fs::remove_file(&at).unwrap();
+    }
+    // and whatever comes there while a new one is made, stays
+    fs::write(&path, "somebody else's").unwrap();
+    assert!(make(&path, "1").is_err() && fs::read(&path).unwrap() == b"somebody else's");
+}
+
+/// Two stores whose programs were killed, and their numbers would fit.
+#[test]
+fn another_stores_log_is_refused() {
+    drive::begin();
+    let folder = tempfile::tempdir().unwrap();
+    let [one, two] = ["one.db", "two.db"].map(|name| folder.path().join(name));
+    for path in [&one, &two] {
+        let mut rows = open(path, "1").unwrap();
+        (0..3).for_each(|_| drop(commit(&mut rows, &vec![(1, Some(3))], true)));
+        let _ = drive::with(0, Trouble::Killed, || drop(rows));
+    }
+    let log = beside(&one, "-wal");
+    let own = fs::read(&log).unwrap();
+    fs::copy(beside(&two, "-wal"), &log).unwrap();
+    let before = [fs::read(&one).unwrap(), fs::read(&log).unwrap()];
+    assert!(matches!(open(&one, "1"), Err(OpenError::NotItsLog)));
+    assert!([fs::read(&one).unwrap(), fs::read(&log).unwrap()] == before);
+    fs::write(&log, own).unwrap();
+    assert_eq!(open(&one, "1").unwrap().revision(), 3);
 }
 
 /// While one has it, nobody else can write in it, or read what is only half there.
@@ -452,9 +600,9 @@ fn it_is_open_once() {
     drive::begin();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("core.db");
-    let rows = Rows::open(&path, "1").unwrap();
-    assert!(matches!(Rows::open(&path, "1"), Err(OpenError::Sql(why)) if why.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)));
+    let rows = open(&path, "1").unwrap();
+    assert!(matches!(open(&path, "1"), Err(OpenError::Sql(why)) if why.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)));
     drop(rows);
-    assert!(Rows::open(&path, "1").is_ok());
+    assert!(open(&path, "1").is_ok());
     assert!(!beside(&path, "-shm").exists());
 }

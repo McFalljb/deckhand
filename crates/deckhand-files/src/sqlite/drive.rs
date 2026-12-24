@@ -9,7 +9,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     ffi::{CStr, OsStr, c_char, c_int},
-    fs,
+    fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -24,6 +24,8 @@ pub enum Trouble {
     Full,
     /// The drive says that it couldn't take what it was given.
     NoSync,
+    /// It says so once, as Linux does. What it was given is lost, and the next sync says that all is well.
+    LostOnce,
 }
 
 enum Step {
@@ -162,6 +164,18 @@ impl Drive {
     }
 }
 
+/// Somebody else than SQLite writes this in a file.
+pub fn gets(path: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
+    DRIVE.with_borrow_mut(|drive| match drive.step() {
+        Some(Trouble::Killed) => Err(io::ErrorKind::Other.into()),
+        Some(Trouble::Full) => Err(io::ErrorKind::StorageFull.into()),
+        None | Some(Trouble::NoSync | Trouble::LostOnce) => {
+            drive.did(path, Step::Write(at as usize, bytes.into()));
+            Ok(())
+        }
+    })
+}
+
 /// The functions of the file that SQLite means, and its path.
 fn of(file: *mut ffi::sqlite3_file) -> (Methods, PathBuf) {
     DRIVE.with_borrow(|drive| drive.open[&(file as usize)].clone())
@@ -172,7 +186,7 @@ unsafe extern "C" fn write(file: *mut ffi::sqlite3_file, from: *const std::ffi::
     match DRIVE.with_borrow_mut(Drive::step) {
         Some(Trouble::Killed) => return ffi::SQLITE_IOERR_WRITE,
         Some(Trouble::Full) => return ffi::SQLITE_FULL,
-        None | Some(Trouble::NoSync) => {}
+        None | Some(Trouble::NoSync | Trouble::LostOnce) => {}
     }
     // SAFETY: SQLite's own call, handed on, with as many bytes as it says
     let (result, bytes) = unsafe { (methods.xWrite.unwrap()(file, from, length, at), std::slice::from_raw_parts(from.cast::<u8>(), length as usize)) };
@@ -199,10 +213,15 @@ unsafe extern "C" fn sync(file: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
     let (_, path) = of(file);
     DRIVE.with_borrow_mut(|drive| {
         drive.syncs.push(flags & 0x0f == ffi::SQLITE_SYNC_FULL);
-        if matches!(drive.step(), Some(Trouble::Killed | Trouble::NoSync)) {
+        let trouble = drive.step();
+        let kept = drive.files.entry(path).or_default();
+        if trouble == Some(Trouble::LostOnce) {
+            kept.since.clear();
+            drive.trouble = Some((usize::MAX, Trouble::LostOnce, true));
+        }
+        if trouble.is_some_and(|trouble| trouble != Trouble::Full) {
             return ffi::SQLITE_IOERR_FSYNC;
         }
-        let kept = drive.files.entry(path).or_default();
         let mut whole = Some(std::mem::take(&mut kept.synced));
         kept.since.drain(..).for_each(|step| does(&mut whole, step));
         kept.synced = whole.unwrap_or_default();

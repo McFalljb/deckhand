@@ -91,7 +91,9 @@ pub fn build() -> rusqlite::Result<(&'static str, Vec<String>)> {
 
 /// Whether an error says that the file itself is broken. For a cache: [`remove`] it and build it again.
 pub fn is_damage(error: &rusqlite::Error) -> bool {
-    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+    // (one that ends too early is, too)
+    let is_short = error.sqlite_error().is_some_and(|error| error.extended_code.get() == rusqlite::ffi::SQLITE_IOERR_SHORT_READ);
+    is_short || matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
 /// Whether there is no room on the disk. Nothing is broken, and it goes on when there is.
@@ -108,19 +110,19 @@ pub fn is_full(error: &rusqlite::Error) -> bool {
 ///
 /// A store that has to survive a power cut isn't opened on a disk that can't promise that.
 pub fn open(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration) -> Result<Connection, OpenError> {
-    open_with(path, schema, lasts, wait, false, || {})
+    open_with(path, schema, lasts, wait, false, |_| Ok(()))
 }
 
 /// `alone`: nobody else can open it meanwhile, not even to read. Then the log's index is in memory instead of in a file beside
-/// it, and a database that is there can be opened on a full disk. `looked` runs after the look, for the tests.
-fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, alone: bool, looked: impl FnOnce()) -> Result<Connection, OpenError> {
+/// it, and a database that is there can be opened on a full disk. `looked` gets
+/// what [`look`] says, and can refuse it, too: nothing was changed yet.
+fn open_with(path: &Path, schema: &Schema, lasts: Lasts, wait: Duration, alone: bool, looked: impl FnOnce(Option<usize>) -> Result<(), OpenError>) -> Result<Connection, OpenError> {
     let path = without_links(path)?;
     match File::options().write(true).create_new(true).mode(0o600).open(&path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
         _ => {}
     }
-    look(&path, schema)?;
-    looked();
+    looked(look(&path, schema)?)?;
     let mut connection = Connection::open_with_flags(&path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
     guard(&connection)?;
     set_wait(&connection, wait)?;
@@ -339,7 +341,11 @@ mod tests {
         let files = || ["", "-wal", "-journal"].map(|end| std::fs::read(beside(&path, end)).ok());
         let before = files();
         assert!(before[1].as_ref().is_some_and(|log| !log.is_empty()) && look(&path, &OLD).unwrap().is_none());
-        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, false, || drop(other)), Err(OpenError::Newer)));
+        let it_ends = |_| {
+            drop(other);
+            Ok(())
+        };
+        assert!(matches!(open_with(&path, &OLD, Lasts::Crash, Duration::ZERO, false, it_ends), Err(OpenError::Newer)));
         assert!(files() == before);
     }
 }

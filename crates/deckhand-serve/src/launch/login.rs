@@ -63,11 +63,13 @@ pub(super) fn is_left_over(_: &System, _: &AuditToken) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn own() -> Login {
+pub fn own() -> Login {
     Login::default()
 }
 #[cfg(target_os = "macos")]
-pub(super) use kernel::{of, own};
+pub(super) use kernel::of;
+#[cfg(target_os = "macos")]
+pub use kernel::own;
 
 #[cfg(target_os = "macos")]
 mod kernel {
@@ -100,7 +102,7 @@ mod kernel {
     }
 
     /// The one that this process is in.
-    pub(in crate::launch) fn own() -> Login {
+    pub fn own() -> Login {
         let mut info = AuditInfo::default();
         // SAFETY: it is writable, and of the size that is said.
         let error = unsafe { getaudit_addr(&mut info, size_of::<AuditInfo>() as i32) };

@@ -5,13 +5,14 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use deckhand_os::places::{self, Which};
+use deckhand_os::places::{self, Cores, Which};
 use deckhand_serve::versions::{Users, VERSION, check, remove_unused};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use crate::rig::{Rig, holder, names, package, picture};
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("the_program_says_what_it_is_and_how_it_is_asked", the_program_says_what_it_is_and_how_it_is_asked),
     ("an_install_is_whole_and_the_current_one", an_install_is_whole_and_the_current_one),
     ("the_core_before_the_current_one_is_kept_and_can_be_chosen", the_core_before_the_current_one_is_kept_and_can_be_chosen),
     ("a_version_that_was_changed_is_made_whole_again", a_version_that_was_changed_is_made_whole_again),
@@ -41,6 +42,24 @@ pub fn said(done: Output) -> Result<String, String> {
 }
 fn put(rig: &Rig, package: &Path) -> Result<String, String> {
     said(copy(rig, package).output().unwrap())
+}
+
+/// The real program, with what touches nothing.
+fn the_program_says_what_it_is_and_how_it_is_asked() {
+    let ask = |words: &[&str]| Command::new(env!("CARGO_BIN_EXE_deckhand-core-serve")).args(words).output().unwrap();
+    let about: serde_json::Value = serde_json::from_slice(&ask(&["check"]).stdout).unwrap();
+    assert_eq!(about["version"], VERSION);
+    assert!(about["holder_wire"]["oldest"].as_u64().unwrap() <= about["holder_wire"]["newest"].as_u64().unwrap());
+    assert!(about["target"].is_string() && about["protocol"]["speaks"].is_u64(), "{about}");
+    assert!(about["sqlite"]["options"].as_array().is_some_and(|options| !options.is_empty()), "{about}");
+    for wrong in [&[][..], &["serve"], &["connect"], &["check", "x"], &["install", "--data", "here"]] {
+        let done = ask(wrong);
+        assert_eq!((done.status.code(), done.stdout.len()), (Some(2), 0), "{wrong:?}");
+        assert!(String::from_utf8(done.stderr).unwrap().starts_with("usage: deckhand-core-serve install"));
+    }
+    if cfg!(target_os = "macos") {
+        assert!(said(ask(&["linger"])).unwrap_err().contains("only Linux"));
+    }
 }
 
 fn an_install_is_whole_and_the_current_one() {
@@ -133,7 +152,7 @@ fn what_is_not_whole_is_refused_and_named() {
         let package = small(&rig, name);
         plant(package.parent().unwrap());
         let why = put(&rig, &package).unwrap_err();
-        assert!(why.contains(name), "{name}: {why}");
+        assert!(why.contains(name) && (name == "linked" || why.contains("is missing. Get Deckhand again")), "{name}: {why}");
         assert_eq!(picture(rig.cores().folder()), before, "{name}");
     };
     for name in [places::HOLDER, "deckhand", "deckhand-plugin-host"] {
@@ -240,7 +259,10 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     let run = rig.root.path().join("run");
     fs::create_dir(&run).unwrap();
     fs::set_permissions(&run, PermissionsExt::from_mode(0o700)).unwrap();
-    let mut runs = Command::new(rig.cores().program(&versions[0], places::HOLDER)).args(["hold", "--run"]).arg(&run).arg("--data").arg(&rig.data).spawn().unwrap();
+    // by another name of the same folder, as after the data folder was moved: it is that version all the same
+    let old_name = rig.root.path().join("old name");
+    symlink(&rig.data, &old_name).unwrap();
+    let mut runs = Command::new(Cores::of(&old_name).program(&versions[0], places::HOLDER)).args(["hold", "--run"]).arg(&run).arg("--data").arg(&rig.data).spawn().unwrap();
     let process = rustix::process::Pid::from_child(&runs);
     rig.wait_until("it is that program", || deckhand_os::process::program(process).is_some() && !names(&run.join("v2")).is_empty());
 

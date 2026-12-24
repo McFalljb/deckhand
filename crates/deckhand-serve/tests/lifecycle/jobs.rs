@@ -2,15 +2,21 @@
 //! whatever becomes of the test ([`take_out_all`], which `rig.rs` calls). `TMPDIR` can't be on a disk image for this: such a
 //! disk has no owners, and launchd takes no property list from there.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use deckhand_serve::launch::launchd::{ended, family};
+use deckhand_serve::launch::login;
 use serde_json::json;
 
 use crate::rig::Rig;
 use crate::stand_in::system;
 
-pub const TESTS: &[(&str, fn())] = &[("each_is_a_job_of_launchds_and_ended_ones_are_taken_out", each_is_a_job_of_launchds_and_ended_ones_are_taken_out)];
+pub const TESTS: &[(&str, fn())] = &[
+    ("each_is_a_job_of_launchds_and_ended_ones_are_taken_out", each_is_a_job_of_launchds_and_ended_ones_are_taken_out),
+    ("what_launchd_refuses_is_started_directly_but_from_a_login_that_has_ended", what_launchd_refuses_is_started_directly_but_from_a_login_that_has_ended),
+];
 
 fn launchctl(words: &[&str]) -> String {
     String::from_utf8(Command::new("/bin/launchctl").args(words).output().unwrap().stdout).unwrap()
@@ -77,4 +83,42 @@ fn each_is_a_job_of_launchds_and_ended_ones_are_taken_out() {
     assert!(why.contains("ended at once (exit status: 7)") && why.contains("the core's store is broken"), "{why}");
     let listed = launchctl(&["list"]);
     assert_eq!(ended(&listed, &[holders, cores]), <[&str; 0]>::default());
+}
+
+/// Here `launchctl` is played: it refuses every job, and notes down what it was asked.
+fn what_launchd_refuses_is_started_directly_but_from_a_login_that_has_ended() {
+    let rig = Rig::new();
+    rig.install(&rig.package("one"));
+    let tools = rig.data.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let refuse_with = |error: &str| {
+        let calls = tools.join("calls");
+        let _ = fs::remove_file(&calls);
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" != bootstrap ] || {{ echo 'Bootstrap failed: {error}' >&2; exit 1; }}\n", calls.display());
+        fs::write(tools.join("launchctl"), script).unwrap();
+        fs::set_permissions(tools.join("launchctl"), PermissionsExt::from_mode(0o700)).unwrap();
+        calls
+    };
+    // from a login at the screen it means that this one has ended, and what is started there finds no accounts and no DNS.
+    // From any other login it can mean something else
+    refuse_with("141: Reentrancy avoided");
+    if login::own().at_the_screen == Some(true) {
+        let why = rig.launch().unwrap_err();
+        assert!(why.contains("from a login that has ended") && why.contains("Open Deckhand again"), "{why}");
+        assert_eq!((rig.processes(), rig.starts()), (vec![], vec![]));
+    } else {
+        assert!(rig.launch().unwrap().contains("started the core"));
+        rig.kill(rig.holder());
+        rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
+    }
+
+    let calls = refuse_with("5: Input/output error");
+    let said = rig.launch().unwrap();
+    assert_eq!(said.matches("is started directly, since the system refused: launchctl failed").count(), 2, "{said}");
+    rig.check_one_of_each();
+    // one that was refused is taken out, by its own label
+    let calls = fs::read_to_string(calls).unwrap();
+    let out: Vec<_> = calls.lines().filter_map(|line| line.strip_prefix("bootout ")?.rsplit('/').next()).collect();
+    assert_eq!(out.len(), 2, "{calls}");
+    assert!(out.iter().all(|label| calls.contains(&format!("job-{label}.plist"))), "{calls}");
 }

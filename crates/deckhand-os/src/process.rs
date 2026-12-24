@@ -39,6 +39,11 @@ pub fn fork<T: Send>(state: T, child: fn(T) -> !) -> io::Result<Pid> {
 /// Every signal does what it does by default, and none is held back. For a child on its way to become a program: what
 /// is ignored stays so through an exec, and a shell that ignores `SIGPIPE` isn't one.
 pub fn reset_signals() {
+    reset_signals_but(None);
+}
+
+/// The same, but `held` is held back, if it was already or not: what comes of it waits for [`let_through`].
+pub fn reset_signals_but(held: Option<i32>) {
     // `NSIG` isn't in libc for both; numbers that are no signal are refused, and so are the two that can't be caught
     for signal in 1..=64 {
         // SAFETY: the default needs no code of ours.
@@ -46,9 +51,28 @@ pub fn reset_signals() {
     }
     // SAFETY: a sigset_t of zeros is a valid value, and `sigemptyset` then sets it.
     unsafe {
-        let mut none: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut none);
-        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+        let mut back: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut back);
+        held.map(|signal| libc::sigaddset(&mut back, signal));
+        libc::sigprocmask(libc::SIG_SETMASK, &back, std::ptr::null_mut());
+    }
+}
+
+/// What comes of a signal from now on waits for [`let_through`], also if this process becomes another program meanwhile.
+pub fn hold_back(signal: i32) {
+    change_mask(libc::SIG_BLOCK, signal);
+}
+pub fn let_through(signal: i32) {
+    change_mask(libc::SIG_UNBLOCK, signal);
+}
+
+fn change_mask(how: i32, signal: i32) {
+    // SAFETY: a sigset_t of zeros is a valid value, `sigemptyset` then sets it, and a number that is no signal isn't added.
+    unsafe {
+        let mut one: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut one);
+        libc::sigaddset(&mut one, signal);
+        libc::sigprocmask(how, &one, std::ptr::null_mut());
     }
 }
 

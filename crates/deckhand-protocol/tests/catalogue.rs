@@ -257,7 +257,12 @@ fn numbers_are_said() {
         let budget = if let Named::Command(command) = named { entry(command).budget } else { 0 };
         for arg in named.args() {
             let (Need::May(says) | Need::OneOf(says) | Need::Usually(says)) = arg.need else { continue };
-            assert!(!says.contains("as many as") && (!says.contains("one answer") || says.contains(&format!("{} KB", budget >> 10))), "{}: `{}`: {says}", named.words(), arg.name);
+            assert!(
+                !["as many as", "usual"].iter().any(|vague| says.contains(vague)) && (!says.contains("one answer") || says.contains(&format!("{} KB", budget >> 10))),
+                "{}: `{}`: {says}",
+                named.words(),
+                arg.name
+            );
             if arg.name == "limit" {
                 lists.insert(named.words(), says);
             }

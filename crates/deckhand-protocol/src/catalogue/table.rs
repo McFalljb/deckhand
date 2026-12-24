@@ -173,7 +173,7 @@ pub(super) const fn own(own: Own) -> Entry {
             on("live", "with what Deckhand shows now, as far as you may see it. Not together with `panel`", "nothing of the user's is in it"),
             may("theme", Text, "in this theme", "in the one that the user chose"),
             may("mode", Word(&["dark", "light"]), "`dark` or `light`", "as the user has it"),
-            may("size", Text, "the window's size in pixels: `1200x800`", "a usual one"),
+            may("size", Text, "the window's size in pixels, like `1200x800`: each side from 320 to 4096", "960x640, or 1440x960 for a `panel`"),
         ] "window.png"),
         Own::Diagnostics => entry!(Reads [
             must("log", Word(&["core", "window", "holder"]), "only this log").may("all of them"),

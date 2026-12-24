@@ -245,7 +245,7 @@ pub fn command(name: CommandName, given: Given, edge: &impl Edge) -> Result<Comm
     for arg in entry.args {
         let value = match (given.remove(arg.name), arg.need) {
             (Some(value), _) => value,
-            (None, Need::Usually(value)) if !said.iter().any(|other| exclude(arg, other)) => Typed::of(&value),
+            (None, Need::Usually(value)) => Typed::of(&value),
             (None, _) => continue,
         };
         let Some(value) = value_of(arg, &value, in_session, edge)? else { continue };
@@ -316,10 +316,6 @@ fn put(fields: &mut BTreeMap<String, Part>, arg: &Arg, value: Part) -> Result<()
         }
         return Ok(());
     }
-    // (without an item it would be lost)
-    if items.is_empty() {
-        return Err(());
-    }
     items.iter_mut().try_for_each(|item| if let Part::Object(item) = item { put_field(item, field, None, value.clone()) } else { Err(()) })
 }
 
@@ -349,7 +345,7 @@ fn value_of(arg: &Arg, value: &Typed, in_session: bool, edge: &impl Edge) -> Res
     // (models write `5` for `"5"`: the text is what they wrote)
     let is_number = value.text().starts_with(|c: char| c == '-' || c.is_ascii_digit());
     let value = if is_number && matches!(arg.takes, Takes::Text | Takes::Long) { value.text().into() } else { value.read().map_err(unread)? };
-    Ok(Some(Part::Value(match (arg.many, arg.takes, value) {
+    let value = match (arg.many, arg.takes, value) {
         (_, Takes::Mark(stands_for), value) => {
             return Ok(truth(arg, &value)?.then(|| Part::Value(serde_json::from_str(stands_for).expect("checked by `gen::catalogue`"))));
         }
@@ -358,7 +354,11 @@ fn value_of(arg: &Arg, value: &Typed, in_session: bool, edge: &impl Edge) -> Res
         (Many::Again | Many::Commas, _, value) => vec![one(value)?].into(),
         (Many::Rest, _, Value::Array(values)) => values.iter().map(|value| plain(arg, value)).collect::<Result<Vec<_>, _>>()?.join(" ").into(),
         (Many::Rest | Many::One, _, value) => one(value)?,
-    })))
+    };
+    if matches!(arg.need, Need::Must | Need::OneOf(_)) && value.as_array().is_some_and(Vec::is_empty) {
+        return Err(bad(format!("`{}` is an empty list. Say at least one: {}.", arg.name, arg.about)));
+    }
+    Ok(Some(Part::Value(value)))
 }
 
 fn one_value(arg: &Arg, value: Value, in_session: bool, edge: &impl Edge) -> Result<Value, Refusal> {

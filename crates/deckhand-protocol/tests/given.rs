@@ -136,6 +136,11 @@ fn a_mistake_is_named() {
     }
     assert!(why(typed("library tool-activate skill:review --default")).contains("`set`"));
     assert!(why(typed("skill scope deploy")).starts_with("Say one of these: "));
+    // Nothing that was said is lost for want of an item to be in.
+    let nowhere = why(called(CommandName::LibraryToolActivate, json!({ "tool": [], "set": "on", "default": true })));
+    assert!(nowhere.starts_with("`tool` is an empty list. Say at least one: "), "{nowhere}");
+    // (what can be left out can be empty, too, as many models write it)
+    assert_eq!(sent(called(CommandName::AskUser, json!({ "question": "Which port?", "options": [] })))["question"], "Which port?");
     // Of a choice, one has to be there. It names them all.
     let none = why(typed("browser wait tab_7"));
     assert!(none.starts_with("Say one of these: ") && none.contains("`selector`"), "{none}");

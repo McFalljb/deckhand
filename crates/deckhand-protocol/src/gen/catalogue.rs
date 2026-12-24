@@ -162,6 +162,7 @@ pub fn problems() -> Vec<String> {
         .collect();
     let args: Vec<_> = Named::all().map(|named| (named.words(), named.args())).chain(Profile::all().flat_map(Profile::tools).map(|tool| (tool.name(), tool.args()))).collect();
     found.extend(of_names(&args));
+    found.extend(of_words(Named::all().map(Named::words).collect()));
     found.extend(of_groups());
     found.extend(Profile::all().flat_map(|profile| of_tools(&format!("{profile:?}"), &profile.tools())));
     found.sort();
@@ -337,11 +338,15 @@ fn of_names(all: &[(String, &[Arg])]) -> Vec<String> {
             found.push(format!("`{alias}` can't stand for `{name}`: the one is an argument itself, or the other isn't one"));
         }
     }
-    // Sorted, whatever begins with another one's words comes right after it.
-    let mut words: Vec<_> = Named::all().map(|named| named.words() + " ").collect();
-    words.sort();
-    found.extend(words.windows(2).filter(|two| two[1].starts_with(&two[0])).map(|two| format!("{}: another command has or begins with these words", two[0].trim_end())));
     found
+}
+
+/// No command's words begin another's, so whoever types them can mean only one.
+fn of_words(mut words: Vec<String>) -> Vec<String> {
+    // Sorted, whatever begins with another one's words comes right after it.
+    words.iter_mut().for_each(|words| words.push(' '));
+    words.sort();
+    words.windows(2).filter(|two| two[1].starts_with(&two[0])).map(|two| format!("{}: another command has or begins with these words", two[0].trim_end())).collect()
 }
 
 /// Every command is in a group, and every group has one.
@@ -443,4 +448,17 @@ fn of_arg(arg: &Arg, words: Vec<String>) -> Value {
     }
     one["description"] = about(arg).into();
     one
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_commands_words_begin_anothers() {
+        let of = |words: &[&str]| of_words(words.iter().map(|words| words.to_string()).collect()).len();
+        assert_eq!(of(&["agent start", "agent-list", "agent", "agents"]), 1);
+        assert_eq!(of(&["agent start", "agent start"]), 1);
+        assert_eq!(of(&["agent start", "agent start-over", "agents"]), 0);
+    }
 }

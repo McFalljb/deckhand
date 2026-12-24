@@ -1,15 +1,19 @@
-//! A log: lines at the end of a file of ours. One that is too long becomes an old one, `<name>.1`, and the oldest goes.
+//! A log: lines at the end of a file of ours. One that is too long becomes an old one, `<name>.1`, and the oldest goes. Several
+//! processes can write in the same one.
 //!
 //! Whoever is killed can leave a last line without its end, and a full disk can too. The next line begins a new one, so that
 //! only the broken one is lost to whoever reads the file.
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use rustix::fs::{FlockOperation, flock};
+use rustix::io::Errno;
 
 use crate::places;
 
@@ -65,17 +69,26 @@ impl Log {
 
     /// Also if somebody else moved it or took it away.
     fn make_room(&mut self) {
-        let Some(ours) = self.file.as_ref().and_then(|file| file.metadata().ok()) else { return self.open() };
-        let is_there = self.path.symlink_metadata().is_ok_and(|it| (it.dev(), it.ino()) == (ours.dev(), ours.ino()));
-        if is_there && ours.len() < self.most {
+        let Some(file) = self.file.as_ref().filter(|file| self.is_at_its_place(file)) else { return self.open() };
+        if file.metadata().is_ok_and(|ours| ours.len() < self.most) {
             return;
         }
-        if is_there {
+        // Several processes can find that at once. One of them moves it, and only if nobody has done it since that look
+        if flock(file, FlockOperation::NonBlockingLockExclusive) == Err(Errno::WOULDBLOCK) {
+            return; // (this line is one of the last in it)
+        }
+        if self.is_at_its_place(file) {
             for n in (1..=self.old).rev() {
                 let _ = std::fs::rename(old(&self.path, n - 1), old(&self.path, n));
             }
         }
+        // (those that this process has started have the file, too, and would keep the lock)
+        let _ = flock(file, FlockOperation::Unlock);
         self.open();
+    }
+    fn is_at_its_place(&self, file: &File) -> bool {
+        let which = |it: Metadata| (it.dev(), it.ino());
+        self.path.symlink_metadata().is_ok_and(|there| file.metadata().is_ok_and(|ours| which(there) == which(ours)))
     }
 }
 
@@ -159,5 +172,23 @@ mod tests {
         // somebody else took it away
         std::fs::remove_file(&path).unwrap();
         assert!(log.add(b"another") && read(0) == "another\n" && read(1).lines().count() == 13);
+    }
+
+    /// Only one of them moves it. So nobody puts a file that was just begun over the one that was just put aside.
+    #[test]
+    fn several_that_find_it_too_long_make_one_old_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.log");
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let mut log = Log::new(path.clone(), 100, 200);
+                scope.spawn(move || (0..500).for_each(|n| assert!(log.add(format!("{writer} {n:05}").as_bytes()))));
+            }
+        });
+        let read = |n| std::fs::read_to_string(old(&path, n)).ok();
+        let all: Vec<_> = (0..=200).map_while(read).collect();
+        assert_eq!(all.concat().lines().collect::<std::collections::BTreeSet<_>>().len(), 2000, "no line is lost");
+        // (one gets longer while somebody is at it)
+        assert!(all.len() > 5 && all[1..].iter().all(|old| old.len() >= 100), "{:?}", all.iter().map(String::len).collect::<Vec<_>>());
     }
 }

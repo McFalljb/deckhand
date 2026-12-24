@@ -6,7 +6,7 @@ use crate::{
     agent::AgentRow,
     error::Refusal,
     frame::Grid,
-    id::{AskId, ConversationId, DeviceId, DocId, DockId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, TabId},
+    id::{AskId, ConversationId, DeviceId, DocId, DockId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, StoreEpoch, TabId},
     json::Json,
     macros::{args, choice, union, wire},
     number::Count,
@@ -226,7 +226,7 @@ choice! {
 wire! {
     pub struct NoticeListReply { unread: Count, notices: Vec<crate::view::NoticeRow> ; next: NoticeId }
     pub struct AnsweredRequest { answer: Box<super::Replied> }
-    pub struct RefusedRequest { command: super::CommandName, refusal: Refusal }
+    pub struct RefusedRequest { command: OrNew<super::CommandName>, refusal: Refusal }
     pub struct NoAnswer {}
 }
 union! {
@@ -242,6 +242,12 @@ union! {
         NotRun(NoAnswer) = "not_run",
         /// It may have been done: the core stopped at the wrong moment, or it is too long ago.
         Unknown(NoAnswer) = "unknown",
+    }
+}
+impl RequestOutcomeReply {
+    /// Of a request that a store of epoch `now` has nothing of.
+    pub fn of_missing(request: RequestId, now: StoreEpoch) -> Self {
+        if request.never_ran(now) { Self::NotRun(NoAnswer {}) } else { Self::Unknown(NoAnswer {}) }
     }
 }
 

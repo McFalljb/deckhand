@@ -15,6 +15,7 @@ use crate::{
     id::{HasIds, SeeId},
     json::{BadJson, Fields, Json, Object},
     macros::{by_fields, names, union},
+    version::OrNew,
 };
 
 /// A command's arguments: its name, and what a caller gets back.
@@ -61,23 +62,33 @@ macro_rules! commands {
         #[derive(Debug, Clone, PartialEq)]
         #[cfg_attr(feature = "export", derive(ts_rs::TS), ts(tag = "command", content = "reply"))]
         #[allow(clippy::large_enum_variant, reason = "one at a time")]
-        pub enum Replied { $( #[cfg_attr(feature = "export", ts(rename = $name))] $v($reply) ),* }
+        pub enum Replied {
+            $( #[cfg_attr(feature = "export", ts(rename = $name))] $v($reply), )*
+            /// To a command of a later build: only its name, and so that it was done. Nobody here can tell what
+            /// the rest says, or whose ids are in it.
+            #[cfg_attr(feature = "export", ts(skip))]
+            New(String),
+        }
         impl Replied {
             pub fn new(command: CommandName, reply: &Json) -> Result<Self, BadJson> {
                 match command { $( CommandName::$v => reply.read().map(Self::$v) ),* }
             }
-            fn parts(&self) -> (CommandName, Json) {
-                match self { $( Self::$v(reply) => (CommandName::$v, Json::of(reply)) ),* }
+            fn parts(&self) -> (&str, Option<Json>) {
+                match self {
+                    $( Self::$v(reply) => ($name, Some(Json::of(reply))), )*
+                    Self::New(name) => (name, None),
+                }
             }
         }
         impl HasIds for Replied {
             fn each_id(&mut self, see: SeeId<'_>) {
-                match self { $( Self::$v(reply) => reply.each_id(see) ),* }
+                match self { $( Self::$v(reply) => reply.each_id(see), )* Self::New(_) => {} }
             }
         }
         #[cfg(test)]
         impl crate::sample::Sample for Replied {
             fn sample(from: &mut crate::sample::Source) -> Self {
+                if from.byte() > 250 { return Self::New("later.thing".into()) }
                 match CommandName::sample(from) { $( CommandName::$v => Self::$v(crate::sample::Sample::sample(from)) ),* }
             }
         }
@@ -101,12 +112,15 @@ macro_rules! commands {
 
 impl Object for Replied {
     fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
-        Self::new(fields.needed("command")?, &fields.needed("reply")?).map_err(serde::de::Error::custom)
+        match fields.needed("command")? {
+            OrNew::Known(command) => Self::new(command, &fields.needed("reply")?).map_err(serde::de::Error::custom),
+            OrNew::New(name) => Ok(Self::New(name)),
+        }
     }
     fn put_fields<M: serde::ser::SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
         let (command, reply) = self.parts();
-        to.serialize_entry("command", &command)?;
-        to.serialize_entry("reply", &reply)
+        to.serialize_entry("command", command)?;
+        reply.iter().try_for_each(|reply| to.serialize_entry("reply", reply))
     }
 }
 by_fields!(Replied);
@@ -133,7 +147,8 @@ impl schemars::JsonSchema for Replied {
         }
         let mut kinds = Kinds(types, vec![]);
         each_command(&mut kinds);
-        schemars::json_schema!({ "oneOf": kinds.1 })
+        kinds.1.push(serde_json::json!({ "type": "object", "properties": { "command": { "type": "string", "not": kinds.0.subschema_for::<CommandName>() } }, "required": ["command"] }));
+        schemars::json_schema!({ "anyOf": kinds.1 })
     }
 }
 

@@ -32759,7 +32759,7 @@
       "type": "object"
     },
     "Refusal": {
-      "description": "A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift\ncan't be made without naming it, and no other can name one. Whoever reads one always gets the code and the\nsentence: a setting or a detail of a later build is left out.",
+      "description": "A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift\ncan't be made without naming it, and no other can name one. Whoever reads one always gets the code and the\nsentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail\nis cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.",
       "properties": {
         "code": {
           "$ref": "#/$defs/ErrorCode"
@@ -32813,7 +32813,7 @@
     "RefusedRequest": {
       "properties": {
         "command": {
-          "$ref": "#/$defs/CommandName"
+          "$ref": "#/$defs/OrNew"
         },
         "refusal": {
           "$ref": "#/$defs/Refusal"
@@ -32887,7 +32887,7 @@
       "type": "string"
     },
     "Replied": {
-      "oneOf": [
+      "anyOf": [
         {
           "properties": {
             "command": {
@@ -38471,6 +38471,20 @@
             "reply"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "not": {
+                "$ref": "#/$defs/CommandName"
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -38532,7 +38546,7 @@
       "type": "object"
     },
     "RequestId": {
-      "pattern": "^req_[0-9a-f]{16}_[1-9][0-9]{0,18}$",
+      "pattern": "^req_[0-9a-f]{16}_[0-9a-f]{16}_[1-9][0-9]{0,18}$",
       "type": "string"
     },
     "RequestOutcome": {
@@ -38655,7 +38669,7 @@
     },
     "Resume": {
       "additionalProperties": false,
-      "description": "A link that was lost, taken up again. `run`: the client's part of its request ids. `received`: the\nserial of the last answer it has.",
+      "description": "A link that was lost, taken up again. `run`: the client's own part of its request ids. `received`: the\nserial of the last answer it has.",
       "properties": {
         "received": {
           "$ref": "#/$defs/Count"
@@ -40753,6 +40767,7 @@
           "type": "boolean"
         },
         "settings": {
+          "description": "A list of what a later build has more kinds of, like the settings: one that can't be read is left out.",
           "items": {
             "$ref": "#/$defs/Setting"
           },
@@ -42292,6 +42307,10 @@
         "by"
       ],
       "type": "object"
+    },
+    "StoreEpoch": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
     },
     "StoreReply": {
       "properties": {
@@ -46047,7 +46066,7 @@
       "type": "object"
     },
     "Welcome": {
-      "description": "The core knows who this is. `answers_from`: a resumed link gets again what came after that serial.",
+      "description": "The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a\nresumed link gets again what came after that serial.",
       "properties": {
         "answers_from": {
           "anyOf": [
@@ -46076,11 +46095,15 @@
           "maximum": 65535,
           "minimum": 0,
           "type": "integer"
+        },
+        "store_epoch": {
+          "$ref": "#/$defs/StoreEpoch"
         }
       },
       "required": [
         "protocol",
         "core",
+        "store_epoch",
         "caller",
         "commands"
       ],

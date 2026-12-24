@@ -6,12 +6,15 @@ use std::{collections::BTreeSet, fmt};
 
 use serde::{
     Deserialize, Serialize,
-    de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Unexpected, Visitor},
     ser::{SerializeMap, Serializer},
 };
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 
-use crate::id::{export_as, no_ids};
+use crate::{
+    id::{export_as, no_ids},
+    limits::{ID_BYTES_MAX, REFUSAL_BYTES_MAX},
+};
 
 /// How much of it there may be. Its size in bytes is bounded before it comes here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +105,124 @@ no_ids!(Json);
 
 /// What a reader said is wrong, without a line and a column: they would be of a part nobody sees.
 pub(crate) fn why(error: &serde_json::Error) -> String {
-    let text = error.to_string();
-    text.rsplit_once(" at line ").map_or(text.clone(), |(why, _)| why.into())
+    /// (the error can hold a whole text that somebody sent)
+    struct Beginning(String);
+    impl fmt::Write for Beginning {
+        fn write_str(&mut self, more: &str) -> fmt::Result {
+            self.0.push_str(&more[..more.floor_char_boundary(REFUSAL_BYTES_MAX - self.0.len().min(REFUSAL_BYTES_MAX))]);
+            if self.0.len() < REFUSAL_BYTES_MAX - 3 { Ok(()) } else { Err(fmt::Error) }
+        }
+    }
+    let mut text = Beginning(String::new());
+    let whole = fmt::Write::write_fmt(&mut text, format_args!("{error}")).is_ok();
+    let Beginning(text) = text;
+    text.rsplit_once(" at line ").filter(|_| whole).map_or(text.clone(), |(why, _)| why.into())
+}
+
+/// A field's value as a `T`.
+fn value<T: DeserializeOwned>(raw: &RawValue) -> Result<T, serde_json::Error> {
+    let raw = raw.get();
+    // Where no text belongs, serde would write all of a long one into its error, six bytes for one.
+    if raw.len() > REFUSAL_BYTES_MAX && raw.starts_with('"') {
+        serde_json::from_str::<T>("\"\"").map(drop).or_else(|error| if error.to_string().starts_with("invalid type") { Err(error) } else { Ok(()) })?;
+    }
+    serde_json::from_str(raw)
+}
+
+/// The beginning of a name somebody sent, for a sentence about it.
+pub(crate) fn short(name: &str) -> &str {
+    &name[..name.floor_char_boundary(80)]
+}
+
+/// The word or whole number at each of these places in JSON that `check` took: `["command", "type"]` is the `type`
+/// of the `command`. All else is skipped, and nothing of it kept. A word is cut to more than any id or name can
+/// have, so that a cut one is never taken for another.
+pub(crate) fn words<const N: usize>(bytes: &[u8], places: [&[&str]; N]) -> [Value; N] {
+    let mut found = [const { Value::Null }; N];
+    // (whoever asks has its error already)
+    let _ = Find { places: places.map(Some), found: &mut found }.deserialize(&mut serde_json::Deserializer::from_slice(bytes));
+    found
+}
+
+/// `places`: what is left of the way to each, for those that lead through here.
+struct Find<'a, 'f, const N: usize> {
+    places: [Option<&'a [&'a str]>; N],
+    found: &'f mut [Value; N],
+}
+
+impl<const N: usize> Find<'_, '_, N> {
+    fn is(self, word: impl Into<Value>) {
+        let word = word.into();
+        for (_, found) in self.places.iter().zip(self.found).filter(|(place, _)| **place == Some(&[])) {
+            found.clone_from(&word);
+        }
+    }
+}
+
+impl<'de, const N: usize> DeserializeSeed<'de> for Find<'_, '_, N> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<(), D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de, const N: usize> Visitor<'de> for Find<'_, '_, N> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, number: u64) -> Result<(), E> {
+        self.is(number);
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, word: &str) -> Result<(), E> {
+        self.is(&word[..word.floor_char_boundary(4 * ID_BYTES_MAX)]);
+        Ok(())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, items: A) -> Result<(), A::Error> {
+        IgnoredAny.visit_seq(items).map(drop)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<(), A::Error> {
+        while let Some(places) = fields.next_key_seed(Inside(self.places))? {
+            if places.iter().all(Option::is_none) {
+                fields.next_value::<IgnoredAny>()?;
+            } else {
+                fields.next_value_seed(Find { places, found: &mut *self.found })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A key, as what it leaves of each place.
+struct Inside<'a, const N: usize>([Option<&'a [&'a str]>; N]);
+
+impl<'de, 'a, const N: usize> DeserializeSeed<'de> for Inside<'a, N> {
+    type Value = [Option<&'a [&'a str]>; N];
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Self::Value, D::Error> {
+        from.deserialize_str(self)
+    }
+}
+impl<'a, const N: usize> Visitor<'_> for Inside<'a, N> {
+    type Value = [Option<&'a [&'a str]>; N];
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a key")
+    }
+    fn visit_str<E>(self, key: &str) -> Result<Self::Value, E> {
+        Ok(self.0.map(|place| place?.split_first().filter(|(first, _)| **first == key).map(|(_, rest)| rest)))
+    }
 }
 
 /// A struct on the wire, as its fields. `macros::a_struct!` writes this for each. There are many hundreds, and a
@@ -136,6 +255,9 @@ impl<'de> Deserialize<'de> for Fields {
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("an object")
             }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Fields, E> {
+                Err(E::invalid_type(Unexpected::Other("text"), &self))
+            }
             fn visit_map<A: MapAccess<'de>>(self, mut from: A) -> Result<Fields, A::Error> {
                 let mut fields = vec![];
                 while let Some(field) = from.next_entry()? {
@@ -144,7 +266,8 @@ impl<'de> Deserialize<'de> for Fields {
                 Ok(Fields(fields))
             }
         }
-        from.deserialize_map(Object)
+        // (`deserialize_map` would show the whole of a text in its error)
+        from.deserialize_any(Object)
     }
 }
 
@@ -158,14 +281,14 @@ impl Fields {
         }
     }
     pub(crate) fn needed<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<T, serde_json::Error> {
-        serde_json::from_str(self.take(name)?.ok_or_else(|| Error::missing_field(name))?.get())
+        value(&self.take(name)?.ok_or_else(|| Error::missing_field(name))?)
     }
     pub(crate) fn optional<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
-        self.take(name)?.filter(|value| value.get() != "null").map(|value| serde_json::from_str(value.get())).transpose()
+        self.take(name)?.filter(|raw| raw.get() != "null").map(|raw| value(&raw)).transpose()
     }
     /// Refuses a field that nobody took.
     pub(crate) fn no_others(&self, known: &'static [&'static str]) -> Result<(), serde_json::Error> {
-        self.0.first().map_or(Ok(()), |(name, _)| Err(Error::unknown_field(name, known)))
+        self.0.first().map_or(Ok(()), |(name, _)| Err(Error::unknown_field(short(name), known)))
     }
 }
 
@@ -179,7 +302,7 @@ pub(crate) fn snake_case(names: &[&str]) -> Vec<&'static str> {
 /// One of the words that a type has a list of.
 pub(crate) fn read_word<'de, T, D: Deserializer<'de>>(from: D, find: fn(&str) -> Option<T>, words: &'static [&'static str]) -> Result<T, D::Error> {
     let word = String::deserialize(from)?;
-    find(&word).ok_or_else(|| D::Error::unknown_variant(&word, words))
+    find(&word).ok_or_else(|| D::Error::unknown_variant(short(&word), words))
 }
 
 struct Walk<'k> {
@@ -236,7 +359,7 @@ impl<'de> Visitor<'de> for Walk<'_> {
             *inside.keys = inside.keys.checked_sub(1).ok_or_else(|| Error::custom("too many keys"))?;
             fields.next_value_seed(Walk { depth: inside.depth, keys: &mut *inside.keys })?;
             if let Some(twice) = seen.replace(key) {
-                return Err(Error::custom(format_args!("the key {twice:?} twice in one object")));
+                return Err(Error::custom(format_args!("the key {:?} twice in one object", short(&twice))));
             }
         }
         Ok(())
@@ -247,7 +370,6 @@ impl<'de> Visitor<'de> for Walk<'_> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use serde_json::Value;
 
     const SMALL: JsonLimits = JsonLimits { depth: 3, keys: 4 };
 
@@ -264,6 +386,17 @@ mod tests {
         let read = |text: &str| parse::<crate::message::Ping>(text.as_bytes()).map_err(|error| why(&error));
         assert!(read(r#"{"n":1}"#).is_ok());
         assert_eq!(read(r#"{"n":1,"n":1}"#), Err("duplicate field `n`".into()));
+    }
+
+    #[test]
+    fn a_word_is_found_by_its_place_alone() {
+        let look = |text: &str| words(text.as_bytes(), [&["type"], &["command", "type"], &["n"]]).map(|word| word.to_string());
+        assert_eq!(look(r#"{"x":{"type":"no"},"command":{"a":[{"type":"no"}],"\u0074ype":"tab.close"},"type":"command","n":7}"#), ["\"command\"", "\"tab.close\"", "7"]);
+        for none in ["[]", "7", "{}", r#"["command",{"type":"no"}]"#, r#"{"type":{"type":"no"},"command":"type","n":[7]}"#, r#"{"type":null,"command":[{"type":"no"}],"n":-7}"#] {
+            assert_eq!(look(none), ["null"; 3], "{none}");
+        }
+        let [long] = words(format!("{{\"id\":\"{}\"}}", "ä".repeat(1 << 20)).as_bytes(), [&["id"]]);
+        assert_eq!(long.as_str().unwrap().len(), 4 * ID_BYTES_MAX);
     }
 
     fn refusal(text: impl AsRef<[u8]>) -> String {

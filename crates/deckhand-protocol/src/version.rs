@@ -8,11 +8,12 @@
 //! | New | Whoever doesn't know it |
 //! |---|---|
 //! | a kind of frame | skips the frame |
-//! | a message of the core | skips it: `read_core` says `None` |
+//! | a message of the core | skips it: `FromCore::Skip` |
 //! | an event | the same |
 //! | a view | doesn't ask for it, and leaves out one it is sent |
 //! | a field in what the core sends (`wire!`) | reads the rest |
-//! | a command | the client: `OrNew::New` in a list, and as the name in a question or an event. The core: `unknown_command` |
+//! | a command | the client: `OrNew::New` wherever it is named, and it answers a `call` with it (`FromCore::Answer`). The core: `unknown_command` |
+//! | a setting | leaves it out of the list (`Known`) |
 //! | a field in what a client sends (`args!`) | the core refuses the message and names the field: nothing is left out unseen |
 //! | an error code | `ErrorCode::Unrecognised`, with the sentence |
 //! | a refusal's detail, or a setting that would lift it | reads the code and the sentence without it |
@@ -70,6 +71,48 @@ impl<T: ts_rs::TS + 'static> ts_rs::TS for OrNew<T> {
 impl<T: crate::sample::Sample> crate::sample::Sample for OrNew<T> {
     fn sample(from: &mut crate::sample::Source) -> Self {
         if from.byte() < 200 { Self::Known(T::sample(from)) } else { Self::New("later.thing".into()) }
+    }
+}
+
+/// A list of what a later build has more kinds of, like the settings: one that can't be read is left out.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "export", derive(schemars::JsonSchema), schemars(inline))]
+#[serde(transparent)]
+pub struct Known<T>(pub Vec<T>);
+
+impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Known<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let all = Vec::<crate::json::Json>::deserialize(from)?;
+        Ok(Self(all.iter().filter_map(|one| one.read().ok()).collect()))
+    }
+}
+impl<T: crate::id::HasIds> crate::id::HasIds for Known<T> {
+    fn each_id(&mut self, see: crate::id::SeeId<'_>) {
+        self.0.each_id(see);
+    }
+}
+#[cfg(feature = "export")]
+impl<T: ts_rs::TS + 'static> ts_rs::TS for Known<T> {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(cfg: &ts_rs::Config) -> String {
+        Vec::<T>::name(cfg)
+    }
+    fn inline(cfg: &ts_rs::Config) -> String {
+        Vec::<T>::inline(cfg)
+    }
+    fn visit_dependencies(visitor: &mut impl ts_rs::TypeVisitor) {
+        Self::visit_generics(visitor);
+    }
+    fn visit_generics(visitor: &mut impl ts_rs::TypeVisitor) {
+        visitor.visit::<T>();
+        T::visit_generics(visitor);
+    }
+}
+#[cfg(test)]
+impl<T: crate::sample::Sample> crate::sample::Sample for Known<T> {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        Self(crate::sample::Sample::sample(from))
     }
 }
 
@@ -151,7 +194,7 @@ mod tests {
         error::{ErrorCode, Refusal},
         frame::Frame,
         limits::FRAME_BYTES_MAX,
-        message::{CoreMessage, read_client, read_core},
+        message::{CoreMessage, FromCore, read_client, read_core},
     };
     use proptest::prelude::*;
     use serde_json::{Value, json};
@@ -175,7 +218,13 @@ mod tests {
     /// Every line of the table above, with something made up.
     #[test]
     fn what_may_be_added() {
-        let core = |message: Value| read_core(&serde_json::to_vec(&message).unwrap());
+        let core = |message: Value| {
+            read_core(&serde_json::to_vec(&message).unwrap()).map(|read| match read {
+                FromCore::Message(message) => Some(message),
+                FromCore::Skip => None,
+                FromCore::Answer(answer) => panic!("{answer:?}"),
+            })
+        };
         let client = |message: Value| read_client(&serde_json::to_vec(&message).unwrap()).map_err(|bad| (bad.refusal.code(), bad.refusal.message().to_string()));
         let frame = [&[0, 0, 0, 0, 99, 2, 0, 0, 0][..], b"??"].concat();
         assert!(matches!(Frame::split(&frame, FRAME_BYTES_MAX), Ok(Some((Frame::Unknown { kind: 99, .. }, 11)))));
@@ -193,12 +242,12 @@ mod tests {
         }
 
         let welcome = json!({ "type": "welcome", "protocol": 2, "core": { "machine": "3f9a0c11d2e4b5a6", "name": "desk", "epoch": "1", "os": "linux", "arch": "x86_64", "managed": true },
-            "caller": { "kind": "user_here" }, "commands": ["tab.close", "moon.land"], "weather": 1 });
+            "store_epoch": "0000000000000003", "caller": { "kind": "user_here" }, "commands": ["tab.close", "moon.land"], "weather": 1 });
         let Ok(Some(CoreMessage::Welcome(welcome))) = core(welcome) else { panic!("a command") };
         assert!(welcome.has(CommandName::TabClose) && !welcome.has(CommandName::TabFocus));
         assert_eq!(welcome.commands[1], OrNew::New("moon.land".into()));
         assert!(event(json!({ "event": "command", "command": "moon.land", "by": { "kind": "user_here" }, "ok": true })).unwrap().is_some());
-        let ask = |command: Value| client(json!({ "type": "command", "id": "req_0000000000000001_1", "command": command })).map(drop).unwrap_err();
+        let ask = |command: Value| client(json!({ "type": "command", "id": "req_0000000000000003_0000000000000001_1", "command": command })).map(drop).unwrap_err();
         assert_eq!(ask(json!({ "type": "moon.land" })).0, ErrorCode::UnknownCommand);
         let (code, why) = ask(json!({ "type": "tab.close", "tab": "tab_1", "softly": true }));
         assert!(code == ErrorCode::BadArguments && why.contains("softly"), "a field of a client: {why}");

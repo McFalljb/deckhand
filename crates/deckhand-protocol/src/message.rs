@@ -25,7 +25,7 @@ use crate::{
     error::{ErrorCode, Refusal},
     frame::{Channel, Grid},
     hello::{Refused, Welcome},
-    id::{AgentId, AskId, ConversationId, DocId, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, TabId, no_ids},
+    id::{AgentId, AskId, ConversationId, DocId, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, StoreEpoch, TabId, no_ids},
     json::{self, BadJson, Json},
     limits::{CLIENT_JSON, CORE_JSON},
     macros::{args, choice, names, union, wire},
@@ -384,6 +384,15 @@ pub fn write(message: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(message).expect("a message is JSON")
 }
 
+impl Request {
+    /// Whether it may be started now that a store of epoch `now` has nothing of it. One with an id of another epoch
+    /// may have run before, and the store that knew is gone.
+    pub fn may_start(&self, now: StoreEpoch) -> Result<(), Refusal> {
+        let say = "It was sent before the last restart of that machine, and nobody can tell whether it was done.";
+        if self.id.never_ran(now) { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, say)) }
+    }
+}
+
 /// Why a client's message wasn't taken, and which request to answer, if it says so.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BadMessage {
@@ -391,33 +400,46 @@ pub struct BadMessage {
     pub refusal: Refusal,
 }
 
-/// Reads what a client sent. The link stays usable after a bad one.
+/// Reads what a client sent. The link stays usable after a bad one, which is told as exactly what is wrong as it
+/// lets us. Good or bad, it takes at most `READ_FACTOR_MAX` times its size in memory.
 pub fn read_client(bytes: &[u8]) -> Result<ClientMessage, BadMessage> {
     let bad = |request, code, message: String| BadMessage { request, refusal: Refusal::new(code, message) };
     json::check(bytes, CLIENT_JSON).map_err(|BadJson(why)| bad(None, ErrorCode::BadMessage, format!("This can't be read: {why}.")))?;
     json::parse(bytes).map_err(|why| {
-        // Say what is wrong as exactly as the message lets us.
         let why = json::why(&why);
-        let any: Value = json::parse(bytes).unwrap_or_default();
-        let request = any["id"].as_str().and_then(|id| id.parse().ok());
-        let is_command = matches!(any["type"].as_str(), Some("command" | "agent_command"));
-        match any["command"]["type"].as_str() {
-            Some(name) if is_command => match CommandName::from_name(name) {
+        let [kind, id, command] = json::words(bytes, [&["type"], &["id"], &["command", "type"]]);
+        let request = id.as_str().and_then(|id| id.parse().ok());
+        match command.as_str() {
+            Some(name) if kind == "command" || kind == "agent_command" => match CommandName::from_name(name) {
                 Some(name) => bad(request, ErrorCode::BadArguments, format!("{name}: {why}.")),
-                None => bad(request, ErrorCode::UnknownCommand, format!("There is no command {:?}.", name.chars().take(80).collect::<String>())),
+                None => bad(request, ErrorCode::UnknownCommand, format!("There is no command {:?}.", json::short(name))),
             },
             _ => bad(request, ErrorCode::BadMessage, format!("This isn't a message that a client can send: {why}.")),
         }
     })
 }
 
-/// Reads what the core sent. `None`: a message or an event of a later build, to be skipped.
-pub fn read_core(bytes: &[u8]) -> Result<Option<CoreMessage>, BadJson> {
+/// What a client does with something that the core sent.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "one at a time")]
+pub enum FromCore {
+    Message(CoreMessage),
+    /// A message or an event of a later build.
+    Skip,
+    /// The core asks for something this build can't do. It is sent this, so that it doesn't wait.
+    Answer(Answer),
+}
+
+pub fn read_core(bytes: &[u8]) -> Result<FromCore, BadJson> {
     json::check(bytes, CORE_JSON)?;
-    json::parse(bytes).map(Some).or_else(|why| {
-        let any: Value = json::parse(bytes)?;
+    json::parse(bytes).map(FromCore::Message).or_else(|why| {
+        let why = json::why(&why);
+        let [kind, event, call] = json::words(bytes, [&["type"], &["what", "event"], &["call"]]);
         let new = |name: &Value, known: &[&str]| name.as_str().is_some_and(|name| !known.contains(&name));
-        let new = new(&any["type"], CoreMessage::KINDS) || any["type"] == "event" && new(&any["what"]["event"], Happened::KINDS);
-        if new { Ok(None) } else { Err(BadJson(json::why(&why))) }
+        match call.as_u64().and_then(Count::new) {
+            _ if new(&kind, CoreMessage::KINDS) || kind == "event" && new(&event, Happened::KINDS) => Ok(FromCore::Skip),
+            Some(call) if kind == "call" => Ok(FromCore::Answer(Answer { call, answer: Refusal::new(ErrorCode::ClientOutdated, format!("This client can't do that: {why}.")).into() })),
+            _ => Err(BadJson(why)),
+        }
     })
 }

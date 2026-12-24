@@ -119,6 +119,22 @@ fn unseen(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
+/// At most `max` bytes of a text. Where it was longer, it ends with an ellipsis.
+pub(crate) fn cut(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        text.truncate(text.floor_char_boundary(max - '…'.len_utf8()));
+        text.push('…');
+        text.shrink_to_fit();
+    }
+    text
+}
+impl Text {
+    /// At most `max` bytes of it.
+    pub(crate) fn cut(self, max: usize) -> Self {
+        Self(cut(self.0, max))
+    }
+}
+
 impl Line {
     /// What another program or machine calls something, made to fit: unseen characters go, white space is
     /// one space, and a long one is cut with an ellipsis.

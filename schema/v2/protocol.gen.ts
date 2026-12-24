@@ -2226,14 +2226,15 @@ export type Rect = { x: number, y: number, w: number, h: number, };
 /**
  * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
  * can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
- * sentence: a setting or a detail of a later build is left out.
+ * sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
+ * is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
  */
 export type Refusal = { code: ErrorCode, message: string, lift?: Lift, detail?: Detail, };
 /**
  * Why not. The link closes after it.
  */
 export type Refused = { protocol: Protocol, refusal: Refusal, };
-export type RefusedRequest = { command: CommandName, refusal: Refusal, };
+export type RefusedRequest = { command: (CommandName | (string & {})), refusal: Refusal, };
 export type RejectedReply = { rejected: Array<RejectedRow>, };
 export type RejectedRow = { rejection: RejectionId, target: Line, summary: Line, at: Wall, reason?: Line, };
 export type RejectionId = `rej_${string}` | `rej_${string}@${string}`;
@@ -2269,7 +2270,7 @@ export type RestartPolicy = "always" | "on-failure" | "never";
  */
 export type ResultMessage = { id: RequestId, serial: Count, needs: ViewRev, result: Said, };
 /**
- * A link that was lost, taken up again. `run`: the client's part of its request ids. `received`: the
+ * A link that was lost, taken up again. `run`: the client's own part of its request ids. `received`: the
  * serial of the last answer it has.
  */
 export type Resume = { run: string, received: Count, };
@@ -2510,6 +2511,7 @@ export type StatusRule = { pattern: Line, means: Line, };
 export type StatusView = { version: Line, holder: HolderState, update: UpdateView, not_saved?: Line, shell_env_problem?: Line, };
 export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
 export type Stopped = { by: Caller, };
+export type StoreEpoch = string;
 export type StoreReply = { values: { [key in string]: StoredValue }, };
 /**
  * A value in a plugin's store: any JSON but `null`, which is how one is taken out.
@@ -3036,9 +3038,10 @@ export type WebSetListen = { address: Line, };
  */
 export type WebView = { on: boolean, listening: boolean, address: Line, browsers: Array<BrowserRow>, pairing?: Wall, problem?: Line, };
 /**
- * The core knows who this is. `answers_from`: a resumed link gets again what came after that serial.
+ * The core knows who this is. `store_epoch`: what every request id of this link begins with. `answers_from`: a
+ * resumed link gets again what came after that serial.
  */
-export type Welcome = { protocol: number, core: CoreInfo, caller: Caller, commands: Array<(CommandName | (string & {}))>, answers_from?: Count, };
+export type Welcome = { protocol: number, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Array<(CommandName | (string & {}))>, answers_from?: Count, };
 /**
  * Deckhand's window on this machine.
  */

@@ -301,27 +301,56 @@ impl FromStr for SandboxId {
     }
 }
 
-/// One request, chosen by the client and never used again: which run of the client, and how many it sent.
-/// After a lost connection the client asks what became of it by this id, and a request that comes twice is
-/// known by it.
+/// Which epoch of a core's store. A new one begins when the store may lack something that was in it: after a reboot,
+/// when it was put back, and when old requests were cleaned out of it. Not the run of the core: `view::ViewRev`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StoreEpoch(pub u64);
+
+impl fmt::Display for StoreEpoch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+impl FromStr for StoreEpoch {
+    type Err = BadId;
+    fn from_str(text: &str) -> Result<Self, BadId> {
+        hex(text).map(|bytes| Self(u64::from_be_bytes(bytes))).ok_or_else(|| BadId(format!("an epoch is 16 digits 0-9 a-f, not {}", quoted(text))))
+    }
+}
+
+/// One request, chosen by the client and never used again: the epoch of the core's store when it was sent
+/// (`Welcome::store_epoch`), which run of the client, and how many it sent. After a lost connection the client asks
+/// what became of it by this id, and a request that comes twice is known by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId {
+    pub epoch: StoreEpoch,
     /// Random, for each run of the client.
     pub client: u64,
     pub seq: u64,
 }
 
+impl RequestId {
+    /// Whether a store of epoch `now` that has nothing of this request can be sure that it never ran. Of another
+    /// epoch it can't: whoever asks is told `unknown` (`RequestOutcomeReply::of_missing`), and the command isn't
+    /// started if it comes again (`Request::may_start`).
+    pub fn never_ran(self, now: StoreEpoch) -> bool {
+        self.epoch == now
+    }
+}
 impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "req_{:016x}_{}", self.client, self.seq)
+        write!(f, "req_{}_{:016x}_{}", self.epoch, self.client, self.seq)
     }
 }
 impl FromStr for RequestId {
     type Err = BadId;
     fn from_str(text: &str) -> Result<Self, BadId> {
-        let parts = text.strip_prefix("req_").and_then(|rest| rest.split_once('_'));
-        let id = parts.and_then(|(client, seq)| Some(Self { client: u64::from_be_bytes(hex(client)?), seq: u64::read(seq)? }));
-        id.ok_or_else(|| BadId(format!("{} isn't a request: that is req_, 16 digits 0-9 a-f, _ and a number", quoted(text))))
+        let read = || {
+            let (epoch, rest) = text.strip_prefix("req_")?.split_once('_')?;
+            let (client, seq) = rest.split_once('_')?;
+            Some(Self { epoch: epoch.parse().ok()?, client: u64::from_be_bytes(hex(client)?), seq: u64::read(seq)? })
+        };
+        read().ok_or_else(|| BadId(format!("{} isn't a request: that is req_, the store's epoch, _, 16 digits 0-9 a-f, _ and a number", quoted(text))))
     }
 }
 
@@ -431,7 +460,8 @@ pub(crate) use {as_text, export_as, export_text, no_ids};
 
 as_text!(MachineId, "^[0-9a-f]{16}$");
 as_text!(SandboxId, "^box_[1-9][0-9]{0,18}$");
-as_text!(RequestId, "^req_[0-9a-f]{16}_[1-9][0-9]{0,18}$");
+as_text!(StoreEpoch, "^[0-9a-f]{16}$");
+as_text!(RequestId, "^req_[0-9a-f]{16}_[0-9a-f]{16}_[1-9][0-9]{0,18}$");
 
 /// A value names things on two machines, or on a third one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,14 +620,14 @@ mod tests {
 
     proptest! {
         #[test]
-        fn ids_come_back_as_they_were(n in 1u64..1_000_000_000_000_000_000, machine in any::<Option<[u8; 8]>>(), name in "[A-Za-z0-9][A-Za-z0-9._:/-]{0,40}", client in any::<u64>()) {
+        fn ids_come_back_as_they_were(n in 1u64..1_000_000_000_000_000_000, machine in any::<Option<[u8; 8]>>(), name in "[A-Za-z0-9][A-Za-z0-9._:/-]{0,40}", client in any::<u64>(), epoch in any::<u64>()) {
             let tab = TabId { machine: machine.map(MachineId), ..TabId::here(n) };
             prop_assert_eq!(tab.to_string().parse(), Ok(tab));
             if let Ok(chat) = ConversationId::named(&name) {
                 let chat = ConversationId { machine: machine.map(MachineId), ..chat };
                 prop_assert_eq!(chat.to_string().parse(), Ok(chat));
             }
-            let request = RequestId { client, seq: n };
+            let request = RequestId { epoch: StoreEpoch(epoch), client, seq: n };
             prop_assert_eq!(request.to_string().parse(), Ok(request));
         }
     }

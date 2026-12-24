@@ -23,6 +23,9 @@ pub const CLIENT_JSON: JsonLimits = JsonLimits { depth: 64, keys: 65_536 };
 /// What the core sends: a view of everything can hold many rows. `read_core`, `Replica::large`.
 pub const CORE_JSON: JsonLimits = JsonLimits { depth: 64, keys: 2_000_000 };
 
+/// The most memory that reading a client's message takes, for each byte of it. `read_client`.
+pub const READ_FACTOR_MAX: usize = 5;
+
 /// A name, title or label: one line. Longer ones are refused. `text::Line`.
 pub const LINE_CHARS_MAX: usize = 512;
 /// A prompt or a message in one command. Longer ones are refused. `text::Text`.
@@ -31,6 +34,11 @@ pub const TEXT_BYTES_MAX: usize = 8 << 20;
 pub const PATH_BYTES_MAX: usize = 4096;
 /// The part of an id a harness, a plugin or a person chose. `id::Name`.
 pub const ID_BYTES_MAX: usize = 128;
+
+/// The sentence of a refusal, and each text or value in its detail. Longer ones are cut, whoever made them, so that
+/// every request can be refused in one frame. `Refusal`.
+pub const REFUSAL_BYTES_MAX: usize = 4 << 10;
+pub const REFUSAL_DETAIL_BYTES_MAX: usize = 64 << 10;
 
 /// Changes in one `doc.edit`, and the text they put in. A larger edit is refused and sent as several.
 /// `DocEdit::check`.

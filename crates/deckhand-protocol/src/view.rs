@@ -31,7 +31,7 @@ use crate::{
     stream::Streamed,
     table::{OutOfStep, Part, Place, Table, whole},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
-    version::OrNew,
+    version::{Known, OrNew},
 };
 
 /// Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
@@ -527,7 +527,7 @@ wire! {
     pub struct UsageLimit { name: Line, used: LimitUse }
     pub struct UsageSum { tokens: Count, turns: Count, usd: f64 }
 
-    pub struct SettingsView { settings: Vec<Setting>, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool ; job_pi: FileArg }
+    pub struct SettingsView { settings: Known<Setting>, policy: PolicyView, accounts: Vec<AccountRow>, web: WebView, reachable: bool, machines_on: bool, memory_on: bool, memory_days: u32, plugins_on: bool ; job_pi: FileArg }
     /// `name`: what to call `set.everywhere`.
     pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
     /// What it comes to in a project that chose otherwise.
@@ -603,7 +603,7 @@ mod tests {
         frame::Channel,
         json::Json,
         limits::{FRAME_BYTES_MAX, VIEWS_BYTES_MAX},
-        message::{CoreMessage, read_core, write},
+        message::{CoreMessage, FromCore, read_core, write},
         sample::{Sample, Source},
         stream::{Incoming, pieces},
     };
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(layout.check(), Ok(()));
         let views = Views { panes: Some(Table([(SessionId::here(1), layout.clone())].into())), ..Views::default() };
         let sent = CoreMessage::ViewFull(ViewFull { at: rev(1, 1), views });
-        assert_eq!(read_core(&write(&sent)), Ok(Some(sent)));
+        assert_eq!(read_core(&write(&sent)), Ok(FromCore::Message(sent)));
 
         let wrong = |change: &dyn Fn(&mut PaneLayout)| {
             let mut layout = layout.clone();
@@ -723,7 +723,7 @@ mod tests {
         assert!(bytes.len() > FRAME_BYTES_MAX as usize, "{}", bytes.len());
         let large = ViewLarge { at: rev(2, 5), views: Streamed::new(Channel::MIN, &bytes) };
         let sent = CoreMessage::ViewLarge(large.clone());
-        assert_eq!(read_core(&write(&sent)), Ok(Some(sent)));
+        assert_eq!(read_core(&write(&sent)), Ok(FromCore::Message(sent)));
         let (mut client, mut incoming) = (Replica::default(), Incoming::new(large.views, VIEWS_BYTES_MAX).unwrap());
         for (offset, piece) in pieces(&bytes) {
             assert!(!client.covers(large.at));

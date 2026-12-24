@@ -3,14 +3,17 @@
 
 use std::fmt;
 
+use serde::ser::SerializeMap;
+
 use crate::{
     command::CommandName::{self, *},
     id::{HasIds, MailId, ProjectId, SeeId},
-    json::Json,
-    macros::{choice, names, union, wire},
+    json::{Fields, Json, Object},
+    limits::{REFUSAL_BYTES_MAX, REFUSAL_DETAIL_BYTES_MAX},
+    macros::{by_fields, choice, names, union, wire},
     number::Count,
     policy::Lift,
-    text::{HarnessId, Line, Text, Wall},
+    text::{HarnessId, Line, Text, Wall, cut},
 };
 
 choice! {
@@ -278,34 +281,46 @@ union! {
 
 /// A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
 /// can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
-/// sentence: a setting or a detail of a later build is left out.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
+/// is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema), ts(optional_fields))]
-#[serde(from = "AnyRefusal")]
 pub struct Refusal {
     code: ErrorCode,
     message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export", serde(skip_serializing_if = "Option::is_none"))]
     lift: Option<Box<Lift>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export", serde(skip_serializing_if = "Option::is_none"))]
     detail: Option<Box<Detail>>,
 }
 
-#[derive(serde::Deserialize)]
-#[cfg_attr(feature = "export", derive(schemars::JsonSchema), schemars(rename = "Refusal"))]
-struct AnyRefusal {
-    code: ErrorCode,
-    message: String,
-    #[cfg_attr(feature = "export", schemars(with = "Option<Lift>"))]
-    lift: Option<Json>,
-    #[cfg_attr(feature = "export", schemars(with = "Option<Detail>"))]
-    detail: Option<Json>,
+impl Object for Refusal {
+    fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
+        let code: ErrorCode = fields.needed("code")?;
+        let message = cut(fields.needed("message")?, REFUSAL_BYTES_MAX);
+        let lift = fields.optional::<Json>("lift")?.filter(|_| code.liftable()).and_then(|lift| lift.read().ok());
+        let detail = fields.optional::<Json>("detail")?.and_then(|detail| detail.read().ok());
+        Ok(Self { code, message, lift, detail: detail.map(|detail: Detail| Box::new(detail.cut())) })
+    }
+    fn put_fields<M: SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
+        to.serialize_entry("code", &self.code)?;
+        to.serialize_entry("message", &self.message)?;
+        self.lift.iter().try_for_each(|lift| to.serialize_entry("lift", lift))?;
+        self.detail.iter().try_for_each(|detail| to.serialize_entry("detail", detail))
+    }
 }
+by_fields!(Refusal);
 
-impl From<AnyRefusal> for Refusal {
-    fn from(AnyRefusal { code, message, lift, detail }: AnyRefusal) -> Self {
-        let lift = lift.filter(|_| code.liftable()).and_then(|lift| lift.read().ok());
-        Self { code, message, lift, detail: detail.and_then(|detail| detail.read().ok()) }
+impl Detail {
+    fn cut(self) -> Self {
+        const MAX: usize = REFUSAL_DETAIL_BYTES_MAX;
+        match self {
+            Self::Present(PresentDetail { text }) => Self::Present(PresentDetail { text: text.cut(MAX) }),
+            Self::Answered(AnsweredDetail { mail, text }) => Self::Answered(AnsweredDetail { mail, text: text.cut(MAX) }),
+            // (its beginning isn't JSON any more, so it becomes a text, in which each " and \\ takes two bytes)
+            Self::App(AppErrorDetail { data }) if data.text().len() > MAX => Self::App(AppErrorDetail { data: Json::of(&cut(data.text().into(), MAX / 2 - 1)) }),
+            Self::App(_) | Self::Quota(_) | Self::Room(_) | Self::Choice(_) => self,
+        }
     }
 }
 
@@ -314,13 +329,13 @@ impl Refusal {
     /// If a setting can lift this code: say which, with `liftable`.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         assert!(!code.liftable(), "{code} has to name its setting");
-        Self { code, message: message.into(), lift: None, detail: None }
+        Self { code, message: cut(message.into(), REFUSAL_BYTES_MAX), lift: None, detail: None }
     }
     pub fn liftable(code: Liftable, message: impl Into<String>, lift: Lift) -> Self {
-        Self { code: code.into(), message: message.into(), lift: Some(Box::new(lift)), detail: None }
+        Self { code: code.into(), message: cut(message.into(), REFUSAL_BYTES_MAX), lift: Some(Box::new(lift)), detail: None }
     }
     pub fn with(self, detail: Detail) -> Self {
-        Self { detail: Some(Box::new(detail)), ..self }
+        Self { detail: Some(Box::new(detail.cut())), ..self }
     }
     pub fn code(&self) -> ErrorCode {
         self.code

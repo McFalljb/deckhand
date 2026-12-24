@@ -197,8 +197,8 @@ enum Step {
     SaysWhatItHas,
     /// What hasn't arrived is lost.
     Leaves,
-    /// And here too, if it still had a link: the core hasn't seen yet that it is gone.
-    ComesBack,
+    /// And here too, if it still had a link: the core hasn't seen yet that it is gone. With or without its welcome.
+    ComesBack(bool),
     /// The core is killed, and the next one finds its store.
     Restarts,
 }
@@ -206,13 +206,13 @@ fn talks() -> impl Strategy<Value = Vec<Step>> {
     let how = prop_oneof![Just(How::Done), Just(How::Refused), Just(How::Later)];
     let step = prop_oneof![
         5 => how.prop_map(Step::Sends),
-        1 => (0..20_usize).prop_map(Step::SendsAgain),
+        4 => (0..20_usize).prop_map(Step::SendsAgain),
         3 => (0..20_usize).prop_map(Step::Finishes),
         1 => Just(Step::Pings),
         5 => (1..6_usize).prop_map(Step::Reads),
         1 => Just(Step::SaysWhatItHas),
-        1 => Just(Step::Leaves),
-        2 => Just(Step::ComesBack),
+        2 => Just(Step::Leaves),
+        3 => prop::bool::weighted(0.8).prop_map(Step::ComesBack),
         1 => Just(Step::Restarts),
     ];
     proptest::collection::vec(step, 1..40)
@@ -358,7 +358,12 @@ impl Talk {
             }
             (Step::Reads(n), _) if self.link.is_some() => (0..n).for_each(|_| self.reads()),
             (Step::Leaves, _) => self.leaves(),
-            (Step::ComesBack, _) => self.comes(),
+            (Step::ComesBack(reads), _) => {
+                self.comes();
+                if reads {
+                    self.reads();
+                }
+            }
             (Step::Restarts, _) => {
                 self.core.restart(true, None);
                 self.core.out();
@@ -424,26 +429,34 @@ impl Talk {
         self.stream = is_new.then(|| (channel, id.to_string()));
     }
 }
+fn holds(steps: impl IntoIterator<Item = Step>) {
+    let mut talk = Talk::new();
+    talk.comes();
+    talk.reads();
+    steps.into_iter().for_each(|step| talk.step(step));
+    talk.leaves();
+    talk.comes();
+    while !talk.on_its_way.is_empty() {
+        talk.reads();
+    }
+    talk.reads();
+    for (id, sent) in talk.sent {
+        assert_eq!((sent.results.0, sent.finished.0), (sent.results.1, sent.finished.1), "{id}");
+        assert!(sent.how == How::Refused || talk.begun.borrow()[&id] == 1, "{id}");
+    }
+}
 proptest! {
     /// Whatever is lost, whenever it comes back, whether or not the core has seen that its link was gone, and also if the core
     /// was started anew. Nothing that changes something is begun twice.
     #[test]
     fn a_client_has_every_answer_once_and_in_its_turn(steps in talks()) {
-        let mut talk = Talk::new();
-        talk.comes();
-        talk.reads();
-        steps.into_iter().for_each(|step| talk.step(step));
-        talk.leaves();
-        talk.comes();
-        while !talk.on_its_way.is_empty() {
-            talk.reads();
-        }
-        talk.reads();
-        for (id, sent) in talk.sent {
-            assert_eq!((sent.results.0, sent.finished.0), (sent.results.1, sent.finished.1), "{id}");
-            assert!(sent.how == How::Refused || talk.begun.borrow()[&id] == 1, "{id}");
-        }
+        holds(steps);
     }
+}
+/// Nobody was there for its stream. So whoever asks once more isn't told of one that never comes.
+#[test]
+fn an_answer_that_names_a_stream_isnt_said_again_without_it() {
+    holds([Step::Sends(How::Later), Step::Leaves, Step::Finishes(0), Step::ComesBack(true), Step::SendsAgain(0)]);
 }
 
 /// Also before what a domain says to whoever comes, in that very turn.

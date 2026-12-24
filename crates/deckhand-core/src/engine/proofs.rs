@@ -69,6 +69,20 @@ fn only_what_acts_waits_for_the_drive() {
     }
 }
 
+/// Also in a step that changes nothing itself, and in work that nobody asked for. (`Desk` looks at every one that leaves.)
+#[test]
+fn what_acts_leaves_only_from_a_store_that_the_drive_has() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "set a 1; look x; act y");
+    desk.works("x");
+    desk.works("y");
+    desk.runs(&mut window, "set a 2");
+    desk.does(|cx| probe::begin(cx, "z", "").unwrap());
+    let trail = desk.there.0.borrow().trail.join(", ");
+    assert!(trail.contains("commit PowerCut, start Acts(\"y\")") && trail.ends_with("commit PowerCut, start Acts(\"z\")"), "{trail}");
+}
+
 #[test]
 fn a_refused_command_has_changed_nothing() {
     let mut desk = Desk::new();
@@ -115,21 +129,24 @@ fn a_step_that_cant_be_stored_is_told_so() {
     assert_eq!((row(&desk, "a"), desk.core.model.probe.live("why")), (None, Some("full")));
 }
 
-/// It is over, and the store will know once it can be written again.
+/// It is said, and the store has it as soon as it can be written again, whether anybody does something or not.
 #[test]
 fn an_answer_that_couldnt_be_stored_is_stored_later() {
-    let mut desk = Desk::new();
-    let mut window = desk.window();
-    let id = desk.runs(&mut window, "act x; set a 1");
-    desk.there.0.borrow_mut().trouble = Some(full());
-    desk.works("x");
-    assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::DiskFull))]);
-    desk.there.0.borrow_mut().trouble = None;
-    desk.runs(&mut window, "set b 1");
-    desk.hears(&mut window);
-    desk.restart(Ends::PowerCut);
-    desk.comes_back(&mut window);
-    assert_eq!(outcome(&mut desk, &mut window, id), "unknown", "the power went before that was on the drive");
+    for (later, ends, end) in [(0, Ends::Killed, "unknown"), (5, Ends::Killed, "refused"), (5, Ends::PowerCut, "unknown")] {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        let id = desk.runs(&mut window, "act x; set a 1");
+        desk.there.0.borrow_mut().trouble = Some(full());
+        desk.works("x");
+        assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::DiskFull))]);
+        assert_eq!(outcome(&mut desk, &mut window, id), "refused");
+        desk.there.0.borrow_mut().trouble = None;
+        desk.later(Duration::from_secs(later));
+        assert_eq!(desk.core.model.engine.not_saved().is_none(), later > 0);
+        desk.restart(ends);
+        desk.comes_back(&mut window);
+        assert_eq!(outcome(&mut desk, &mut window, id), end);
+    }
 }
 
 #[test]
@@ -178,6 +195,26 @@ fn the_user_is_asked_before_something_is_lost() {
     assert!(window.views.views().confirmations.as_ref().unwrap().0.is_empty());
     desk.asks(&mut window, ConfirmAccept { ask, token });
     assert_eq!(desk.answer(&mut window), Refused(ErrorCode::AlreadyAnswered));
+}
+
+/// Also when it was about a part. Whoever sends it again hears the same, and the user isn't asked twice.
+#[test]
+fn a_no_is_recorded() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let mut agent = desk.agent(1, Level::Free);
+    for script in ["set a 1", "of whole; do (set a 1)"] {
+        desk.does(|cx| cx.model.probe.set("lost", "npm"));
+        let id = desk.runs(&mut agent, script);
+        let ask = *desk.core.model.engine.asks.iter().next().unwrap().0;
+        desk.asks(&mut window, ConfirmCancel { ask });
+        desk.restart(Ends::Killed);
+        desk.does(|cx| cx.model.probe.unset("lost"));
+        [&mut window, &mut agent].map(|client| desk.comes_back(client));
+        assert_eq!(outcome(&mut desk, &mut agent, id), "refused", "{script}");
+        desk.says(&agent, &ClientMessage::Command(Request { id, command: a_script(script) }));
+        assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (Refused(ErrorCode::Declined), None));
+    }
 }
 
 #[test]
@@ -379,6 +416,33 @@ fn after_a_kill_every_request_has_one_true_end() {
     assert_eq!(row(&desk, "a").as_deref(), Some("3"));
 }
 
+/// Whoever does its parts, and however far one was: the request has done what they did.
+#[test]
+fn a_request_has_one_record_with_its_parts() {
+    for script in ["do (act x)", "do (set b 1; look x)", "do (save /w/a.md text; look x)", "do (look y; act x)"] {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        let id = desk.runs(&mut window, script);
+        if script.contains('y') {
+            desk.works("y");
+        }
+        desk.restart(Ends::Killed);
+        desk.comes_back(&mut window);
+        assert_eq!(outcome(&mut desk, &mut window, id), "unknown", "{script}");
+        desk.says(&window, &ClientMessage::Command(Request { id, command: a_script(script) }));
+        assert_eq!(desk.answer(&mut window), Refused(ErrorCode::Interrupted), "{script}: it isn't done again");
+    }
+    // Its parts don't end it, and a stored command can't name itself.
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let id = desk.runs(&mut window, "do (set b 1); look x");
+    assert_eq!((outcome(&mut desk, &mut window, id), row(&desk, "b").as_deref()), ("running", Some("1")));
+    desk.works("x");
+    assert_eq!(outcome(&mut desk, &mut window, id), "done");
+    desk.runs(&mut window, "do (do again)");
+    assert_eq!(desk.heard(&mut window).pop(), Some(finished(Refused(ErrorCode::WrongKind))));
+}
+
 /// The commits since the last one that was on the drive are gone, and the store says so of nobody's request.
 #[test]
 fn after_a_power_cut_nobody_is_told_that_nothing_ran() {
@@ -402,6 +466,11 @@ fn a_request_that_comes_twice_is_done_once() {
     let again = |desk: &mut Desk, window: &Someone, script: &str| desk.says(window, &ClientMessage::Command(Request { id: first, command: a_script(script) }));
     again(&mut desk, &window, "set a 1; bell x");
     assert_eq!((desk.heard(&mut window), unread(&window)), (vec![Done, Done], 1));
+    // One that waits has had its first answer: it comes again with the next link, and not because somebody asks twice.
+    let waits = desk.runs(&mut window, "look x");
+    desk.says(&window, &ClientMessage::Command(Request { id: waits, command: a_script("look x") }));
+    desk.works("x");
+    assert_eq!(desk.heard(&mut window), [Pending, finished(Done)]);
     // also when the core has ended meanwhile, or was told that the answer arrived
     desk.restart(Ends::Killed);
     desk.comes_back(&mut window);

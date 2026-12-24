@@ -22,7 +22,6 @@ use deckhand_protocol::{
 
 use super::{
     Core, Cx, Own, Ran,
-    command::Told,
     cx::Ready,
     io::{LinkId, Peer},
     requests::new_epoch,
@@ -149,11 +148,10 @@ impl Core {
             self.refuse_link(link, Refusal::new(ErrorCode::TooManyLinks, "Too many clients are connected to Deckhand."));
             return Ok(());
         }
-        self.unit(None, None, |cx| {
+        self.news(None, |cx| {
             let until = cx.now().mono.after(HELLO_WAIT);
             let epoch = cx.model.engine.epoch();
             cx.model.engine.links.insert(link, Link::new(peer, epoch, until));
-            Ok(Told::Later)
         })
     }
     fn refuse_link(&mut self, link: LinkId, refusal: Refusal) {
@@ -171,12 +169,9 @@ impl Core {
         };
         let mut refused = None;
         let back = self.back(&hello);
-        self.unit(None, None, |cx| {
-            match accept(cx, link, &hello, back.as_ref()) {
-                Ok(()) => cx.tell(News::Came(link)),
-                Err(refusal) => refused = Some(refusal),
-            }
-            Ok(Told::Later)
+        self.news(None, |cx| match accept(cx, link, &hello, back.as_ref()) {
+            Ok(()) => cx.tell(News::Came(link)),
+            Err(refusal) => refused = Some(refusal),
         })?;
         if let Some(refusal) = refused {
             self.refuse_link(link, refusal);
@@ -263,12 +258,11 @@ impl Core {
         if let Some(client) = went.and_then(|client| self.clients.0.get_mut(&client)) {
             client.until = Some(self.io.now().mono.after(CLIENT_WAIT));
         }
-        self.unit(None, None, |cx| {
+        self.news(None, |cx| {
             cx.model.engine.links.remove(&link);
             if it.caller.is_some() {
                 cx.tell(News::Went(link));
             }
-            Ok(Told::Later)
         })
     }
     /// This run of a client doesn't come back. Its questions go, what it waits for is ended, and its answers aren't kept.
@@ -279,7 +273,7 @@ impl Core {
             self.waits.cancel(wait);
             self.stop(wait, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone."));
         }
-        self.unit(None, None, |cx| {
+        self.news(None, |cx| {
             let own = &mut cx.model.engine;
             let asks: Vec<_> = own.asks.iter().filter(|(_, question)| question.asked.id.client == client).map(|(ask, question)| (*ask, question.asked.clone())).collect();
             for (ask, asked) in asks {
@@ -292,7 +286,6 @@ impl Core {
                 let here: Vec<_> = own.links.iter().filter_map(|(_, link)| link.client).collect();
                 new_epoch(cx, |client| here.contains(&client));
             }
-            Ok(Told::Later)
         })
     }
 }

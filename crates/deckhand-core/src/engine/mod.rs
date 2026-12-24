@@ -55,7 +55,11 @@ use crate::{
     activity,
     limits::{CLIENT_WAIT, WRITE_AGAIN},
     machines,
-    model::{Domain, Model, place::Place, rows::state},
+    model::{
+        Domain, Model,
+        place::Place,
+        rows::{Change, state},
+    },
     tabhost,
     tables::{self, handlers},
     terminal,
@@ -64,9 +68,9 @@ use crate::{
 use command::{AnyCommand, Elsewhere, Told};
 use cx::{Begun, Came, Ready, Turn};
 use events::Events;
-use io::{Found, Lasts, Mark, Peer, Sent};
+use io::{Effect, Found, Lasts, Mark, Peer, Sent};
 use links::{Client, Clients, Link};
-use requests::{Asked, End, LetGo, Question, Record, begin_run};
+use requests::{Asked, End, Known, LetGo, Question, Record, TheUser, begin_run};
 use tokens::{Given, Token};
 use waits::{Leaves, Waits};
 
@@ -124,8 +128,15 @@ struct Unit {
     turn: Turn,
     did: bool,
     told: Result<Told, Refusal>,
-    /// Then it is as if nothing had been done.
     not_stored: Option<Refusal>,
+}
+/// What becomes of a unit that can't be stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IfNotStored {
+    /// It wasn't done: somebody wanted it, and is told.
+    Undone,
+    /// It has happened, whatever the disk says. The next commit has it.
+    Owed,
 }
 
 /// Everything that Deckhand knows, and what it does with whatever happens.
@@ -140,9 +151,9 @@ pub struct Core {
     shown: BTreeMap<LinkId, Shown>,
     events: Events,
     last_channel: Cell<u32>,
-    /// Answers that are said and that the store had no room for. They go with the next commit.
-    owed: Vec<crate::model::rows::Change>,
-    /// Until then nothing is begun that nobody asked for.
+    /// The drive doesn't have all commits yet.
+    unsynced: bool,
+    /// Until then nothing is begun that nobody asked for, nor written again.
     not_before: Moment,
 }
 
@@ -172,7 +183,8 @@ impl Core {
             shown: BTreeMap::new(),
             events: Events::default(),
             last_channel: Cell::new(0),
-            owed: vec![],
+            // (what the core before this one stored, the drive may lack)
+            unsynced: true,
             not_before: Moment(0),
         };
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
@@ -185,12 +197,9 @@ impl Core {
     }
 
     fn first_units(&mut self, may_lack: bool) -> Ran {
-        self.unit(None, None, |cx| begin_run(cx, may_lack))?;
+        self.news(None, |cx| begin_run(cx, may_lack))?;
         for start in tables::STARTS {
-            self.unit(None, None, |cx| {
-                start(cx);
-                Ok(Told::Later)
-            })?;
+            self.news(None, start)?;
         }
         self.run_ready()
     }
@@ -210,7 +219,12 @@ impl Core {
             match ready {
                 Ready::Step(wait, came) => self.go_on(wait, came)?,
                 Ready::Command(asked) => self.command(asked)?,
-                Ready::Refuse(asked, why) => self.unit(Some(asked), None, |_| Err(why))?,
+                Ready::Refuse(asked, why) => {
+                    if let Some(whole) = asked.part_of {
+                        self.waits.turned_down(whole);
+                    }
+                    self.unit(Some(Asked { user: Some(TheUser::Refused), ..asked }), |_| Err(why))?;
+                }
                 Ready::Cancel(wait) => {
                     self.waits.cancel(wait);
                     self.stop(wait, Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
@@ -243,8 +257,9 @@ impl Core {
     pub fn next_deadline(&self) -> Option<Moment> {
         let now = self.io.now();
         let by_itself = self.model.next(now).map(|at| at.max(self.not_before));
+        let owed = self.model.owes().then_some(self.not_before);
         let clients = self.clients.0.values().filter_map(|client| client.until);
-        self.waits.next().into_iter().chain(by_itself).chain(clients).min()
+        self.waits.next().into_iter().chain(by_itself).chain(owed).chain(clients).min()
     }
     fn deadline(&mut self) -> Ran {
         let now = self.io.now();
@@ -258,10 +273,13 @@ impl Core {
         if now.mono < self.not_before {
             return Ok(());
         }
+        if self.model.owes() && !self.pay() {
+            return Ok(());
+        }
         // Each in a unit of its own: what goes wrong in one costs the others nothing.
         for (next, due) in tables::DUES {
             if next(&self.model, now).is_some_and(|at| at <= now.mono) {
-                self.unit(None, None, |cx| {
+                self.unit(None, |cx| {
                     due(cx);
                     Ok(Told::Later)
                 })?;
@@ -312,10 +330,7 @@ impl Core {
                     return Ok(());
                 }
                 let mut agent = Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."));
-                self.unit(None, None, |cx| {
-                    agent = machines::agent_command(cx, &caller, &it);
-                    Ok(Told::Later)
-                })?;
+                self.news(None, |cx| agent = machines::agent_command(cx, &caller, &it))?;
                 match agent {
                     Ok(agent) => self.command(Asked::new(it.id, agent, it.command)),
                     Err(refusal) => {
@@ -361,17 +376,11 @@ impl Core {
     }
     /// What a client tells and gets no answer to. It is a hint, never a permission.
     fn hint(&mut self, caller: Caller, run: impl FnOnce(&mut Cx<'_>)) -> Ran {
-        self.unit(None, Some(&caller), |cx| {
-            run(cx);
-            Ok(Told::Later)
-        })
+        self.news(Some(&caller), run)
     }
     fn listen(&mut self, link: LinkId, to: Option<EventsSubscribe>) -> Ran {
         let since = to.as_ref().and_then(|to| to.since);
-        self.unit(None, None, |cx| {
-            cx.model.engine.links.change(&link).expect("it said this").events = to.clone();
-            Ok(Told::Later)
-        })?;
+        self.news(None, |cx| cx.model.engine.links.change(&link).expect("it said this").events = to.clone())?;
         let Some(caller) = self.model.engine.links.get(&link).and_then(|link| link.caller.clone()) else { return Ok(()) };
         if let Some(since) = since {
             let see = See { model: &self.model, who: &caller };
@@ -393,7 +402,7 @@ impl Core {
         };
         let warning = command.warns(cx);
         let what = warning.as_ref().map(|warning| warning.what.clone());
-        if warning.is_none() && !asks || asked.agreed.as_ref() == Some(&what) {
+        if warning.is_none() && !asks || matches!(&asked.user, Some(TheUser::Agreed(agreed)) if *agreed == what) {
             return Ok(None);
         }
         let words = warning.map_or(String::new(), |warning| format!(" {}", warning.words));
@@ -403,15 +412,18 @@ impl Core {
 
     fn command(&mut self, asked: Asked) -> Ran {
         // (one that waited for the user's yes is on nobody's list for the moment)
-        if asked.agreed.is_none()
-            && asked.part_of.is_none()
-            && let Some(known) = self.known(&asked)
-        {
-            self.say(asked.id, &asked.caller, |_| known);
-            return Ok(());
+        if asked.user.is_none() && asked.part_of.is_none() {
+            match self.known(&asked) {
+                Known::Not => {}
+                Known::Waits => return Ok(()),
+                Known::Over(answer) => {
+                    self.say(asked.id, &asked.caller, |_| Said::Final(Finally { answer }));
+                    return Ok(());
+                }
+            }
         }
         let handlers = self.handlers;
-        self.unit(Some(asked.clone()), None, |cx| {
+        self.unit(Some(asked.clone()), |cx| {
             let whose = Whose::of(&asked.command, handlers)?;
             let Some(question) = Self::may(cx, &asked, whose.it())? else { return whose.it().run(cx) };
             cx.model.engine.may_ask(&asked)?;
@@ -426,7 +438,7 @@ impl Core {
         let Some(waiting) = self.waits.take(wait) else { return Ok(()) };
         let (asked, step, handlers) = (waiting.asked, waiting.step, self.handlers);
         let go_on = |core: &mut Self, came: Came| {
-            core.attempt(asked.as_ref(), None, |cx| {
+            core.attempt(asked.as_ref(), None, IfNotStored::Undone, |cx| {
                 if let Some(asked) = &asked {
                     // (if it didn't come, that is the better reason)
                     match Whose::of(&asked.command, handlers).and_then(|whose| Self::may(cx, asked, whose.it())) {
@@ -447,14 +459,23 @@ impl Core {
     }
 
     // ---- a unit
-    /// All of it is done, stored and shown, or none of it. `by`: whose it is, if it isn't a request's and not the core's.
-    fn unit(&mut self, asked: Option<Asked>, by: Option<&Caller>, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Ran {
-        let unit = self.attempt(asked.as_ref(), by, run)?;
+    /// What somebody wants, or what is due. All of it is done, stored and shown, or none of it.
+    fn unit(&mut self, asked: Option<Asked>, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Ran {
+        let unit = self.attempt(asked.as_ref(), None, IfNotStored::Undone, run)?;
         self.leave(unit, asked);
         Ok(())
     }
+    /// What has happened, and what somebody tells: `by`, if it isn't the core. A full disk doesn't make it undone.
+    fn news(&mut self, by: Option<&Caller>, run: impl FnOnce(&mut Cx<'_>)) -> Ran {
+        let unit = self.attempt(None, by, IfNotStored::Owed, |cx| {
+            run(cx);
+            Ok(Told::Later)
+        })?;
+        self.leave(unit, None);
+        Ok(())
+    }
     /// Runs it and stores what it did. Nothing of it has left yet.
-    fn attempt(&mut self, asked: Option<&Asked>, by: Option<&Caller>, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Result<Unit, Broken> {
+    fn attempt(&mut self, asked: Option<&Asked>, by: Option<&Caller>, if_not: IfNotStored, run: impl FnOnce(&mut Cx<'_>) -> Result<Told, Refusal>) -> Result<Unit, Broken> {
         let caller = asked.map(|asked| &asked.caller).or(by).unwrap_or(&Caller::Core {});
         let mut turn = Turn::default();
         let now = self.io.now();
@@ -482,16 +503,18 @@ impl Core {
             self.model.undo();
         }
         let record = asked.and_then(|asked| self.record(asked, &told, &turn, did));
-        let not_stored = self.store(record, turn.acts()).err();
-        if let Some(why) = &not_stored {
+        let not_stored = self.store(record, turn.effect(), if_not).err();
+        if let Some(why) = &not_stored
+            && if_not == IfNotStored::Undone
+        {
             turn = Turn::default();
             told = Err(why.clone());
         }
         Ok(Unit { turn, did, told, not_stored })
     }
 
-    /// The commit. If it fails, everything is as it was before.
-    fn store(&mut self, record: Option<(RequestId, Record)>, acts: bool) -> Result<(), Refusal> {
+    /// Stores what was changed, before anything that does as much leaves.
+    fn store(&mut self, record: Option<(RequestId, Record)>, effect: Effect, if_not: IfNotStored) -> Result<(), Refusal> {
         if let Some((id, record)) = record {
             let own = &mut self.model.engine;
             own.requests.insert(id, record);
@@ -501,29 +524,52 @@ impl Core {
             }
         }
         let mut changes = vec![];
-        let mut stored = self.model.tables().iter().try_for_each(|table| table.changes(&mut changes));
-        if stored.is_ok() && !changes.is_empty() {
-            let all: Vec<_> = self.owed.iter().chain(&changes).cloned().collect();
-            stored = self.io.commit(&all, if acts { Lasts::PowerCut } else { Lasts::Crash }).map(|revision| {
-                self.owed.clear();
-                let epoch = self.model.engine.epoch();
-                self.io.stored(Mark { epoch, revision });
-            });
-            let trouble = stored.as_ref().err().map(|why| Line::cleaned(why.message()));
-            if trouble.is_some() {
-                self.model.undo();
-                self.not_before = self.io.now().mono.after(WRITE_AGAIN);
-            }
-            match trouble {
-                Some(why) => drop(self.model.engine.not_saved.insert((), why)),
-                None if !self.model.engine.not_saved.is_empty() => drop(self.model.engine.not_saved.remove(&())),
-                None => {}
-            }
-        } else if stored.is_err() {
+        if let Err(refusal) = self.model.tables().iter().try_for_each(|table| table.changes(&mut changes)) {
+            // (nothing ever stores this, so it can't be owed)
             self.model.undo();
+            self.model.settle();
+            return Err(refusal);
+        }
+        let lasts = if effect == Effect::Acts { Lasts::PowerCut } else { Lasts::Crash };
+        if changes.is_empty() && !(lasts == Lasts::PowerCut && (self.unsynced || self.model.owes())) {
+            self.model.settle();
+            return Ok(());
+        }
+        let stored = self.commit(changes, lasts);
+        if let Err(why) = &stored {
+            match if_not {
+                IfNotStored::Undone => self.model.undo(),
+                IfNotStored::Owed => self.model.owe(),
+            }
+            self.model.engine.not_saved.insert((), Line::cleaned(why.message()));
         }
         self.model.settle();
         stored
+    }
+    /// Whether what was owed is stored now.
+    fn pay(&mut self) -> bool {
+        let paid = self.commit(vec![], Lasts::Crash).is_ok();
+        self.model.settle();
+        self.show();
+        paid
+    }
+    /// These changes, and all that is owed.
+    fn commit(&mut self, changes: Vec<Change>, lasts: Lasts) -> Result<(), Refusal> {
+        let mut all = self.model.owed();
+        all.extend(changes);
+        match self.io.commit(&all, lasts) {
+            Ok(revision) => {
+                self.unsynced = lasts == Lasts::Crash;
+                self.model.paid();
+                self.model.engine.not_saved.remove_each(|_, _| true);
+                self.io.stored(Mark { epoch: self.model.engine.epoch(), revision });
+                Ok(())
+            }
+            Err(why) => {
+                self.not_before = self.io.now().mono.after(WRITE_AGAIN);
+                Err(why)
+            }
+        }
     }
     /// The unit is stored. Now everybody is told: the views first, then what was asked of others, then the answer.
     fn leave(&mut self, unit: Unit, asked: Option<Asked>) {
@@ -552,7 +598,7 @@ impl Core {
         }
         self.publish(happened, asked.as_ref());
         let waiting = turn.waiting.map(|begun| (begun, asked.clone()));
-        self.begin(waiting.into_iter().chain(turn.begun.into_iter().map(|begun| (begun, None))).collect());
+        self.begin(waiting.into_iter().chain(turn.begun.into_iter().map(|begun| (begun, None))).collect(), asked.as_ref(), not_stored);
         for link in turn.dropped {
             self.keep_rev(link);
             self.shown.remove(&link);
@@ -590,11 +636,19 @@ impl Core {
             None => Said::Pending(Pending {}),
         });
     }
-    /// Registers everything before anything is sent, so that no answer finds nobody waiting.
-    fn begin(&mut self, all: Vec<(Begun, Option<Asked>)>) {
+    /// Registers everything before anything is sent, so that no answer finds nobody waiting. `of`: whose unit it was. What
+    /// does more than look doesn't leave if the store doesn't know of it.
+    fn begin(&mut self, all: Vec<(Begun, Option<Asked>)>, of: Option<&Asked>, not_stored: Option<Refusal>) {
         let now = self.io.now().mono;
-        let all: Vec<_> = all.into_iter().map(|(begun, asked)| (asked.clone(), self.waits.register(begun, asked, now))).collect();
-        for (asked, (wait, leaves)) in all {
+        let all: Vec<_> = all.into_iter().map(|(begun, asked)| (begun.what.effect(), asked.clone(), self.waits.register(begun, asked, now))).collect();
+        for (effect, asked, (wait, leaves)) in all {
+            if effect > Effect::Looks {
+                if let Some(why) = &not_stored {
+                    self.ready.push_back(self.waits.never(wait, why.clone()));
+                    continue;
+                }
+                self.io.leaves(effect, of.map(|asked| asked.id));
+            }
             match leaves {
                 Leaves::Call { link, call, what } => self.send(link, &CoreMessage::Call(Call { call, what })),
                 Leaves::Job(pool) => self.waits.start(pool, now, &mut *self.io),

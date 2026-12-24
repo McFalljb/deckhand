@@ -134,6 +134,12 @@ pub trait Table {
     }
     /// What was changed stays.
     fn settle(&mut self);
+    /// The same, and the store lacks it: `owed` has it until `paid`.
+    fn owe(&mut self) {
+        self.settle();
+    }
+    fn owed(&self, _: &mut Vec<Change>) {}
+    fn paid(&mut self) {}
     /// Everything is as it was at the last `settle`.
     fn undo(&mut self);
     /// Takes in a row of the store. `false`: it can't be read, and is `unread` from now on.
@@ -147,6 +153,8 @@ pub struct Kept<K, V> {
     name: &'static str,
     rows: Rows<K, V>,
     unread: BTreeSet<String>,
+    /// The rows that the store has otherwise, because it couldn't be written.
+    owed: BTreeSet<K>,
 }
 /// A table that ends with this run of the core.
 pub struct Live<K, V>(Rows<K, V>);
@@ -161,7 +169,7 @@ pub struct Loose<K, V> {
 
 impl<K, V> Kept<K, V> {
     pub fn named(name: &'static str) -> Self {
-        Self { name, rows: Rows::default(), unread: BTreeSet::new() }
+        Self { name, rows: Rows::default(), unread: BTreeSet::new(), owed: BTreeSet::new() }
     }
 }
 impl<K: DeserializeOwned, V> Kept<K, V> {
@@ -278,6 +286,15 @@ impl<K: Ord + Clone + Serialize + DeserializeOwned, V: Clone + PartialEq + Seria
             to.push(Change { table: self.name, key, row: now.map(json) });
         }
         Ok(())
+    }
+    fn owe(&mut self) {
+        self.owed.extend(std::mem::take(&mut self.rows.before).into_keys());
+    }
+    fn owed(&self, to: &mut Vec<Change>) {
+        to.extend(self.owed.iter().map(|key| Change { table: self.name, key: json(key), row: self.rows.rows.get(key).map(json) }));
+    }
+    fn paid(&mut self) {
+        self.owed.clear();
     }
     fn load(&mut self, key: &str, row: &str) -> bool {
         match (serde_json::from_str(key), serde_json::from_str(row)) {

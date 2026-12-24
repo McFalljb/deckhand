@@ -66,6 +66,8 @@ pub struct World {
     pub notes: Vec<String>,
     /// Everything that left the core, in its order.
     pub trail: Vec<String>,
+    /// The requests for which something left that does more than look.
+    pub did: BTreeSet<RequestId>,
     random: u8,
 }
 #[derive(Clone, Default)]
@@ -171,6 +173,15 @@ impl Log for There {
         assert!(!line.contains(HOME), "the log has a folder in it: {line}");
         self.0.borrow_mut().notes.push(line.into());
     }
+    fn leaves(&mut self, effect: Effect, of: Option<RequestId>) {
+        let mut world = self.0.borrow_mut();
+        assert!(effect < Effect::Acts || world.on_drive == world.store, "something acts, and the drive doesn't have what it came from");
+        if let Some(id) = of {
+            let record = world.store.get(&("requests".into(), format!("\"{id}\"")));
+            assert!(record.is_some_and(|record| record.contains("Running")), "{id} does something, and the store doesn't know of it");
+            world.did.insert(id);
+        }
+    }
 }
 struct Worker(bool);
 impl Outside for Worker {
@@ -254,6 +265,15 @@ impl Desk {
             (world.jobs, world.cancelled, world.links) = Default::default();
         }
         self.core = start(&self.there).unwrap();
+        self.check();
+    }
+    /// What the core holds of itself, and what the world saw it do: nobody is ever told that such a request never ran.
+    fn check(&self) {
+        self.core.check();
+        let own = &self.core.model.engine;
+        for id in &self.there.0.borrow().did {
+            assert!(own.requests.get(id).is_some() || !own.never_ran(*id), "{id} did something, and is said to have never run");
+        }
     }
 
     pub fn model(&self) -> &Model {
@@ -261,18 +281,18 @@ impl Desk {
     }
     pub fn turn(&mut self, event: Event) {
         self.core.turn(event).unwrap();
-        self.core.check();
+        self.check();
     }
     /// Something that the world does to the model, in a turn of its own.
     pub fn does(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
         self.core
-            .unit(None, None, |cx| {
+            .unit(None, |cx| {
                 what(cx);
                 Ok(Told::Later)
             })
             .unwrap();
         self.core.run_ready().unwrap();
-        self.core.check();
+        self.check();
     }
     /// The time goes on, and whatever is due then is done.
     pub fn later(&mut self, by: Duration) {

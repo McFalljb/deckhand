@@ -93,13 +93,9 @@ impl Turn {
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some() || !(self.ready.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
     }
-    /// Whether something leaves that must not be done twice. (Not a save: its file is synced by itself, and what became of
-    /// its request nobody knows after a power cut anyway: the store begins a new epoch then.)
-    pub fn acts(&self) -> bool {
-        self.all_begun().any(|begun| matches!(&begun.what, What::Call { effect: Effect::Acts, .. } | What::Job { effect: Effect::Acts, .. }))
-    }
-    pub fn saves(&self) -> bool {
-        self.all_begun().any(|begun| matches!(&begun.what, What::Save { .. }))
+    /// The most that anything does which leaves.
+    pub fn effect(&self) -> Effect {
+        self.all_begun().map(|begun| begun.what.effect()).max().unwrap_or(Effect::Looks)
     }
 }
 
@@ -249,8 +245,11 @@ impl Cx<'_> {
                     return Err(Refusal::new(ErrorCode::QueueFull, "Too much of this is being done already."));
                 }
             }
-            What::Command(_) => assert!(self.asked.is_some(), "only a request does another command"),
-            What::Save { .. } | What::Word => {}
+            // (so whoever stores one that names itself makes no circle)
+            What::Command(_) if self.asked.expect("only a request does another command").part_of.is_some() => {
+                return Err(Refusal::new(ErrorCode::WrongKind, "A command that was stored can't have another one done."));
+            }
+            What::Command(_) | What::Save { .. } | What::Word => {}
         }
         Ok(Begun { what, at_most, step: Box::new(step) })
     }

@@ -6,7 +6,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     error::Refusal,
     frame::Channel,
-    id::{DeviceId, MachineId, StoreEpoch},
+    id::{DeviceId, MachineId, RequestId, StoreEpoch},
     text::Wall,
 };
 
@@ -130,7 +130,8 @@ pub trait Chance {
 pub trait Storage {
     /// An error if there is a store and it can't be read. Never as if there were none.
     fn load(&mut self) -> Result<Found, String>;
-    /// All of it or nothing. The store's new revision.
+    /// All of it or nothing. The store's new revision. `PowerCut` is for this and for every commit before it, and can come
+    /// without a change: then the drive only has to have the others.
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal>;
     /// Writes a file of the user's whole, and has it survive a power cut.
     fn save(&mut self, to: &Place, text: &[u8]) -> Result<(), Refusal>;
@@ -159,15 +160,23 @@ pub trait Process {
 pub trait Log {
     /// One line for the core's log. No secrets, no texts of the user's.
     fn note(&mut self, line: &str);
+    /// Something that does more than look is about to leave, for this request or for nobody's. The store knows of it already:
+    /// whoever makes up a world for the core can look.
+    fn leaves(&mut self, _: Effect, _: Option<RequestId>) {}
 }
 pub trait Io: Clock + Chance + Storage + MessageBus + Process + Log {}
 impl<T: Clock + Chance + Storage + MessageBus + Process + Log> Io for T {}
 
-/// Whether something does more than look. What acts is stored on the drive before it starts, so that not even a power cut
-/// makes the core start it twice, and nobody is told that it did nothing when that isn't known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How much something does, and so what the store has to know before it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effect {
+    /// Nothing.
     Looks,
+    /// It does something, and doing it twice harms nobody: a file is written. The store knows before it starts, so that
+    /// nobody is told that nothing was done. Its file waits for the drive by itself.
+    Writes,
+    /// It must not be done twice: a prompt, a click in a page, a program. The store has it *on the drive* before it starts,
+    /// so that not even a power cut makes the core forget.
     Acts,
 }
 

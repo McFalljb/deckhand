@@ -7,7 +7,7 @@ use deckhand_holder_wire::Moment;
 
 use crate::engine::{Cx, Now};
 pub use crate::tables::{Model, News};
-use rows::State;
+use rows::{Change, State};
 
 /// What the engine asks of a domain. All of it may be left out.
 #[allow(unused_variables, reason = "the names say what each is given")]
@@ -35,6 +35,22 @@ impl Model {
     }
     pub(crate) fn undo(&mut self) {
         self.tables_mut().iter_mut().for_each(|table| table.undo());
+    }
+    /// What the store lacks.
+    pub(crate) fn owed(&self) -> Vec<Change> {
+        let mut owed = vec![];
+        self.tables().iter().for_each(|table| table.owed(&mut owed));
+        owed
+    }
+    pub(crate) fn owes(&self) -> bool {
+        !self.owed().is_empty()
+    }
+    /// What was changed stays, and the next commit stores it.
+    pub(crate) fn owe(&mut self) {
+        self.tables_mut().iter_mut().for_each(|table| table.owe());
+    }
+    pub(crate) fn paid(&mut self) {
+        self.tables_mut().iter_mut().for_each(|table| table.paid());
     }
     pub(crate) fn settle(&mut self) {
         self.tables_mut().iter_mut().for_each(|table| table.settle());

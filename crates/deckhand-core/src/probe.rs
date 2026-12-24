@@ -91,17 +91,23 @@ pub fn handlers(command: &Command) -> &dyn AnyCommand {
 }
 /// (Its text is in the command that is run.)
 struct Script;
+/// `gone`, `far` and `lost` say what a script finds. One that begins with `of x` finds `gone.x` and so on instead.
+fn found<'a>(cx: &'a Cx<'_>, what: &str) -> Option<&'a str> {
+    let script = cx.command_text();
+    let of = script.strip_prefix("of ").and_then(|rest| rest.split(';').next());
+    cx.model.probe.row(&of.map_or(what.into(), |of| format!("{what}.{of}")))
+}
 impl AnyCommand for Script {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        if cx.model.probe.row("gone").is_some() {
+        if found(cx, "gone").is_some() {
             return Err(Refusal::new(ErrorCode::NotFound, "There is no such thing any more."));
         }
-        let at = if cx.model.probe.row("far").is_some() { Reach::AllLocal } else { Reach::OwnSession };
+        let at = if found(cx, "far").is_some() { Reach::AllLocal } else { Reach::OwnSession };
         Ok(Target::new(at, Is::Thing { started: true, taken_over: false }))
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         // `lost` is what would be lost, and `title` what it is called just now
-        let lost = cx.model.probe.row("lost")?;
+        let lost = found(cx, "lost")?;
         Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or("It"))))
     }
     fn asks(&self, _: &Cx<'_>) -> String {
@@ -156,6 +162,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "loose" => drop(cx.model.probe.loose.insert(two().0.into(), two().1.into())),
             "bell" => activity::post(cx, NoticeKind::Finished, Line::cleaned(with), None),
             "see" => drop(cx.see().file(&Place::new(with).unwrap())),
+            "of" => {}
             "refuse" => return Err(Refusal::new(ErrorCode::NotNow, with)),
             "panic" => panic!("as the test wants"),
             "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),

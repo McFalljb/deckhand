@@ -40,6 +40,16 @@ pub(super) enum What {
     /// `Cx::end`.
     Word,
 }
+impl What {
+    pub fn effect(&self) -> Effect {
+        match self {
+            Self::Call { effect, .. } | Self::Job { effect, .. } => *effect,
+            Self::Save { .. } => Effect::Writes,
+            // (it says so itself)
+            Self::Command(_) | Self::Word => Effect::Looks,
+        }
+    }
+}
 pub(super) enum To {
     Window,
     Link(LinkId),

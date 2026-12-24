@@ -19,7 +19,7 @@ use super::{
     cx::{AnyStep, Begun, Came, Ready, Step},
     io::{Effect, Io, Job, LinkId, Pool, Slot},
     on::{Read, To, What},
-    requests::{Asked, nobody_knows},
+    requests::{Asked, TheUser, nobody_knows},
 };
 use crate::limits::{CANCEL_WAIT, workers};
 
@@ -77,6 +77,16 @@ impl Waits {
     }
     pub fn of_requests(&self) -> impl Iterator<Item = (u64, &Asked)> {
         self.all.iter().filter_map(|(id, wait)| Some((*id, wait.asked.as_ref()?)))
+    }
+    /// The request that this is a part of, and that waits for it.
+    pub fn whole_of(&self, asked: &Asked) -> Option<&Asked> {
+        self.all.get(&asked.part_of?)?.asked.as_ref()
+    }
+    /// The user doesn't want a part of it.
+    pub fn turned_down(&mut self, id: u64) {
+        if let Some(asked) = self.all.get_mut(&id).and_then(|wait| wait.asked.as_mut()) {
+            asked.user = Some(TheUser::Refused);
+        }
     }
     /// Without those that only wait for a part of themselves.
     pub fn at_work(&self) -> impl Iterator<Item = &Asked> {
@@ -166,14 +176,18 @@ impl Waits {
                 wait.why = Some(why);
                 return None;
             }
-            Held::Running { effect: Effect::Acts, .. } | Held::Call { effect: Effect::Acts, .. } => nobody_knows("It didn't answer in time, and nobody can tell whether it was done."),
-            Held::Running { .. } | Held::Call { .. } | Held::Word => wait.why.take().unwrap_or(why),
-            Held::Queued { pool, .. } => {
-                self.workers.get_mut(&pool).expect("it has a queue").queue.retain(|(other, _)| *other != id);
-                why
+            Held::Running { effect: Effect::Writes | Effect::Acts, .. } | Held::Call { effect: Effect::Writes | Effect::Acts, .. } => {
+                nobody_knows("It didn't answer in time, and nobody can tell whether it was done.")
             }
+            Held::Running { .. } | Held::Call { .. } | Held::Word => wait.why.take().unwrap_or(why),
+            Held::Queued { .. } => return Some(self.never(id, why)),
         };
         Some(Ready::Step(id, Err(why)))
+    }
+    /// It wasn't started, and won't be.
+    pub fn never(&mut self, id: u64, why: Refusal) -> Ready {
+        self.workers.values_mut().for_each(|workers| workers.queue.retain(|(other, _)| *other != id));
+        Ready::Step(id, Err(why))
     }
     /// The request's sender doesn't want it any more.
     pub fn cancel(&mut self, id: u64) {

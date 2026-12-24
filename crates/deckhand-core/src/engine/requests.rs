@@ -313,21 +313,29 @@ impl Cx<'_> {
 }
 impl Question {
     /// For this reader. The token is there only if they may say yes.
-    pub fn told(&self, see: &See<'_>) -> (Text, Option<AcceptToken>) {
+    pub fn told(&self, see: &See<'_>) -> AskedToConfirm {
         let words = see.words(&self.words);
         let shown = words.floor_char_boundary(words.len().min(4 << 10));
         let token = AcceptToken::told_to(see.who.asker(&Given(see.model)), self.asked.command.name(), &self.seen.about, self.token.clone());
-        (Text::new(&words[..shown]).expect("a short text"), token)
+        AskedToConfirm {
+            command: OrNew::Known(self.asked.command.name()),
+            summary: Text::new(&words[..shown]).expect("a short text"),
+            may_cancel: self.may_cancel(see.model, see.who),
+            token,
+            detail: None,
+        }
+    }
+    /// Whoever asked, and whoever could have agreed to it. The user at this machine may drop any.
+    fn may_cancel(&self, model: &Model, who: &Caller) -> bool {
+        self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(who.asker(&Given(model)), self.asked.command.name(), &self.seen.about)
     }
 }
 
 /// What the user is asked before a command is done, for `views::confirmations`.
 pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
     let row = |ask: AskId, it: &Question| {
-        let (summary, token) = it.told(see);
         let (tab, session) = see.model.engine.at(it.asked.token);
-        let asked = AskedOf::Confirm(AskedToConfirm { command: OrNew::Known(it.asked.command.name()), summary, token, detail: None });
-        AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked, until: None, project: None, session, tab }
+        AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked: AskedOf::Confirm(it.told(see)), until: None, project: None, session, tab }
     };
     Table(see.model.engine.asks.iter().map(|(ask, question)| (*ask, row(*ask, question))).collect())
 }
@@ -360,12 +368,14 @@ fn tokens_match(one: &str, other: &str) -> bool {
 impl Handle for ConfirmCancel {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let question = cx.model.engine.asks.get(&self.ask).ok_or_else(answered)?;
-        let theirs = question.asked.caller == *cx.caller;
-        // The user at the machine may drop any. Elsewhere they were asked only what they could have agreed to.
-        if !theirs && !matches!(cx.caller, Caller::UserHere {}) && !may_answer(cx.caller.asker(&Given(cx.model)), question.asked.command.name(), &question.seen.about) {
+        if !question.may_cancel(cx.model, cx.caller) {
             return Err(Refusal::new(ErrorCode::UserOnly, "This question isn't yours."));
         }
-        let why = if theirs && !cx.caller.is_user() { Refusal::new(ErrorCode::Cancelled, "It was cancelled.") } else { Refusal::new(ErrorCode::Declined, "The user doesn't want this.") };
+        let why = if question.asked.caller == *cx.caller && !cx.caller.is_user() {
+            Refusal::new(ErrorCode::Cancelled, "It was cancelled.")
+        } else {
+            Refusal::new(ErrorCode::Declined, "The user doesn't want this.")
+        };
         cx.turn_down(self.ask, why);
         Ok(Done {}.into())
     }

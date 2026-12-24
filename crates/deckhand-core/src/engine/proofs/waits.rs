@@ -256,7 +256,7 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
         let id = desk.runs(&mut window, "of whole; set lost npm; do (unset lost; set d 1); set e 1");
         assert_eq!((desk.answer(&mut window), row(&desk, "d")), (Pending, None));
         let (ask, question) = desk.core.model.engine.asks.iter().next().map(|(ask, it)| (*ask, it.clone())).unwrap();
-        let token = question.told(&See { model: &desk.core.model, who: &window.welcome.caller }).1.unwrap();
+        let token = question.told(&See { model: &desk.core.model, who: &window.welcome.caller }).token.unwrap();
         if yes {
             desk.asks(&mut window, ConfirmAccept { ask, token })
         } else {

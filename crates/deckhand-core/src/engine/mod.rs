@@ -35,12 +35,12 @@ use deckhand_protocol::{
     frame::Channel,
     id::{AskId, MachineId, RequestId, StoreEpoch},
     message::{
-        Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick,
+        Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick, Waits,
         read_client, read_passed_on, write,
     },
     number::{Count, Serial},
     text::{Line, Sha256},
-    view::{Selector, ViewRev},
+    view::{AskedToConfirm, Selector, ViewRev},
 };
 use serde::{Deserialize, Serialize};
 
@@ -326,7 +326,9 @@ impl Core {
             Ok(message) => self.heard(link, of, message),
             Err(bad) => {
                 self.io.note(&format!("a message of {caller:?} can't be read: {}", bad.refusal.code()));
-                if let Some(id) = bad.request.filter(|id| self.knows_client(link, &caller, *id)) {
+                if let Waits::Request(id) = bad.waits
+                    && self.knows_client(link, &caller, id)
+                {
                     self.say(id, &caller, |_| Said::Final(Finally { answer: bad.refusal.into() }));
                 }
                 Ok(())
@@ -693,8 +695,8 @@ impl Core {
         let (at, caller) = (request.at, request.whole.asked.caller.clone());
         self.say(id, &caller, |see| match at {
             At::Asks(ask) => {
-                let (summary, token) = see.model.engine.asks.get(&ask).expect("it is asked").told(see);
-                Said::NeedsConfirmation(NeedsConfirmation { ask, summary, token, detail: None })
+                let AskedToConfirm { summary, may_cancel, token, detail, .. } = see.model.engine.asks.get(&ask).expect("it is asked").told(see);
+                Said::NeedsConfirmation(NeedsConfirmation { ask, summary, may_cancel, token, detail })
             }
             At::Next | At::Waits(_) => Said::Pending(Pending {}),
         });

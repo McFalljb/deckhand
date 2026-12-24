@@ -613,8 +613,9 @@ choice! {
 // ---- what waits for the user
 wire! {
     pub struct AskRow { ask: AskId, by: Caller, at: Wall, asked: Asked ; until: Wall, project: ProjectId, session: SessionId, tab: TabId }
-    /// Whoever has the token may accept. It is there only for a client that may.
-    pub struct AskedToConfirm { command: OrNew<CommandName>, summary: Text ; token: AcceptToken, detail: Text }
+    /// What its reader may answer: whoever has the token may say yes, and it is there only for them. `may_cancel`: they may
+    /// say no. Neither: it is the user's to answer, somewhere else.
+    pub struct AskedToConfirm { command: OrNew<CommandName>, summary: Text, may_cancel: bool ; token: AcceptToken, detail: Text }
     pub struct AskedByAgent { question: Text, options: Vec<AskOption>, several: bool, free_text: bool }
     /// It stands in the agent's own terminal, and is answered there.
     pub struct AskedInTerminal { question: Line }

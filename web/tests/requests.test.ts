@@ -8,12 +8,13 @@ import { asks, type Confirm } from "../src/net/asks.ts";
 import { Core } from "../src/net/core.ts";
 import type { AgentStart, AskRow, Command, DocOpen, Views } from "../src/net/protocol.ts";
 import type { Ended } from "../src/net/requests.ts";
-import { connected, docs, large, LATER, many, NOT_YET, refuse } from "./core.ts";
+import { connected, docs, large, LATER, many, NOT_YET, refuse, StandInCore } from "./core.ts";
 
 const BACK = 1030; // the next dial is after 1 s
 const AGENT: AgentStart = { harness: "pi", place: { kind: "session" } };
 const STARTED = { agent: "agt_1" } as const;
 const TRASHED = { trashed: [], failed: [] };
+const CONVERSATION = "conv_1";
 const OPEN: DocOpen = { target: { kind: "path", path: "/a" } };
 const OPENED = { doc: "doc_1", rev: 1, line_end: "lf", readonly: false, serial: "0", oldest_base: 0 } as const;
 /** What became of it, as a word, and how often. */
@@ -57,11 +58,11 @@ test("a command ends with its reply or its refusal, and only one that the core t
 test("an answer waits for the view it speaks of", async () => {
   const { core, browser, page } = await connected({ views: docs(), largeView: 1000 });
   core.on("tab.close", () => (core.show(many("new")), {}));
-  browser.holds(true);
+  browser.holds("pieces");
   const it = close(page);
   await core.clock.pass(20);
   assert.equal(it.is, "open");
-  browser.holds(false);
+  browser.holds("nothing");
   await core.clock.pass(20);
   assert.equal(it.is, "ok");
   assert.deepEqual(page.shown.getState().views.docs, many("new").docs);
@@ -71,12 +72,12 @@ test("an answer waits for the view it speaks of", async () => {
 test("an answer that waits when its link goes is given out with the next link's view", async () => {
   const { core, browser, page } = await connected({ views: docs(), largeView: 1000 });
   core.on("tab.close", () => (core.show(many("new")), {}));
-  browser.holds(true);
+  browser.holds("pieces");
   const it = close(page);
   await core.clock.pass(20);
   browser.cut();
   await core.clock.pass(1001);
-  browser.holds(false);
+  browser.holds("nothing");
   assert.equal(it.is, "open");
   await core.clock.pass(20);
   assert.equal(it.is, "ok", "a view of the next link is later than any before");
@@ -88,14 +89,14 @@ test("an answer that waits for its view is given out when the pairing ends, and 
     for (let n = 0; n < 9; n++) core.show(docs(`${n}`)); // so its first views, once it is unknown, don't have a higher number than the last ones
     await core.clock.pass(20);
     core.on("tab.close", () => (core.show(many("new")), {}));
-    browser.holds(true);
+    browser.holds("pieces");
     const it = close(page);
     await core.clock.pass(20);
     assert.equal(it.is, "open");
     if (what === "the pairing ends") page.unpaired();
     else {
       await core.forgetPages();
-      browser.holds(false);
+      browser.holds("nothing");
       await core.clock.pass(15_020); // (it waits so long between two tries by now)
     }
     await core.clock.pass(BACK);
@@ -284,6 +285,98 @@ test("a command that arrives late, over a link that the page gave up on, is done
   }
 });
 
+test("where the core counts from is the page's count too, also when that is less than it had", async () => {
+  const { core, browser, page } = await connected();
+  core.on("agent.start", () => LATER);
+  const running = follow(page.run("agent.start", AGENT)); // so the next core knows this run of the page
+  for (let n = 0; n < 5; n++) close(page, n);
+  await core.clock.pass(20);
+  core.restart();
+  while (core.hellos.length < 2) await core.clock.pass(1);
+  browser.cut(); // its welcome, which has no answers, is lost
+  await core.clock.pass(2 * BACK);
+  assert.deepEqual([core.hellos.map((it) => it.run!.received), running.is], [[0, 6, 6], "unknown"]);
+  const next = close(page, 9);
+  await core.clock.pass(20);
+  assert.deepEqual([next, browser.wires.length], [{ is: "ok", times: 1 }, 3]);
+  core.check();
+});
+
+test("answers that were let go are asked about, and the others are taken also without their `pending`", async () => {
+  const { core, browser, page } = await connected();
+  core.on("conversation.info", () => LATER);
+  browser.holds("everything");
+  const all = Array.from({ length: 50 }, () => follow(page.run("conversation.info", { conversation: CONVERSATION })));
+  await core.clock.pass(60);
+  browser.cut();
+  browser.holds("nothing");
+  for (const id of core.runningAll("conversation.info")) core.finish(id, { conversation: CONVERSATION, harness: "pi", title: "", folder: "/a", text: "x".repeat(100_000) }); // 5 MB, of which 4 are kept
+  await core.clock.pass(BACK + 200);
+  const kept = all.findIndex((it) => it.is === "ok");
+  assert.ok(kept > 5 && kept < 15, `${kept} were let go`);
+  all.forEach((it, n) => assert.deepEqual(it, { is: n < kept ? "unknown" : "ok", times: 1 }));
+  assert.equal(core.did.length, 50);
+  core.check();
+});
+
+test("an answer that is held back comes out with the next link's first views, also when those are of an earlier epoch", async () => {
+  const core = new StandInCore({ views: docs(), largeView: 1000 });
+  for (let n = 0; n < 60; n++) core.restart(); // its epochs are ahead of the clock by now
+  const browser = core.browser(), page = new Core(browser);
+  page.start();
+  await core.clock.pass(20);
+  core.on("tab.close", () => (core.show(many("new")), {}));
+  core.on("agent.start", () => LATER);
+  browser.holds("pieces");
+  const held = close(page), running = follow(page.run("agent.start", AGENT));
+  await core.clock.pass(10);
+  const before = page.shown.getState().welcome!.core.epoch;
+  assert.deepEqual([held.is, states(page)], ["open", ["pending", "pending"]]);
+  core.restart({ store: false });
+  while (core.hellos.length < 2) await core.clock.pass(1);
+  await core.clock.pass(10);
+  const { welcome, link } = page.shown.getState();
+  assert.ok(Number(welcome!.core.epoch) < Number(before), `${welcome!.core.epoch} after ${before}`);
+  assert.deepEqual([link.is, held.is, running.is], ["away", "open", "open"], "the views that are here are of the last core, and show nothing of what this one says");
+  browser.holds("nothing");
+  await core.clock.pass(20);
+  assert.deepEqual([held, running], [{ is: "ok", times: 1 }, { is: "unknown", times: 1 }]);
+  core.check();
+});
+
+test("what the core says was done already was done", async () => {
+  const { core, page } = await connected();
+  core.on("tab.close", () => refuse("already_done"));
+  const it = close(page);
+  await core.clock.pass(5);
+  assert.deepEqual(it, { is: "done", times: 1 });
+});
+
+test("an answer to something that this page never sent ends the link", async () => {
+  const { core, browser, page } = await connected();
+  const it = close(page);
+  await core.clock.pass(5);
+  const { id } = core.heard.find((it) => it.type === "command")!;
+  const answer = { type: "result", serial: 2, needs: { epoch: "1", rev: 1 }, result: { state: "pending" } };
+  core.sayRaw({ ...answer, id });
+  await core.clock.pass(5);
+  assert.equal(browser.wires.length, 1, "one that is over can be answered once more");
+  assert.equal(page.shown.getState().link.is, "live");
+  core.sayRaw({ ...answer, serial: 3, id: id.replace(/1$/, "7") });
+  await core.clock.pass(BACK + 10);
+  assert.deepEqual([it.is, browser.wires.length, page.shown.getState().link.is], ["ok", 2, "live"]);
+});
+
+test("each number is of one answer: the same one twice ends the link", async () => {
+  const { core, browser, page } = await connected();
+  close(page);
+  await core.clock.pass(5);
+  const { id } = core.heard.find((it) => it.type === "command")!;
+  core.sayRaw({ type: "result", id, serial: 1, needs: { epoch: "1", rev: 1 }, result: { state: "pending" } });
+  await core.clock.pass(BACK + 10);
+  assert.deepEqual([browser.wires.length, page.shown.getState().link.is], [2, "live"]);
+});
+
 // ---- approvals
 
 /** A question that the test makes up: the engine's own begin with ask_1. */
@@ -305,6 +398,20 @@ test("a command that asks first waits for the user, and ends once with what beca
     assert.deepEqual([said.is, it, confirms(page)], ["ok", { is: yes ? "ok" : "declined", times: 1 }, []]);
   }
   assert.equal(count(core.did.map((it) => it.command), "file.trash"), 1);
+  core.check();
+});
+
+test("a question that stays open is no dead link, however long", async () => {
+  const { core, browser, page } = await connected();
+  core.asksFirst("file.trash", "3 files.");
+  core.on("file.trash", () => TRASHED);
+  const it = follow(page.run("file.trash", { paths: ["/a"] }));
+  await core.clock.pass(300_000);
+  assert.ok(core.heard.filter((it) => it.type === "ping").length > 10);
+  assert.deepEqual([it.is, states(page), browser.wires.length], ["open", ["asks_user"], 1]);
+  page.decide(confirms(page)[0], true);
+  await core.clock.pass(5);
+  assert.deepEqual(it, { is: "ok", times: 1 });
   core.check();
 });
 
@@ -398,11 +505,11 @@ test("a question is shown with its row, and a command that goes on after it is j
   await core.clock.pass(20);
   core.asksFirst("agent.start", "It costs something.");
   core.on("agent.start", () => LATER);
-  browser.holds(true);
+  browser.holds("pieces");
   const it = follow(page.run("agent.start", AGENT));
   await core.clock.pass(5);
   assert.deepEqual([states(page), confirms(page)], [["pending"], []], "its row isn't here yet");
-  browser.holds(false);
+  browser.holds("nothing");
   await core.clock.pass(20);
   assert.deepEqual([states(page), confirms(page).length], [["asks_user"], 1]);
   const before = page.shown.getState().open;
@@ -442,7 +549,7 @@ test("somebody else can answer first, also while the page is away", async () => 
 
 // ---- whatever happens
 
-type Step = number | { late: number } | "run" | "slow" | "asks" | "once" | "large" | "cut" | "silent" | "stall" | "wake" | "restart" | "newStore" | "forget" | "finish" | "yes" | "no" | "show" | "much" | "hold" | "let go" | "gap";
+type Step = number | { late: number } | "run" | "slow" | "asks" | "once" | "large" | "cut" | "silent" | "stall" | "wake" | "no welcome" | "restart" | "newStore" | "forget" | "finish" | "yes" | "no" | "show" | "much" | "hold" | "read nothing" | "let go" | "gap";
 /** The commands of the test, each with its own number in a field that the command has. */
 const tagged = {
   "tab.close": (n: number) => ({ tab: `tab_${n}` }) as const,
@@ -463,9 +570,9 @@ test("every command ends exactly once or is shown as unknown, and none is done t
   const step: fc.Arbitrary<Step> = fc.oneof(
     { weight: 6, arbitrary: fc.constant("run" as const) }, { weight: 2, arbitrary: fc.constantFrom("slow", "asks", "once", "large") },
     { weight: 6, arbitrary: fc.integer({ min: 1, max: 6 }) }, { weight: 2, arbitrary: fc.constant(1200) },
-    { weight: 3, arbitrary: fc.constantFrom("cut", "silent", "stall", "wake") }, { weight: 1, arbitrary: fc.constantFrom("restart", "newStore", "forget") },
+    { weight: 3, arbitrary: fc.constantFrom("cut", "silent", "stall", "wake", "no welcome") }, { weight: 1, arbitrary: fc.constantFrom("restart", "newStore", "forget") },
     { weight: 1, arbitrary: fc.record({ late: fc.integer({ min: 2498, max: 2506 }) }) },
-    { weight: 3, arbitrary: fc.constantFrom("finish", "yes", "no", "show", "much", "hold", "let go", "gap") },
+    { weight: 3, arbitrary: fc.constantFrom("finish", "yes", "no", "show", "much", "hold", "read nothing", "let go", "gap") },
   );
   await fc.assert(fc.asyncProperty(fc.array(step, { minLength: 5, maxLength: 60, size: "max" }), async (steps) => {
     const { core, browser, page } = await connected({ views: docs(), largeView: 20_000 });
@@ -503,14 +610,16 @@ test("every command ends exactly once or is shown as unknown, and none is done t
       else if (what === "forget") await core.forgetPages();
       else if (what === "finish") finishAll();
       else if (what === "yes" || what === "no") core.userAnswersAll(what === "yes");
-      else if (what === "hold" || what === "let go") browser.holds(what === "hold");
+      else if (what === "hold" || what === "let go") browser.holds(what === "hold" ? "pieces" : "nothing");
+      else if (what === "read nothing") browser.holds("everything");
+      else if (what === "no welcome") browser.loses("welcome");
       else {
         if (what === "gap") browser.loses("view.delta");
         core.show(what === "much" ? many(`${n}`, 20) : docs(`${n}`));
       }
     }
     // then all is well again
-    browser.holds(false);
+    browser.holds("nothing");
     browser.losesNothing();
     for (let round = 0; round < 3; round++) {
       await core.clock.pass(20_000); // (so that what is under way is there, and what a new core hasn't begun is sent again)

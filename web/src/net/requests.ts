@@ -5,7 +5,7 @@
 // (`request.outcome`). Only what it says never ran is sent again, under the same id, so nothing is ever done twice. What
 // nobody can tell is `unknown`, and stays that.
 
-import type { AskId, ClientRun, Command, CommandName, Commands, ErrorCode, Final, Finished, Refusal, RequestId, RequestOutcomeReply, ResultMessage, ViewRev, Views, Welcome } from "./protocol.ts";
+import type { AskId, ClientRun, Command, CommandName, Commands, Final, Finished, Refusal, RequestId, RequestOutcomeReply, ResultMessage, ViewRev, Views, Welcome } from "./protocol.ts";
 
 /** Why a command did nothing, though the core refused nothing: there was no link with the views, the core doesn't take it
  *  from this browser, it is too large for a message, the link it was only for went, or what it was about has changed. */
@@ -14,8 +14,9 @@ export type NotRun = "offline" | "not_allowed" | "too_large" | "link_lost" | "ch
 /** How a command ended. Exactly one of these for each, however long it takes. */
 export type Ended<C extends CommandName = CommandName> =
   | { readonly end: "ok"; readonly reply: Commands[C]["reply"] }
-  /** It was done, and the core didn't keep its answer: ask for what you need. */
+  /** It is done, by this or before it, and there is no answer to it: ask for what you need. */
   | { readonly end: "done" }
+  /** Go by its code. Its words can say no more than that it was refused, and `lift` can be missing. */
   | { readonly end: "refused"; readonly refusal: Refusal }
   /** It did nothing, and never will. */
   | { readonly end: "not_run"; readonly why: NotRun }
@@ -63,8 +64,9 @@ interface Asked {
   awaits: number | null;
   /** Its link went before its answer came. `question`: the request by which the core is asked about it, on this link. */
   doubt: { readonly question: RequestId | null } | null;
-  /** Its answer. It is given out when its view is here. */
-  answer: { readonly ended: Ended; readonly needs: ViewRev } | null;
+  /** Its answer. It is given out when its view is here. `needs`: `null` if it came over an earlier link, for then the first
+   *  views of the next one show it, whatever their number (promise 9). */
+  answer: { readonly ended: Ended; readonly needs: ViewRev | null } | null;
   /** As a screen saw it last. */
   shown: Open;
 }
@@ -74,7 +76,7 @@ export class Requests {
   private run: string;
   private epoch = "";
   private last = 0;
-  /** How many requests this link was sent. */
+  /** How many requests and pings this link was sent. */
   private sent = 0;
   /** The serial of the last answer that is here, with none missing before it. */
   private have = 0;
@@ -110,9 +112,9 @@ export class Requests {
   get isWaiting(): boolean {
     return [...this.table.values()].some((it) => it.awaits !== null);
   }
-  /** For a ping: what its pong proves. */
-  get mark(): number {
-    return this.sent;
+  /** The number of a ping, in one row with the requests of this link: what its pong proves. */
+  mark(): number {
+    return ++this.sent;
   }
   /** The core answers in order. So a pong comes after the first answer to all that was sent before its ping. `false`: one
    *  is missing, and it would never come. */
@@ -151,17 +153,17 @@ export class Requests {
     this.sent = 0;
     for (const it of this.table.values()) {
       it.awaits = null;
-      if (!it.answer) it.doubt = { question: null };
+      if (it.answer) it.answer = { ended: it.answer.ended, needs: null };
+      else it.doubt = { question: null };
     }
   }
   /** What the core had answered comes again right after this. */
   welcome(welcome: Welcome): void {
     this.epoch = welcome.store_epoch;
     const { again } = welcome;
-    // Without `again` the core has nothing of this run, and counts from 1. (Those between ours and a later `after` are
-    // gone: it is asked what became of their requests.)
-    if (again) this.have = Math.max(this.have, again.after);
-    else this.have = this.told = 0;
+    // The core says from where it counts, and nobody else. Less than it was told: it counts anew. More: those between are
+    // gone, and it is asked what became of their requests. (What is here already and comes again changes nothing.)
+    this.have = this.told = again?.after ?? 0;
     this.again = again?.up_to ?? 0;
     for (const it of this.table.values()) {
       if (!it.doubt) continue;
@@ -184,10 +186,10 @@ export class Requests {
 
   // ---- answers
 
-  /** `false`: an answer before this one is missing. Nothing was taken, and the link has to begin anew. */
+  /** `false`: it isn't the next one, or is to nothing that this page sent. It wasn't taken, and the link has to begin
+   *  anew. */
   heard(message: ResultMessage | Finished): boolean {
-    if (message.serial <= this.have) return true; // it came again
-    if (message.serial !== this.have + 1) return false;
+    if (message.serial !== this.have + 1 || !this.wasSent(message.id)) return false;
     this.have = message.serial;
     const final = "answer" in message ? message.answer : message.result.state === "final" ? message.result.answer : null;
     const it = this.table.get(message.id);
@@ -197,6 +199,10 @@ export class Requests {
     }
     this.acknowledge();
     return true;
+  }
+  private wasSent(id: RequestId): boolean {
+    const [, , run, number] = id.split("_");
+    return run === this.run && Number(number) <= this.last;
   }
   private said(it: Asked, message: ResultMessage | Finished, final: Final | null): void {
     if (it.answer) return;
@@ -230,16 +236,16 @@ export class Requests {
     }
   }
   private answer(it: Asked, ended: Ended, needs: ViewRev): void {
-    [it.doubt, it.awaits, it.answer] = [null, null, { ended, needs }];
-    if (!this.around.covers(needs)) return;
-    this.table.delete(it.id);
+    [it.isKnown, it.doubt, it.awaits, it.answer] = [true, null, null, { ended, needs }];
+    const isShown = this.around.covers(needs);
+    if (isShown) this.table.delete(it.id);
     this.around.moved();
-    it.end(ended);
+    if (isShown) it.end(ended);
   }
   /** Another view is here. It takes out the requests whose answer waited for it. Whoever calls this shows the view, and
    *  then ends them. */
   covered(): () => void {
-    const ready = [...this.table.values()].filter((it) => it.answer && this.around.covers(it.answer.needs));
+    const ready = [...this.table.values()].filter(({ answer }) => answer && (answer.needs === null || this.around.covers(answer.needs)));
     for (const it of ready) this.table.delete(it.id);
     return () => ready.forEach((it) => it.end(it.answer!.ended));
   }
@@ -254,8 +260,10 @@ export class Requests {
   }
 }
 
-const NOBODY_KNOWS: ErrorCode = "interrupted";
+/** Two of the core's refusals aren't any: there was nothing left to do, or nobody can tell (promise 3). */
 function endedBy(final: Final): Ended {
   if (final.end === "ok") return { end: "ok", reply: final.reply as Commands[CommandName]["reply"] };
-  return final.refusal.code === NOBODY_KNOWS ? { end: "unknown", refusal: final.refusal } : { end: "refused", refusal: final.refusal };
+  const { refusal } = final;
+  if (refusal.code === "already_done") return { end: "done" };
+  return refusal.code === "interrupted" ? { end: "unknown", refusal } : { end: "refused", refusal };
 }

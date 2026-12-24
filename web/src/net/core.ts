@@ -107,7 +107,7 @@ export class Core {
       forget: () => this.forget(),
       otherBuild: (refusal) => this.otherBuild(refusal),
       state: (link) => this.shown.setState({ link }),
-      mark: () => this.requests.mark,
+      mark: () => this.requests.mark(),
       isWaiting: () => this.requests.isWaiting,
     });
   }
@@ -227,6 +227,8 @@ export class Core {
     this.requests.welcome(welcome);
   }
   private lost(): void {
+    // (what is shown stays, and says nothing of what the next link's answers need)
+    this.replica = NOTHING;
     this.large = null;
     this.attached = new WeakSet();
     this.channels.lost();
@@ -234,7 +236,6 @@ export class Core {
   }
   /** The pairing is gone, and all that was shown to it. (The page is still the one that it was: `version` stays.) */
   private forget(): void {
-    this.replica = NOTHING;
     this.requests.giveUp();
     this.shown.setState(EMPTY);
   }
@@ -249,7 +250,7 @@ export class Core {
         return this.moved(delta(this.replica, message));
       case "result":
       case "finished":
-        if (!this.requests.heard(message)) this.link.broken("An answer of Deckhand's is missing.");
+        if (!this.requests.heard(message)) this.link.broken("An answer of Deckhand's is missing, or is to nothing that was asked.");
         return;
       case "pong":
         if (!this.requests.proves(message.n)) this.link.broken("Deckhand lost something that this page asked.");

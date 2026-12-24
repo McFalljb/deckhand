@@ -75,6 +75,10 @@ interface OnWire {
   readonly pings: RequestId[][];
   /** The serial of the core's next answer. */
   next: number;
+  /** The last views that it brought. */
+  shown: ViewRev | null;
+  /** What the hello said. */
+  readonly received: number;
 }
 /** Whether a page and the core keep to the protocol (the numbers are those of its promises, in the protocol crate's
  *  message.rs). It knows only what goes by on the wires and what the core did, and no state of either end. */
@@ -82,8 +86,6 @@ export class Judge {
   /** What one of them did that it may not. */
   readonly wrong: string[] = [];
   private readonly links = new Map<Wire, OnWire>();
-  /** The last views that each run of a page was sent. */
-  private readonly shown = new Map<string, ViewRev>();
   /** Of each run of a page: the serials of the answers that arrived. */
   private readonly answers = new Map<string, Set<number>>();
   private readonly commands = new Map<RequestId, { said: string; outcomeOf: RequestId | null; mayRepeat: boolean; times: number }>();
@@ -103,7 +105,7 @@ export class Judge {
     if (message.type === "hello") {
       this.expect(!link && message.client.kind === "browser", "a second hello, or not a browser's");
       const { id: run, received } = message.run!;
-      this.links.set(wire, { run, isIn: false, terminals: new Set(), asked: new Set(), pings: [], next: 1 });
+      this.links.set(wire, { run, isIn: false, terminals: new Set(), asked: new Set(), pings: [], next: 1, shown: null, received });
       return this.acknowledged(run, received, "a hello");
     }
     if (!link?.isIn) return this.expect(false, `${message.type} before the welcome`);
@@ -134,9 +136,10 @@ export class Judge {
     if (message.type === "result" || message.type === "finished") this.expect(message.serial === link.next++, `4: answer ${message.serial} comes where ${link.next - 1} should`);
     if (message.type === "pong") for (const id of link.pings.shift() ?? []) this.expect(!link.asked.has(id), `3: a pong before the first answer to ${id}, which went before its ping`);
     if (message.type !== "view.full" && message.type !== "view.large" && message.type !== "view.delta") return;
-    const { epoch, rev } = message.at, last = this.shown.get(link.run);
-    this.expect(!last || (epoch === last.epoch ? rev > last.rev : BigInt(epoch) > BigInt(last.epoch)), `9: views of ${epoch}:${rev} after those of ${last?.epoch}:${last?.rev}`);
-    this.shown.set(link.run, message.at);
+    // (from link to link they can go back: the store was lost, and the clock was set back)
+    const { at } = message, last = link.shown;
+    this.expect(!last || (at.epoch === last.epoch && at.rev > last.rev), `9: views of ${at.epoch}:${at.rev} after those of ${last?.epoch}:${last?.rev}, on one link`);
+    link.shown = at;
   }
   /** Something reaches the page. */
   arrived(wire: Wire, bytes: Uint8Array): void {
@@ -147,9 +150,9 @@ export class Judge {
     const message: CoreMessage = JSON.parse(textOf(frame.bytes));
     if (message.type === "welcome") {
       link.isIn = true;
-      // (what is said to be gone needn't come; without this the core counts from 1 again)
+      // (what is said to be gone needn't come; if the core counts anew, nothing is here of what it counts)
       const gone = message.again?.after ?? 0;
-      const before = message.again ? (this.answers.get(link.run) ?? []) : [];
+      const before = message.again && gone >= link.received ? (this.answers.get(link.run) ?? []) : [];
       this.answers.set(link.run, new Set([...before, ...Array.from({ length: gone }, (_, n) => n + 1)]));
     }
     if (message.type === "terminal.attached") link.terminals.add(message.channel);
@@ -243,7 +246,7 @@ export class Wire implements Socket {
     this.tickPage();
   }
   tickPage(): void {
-    const has = () => this.messages.length > 0 || (this.pieces.length > 0 && !this.browser.holdsPieces);
+    const has = () => this.browser.held !== "everything" && (this.messages.length > 0 || (this.pieces.length > 0 && this.browser.held !== "pieces"));
     if (this.ticks.page || !has()) return;
     this.ticks.page = true;
     this.edge.clock.after(LATENCY, () => {
@@ -273,6 +276,8 @@ export class Wire implements Socket {
 
 // ---- the browser
 
+/** `pieces`: those of streams, and messages overtake them. `everything`: the page reads nothing. */
+export type Held = "nothing" | "pieces" | "everything";
 /** One tab of a browser: the world that the page's link lives in. */
 export class Browser implements World {
   readonly clock: Clock;
@@ -289,8 +294,7 @@ export class Browser implements World {
   visible = true;
   reloads = 0;
   readonly wires: Wire[] = [];
-  /** Pieces of streams wait, and messages overtake them. */
-  holdsPieces = false;
+  held: Held = "nothing";
   /** Timers of the page that haven't gone off. */
   timers = 0;
   private readonly losing = new Set<string>();
@@ -344,10 +348,10 @@ export class Browser implements World {
   stall(ms: number): void {
     this.wire.delay = ms;
   }
-  /** From now on the pieces of streams wait, until it is told to let them go. */
-  holds(on: boolean): void {
-    this.holdsPieces = on;
-    if (!on && this.wires.length) this.wire.tickPage();
+  /** What waits on its way to the page from now on. */
+  holds(held: Held): void {
+    this.held = held;
+    if (this.wires.length) this.wire.tickPage();
   }
   /** The next message of this type doesn't arrive, as if the core had forgotten it. `piece`: the next piece of a stream is
    *  another one than was sent. */

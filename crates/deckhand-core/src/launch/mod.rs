@@ -6,7 +6,7 @@
 //! | The record says | It is on the list | It isn't | It is another holder's list |
 //! |---|---|---|---|
 //! | it was sent | it is so | it never arrived and never will: it didn't run | over, and nobody knows how, or whether it ever ran |
-//! | it was sent, in a store that may lack what came later | it is so | the same | the same |
+//! | it was sent, in an earlier epoch of the store | it is so | the same | the same |
 //! | it starts, or runs | it is so | over, and nobody knows how | the same |
 //! | it is over | nothing new | nothing new | nothing new |
 //! | there is none | nobody wants it: the holder lets it go | | |
@@ -27,7 +27,7 @@ use deckhand_protocol::{
     activity::Exit,
     caller::{Caller, Placement},
     error::{ErrorCode, Refusal},
-    id::{AgentId, ExecId, RunId, ServiceId, TabId},
+    id::{AgentId, ExecId, RunId, ServiceId, StoreEpoch, TabId},
     text::Sha256,
 };
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,10 @@ pub struct Start {
     pub how: How,
     /// The holder that it was sent to.
     holder: Instance,
+    /// The epoch of the store that it was sent in. In a later one the store may lack what became of it. `None`: an older core
+    /// didn't say.
+    #[serde(default)]
+    epoch: Option<StoreEpoch>,
     /// Its token, by what names that. An agent's rights aren't here: `policy` is asked for them each time.
     token: Option<Sha256>,
 }
@@ -171,7 +175,8 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
         token.iter().for_each(|token| tokens::take_back(cx, token));
         return Err(why);
     }
-    cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, token });
+    let epoch = Some(cx.model.engine.epoch());
+    cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, epoch, token });
     Ok(child)
 }
 /// Whoever it was for doesn't want it any more: in the unit in which that goes. If it runs, it is ended, also if no holder is
@@ -237,21 +242,11 @@ impl Domain for Launches {
     }
 }
 
-/// The store may lack what came after its last row. So a start that it knows only as sent can have run, ended and been let go of,
-/// and is taken for one that the holder has had. This belongs in the first unit of a core: once that is stored, nothing says any
-/// more that something was missing.
-pub fn store_may_lack(cx: &mut Cx<'_>) {
-    cx.model.launch.starts.change_each(|_, start| {
-        if start.how == How::Sent {
-            start.how = How::Starts;
-        }
-    });
-}
-
 /// The holder's list, whole: it has done by now whatever it will ever do of what it was sent before.
 fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, terminal::Fate>) {
     let starts: BTreeMap<_, _> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
     let cant_tell: Vec<_> = cx.model.launch.starts.unread().collect();
+    let epoch = Some(cx.model.engine.epoch());
     for child in children.keys().filter(|child| !starts.contains_key(child) && !cant_tell.contains(child)) {
         cx.release_child(Sole(()), *child);
     }
@@ -263,7 +258,7 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, termi
             (How::Over(exit), None) => over(cx, child, exit),
             (How::Runs(program), Some(_)) => cx.tell(News::Runs { child, owner: start.owner, program }),
             (_, Some(fate)) => answered(cx, child, *fate),
-            (How::Sent, None) if is_its => failed(cx, child, why::never_arrived()),
+            (How::Sent, None) if is_its && start.epoch == epoch => failed(cx, child, why::never_arrived()),
             (_, None) => {
                 to_end::add(cx, child, &start, false);
                 over(cx, child, None);

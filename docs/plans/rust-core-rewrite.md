@@ -1194,7 +1194,7 @@ Stand-ins prove the wiring. Only a real agent shows whether it finds the right c
 
 **Rules**
 - All work is for `feat/rust-core`. **Each lane has its own worktree and its own branch** (`rust/<lane>`), which the orchestrator merges, because git can't check out one branch twice.
-- **When a lane may start:** a wave starts when the *previous* wave's exit gate has passed. Within a wave, 2B starts when every 2A lane is merged and the **join check** is green. The orchestrator runs it after each sub-wave: `cargo build --workspace`, `cargo nextest run --workspace` and `python3 scripts/check-parity.py`.
+- **When a lane may start:** a wave starts when the *previous* wave's exit gate has passed. The orchestrator may start a lane earlier if all it builds on is merged and it shares no file with a lane that is still open; W2-B begins during Wave 1, since it needs only W1-B. Such a lane is merged like any other, and the gates stay where they are. Within a wave, 2B starts when every 2A lane is merged and the **join check** is green. The orchestrator runs it after each sub-wave: `cargo build --workspace`, `cargo nextest run --workspace` and `python3 scripts/check-parity.py`.
 - Lanes running together own **disjoint files**. W0-A creates every crate and declares every module, so no later lane edits a `lib.rs` or the root `Cargo.toml`.
 - **Shared files have one owner, the orchestrator:** manifests, lockfiles, module roots, `deckhand-serve`'s router, and the scene map `tests/scenes.txt`. A lane that adds or ports a scene names it in its report. The parity file gives every scene to one lane, and that lane owns the scene's own files under `tests/scripts/` too. The core's shared tables need no such edits: W2-A gives every domain one line in the command table, `Model`, the views and the simulator, each pointing at a stub in that domain's own folder. A lane then fills in its own files, `crates/deckhand-sim/src/domains/<domain>.rs` included.
 - **A check that needs a lane running beside it is marked *at the join*.** The lane tests against a stand-in, and the orchestrator repeats the check against the real thing before the sub-wave ends. The lane isn't done until that passes.
@@ -1215,6 +1215,7 @@ Each of these holds several independent results or tens of thousands of v1 lines
 |---|---|
 | W1-A | 1. Ids, frames, codec, limits · 2. Authority, policy and Z3 · 3. The agent catalogue and `Activity` |
 | W2-A | 1. Engine, `Model` and tokens · 2. The simulator · 3. `policy` and `launch` |
+| W2-B | 1. The logic, against W1-B's traits: links, children, hand-over, supervision · 2. The real system: processes, `execve` and keeper, services' set-up, `relaunch`, the program |
 | W3-A | `workspace` · `docs` |
 | W4-B | 1. The shared ACP client · 2. Codex · Antigravity · Copilot |
 | W4-F | `jobs` · `services` with the login agent |

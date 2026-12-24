@@ -306,7 +306,7 @@ union! {
 }
 
 /// A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
-/// can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
+/// can't be made without naming it (but for `only_code`), and no other can name one. Whoever reads one always gets the code and the
 /// sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
 /// is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
 #[derive(Debug, Clone, PartialEq)]
@@ -362,6 +362,15 @@ impl Refusal {
     }
     pub fn with(self, detail: Detail) -> Self {
         Self { detail: Some(Box::new(detail.cut())), ..self }
+    }
+    /// The same in other words.
+    pub fn in_words(self, message: impl Into<String>) -> Self {
+        Self { message: cut(message.into(), REFUSAL_BYTES_MAX), ..self }
+    }
+    /// That it was refused and with which code, for whoever may not hear more. Its setting isn't told either: it can name a
+    /// project.
+    pub fn only_code(&self) -> Self {
+        Self { code: self.code, message: "It was refused.".into(), lift: None, detail: None }
     }
     pub fn code(&self) -> ErrorCode {
         self.code

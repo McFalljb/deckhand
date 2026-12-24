@@ -8,6 +8,7 @@ use std::{
 
 use deckhand_protocol::{
     command::Replied,
+    error::{Detail, Liftable, PresentDetail},
     frame::Channel,
     hello::{Again, BrowserHello, Client as Kind, ClientRun, Hello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::ClientId,
@@ -157,7 +158,7 @@ fn an_older_link_doesnt_get_the_run_when_the_newer_one_is_gone() {
 }
 /// After a start of the core a run goes on for the same caller, also with a new token. A plugin that was given less since isn't
 /// told what it couldn't ask for now, neither by asking what became of a request nor by sending it again: it hears that it was
-/// done. An agent that was resumed is told all.
+/// done, or refused with which code. An agent that was resumed is told all.
 #[test]
 fn a_reply_is_told_later_only_to_whoever_may_ask_for_it_now() {
     let package = Sha256([5; 32]);
@@ -165,29 +166,47 @@ fn a_reply_is_told_later_only_to_whoever_may_ask_for_it_now() {
     let agent = |token: &str| Who::Agent(AgentId::here(1), Level::Free, Secret::new(token));
     let shows = serde_json::json!({ "tabs": {} });
     let nothing = serde_json::json!({ "projects": [], "sessions": [], "tabs": [], "agents": [], "asks": [], "machines": [] });
-    let done = move |of: CommandName| Then::Done(stand_in::Done::read(of, nothing.clone(), BTreeMap::new()).unwrap());
-    let mut desks = Desks::of(move |_, _, it| stand_in::Does { shows: Shows::read(shows.as_object().unwrap()).unwrap(), then: done(it.name()) });
+    let done = Then::Done(stand_in::Done::read(CommandName::StateGet, nothing, BTreeMap::new()).unwrap());
+    // (with a word, a setting and a detail that say something of what was asked)
+    let lift = serde_json::from_str(r#"{"setting":{"kind":"switch","command":"web.set_access"},"also":[]}"#).unwrap();
+    let detail = Detail::Present(PresentDetail { text: Text::new("the taxes").unwrap() });
+    let refused = Then::Refused(Refusal::liftable(Liftable::NotPermitted, "Not while the taxes are open.", lift).with(detail));
+    let shows = Shows::read(shows.as_object().unwrap()).unwrap();
+    let mut desks = Desks::of(move |_, _, _| stand_in::Does { shows: shows.clone(), then: Then::Later { did: true } });
     let command: Command = serde_json::from_str(r#"{"type":"state.get"}"#).unwrap();
-    for (before, now, is_told) in [
+    let cases = [
         (plugin(&[PluginCapability::ReadState], "p"), plugin(&[PluginCapability::ReadState], "p"), true),
         (plugin(&[PluginCapability::ReadState], "p"), plugin(&[], "p"), false),
         (agent("a"), agent("b"), true),
-    ] {
-        let mut first = desks.comes(&before);
-        let said = desks.asks(&mut first, command.clone());
-        let Said::Final(Finally { answer: Final::Ok(_) }) = &said else { panic!("{said:?}") };
+    ];
+    for ((before, now, is_told), then) in cases.iter().flat_map(|case| [&done, &refused].map(|then| (case, then))) {
+        let mut first = desks.comes(before);
+        assert!(matches!(desks.asks(&mut first, command.clone()), Said::Pending(_)));
         let id = RequestId { epoch: first.welcome.store_epoch, client: first.run, seq: first.seq.into() };
+        desks.core.finish(id, &stand_in::Does { shows: Shows::default(), then: then.clone() }).unwrap();
         // (nobody but whoever has this very token goes on with the run, until the core is started anew)
         desks.core.restart(true, None);
         desks.core.out();
-        let mut again = desks.goes_on(&first, &now);
+        let mut again = desks.goes_on(&first, now);
         let Said::Final(Finally { answer }) = desks.asks(&mut again, RequestOutcome { request: id }.into()) else { panic!() };
-        let RequestOutcomeReply::Done(it) = answer.read::<RequestOutcome>().unwrap() else { panic!("{now:?}") };
-        assert_eq!(matches!(&*it.answer, Replied::StateGet(_)), is_told, "{:?} for {now:?}", it.answer);
-        let twice = desks.says(again.link, write(&ClientMessage::Command(Request { id, command: command.clone() })));
-        let [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] = &twice[..] else { panic!("{twice:?}") };
-        let code = if let Final::Refused(it) = answer { Some(it.refusal.code()) } else { None };
-        assert_eq!(code, (!is_told).then_some(ErrorCode::AlreadyDone), "{now:?}");
+        let outcome = answer.read::<RequestOutcome>().unwrap();
+        let mut twice = desks.says(again.link, write(&ClientMessage::Command(Request { id, command: command.clone() })));
+        let Some(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: twice }), .. })) = twice.pop() else { panic!("{twice:?}") };
+        match (then, outcome, twice) {
+            (Then::Done(_), RequestOutcomeReply::Done(it), twice) => {
+                assert_eq!(matches!(&*it.answer, Replied::StateGet(_)), *is_told, "{:?} for {now:?}", it.answer);
+                let code = if let Final::Refused(it) = twice { Some(it.refusal.code()) } else { None };
+                assert_eq!(code, (!is_told).then_some(ErrorCode::AlreadyDone), "{now:?}");
+            }
+            (Then::Refused(all), RequestOutcomeReply::Refused(it), Final::Refused(twice)) => {
+                for told in [it.refusal, twice.refusal] {
+                    let is_all = told == *all;
+                    let is_code = told.code() == all.code() && told.lift().is_none() && told.detail().is_none() && !told.message().contains("taxes");
+                    assert_eq!((is_all, is_code), (*is_told, !is_told), "{told:?} for {now:?}");
+                }
+            }
+            other => panic!("{other:?}"),
+        }
         desks.core.close(again.link, true).unwrap();
     }
 }

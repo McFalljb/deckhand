@@ -323,6 +323,10 @@ impl Run {
     /// Whoever was called answers. A refusal is in their own words.
     pub fn answers(&mut self, nth: usize, ok: bool) {
         let call = self.calls.remove(nth);
+        if self.calls.iter().any(|newer| newer.what == call.what && newer.call > call.call) {
+            // (its request was over, and was sent again: nobody waits for this one)
+            return self.says_again(&call, call.who, ok);
+        }
         self.unanswered.remove(&call.what);
         let now = self.now();
         let in_time = now - call.at < CALL_WAIT.as_millis() as u64;

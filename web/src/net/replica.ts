@@ -31,7 +31,7 @@ export const SHAPES: { readonly [V in ViewName]: ShapeOf<NonNullable<Views[V]>, 
   plugins: { rows: { fields: { about: "whole", shown: "whole", data: ROWS } } },
   atlas: "whole", library: "whole", tools: "whole", usage: "whole", settings: "whole", status: "whole", desk: "whole", navigation: "whole", client: "whole", actions: "whole",
 };
-export const VIEW_NAMES = Object.keys(SHAPES) as readonly ViewName[];
+export const VIEW_NAMES = Object.keys(SHAPES) as unknown as readonly [ViewName, ...ViewName[]];
 
 type Fields = { readonly [name: string]: unknown };
 class OutOfStep extends Error {}

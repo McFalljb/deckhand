@@ -61,13 +61,12 @@ export class Link {
   private held = true;
   private key: string | null = null;
   private retryMs = RETRY_MS;
-  private frames = 0;
   private heardAt = 0;
   private pings = 0;
-  private deadlineAt = 0;
   private retryTimer = () => {};
   private idleTimer = () => {};
-  private deadlineTimer: (() => void) | null = null;
+  /** Until when a word has to come, and how to call that off. `null`: nobody asked, or it came. */
+  private deadline: { readonly at: number; readonly off: () => void } | null = null;
   private readonly offSight: () => void;
   private readonly world: World;
   private readonly hooks: LinkHooks;
@@ -90,12 +89,12 @@ export class Link {
     this.drop();
     this.say("stopped", { refusal });
   }
-  unpaired(): void {
+  unpaired(why?: string): void {
     this.held = true;
     this.drop();
     this.hooks.forget();
     this.key = null;
-    this.say("unpaired");
+    this.say("unpaired", { why });
   }
   dispose(): void {
     this.held = true;
@@ -114,11 +113,13 @@ export class Link {
     return this.socket?.waiting() ?? 0;
   }
 
-  /** A whole view came. */
-  live(): void {
+  /** A whole view came. Whether it is the first of this link. */
+  live(): boolean {
+    const isFirst = this.liveAt === null;
     this.liveAt ??= this.world.now();
     this.retryMs = RETRY_MS;
     if (this.state.is !== "live") this.say("live");
+    return isFirst;
   }
   /** The views have to come whole again. */
   stale(): void {
@@ -139,7 +140,7 @@ export class Link {
   private dial(): void {
     this.drop();
     const key = this.world.key();
-    if (key === null) return this.unpaired();
+    if (key === null) return this.unpaired("This browser isn't paired with Deckhand.");
     if (this.key !== null && this.key !== key) this.hooks.forget(); // paired anew, maybe in another tab of this browser
     this.key = key;
     const no = this.state.no + 1;
@@ -189,22 +190,23 @@ export class Link {
     // It didn't let us in: maybe this browser isn't paired any more.
     const { no } = this.state;
     void this.world.whoami().then((who) => {
-      if (who && !who.paired && !this.held && this.state.no === no) this.unpaired();
+      if (who && !who.paired && !this.held && this.state.no === no) this.unpaired("Deckhand doesn't let this browser in any more.");
     });
   }
-  /** Only the key that was refused is forgotten. Another tab may have paired this browser again meanwhile. */
+  /** Only the key that was refused is forgotten. Another tab may have paired this browser again meanwhile, or have
+   *  forgotten the key already. */
   private refusedKey(): void {
-    if (this.world.key() !== this.key) return this.retry("This browser was paired again.", false);
-    this.world.forgetKey();
-    this.unpaired();
+    const key = this.world.key();
+    if (key !== null && key !== this.key) return this.retry("This browser was paired again.", false);
+    if (key !== null) this.world.forgetKey();
+    this.unpaired("Deckhand doesn't let this browser in any more.");
   }
 
   private message(data: unknown): void {
     // (typeof: the buffer can be of another realm)
     const frame = typeof data === "object" && data !== null ? readFrame(new Uint8Array(data as ArrayBuffer)) : null;
     if (!frame) return this.broken("Deckhand sent something that isn't a frame.");
-    this.frames++;
-    this.heardAt = this.world.now();
+    this.isThere();
     if (frame.kind === "unknown") return;
     if (frame.kind !== "message") return this.hooks.frame(frame);
     let message: CoreMessage;
@@ -227,10 +229,18 @@ export class Link {
 
   // ---- whether the other end is still there
 
+  /** Something came. Whatever it is, that is an answer: whoever asks after this waits for another. */
+  private isThere(): void {
+    this.heardAt = this.world.now();
+    if (!this.deadline) return;
+    this.deadline.off();
+    this.deadline = null;
+    this.watch();
+  }
   private sleep(): void {
     this.idleTimer();
-    this.deadlineTimer?.();
-    this.deadlineTimer = null;
+    this.deadline?.off();
+    this.deadline = null;
   }
   private wake(): void {
     if (this.held) return;
@@ -245,19 +255,17 @@ export class Link {
     const left = this.heardAt + IDLE_MS - this.world.now();
     this.idleTimer = this.world.after(Math.max(left, 0), () => (this.world.now() - this.heardAt >= IDLE_MS ? this.probe(IDLE_ANSWER_MS) : this.watch()));
   }
-  /** Any frame is an answer. */
+  /** Asks for a word. One that is waited for already has to come when it had to, or sooner. */
   private probe(ms: number): void {
     this.send(writeMessage({ type: "ping", n: ++this.pings }));
-    const at = this.world.now() + ms, { frames } = this;
-    if (this.deadlineTimer && this.deadlineAt <= at) return;
-    this.deadlineTimer?.();
-    this.deadlineAt = at;
-    this.deadlineTimer = this.world.after(ms, () => {
-      this.deadlineTimer = null;
-      if (this.frames !== frames) return this.watch();
+    const at = this.world.now() + ms;
+    if (this.deadline && this.deadline.at <= at) return;
+    this.deadline?.off();
+    const off = this.world.after(ms, () => {
       this.retryMs = RETRY_MS;
       this.say("away", { why: "Deckhand isn't answering." });
       this.dial();
     });
+    this.deadline = { at, off };
   }
 }

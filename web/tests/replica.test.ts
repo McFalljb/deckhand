@@ -17,7 +17,7 @@ const cases: Case[] = JSON.parse(readFileSync(join(import.meta.dirname, "replica
 
 /** The bytes of a stream as they come over the link, and what the page makes of them. */
 function received(of: ViewLarge["views"], bytes: Uint8Array, max = 1 << 28): Payload {
-  const channels = new Channels();
+  const channels = new Channels(() => false);
   let got: Payload | undefined;
   channels.receive(of, max, (payload) => (got = payload));
   for (let at = 0; at < bytes.length; at += 1000) channels.frame({ kind: "data", channel: of.channel, offset: at, bytes: bytes.subarray(at, at + 1000) });

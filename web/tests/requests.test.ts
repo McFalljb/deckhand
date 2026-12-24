@@ -4,14 +4,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
-import { asks, mayAccept } from "../src/net/asks.ts";
+import { asks, type Confirm } from "../src/net/asks.ts";
 import type { Core } from "../src/net/core.ts";
-import { RETRY_MOST_MS, RETRY_MS } from "../src/net/link.ts";
 import type { AskRow, CoreMessage, Views } from "../src/net/protocol.ts";
 import type { Ended } from "../src/net/requests.ts";
 import { connected, LATER, refuse } from "./core.ts";
 
-const BACK = RETRY_MS + 30;
+const BACK = 1030; // the next dial is after 1 s
 /** What became of it, as a word, and how often. */
 function follow(run: Promise<Ended>): { is: string; times: number } {
   const it = { is: "open", times: 0 };
@@ -21,6 +20,8 @@ function follow(run: Promise<Ended>): { is: string; times: number } {
   });
   return it;
 }
+/** What waits for a yes or a no. */
+const confirms = (page: Core) => asks(page.shown.getState()).filter((it): it is Confirm => it.kind === "confirm");
 const close = (page: Core, n = 1) => follow(page.run("tab.close", { tab: `tab_${n}` }));
 /** For what has to end at once, without the core. */
 async function atOnce(run: Promise<Ended>): Promise<string> {
@@ -60,6 +61,34 @@ test("an answer waits for the view it speaks of", async () => {
   assert.equal(it.is, "ok");
   assert.ok(page.shown.getState().views.docs!.doc_1);
   core.check();
+});
+
+test("an answer that waits when its link goes is given out with the next link's view", async () => {
+  const { core, browser, page } = await connected({ views: { docs: {} } });
+  core.roomForViews(false);
+  const it = close(page);
+  await core.clock.pass(20);
+  browser.cut();
+  await core.clock.pass(1001);
+  assert.equal(it.is, "open");
+  await core.clock.pass(20);
+  assert.equal(it.is, "ok", "a view of the next link is later than any before");
+});
+
+test("an answer that waits for its view is given out when the pairing ends, and when the core has forgotten the page", async () => {
+  for (const what of ["the pairing ends", "the core forgets"]) {
+    const { core, browser, page } = await connected({ views: { docs: {} } });
+    for (let n = 0; n < 9; n++) core.show({ docs: { doc_1: { doc: "doc_1", title: `${n}` } } } as unknown as Views);
+    await core.clock.pass(20);
+    core.roomForViews(false);
+    const it = close(page);
+    await core.clock.pass(20);
+    assert.equal(it.is, "open");
+    if (what === "the pairing ends") page.unpaired();
+    else (browser.cut(), core.forgetPages());
+    await core.clock.pass(BACK);
+    assert.deepEqual([it, core.did.length], [{ is: "ok", times: 1 }, 1], what);
+  }
 });
 
 // ---- the link goes at each step
@@ -224,27 +253,28 @@ test("a command that asks first waits for the user, and ends once with what beca
   for (const yes of [true, false]) {
     const it = follow(page.run("file.trash", { paths: [] }));
     await core.clock.pass(5);
-    const [ask] = asks(page.shown.getState()), [open] = page.shown.getState().open.values();
-    assert.deepEqual([open.state, open.ask, mayAccept(ask), it.is], ["asks_user", ask.row.ask, true, "open"]);
+    const [ask] = confirms(page), [open] = page.shown.getState().open.values();
+    assert.deepEqual([open.state, open.ask, ask.may, it.is], ["asks_user", ask.row.ask, "yes_or_no", "open"]);
     const said = follow(page.decide(ask, yes));
     await core.clock.pass(5);
-    assert.deepEqual([said.is, it, asks(page.shown.getState())], ["ok", { is: yes ? "ok" : "declined", times: 1 }, []]);
+    assert.deepEqual([said.is, it, confirms(page)], ["ok", { is: yes ? "ok" : "declined", times: 1 }, []]);
   }
   assert.equal(count(core.did.map((it) => it.command), "file.trash"), 1);
   core.check();
 });
 
-test("the questions are shown oldest first, as the same objects, and one without a token has only a no", async () => {
+test("the questions are shown oldest first, as the same objects, and each says what this browser can answer", async () => {
   const confirmations = { ask_10: row("ask_10", 5, "a"), ask_9: row("ask_9", 5), ask_1: row("ask_1", 7, "b") } as Views["confirmations"];
   const { core, page } = await connected({ views: { confirmations } });
-  const all = asks(page.shown.getState());
+  const all = confirms(page);
   assert.deepEqual(all.map((it) => it.row.ask), ["ask_9", "ask_10", "ask_1"]);
   core.show({ docs: {} } as Views);
   await core.clock.pass(5);
-  asks(page.shown.getState()).forEach((it, n) => assert.equal(it, all[n]));
-  assert.deepEqual(all.map(mayAccept), [false, true, true]);
+  confirms(page).forEach((it, n) => assert.equal(it, all[n]));
+  assert.deepEqual(all.map((it) => it.may), ["nothing_here", "yes_or_no", "yes_or_no"]);
   assert.equal(await atOnce(page.decide(all[0], true)), "not_allowed");
-  const no = follow(page.decide(all[0], false));
+  assert.equal(await atOnce(page.decide(all[0], false)), "not_allowed", "that one is answered at the machine");
+  const no = follow(page.decide(all[1], false));
   await core.clock.pass(5);
   assert.equal(no.is, "ok");
   core.check();
@@ -252,21 +282,71 @@ test("the questions are shown oldest first, as the same objects, and one without
 
 test("a yes is only for what was read: not for a changed row, nor on another link", async () => {
   const { core, browser, page } = await connected({ views: { confirmations: { ask_1: row("ask_1", 1, "a") } as Views["confirmations"] } });
-  const [read] = asks(page.shown.getState());
+  const [read] = confirms(page);
   core.show({ confirmations: { ask_1: row("ask_1", 1, "b") } } as Views);
   await core.clock.pass(5);
   assert.equal(await atOnce(page.decide(read, true)), "changed");
-  const [now] = asks(page.shown.getState());
+  const [now] = confirms(page);
   browser.cut();
   await core.clock.pass(5);
   assert.equal(await atOnce(page.decide(now, true)), "offline");
   await core.clock.pass(BACK);
   assert.equal(await atOnce(page.decide(now, true)), "link_lost", "the row is the same, but it wasn't read on this link");
-  const [again] = asks(page.shown.getState());
+  const [again] = confirms(page);
   const yes = follow(page.decide(again, true));
   browser.cut();
   await core.clock.pass(BACK);
   assert.deepEqual([yes.is, core.did.length], ["link_lost", 0], "and it isn't sent again later");
+  core.check();
+});
+
+test("a yes or a no can't be sent but for a row, and a question that isn't a yes or a no has none", async () => {
+  const question = { ask: "ask_2", by: { kind: "agent", agent: "agt_1", role: "worker" }, at: 1, asked: { kind: "question", question: "Which one?", options: [], several: false, free_text: true } };
+  const { core, page } = await connected({ views: { confirmations: { ask_1: row("ask_1", 2, "a"), ask_2: question } as unknown as Views["confirmations"] } });
+  const all = asks(page.shown.getState());
+  assert.deepEqual(all.map((it) => it.kind), ["other", "confirm"], "it is shown all the same");
+  // @ts-expect-error: only a row that waits for a yes or a no
+  const wrong = () => page.decide(all[0], true);
+  // @ts-expect-error: only by `decide`
+  const past = page.run("confirm.accept", { ask: "ask_1", token: "a" });
+  assert.deepEqual([typeof wrong, await atOnce(past), core.did.length], ["function", "not_allowed", 0]);
+  core.check();
+});
+
+test("while no link is live nothing can be answered, and what was read then can't be later", async () => {
+  const { core, browser, page } = await connected({ views: { confirmations: { ask_1: row("ask_1", 1, "a") } as Views["confirmations"] } });
+  browser.cut();
+  await core.clock.pass(1001); // the next link is dialled, and has no views yet
+  const [read] = confirms(page);
+  assert.deepEqual([read.may, await atOnce(page.decide(read, true))], ["not_now", "offline"]);
+  await core.clock.pass(20);
+  assert.equal(page.shown.getState().views.confirmations!.ask_1, read.row, "the row is the same");
+  assert.equal(await atOnce(page.decide(read, true)), "link_lost");
+  assert.equal(confirms(page)[0].may, "yes_or_no");
+  assert.equal(core.did.length, 0);
+});
+
+test("a question is shown with its row, and a command that goes on after it is just pending", async () => {
+  const { core, page } = await connected({ views: { confirmations: {} } });
+  core.asksFirst("agent.start", "Start it?");
+  core.on("agent.start", () => LATER);
+  core.roomForViews(false);
+  const it = follow(page.run("agent.start", {} as never));
+  await core.clock.pass(5);
+  assert.deepEqual([states(page), confirms(page)], [["pending"], []], "its row isn't here yet");
+  core.roomForViews(true);
+  await core.clock.pass(5);
+  assert.deepEqual([states(page), confirms(page).length], [["asks_user"], 1]);
+  const before = page.shown.getState().open;
+  core.show({ docs: {} } as Views);
+  await core.clock.pass(5);
+  assert.equal(page.shown.getState().open, before, "nothing of the commands moved");
+  core.userAnswers(confirms(page)[0].row.ask, true);
+  await core.clock.pass(5);
+  assert.deepEqual([it.is, states(page)], ["open", ["pending"]]);
+  core.finish(core.running("agent.start"), {} as never);
+  await core.clock.pass(5);
+  assert.equal(it.is, "ok");
   core.check();
 });
 
@@ -275,7 +355,7 @@ test("somebody else can answer first, also while the page is away", async () => 
   core.asksFirst("file.trash", "Move it to the trash?");
   const it = follow(page.run("file.trash", { paths: [] }));
   await core.clock.pass(5);
-  const [ask] = asks(page.shown.getState());
+  const [ask] = confirms(page);
   const late = follow(page.decide(ask, true));
   core.userAnswers(ask.row.ask, false);
   await core.clock.pass(5);
@@ -283,11 +363,11 @@ test("somebody else can answer first, also while the page is away", async () => 
 
   const next = follow(page.run("file.trash", { paths: [] }));
   await core.clock.pass(5);
-  const [other] = asks(page.shown.getState());
+  const [other] = confirms(page);
   browser.cut();
   core.userAnswers(other.row.ask, true);
   await core.clock.pass(BACK);
-  assert.deepEqual([next, asks(page.shown.getState())], [{ is: "ok", times: 1 }, []]);
+  assert.deepEqual([next, confirms(page)], [{ is: "ok", times: 1 }, []]);
   core.check();
 });
 
@@ -347,7 +427,7 @@ test("every command ends exactly once or is shown as unknown, and none is done t
       core.roomForViews(true);
       finishAll();
       answerAll(true);
-      await core.clock.pass(RETRY_MOST_MS + 30_000);
+      await core.clock.pass(45_000);
     }
     assert.equal(page.shown.getState().link.is, "live");
     assert.equal(page.shown.getState().open.size, 0, "nothing stays open");

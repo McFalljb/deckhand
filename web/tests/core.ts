@@ -660,7 +660,7 @@ function part(shape: Shape, old: unknown, now: unknown): unknown {
 }
 
 /** A page that is connected, with these views on it. */
-export async function connected({ views = {}, names }: { views?: Views; names?: ViewName[] } = {}): Promise<{ core: ScriptedCore; browser: Browser; page: Core }> {
+export async function connected({ views = {}, names }: { views?: Views; names?: readonly [ViewName, ...ViewName[]] } = {}): Promise<{ core: ScriptedCore; browser: Browser; page: Core }> {
   const core = new ScriptedCore(views), browser = core.browser(), page = new Core(browser, names);
   page.start();
   await browser.clock.pass(20);

@@ -1,9 +1,11 @@
-// The commands this page sent, one record for each, from when it is sent until it has ended once. A lost link ends none:
-// on the next one the core sends again what it had answered, and is asked about the rest (`request.outcome`). Only what
-// it says never ran is sent again, under the same id, so nothing is ever done twice. What nobody can tell is `unknown`,
-// and stays that.
+// The commands this page sent: one record for each, in one table, from when it is sent until its promise is kept. All else
+// is read from it: what a screen sees, what waits for its view, and what the core is being asked about.
+//
+// A lost link ends none. On the next one the core sends again what it had answered, and is asked about the rest
+// (`request.outcome`). Only what it says never ran is sent again, under the same id, so nothing is ever done twice. What
+// nobody can tell is `unknown`, and stays that.
 
-import { type AskId, type Command, type CommandName, type Commands, type ErrorCode, type Final, type Finished, type Refusal, type RequestId, type RequestOutcomeReply, type ResultMessage, type Resume, type ViewRev, type Welcome } from "./protocol.ts";
+import type { AskId, Command, CommandName, Commands, ErrorCode, Final, Finished, Refusal, RequestId, RequestOutcomeReply, ResultMessage, Resume, ViewRev, Views, Welcome } from "./protocol.ts";
 
 /** Why a command did nothing, though the core refused nothing: there was no link with the views, the core doesn't take it
  *  from this browser, it is too large for a message, the link it was only for went, or what it was about has changed. */
@@ -20,7 +22,10 @@ export type Ended<C extends CommandName = CommandName> =
   /** It may have been done, all or in part. Show that, and never send it again by yourself. */
   | { readonly end: "unknown"; readonly refusal?: Refusal };
 
-/** A command that hasn't ended. `sent`: the core hasn't said yet that it has it. `asks_user`: `ask` is its row in the confirmations. */
+/**
+ * A command that hasn't ended. `sent`: the core hasn't said yet that it has it. `pending`: it has. `asks_user`: the user is
+ * asked before it, and `ask` is the row of that question in the confirmations.
+ */
 export interface Open {
   readonly id: RequestId;
   readonly command: CommandName;
@@ -39,28 +44,31 @@ export interface Around {
   covers(needed: ViewRev): boolean;
   /** An answer came, on the link that brings what it announces. It may still have to wait for its view. */
   answered(command: CommandName, reply: unknown): void;
-  /** `open` is another one now. */
+  /** The table is another one now. */
   moved(): void;
 }
 
 interface Asked {
-  open: Open;
+  readonly id: RequestId;
+  readonly command: CommandName;
   readonly message: Uint8Array;
   /** Only for the link it was sent on. */
   readonly once: boolean;
-  /** Its link went, and the core hasn't said since that it has it. */
-  inDoubt: boolean;
-  /** Here, but the view it speaks of may not be. */
-  answer: { readonly ended: Ended; readonly needs: ViewRev } | null;
   readonly end: (ended: Ended) => void;
+  /** The core said that it has it. */
+  isKnown: boolean;
+  /** The question that it put to the user before it. The rows of the confirmations say whether that still waits. */
+  ask: AskId | null;
+  /** Its link went before its answer came. `question`: the request by which the core is asked about it, on this link. */
+  doubt: { readonly question: RequestId | null } | null;
+  /** Its answer. It is given out when its view is here. */
+  answer: { readonly ended: Ended; readonly needs: ViewRev } | null;
+  /** As a screen saw it last. */
+  shown: Open;
 }
 
 export class Requests {
-  private readonly asked = new Map<RequestId, Asked>();
-  /** What the core is being asked about, by the id of the question. A question is of one link. */
-  private readonly questions = new Map<RequestId, RequestId>();
-  /** Answers that wait for their view, in the order they came. */
-  private waiting: Asked[] = [];
+  private table = new Map<RequestId, Asked>();
   private run: string;
   private epoch = "";
   private last = 0;
@@ -75,9 +83,24 @@ export class Requests {
     this.run = around.newRun();
   }
 
-  open(): ReadonlyMap<RequestId, Open> {
-    return new Map([...this.asked].map(([id, it]) => [id, it.open]));
+  // ---- what is read from the table
+
+  get size(): number {
+    return this.table.size;
   }
+  /** For the screens. `before`: what they were given last. It is the same object while nothing of it is another. */
+  open(before: ReadonlyMap<RequestId, Open>, asks: Views["confirmations"]): ReadonlyMap<RequestId, Open> {
+    const now = new Map<RequestId, Open>();
+    for (const it of this.table.values()) {
+      const ask = it.ask !== null && asks?.[it.ask] ? it.ask : undefined;
+      const state = ask !== undefined ? "asks_user" : it.isKnown ? "pending" : "sent";
+      if (it.shown.state !== state || it.shown.ask !== ask) it.shown = { id: it.id, command: it.command, state, ...(ask && { ask }) };
+      now.set(it.id, it.shown);
+    }
+    return now.size === before.size && [...now].every(([id, it]) => before.get(id) === it) ? before : now;
+  }
+
+  // ---- sending
 
   /** `once`: only on this link, never again on another. */
   send(command: Command, once: boolean): Promise<Ended> {
@@ -86,7 +109,7 @@ export class Requests {
     if (!message) return Promise.resolve({ end: "not_run", why: "too_large" });
     if (!this.around.send(message)) return Promise.resolve({ end: "not_run", why: "offline" });
     return new Promise((end) => {
-      this.asked.set(id, { open: { id, command: command.type, state: "sent" }, message, once, inDoubt: false, answer: null, end });
+      this.table.set(id, { id, command: command.type, message, once, end, isKnown: false, ask: null, doubt: null, answer: null, shown: { id, command: command.type, state: "sent" } });
       this.around.moved();
     });
   }
@@ -105,33 +128,36 @@ export class Requests {
     return { run: this.run, received: this.told };
   }
   lost(): void {
-    this.questions.clear();
-    for (const it of this.asked.values()) if (!it.answer) it.inDoubt = true;
+    for (const it of this.table.values()) if (!it.answer) it.doubt = { question: null };
   }
   /** What the core had answered comes again right after this. */
   welcome(welcome: Welcome): void {
     this.epoch = welcome.store_epoch;
-    // Without `answers_from` the core has nothing of this page any more, and counts its answers from 1. With a later one
-    // than ours, those between are gone. Either way it is asked what became of the requests.
-    this.have = welcome.answers_from === undefined ? 0 : Math.max(this.have, welcome.answers_from);
-    if (welcome.answers_from === undefined) this.told = 0;
-    for (const it of this.asked.values()) {
-      if (!it.inDoubt) continue;
-      const id = this.nextId();
-      this.questions.set(id, it.open.id);
-      this.tell({ type: "command", id, command: { type: "request.outcome", request: it.open.id } });
+    if (welcome.answers_from === undefined) this.beginAnew(welcome);
+    // (those between ours and a later one are gone: it is asked what became of their requests)
+    else this.have = Math.max(this.have, welcome.answers_from);
+    for (const it of this.table.values()) {
+      if (!it.doubt) continue;
+      const question = this.nextId();
+      it.doubt = { question };
+      this.tell({ type: "command", id: question, command: { type: "request.outcome", request: it.id } });
     }
   }
-  /** Nobody can be asked any more: this browser isn't paired, or as another one. */
+  /** The core has nothing of this page any more. It counts its answers from 1, and its views too: so an answer that is
+   *  here waits for the first of those, and not for a number that may never come again. */
+  private beginAnew(welcome: Welcome): void {
+    this.have = this.told = 0;
+    for (const it of this.table.values()) if (it.answer) it.answer = { ...it.answer, needs: { epoch: welcome.core.epoch, rev: 1 } };
+  }
+  /** The pairing ended, or the page does. No view comes any more, and nobody can be asked. An answer that is here is still
+   *  the truth, so it is given out as it is. Of the others nobody knows. */
   giveUp(): void {
-    const all = [...this.asked.values()];
-    this.asked.clear();
-    this.questions.clear();
-    this.waiting = [];
+    const all = [...this.table.values()];
+    this.table = new Map();
     this.run = this.around.newRun();
     this.last = this.have = this.told = 0;
-    for (const it of all) it.end(it.answer?.ended ?? { end: "unknown" });
     if (all.length) this.around.moved();
+    for (const it of all) it.end(it.answer?.ended ?? { end: "unknown" });
   }
 
   // ---- answers
@@ -142,64 +168,58 @@ export class Requests {
     if (message.serial !== this.have + 1) return false;
     this.have = message.serial;
     const final = "answer" in message ? message.answer : message.result.state === "final" ? message.result.answer : null;
-    const about = this.questions.get(message.id), it = this.asked.get(about ?? message.id);
-    if (about === undefined) this.said(it, message, final);
+    const it = this.table.get(message.id);
+    if (it) this.said(it, message, final);
     else if (final) {
-      this.questions.delete(message.id);
-      this.became(it, final, message.needs);
+      for (const it of this.table.values()) if (it.doubt?.question === message.id) this.became(it, final, message.needs);
     }
     this.acknowledge();
     return true;
   }
-  private said(it: Asked | undefined, message: ResultMessage | Finished, final: Final | null): void {
-    if (!it || it.answer) return;
-    if (final?.end === "ok") this.around.answered(it.open.command, final.reply);
+  private said(it: Asked, message: ResultMessage | Finished, final: Final | null): void {
+    if (it.answer) return;
+    if (final?.end === "ok") this.around.answered(it.command, final.reply);
     if (final) return this.answer(it, endedBy(final), message.needs);
-    const said = "result" in message && message.result.state === "needs_confirmation" ? { state: "asks_user", ask: message.result.ask } as const : { state: "pending" } as const;
-    this.has(it, said);
+    if ("result" in message && message.result.state === "needs_confirmation") it.ask = message.result.ask;
+    this.has(it);
   }
-  private has(it: Asked, said: Pick<Open, "state" | "ask">): void {
-    it.inDoubt = false;
-    const { id, command } = it.open;
-    it.open = { id, command, ...said };
+  private has(it: Asked): void {
+    [it.isKnown, it.doubt] = [true, null];
     this.around.moved();
   }
   /** What the core says became of a request whose link went. */
-  private became(it: Asked | undefined, final: Final, needs: ViewRev): void {
-    if (!it?.inDoubt) return; // its own answer came first
+  private became(it: Asked, final: Final, needs: ViewRev): void {
     const outcome: RequestOutcomeReply = final.end === "ok" ? (final.reply as RequestOutcomeReply) : { state: "unknown" };
     switch (outcome.state) {
       case "running":
-        return this.has(it, it.open.state === "sent" ? { state: "pending" } : it.open);
+        return this.has(it);
       case "done":
         return this.answer(it, outcome.answer.reply === undefined ? { end: "done" } : { end: "ok", reply: outcome.answer.reply }, needs);
       case "refused":
         return this.answer(it, endedBy({ end: "refused", refusal: outcome.refusal }), needs);
       case "not_run":
         if (it.once) return this.answer(it, { end: "not_run", why: "link_lost" }, needs);
-        this.has(it, { state: "sent" });
-        it.inDoubt = true; // until it is answered itself
+        [it.isKnown, it.ask, it.doubt] = [false, null, { question: null }]; // in doubt until it is answered itself
         this.around.send(it.message);
-        return;
+        return this.around.moved();
       default:
         return this.answer(it, { end: "unknown" }, needs);
     }
   }
   private answer(it: Asked, ended: Ended, needs: ViewRev): void {
-    it.inDoubt = false;
+    it.doubt = null;
     it.answer = { ended, needs };
-    this.waiting.push(it);
-    this.viewed(false);
-  }
-
-  /** Gives out the answers whose view is shown. `all`: a whole view is, the first of its link: every answer so far is older. */
-  viewed(all: boolean): void {
-    const ready = this.waiting.filter((it) => all || this.around.covers(it.answer!.needs));
-    if (!ready.length) return;
-    this.waiting = this.waiting.filter((it) => !ready.includes(it));
-    for (const it of ready) this.asked.delete(it.open.id);
+    if (!this.around.covers(needs)) return;
+    this.table.delete(it.id);
     this.around.moved();
-    for (const it of ready) it.end(it.answer!.ended);
+    it.end(ended);
+  }
+  /** Another view is here. It takes out the requests whose answer waited for it. Whoever calls this shows the view, and
+   *  then ends them. */
+  covered(): () => void {
+    const ready = [...this.table.values()].filter((it) => it.answer && this.around.covers(it.answer.needs));
+    for (const it of ready) this.table.delete(it.id);
+    return () => ready.forEach((it) => it.end(it.answer!.ended));
   }
 
   /**
@@ -207,7 +227,7 @@ export class Requests {
    * those `unknown`, not `not_run`. So it isn't told while a request may still have to be sent again.
    */
   private acknowledge(): void {
-    if (this.told === this.have || [...this.asked.values()].some((it) => it.inDoubt)) return;
+    if (this.told === this.have || [...this.table.values()].some((it) => it.doubt)) return;
     if (this.tell({ type: "received", serial: this.have })) this.told = this.have;
   }
 }

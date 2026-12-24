@@ -1,14 +1,27 @@
 // The page's one door to the core. It has one link, one copy of the views and one record for each command, and everything
 // a screen shows of the core is read out of `shown`.
+//
+// Five lives go on here, and none is taken for another:
+//
+//   life          begins                      ends                                 its owner, and what goes with it
+//   the build     with its first welcome      when the page is loaded anew         `Core.version`: nothing else ends it, no pairing either
+//   the pairing   with the first dial that    when the core doesn't let it in,     `Link.key`. With it go the views, the welcome, all requests
+//                 has its key                 another key is there, or the user    and the run in their ids (`forget`)
+//                                             takes it back
+//   a link        with a dial                 with the next, or when it is lost    `Link.state.no`. With it go the channels, a view that comes in
+//                                                                                  pieces and what the core was being asked (`lost`)
+//   a request     when it is sent             when its promise is kept             `Requests.table`: it outlives links, and no pairing
+//   a stream      with the message that       when it closes, or with its link     `Channels`: it is of the link that announced it, and of no other
+//                 announces it
 
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { AskShown } from "./asks.ts";
-import { textOf, writeFrame, writeMessage, writeRequest, type StreamFrame } from "./frames.ts";
+import type { Confirm } from "./asks.ts";
+import { textOf, writeFrame, writeMessage, writeRequest } from "./frames.ts";
 import { Link, type LinkState } from "./link.ts";
-import { DOC_BYTES_MAX, IMAGE_BYTES_MAX, VIEWS_BYTES_MAX, type ClientMessage, type Command, type CommandName, type Commands, type CoreMessage, type Refusal, type RequestId, type Streamed, type ViewLarge, type ViewName, type Views, type Welcome } from "./protocol.ts";
+import { DOC_BYTES_MAX, IMAGE_BYTES_MAX, VIEWS_BYTES_MAX, type ClientMessage, type Command, type CommandName, type Commands, type CoreMessage, type Refusal, type RequestId, type Streamed, type TerminalAttached, type ViewLarge, type ViewName, type Views, type Welcome } from "./protocol.ts";
 import { covers, delta, full, NOTHING, VIEW_NAMES, type Replica } from "./replica.ts";
 import { Requests, type Ended, type NotRun, type Open } from "./requests.ts";
-import { Channels, type Payload } from "./streams.ts";
+import { Channels, type Channel, type Listener, type Payload } from "./streams.ts";
 import { browserWorld, type World } from "./world.ts";
 
 export interface Shown {
@@ -29,6 +42,9 @@ export type Told = Extract<ClientMessage, { type: "panes" | "facts" | "terminal.
 export type Heard = Extract<CoreMessage, { type: "doc.patch" | "doc.anew" | "doc.syntax" | "terminal.attached" | "terminal.gone" | "event" | "missed" | "toast" }>;
 type HeardAs<T extends Heard["type"]> = Extract<Heard, { type: T }>;
 
+/** What `run` takes. A yes and a no are for a row that somebody read: `decide`. */
+export type Runs = Exclude<CommandName, "confirm.accept" | "confirm.cancel">;
+const ONLY_DECIDED: readonly CommandName[] = ["confirm.accept", "confirm.cancel"];
 export interface RunOptions {
   /** Only on the link of this number: `not_run` if there is another one by now, and never sent again. */
   readonly link?: number;
@@ -44,6 +60,7 @@ const LARGE: { readonly [C in WithLarge]: { readonly [F in Large<Commands[C]["re
   "doc.image": { image: IMAGE_BYTES_MAX },
 };
 
+/** Of no pairing. */
 const EMPTY = { views: {}, welcome: null, open: new Map<RequestId, Open>(), otherVersion: false };
 
 export class Core {
@@ -52,7 +69,9 @@ export class Core {
   private readonly wanted: readonly ViewName[];
   private readonly link: Link;
   private readonly requests: Requests;
-  private readonly channels = new Channels();
+  private readonly channels: Channels;
+  /** The terminals that this link said are there. */
+  private attached = new WeakSet<TerminalAttached>();
   private replica: Replica = NOTHING;
   /** A whole view was asked for and isn't here. */
   private awaiting = false;
@@ -64,20 +83,21 @@ export class Core {
   private readonly listeners = new Map<string, Set<(message: never) => void>>();
   private readonly onLives = new Set<() => void>();
   private readonly unsents = new Set<() => boolean>();
-  /** Of the core that this page came from. */
+  /** Of the core that this page came from: the one of its first welcome. */
   private version: { readonly is: string | undefined } | null = null;
 
-  /** `views`: those the page shows. */
-  constructor(world: World = browserWorld, views: readonly ViewName[] = VIEW_NAMES) {
+  /** `views`: those the page shows, one at least. */
+  constructor(world: World = browserWorld, views: readonly [ViewName, ...ViewName[]] = VIEW_NAMES) {
     this.world = world;
     this.wanted = views;
+    this.channels = new Channels((frame) => this.shown.getState().link.is === "live" && this.link.send(writeFrame(frame)));
     this.requests = new Requests({
       newRun: () => world.random(),
       send: (message) => this.link.send(message),
       encode: writeRequest,
       covers: (needed) => covers(this.replica, needed),
       answered: (command, reply) => this.expect(command, reply),
-      moved: () => this.shown.setState({ open: this.requests.open() }),
+      moved: () => this.publish(this.shown.getState().views),
     });
     this.link = new Link(world, {
       resume: () => this.requests.resume(),
@@ -115,20 +135,26 @@ export class Core {
    * Runs a command as the user. The promise never fails, and says how the command ended, once the views show it. That
    * can take long: until the user agreed, or a lost link is back. `shown.open` has it until then.
    */
-  run<C extends CommandName>(type: C, args: Commands[C]["arguments"], { link }: RunOptions = {}): Promise<Ended<C>> {
+  run<C extends Runs>(type: C, args: Commands[C]["arguments"], { link }: RunOptions = {}): Promise<Ended<C>> {
+    return ONLY_DECIDED.includes(type) ? didNothing("not_allowed") : this.send(type, args, link);
+  }
+  private send<C extends CommandName>(type: C, args: Commands[C]["arguments"], link: number | undefined): Promise<Ended<C>> {
     const now = this.shown.getState();
-    const why: NotRun | null = now.link.is !== "live" ? "offline" : link !== undefined && link !== now.link.no ? "link_lost" : can(now, type) ? null : "not_allowed";
-    if (why) return Promise.resolve({ end: "not_run", why });
+    if (now.link.is !== "live") return didNothing("offline");
+    if (link !== undefined && link !== now.link.no) return didNothing("link_lost");
+    if (!can(now, type)) return didNothing("not_allowed");
     return this.requests.send({ ...args, type } as unknown as Command, link !== undefined) as Promise<Ended<C>>;
   }
 
   /** The user's yes or no to a command that waits for it. It goes only on the link and for the row that they read. */
-  decide({ row, link }: AskShown, yes: boolean): Promise<Ended<"confirm.accept" | "confirm.cancel">> {
+  decide({ row, may, link }: Confirm, yes: boolean): Promise<Ended<"confirm.accept" | "confirm.cancel">> {
     const { views, link: now } = this.shown.getState();
     const { ask, asked } = row;
-    if (asked.kind !== "confirm" || (yes && asked.token === undefined)) return Promise.resolve({ end: "not_run", why: "not_allowed" });
-    if (now.is === "live" && now.no === link && views.confirmations?.[ask] !== row) return Promise.resolve({ end: "not_run", why: "changed" });
-    return yes ? this.run("confirm.accept", { ask, token: asked.token! }, { link }) : this.run("confirm.cancel", { ask }, { link });
+    if (now.is !== "live") return didNothing("offline");
+    if (now.no !== link || may === "not_now") return didNothing("link_lost");
+    if (views.confirmations?.[ask] !== row) return didNothing("changed");
+    if (yes && may === "yes_or_no") return this.send("confirm.accept", { ask, token: asked.token! }, link);
+    return yes || may === "nothing_here" ? didNothing("not_allowed") : this.send("confirm.cancel", { ask }, link);
   }
 
   /** The bytes that a reply speaks of, once all of them are there. */
@@ -151,13 +177,10 @@ export class Core {
     return added(this.onLives, listener);
   }
 
-  /** The frames of a terminal's channel. Call it while `terminal.attached` is heard: they come right after it. */
-  channel(channel: number, frame: (frame: StreamFrame) => void, lost: () => void = () => {}): () => void {
-    return this.channels.listen(channel, { frame, lost });
-  }
-  /** `false`: no link is live, and nothing was sent. */
-  sendFrame(frame: StreamFrame): boolean {
-    return this.shown.getState().link.is === "live" && this.link.send(writeFrame(frame));
+  /** The terminal that `terminal.attached` speaks of. Call it while that is heard: its frames come right after it. What
+   *  comes back is the only way to send there, and is dead with the channel or its link. */
+  channel(on: TerminalAttached, listener: Listener): Channel {
+    return this.attached.has(on) ? this.channels.listen(on.channel, listener) : { send: () => false, stop: () => {} };
   }
   /** Bytes that were sent and haven't left this browser yet. */
   waiting(): number {
@@ -172,7 +195,7 @@ export class Core {
   }
   /** Whether anything would be lost with the page: something typed, or a command that hasn't ended. */
   hasUnsent(): boolean {
-    return this.shown.getState().open.size > 0 || this.holdsTyped();
+    return this.requests.size > 0 || this.holdsTyped();
   }
   private holdsTyped(): boolean {
     return [...this.unsents].some((holds) => holds());
@@ -205,13 +228,13 @@ export class Core {
   }
   private lost(): void {
     this.large = null;
+    this.attached = new WeakSet();
     this.channels.lost();
     this.requests.lost();
   }
-  /** Nothing of the core's is kept: the pairing it was shown to is gone. */
+  /** The pairing is gone, and all that was shown to it. (The page is still the one that it was: `version` stays.) */
   private forget(): void {
     this.replica = NOTHING;
-    this.version = null;
     this.requests.giveUp();
     this.shown.setState(EMPTY);
   }
@@ -228,6 +251,9 @@ export class Core {
       case "finished":
         if (!this.requests.heard(message)) this.link.broken("An answer of Deckhand's is missing.");
         return;
+      case "terminal.attached":
+        this.attached.add(message);
+        break;
       case "call":
         // The core waits for an answer. Nothing it asks of a client is for a browser.
         this.link.send(writeMessage({ type: "answer", call: message.call, answer: { end: "refused", refusal: { code: "unsupported", message: "A browser can't do that." } } }));
@@ -266,22 +292,24 @@ export class Core {
   private whole(replica: Replica): void {
     this.awaiting = false;
     this.large = null;
-    const { isNew } = this;
     this.isNew = false;
     this.show(replica);
-    this.link.live();
-    this.requests.viewed(isNew);
-    if (isNew) for (const listener of [...this.onLives]) listener();
+    if (this.link.live()) for (const listener of [...this.onLives]) listener();
   }
   private moved(replica: Replica): void {
     if (this.awaiting) return;
     if (!replica.at) return this.outOfStep();
     this.show(replica);
-    this.requests.viewed(false);
   }
+  /** The views, and with them the answers that waited for them. */
   private show(replica: Replica): void {
     this.replica = replica;
-    this.shown.setState({ views: replica.views });
+    const end = this.requests.covered();
+    this.publish(replica.views);
+    end();
+  }
+  private publish(views: Views): void {
+    this.shown.setState(({ open }) => ({ views, open: this.requests.open(open, views.confirmations) }));
   }
   private outOfStep(): void {
     this.replica = NOTHING;
@@ -302,6 +330,7 @@ function read(bytes: Uint8Array): Views | null {
     return null;
   }
 }
+const didNothing = (why: NotRun): Promise<{ readonly end: "not_run"; readonly why: NotRun }> => Promise.resolve({ end: "not_run", why });
 function added<T>(all: Set<T>, one: T): () => void {
   all.add(one);
   return () => void all.delete(one);

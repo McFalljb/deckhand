@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Core } from "../src/net/core.ts";
-import { FIRST_RETRY_MS, IDLE_ANSWER_MS, IDLE_MS, RETRY_MOST_MS, RETRY_MS, STEADY_MS, WAKE_ANSWER_MS } from "../src/net/link.ts";
-import type { CoreMessage, DocOpen, Views } from "../src/net/protocol.ts";
+import type { CoreMessage, DocOpen, TerminalAttached, Views } from "../src/net/protocol.ts";
+import type { Channel } from "../src/net/streams.ts";
 import type { Payload } from "../src/net/streams.ts";
 import { connected, refuse, ScriptedCore } from "./core.ts";
 
@@ -33,7 +33,10 @@ test("the page says hello as this browser, shows the views, and follows what mov
   core.check();
 });
 
-test("a page asks only for the views it shows", async () => {
+test("a page asks only for the views it shows, and for one at least", async () => {
+  // @ts-expect-error: a page without views would wait for them for ever
+  const none = () => new Core(undefined, []);
+  assert.equal(typeof none, "function");
   const { page } = await connected({ views: { ...docs("one"), actions: { can: [] } }, names: ["docs"] });
   assert.deepEqual(Object.keys(views(page)), ["docs"]);
 });
@@ -42,12 +45,12 @@ test("a page asks only for the views it shows", async () => {
 
 test("a link that was up for a while is dialled again at once, and one that never was after 1, 2, 4 … 15 s", async () => {
   const { core, browser, page } = await connected({ views: docs("one") });
-  await core.clock.pass(STEADY_MS);
+  await core.clock.pass(1000);
   browser.cut();
   await core.clock.pass(1);
   assert.equal(is(page), "away");
   assert.deepEqual(views(page), docs("one"), "the last views stay to be read");
-  await core.clock.pass(FIRST_RETRY_MS - 1);
+  await core.clock.pass(100 - 1);
   assert.equal(browser.wires.length, 1);
   await core.clock.pass(1);
   assert.equal(browser.wires.length, 2);
@@ -63,25 +66,25 @@ test("a link that was up for a while is dialled again at once, and one that neve
     dials.push(Math.round((core.clock.now - at) / 100) * 100);
     [last, at] = [browser.wires.length, core.clock.now];
   }
-  assert.deepEqual(dials.slice(0, 6), [RETRY_MS, 2000, 4000, 8000, RETRY_MOST_MS, RETRY_MOST_MS]);
+  assert.deepEqual(dials.slice(0, 6), [1000, 2000, 4000, 8000, 15_000, 15_000]);
   core.isDown = false;
-  await core.clock.pass(RETRY_MOST_MS + 20);
+  await core.clock.pass(15_000 + 20);
   assert.equal(is(page), "live");
   browser.cut();
-  await core.clock.pass(RETRY_MS + 20);
+  await core.clock.pass(1000 + 20);
   assert.equal(is(page), "live", "a whole view starts the waits anew");
   core.check();
 });
 
 test("a link on which nothing is heard is asked after 22 s and given up 3 s later", async () => {
   const { core, browser, page } = await connected({ views: docs("none") });
-  await core.clock.pass(IDLE_MS * 3);
+  await core.clock.pass(22_000 * 3);
   assert.equal(browser.wires.length, 1, "an answer is enough");
   assert.ok(core.heard.filter((it) => it.type === "ping").length >= 2);
   core.show(docs("one")); // heard now
   await core.clock.pass(1);
   browser.cut({ silently: true });
-  await core.clock.pass(IDLE_MS + IDLE_ANSWER_MS - 1);
+  await core.clock.pass(22_000 + 3000 - 1);
   assert.deepEqual([browser.wires.length, is(page)], [1, "live"]);
   await core.clock.pass(1);
   assert.deepEqual([browser.wires.length, is(page)], [2, "away"]);
@@ -93,22 +96,45 @@ test("a link on which nothing is heard is asked after 22 s and given up 3 s late
 test("a page that nobody looks at asks nothing, and asks at once when it is looked at again", async () => {
   const { core, browser, page } = await connected();
   browser.look(false);
-  await core.clock.pass(IDLE_MS * 5);
+  await core.clock.pass(22_000 * 5);
   assert.equal(core.heard.filter((it) => it.type === "ping").length, 0);
   browser.cut({ silently: true });
   browser.look(true);
-  await core.clock.pass(WAKE_ANSWER_MS - 1);
+  await core.clock.pass(2500 - 1);
   assert.equal(browser.wires.length, 1);
   await core.clock.pass(1);
   assert.equal(browser.wires.length, 2);
   await core.clock.pass(20);
   assert.equal(is(page), "live");
-  // any frame is an answer
+});
+
+test("any frame is an answer, not only a pong", async () => {
+  const { core, browser } = await connected({ views: docs("none") });
+  browser.stall(60_000); // no ping arrives, so no pong comes
   browser.look(false);
   browser.look(true);
   core.show(docs("one"));
-  await core.clock.pass(WAKE_ANSWER_MS + 1);
+  await core.clock.pass(2501);
+  assert.equal(browser.wires.length, 1);
+  browser.look(false);
+  browser.look(true);
+  await core.clock.pass(2500);
+  assert.equal(browser.wires.length, 2, "and without one it is given up");
+});
+
+test("an answer ends only what was asked before it: a second wake has a deadline of its own", async () => {
+  const { core, browser, page } = await connected();
+  browser.look(false);
+  browser.look(true);
+  await core.clock.pass(1000); // the pong is here
+  browser.cut({ silently: true });
+  browser.look(true);
+  await core.clock.pass(2499);
+  assert.equal(browser.wires.length, 1);
+  await core.clock.pass(1);
   assert.equal(browser.wires.length, 2);
+  await core.clock.pass(20);
+  assert.equal(is(page), "live");
 });
 
 test("a page that waits for its next try dials as soon as it is looked at", async () => {
@@ -130,18 +156,19 @@ test("a refused key is forgotten, but not the one that another tab stored meanwh
   const { core, browser, page } = await connected({ views: docs("one") });
   core.keys = new Set(["2".repeat(64)]);
   browser.cut();
-  await core.clock.pass(RETRY_MS + 1); // dialled with the old key
+  await core.clock.pass(1000 + 1); // dialled with the old key
   browser.stored = "2".repeat(64);
   await core.clock.pass(20);
   assert.equal(browser.stored, "2".repeat(64));
   assert.notEqual(is(page), "unpaired");
-  await core.clock.pass(RETRY_MOST_MS);
+  await core.clock.pass(15_000);
   assert.equal(is(page), "live");
 
   core.keys = new Set();
   browser.cut();
-  await core.clock.pass(RETRY_MOST_MS);
+  await core.clock.pass(15_000);
   assert.deepEqual([is(page), browser.stored, views(page)], ["unpaired", null, {}], "and nothing of the core's is shown");
+  assert.equal(page.shown.getState().link.why, "Deckhand doesn't let this browser in any more.");
   const dials = browser.wires.length;
   browser.look(true);
   await core.clock.pass(60_000);
@@ -160,7 +187,7 @@ test("a browser that lost its cookie is told so, and a core that doesn't answer 
   assert.equal(is(page), "away");
   core.isDown = false;
   browser.hasCookie = false;
-  await core.clock.pass(RETRY_MOST_MS + 20);
+  await core.clock.pass(15_000 + 20);
   assert.equal(is(page), "unpaired");
   assert.notEqual(browser.stored, null, "the key wasn't refused");
 });
@@ -171,7 +198,7 @@ test("a late `whoami` of an old try changes nothing on the new link", async () =
   browser.whoami = () => new Promise((done) => (say = done));
   core.isDown = true;
   browser.cut();
-  await core.clock.pass(RETRY_MS + 5);
+  await core.clock.pass(1000 + 5);
   core.isDown = false;
   page.start();
   await core.clock.pass(20);
@@ -184,7 +211,7 @@ test("nothing that an old socket still says or does reaches the page", async () 
   const { core, browser, page } = await connected({ views: docs("one") });
   const old = browser.wire as unknown as { page: { message(data: unknown): void; close(code: number): void; open(): void } };
   browser.cut();
-  await core.clock.pass(RETRY_MS + 20);
+  await core.clock.pass(1000 + 20);
   assert.equal(is(page), "live");
   const [hellos, link] = [core.hellos.length, page.shown.getState().link];
   old.page.message(new Uint8Array([1, 2, 3]).buffer);
@@ -198,17 +225,17 @@ test("nothing that an old socket still says or does reaches the page", async () 
 test("another version of the core loads the page anew, unless something would be lost", async () => {
   const one = await connected();
   one.core.restart({ version: "2.0.0" });
-  await one.core.clock.pass(RETRY_MS + 20);
+  await one.core.clock.pass(1000 + 20);
   assert.deepEqual([one.browser.reloads, is(one.page)], [0, "live"], "the same version, started again");
   one.core.restart({ version: "2.1.0" });
-  await one.core.clock.pass(RETRY_MS + 20);
+  await one.core.clock.pass(1000 + 20);
   assert.equal(one.browser.reloads, 1);
 
   const two = await connected();
   let typed = true;
   two.page.holdsUnsent(() => typed);
   two.core.restart({ version: "2.1.0" });
-  await two.core.clock.pass(RETRY_MS + 20);
+  await two.core.clock.pass(1000 + 20);
   assert.deepEqual([two.browser.reloads, is(two.page), two.page.shown.getState().otherVersion], [0, "live", true], "it goes on, and the page offers it");
   typed = false;
   assert.equal(two.page.hasUnsent(), false);
@@ -216,11 +243,28 @@ test("another version of the core loads the page anew, unless something would be
   assert.equal(two.browser.reloads, 1);
 });
 
+test("the page is of the build that it was loaded with, also when it is paired again", async () => {
+  const { core, browser, page } = await connected();
+  page.unpaired();
+  assert.equal(is(page), "unpaired");
+  core.version = "2.1.0";
+  let typed = true;
+  page.holdsUnsent(() => typed);
+  page.start();
+  await core.clock.pass(20);
+  assert.deepEqual([browser.reloads, is(page), page.shown.getState().otherVersion], [0, "live", true]);
+  typed = false;
+  page.unpaired();
+  page.start();
+  await core.clock.pass(20);
+  assert.equal(browser.reloads, 1);
+});
+
 test("a page of an old build loads anew once, and says so when that didn't help", async () => {
   const { core, browser, page } = await connected();
   core.refusesHello = refuse("client_outdated", "Load the page anew.").refusal;
   browser.cut();
-  await core.clock.pass(RETRY_MS + 20);
+  await core.clock.pass(1000 + 20);
   assert.equal(browser.reloads, 1);
   const again = new Core(browser);
   again.start();
@@ -275,7 +319,7 @@ test("a link that goes in the middle of a large view leaves nothing of it", asyn
   await core.clock.pass(3);
   browser.cut();
   core.show(docs("three"));
-  await core.clock.pass(RETRY_MS + 20);
+  await core.clock.pass(1000 + 20);
   assert.deepEqual([is(page), views(page)], ["live", docs("three")]);
   core.check();
 });
@@ -308,7 +352,7 @@ test("a text whose link went is lost, and says so", async () => {
   const run = page.run("doc.open", OPEN);
   await core.clock.pass(4);
   browser.cut();
-  await core.clock.pass(RETRY_MS + 20);
+  await core.clock.pass(1000 + 20);
   const ended = await run;
   assert.ok(ended.end === "ok" || ended.end === "done");
   if (ended.end === "ok") assert.equal(text(await page.payload(ended.reply.text)), "link");
@@ -331,25 +375,39 @@ test("what the core says by itself is heard until nobody listens, and what a lat
   assert.deepEqual([heard, is(page)], [["one"], "live"]);
 });
 
-test("each link says once that it is live, and channels are of one link", async () => {
+const attached = (channel: number) => ({ type: "terminal.attached", tab: "tab_1", channel, run: "0", output: 0, input: 0, grid: { cols: 80, rows: 24, cell_w: 9, cell_h: 18 } }) as CoreMessage;
+
+test("each link says once that it is live, and a terminal's channel is dead with its link", async () => {
   const { core, browser, page } = await connected();
   let lives = 0;
-  const seen: string[] = [];
+  const seen: string[] = [], channels: Channel[] = [], told: TerminalAttached[] = [];
   page.onLive(() => lives++);
-  page.channel(77, (frame) => seen.push(frame.kind), () => seen.push("lost"));
+  page.hear("terminal.attached", (on) => {
+    told.push(on);
+    channels.push(page.channel(on, { frame: (frame) => seen.push(frame.kind), lost: () => seen.push("lost") }));
+  });
+  const credit = { kind: "credit", bytes: 3 } as const;
+  core.say(attached(77));
   core.frame({ kind: "data", channel: 77, offset: 0, bytes: new Uint8Array(3) });
   await core.clock.pass(5);
-  assert.equal(page.sendFrame({ kind: "credit", channel: 77, bytes: 3 }), true);
+  assert.equal(channels[0].send(credit), true);
   await core.clock.pass(5);
   browser.cut();
   await core.clock.pass(5);
-  assert.equal(page.sendFrame({ kind: "credit", channel: 77, bytes: 3 }), false);
-  assert.equal(page.tell({ type: "terminal.detach", tab: "tab_1" } as never), false);
-  await core.clock.pass(RETRY_MS + 20);
-  core.frame({ kind: "data", channel: 77, offset: 0, bytes: new Uint8Array(3) });
+  assert.deepEqual([channels[0].send(credit), page.tell({ type: "terminal.detach", tab: "tab_1" })], [false, false]);
+  await core.clock.pass(1000 + 20);
+  assert.equal(page.channel(told[0], { frame: () => seen.push("wrong") }).send(credit), false, "it was another link's terminal");
+  core.say(attached(77)); // the same number is another stream's now
   core.show(docs("one"), "full");
   await core.clock.pass(5);
-  assert.deepEqual([lives, seen, core.frames.length], [1, ["data", "lost"], 1]);
+  assert.deepEqual([channels[0].send(credit), channels[1].send(credit)], [false, true]);
+  channels[0].stop();
+  assert.equal(channels[1].send(credit), true);
+  // @ts-expect-error: a browser never sends a picture of a terminal
+  const picture = () => channels[1].send({ kind: "snapshot", offset: 0, bytes: new Uint8Array(0) });
+  assert.equal(typeof picture, "function");
+  await core.clock.pass(5);
+  assert.deepEqual([lives, seen, core.frames.length], [1, ["data", "lost"], 3]);
   core.check();
 });
 

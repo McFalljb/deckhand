@@ -90,7 +90,7 @@ test("a hash is the same however its pieces are cut", () => {
 
 const streamed = (bytes: Uint8Array, channel = 5): Streamed => ({ channel, bytes: bytes.length, hash: createHash("sha256").update(bytes).digest("hex") });
 function receiving(of: Streamed, max = 1000) {
-  const channels = new Channels(), ends: Payload[] = [];
+  const channels = new Channels(() => false), ends: Payload[] = [];
   channels.receive(of, max, (payload) => ends.push(payload));
   const data = (offset: number, piece: Uint8Array) => channels.frame({ kind: "data", channel: of.channel, offset, bytes: piece });
   return { channels, ends, data, close: () => channels.frame({ kind: "close", channel: of.channel }) };
@@ -132,15 +132,25 @@ test("what isn't whole is nothing, and is told once", () => {
   }
 });
 
-test("a channel that closed can be another stream's, and nobody stops that one by stopping the first", () => {
-  const channels = new Channels(), heard: string[] = [];
+test("a channel that closed can be another stream's, and whoever had the first neither stops nor writes to that one", () => {
+  const heard: string[] = [], sent: unknown[] = [];
+  const channels = new Channels((frame) => sent.push(frame) > 0);
   const listen = (name: string) => channels.listen(3, { frame: (frame) => heard.push(`${name} ${frame.kind}`), lost: () => heard.push(`${name} lost`) });
+  const credit = { kind: "credit", bytes: 1 } as const;
   const first = listen("first");
+  assert.equal(first.send(credit), true);
   channels.frame({ kind: "close", channel: 3 });
-  listen("second");
-  first();
-  channels.frame({ kind: "credit", channel: 3, bytes: 1 });
+  assert.equal(first.send(credit), false, "it closed");
+  const second = listen("second");
+  first.stop();
+  assert.deepEqual([first.send(credit), second.send(credit)], [false, true]);
+  channels.frame({ ...credit, channel: 3 });
   channels.lost();
-  channels.frame({ kind: "credit", channel: 3, bytes: 1 });
+  assert.equal(second.send(credit), false, "its link went");
+  const third = listen("third");
+  third.stop();
+  assert.equal(third.send(credit), false, "it was stopped");
+  channels.frame({ ...credit, channel: 3 });
   assert.deepEqual(heard, ["first close", "second credit", "second lost"]);
+  assert.deepEqual(sent, [{ ...credit, channel: 3 }, { ...credit, channel: 3 }]);
 });

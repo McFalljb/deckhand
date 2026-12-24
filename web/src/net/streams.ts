@@ -4,7 +4,7 @@
 // link's own: on the next link its number is another stream's.
 
 import type { StreamFrame } from "./frames.ts";
-import type { Streamed } from "./protocol.ts";
+import type { Grid, Streamed } from "./protocol.ts";
 import { Sha256 } from "../sha256.ts";
 
 /**
@@ -13,20 +13,41 @@ import { Sha256 } from "../sha256.ts";
  */
 export type Payload = { readonly end: "whole"; readonly bytes: Uint8Array } | { readonly end: "lost"; readonly why: "link" | "too_large" | "gap" | "damaged" };
 
-interface Listener {
+export interface Listener {
   frame(frame: StreamFrame): void;
   /** The link went. */
-  lost(): void;
+  lost?(): void;
+}
+/** What a browser says on a terminal's channel: what was typed, how much of the output is dealt with, the size, the focus. */
+export type ToTerminal =
+  | { readonly kind: "data"; readonly offset: number; readonly bytes: Uint8Array }
+  | { readonly kind: "credit"; readonly bytes: number }
+  | { readonly kind: "resize"; readonly offset: number; readonly grid: Grid }
+  | { readonly kind: "focus"; readonly gained: boolean };
+/** A channel that is open. It is dead once it closed, its link went or it was stopped, and stays that. */
+export interface Channel {
+  /** `false`: it is dead, and nothing was sent. */
+  send(frame: ToTerminal): boolean;
+  /** Listens no more. */
+  stop(): void;
 }
 
 export class Channels {
   private readonly open = new Map<number, Listener>();
+  private readonly send: (frame: StreamFrame) => boolean;
 
-  /** Every frame of this channel, until it closes or the link goes. It returns how to stop listening. */
-  listen(channel: number, listener: Listener): () => void {
+  /** `send`: over the link that there is now. */
+  constructor(send: (frame: StreamFrame) => boolean) {
+    this.send = send;
+  }
+
+  /** Every frame of this channel, until it closes or the link goes. */
+  listen(channel: number, listener: Listener): Channel {
     this.open.set(channel, listener);
-    return () => {
-      if (this.open.get(channel) === listener) this.open.delete(channel);
+    const isOpen = () => this.open.get(channel) === listener;
+    return {
+      send: (frame) => isOpen() && this.send({ ...frame, channel }),
+      stop: () => void (isOpen() && this.open.delete(channel)),
     };
   }
 
@@ -36,10 +57,10 @@ export class Channels {
     const bytes = new Uint8Array(of.bytes), hash = new Sha256();
     let got = 0;
     const end = (payload: Payload) => {
-      stop();
+      channel.stop();
       done(payload);
     };
-    const stop = this.listen(of.channel, {
+    const channel = this.listen(of.channel, {
       lost: () => end({ end: "lost", why: "link" }),
       frame: (frame) => {
         if (frame.kind === "close") return end(got === bytes.length && hash.hex() === of.hash ? { end: "whole", bytes } : { end: "lost", why: "damaged" });
@@ -61,6 +82,6 @@ export class Channels {
   lost(): void {
     const all = [...this.open.values()];
     this.open.clear();
-    for (const listener of all) listener.lost();
+    for (const listener of all) listener.lost?.();
   }
 }

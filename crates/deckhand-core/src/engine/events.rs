@@ -1,6 +1,6 @@
 //! What happened, for whoever listens, and for those who missed some of it. What is so now is in the views.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 use deckhand_protocol::{
     caller::Caller,
@@ -25,7 +25,7 @@ use crate::{
 
 /// The last events of this run of the core.
 pub(super) struct Events {
-    kept: VecDeque<Kept>,
+    kept: VecDeque<Rc<Kept>>,
     bytes: usize,
     /// Of the last one.
     last: EventPlace,
@@ -61,23 +61,24 @@ impl Events {
         Self { kept: VecDeque::new(), bytes: 0, last: EventPlace { epoch: run, seq: Count::default() } }
     }
     /// As a line for the log, too.
-    pub fn add(&mut self, about: About, client: Option<u64>, at: Wall, what: Happened) -> (&Kept, Vec<u8>) {
+    pub fn add(&mut self, about: About, client: Option<u64>, at: Wall, what: Happened) -> (Rc<Kept>, Vec<u8>) {
         self.last.seq = count(self.last.seq.get() + 1);
         let event = Event { place: self.last, at, what };
         let line = write(&event);
         self.bytes += line.len();
-        self.kept.push_back(Kept { event, bytes: line.len(), client, about });
+        let kept = Rc::new(Kept { event, bytes: line.len(), client, about });
+        self.kept.push_back(kept.clone());
         while self.kept.len() > EVENTS_KEPT_MAX || self.bytes > EVENTS_KEPT_BYTES_MAX {
             self.bytes -= self.kept.pop_front().expect("they have bytes").bytes;
         }
-        (self.kept.back().expect("one always fits"), line)
+        (kept, line)
     }
     pub fn check(&self) {
         assert!(self.kept.len() <= EVENTS_KEPT_MAX && self.bytes <= EVENTS_KEPT_BYTES_MAX, "too many events are kept");
     }
     /// What there is since that event, and whether somebody who heard it last missed some. It can be one of another run, or
     /// none that this run ever had: then they missed whatever isn't kept.
-    pub fn since(&self, since: EventPlace) -> (Option<Missed>, impl Iterator<Item = &Kept>) {
+    pub fn since(&self, since: EventPlace) -> (Option<Missed>, impl Iterator<Item = &Rc<Kept>>) {
         let ours = since.epoch == self.last.epoch && since.seq <= self.last.seq;
         let gone = self.last.seq.get() - self.kept.len() as u64;
         let after = if ours { since.seq.get() } else { 0 };
@@ -277,5 +278,12 @@ pub(super) mod tests {
         }
         let bytes = events.kept.iter().map(|kept| kept.bytes).sum::<usize>();
         assert!(bytes == events.bytes && bytes <= EVENTS_KEPT_BYTES_MAX, "{bytes} in {added}");
+        // A plugin's program can have said more than all that may be kept: that is told once, and isn't there later.
+        let last = events.last;
+        let status = serde_json::json!({ "exec": "exec_1", "state": "done", "stdout": "x".repeat(EVENTS_KEPT_BYTES_MAX) });
+        let large = serde_json::json!({ "event": "plugin.exec_done", "plugin": "notes", "status": status });
+        events.add(About::default(), None, Wall::at(0), serde_json::from_value(large).unwrap());
+        let (missed, rest) = events.since(last);
+        assert_eq!((missed.map(|it| it.to), rest.count(), events.bytes), (Some(events.last), 0, 0));
     }
 }

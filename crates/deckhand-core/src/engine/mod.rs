@@ -791,9 +791,8 @@ impl Core {
         for (about, what) in happened {
             let (kept, line) = self.events.add(about, client, self.io.now().wall, what);
             self.io.happened(&line);
-            let event = kept.event.clone();
             let to: Vec<_> = self.model.engine.links().filter(|(_, link)| kept.is_for(&self.model, link)).map(|(id, _)| *id).collect();
-            to.into_iter().for_each(|link| self.send(link, CoreMessage::Event(event.clone())));
+            to.into_iter().for_each(|link| self.send(link, CoreMessage::Event(kept.event.clone())));
         }
     }
 

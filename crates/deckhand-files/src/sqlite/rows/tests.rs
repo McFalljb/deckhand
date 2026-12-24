@@ -37,13 +37,25 @@ enum Then {
 
 const TROUBLES: [Trouble; 4] = [Trouble::Killed, Trouble::Full, Trouble::NoSync, Trouble::LostOnce];
 
-/// Every trouble at every step of a commit that waits and of one that doesn't, and then the power goes.
+/// Every trouble at every step of a commit that waits and of one that doesn't, and then the power goes. And what chance has found.
 fn on_purpose() -> Vec<Vec<Then>> {
     let one = |trouble, waits, at| {
         let changes = |key| vec![(key, Some(3000))];
         vec![Then::Commit(changes(0), false), Then::Troubled(changes(1), waits, at, trouble), Then::PowerCut(at as u64)]
     };
-    TROUBLES.iter().flat_map(|trouble| [false, true].into_iter().flat_map(move |waits| (0..16).map(move |at| one(*trouble, waits, at)))).collect()
+    let mut all: Vec<_> = TROUBLES.iter().flat_map(|trouble| [false, true].into_iter().flat_map(move |waits| (0..16).map(move |at| one(*trouble, waits, at)))).collect();
+    // (a log that was removed, and the drive loses some of the next one)
+    all.extend((0..32).map(|seed| {
+        vec![
+            Then::Commit(vec![], false),
+            Then::Commit(vec![], true),
+            Then::Ends { killed: false },
+            Then::Troubled(vec![], false, 0, Trouble::NoSync),
+            Then::Troubled(vec![(0, Some(6630))], true, 0, Trouble::LostOnce),
+            Then::PowerCut(seed),
+        ]
+    }));
+    all
 }
 fn histories() -> impl Strategy<Value = Vec<Then>> {
     let changes = || prop::collection::vec((0..12_u8, prop::option::weighted(0.8, 0..9000_u16)), 0..6);

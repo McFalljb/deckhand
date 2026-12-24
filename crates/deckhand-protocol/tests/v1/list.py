@@ -22,6 +22,7 @@ and a new place that can't be followed all end this program with their names."""
 
 import bisect
 import hashlib
+import itertools
 import json
 import pathlib
 import re
@@ -682,32 +683,32 @@ class Reader:
             elif c == '"':
                 inside = ""
             elif c in "{[":
-                stack += ((c, ""),)
+                stack += ((c, ("",)),)
             elif c in "}]":
                 if stack and stack[-1][0] == "{["["}]".index(c)]:
                     stack = stack[:-1]
                 else:
                     self.crooked_at(frame, at)
             elif stack and stack[-1][0] == "{" and c == ",":
-                stack = stack[:-1] + (("{", ""),)
+                stack = stack[:-1] + (("{", ("",)),)
             elif stack and stack[-1][0] == "{" and c == ":":
                 keys = [last]
                 if isinstance(last, Unknown):
                     keys = last.options or self.by_eye(*last.place, "a key") or [""]
-                for key in keys:
-                    stack = stack[:-1] + (("{", key),)
-                    found += [self.path(stack)] if key else []
+                stack = stack[:-1] + (("{", tuple(keys)),)
+                found += self.paths(stack) if any(keys) else []
         return (stack, inside, last), found
 
     @staticmethod
-    def path(stack):
-        return ".".join(key for _, key in stack if key)
+    def paths(stack):
+        """Where this is. One line can write the same under several keys: `"%s_accounts"` for each harness."""
+        return [".".join(key for key in way if key) for way in itertools.product(*(keys for _, keys in stack))]
 
     def at_this_place(self, state, keys):
         found = []
         for key in keys:
-            base = self.path(state[0][:-1] if key.startswith(",") else state[0])
-            found.append(f"{base}.{key.lstrip(',')}".strip("."))
+            bases = self.paths(state[0][:-1] if key.startswith(",") else state[0])
+            found += [f"{base}.{key.lstrip(',')}".strip(".") for base in bases]
         return state, [path for path in found if path]
 
     @staticmethod

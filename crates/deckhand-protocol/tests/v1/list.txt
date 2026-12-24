@@ -272,11 +272,15 @@ get_state
   field claude_installed
   field codex_installed
   field agy_installed
-  field claude_accounts
+  field claude_accounts.label
   field codex_accounts.label
+  field claude_accounts.dir
   field codex_accounts.dir
+  field claude_accounts.source
   field codex_accounts.source
+  field claude_accounts.default
   field codex_accounts.default
+  field claude_accounts.chosen
   field codex_accounts.chosen
   field antigravity_accounts.name
   field antigravity_accounts.label
@@ -659,10 +663,13 @@ get_state
   field settings.bell.dock
   field settings.home_dir
   field settings.setup_seen
-  field settings.folders.jobs
-  field settings.folders.memory
-  field settings.folders.atlas
+  field settings.folders.jobs.path
+  field settings.folders.memory.path
+  field settings.folders.atlas.path
   field settings.folders.chats.path
+  field settings.folders.jobs.custom
+  field settings.folders.memory.custom
+  field settings.folders.atlas.custom
   field settings.folders.chats.custom
   field settings.notes_env.value
   field settings.pi_path

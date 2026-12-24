@@ -106,7 +106,7 @@ domains! {
     updates: Updates [Terminals Docs Activity Services Sessions Jobs];
     machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
-    #[cfg(test)]
+    #[cfg(any(test, feature = "sim"))]
     probe: Probe [Activity];
 }
 
@@ -118,7 +118,7 @@ macro_rules! views {
                 into.$field = crate::$($make)::*(see).into();
                 $( $(#[$m])* if let Some(view) = &mut into.$field { crate::$($fill)::*(see, view) } )*
             } )* }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "sim"))]
             crate::probe::comes_or_goes(view, see, into);
         }
         /// Which there are.
@@ -143,7 +143,7 @@ views! {
     recoverable Recoverable: docs::recoverable;
     chat Chat: acp::chat;
     start Start: harness::start + machines::in_start;
-    confirmations Confirmations: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(test)] + probe::in_confirmations;
+    confirmations Confirmations: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications: activity::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;

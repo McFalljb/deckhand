@@ -47,6 +47,17 @@ pub const WINDOW: &str = "the window's token";
 
 type Table = BTreeMap<(String, String), String>;
 
+/// Something that left, and what the store and the drive had at that moment.
+#[derive(Debug)]
+pub struct Left {
+    /// The job, or the call.
+    pub what: String,
+    /// The drive had all that the store had.
+    pub is_on_drive: bool,
+    /// The requests that the store said were running.
+    pub running: BTreeSet<RequestId>,
+}
+
 #[derive(Default)]
 pub struct World {
     /// In milliseconds.
@@ -77,6 +88,14 @@ pub struct World {
     pub happened: Vec<String>,
     /// Everything that left the core, in its order.
     pub trail: Vec<String>,
+    /// The jobs and calls among it. Whoever judges the core goes by this, and not by what the core says of itself.
+    pub left: Vec<Left>,
+    /// The core is killed once so many more things have left it, in the middle of a turn or between two. What it does after
+    /// that nobody sees, and `is_dead` says so.
+    pub lives: Option<u64>,
+    pub is_dead: bool,
+    /// A core has ended and another one has begun.
+    pub was_killed: bool,
     /// The bytes of all messages and streams.
     pub said: Vec<u8>,
     /// The requests for which something left that does more than look.
@@ -89,6 +108,17 @@ impl World {
         let row = |table: &str, key: String| self.store.get(&(table.into(), key));
         let up_to = |row: &String| serde_json::from_str::<serde_json::Value>(row).unwrap()["up_to"].as_u64().unwrap();
         row("requests", format!("\"{id}\"")).is_some() || row("let_go", id.client.to_string()).is_some_and(|row| up_to(row) >= id.seq.get())
+    }
+    /// Whether what the core does just now is still done.
+    fn is_done(&mut self) -> bool {
+        self.is_dead |= self.lives == Some(0);
+        self.lives = self.lives.map(|more| more.saturating_sub(1));
+        !self.is_dead
+    }
+    fn leaves(&mut self, what: String) {
+        let requests = self.store.iter().filter(|((table, _), row)| table == "requests" && row.contains(r#""end":"Running""#));
+        let running = requests.map(|((_, key), _)| serde_json::from_str(key).expect("a request's id")).collect();
+        self.left.push(Left { what, is_on_drive: self.store == self.on_drive, running });
     }
 }
 #[derive(Clone, Default)]
@@ -118,6 +148,9 @@ impl Storage for There {
     }
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
         let mut world = self.0.borrow_mut();
+        if !world.is_done() {
+            return Ok(world.revision);
+        }
         if let Some(why) = &world.trouble {
             return Err(why.clone());
         }
@@ -140,36 +173,56 @@ impl Storage for There {
     }
 }
 impl There {
-    fn sends(&mut self, to: LinkId, message: &[u8]) {
+    /// Whether it leaves.
+    fn sends(&mut self, to: LinkId, message: &[u8]) -> bool {
         let mut world = self.0.borrow_mut();
+        if !world.is_done() {
+            return false;
+        }
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         let text = String::from_utf8(message.to_vec()).expect("JSON");
         assert!(!world.elsewhere.contains(&to) || !FOLDERS.iter().any(|folder| text.contains(folder)), "somebody elsewhere is told a folder: {text}");
         world.said.extend(message);
         let what = serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"].as_str().unwrap().to_string();
         world.trail.push(format!("{what} {}", to.0));
+        if what == "call" {
+            world.leaves(text);
+        }
+        true
     }
 }
 impl MessageBus for There {
     fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
-        self.sends(to, &message);
+        if !self.sends(to, &message) {
+            return Sent::Yes;
+        }
         self.0.borrow_mut().links.entry(to).or_default().send(Sending::Message(message))
     }
     fn call(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
-        self.sends(to, &message);
+        if !self.sends(to, &message) {
+            return Sent::Yes;
+        }
         self.0.borrow_mut().links.entry(to).or_default().call(message)
     }
     fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent {
-        self.sends(to, &message);
+        if !self.sends(to, &message) {
+            return Sent::Yes;
+        }
         self.0.borrow_mut().links.entry(to).or_default().view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes)))
     }
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         let mut world = self.0.borrow_mut();
+        if !world.is_done() {
+            return Sent::Yes;
+        }
         world.said.extend(&*bytes);
         world.links.entry(to).or_default().send(Sending::Stream(channel, bytes))
     }
     fn drop_link(&mut self, link: LinkId) {
         let mut world = self.0.borrow_mut();
+        if !world.is_done() {
+            return;
+        }
         world.dropped.insert(link);
         world.links.entry(link).or_default().ends();
     }
@@ -177,8 +230,12 @@ impl MessageBus for There {
 impl Process for There {
     fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
         let mut world = self.0.borrow_mut();
+        if !world.is_done() {
+            return;
+        }
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         world.trail.push(format!("start {job:?}"));
+        world.leaves(format!("{job:?}"));
         assert!(world.jobs.insert(slot, job).is_none(), "two jobs in one place");
     }
     fn cancel(&mut self, slot: Slot) {
@@ -188,7 +245,10 @@ impl Process for There {
         self.0.borrow().runs.contains(&process)
     }
     fn stored(&mut self, mark: Mark) {
-        self.0.borrow_mut().marked = mark.revision;
+        let mut world = self.0.borrow_mut();
+        if world.is_done() {
+            world.marked = mark.revision;
+        }
     }
 }
 impl Log for There {
@@ -201,6 +261,9 @@ impl Log for There {
     }
     fn leaves(&mut self, effect: Effect, of: Option<RequestId>) {
         let mut world = self.0.borrow_mut();
+        if world.is_dead {
+            return;
+        }
         assert!(effect < Effect::Acts || world.on_drive == world.store, "something acts, and the drive doesn't have what it came from");
         if let Some(id) = of {
             assert!(world.knows(id), "{id} does something, and the store doesn't know of it");
@@ -298,6 +361,11 @@ pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
 
+impl Default for Desk {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Desk {
     pub fn new() -> Self {
         let there = There::default();
@@ -314,6 +382,9 @@ impl Desk {
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
             (world.jobs, world.cancelled, world.links) = Default::default();
+            world.was_killed = true;
+            (world.lives, world.is_dead) = (None, false);
+            world.marked = world.revision;
         }
         self.core = start(&self.there).unwrap();
         self.check();
@@ -322,6 +393,9 @@ impl Desk {
     fn check(&self) {
         self.core.check();
         let own = &self.core.model.engine;
+        if self.there.0.borrow().is_dead {
+            return;
+        }
         for id in &self.there.0.borrow().did {
             assert!(own.requests.get(id).is_some() || !own.never_ran(*id), "{id} did something, and is said to have never run");
         }
@@ -395,8 +469,11 @@ impl Desk {
     }
     /// An agent with a tab of its own, and with the rights that it has on this level.
     pub fn agent(&mut self, n: u64, level: Level) -> Someone {
+        self.agent_with(n, rights(level, None))
+    }
+    pub fn agent_with(&mut self, n: u64, rights: AgentRights) -> Someone {
         let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
-        self.program(Token { caller, gets: Gets::Rights(Box::new(rights(level, None))), tab: None, session: None, good: Good::Anywhere })
+        self.program(Token { caller, gets: Gets::Rights(Box::new(rights)), tab: None, session: None, good: Good::Anywhere })
     }
     /// Whoever has such a token.
     pub fn program(&mut self, token: Token) -> Someone {

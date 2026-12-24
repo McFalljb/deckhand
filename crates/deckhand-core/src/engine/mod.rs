@@ -16,8 +16,8 @@ pub mod tokens;
 
 #[cfg(test)]
 mod proofs;
-#[cfg(test)]
-pub(crate) mod testing;
+#[cfg(any(test, feature = "sim"))]
+pub mod testing;
 
 use std::{
     any::Any,

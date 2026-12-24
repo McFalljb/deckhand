@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The made-up world and the scripts of the engine's tests, for `deckhand-sim`, which nobody ships. No program that is
+# released can have it: built without debug assertions, it doesn't compile (src/lib.rs).
+sim = []
+
 [dependencies]
 aes-gcm.workspace = true
 deckhand-files.workspace = true

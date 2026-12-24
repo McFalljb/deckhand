@@ -175,7 +175,7 @@ impl Cx<'_> {
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "sim"))]
     pub(crate) fn command_text(&self) -> String {
         match self.asked.map(|asked| &*asked.command) {
             Some(deckhand_protocol::command::Command::TerminalSendText(it)) => it.text.as_str().into(),

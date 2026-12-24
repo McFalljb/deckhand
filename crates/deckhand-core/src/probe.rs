@@ -112,7 +112,7 @@ pub fn a_script(script: &str) -> Command {
     TerminalSendText { tab: TabId::here(1), text: Text::new(script).unwrap(), submit: None, generated: None }.into()
 }
 /// Every command as it is, but for the one that is a script.
-pub fn handlers(command: &Command) -> &dyn AnyCommand {
+pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
     match command {
         Command::TerminalSendText(_) => &Script,
         Command::SkillScope(_) => &Granted,

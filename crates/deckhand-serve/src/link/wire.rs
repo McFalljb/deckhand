@@ -81,10 +81,6 @@ impl Reading {
             }
         }
     }
-    /// Whether the first message, a hello, was handed on.
-    pub fn has_begun(&self) -> bool {
-        self.has_begun
-    }
     #[cfg(test)]
     pub fn waiting(&self) -> usize {
         self.bytes.len() - self.start

@@ -144,6 +144,8 @@ struct Home {
 }
 impl Home {
     fn new() -> Self {
+        // SAFETY: a system call without conditions. Whatever breaks here, this program ends: no test takes so long.
+        unsafe { libc::alarm(80) };
         // (a socket's path has to be short)
         let root = tempfile::Builder::new().prefix("dh").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let [run, data] = ["run", "data"].map(|name| root.path().join(name));
@@ -230,9 +232,13 @@ impl Core {
     fn ends(mut self) -> Result<End, String> {
         self.end()
     }
-    fn end(&mut self) -> Result<End, String> {
+    /// It is told to end, and has not done so yet.
+    fn is_told(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.waker.wake();
+    }
+    fn end(&mut self) -> Result<End, String> {
+        self.is_told();
         self.runs.take().map_or(Ok(End::Over), |runs| runs.join().expect("the core's thread broke off"))
     }
 }
@@ -700,26 +706,40 @@ fn nothing_is_lost_behind_a_hello_or_before_an_end() {
     }
 }
 
-/// The core ends in the middle of it. Whatever it had answered is heard, in its order and whole, and then the end.
+/// The core ends while somebody says things, who hasn't read for a while. All that it had answered is heard, in its order and
+/// whole, and then the end.
 #[test]
 fn what_was_answered_is_heard_when_the_core_ends() {
+    const ANSWERED: u32 = 1000;
     let home = Home::new();
     let token = home.script();
     for has_frames in [true, false] {
         let core = home.core();
-        let mut client = Client::at(&home, has_frames);
+        let (here, there) = sock::pair().unwrap();
+        // (nearly all of it waits in the core, and not with the system)
+        rustix::net::sockopt::set_socket_send_buffer_size(&here, 4096).unwrap();
+        assert!(core.door.open(ByteStream::socket(here).unwrap(), Peer::Program { line: vec![this_process()], ours: None }));
+        let mut client = Client::new(there.try_clone().unwrap().into(), there.into(), has_frames);
         client.hello(program(&token)).unwrap();
-        let mut many = vec![];
-        (0..3000).for_each(|n| client.put(&write(&ping(n)), &mut many));
-        client.write(&many);
-        assert_eq!(client.hears(), Some(pong(0)));
-        assert_eq!(core.ends(), Ok(End::Over));
-        let mut heard = 1;
+        let pings = |client: &mut Client, which: std::ops::Range<u32>| {
+            let mut many = vec![];
+            which.for_each(|n| client.put(&write(&ping(n)), &mut many));
+            client.write(&many);
+        };
+        pings(&mut client, 0..ANSWERED);
+        // Whenever the other one is answered, so was one of those.
+        let mut other = Client::at(&home, true);
+        other.hello(program(&token)).unwrap();
+        (0..ANSWERED).for_each(|n| other.is_there(n));
+        pings(&mut client, ANSWERED..4 * ANSWERED);
+        core.is_told();
+        let mut heard = 0;
         while let Some(said) = client.hears() {
             assert_eq!(said, pong(heard));
             heard += 1;
         }
-        println!("{heard} were answered");
+        assert!(heard >= ANSWERED, "{heard} came");
+        assert_eq!(core.ends(), Ok(End::Over));
     }
 }
 
@@ -760,6 +780,8 @@ fn whoever_hangs_up_at_once_harms_nobody() {
         drop(client);
         other.is_there(n);
     }
+    let notes = home.notes.lock().unwrap();
+    assert!(!notes.iter().any(|note| note.contains("nobody can be let in")), "{notes:?}");
 }
 
 /// *Prove first* 2 of the plan: with one client that reads nothing, two that say things as fast as they can, and the wake pipe
@@ -783,15 +805,19 @@ fn a_flood_and_a_stalled_client_cost_the_others_nothing() {
             rustix::io::ioctl_fionbio(end, true).unwrap();
         }
         thread::spawn(move || {
-            let (mut at, mut count, mut into) = (0, 0, vec![0; 64 << 10]);
+            let (mut at, mut count, mut was_full, mut into) = (0, 0, 0, vec![0; 64 << 10]);
             while !stop.load(Ordering::SeqCst) {
                 match write.write(&many[at..]) {
                     Ok(some) => (at, count) = ((at + some) % many.len(), count + some),
-                    Err(_) => thread::sleep(Duration::from_micros(50)),
+                    Err(e) => {
+                        assert_eq!(e.kind(), ErrorKind::WouldBlock, "its link has ended");
+                        was_full += 1;
+                        thread::sleep(Duration::from_micros(50));
+                    }
                 }
                 while reads && matches!(from.read(&mut into), Ok(1..)) {}
             }
-            count
+            (count, was_full)
         })
     };
     let busy = [false, true, true].map(keeps_on);
@@ -824,9 +850,11 @@ fn a_flood_and_a_stalled_client_cost_the_others_nothing() {
     stop.store(true, Ordering::SeqCst);
     let said = busy.map(|it| it.join().unwrap());
     wakes.join().unwrap();
-    println!("the longest took {longest:?}, beside {said:?} bytes");
+    println!("the longest took {longest:?}, beside {said:?} (bytes, times without room)");
     assert!(longest < IN_TIME, "{longest:?}");
-    assert!(said.iter().all(|bytes| *bytes > 100_000), "they were busy: {said:?}");
+    // Each always had more to say than anybody took, and was heard as often as the others were answered.
+    let shortest = write(&ping(0)).len();
+    assert!(said.iter().all(|(bytes, was_full)| *bytes > 600 * shortest && *was_full > 0), "{said:?}");
 }
 
 // ---- its folder

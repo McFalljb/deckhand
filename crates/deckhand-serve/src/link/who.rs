@@ -49,9 +49,17 @@ impl Opener {
         let (decision, code) = peer_dr_check(&self.token, WINDOW_IDS);
         if decision == Decision::Allow { Ok(Signed { version: Release::parse(&code.version) }) } else { Err(decision.odin_name()) }
     }
-    /// Whether what was just read is still theirs. macOS says who used the other end last, so this comes after the read. If
-    /// nobody does any more, they said it and hung up.
+    /// Whether what was just read is still theirs. macOS says who used the other end last, so this comes after the read. If it
+    /// can't say that any more, they have hung up, and said it before. Only while the link is still there it was somebody else,
+    /// who had it from them and is gone.
+    ///
+    /// This finds a program that keeps the window's link, not each byte of one: macOS names whoever *touched* it last, so what
+    /// another one wrote passes if the window reads before the core does. Nobody has that link but whom the window gave it.
     pub fn still_speaks(&self, socket: impl AsFd) -> bool {
-        matches!(peer_still(self.peer, peer_read_token(socket.as_fd().as_raw_fd()).0), Decision::Allow | Decision::NoPeer)
+        match peer_still(self.peer, peer_read_token(socket.as_fd().as_raw_fd()).0) {
+            Decision::Allow => true,
+            Decision::NoPeer => rustix::net::getpeername(socket).is_err(),
+            _ => false,
+        }
     }
 }

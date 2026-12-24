@@ -151,6 +151,8 @@ enum What {
 
 impl Desk {
     fn new() -> Self {
+        // SAFETY: a system call without conditions. Whatever breaks here, this program ends: no test has one desk for so long.
+        unsafe { libc::alarm(80) };
         Self { links: Links::new().unwrap(), opened: 0, heard: vec![], round: 0 }
     }
     fn open(&mut self, over: Over, has_frames: bool) -> Client {
@@ -370,7 +372,7 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 200, max_shrink_time: 30_000, ..ProptestConfig::default() })]
     #[test]
     fn everybody_hears_all_of_it_up_to_the_end(kinds in prop::array::uniform4((prop_oneof![Just(Over::Socket), Just(Over::Pipes)], any::<bool>())), acts in prop::collection::vec(act(), 1..60)) {
         any_history(kinds, &acts);
@@ -402,6 +404,22 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
         assert!(!other.is_over);
         silent.hear(usize::MAX);
         assert!(silent.is_over, "and hears that, once it reads");
+    }
+}
+
+/// They have hung up, and before the core had heard all that they said, it ended the link itself.
+#[test]
+fn whom_the_core_ended_did_not_end_it() {
+    for (over, has_frames) in EVERY_KIND {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, has_frames);
+        [&b"hello"[..], b"one", b"two", b"three"].into_iter().for_each(|message| client.say(message));
+        client.say_no_more();
+        desk.until("it says one", &mut [], |desk, _| desk.said(LinkId(1)).len() == 2);
+        assert_eq!(desk.links.0.borrow().links[&client.link].comes, Comes::HungUp);
+        desk.links.clone().drop_link(client.link);
+        desk.round();
+        assert_eq!(desk.of(client.link)[2..], [What::Said(b"one".into()), What::Closed { by_them: false }]);
     }
 }
 
@@ -473,6 +491,8 @@ fn a_flood_and_a_full_link_cost_nobody_a_round() {
             third.hear(usize::MAX);
             assert_eq!(third.heard.last(), Some(&Heard::Message(result)));
         }
+        let heard = &desk.said(flood.link)[1..];
+        assert!(heard.len() > 2 * INBOX_MESSAGES_MAX && heard.iter().eq(much.iter().cycle().take(heard.len())), "all of it is heard, once and in its order");
         // What it has said beyond its share still waits with the system, and not here.
         let all = desk.links.0.borrow();
         assert!(all.in_inbox <= INBOX_MESSAGES_MAX + 1 && all.links[&flood.link].reading.waiting() <= 2 * AT_ONCE, "{} messages", all.in_inbox);
@@ -536,6 +556,56 @@ fn a_large_stream_holds_up_nobody() {
         assert!(incoming.done().is_ok() && *second_bytes == second);
         assert_eq!([after, last], [&Heard::Message(b"after".into()), &Heard::Message(b"last".into())], "no view goes between the pieces of one");
     }
+}
+
+/// Not even a program that has the link from it, whether that still runs or not. (Linux names whoever connected, for good, but
+/// has no window either.)
+#[cfg(target_os = "macos")]
+#[test]
+fn nobody_but_the_window_speaks_on_its_link() {
+    use std::process::{Command, Stdio};
+    let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
+    let listening = Listening::new(place.path()).unwrap();
+    let mut desk = Desk::new();
+    let mut opens = |desk: &mut Desk| {
+        let socket = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
+        let here = sock::accept(&listening).unwrap();
+        let window = Some(Opener::of(&here).unwrap());
+        let arrival = Arrival { stream: ByteStream::Socket(here), peer: NOBODY, name: "the window".into(), window, was_looked_at: false };
+        desk.links.door().arrivals.send(arrival).unwrap();
+        desk.opened += 1;
+        let (write, read) = (Some(socket.try_clone().unwrap().into()), Some(socket.into()));
+        let mut client = Client { link: LinkId(desk.opened), has_frames: false, write, read, to_write: vec![], bytes: vec![], streams: BTreeMap::new(), heard: vec![], is_over: false };
+        client.say(b"hello");
+        let link = client.link;
+        desk.until("it is there", &mut [], |desk, _| !desk.said(link).is_empty());
+        client
+    };
+    for stays in [true, false] {
+        let mut window = opens(&mut desk);
+        let link = window.link;
+        let output = Stdio::from(window.write.as_ref().unwrap().try_clone().unwrap());
+        // (it ends when its input does: with this test, at the latest)
+        let mut child = Command::new("/bin/sh").args(["-c", if stays { "echo theirs; read x" } else { "echo theirs" }]).stdin(Stdio::piped()).stdout(output).spawn().unwrap();
+        if !stays {
+            assert!(child.wait().unwrap().success());
+        }
+        // (the window doesn't touch its end meanwhile, or macOS would name it again)
+        desk.until("it has ended", &mut [], |desk, _| matches!(desk.of(link).last(), Some(What::Closed { .. })));
+        desk.until("it is told", &mut [&mut window], |_, clients| clients[0].is_over);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(desk.of(link)[1..], [What::Said(b"hello".into()), What::Closed { by_them: false }], "stays: {stays}");
+        let Some(Heard::Message(last)) = window.heard.last() else { panic!("it isn't told why") };
+        assert!(String::from_utf8_lossy(last).contains("not_deckhand"));
+    }
+    // What it says before it hangs up counts, though nobody can say any more who that was.
+    let mut window = opens(&mut desk);
+    let link = window.link;
+    window.say(b"last");
+    window.hang_up();
+    desk.until("it has ended", &mut [], |desk, _| matches!(desk.of(link).last(), Some(What::Closed { .. })));
+    assert_eq!(desk.of(link)[1..], [What::Said(b"hello".into()), What::Said(b"last".into()), What::Closed { by_them: true }]);
 }
 
 /// The core gives the view that there is, when the reader comes to it, and is asked once.

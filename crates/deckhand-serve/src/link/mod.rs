@@ -85,12 +85,10 @@ struct Link {
     window: Option<Opener>,
     comes: Comes,
     reading: Reading,
-    /// There can be more messages in what was read, and it isn't time for them yet. Until then nothing more is read.
+    /// There can be more messages in what was read, and the inbox had no room for them. Until then nothing more is read.
     waits: bool,
     /// The inbox had no room for it.
     kept: Option<Vec<u8>>,
-    /// Their hello is with the core. Nothing behind it is looked at before that has decided.
-    says_hello: bool,
     outbox: Outbox,
     writing: Writing,
     /// It goes on when the system says that there is room.
@@ -115,7 +113,6 @@ impl Link {
             reading: Reading::default(),
             waits: false,
             kept: None,
-            says_hello: false,
             outbox: Outbox::default(),
             writing: Writing::default(),
             is_stuck: false,
@@ -163,19 +160,16 @@ impl Link {
         // (after the end nobody is told anything any more)
         self.comes = if self.until.is_some() { Comes::HungUp } else { Comes::Broken(why) };
     }
-    /// Gives the inbox what has come, as far as it has room and it is time for it. How many messages.
+    /// Gives the inbox what has come, as far as it has room. How many messages.
     fn hand_on(&mut self, id: LinkId, inbox: &mut Inbox) -> usize {
         let mut count = 0;
-        self.says_hello &= !inbox.is_empty(id);
-        while self.waits && !self.says_hello && self.is_open() {
-            let is_hello = !self.reading.has_begun();
+        while self.waits && self.is_open() {
             match self.kept.take().map_or_else(|| self.reading.next(), |kept| Ok(Some(kept))) {
                 Ok(Some(mut message)) => {
                     if inbox.put(id, &mut message) == Sent::No {
                         self.kept = Some(message);
                         break;
                     }
-                    self.says_hello = is_hello;
                     count += 1;
                 }
                 Ok(None) => self.waits = false,
@@ -220,7 +214,7 @@ impl Link {
     // ---- its end
     /// Whether the core has heard all of it, and is to be told that it has ended.
     fn is_over(&self, id: LinkId, inbox: &Inbox) -> bool {
-        self.until.is_none() && (self.is_dropped || self.comes != Comes::More && !self.waits && !self.says_hello && inbox.is_empty(id))
+        self.until.is_none() && (self.is_dropped || self.comes != Comes::More && !self.waits && inbox.is_empty(id))
     }
     /// The event for the core, and why it ended, for the log.
     fn ends(&mut self, id: LinkId) -> (Event, String) {
@@ -246,7 +240,6 @@ impl Link {
 
     fn check(&self, id: LinkId, inbox: &Inbox) {
         assert!(self.kept.is_none() || self.waits, "{id:?} keeps a message, and nobody comes back for it");
-        assert!(!self.says_hello || self.waits, "{id:?} reads on before its hello was answered");
         assert!(!self.has_said_all || self.until.is_some(), "{id:?} was silenced, and the core doesn't know");
         assert!(self.until.is_none() || self.is_dropped || inbox.is_empty(id), "{id:?} ended before its last message was heard");
     }
@@ -426,7 +419,7 @@ impl All {
             self.in_inbox += link.hand_on(*id, &mut self.inbox);
         }
     }
-    /// What the last round has made possible: a full inbox has room again, a hello is answered, and there is something to send.
+    /// What the last round has made possible: a full inbox has room again, and there is something to send.
     fn go_on(&mut self) {
         self.hand_on();
         self.rooms.extend(self.links.iter_mut().filter_map(|(id, link)| link.write().then_some(*id)));

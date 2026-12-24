@@ -91,6 +91,10 @@ fn the_list_is_the_one_that_was_answered() {
 /// What `list.txt` has besides commands: what is around every answer, and the answer to a link's first message.
 const NO_COMMANDS: [&str; 2] = ["*", "hello"];
 
+/// What v2 has under the name of something that is gone. In v1 this was the sentence that marks a text as data, and it is a
+/// note now.
+const ANOTHER: [(&str, &str); 2] = [("memory_open", "note"), ("memory_read_session", "note")];
+
 /// `list.txt`: each command with its lines, a kind and a name.
 fn list(text: &str) -> BTreeMap<&str, Vec<(&str, &str)>> {
     let mut commands = BTreeMap::<&str, Vec<_>>::new();
@@ -214,6 +218,9 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
                     let answer = words.get(*item).and_then(Value::as_str);
                     answer.is_some_and(|answer| said(format!("words.{part}.{item}")) | holds(answer, here, false))
                 };
+                if let Some((path, answer, _)) = line.filter(|(path, answer, _)| answer.starts_with("gone: ") && here.contains(*path) && !ANOTHER.contains(&(command, path))) {
+                    wrong.push(format!("{command}: {kind} {path}: {answer:?}, and it is there"));
+                }
                 if !fits {
                     wrong.push(format!("{command}: {kind} {item}: {}", line.map_or("no answer".into(), |(_, answer, _)| format!("{answer:?} isn't there, or is no reason"))));
                 }
@@ -278,6 +285,18 @@ fn a_wrong_answer_is_found() {
         let changed = |text: &str| text.replace(from, to);
         assert!(found(&changed(list), &changed(plan), &changed(answers)).iter().any(|why| why == expected), "{expected}: {:?}", found(&changed(list), &changed(plan), &changed(answers)));
     }
+}
+
+/// What was left out on purpose doesn't come back unnoticed.
+#[test]
+fn what_is_gone_isnt_there() {
+    let plan = toml::read(r#"row = [{ id = "command:one", status = "kept", v2 = "memory.search" }]"#).unwrap();
+    let found = |arg: &str| {
+        let answers = format!("[why]\nlong = \"a reason\"\n[words.args]\n[one]\nargs.{arg} = \"gone: long\"");
+        wrong(&schema(), &format!("one\n  arg {arg}\n*\n"), &plan, &toml::read(&answers).unwrap()).0
+    };
+    assert_eq!(found("until"), [""; 0]);
+    assert_eq!(found("since"), ["one: arg since: \"gone: long\", and it is there"]);
 }
 
 /// Where an answer says that the plan decided it, the plan has that section.

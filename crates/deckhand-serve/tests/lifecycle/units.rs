@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -26,6 +26,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_unit_says_what_the_first_versions_did", the_unit_says_what_the_first_versions_did),
     ("the_core_is_the_unit_if_that_is_ours", the_core_is_the_unit_if_that_is_ours),
     ("what_systemd_refuses_is_started_in_another_way", what_systemd_refuses_is_started_in_another_way),
+    ("a_unit_that_cannot_be_read_holds_nobody_up", a_unit_that_cannot_be_read_holds_nobody_up),
     ("a_start_that_comes_late_is_no_second_one", a_start_that_comes_late_is_no_second_one),
     ("twenty_launches_at_once_start_one_of_each_however_slow_systemd_is", twenty_launches_at_once_start_one_of_each_however_slow_systemd_is),
     ("a_program_is_in_a_scope_of_its_own_or_started_directly", a_program_is_in_a_scope_of_its_own_or_started_directly),
@@ -85,6 +86,10 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
                 "nobody" => fails("Failed to get user: User ID 1000 is not logged in or lingering"),
                 "no bus" => fails("Failed to connect to bus: No such file or directory"),
                 "not booted" => fails("System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down"),
+                "read only" | "says yes" => {
+                    println!("Linger=no");
+                    ExitCode::SUCCESS
+                }
                 state => {
                     println!("Linger={state}");
                     ExitCode::SUCCESS
@@ -97,6 +102,8 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
             fs::write(data.join("stand-in.json"), orders.to_string()).unwrap();
             ExitCode::SUCCESS
         }
+        ("loginctl", ["--no-ask-password", "enable-linger"]) if is("linger", "read only") => fails("Could not enable linger: Read-only file system"),
+        ("loginctl", ["--no-ask-password", "enable-linger"]) if is("linger", "says yes") => ExitCode::SUCCESS,
         ("loginctl", ["--no-ask-password", "enable-linger"]) => fails("Could not enable linger: Interactive authentication required."),
         _ => panic!("{tool} {words:?}"),
     }
@@ -236,6 +243,32 @@ fn what_systemd_refuses_is_started_in_another_way() {
     }
 }
 
+fn a_unit_that_cannot_be_read_holds_nobody_up() {
+    let rig = with_tools(Rig::at_home());
+    rig.install(&rig.package("one"));
+    let elsewhere = rig.root.path().join("elsewhere");
+    fs::write(&elsewhere, text(&rig)).unwrap();
+    let pipe = || rustix::fs::mknodat(rustix::fs::CWD, unit(&rig), rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+    let plant: [(&str, &dyn Fn()); 4] = [
+        ("a pipe", &pipe),
+        ("a link", &|| symlink(&elsewhere, unit(&rig)).unwrap()),
+        ("a folder", &|| fs::create_dir(unit(&rig)).unwrap()),
+        ("endless", &|| fs::File::create(unit(&rig)).unwrap().set_len(1 << 40).unwrap()),
+    ];
+    for (n, (what, plant)) in plant.into_iter().enumerate() {
+        fs::remove_file(unit(&rig)).unwrap();
+        plant();
+        rig.launch().unwrap_or_else(|why| panic!("{what}: {why}"));
+        rig.check_one_of_each();
+        assert!(rig.starts()[n]["environment"].get("BY").is_none(), "{what}: it isn't ours");
+        rig.kill(rig.holder());
+        rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
+        if what == "a folder" {
+            fs::remove_dir(unit(&rig)).and_then(|()| fs::write(unit(&rig), "")).unwrap();
+        }
+    }
+}
+
 fn a_program_is_in_a_scope_of_its_own_or_started_directly() {
     let rig = with_tools(Rig::new());
     rig.install(&rig.package("one"));
@@ -279,6 +312,7 @@ fn the_unit_says_what_the_first_versions_did() {
         ("[Service]", "Type=exec"),
         ("[Service]", r#"ExecStart="/home/u/.local/share/deckhand/v2/core/current/deckhand-core-serve" serve --run "/home/u/.local/state/deckhand/run" --data "/home/u/.local/share/deckhand""#),
         ("[Service]", "Restart=on-failure"),
+        ("[Service]", "RestartSec=2"),
         // wrong arguments, and another core that runs
         ("[Service]", "RestartPreventExitStatus=2 3"),
         // the sessions aren't its own
@@ -331,7 +365,9 @@ fn linger_is_told_and_never_forced() {
     }
     let (look, enable) = ("show-user", "enable-linger");
     let refused = "doesn't allow it without a password. Turn it on yourself: loginctl enable-linger";
-    let cases: [(&str, &str, &str, &[&str]); 6] = [
+    let cases: [(&str, &str, &str, &[&str]); 8] = [
+        ("read only", "off", "couldn't be turned on: loginctl failed (1): Could not enable linger: Read-only file system", &[look, enable, look]),
+        ("says yes", "off", "says that it is done, and it isn't", &[look, enable, look]),
         ("yes", "on", "", &[look]),
         ("no", "on", "", &[look, enable, look]),
         ("nobody", "off", refused, &[look, enable, look]),

@@ -86,11 +86,10 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
     }
 
     let own_home = system.home_of(data);
-    if let Some([new, old]) = own_home.map(places::data_folders)
-        && data == old
-        && new.is_dir()
-    {
-        notes.push(format!("{} and {} are there. The first one is used, since something of Deckhand's still runs in it", old.display(), new.display()));
+    if let Some(home) = own_home.filter(|home| places::has_two_data_folders(home)) {
+        let [new, old] = places::data_folders(home);
+        let (other, why) = if data == old { (new, "something of Deckhand's still runs in it") } else { (old, "nothing of Deckhand's runs in the other one") };
+        notes.push(format!("{} and {} are there. The first one is used, since {why}", data.display(), other.display()));
     }
     if let Manager::Systemd { systemctl, loginctl, .. } = &system.manager {
         let until = Instant::now() + Duration::from_secs(20);
@@ -115,7 +114,7 @@ fn parts_of(program: &Path) -> Result<Vec<Part>, String> {
 }
 
 fn what_is_missing(files: &FileList) -> Option<String> {
-    let is_program = |name: &&str| files.iter().any(|(path, file)| file.is_executable && Path::new(places::PROGRAMS).join(name) == Path::new(path));
+    let is_program = |name: &&str| files.iter().any(|(path, file)| file.is_executable && file.size > 0 && Path::new(places::PROGRAMS).join(name) == Path::new(path));
     let is_integration = |name: &&str| files.iter().any(|(path, _)| Path::new(path).parent().is_some_and(|above| above.starts_with(Path::new(places::INTEGRATIONS).join(name))));
     let program = PROGRAMS.iter().find(|name| !is_program(name)).map(|name| format!("{name} is missing or can't be run"));
     program.or_else(|| INTEGRATIONS.iter().find(|name| !is_integration(name)).map(|name| format!("{name} is missing or empty")))

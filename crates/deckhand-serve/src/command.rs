@@ -117,10 +117,10 @@ fn check() -> Result<(), String> {
 fn linger(system: &System, enable: bool) -> Result<(), String> {
     let Manager::Systemd { loginctl, .. } = &system.manager else { return Err("only Linux has that. On a Mac, Deckhand can start at login".into()) };
     let until = Instant::now() + system.limit;
-    let state = if enable { systemd::enable_linger(system, loginctl, until) } else { systemd::linger(system, loginctl, until) };
+    let (state, why_off) = if enable { systemd::enable_linger(system, loginctl, until) } else { (systemd::linger(system, loginctl, until), String::new()) };
     let (word, why) = match state {
         Linger::On => ("on", None),
-        Linger::Off => ("off", Some(format!("the system doesn't allow it without a password. Turn it on yourself: {}", systemd::LINGER_COMMAND))),
+        Linger::Off => ("off", Some(why_off)),
         Linger::NoManager => ("unknown", Some("there is no login manager here that has it (systemd's logind)".into())),
         Linger::Unknown(said) => ("unknown", Some(format!("it couldn't be found out: {said}"))),
     };

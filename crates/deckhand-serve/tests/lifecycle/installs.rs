@@ -221,6 +221,7 @@ fn what_is_not_whole_is_refused_and_named() {
     for name in [places::CORE, places::HOLDER, "deckhand", "deckhand-plugin-host"] {
         refused(name, "is missing", sentence, &|programs| fs::remove_file(programs.join(name)).unwrap());
         refused(name, "can't be run", sentence, &|programs| fs::set_permissions(programs.join(name), PermissionsExt::from_mode(0o644)).unwrap());
+        refused(name, "is empty", sentence, &|programs| drop(fs::File::create(programs.join(name)).unwrap()));
     }
     let resources = |programs: &Path| if cfg!(target_os = "macos") { programs.with_file_name("Resources/integrations") } else { programs.to_owned() };
     for name in ["pi", "claude-code", "copilot"] {
@@ -272,7 +273,8 @@ fn a_mark_of_quarantine_stays_behind() {
     }
 }
 
-/// The old one is used for as long as something of Deckhand's runs in it, and nobody would guess that.
+/// The old one is used for as long as something of Deckhand's runs in it, and nobody would guess that. Nor that what is in it
+/// isn't used any more, later.
 fn whoever_has_two_data_folders_is_told_which_one_is_used() {
     let rig = Rig::with(|root| (places::data_folders(&root.join("home"))[1].clone(), root.join("run")));
     let [new, old] = places::data_folders(&rig.home);
@@ -285,6 +287,17 @@ fn whoever_has_two_data_folders_is_told_which_one_is_used() {
     let _runs = std::os::unix::net::UnixListener::bind(old.join("run/core.sock")).unwrap();
     let said = notes(&rig);
     assert!(said.contains(&format!("{} and {} are there. The first one is used, since something of Deckhand's still runs in it", old.display(), new.display())), "{said}");
+
+    let rig = Rig::at_home();
+    let [new, old] = places::data_folders(&rig.home);
+    assert!(rig.data == new && !notes(&rig).contains("are there"));
+    fs::create_dir_all(old.join("run")).unwrap();
+    let said = notes(&rig);
+    assert!(said.contains(&format!("{} and {} are there. The first one is used, since nothing of Deckhand's runs in the other one", new.display(), old.display())), "{said}");
+    // the old name, as whoever renamed it has left it
+    fs::remove_dir_all(&old).unwrap();
+    symlink(&new, &old).unwrap();
+    assert!(!notes(&rig).contains("are there"));
 }
 
 /// Whatever whoever starts it takes away from new files. Then the copy couldn't be used, and what was left of it not even be

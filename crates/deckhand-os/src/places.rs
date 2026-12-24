@@ -60,13 +60,19 @@ pub fn data_folders(home: &Path) -> [PathBuf; 2] {
     [name, "pi-desk"].map(|name| home.join(place).join(name))
 }
 
+/// Whether both are there, and one isn't only another name of the other.
+pub fn has_two_data_folders(home: &Path) -> bool {
+    let [new, old] = data_folders(home).map(|folder| folder.canonicalize().ok().filter(|folder| folder.is_dir()));
+    new.is_some() && old.is_some() && new != old
+}
+
 /// The data folder of a home. The old one counts if there is no new one, or if both are there and something of Deckhand's
 /// still runs in the old one, whose sessions would be lost otherwise. **So the answer can change when that ends:** ask once,
 /// before anything is stopped, and hand the answer on.
 pub fn data_folder(home: &Path) -> PathBuf {
     let [new, old] = data_folders(home);
-    let is_moved = || old.is_symlink() && old.canonicalize().is_ok_and(|to| new.canonicalize().is_ok_and(|new| to == new));
-    if old.is_dir() && !is_moved() && (!new.is_dir() || something_answers_in(&old.join("run"))) { old } else { new }
+    let is_old = if has_two_data_folders(home) { something_answers_in(&old.join("run")) } else { old.is_dir() && !new.is_dir() };
+    if is_old { old } else { new }
 }
 
 /// Whether a holder's or a core's socket in this runtime folder takes a connection. Nothing is said on it.

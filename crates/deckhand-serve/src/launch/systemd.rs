@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use deckhand_files::read::read_own;
 use deckhand_os::places::{self, Cores, Which};
 
 use super::Now;
@@ -78,8 +79,8 @@ pub(crate) fn install_unit(system: &System, systemctl: &Path, data: &Path, until
 
 /// Whether the unit is there as this version writes it, for these folders. One that somebody else wrote isn't touched.
 pub(super) fn has_unit(system: &System, run: &Path, data: &Path) -> bool {
-    let there = system.home_of(data).and_then(|home| std::fs::read_to_string(unit_path(system, home)).ok());
-    there.is_some_and(|there| text_for(run, data) == Ok(there))
+    let there = system.home_of(data).and_then(|home| read_own(&unit_path(system, home), 64 << 10).ok()?);
+    there.is_some_and(|there| text_for(run, data).is_ok_and(|text| text.as_bytes() == there))
 }
 
 fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Instant) -> Result<String, String> {
@@ -140,14 +141,21 @@ pub fn linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
     }
 }
 
-/// The user wants it. The system allows it or refuses; nobody is asked for a password.
-pub fn enable_linger(system: &System, loginctl: &Path, until: Instant) -> Linger {
+/// The user wants it. The system allows it or refuses; nobody is asked for a password. What counts is how it is then. If it is
+/// off, why that is.
+pub fn enable_linger(system: &System, loginctl: &Path, until: Instant) -> (Linger, String) {
     let before = linger(system, loginctl, until);
     if matches!(before, Linger::On | Linger::NoManager) {
-        return before;
+        return (before, String::new());
     }
-    let _ = system.ask(loginctl, &["--no-ask-password".as_ref(), "enable-linger".as_ref()], until); // what counts is how it is then
-    linger(system, loginctl, until)
+    let done = system.ask(loginctl, &["--no-ask-password".as_ref(), "enable-linger".as_ref()], until);
+    let is_refusal = |why: &String| ["authentication required", "denied", "authorized"].iter().any(|word| why.contains(word));
+    let why = match done {
+        Ok(_) => "the system says that it is done, and it isn't".into(),
+        Err(why) if is_refusal(&why) => format!("the system doesn't allow it without a password. Turn it on yourself: {LINGER_COMMAND} ({why})"),
+        Err(why) => format!("it couldn't be turned on: {why}"),
+    };
+    (linger(system, loginctl, until), why)
 }
 
 #[cfg(test)]

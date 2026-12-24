@@ -78,6 +78,8 @@ pub(crate) struct Child {
     adopted: bool,
     /// The core let go of it. It is only waited for, and nobody hears of it.
     released: bool,
+    /// It was only told to end, so its streams are closed when it has done so, or when its time is over.
+    pub closes_later: bool,
     /// When something is done to it if nothing has happened by then: [`crate::children`]. One that is starting and has
     /// none any more was killed for taking too long.
     pub deadline: Option<Moment>,
@@ -114,6 +116,7 @@ impl Child {
             size: if let Role::Terminal(size) = launch.role { Some(size) } else { None },
             adopted: false,
             released: false,
+            closes_later: false,
             deadline: Some(now.after(START_WAIT)),
             input: Input { state, accepted: 0, written: 0 },
             closing: false,
@@ -391,6 +394,7 @@ impl Child {
             size: child.size,
             adopted: child.adopted || (adopted && runs),
             released: child.released,
+            closes_later: false, // a holder that ends everything does no upgrade
             // it was hung up or killed already; this makes sure of it
             deadline: (child.released && runs).then(|| now.after(HANG_UP_WAIT)),
             input: child.input,
@@ -425,6 +429,7 @@ impl Child {
             assert_eq!(self.output_over, output.end() == *out_end, "all of its own is read");
             assert!(self.output_over || self.kind == Kind::Stdio, "a terminal is read to its end at once");
         }
+        assert!(!self.closes_later || (self.released && self.kind != Kind::Terminal && !self.is_gone()), "a terminal is hung up by its closing");
         assert!(!self.released || (self.output.len() + self.errors.len() + self.queued.len() == 0 && !self.is_gone()), "a released child is only waited for");
         assert!(output.len() == 0 || self.kind != Kind::Service);
     }

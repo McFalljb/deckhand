@@ -134,9 +134,14 @@ impl<Io: HolderIo> Holder<Io> {
                 io.signal(key, HANG_UP, Whom::Process);
                 self.children.set_deadline(key, Some(io.now().after(HANG_UP_WAIT)));
             }
-            Process::Running => {
+            Process::Running if signal == KILL => {
                 io.signal(key, signal, Whom::Group);
                 io.close(key);
+            }
+            // It may say something while it cleans up, and with its pipes closed that would be its end
+            Process::Running => {
+                io.signal(key, signal, Whom::Group);
+                self.children.get_mut(key).expect("it is there").closes_later = true;
             }
             Process::Starting => {
                 io.signal(key, KILL, Whom::Group);
@@ -271,6 +276,9 @@ impl<Io: HolderIo> Holder<Io> {
             }
             child.ended(exit, waiting);
             if child.is_released() {
+                if child.closes_later {
+                    io.close(key);
+                }
                 self.children.remove(key);
                 io.forget(key);
             } else {

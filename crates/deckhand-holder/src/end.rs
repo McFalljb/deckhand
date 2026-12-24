@@ -85,9 +85,12 @@ impl<Io: HolderIo> Holder<Io> {
             Life::Ending { until, killed } => {
                 let gone = self.children.is_empty();
                 if now >= until && !gone && !killed {
-                    self.children.iter().for_each(|(key, _)| {
+                    for (key, child) in self.children.iter_mut() {
                         io.signal(key, KILL, Whom::Group);
-                    });
+                        if std::mem::take(&mut child.closes_later) {
+                            io.close(key);
+                        }
+                    }
                     self.life = Life::Ending { until: now.after(REAP_WAIT), killed: true };
                 } else if now >= until || (gone && self.links.is_empty()) {
                     io.log(format_args!("it ends, as it was asked to; {} children couldn't be ended", self.children.len()));

@@ -22,8 +22,8 @@ pub const TESTS: &[(&str, fn())] = &[
 /// One that doesn't care, one that cleans up, and a service.
 fn three(rig: &mut Rig, core: &mut Core) -> Vec<(Pid, u64)> {
     let role = service(rig, "a");
-    // a shell says it when a program of its own is ended, and nobody may read that any more
-    let cleans = |what: &str| format!("exec 2>/dev/null; trap 'echo {what} >> {}; exit 0' TERM; echo on; while :; do sleep 0.05; done", rig.text("data/said"));
+    // a shell says so when a program of its own is ended, and that has to go somewhere
+    let cleans = |what: &str| format!("trap 'echo {what} >> {}; exit 0' TERM; echo on; while :; do sleep 0.05; done", rig.text("data/said"));
     let (one, two) = (cleans("stdio"), cleans("service"));
     let pids = [
         core.start(rig, 1, shell(Role::Terminal(SIZE), "trap '' HUP TERM; echo on; while :; do sleep 0.05; done")),

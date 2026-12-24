@@ -476,6 +476,36 @@ fn everything_ends_within_a_limit_when_a_core_asks() {
     }
 }
 
+/// One that says something while it cleans up would be ended by that if nobody had its pipes any more. They are closed when
+/// it has ended, or when its time is over.
+#[test]
+fn who_is_told_to_end_can_still_speak() {
+    for in_time in [true, false] {
+        let mut t = Run::new(bounds());
+        let (core, _) = t.attach();
+        for (n, kind) in [(1, Kind::Terminal), (2, Kind::Service), (3, Kind::Stdio)] {
+            t.spawn(core, n, kind);
+            t.kid(n).stubborn = true;
+        }
+        t.kid(3).stuck = true;
+        t.ask(core, &ToHolder::Goodbye(Leave::EndAll));
+        t.hang_up(core);
+        t.settle();
+        assert_eq!(t.kid(3).signals, [(15, Whom::Group)]);
+        assert!(t.kid(1).closed && !t.kid(2).closed && !t.kid(3).closed, "a terminal is hung up by that");
+        t.kid(3).print(b"cleaning up");
+        t.settle();
+        if in_time {
+            t.kid(3).exits(exit(0), true);
+            t.settle();
+            assert!(!t.world.kids.contains_key(&key(3)), "it was closed and forgotten");
+        } else {
+            t.pass(Duration::from_secs(1));
+            assert_eq!((t.kid(3).signals.last().copied(), t.kid(3).closed), (Some((9, Whom::Group)), true));
+        }
+    }
+}
+
 /// It was the older core's last word, and a newer one is there already.
 #[test]
 fn the_end_of_everything_isnt_undone_by_a_newer_core() {

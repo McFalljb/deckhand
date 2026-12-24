@@ -304,6 +304,8 @@ enum Step {
     SendsAgain(usize),
     Finishes(usize),
     Pings,
+    /// It takes nothing more from its link, and all waits in the core until it reads again.
+    Stops,
     /// So many more things arrive.
     Reads(usize),
     SaysWhatItHas,
@@ -320,7 +322,8 @@ fn talks() -> impl Strategy<Value = Vec<Step>> {
         5 => how.prop_map(Step::Sends),
         4 => (0..20_usize).prop_map(Step::SendsAgain),
         3 => (0..20_usize).prop_map(Step::Finishes),
-        1 => Just(Step::Pings),
+        2 => Just(Step::Pings),
+        2 => Just(Step::Stops),
         5 => (1..6_usize).prop_map(Step::Reads),
         1 => Just(Step::SaysWhatItHas),
         2 => Just(Step::Leaves),
@@ -495,7 +498,14 @@ impl Talk {
                     self.hears();
                 }
             }
-            (Step::Reads(n), _) if self.link.is_some() => (0..n).for_each(|_| self.reads()),
+            (Step::Stops, _) => self.link.into_iter().for_each(|link| self.core.read(link, false).unwrap()),
+            (Step::Reads(n), _) => {
+                if let Some(link) = self.link {
+                    self.core.read(link, true).unwrap();
+                    self.hears();
+                    (0..n).for_each(|_| self.reads());
+                }
+            }
             (Step::Leaves, _) => self.leaves(),
             (Step::ComesBack(reads), _) => {
                 self.comes();
@@ -633,6 +643,12 @@ fn a_core_starts_with_no_more_than_it_keeps_of_a_client() {
     desk.comes_back(&mut agent);
     // (each answer to these is kept as well, and pushes the oldest out)
     assert_eq!([ids[0], runs, *ids.last().unwrap()].map(|id| outcome(&mut desk, &mut agent, id)), ["done", "unknown", "done"]);
+}
+/// Not even if both wait for a client that doesn't read. So whoever sent a command and has the `pong` of a later `ping`, but no
+/// `result`, knows that something was lost.
+#[test]
+fn a_pong_doesnt_overtake_an_answer() {
+    holds([Step::Stops, Step::Sends(How::Done), Step::Pings, Step::Reads(1), Step::Reads(2)]);
 }
 /// Nobody was there for its stream. So whoever asks once more isn't told of one that never comes.
 #[test]

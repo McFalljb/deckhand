@@ -61,11 +61,11 @@ pub fn in_group(group: &str) -> impl Iterator<Item = Named> {
     Named::all().filter(move |named| named.words().split(' ').next() == Some(group))
 }
 
-/// Several commands, each with what it needs and what it does.
+/// Several commands, a line for each: what it takes by its place, and what it does.
 pub fn commands(these: &[Named]) -> String {
-    let lines: Vec<_> = these.iter().map(|named| (usage(*named), named.about().to_string())).collect();
+    let lines: Vec<_> = these.iter().map(|named| (format!("{}{}", named.words(), places(*named)), named.about().to_string())).collect();
     let one = these.first().map_or(String::new(), |named| names::line(Named::Command(CommandName::Help), &named.words()));
-    format!("{}\n`{one}` shows one with all its arguments and an example.\n", columns(&lines))
+    format!("deckhand COMMAND\n{}\n`{one}` shows one with all its arguments and an example.\n", columns(&lines))
 }
 
 /// Everything about one command. `may`: whether whoever reads it may use it.
@@ -94,14 +94,17 @@ fn example() -> (String, String) {
 /// `deckhand browser click <tab> [<selector>] [FLAGS]`
 fn usage(named: Named) -> String {
     let must = |arg: &Arg| arg.need == Need::Must;
-    let mut line = names::line(named, "");
-    for arg in named.args().iter().filter(|arg| arg.by_place) {
-        line += &if must(arg) { format!(" {}", label(arg)) } else { format!(" [{}]", label(arg)) };
-    }
+    let mut line = names::line(named, "") + &places(named);
     for arg in named.args().iter().filter(|arg| !arg.by_place && must(arg)) {
         line += &format!(" {}", label(arg));
     }
     if named.args().iter().any(|arg| !arg.by_place && !must(arg)) { line + " [FLAGS]" } else { line }
+}
+
+/// ` <tab> [<selector>]`
+fn places(named: Named) -> String {
+    let places = named.args().iter().filter(|arg| arg.by_place);
+    places.map(|arg| if arg.need == Need::Must { format!(" {}", label(arg)) } else { format!(" [{}]", label(arg)) }).collect()
 }
 
 /// `<tab>`, `--timeout-ms NUMBER`, `--submit[=false]`
@@ -134,7 +137,7 @@ fn way(arg: &Arg) -> Option<&'static str> {
 
 /// Two columns. The second one of a long first one stands on a line of its own.
 fn columns(rows: &[(String, String)]) -> String {
-    const WIDEST: usize = 34;
+    const WIDEST: usize = 40;
     let long = |text: &str| text.chars().count();
     let wide = rows.iter().map(|(first, _)| long(first)).filter(|long| *long <= WIDEST).max().unwrap_or(0);
     let row = |(first, second): &(String, String)| {

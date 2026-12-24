@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_protocol::{
     authority::{Is, Plugins, row},
     catalogue::{
-        Arg, Does, Entry, Need, Offer, Own,
+        Arg, Does, Entry, Need, Offer, Own, Takes,
         given::{self, Named},
         mistake,
         names::Reader,
@@ -255,6 +255,14 @@ fn reading_changes_nothing_but_what_counts_as_read() {
     let lasting: Vec<_> = reads.filter(|command| row(*command).lasts()).collect();
     assert_eq!(lasting, [AgentInbox]);
     assert!([AgentInbox.about(), Tool::Read.about()].iter().all(|text| text.contains("counts as read")));
+}
+
+/// What the CLI does by itself has no row that says so: with a path of the caller's it writes there, or runs what is there.
+#[test]
+fn what_takes_a_path_in_the_cli_doesnt_only_read() {
+    let with_path: Vec<_> = Own::ALL.iter().filter(|own| own.entry().args.iter().any(|arg| arg.takes == Takes::Path)).collect();
+    assert_eq!(with_path, [&Own::Do, &Own::Shot]);
+    assert!(with_path.iter().all(|own| own.entry().does == Does::Changes));
 }
 
 /// How many a list has, and how long an answer is, is said as the number that it is.

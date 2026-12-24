@@ -65,7 +65,9 @@ interface Way {{
 }}
 
 /** For each error code its sentences, with a shell and without one. The first way that an agent has the tools for counts. */
-const NEXT_STEPS: Readonly<Record<string, readonly [withShell: readonly (readonly Way[])[], without: readonly (readonly Way[])[]]>> = {steps};
+const NEXT_STEPS: Readonly<Record<string, readonly [withShell: readonly (readonly Way[])[], without: readonly (readonly Way[])[]]>> = {{
+{steps},
+}};
 
 /** What an agent can do about a refusal. `has`: whether it was given a tool, by the list as it is registered. */
 export function nextStep(code: string, shell: boolean, has: (tool: string) => boolean): string {{
@@ -75,7 +77,7 @@ export function nextStep(code: string, shell: boolean, has: (tool: string) => bo
 "#,
         tools = pretty(&tools),
         offered = pretty(&json!({ "shell": names(SHELL), "noShell": names(NO_SHELL) })),
-        steps = format!("{{\n{},\n}}", steps.collect::<Vec<_>>().join(",\n")),
+        steps = steps.collect::<Vec<_>>().join(",\n"),
         later = ErrorCode::Unrecognised,
     )
 }

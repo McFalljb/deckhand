@@ -321,10 +321,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("file-tree", "the tree of files in the window"),
         ],
     ),
-    (
-        "What runs by itself",
-        &[("job", "work that runs by itself, and its reports"), ("service", "programs that Deckhand keeps running"), ("plugin", "the plugins"), ("atlas", "Deckhand's own agent")],
-    ),
+    ("What runs by itself", &[("job", "work that runs by itself, and its reports"), ("service", "programs that Deckhand keeps running"), ("plugin", "the plugins"), ("atlas", "Deckhand's own agent")]),
     (
         "Deckhand itself",
         &[

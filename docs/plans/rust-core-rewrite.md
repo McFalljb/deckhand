@@ -655,7 +655,7 @@ pub enum Outcome { Done { warnings: Vec<Warning> }, Failed { code: ErrorCode }, 
 | CLI commands, flags and `deckhand help` | `tools/deckhand-cli/{args,api}.odin`, `manual.md` |
 | Pi tool registrations (`*.gen.ts`) | The hand-written tools in `integrations/pi/extensions/*/index.ts` |
 | MCP tool schemas, one list per profile | `MCP_TOOLS` in `tools/deckhand-cli/mcp.odin` |
-| Skills, Claude's `deckhand` and Pi's `deckhand-desk` included, with Claude's `allowed-tools` list. That list holds only commands marked read-only or display-only, as today, so Claude still asks before the others | `integrations/claude-code/skills/deckhand/SKILL.md`, `integrations/pi/skills/deckhand-desk/SKILL.md` |
+| Skills, Claude's `deckhand` and Pi's `deckhand-desk` included, with Claude's `allowed-tools` list. That list holds what an ordinary tab's agent can be allowed and what `Does::unasked` says yes to: commands that read, that only show, and that act in a page or an app, where the user can watch, take over and stop. As today, Claude still asks before the others | `integrations/claude-code/skills/deckhand/SKILL.md`, `integrations/pi/skills/deckhand-desk/SKILL.md` |
 | Error hints | `browser_hint` and `app_hint` in `tools/deckhand-cli/format.odin` |
 | Command reference and TypeScript types | Hand-kept docs, `integrations/pi/lib/protocol.ts` |
 

@@ -68,7 +68,8 @@ fn of_tool(tool: Tool) -> Vec<Map<String, Value>> {
         }
     };
     for (alias, of) in ALIASES {
-        let renamed = calls.iter().find(|call| call.contains_key(*of)).map(|call| call.iter().map(|(name, value)| (if name == of { alias } else { name.as_str() }.to_string(), value.clone())).collect());
+        let renamed =
+            calls.iter().find(|call| call.contains_key(*of)).map(|call| call.iter().map(|(name, value)| (if name == of { alias } else { name.as_str() }.to_string(), value.clone())).collect());
         calls.extend(renamed);
     }
     calls
@@ -88,7 +89,9 @@ pub fn of(command: CommandName) -> Vec<Call> {
         call
     };
     for arg in entry.args {
-        let few = |keep: &dyn Fn(&Arg) -> bool| first.iter().filter(|(name, _)| entry.args.iter().any(|other| other.name == *name && keep(other))).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>();
+        let few = |keep: &dyn Fn(&Arg) -> bool| {
+            first.iter().filter(|(name, _)| entry.args.iter().any(|other| other.name == *name && keep(other))).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>()
+        };
         // With as much of the example as goes with it, or with what is needed. Then with one more, which it may need beside it.
         let all_but = entry.args.iter().map(|gone| few(&|other| other.name != gone.name && !given::exclude(other, arg)));
         let mut rests: Vec<_> = [few(&|other| !given::exclude(other, arg))].into_iter().chain(all_but).chain([few(&|other| other.need == Need::Must)]).collect();

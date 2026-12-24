@@ -62,11 +62,7 @@ pub fn name(profile: Profile) -> String {
 
 /// Everything that the harness is told, as it is sent.
 pub fn told(profile: Profile, tools: &[Tool]) -> String {
-    let told = if profile.harness == Harness::Pi {
-        serde_json::to_string(&tools.iter().map(|tool| pi(profile, *tool)).collect::<Vec<_>>())
-    } else {
-        serde_json::to_string(&mcp(profile, tools))
-    };
+    let told = if profile.harness == Harness::Pi { serde_json::to_string(&tools.iter().map(|tool| pi(profile, *tool)).collect::<Vec<_>>()) } else { serde_json::to_string(&mcp(profile, tools)) };
     told.expect("it is JSON")
 }
 

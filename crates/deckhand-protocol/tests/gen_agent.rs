@@ -11,7 +11,7 @@ use deckhand_protocol::{
     catalogue::{
         Does, GROUPS, Own,
         given::{self, Edge, Given, Named},
-        help::{help, list},
+        help::{commands, help, list},
         names::{self, Reader},
         tools::{self, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
     },
@@ -274,7 +274,7 @@ fn the_help_has_everything() {
             assert_eq!([ask(command.as_str()), ask(&command.tool_name())], [page.clone(), page.clone()]);
         }
         let group = named.words().split(' ').next().unwrap().to_string();
-        assert!(ask(&group).contains(&names::line(named, "")), "{group}");
+        assert!(ask(&group).contains(named.about()) && ask(&group).contains(&named.words()), "{group}");
     }
     let unknown = help(&["agent".into(), "begin".into()], |_| true).unwrap_err();
     assert_eq!((unknown.code(), unknown.message()), (ErrorCode::UnknownCommand, "There is no command “agent begin”."));
@@ -288,6 +288,12 @@ fn the_list_fits_on_a_screen() {
     assert!(list.lines().all(|line| line.chars().count() <= 80), "{list}");
     let groups: BTreeSet<_> = GROUPS.iter().flat_map(|(_, groups)| *groups).map(|(group, _)| *group).collect();
     assert!(groups.iter().all(|group| list.contains(&format!("\n  {group} "))), "{list}");
+    // And of a group: each of its commands is one line.
+    for group in groups {
+        let own: Vec<_> = Named::all().filter(|named| named.words().split(' ').next() == Some(group)).collect();
+        let text = commands(&own);
+        assert!(text.lines().count() == own.len() + 3 && text.lines().all(|line| line.chars().count() <= 150), "{text}");
+    }
 }
 
 /// With a core only what the caller may use is listed. Whoever asks for something else learns that it isn't theirs.
@@ -298,7 +304,7 @@ fn the_help_lists_what_the_caller_may_use() {
     assert!(!ask("").contains("\n  browser ") && !ask("").contains("\n  do ") && ask("").contains("\n  agent "));
     assert!(!ask("agent").contains("agent stop") && ask("agent").contains("agent start"));
     for not_theirs in ["agent stop", "browser", "browser click"] {
-        assert!(ask(not_theirs).contains("You may not use this now.") && ask(not_theirs).contains(&format!("deckhand {not_theirs}")), "{}", ask(not_theirs));
+        assert!(ask(not_theirs).contains("You may not use this now.") && ask(not_theirs).contains(not_theirs), "{}", ask(not_theirs));
     }
     // Nobody may do anything: still no panic, and the ways to ask are there.
     assert!(list(|_| false).lines().count() == 3);

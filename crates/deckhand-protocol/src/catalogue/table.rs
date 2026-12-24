@@ -141,9 +141,12 @@ const INHERITED: &str = "`on`, `off`, or `inherit` for what holds without this c
 const IN_SCOPE: &str = "{--project}, or {--everywhere}";
 const PROFILE_PROJECT: Arg = PROJECT.into("scope.project").kind("project").one_of(IN_SCOPE);
 const PROFILE_EVERYWHERE: Arg = must("everywhere", Mark("\"everywhere\""), "in every project").into("scope.kind").one_of(IN_SCOPE);
-const FIELDS: Arg =
-    must("fields", Json, "an object with what to set: `description`, `model`, `thinking`, `tools`, `skills`, `harnesses`, `projects` and more, as {deckhand agent.profile.list --profile reviewer} prints them")
-        .flag();
+const FIELDS: Arg = must(
+    "fields",
+    Json,
+    "an object with what to set: `description`, `model`, `thinking`, `tools`, `skills`, `harnesses`, `projects` and more, as {deckhand agent.profile.list --profile reviewer} prints them",
+)
+.flag();
 const TOLD: &str = "{--harness}, or {--everyone}";
 const TOLD_HARNESS: Arg = HARNESS.into("harness.harness").kind("harness").one_of(TOLD);
 const TOLD_EVERYONE: Arg = must("everyone", Mark("\"everyone\""), "what every harness is told").into("harness.kind").one_of(TOLD);

@@ -59,6 +59,10 @@ pub struct World {
     pub revision: u64,
     /// The last commit that the holder was told of.
     marked: u64,
+    /// The store after each commit, for whoever wants to be killed just then.
+    pub snapshots: Option<Vec<Table>>,
+    /// Only the core's own time counts: the world looks at nothing that it is sent.
+    pub measures: bool,
     pub files: BTreeMap<String, Vec<u8>>,
     /// Why nothing can be written.
     pub trouble: Option<Refusal>,
@@ -129,6 +133,8 @@ impl Storage for There {
             world.on_drive = world.store.clone();
         }
         world.trail.push(format!("commit {lasts:?}"));
+        let now = world.snapshots.is_some().then(|| world.store.clone());
+        world.snapshots.iter_mut().for_each(|all| all.extend(now.clone()));
         world.revision += 1;
         Ok(world.revision)
     }
@@ -136,6 +142,9 @@ impl Storage for There {
 impl There {
     fn sends(&mut self, to: LinkId, message: &[u8]) {
         let mut world = self.0.borrow_mut();
+        if world.measures {
+            return;
+        }
         assert_eq!(world.marked, world.revision, "the holder hears of a commit before anything leaves");
         let text = String::from_utf8(message.to_vec()).expect("JSON");
         assert!(!world.elsewhere.contains(&to) || !FOLDERS.iter().any(|folder| text.contains(folder)), "somebody elsewhere is told a folder: {text}");

@@ -28,12 +28,11 @@ use std::rc::Rc;
 use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
     command::{Told, stubs},
-    cx::{Ready, Turn, UnitNo},
+    cx::{Decided, Turn, UnitNo},
     events::Named,
     gate::Seen,
-    io::Effect,
+    life::At,
     tokens::{self, Given},
-    waits::Waits,
 };
 use crate::{
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
@@ -41,7 +40,7 @@ use crate::{
     views::See,
 };
 
-/// A command and who sent it. Cheap to copy, whatever is in it.
+/// A command and who sent it. It never changes, and is cheap to copy, whatever is in it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Asked {
     pub id: RequestId,
@@ -52,27 +51,11 @@ pub(super) struct Asked {
     pub named: Rc<Named>,
     /// `Cx::came_after`.
     pub after: UnitNo,
-    /// What the user said, once they were asked.
-    pub user: Option<TheUser>,
-    /// Its sender doesn't want it any more. What was begun goes to its end, and nothing new is waited for.
-    pub cancelled: bool,
-    /// It is a part of another request of the same id, which waits for its end: `on::command`.
-    pub part_of: Option<u64>,
 }
 impl Asked {
-    pub fn has_agreed_to(&self, seen: &Seen) -> bool {
-        matches!(&self.user, Some(TheUser::Agreed(agreed)) if agreed.covers(seen))
-    }
     pub fn new(model: &Model, id: RequestId, caller: Caller, token: Option<Sha256>, command: Command, after: UnitNo) -> Self {
-        Self { id, caller, token, named: Rc::new(Named::by(model, &command)), command: Rc::new(command), after, user: None, cancelled: false, part_of: None }
+        Self { id, caller, token, named: Rc::new(Named::by(model, &command)), command: Rc::new(command), after }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum TheUser {
-    Agreed(Seen),
-    /// No, or nobody waits for their answer any more.
-    Refused,
 }
 
 /// Something the user is asked before a command is done.
@@ -136,11 +119,11 @@ impl Record {
         }
     }
     /// The answer again, for a request that comes a second time.
-    pub fn again(&self) -> Option<Final> {
+    pub fn again(&self) -> Final {
         match &self.end {
-            End::Running => None,
-            End::Over(answer) => Some(answer.clone()),
-            End::Untold => Some(Refusal::new(ErrorCode::AlreadyDone, "It was done, and its answer isn't kept.").into()),
+            End::Running => nobody_knows("It was begun, and nobody can tell how far it was.").into(),
+            End::Over(answer) => answer.clone(),
+            End::Untold => Refusal::new(ErrorCode::AlreadyDone, "It was done, and its answer isn't kept.").into(),
         }
     }
 }
@@ -176,15 +159,12 @@ impl Own {
             }
         }
     }
-    pub(super) fn asked_about(&self, id: RequestId) -> Option<AskId> {
-        self.asks.iter().find(|(_, question)| question.asked.id == id).map(|(ask, _)| *ask)
-    }
-    /// Whether one more request of this client may wait.
-    pub(super) fn has_room(&self, asked: &Asked, waits: &Waits) -> Result<(), Refusal> {
-        let client = asked.id.client;
-        let waiting = waits.of_requests().filter(|(_, other)| other.id.client == client && other.id != asked.id).count();
-        let questions = self.asks.iter().filter(|(_, question)| question.asked.id.client == client && question.asked.id != asked.id).count();
-        if waiting + questions < PENDING_PER_CLIENT_MAX { Ok(()) } else { Err(Refusal::new(ErrorCode::QueueFull, "Too many of your requests are waiting already.")) }
+    /// What the next core is to know of a request. If nobody comes for its answer any more, only that nobody can tell.
+    fn write_down(&mut self, id: RequestId, record: Record, somebody_comes: bool) {
+        self.requests.insert(id, record);
+        if !somebody_comes {
+            self.let_go(&[id]);
+        }
     }
     /// Whether this caller may put one more question to the user.
     pub(super) fn may_ask(&self, asked: &Asked) -> Result<(), Refusal> {
@@ -205,38 +185,52 @@ pub(super) enum Known {
 impl Core {
     pub(super) fn known(&self, asked: &Asked) -> Known {
         let own = &self.model.engine;
-        let record = own.requests.get(&asked.id);
-        let waits = || own.asks.iter().map(|(_, question)| &question.asked).chain(self.waits.of_requests().map(|(_, asked)| asked)).find(|it| it.id == asked.id && it.part_of.is_none());
-        let first = record.map(|record| (&record.by, record.command)).or_else(|| waits().map(|it| (&it.caller, it.command.name())));
+        let (live, record) = (self.life.get(asked.id).map(|it| &it.whole.asked), own.requests.get(&asked.id));
+        let first = live.map(|it| (&it.caller, it.command.name())).or_else(|| record.map(|record| (&record.by, record.command)));
         match first {
             Some(first) if first != (&asked.caller, asked.command.name()) => Known::Over(Refusal::new(ErrorCode::RequestReused, "Another request had this id.").into()),
-            Some(_) => record.and_then(Record::again).map_or(Known::Waits, Known::Over),
+            Some(_) => record.filter(|_| live.is_none()).map_or(Known::Waits, |record| Known::Over(record.again())),
             None if own.never_ran(asked.id) => Known::Not,
             None => Known::Over(nobody_knows("It was sent before, and nobody can tell whether it was done.").into()),
         }
     }
 
-    /// What is to be known of the request after a crash: nothing, if none of its parts has done anything.
-    pub(super) fn record(&self, asked: &Asked, told: &Result<Told, Refusal>, turn: &Turn, did: bool) -> Option<(RequestId, Record)> {
-        let had = self.model.engine.requests.get(&asked.id).is_some();
-        let whole = self.waits.whole_of(asked);
-        let over = match told {
-            Ok(Told::Asks) => return None,
-            Ok(Told::Reply(answer)) if whole.is_none() => Record::over(asked, answer, turn.streams.is_empty()),
-            Err(refusal) if whole.is_none() => Record::over(asked, &refusal.clone().into(), true),
-            _ => {
-                let begins = !had && told.is_ok() && (self.model.is_touched() || turn.effect() > Effect::Looks);
-                return begins.then(|| (asked.id, Record::began(whole.unwrap_or(asked))));
-            }
-        };
-        // (one that the user turned down, too: whoever asks again hears the same)
-        (had || did || asked.user.is_some()).then_some((asked.id, over))
+    /// Writes down what the next core is to know of the requests that a unit moves, in that unit: its own, and those that it
+    /// ends. `did`: it left more than a refusal. `changed`: it changed something, or begins more than a look.
+    pub(super) fn write_down(&mut self, of: Option<RequestId>, told: &Result<Told, Refusal>, turn: &Turn, did: bool, changed: bool) {
+        let own = of.and_then(|id| Some((id, self.record(id, told, turn, did, changed)?)));
+        let others = turn.decided.iter().filter_map(|it| if let Decided::Over(id, why) = it { Some((*id, why)) } else { None });
+        let others = others.filter_map(|(id, why)| {
+            let request = self.life.request(id);
+            // (A part: the whole has yet to say what follows from it. Until then this is what is known, if it did nothing else.)
+            let is_known = request.part.is_some() && self.model.engine.requests.get(&id).is_some();
+            (!is_known).then(|| (id, Record::over(&request.whole.asked, &why.clone().into(), true)))
+        });
+        for (id, record) in own.into_iter().chain(others).collect::<Vec<_>>() {
+            self.model.engine.write_down(id, record, self.clients.0.contains_key(&id.client));
+        }
     }
-
+    /// Nothing, if none of its parts has done anything, or if what is written down holds.
+    fn record(&self, id: RequestId, told: &Result<Told, Refusal>, turn: &Turn, did: bool, changed: bool) -> Option<Record> {
+        let request = self.life.request(id);
+        let had = self.model.engine.requests.get(&id);
+        let over = match told {
+            Ok(Told::Asks(_)) => return None,
+            Ok(Told::Reply(answer)) if request.part.is_none() => Record::over(&request.whole.asked, answer, turn.streams.is_empty()),
+            Err(refusal) if request.part.is_none() => Record::over(&request.whole.asked, &refusal.clone().into(), true),
+            _ => return (changed && had.is_none_or(|had| had.end != End::Running)).then(|| Record::began(&request.whole.asked)),
+        };
+        // (one that the user agreed to, too: whoever asks again hears the same)
+        (had.is_some() || did || request.whole.agreed.is_some()).then_some(over)
+    }
     /// Its end can't be stored, and is said all the same: the request began, and its client waits.
-    pub(super) fn owe(&mut self, asked: &Asked, refusal: &Refusal) {
-        self.model.engine.requests.insert(asked.id, Record::over(asked, &refusal.clone().into(), true));
-        self.model.owe();
+    pub(super) fn owe(&mut self, id: RequestId, why: &Refusal) {
+        let request = self.life.request(id);
+        if request.part.is_none() && self.model.engine.requests.get(&id).is_some() {
+            let record = Record::over(&request.whole.asked, &why.clone().into(), true);
+            self.model.engine.write_down(id, record, self.clients.0.contains_key(&id.client));
+            self.model.owe();
+        }
     }
 
     pub(super) fn let_go(&mut self, ids: &[RequestId]) -> Ran {
@@ -284,22 +278,41 @@ pub(super) fn new_epoch(cx: &mut Cx<'_>, stays: impl Fn(u64) -> bool) {
 }
 
 impl Cx<'_> {
+    /// Whether this request may wait beside the others of its client.
+    pub(super) fn has_room(&self, asked: &Asked) -> Result<(), Refusal> {
+        // (it is one of them)
+        let all = self.life.of_client(asked.id.client).count();
+        if all <= PENDING_PER_CLIENT_MAX { Ok(()) } else { Err(Refusal::new(ErrorCode::QueueFull, "Too many of your requests are waiting already.")) }
+    }
+    /// Nobody wants it any more, wherever it is.
+    pub(super) fn cancel(&mut self, id: RequestId, why: Refusal) {
+        self.turn.decided.push(Decided::Cancelled(id, why.clone()));
+        if let At::Asks(ask) = self.life.request(id).at {
+            self.turn_down(ask, why);
+        }
+    }
+    /// The question goes, and what it was about isn't done.
+    pub(super) fn turn_down(&mut self, ask: AskId, why: Refusal) {
+        let question = self.model.engine.asks.remove(&ask).expect("just seen");
+        self.turn.decided.push(Decided::Over(question.asked.id, why));
+    }
     /// Puts it to the user, before anything of it is done.
     pub(super) fn ask(&mut self, seen: Seen, words: String) -> Result<Told, Refusal> {
         let asked = self.asked.expect("a request");
-        self.model.engine.has_room(asked, self.waits)?;
+        self.has_room(asked)?;
         // The same again is one question, whose yes is for the later request. So it isn't done twice.
         let same = self.model.engine.asks.iter().find(|(_, it)| it.asked.caller == asked.caller && it.asked.command == asked.command && it.seen == seen).map(|(ask, _)| *ask);
-        if let Some(question) = same.and_then(|ask| self.model.engine.asks.change(&ask)) {
+        if let Some(ask) = same {
+            let question = self.model.engine.asks.change(&ask).expect("just seen");
             question.words = Words::new(&words);
             let before = std::mem::replace(&mut question.asked, asked.clone());
-            self.turn.ready.push(Ready::Refuse(before, Refusal::new(ErrorCode::Cancelled, "The same was asked again, and the user answers that.")));
-            return Ok(Told::Asks);
+            self.turn.decided.push(Decided::Over(before.id, Refusal::new(ErrorCode::Cancelled, "The same was asked again, and the user answers that.")));
+            return Ok(Told::Asks(ask));
         }
         self.model.engine.may_ask(asked)?;
         let (ask, at, token) = (self.new_id(), self.now().wall, self.random_secret());
         self.model.engine.asks.insert(ask, Question { asked: asked.clone(), seen, words: Words::new(&words), at, token });
-        Ok(Told::Asks)
+        Ok(Told::Asks(ask))
     }
 }
 impl Question {
@@ -339,7 +352,7 @@ impl Handle for ConfirmAccept {
         if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
         }
-        cx.turn.ready.push(Ready::Command(Asked { user: Some(TheUser::Agreed(seen)), ..asked }));
+        cx.turn.decided.push(Decided::Agreed(asked.id, seen));
         Ok(Done {}.into())
     }
 }
@@ -356,27 +369,18 @@ impl Handle for ConfirmCancel {
         if !theirs && !matches!(cx.caller, Caller::UserHere {}) && !may_answer(cx.caller.asker(&Given(cx.model)), question.asked.command.name(), &question.seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "This question isn't yours."));
         }
-        let asked = cx.model.engine.asks.remove(&self.ask).expect("just seen").asked;
         let why = if theirs && !cx.caller.is_user() { Refusal::new(ErrorCode::Cancelled, "It was cancelled.") } else { Refusal::new(ErrorCode::Declined, "The user doesn't want this.") };
-        cx.turn.ready.push(Ready::Refuse(asked, why));
+        cx.turn_down(self.ask, why);
         Ok(Done {}.into())
     }
 }
 
 impl Handle for RequestCancel {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let none = || Refusal::new(ErrorCode::NotFound, "None of your requests that still run has this id.");
-        if let Some(ask) = cx.model.engine.asked_about(self.request) {
-            let asked = cx.model.engine.asks.get(&ask).filter(|question| question.asked.caller == *cx.caller).ok_or_else(none)?.asked.clone();
-            cx.model.engine.asks.remove(&ask);
-            cx.turn.ready.push(Ready::Refuse(asked, Refusal::new(ErrorCode::Cancelled, "It was cancelled.")));
-            return Ok(Done {}.into());
+        if cx.life.get(self.request).is_none_or(|request| request.whole.asked.caller != *cx.caller) {
+            return Err(Refusal::new(ErrorCode::NotFound, "None of your requests that still run has this id."));
         }
-        let waits: Vec<_> = cx.waits.of_requests().filter(|(_, asked)| asked.id == self.request && asked.caller == *cx.caller).map(|(wait, _)| Ready::Cancel(wait)).collect();
-        if waits.is_empty() {
-            return Err(none());
-        }
-        cx.turn.ready.extend(waits);
+        cx.cancel(self.request, Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
         Ok(Done {}.into())
     }
 }
@@ -386,12 +390,11 @@ impl Handle for RequestOutcome {
         let own = &cx.model.engine;
         let unknown = RequestOutcomeReply::Unknown(NoAnswer {});
         let mine = |by: &Caller, outcome| if by == cx.caller { outcome } else { unknown.clone() };
+        if let Some(request) = cx.life.get(self.request) {
+            return Ok(mine(&request.whole.asked.caller, RequestOutcomeReply::Running(NoAnswer {})).into());
+        }
         if let Some(record) = own.requests.get(&self.request) {
             return Ok(mine(&record.by, record.outcome(&cx.see())).into());
-        }
-        let waits = cx.waits.of_requests().map(|(_, asked)| asked).chain(own.asks.iter().map(|(_, question)| &question.asked));
-        if let Some(asked) = waits.into_iter().find(|asked| asked.id == self.request) {
-            return Ok(mine(&asked.caller, RequestOutcomeReply::Running(NoAnswer {})).into());
         }
         Ok(if own.never_ran(self.request) { RequestOutcomeReply::NotRun(NoAnswer {}) } else { unknown }.into())
     }

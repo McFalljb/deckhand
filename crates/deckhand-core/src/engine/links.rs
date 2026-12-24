@@ -22,10 +22,9 @@ use deckhand_protocol::{
 
 use super::{
     Core, Cx, Outcome, Own, Ran, Step, Unasked,
-    cx::Ready,
     io::{LinkId, Peer, ProcessId},
     on,
-    requests::{Asked, new_epoch},
+    requests::new_epoch,
     tokens::{self, Gets},
 };
 use crate::{
@@ -279,10 +278,12 @@ impl Core {
             return client == id.client;
         }
         let epoch = it.epoch;
-        if self.clients.0.get(&id.client).is_some_and(|it| !it.is_from_before || !is_theirs(caller, &it.caller)) {
-            return false;
-        }
-        self.clients.0.insert(id.client, Client::new(caller.clone(), epoch, rev));
+        let before = match self.clients.0.get_mut(&id.client) {
+            Some(it) if !it.is_from_before || !is_theirs(caller, &it.caller) => return false,
+            Some(it) => std::mem::take(&mut it.before),
+            None => VecDeque::new(),
+        };
+        self.clients.0.insert(id.client, Client { before, ..Client::new(caller.clone(), epoch, rev) });
         // (no unit: nothing of it is stored, and no view shows it)
         self.model.engine.links.change(&link).expect("just seen").client = Some(id.client);
         self.model.settle();
@@ -294,7 +295,7 @@ impl Core {
         self.shown.remove(&link);
         let Some(it) = self.model.engine.links.get(&link).cloned() else { return Ok(()) };
         let gone = if it.caller == Some(Caller::UserHere {}) { no_window() } else { Refusal::new(ErrorCode::Gone, "Whoever was to do this isn't connected any more.") };
-        for wait in self.waits.on_link(link) {
+        for wait in self.life.on_link(link) {
             self.stop(wait, gone.clone());
         }
         self.news(None, |cx| {
@@ -309,10 +310,14 @@ impl Core {
         // link was closed on this side, for then it can come back. And not a job, nor a question to the user: a tool gives a
         // command line up long before they are back at the desk, and their yes still does it.
         if by_them && it.is_a_program() {
-            self.ready.extend(self.waits.only_waited_for_by(client).map(Ready::Cancel));
+            let (gone, now) = (Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone."), self.io.now().mono);
+            for (id, wait) in self.life.only_waited_for_by(client) {
+                self.life.cancel(id, gone.clone(), now, &mut *self.io);
+                self.life.stop(wait, gone.clone(), now, &mut *self.io);
+            }
         }
         if !self.has_something_for(client) {
-            return self.forget(client);
+            return self.forget([client].into());
         }
         if let Some(client) = self.clients.0.get_mut(&client) {
             client.until = Some(self.io.now().mono.after(CLIENT_WAIT));
@@ -321,35 +326,27 @@ impl Core {
     }
     /// Whether a client would find anything if it came back. Most don't: a CLI has its answer, and ends.
     fn has_something_for(&self, client: u64) -> bool {
-        let of_theirs = |asked: &Asked| asked.id.client == client;
-        self.clients.0.get(&client).is_some_and(|it| !it.kept.is_empty() || it.rev > Count::default())
-            || self.waits.of_requests().any(|(_, asked)| of_theirs(asked))
-            || self.model.engine.asks.iter().any(|(_, question)| of_theirs(&question.asked))
+        self.clients.0.get(&client).is_some_and(|it| !it.kept.is_empty() || it.rev > Count::default()) || self.life.of_client(client).next().is_some()
     }
     /// The oldest of those that are away go as if their hour were over.
     pub(super) fn forget_too_many(&mut self) -> Ran {
         let mut away: Vec<_> = self.clients.0.iter().filter_map(|(client, it)| Some((it.until?, *client))).collect();
         away.sort_unstable();
         let too_many = away.len().saturating_sub(CLIENTS_AWAY_MAX);
-        away[..too_many].iter().try_for_each(|(_, client)| self.forget(*client))
+        self.forget(away[..too_many].iter().map(|(_, client)| *client).collect())
     }
-    /// This run of a client doesn't come back. Its questions go, what it waits for is ended, and its answers aren't kept.
-    pub(super) fn forget(&mut self, client: u64) -> Ran {
-        self.clients.0.remove(&client);
-        let waits: Vec<_> = self.waits.of_requests().filter(|(_, asked)| asked.id.client == client).map(|(wait, _)| wait).collect();
-        for wait in waits {
-            self.waits.cancel(wait);
-            self.stop(wait, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone."));
+    /// These runs of clients don't come back. Their questions go, what they wait for ends, and their answers aren't kept.
+    pub(super) fn forget(&mut self, gone: BTreeSet<u64>) -> Ran {
+        if gone.is_empty() {
+            return Ok(());
         }
+        self.clients.0.retain(|client, _| !gone.contains(client));
         let back: BTreeSet<_> = self.clients.0.keys().copied().collect();
         self.news(None, |cx| {
+            let theirs: Vec<_> = cx.life.requests().map(|(id, _)| *id).filter(|id| gone.contains(&id.client)).collect();
+            theirs.into_iter().for_each(|id| cx.cancel(id, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone.")));
             let own = &mut cx.model.engine;
-            let asks: Vec<_> = own.asks.iter().filter(|(_, question)| question.asked.id.client == client).map(|(ask, question)| (*ask, question.asked.clone())).collect();
-            for (ask, asked) in asks {
-                own.asks.remove(&ask);
-                cx.turn.ready.push(Ready::Refuse(asked, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone.")));
-            }
-            let over: Vec<_> = own.requests.iter().filter(|(id, _)| id.client == client).map(|(id, _)| *id).collect();
+            let over: Vec<_> = own.requests.iter().filter(|(id, _)| gone.contains(&id.client)).map(|(id, _)| *id).collect();
             own.let_go(&over);
             if own.let_go.len() > CLIENTS_KEPT_MAX {
                 // Whoever is connected and hasn't said which client it is can be one of the forgotten: it has to come anew.
@@ -380,10 +377,10 @@ pub(super) struct Client {
     /// The last view revision that one of its links was sent.
     pub rev: Count,
     serial: Count,
+    /// What the store still has of its requests to an earlier run of the core. They are the oldest.
+    pub before: VecDeque<RequestId>,
     kept: VecDeque<Kept>,
     bytes: usize,
-    /// These have had their `result`. What comes next of them is `finished`.
-    told: BTreeSet<RequestId>,
 }
 #[derive(Default)]
 pub(super) struct Clients(pub BTreeMap<u64, Client>);
@@ -394,7 +391,7 @@ fn after(count: Count) -> Count {
 
 impl Client {
     pub fn new(caller: Caller, epoch: StoreEpoch, rev: Count) -> Self {
-        Self { caller, epoch, is_from_before: false, until: None, rev, serial: Count::default(), kept: VecDeque::new(), bytes: 0, told: BTreeSet::new() }
+        Self { caller, epoch, is_from_before: false, until: None, rev, serial: Count::default(), before: VecDeque::new(), kept: VecDeque::new(), bytes: 0 }
     }
     pub fn from_before(caller: Caller, epoch: StoreEpoch, until: Moment) -> Self {
         Self { is_from_before: true, until: Some(until), ..Self::new(caller, epoch, Count::default()) }
@@ -408,17 +405,10 @@ impl Client {
         self.bytes += message.len();
         self.kept.push_back(Kept { serial: self.serial, of, message: message.into() });
     }
-    /// Whether it had none before.
-    pub fn has_result_now(&mut self, id: RequestId) -> bool {
-        self.told.insert(id)
-    }
-    /// It is over. Whether it had a `result` before.
-    pub fn is_over(&mut self, id: RequestId) -> bool {
-        self.told.remove(&id)
-    }
     /// The requests whose answers needn't be kept: up to this serial, and the oldest of too many.
     pub fn drop_until(&mut self, serial: Count) -> Vec<RequestId> {
-        let mut gone = vec![];
+        let too_many = (self.before.len() + self.kept.len()).saturating_sub(ANSWERS_KEPT_MAX).min(self.before.len());
+        let mut gone: Vec<_> = self.before.drain(..too_many).collect();
         while let Some(first) = self.kept.front()
             && (first.serial <= serial || self.kept.len() > ANSWERS_KEPT_MAX || self.bytes > ANSWERS_KEPT_BYTES_MAX)
         {
@@ -430,7 +420,7 @@ impl Client {
         gone
     }
     pub fn has_too_many(&self) -> bool {
-        self.kept.len() > ANSWERS_KEPT_MAX || self.bytes > ANSWERS_KEPT_BYTES_MAX
+        self.before.len() + self.kept.len() > ANSWERS_KEPT_MAX || self.bytes > ANSWERS_KEPT_BYTES_MAX
     }
     /// What comes again on a new link, and after which serial. If that is later than the client asked for, some are gone,
     /// and it asks what became of those requests.

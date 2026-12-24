@@ -1,5 +1,5 @@
-//! Whether something may be done: asked before a command, before each step after a wait, before a job that waited for its
-//! place, and of every open question. Always in the same way, about what is so now.
+//! Whether something may be done: asked before a command, before each step after a wait, before anything leaves, and
+//! of every open question. Always in the same way, about what is so now.
 
 use std::rc::Rc;
 
@@ -13,6 +13,7 @@ use deckhand_protocol::{
 use super::{
     Cx, Handlers,
     command::{AnyCommand, Elsewhere},
+    life::Task,
     tokens::Given,
 };
 use crate::tables;
@@ -56,20 +57,22 @@ impl<'a> Whose<'a> {
     }
 }
 
-impl Cx<'_> {
+impl<'a> Cx<'a> {
     /// What the user has to agree to before this request is done, and how it is put to them. `None`: it may be done.
     pub(super) fn may(&mut self) -> Result<Option<(Seen, String)>, Refusal> {
-        let asked = self.asked.expect("a request");
+        let request = self.life.request(self.asked.expect("a request").id);
+        if request.part.is_some() {
+            // What it is a part of has to be right still, too.
+            agreed(self.may_do(&request.whole)?)?;
+        }
+        self.may_do(request.task())
+    }
+    fn may_do(&mut self, task: &'a Task) -> Result<Option<(Seen, String)>, Refusal> {
+        let asked = &task.asked;
+        self.asked = Some(asked);
         // (whoever only hung up has theirs still)
         if asked.token.is_some_and(|token| self.model.engine.tokens.get(&token).is_none()) {
             return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
-        }
-        if let Some(whole) = self.waits.whole_of(asked) {
-            // What it is a part of has to be right still, too.
-            self.asked = Some(whole);
-            let still = self.still();
-            self.asked = Some(asked);
-            still?;
         }
         let whose = Whose::of(&asked.command, self.handlers)?;
         let command = whose.it();
@@ -84,17 +87,28 @@ impl Cx<'_> {
         let warning = command.warns(self);
         let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()).unwrap_or_default() };
         // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)
-        if warning.is_none() && !asks || asked.has_agreed_to(&seen) {
+        if warning.is_none() && !asks || task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {
             return Ok(None);
         }
         let words = warning.map_or(String::new(), |warning| format!(" {}", warning.words));
         Ok(Some((seen, command.asks(self) + &words)))
     }
+    /// Whether whoever sent it still wants it. Without that nothing of it begins.
+    pub(super) fn wanted(&self) -> Result<(), Refusal> {
+        match &self.life.request(self.asked.expect("a request").id).cancelled {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
+        }
+    }
     /// Whether what has begun may go on. Nobody is asked any more.
     pub(super) fn still(&mut self) -> Result<(), Refusal> {
-        match self.may()? {
-            None => Ok(()),
-            Some((_, words)) => Err(Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {words}"))),
-        }
+        agreed(self.may()?)
+    }
+}
+/// What has begun asks nobody any more.
+fn agreed(asks: Option<(Seen, String)>) -> Result<(), Refusal> {
+    match asks {
+        None => Ok(()),
+        Some((_, words)) => Err(Refusal::new(ErrorCode::Stale, format!("Meanwhile it isn't what was agreed to any more. {words}"))),
     }
 }

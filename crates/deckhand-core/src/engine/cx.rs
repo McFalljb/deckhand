@@ -7,7 +7,7 @@ use deckhand_protocol::{
     command::Wire,
     error::{ErrorCode, Refusal},
     frame::Channel,
-    id::{Id, Kind, Seq, SessionId, TabId},
+    id::{Id, Kind, RequestId, Seq, SessionId, TabId},
     message::{CallWhat, CoreMessage, Happened},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
@@ -17,12 +17,13 @@ use super::{
     Handlers,
     command::{Answer, Later, Outcome, Told, told},
     events::About,
+    gate::Seen,
     hex,
     io::{Effect, Io, LinkId, Now, Pool, ProcessId},
+    life::Life,
     links, next_channel,
     on::{On, To, What},
     requests::Asked,
-    waits::Waits,
 };
 use crate::{
     model::{Model, News, place::Place},
@@ -97,15 +98,16 @@ pub(super) struct Begun {
     pub at_most: Duration,
     pub step: Box<dyn AnyStep>,
 }
-/// Something that can go on, in a unit of its own.
-pub(super) enum Ready {
-    Step(u64, Came),
+/// What a unit decides about another request, or about a wait. It counts once the unit is stored.
+pub(super) enum Decided {
     /// The user has agreed to it.
-    Command(Asked),
-    /// It is over without having begun.
-    Refuse(Asked, Refusal),
-    /// Whoever sent it doesn't want it any more.
-    Cancel(u64),
+    Agreed(RequestId, Seen),
+    /// Nobody wants it any more.
+    Cancelled(RequestId, Refusal),
+    /// It ends, or its part does, without having gone on. That is stored in the same unit.
+    Over(RequestId, Refusal),
+    /// What this waits for has come.
+    Came(u64, Came),
 }
 
 /// What was done besides changing the model. It leaves once that is stored.
@@ -116,7 +118,7 @@ pub(super) struct Turn {
     pub waiting: Option<Begun>,
     /// What nobody waits for.
     pub begun: Vec<Begun>,
-    pub ready: Vec<Ready>,
+    pub decided: Vec<Decided>,
     pub events: Vec<(About, Happened)>,
     pub messages: Vec<(LinkId, CoreMessage)>,
     /// After the answer.
@@ -128,7 +130,7 @@ impl Turn {
         self.waiting.iter().chain(&self.begun)
     }
     pub fn did(&self) -> bool {
-        self.all_begun().next().is_some() || !(self.ready.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
+        self.all_begun().next().is_some() || !(self.decided.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
     }
     /// The most that anything does which leaves.
     pub fn effect(&self) -> Effect {
@@ -148,7 +150,7 @@ pub struct Cx<'a> {
     pub(super) unit: UnitNo,
     pub(super) turn: &'a mut Turn,
     pub(super) io: &'a mut dyn Io,
-    pub(super) waits: &'a Waits,
+    pub(super) life: &'a Life,
     pub(super) handlers: Handlers,
     pub(super) last_channel: &'a Cell<u32>,
 }
@@ -256,10 +258,8 @@ impl Cx<'_> {
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
         let asked = self.asked.expect("nobody asked for this: `cx.begin`, which can say whether it is still wanted");
-        if asked.cancelled {
-            return Err(Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
-        }
-        self.model.engine.has_room(asked, self.waits)?;
+        self.wanted()?;
+        self.has_room(asked)?;
         let begun = self.hold(on, Box::new(step))?;
         assert!(self.turn.waiting.replace(begun).is_none(), "a request waits for one thing at a time");
         Ok(Answer::Later(Later(())))
@@ -270,7 +270,7 @@ impl Cx<'_> {
         let step = Nobodys(step);
         if let What::Job { job, pool, .. } = &on.what {
             let of_this_unit = self.turn.begun.iter().filter_map(|other| if let What::Job { job, .. } = &other.what { Some((&**job, &*other.step)) } else { None });
-            if self.waits.queued(*pool).chain(of_this_unit).any(|(other, its)| job.is(other) && step.is(its)) {
+            if self.life.queued(*pool).chain(of_this_unit).any(|(other, its)| job.is(other) && step.is(its)) {
                 return Ok(());
             }
         }
@@ -280,7 +280,7 @@ impl Cx<'_> {
     }
     /// Whether work with such a step still waits for its place: then nothing of it has been done.
     pub fn is_queued<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
-        Pool::ALL.iter().flat_map(|pool| self.waits.queued(*pool)).any(|(_, step)| step.as_any().downcast_ref().is_some_and(&which))
+        Pool::ALL.iter().flat_map(|pool| self.life.queued(*pool)).any(|(_, step)| step.as_any().downcast_ref().is_some_and(&which))
     }
     fn hold<C>(&mut self, on: On<C>, step: Box<dyn AnyStep>) -> Result<Begun, Refusal> {
         let On { mut what, at_most, .. } = on;
@@ -301,12 +301,12 @@ impl Cx<'_> {
             }
             What::Job { pool, .. } => {
                 let more = self.turn.all_begun().filter(|begun| matches!(&begun.what, What::Job { pool: other, .. } if other == pool)).count();
-                if !self.waits.has_room(*pool, more) {
+                if !self.life.has_room(*pool, more) {
                     return Err(Refusal::new(ErrorCode::QueueFull, "Too much of this is being done already."));
                 }
             }
             // (so whoever stores one that names itself makes no circle)
-            What::Command(_) if self.asked.expect("only a request does another command").part_of.is_some() => {
+            What::Command(_) if self.life.request(self.asked.expect("only a request does another command").id).part.is_some() => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "A command that was stored can't have another one done."));
             }
             What::Command(_) | What::Word => {}
@@ -315,7 +315,7 @@ impl Cx<'_> {
     }
     /// What every request with such a step waited for has come. Each goes on in a unit of its own, right after this one.
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {
-        let waits = self.waits.with::<S>().filter(|(_, step)| which(step));
-        self.turn.ready.extend(waits.map(|(wait, _)| Ready::Step(wait, Ok(Box::new(came.clone())))));
+        let waits = self.life.with::<S>().filter(|(_, step)| which(step));
+        self.turn.decided.extend(waits.map(|(wait, _)| Decided::Came(wait, Ok(Box::new(came.clone())))));
     }
 }

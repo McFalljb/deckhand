@@ -453,12 +453,12 @@ fn what_never_ends_lets_the_others_go_on() {
     desk.does(|cx| (0..2).for_each(|_| probe::does(cx, "round")));
     desk.does(|cx| probe::does(cx, "round"));
     assert_eq!(desk.core.next_deadline(), Some(desk.core.io.now().mono), "it goes on at once");
-    let waits = desk.core.waits.with::<probe::Rest<String>>().next().unwrap().0;
+    let waits = desk.core.life.with::<probe::Rest<String>>().next().unwrap().0;
     desk.runs(&mut agent, "set a 1; look x; set b 1");
     desk.works("x");
     desk.turn(Event::Deadline);
     assert_eq!((desk.heard(&mut agent), row(&desk, "b").as_deref()), (vec![Pending, finished(Done)], Some("1")));
-    let units = desk.core.waits.with::<probe::Rest<String>>().next().unwrap().0 - waits;
+    let units = desk.core.life.with::<probe::Rest<String>>().next().unwrap().0 - waits;
     assert!((1..=3 * crate::limits::UNITS_PER_TURN_MAX as u64 + 9).contains(&units), "{units} in three turns");
 }
 
@@ -599,7 +599,7 @@ fn work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it_spi
 #[test]
 fn the_same_work_needs_no_other_place() {
     let mut desk = Desk::new();
-    let count = |desk: &Desk, pool| desk.core.waits.queued(pool).count();
+    let count = |desk: &Desk, pool| desk.core.life.queued(pool).count();
     let (places, queue) = crate::limits::workers(io::Pool::Files);
     desk.does(|cx| (0..places).for_each(|n| probe::begin_to_save(cx, &format!("/w/{n}"), "x").unwrap()));
     desk.does(|cx| ["a", "b", "a"].iter().for_each(|text| probe::begin_to_save(cx, "/w/same", text).unwrap()));
@@ -784,7 +784,7 @@ fn what_a_program_only_waits_for_ends_with_it() {
             desk.works("n0.");
             desk.works("\"x\"");
         }
-        assert_eq!(desk.core.waits.of_requests().count(), usize::from(end == "running"), "{script}");
+        assert_eq!(desk.core.life.requests().count(), usize::from(end == "running"), "{script}");
         // (its next command line asks)
         let mut next = desk.agent(1, Level::Free);
         assert_eq!((outcome(&mut desk, &mut next, id), row(&desk, "a").is_some()), (end, end == "done"), "{script}");
@@ -796,7 +796,7 @@ fn what_a_program_only_waits_for_ends_with_it() {
         desk.runs(&mut user, "wait w");
         desk.hangs_up(&user);
     }
-    assert_eq!(desk.core.waits.of_requests().count(), 2);
+    assert_eq!(desk.core.life.requests().count(), 2);
 }
 
 /// The user is seldom back at the desk by the time that a command line is given up. What they are asked is the command itself.
@@ -954,7 +954,7 @@ fn nothing_is_kept_of_a_client_that_doesnt_come_back() {
     assert_eq!((desk.core.model.engine.asks.len(), row(&desk, "a")), (0, None));
     // (it ran for longer than an hour after all)
     desk.does(|cx| cx.model.engine.requests.change_each(|_, _| {}));
-    assert!(desk.core.model.engine.requests.is_empty() && desk.core.waits.of_requests().next().is_none());
+    assert!(desk.core.model.engine.requests.is_empty() && desk.core.life.requests().next().is_none());
 
     let mut agent = desk.agent(1, Level::Free);
     desk.runs(&mut agent, "set a 1");
@@ -1929,7 +1929,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
     for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {
         let record = Record::over(&asked(id), &answer(bytes), true);
-        assert_eq!((record.end == requests::End::Untold, matches!(record.again(), Some(Final::Refused(it)) if it.refusal.code() == ErrorCode::AlreadyDone)), (end, end));
+        assert_eq!((record.end == requests::End::Untold, matches!(record.again(), Final::Refused(it) if it.refusal.code() == ErrorCode::AlreadyDone)), (end, end));
     }
 }
 fn outcome_of(desk: &Desk, client: &Someone, id: RequestId) -> &'static str {
@@ -2068,13 +2068,16 @@ fn what_doesnt_fit_together_is_seen() {
         ("nothing will end it", &|core| drop(core.model.engine.requests.insert(id(1, 77), record(requests::End::Running)))),
         ("nobody comes for the answer", &|core| drop(core.model.engine.requests.insert(id(88, 1), record(requests::End::Untold)))),
         ("nobody knows", &|core| core.clients.0.clear()),
-        ("waits for a part that isn't there", &|core| core.waits.lose(|asked| asked.part_of.is_some())),
-        ("is a part of nothing", &|core| core.waits.lose(|asked| asked.part_of.is_none())),
+        ("something is left of it", &|core| core.life.lose("requests")),
+        ("isn't in one place", &|core| core.life.lose("waits")),
+        ("isn't in one place", &|core| core.life.lose("once")),
+        ("isn't in one place", &|core| drop(core.model.engine.asks.remove(&AskId::here(1)))),
+        ("waits for a part that isn't there", &|core| core.life.lose("wholes")),
         ("its store and its setup", &|core| drop(core.model.engine.setup.remove_each(|_, _| true))),
         ("too many questions", &many_ask),
         ("too many clients are away", &many_away),
         ("too many links", &many_links),
-        ("sees something old", &|core| drop(core.model.engine.asks.remove(&AskId::here(1)))),
+        ("sees something old", &|core| core.model.probe.set("question", "ask_9")),
     ];
     for (what, breaks) in breaks {
         let mut desk = Desk::new();
@@ -2195,9 +2198,6 @@ mod every_order {
                 CancelLook | CancelCall | CancelAct => {
                     let n = then as usize - CancelLook as usize;
                     desk.asks(&mut self.agent, RequestCancel { request: self.ids[n] });
-                    if desk.there.0.borrow().trouble.is_some() {
-                        return self.hears(); // (it was refused)
-                    }
                     // (a worker that acts stops where it is, and can't tell how far that was)
                     self.ends(n, Some(if n < 2 { ErrorCode::Cancelled } else { ErrorCode::Interrupted }));
                 }
@@ -2243,7 +2243,7 @@ mod every_order {
         }
         seen.desk.there.0.borrow_mut().trouble = None;
         [AllLate, LookEnds, ActEnds].into_iter().for_each(|it| seen.does(it));
-        assert!(seen.desk.core.waits.of_requests().next().is_none(), "something waits for ever");
+        assert!(seen.desk.core.life.requests().next().is_none(), "something waits for ever");
         let outcomes = seen.ids.map(|id| outcome(&mut seen.desk, &mut seen.agent, id));
         for (n, outcome) in outcomes.iter().enumerate() {
             let there = row(&seen.desk, REQUESTS[n].1).is_some();
@@ -2262,11 +2262,10 @@ mod every_order {
             };
             assert!(fits, "request {n} is {outcome}, was told {said:?}, and did something: {there}");
             assert!(!seen.in_time[n] || there, "what request {n} waited for came in time, and it wasn't done: {said:?}");
-            // Two mistakes are known, and stay until a request is in one place while it lives: what only looked and comes after
-            // a cancel is still taken, and a refusal that can't be stored is told as `disk_full`.
-            let open = n == 0 && then.contains(&CancelLook) || n == 2 && said == Some("disk_full");
+            // (a refusal that can't be stored is told as `disk_full`: the next change)
+            let open = n == 2 && said == Some("disk_full");
             assert!(open || refused.is_none_or(|code| code == seen.why[n]), "request {n} was told {said:?}, and it ended because of {:?}", seen.why[n]);
-            assert!(open || !there || seen.in_time[n], "request {n} did something after it had ended because of {:?}", seen.why[n]);
+            assert!(!there || seen.in_time[n], "request {n} did something after it had ended because of {:?}", seen.why[n]);
             // What may have been done is never called undone.
             assert!(n != 2 || *outcome != "not run", "it had begun");
         }
@@ -2290,8 +2289,8 @@ mod every_order {
         }
         let mut ends = Default::default();
         ALL.into_iter().skip(first).step_by(4).for_each(|it| look(&mut vec![it], &mut ends));
-        // It got to every end that there is.
-        for end in [(0, "done"), (0, "not run"), (1, "done"), (1, "not run"), (2, "done"), (2, "unknown")] {
+        // It got to every end that there is. (The fourth begins with what keeps the first request from being done.)
+        for end in [(0, if first == 3 { "not run" } else { "done" }), (0, "not run"), (1, "done"), (1, "not run"), (2, "done"), (2, "unknown")] {
             assert!(ends.contains(&end), "{end:?} never came: {ends:?}");
         }
     }

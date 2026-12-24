@@ -3107,16 +3107,26 @@
       "type": "object"
     },
     "AppState": {
-      "enum": [
-        "starting",
-        "running",
-        "not_responding",
-        "exited",
-        "failed_to_start"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "starting",
+            "running",
+            "not_responding",
+            "exited",
+            "failed_to_start"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "stalled",
+          "description": "No new picture for a while, but it still answers.",
+          "type": "string"
+        }
+      ]
     },
     "AppTab": {
+      "description": "`folder`: where it was started, since the window starts it there again.",
       "properties": {
         "argv": {
           "items": {
@@ -3128,6 +3138,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileArg"
             },
             {
               "type": "null"
@@ -3636,6 +3656,15 @@
       ],
       "type": "object"
     },
+    "AtlasPage": {
+      "description": "Atlas's chat is a tab of its agent.",
+      "enum": [
+        "inbox",
+        "memory",
+        "log"
+      ],
+      "type": "string"
+    },
     "AtlasPickModel": {
       "additionalProperties": false,
       "type": "object"
@@ -3693,6 +3722,18 @@
     },
     "AtlasStart": {
       "additionalProperties": false,
+      "type": "object"
+    },
+    "AtlasTab": {
+      "description": "One of Atlas's own pages. Each has a tab in Atlas's session that stays.",
+      "properties": {
+        "page": {
+          "$ref": "#/$defs/AtlasPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
       "type": "object"
     },
     "AtlasView": {
@@ -21122,7 +21163,18 @@
       "type": "object"
     },
     "DocTab": {
+      "description": "`compared_with`: what a `diff` compares the text with.",
       "properties": {
+        "compared_with": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompareWith"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "doc": {
           "anyOf": [
             {
@@ -45720,6 +45772,19 @@
           "properties": {
             "kind": {
               "const": "app",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AtlasTab",
+          "properties": {
+            "kind": {
+              "const": "atlas",
               "type": "string"
             }
           },

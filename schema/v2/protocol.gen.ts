@@ -993,8 +993,11 @@ export type AppScreenshot = { tab: TabId, rect?: Rect, };
  * `seq` and `tick`: the frame, as the app counts them.
  */
 export type AppScreenshotReply = { picture: ScreenshotReply, seq: Count, tick: Count, };
-export type AppState = "starting" | "running" | "not_responding" | "exited" | "failed_to_start";
-export type AppTab = { state: AppState, argv: Array<string>, message?: Line, inspected?: boolean, exit?: Exit, };
+export type AppState = "starting" | "running" | "stalled" | "not_responding" | "exited" | "failed_to_start";
+/**
+ * `folder`: where it was started, since the window starts it there again.
+ */
+export type AppTab = { state: AppState, argv: Array<string>, folder?: FileArg, message?: Line, inspected?: boolean, exit?: Exit, };
 export type Appearance = "system" | "light" | "dark";
 export type Applies = "never" | "live" | "on_reload" | "on_restart" | "next_start";
 /**
@@ -1044,6 +1047,10 @@ export type AtlasOverview = Record<symbol, never>;
  * machine.
  */
 export type AtlasOverviewReply = { proposals: Count, drafts: Count, plugins_waiting: Count, jobs_unread: Count, memory_indexing: boolean, memory_texts: Count, memory_bytes: Count, asks_again: boolean, plugins_folder?: HostPath, main_folder?: HostPath, };
+/**
+ * Atlas's chat is a tab of its agent.
+ */
+export type AtlasPage = "inbox" | "memory" | "log";
 export type AtlasPickModel = Record<symbol, never>;
 /**
  * Without a model: the harness's own.
@@ -1052,6 +1059,10 @@ export type AtlasSetModel = { model?: Line, thinking?: Line, };
 export type AtlasSetName = { name: Line, };
 export type AtlasShow = { open: boolean, };
 export type AtlasStart = Record<symbol, never>;
+/**
+ * One of Atlas's own pages. Each has a tab in Atlas's session that stays.
+ */
+export type AtlasTab = { page: AtlasPage, };
 /**
  * `unread`: turns of its chat that ended while nobody looked. `last_change`: the newest in the ledger, also one of a
  * note or a backup. When it moves, `ledger.list`, `memory.search` and `library.adoptions` have something new. `warning`:
@@ -1483,7 +1494,10 @@ export type DocStateReply = { doc: DocId, path: FileArg, rev: Count, line_end: L
  * document has none any more.
  */
 export type DocSyntax = { doc: DocId, rev: Count, runs?: Array<number>, splice?: SyntaxSplice, };
-export type DocTab = { view: DocView, path: FileArg, doc?: DocId, };
+/**
+ * `compared_with`: what a `diff` compares the text with.
+ */
+export type DocTab = { view: DocView, path: FileArg, doc?: DocId, compared_with?: CompareWith, };
 export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab;
 export type DocUndo = { doc: DocId, };
 export type DocView = "editor" | "page" | "image" | "diff";
@@ -3002,7 +3016,7 @@ export type TabRow = { tab: TabId, session: SessionId, title: Line, mark: Mark, 
 /**
  * What is in a tab.
  */
-export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & AgentTab | { "kind": "doc" } & DocTab | { "kind": "changes" } & ChangesTab | { "kind": "browser" } & BrowserTab | { "kind": "app" } & AppTab;
+export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & AgentTab | { "kind": "doc" } & DocTab | { "kind": "changes" } & ChangesTab | { "kind": "browser" } & BrowserTab | { "kind": "app" } & AppTab | { "kind": "atlas" } & AtlasTab;
 /**
  * Where in a page. A selector can be a reference from an outline: `ref=e12`.
  */

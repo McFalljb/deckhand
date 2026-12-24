@@ -26,7 +26,7 @@ use crate::{
         agents::{ActionItem, AskOption, HarnessRow, MailRow, PanelRow},
         automation::{JobRow, JobSetLimits, PluginRow, ServiceRow},
         desk::{DetailPage, FolderKind, LeftTab, ListenAt, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
-        files::{ChangeRow, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
+        files::{ChangeRow, CompareWith, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
         library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
     },
@@ -356,9 +356,13 @@ wire! {
     pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit: Exit }
     /// `held_why`: what the texts in `held` wait for, and one that came now would.
     pub struct AgentTab { agent: AgentId ; held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
-    pub struct DocTab { view: DocView, path: FileArg ; doc: DocId }
+    /// `compared_with`: what a `diff` compares the text with.
+    pub struct DocTab { view: DocView, path: FileArg ; doc: DocId, compared_with: CompareWith }
     pub struct ChangesTab { root: FileArg }
-    pub struct AppTab { state: AppState, argv: Vec<String> ; message: Line, inspected: bool, exit: Exit }
+    /// `folder`: where it was started, since the window starts it there again.
+    pub struct AppTab { state: AppState, argv: Vec<String> ; folder: FileArg, message: Line, inspected: bool, exit: Exit }
+    /// One of Atlas's own pages. Each has a tab in Atlas's session that stays.
+    pub struct AtlasTab { page: AtlasPage }
     pub struct HeldText { text: Text, at: Wall ; from: AgentId }
     pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
     /// A bar over an agent's tab, one at a time: what keeps it from working comes before what is only new.
@@ -401,7 +405,17 @@ impl BrowserTab {
 choice! {
     pub enum DialogKind { Alert, Confirm, Prompt, BeforeUnload }
     pub enum DocView { Editor, Page, Image, Diff }
-    pub enum AppState { Starting, Running, NotResponding, Exited, FailedToStart }
+    /// Atlas's chat is a tab of its agent.
+    pub enum AtlasPage { Inbox, Memory, Log }
+    pub enum AppState {
+        Starting,
+        Running,
+        /// No new picture for a while, but it still answers.
+        Stalled,
+        NotResponding,
+        Exited,
+        FailedToStart,
+    }
     pub enum BannerKind {
         /// What it read at its start changed, and `agent.reload` is enough.
         Reload,
@@ -433,13 +447,14 @@ union! {
         Changes(ChangesTab) = "changes",
         Browser(BrowserTab) = "browser",
         App(AppTab) = "app",
+        Atlas(AtlasTab) = "atlas",
     }
 }
 
 impl TabShows {
-    /// Its kind, as the settings name it.
-    pub fn kind(&self) -> TabKind {
-        match self {
+    /// Its kind, as the settings name it. Those of Atlas have none: they can't be closed.
+    pub fn kind(&self) -> Option<TabKind> {
+        Some(match self {
             Self::Shell(_) => TabKind::Shell,
             Self::Agent(_) => TabKind::Agent,
             Self::Doc(doc) => match doc.view {
@@ -451,7 +466,8 @@ impl TabShows {
             Self::Changes(_) => TabKind::Changes,
             Self::Browser(_) => TabKind::Browser,
             Self::App(_) => TabKind::App,
-        }
+            Self::Atlas(_) => return None,
+        })
     }
 }
 

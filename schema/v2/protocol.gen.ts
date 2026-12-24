@@ -797,7 +797,7 @@ export type AdoptionsReply = { backups: Array<AdoptionRow>, };
  * The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
  * number twice: none.) If `after` is more than the client has, the ones between are gone: it asks what became of those
  * requests. What comes again names its streams, and they don't come a second time. Every answer after `up_to` is a new
- * one, and brings them.
+ * one, and brings them. (All of it: `message`, 4.)
  */
 export type Again = { after: Count, up_to: Count, };
 export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
@@ -1284,7 +1284,7 @@ export type ClientId = string;
  */
 export type ClientMessage = { "type": "command" } & Request | { "type": "agent_command" } & AgentRequest | { "type": "view.subscribe" } & ViewSubscribe | { "type": "view.unsubscribe" } & ViewUnsubscribe | { "type": "events.subscribe" } & EventsSubscribe | { "type": "events.unsubscribe" } & EventsUnsubscribe | { "type": "panes" } & Panes | { "type": "facts" } & Facts | { "type": "terminal.attach" } & TerminalAttach | { "type": "terminal.detach" } & TerminalDetach | { "type": "received" } & Received | { "type": "news.seen" } & NewsSeen | { "type": "tab.report" } & TabReportMessage | { "type": "answer" } & Answer | { "type": "ping" } & Ping;
 /**
- * Which run of the client this link is of. `received`: the serial of the last answer that it has, 0 at first.
+ * Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
  */
 export type ClientRun = { id: ClientId, received: Count, };
 export type ClientView = { caller: Caller, };
@@ -2701,7 +2701,7 @@ export type QuotaFact = { resets?: Wall, account?: Line, };
 export type Reach = "own_session" | "same_project" | "linked_projects" | "all_local" | "paired_machines";
 export type ReadMode = "text" | "outline" | "html";
 /**
- * Every answer up to this serial arrived, and needn't be kept.
+ * Every answer up to this serial arrived, none is missing, and they needn't be kept.
  */
 export type Received = { serial: Count, };
 /**
@@ -3419,7 +3419,7 @@ export type ViewPanelCollapse = { panel: Line, collapsed: boolean, };
 /**
  * Which state a view shows: the core's run, and a number that goes up with each change sent on this link.
  * A result names the one it needs, and nobody is given the result before they have it.
- * `epoch` goes up with every start of the core. (It is first, since it counts first.)
+ * `epoch` goes up with every start of the core, but for one case: `message`, 9. (It is first, since it counts first.)
  */
 export type ViewRev = { epoch: Serial, rev: Count, };
 export type ViewSidebar = { view: SidebarView, };

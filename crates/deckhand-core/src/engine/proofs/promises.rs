@@ -1015,6 +1015,23 @@ fn a_link_that_the_core_ends_says_why_with_a_code_of_the_list() {
     assert_eq!(heard, of_list);
 }
 
+/// Whoever sent something can't know yet that their link has ended. It is done, and they hear of it on the next one.
+#[test]
+fn a_link_that_ends_takes_nothing_with_it_that_was_asked() {
+    let mut desk = Desk::new();
+    let mut browser = desk.browser();
+    desk.runs(&mut browser, "look x; set a 1");
+    let text = Text::new("x".repeat(1 << 20)).unwrap();
+    while !desk.there.0.borrow().dropped.contains(&browser.link) {
+        desk.does(|cx| cx.send(browser.link, CoreMessage::Call(Call { call: 1.into(), what: CallWhat::CopyText(CopyText { text: text.clone() }) })));
+    }
+    desk.runs(&mut browser, "set b 1");
+    desk.leaves(&browser);
+    desk.works("x");
+    desk.comes_back(&mut browser);
+    assert_eq!((desk.heard(&mut browser), row(&desk, "a"), row(&desk, "b")), (vec![Pending, Done, finished(Done)], Some("1".into()), Some("1".into())));
+}
+
 // ---- 8 and 9. the views come whole, and never go back
 
 /// What the next core finds.

@@ -45,7 +45,7 @@ args! {
     /// The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).
     pub struct AppHello { token: Secret }
 
-    /// Which run of the client this link is of. `received`: the serial of the last answer that it has, 0 at first.
+    /// Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
     #[derive(Copy)]
     pub struct ClientRun { id: ClientId, received: Count }
 }
@@ -77,7 +77,7 @@ wire! {
     /// The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
     /// number twice: none.) If `after` is more than the client has, the ones between are gone: it asks what became of those
     /// requests. What comes again names its streams, and they don't come a second time. Every answer after `up_to` is a new
-    /// one, and brings them.
+    /// one, and brings them. (All of it: `message`, 4.)
     #[derive(Copy)]
     pub struct Again { after: Count, up_to: Count }
     /// `epoch`: of this run, as in every `ViewRev`. `managed`: installed by Deckhand, so it can be updated.

@@ -362,9 +362,9 @@ fn a_start_that_comes_late_is_no_second_one() {
     let said = rig.never_two(|| {
         let said = rig.launch().unwrap();
         rig.wait_until("the late one has come", || rig.processes().iter().all(|(_, arguments)| !arguments.contains(" tool systemd-run ")));
+        rig.check_one_of_each(); // (it waits a while for the other one before it ends)
         said
     });
-    rig.check_one_of_each();
     assert!(said.contains(&format!("(process {}", rig.holder())) && said.contains(&format!("(process {}", rig.core())), "{said}");
 }
 
@@ -375,9 +375,10 @@ fn twenty_launches_at_once_start_one_of_each_however_slow_systemd_is() {
     let program = rig.cores().program("current", places::CORE);
     let done: Vec<_> = rig.never_two(|| {
         let all: Vec<_> = (0..20).map(|_| rig.command(&program, &["launch"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
-        all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect()
+        let done = all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect();
+        rig.check_one_of_each();
+        done
     });
-    rig.check_one_of_each();
     let core = format!("the core runs already (process {})", rig.core());
     assert_eq!(done.iter().filter(|said| **said == core).count(), 19, "{done:?}");
 }

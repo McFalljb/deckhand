@@ -227,7 +227,9 @@ fn check_the_order(steps: &[Step]) {
         }
     }
     assert!(unsynced.is_empty() && files == 7, "{files} files, {unsynced:?} {steps:?}");
-    // then its folder
+    // then the folders: the four for the agents, and the new one itself as the last
+    let last_file = steps[..named].iter().rposition(|step| step.0 == libc::SYS_write).unwrap();
+    assert_eq!(steps[last_file..named].iter().filter(|step| is_sync(step)).count(), 1 + 5, "{steps:?}");
     assert!(is_sync(&steps[named - 1]), "{steps:?}");
     // then its name, then the links, and all of it at the end
     let links = named + 1 + steps[named + 1..].iter().position(is_rename).unwrap();

@@ -97,8 +97,11 @@ mod kernel {
     const HAS_GRAPHICS: u64 = 0x10;
     const IS_REMOTE: u64 = 0x1000;
 
+    pub(super) fn is_at_the_screen(flags: u64) -> bool {
+        flags & HAS_GRAPHICS != 0 && flags & IS_REMOTE == 0
+    }
     fn login(info: &AuditInfo) -> Login {
-        Login { number: info.session as u32, at_the_screen: Some(info.flags & HAS_GRAPHICS != 0 && info.flags & IS_REMOTE == 0) }
+        Login { number: info.session as u32, at_the_screen: Some(is_at_the_screen(info.flags)) }
     }
 
     /// The one that this process is in.
@@ -162,6 +165,13 @@ mod tests {
         }
     }
 
+    /// Flags as macOS has them: at the screen, by screen sharing, over SSH, and none.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn at_the_screen_is_with_graphics_and_not_from_afar() {
+        assert_eq!([0x6030, 0x7030, 0x0020, 0].map(kernel::is_at_the_screen), [true, false, false, false]);
+    }
+
     /// Whatever login this test runs in: the kernel answers, and the same in both ways.
     #[cfg(target_os = "macos")]
     #[test]
@@ -171,7 +181,7 @@ mod tests {
         assert_eq!(deckhand_trust::kernel::self_token().unwrap().val[6], own.number);
         assert_eq!(of(own.number), own);
         assert_eq!(of(0x7fff_fff0).at_the_screen, None, "there is no such login");
-        let system = System::here().unwrap();
+        let system = System::here();
         assert!(!is_left_over(&system, &deckhand_trust::kernel::self_token().unwrap()), "it is our own");
         // (launchd is only asked, and only at the screen has it an answer)
         let said = system.ask("/bin/launchctl".as_ref(), &["print".as_ref(), super::super::launchd::domain().as_ref()], Instant::now() + Duration::from_secs(5));

@@ -18,6 +18,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_choice_that_was_damaged_is_over", a_choice_that_was_damaged_is_over),
     ("a_version_that_was_changed_is_made_whole_again", a_version_that_was_changed_is_made_whole_again),
     ("what_is_not_whole_is_refused_and_named", what_is_not_whole_is_refused_and_named),
+    #[cfg(target_os = "macos")]
+    ("a_mark_of_quarantine_stays_behind", a_mark_of_quarantine_stays_behind),
     ("whoever_has_two_data_folders_is_told_which_one_is_used", whoever_has_two_data_folders_is_told_which_one_is_used),
     ("an_odd_umask_is_in_nobodys_way", an_odd_umask_is_in_nobodys_way),
     ("installs_at_once_end_as_one_after_the_other", installs_at_once_end_as_one_after_the_other),
@@ -57,7 +59,9 @@ fn put_and_notes(rig: &Rig, package: &Path) -> (String, String) {
 /// The real program, with what touches nothing.
 fn the_program_says_what_it_is_and_how_it_is_asked() {
     let ask = |words: &[&str]| Command::new(env!("CARGO_BIN_EXE_deckhand-core-serve")).args(words).output().unwrap();
-    let about: serde_json::Value = serde_json::from_slice(&ask(&["check"]).stdout).unwrap();
+    let done = ask(&["check"]);
+    assert!(done.status.success() && done.stderr.is_empty(), "{done:?}");
+    let about: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
     assert_eq!(about["version"], VERSION);
     assert!(about["holder_wire"]["oldest"].as_u64().unwrap() <= about["holder_wire"]["newest"].as_u64().unwrap());
     assert!(about["target"].is_string() && about["protocol"]["speaks"].is_u64(), "{about}");
@@ -241,6 +245,26 @@ fn what_is_not_whole_is_refused_and_named() {
         refused("linked", "is a link", "", &|programs| symlink("/etc", programs.join("copilot/linked")).unwrap());
     }
     assert_eq!((rig.links(), rig.versions()), ([Some(version.clone()), None, None], vec![version]));
+}
+
+/// macOS notes at whatever was downloaded that somebody has to be asked before it runs. Nobody can be asked for a holder, so the
+/// copy, which was looked at, doesn't have that.
+#[cfg(target_os = "macos")]
+fn a_mark_of_quarantine_stays_behind() {
+    let rig = Rig::new();
+    let package = small(&rig, "one");
+    let bundle = package.ancestors().nth(3).unwrap();
+    let marked = |folder: &Path| {
+        let said = Command::new("/usr/bin/xattr").args(["-r", "-l"]).arg(folder).output().unwrap();
+        String::from_utf8(said.stdout).unwrap().lines().filter(|line| line.contains("com.apple.quarantine")).count()
+    };
+    for path in [package.clone(), bundle.join("Contents/Resources/integrations/copilot/mark"), bundle.into()] {
+        assert!(Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", "0081;00000000;Test;"]).arg(path).status().unwrap().success());
+    }
+    assert_eq!(marked(bundle), 3);
+    let version = put(&rig, &package).unwrap();
+    assert_eq!(marked(&rig.cores().folder().join(&version)), 0);
+    assert!(Command::new(rig.cores().program(&version, places::CORE)).status().unwrap().success());
 }
 
 /// The old one is used for as long as something of Deckhand's runs in it, and nobody would guess that.

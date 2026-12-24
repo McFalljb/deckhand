@@ -60,6 +60,15 @@ fn from_nothing_a_holder_and_a_core_run() {
     assert_eq!((&start["folder"], &start["leads"], &start["ignored"]), (&json!("/"), &json!(true), &json!([])));
     assert!(start["open"].as_array().unwrap().iter().all(|n| n.as_i64().unwrap() < 70), "{start}");
     assert!(rig.log("core.log").contains("a core's own words"));
+    // the holder isn't in the launcher's group either, waits for nobody's input, and what it says is kept
+    assert_eq!((rustix::process::getpgid(Some(holder)).unwrap(), rustix::process::getsid(Some(holder)).unwrap()), (holder, holder));
+    assert!(rig.log("holder.log").contains("listens on"));
+    #[cfg(target_os = "linux")]
+    {
+        let of_the_holder = |n: usize| fs::read_link(format!("/proc/{holder}/fd/{n}")).unwrap();
+        let log = places::run_v2(&rig.run).join("holder.log");
+        assert_eq!([0, 1, 2].map(of_the_holder), ["/dev/null".into(), log.clone(), log]);
+    }
     assert_eq!(places::run_v2(&rig.run).join("core.log").metadata().unwrap().permissions().mode() & 0o777, 0o600);
 
     let again = rig.launch().unwrap();

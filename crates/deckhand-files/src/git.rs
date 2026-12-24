@@ -18,10 +18,9 @@
 //! own settings, or the user's, ask for. Without them files would look changed that aren't. A guest can't write
 //! those settings. And the user's own commit isn't for this launcher: it runs their hooks, as in a terminal.
 
-mod run;
+pub use crate::program::{Output, RunLimits};
 
-pub use run::RunLimits;
-
+use crate::program::{RunError, run};
 use crate::read::{Links, Of, Over, ReadError, open};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -112,6 +111,18 @@ impl std::error::Error for GitError {}
 impl From<io::Error> for GitError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<RunError> for GitError {
+    fn from(error: RunError) -> Self {
+        match error {
+            RunError::TimedOut => Self::TimedOut,
+            RunError::TooMuch => Self::TooMuch,
+            RunError::Stopped => Self::Stopped,
+            RunError::Killed => Self::Killed,
+            RunError::Io(error) => Self::Io(error),
+        }
     }
 }
 
@@ -306,16 +317,6 @@ impl Command {
     }
 }
 
-/// What `git` answered.
-#[derive(Debug)]
-pub struct Output {
-    pub bytes: Vec<u8>,
-    /// Its exit code. Some commands say something with it: `check-ignore` ends with 1 if nothing is ignored.
-    pub code: i32,
-    /// The start of what it said was wrong.
-    pub errors: String,
-}
-
 /// How `git` is started.
 #[derive(Clone, Copy, Debug)]
 pub struct Git<'a> {
@@ -485,7 +486,7 @@ impl Git<'_> {
             key.push(".enabled");
             git.env(format!("GIT_CONFIG_KEY_{n}"), key).env(format!("GIT_CONFIG_VALUE_{n}"), "false");
         }
-        run::run(git, input, self.limits, stop)
+        Ok(run(git, input, self.limits, stop)?)
     }
 
     /// The hooks that the settings name (git 2.54 and later). `core.hooksPath` doesn't turn them off, and nothing
@@ -493,7 +494,7 @@ impl Git<'_> {
     fn hooks(&self, repository: &Repository, stop: &AtomicBool) -> Result<Vec<OsString>, GitError> {
         let mut git = self.command(repository);
         git.args(["config", "-z", "--name-only", "--get-regexp", r"^hook\."]).env("GIT_CONFIG_COUNT", "0");
-        let output = run::run(git, b"", self.limits, stop)?;
+        let output = run(git, b"", self.limits, stop)?;
         match output.code {
             0 => {}
             1 => return Ok(Vec::new()), // none
@@ -517,7 +518,7 @@ impl Git<'_> {
     fn config(&self, within: &Path, args: &[&str], input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
         let mut git = self.bare_command();
         git.args(["config", "-z"]).args(args).current_dir(within).env("GIT_DIR", "/dev/null").env("GIT_CONFIG_COUNT", "0");
-        run::run(git, input, self.limits, stop)
+        Ok(run(git, input, self.limits, stop)?)
     }
 
     fn bare_command(&self) -> std::process::Command {

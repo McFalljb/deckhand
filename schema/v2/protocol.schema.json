@@ -21730,6 +21730,7 @@
             "no_access",
             "outside_project",
             "unsaved_changes",
+            "unsent_comments",
             "disk_full",
             "not_an_image",
             "no_room",
@@ -52565,6 +52566,11 @@
     "unsaved_changes": {
       "commands": [],
       "say": "Say for each document whether to save or discard it.",
+      "then": "change"
+    },
+    "unsent_comments": {
+      "commands": [],
+      "say": "Say whether to send or drop them.",
       "then": "change"
     },
     "unsupported": {

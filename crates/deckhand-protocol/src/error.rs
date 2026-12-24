@@ -182,6 +182,7 @@ errors! {
     /// The file on disk isn't the one the document came from any more.
     Conflict = "conflict" Change "Compare with {0}, then keep yours with {1} or take the file's with {2}." [DocCompare, DocKeep, DocReload];
     UnsavedChanges = "unsaved_changes" Change "Say for each document whether to save or discard it." [];
+    UnsentComments = "unsent_comments" Change "Say whether to send or drop them." [];
     DiskFull = "disk_full" AskUser "Nothing was changed. Ask the user to make room on the disk." [];
     /// The document doesn't show that image, or not any more.
     NotInDocument = "not_in_document" Stop "Only images that the open document refers to can be shown." [];

@@ -22,7 +22,8 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Core, Cx, Outcome, Own, Ran, Step, Unasked,
+    Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
+    command::Told,
     io::{LinkId, Peer, ProcessId},
     on,
     requests::new_epoch,
@@ -215,13 +216,23 @@ impl Core {
             FirstMessage::Refuse(refused) => return self.end_link(link, refused.refusal),
         };
         let back = hello.run.and_then(|run| self.clients.0.get(&run.id.0)).map(|it| Back { caller: it.caller.clone(), epoch: (!it.is_from_before).then_some(it.epoch) });
-        self.news(None, |cx| match accept(cx, link, &hello, back.as_ref()) {
-            Ok(()) => cx.tell(News::Came(link)),
-            Err(why) => cx.end_link(link, why),
+        let unit = self.attempt(None, None, IfNotStored::Owed, |cx| {
+            match accept(cx, link, &hello, back.as_ref()) {
+                Ok(()) => cx.tell(News::Came(link)),
+                Err(why) => cx.end_link(link, why),
+            }
+            Ok(Told::Later)
         })?;
-        let Some((caller, epoch)) = self.model.engine.links.get(&link).and_then(|link| Some((link.caller.clone()?, link.epoch))) else { return Ok(()) };
+        // (first of all it is welcomed, whatever a domain has for it)
+        let gone = self.welcomes(link, protocol, hello.run, back.as_ref());
+        self.leave(unit, None);
+        self.let_go(&gone)
+    }
+    /// The welcome, and the answers that come again. Which of them needn't be kept any longer.
+    fn welcomes(&mut self, link: LinkId, protocol: u16, run: Option<ClientRun>, back: Option<&Back>) -> Vec<RequestId> {
+        let Some((caller, epoch)) = self.model.engine.links.get(&link).and_then(|link| Some((link.caller.clone()?, link.epoch))) else { return vec![] };
         let (mut again, mut messages, mut gone) = (None, vec![], vec![]);
-        if let Some(ClientRun { id, received }) = hello.run {
+        if let Some(ClientRun { id, received }) = run {
             let client = self.clients.0.entry(id.0).or_insert_with(|| Client::new(caller.clone(), epoch));
             if client.is_from_before {
                 *client = Client { before: std::mem::take(&mut client.before), ..Client::new(caller.clone(), epoch) };
@@ -236,7 +247,7 @@ impl Core {
         let welcome = self.welcome(protocol, caller, epoch, again);
         self.send(link, CoreMessage::Welcome(welcome));
         messages.iter().for_each(|message: &Arc<[u8]>| self.send_bytes(link, message.to_vec()));
-        self.let_go(&gone)
+        gone
     }
     fn welcome(&self, protocol: u16, caller: Caller, epoch: StoreEpoch, again: Option<Again>) -> Welcome {
         let own = &self.model.engine;

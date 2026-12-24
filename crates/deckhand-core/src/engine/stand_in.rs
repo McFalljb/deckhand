@@ -182,11 +182,7 @@ pub(crate) fn does(cx: &mut Cx<'_>, known: Option<Does>) -> Outcome<Typed> {
     match then {
         Then::Done(done) => {
             let link = cx.link();
-            let reply = done.whole(|bytes| match link {
-                Some(link) => cx.stream(link, bytes.clone()),
-                // (its client is away, and hears of it without them)
-                None => Streamed::new(cx.new_channel(), bytes),
-            });
+            let reply = done.whole(|bytes| cx.stream(link, bytes.clone()));
             Ok(reply.expect("it was read").into())
         }
         Then::Refused(refusal) => Err(refusal),

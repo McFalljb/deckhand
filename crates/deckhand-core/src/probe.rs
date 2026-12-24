@@ -12,13 +12,14 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         Command,
+        agents::Tone,
         desk::{Done, NoticeKind, TerminalSendText},
         files::{DiskHasNothing, OnDisk},
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
     id::{AskId, TabId},
-    message::{CallWhat, CopySecret, CopyText, OpenOutside},
+    message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
     policy::Reach,
     table::Table,
     text::{Line, Secret, Text, Wall},
@@ -31,6 +32,7 @@ use crate::{
         self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
         io::{Effect, LinkId, Outside, Pool, Save, Work},
+        links::News::Came,
         on,
     },
     model::{
@@ -105,6 +107,11 @@ impl Domain for Probe {
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
+        if let AnyNews::Links(Came(link)) = news
+            && cx.model.probe.row("greets").is_some()
+        {
+            cx.send(*link, CoreMessage::Toast(Toast { text: Line::new("Hello").unwrap(), tone: Tone::Info }));
+        }
         if let AnyNews::Links(news) = news {
             cx.model.probe.live.insert("links".into(), format!("{news:?}"));
         }

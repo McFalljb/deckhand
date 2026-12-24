@@ -732,8 +732,10 @@ impl Core {
     }
 
     // ---- telling
-    fn stream(&mut self, (link, channel, bytes): (LinkId, Channel, Arc<[u8]>)) {
-        if self.io.stream(link, channel, bytes) == Sent::No {
+    fn stream(&mut self, (to, channel, bytes): (Option<LinkId>, Channel, Arc<[u8]>)) {
+        if let Some(link) = to
+            && self.io.stream(link, channel, bytes) == Sent::No
+        {
             self.cut(link, reads_nothing());
         }
     }

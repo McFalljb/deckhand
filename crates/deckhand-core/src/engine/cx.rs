@@ -123,7 +123,7 @@ pub(super) struct Turn {
     pub events: Vec<(About, Happened)>,
     pub messages: Vec<(LinkId, CoreMessage)>,
     /// After the answer.
-    pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
+    pub streams: Vec<(Option<LinkId>, Channel, Arc<[u8]>)>,
     /// Which links end, and why.
     pub ended: Vec<(LinkId, Refusal)>,
     /// Why the engine itself couldn't do something for it: `Life::because`.
@@ -237,17 +237,14 @@ impl Cx<'_> {
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         self.turn.messages.push((link, message));
     }
-    /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel of
-    /// their own.
-    pub fn stream(&mut self, to: LinkId, bytes: Arc<[u8]>) -> Streamed {
-        let channel = self.new_channel();
+    /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
+    /// link has used. `to`: `link()`, for a reply. If nobody is there, they hear of it without the bytes, and an answer that
+    /// names some is kept for nobody who asks once more: nothing would follow it.
+    pub fn stream(&mut self, to: Option<LinkId>, bytes: Arc<[u8]>) -> Streamed {
+        let channel = next_channel(self.last_channel);
         let streamed = Streamed::new(channel, &bytes);
         self.turn.streams.push((to, channel, bytes));
         streamed
-    }
-    /// One that no link has used.
-    pub fn new_channel(&self) -> Channel {
-        next_channel(self.last_channel)
     }
     /// Ends a link: whoever is there may nothing any more, whatever they have sent already. They are told why, and by its code
     /// they know what to do.

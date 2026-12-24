@@ -1,0 +1,191 @@
+//! What a command is to the engine: what it is about, what would be lost with it, and what it does.
+
+use deckhand_protocol::{
+    authority::{About, Is, Target, row},
+    command::{Command, CommandArgs, CommandName, Wire},
+    error::{ErrorCode, Refusal},
+    id::{AskId, MachineId},
+    json::Typed,
+    message::{Final, WithReply},
+    policy::Reach,
+};
+use serde::Serialize;
+use std::rc::Rc;
+
+use super::cx::Cx;
+use crate::machines;
+
+/// What a command, or a step of one, comes to. **Refused, it has changed nothing:** the engine takes back what it did.
+pub type Outcome<R> = Result<Answer<R>, Refusal>;
+#[must_use = "what waits is returned: `return cx.wait(…)`"]
+pub enum Answer<R> {
+    Now(R),
+    /// It waits for something, and its next step answers. Only `Cx` makes one.
+    Later(Later),
+}
+pub struct Later(pub(super) ());
+
+impl<R> From<R> for Answer<R> {
+    fn from(reply: R) -> Self {
+        Self::Now(reply)
+    }
+}
+
+/// What would be lost. The user agrees to it by its value, whatever the words are by then: a title may move on, and the
+/// program that would end stays the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub(super) what: Vec<String>,
+    pub(super) words: String,
+}
+impl Warning {
+    /// `what`: for example the child and its program. A sentence follows, for the user.
+    pub fn new(what: &impl Serialize, words: impl Into<String>) -> Self {
+        Self { what: vec![serde_json::to_string(what).expect("ids, names and numbers")], words: words.into() }
+    }
+    /// All of them in one question. Whoever agrees to it agrees to each, also if by then another has gone.
+    pub fn all(them: impl IntoIterator<Item = Self>) -> Option<Self> {
+        them.into_iter().reduce(|all, it| Self { what: [all.what, it.what].concat(), words: format!("{} {}", all.words, it.words) })
+    }
+}
+
+/// Whether a command changes nothing at all: not the model, a file, a page or what somebody sees. The table of authority
+/// says it of some, and doesn't of others that look like these. When in doubt, no: such a command counts as acting, and others
+/// are told of it.
+pub(crate) const fn only_looks(command: CommandName) -> bool {
+    use CommandName::*;
+    matches!(
+        command,
+        // the desk, agents and comments
+        StateGet | Help | RequestOutcome | NoticeList | ConversationSearch | ConversationInfo | WorktreeList | WebDevices | AtlasOverview
+            | AgentStatus | AgentList | ActionItemList | AgentCapabilities | AgentRuleList | Wait | CommentList
+            // files, pages and apps
+            | FileList | FileFind | FileSearch | DocCompare | DocImage | DocState | ChangesList | DockList
+            | BrowserTabs | BrowserRead | BrowserScreenshot | BrowserWait | BrowserConsole | BrowserNetwork | AppList | AppEvents | AppScreenshot
+            // memory, the library, jobs and plugins
+            | MemorySearch | MemoryOpen | MemorySql | SkillList | SkillLint | AgentProfileList | LibraryTools | LibraryInstructions | LibraryInstructionPlan | LibraryAdoptions
+            | LedgerList | LedgerCheck | ProposalList | ProposalRejected | GrantList
+            | JobList | JobRuns | JobReport | ServiceList | ServiceLogs | PluginList | PluginCheck | PluginExecStatus
+    )
+}
+/// What the table says of a command and what this list says of it fit together.
+const _: () = {
+    let mut i = 0;
+    while i < CommandName::ALL.len() {
+        let command = CommandName::ALL[i];
+        assert!(!only_looks(command) || row(command).act.is_none() && !row(command).lasts(), "a command that changes something only looks");
+        i += 1;
+    }
+};
+
+/// What a domain writes for each of its commands.
+pub trait Handle: CommandArgs {
+    /// What it is about, as the core knows it. The policy decides by it, before the first step and before each later one.
+    /// Left out where there is nothing to look up; elsewhere it doesn't build without.
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        const { assert!(matches!(row(Self::NAME).about, About::Itself | About::Deckhand), "this command is about something: look it up") };
+        Ok(if row(Self::NAME).about == About::Itself { Target::ITSELF } else { Target::new(Reach::OwnSession, Is::Deckhand) })
+    }
+    /// What would be lost, whoever asks. Then the user is asked first.
+    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
+        None
+    }
+    /// What it does, for a question to the user.
+    fn asks(&self, _: &Cx<'_>) -> String {
+        Self::NAME.about().into()
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Self::Reply>;
+}
+
+/// An answer, whatever command it is of.
+pub(crate) enum Told {
+    Reply(Final),
+    Later,
+    /// The user is asked first.
+    Asks(AskId),
+}
+pub(crate) trait AnyCommand {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal>;
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning>;
+    fn asks(&self, cx: &Cx<'_>) -> String;
+    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal>;
+}
+impl<C: Handle> AnyCommand for C {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        Handle::about(self, cx)
+    }
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
+        Handle::warns(self, cx)
+    }
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        Handle::asks(self, cx)
+    }
+    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        Handle::run(self.clone(), cx).map(told)
+    }
+}
+pub(crate) fn told<R: Wire>(answer: Answer<R>) -> Told {
+    match answer {
+        Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply: Typed::of(&reply) })),
+        Answer::Later(_) => Told::Later,
+    }
+}
+
+/// Commands that a domain doesn't have yet, by the protocol's modules. Whoever builds one takes its name out of the list
+/// and writes its `Handle`.
+macro_rules! stubs {
+    ($( $module:ident: $($command:ident)*; )*) => { $( $(
+        impl $crate::engine::Handle for deckhand_protocol::command::$module::$command {
+            fn about(&self, _: &$crate::engine::Cx<'_>) -> Result<deckhand_protocol::authority::Target, deckhand_protocol::error::Refusal> {
+                Err($crate::engine::command::not_built(<Self as deckhand_protocol::command::CommandArgs>::NAME))
+            }
+            fn run(self, _: &mut $crate::engine::Cx<'_>) -> $crate::engine::Outcome<Self::Reply> {
+                Err($crate::engine::command::not_built(<Self as deckhand_protocol::command::CommandArgs>::NAME))
+            }
+        }
+    )* )* };
+}
+pub(crate) use stubs;
+/// What a command is about when nobody here knows more of it: whatever asks for the most.
+pub(crate) const fn unknown(command: CommandName) -> Is {
+    match row(command).about {
+        About::Itself => Is::Itself,
+        About::Deckhand => Is::Deckhand,
+        About::Thing => Is::Thing { started: false, taken_over: true },
+        About::Shared => Is::Shared,
+        About::LibraryItem => Is::LibraryItem { granted: false },
+        About::Agent => Is::Agent { started: false, taken_over: true, muted: false, other_account: true, atlas: false },
+        About::NewAgent => Is::NewAgent { beside: true, started: false, other_account: true },
+        About::Job => Is::Job,
+        About::JobText => Is::JobText { beyond_author: true },
+        About::App => Is::App { listed: false },
+        About::Setting => Is::Setting { guarded: true, window: true },
+        About::HarnessSetting => Is::HarnessSetting { guarded: true, weakens: true },
+        About::Extent => Is::Extent { wide: true },
+    }
+}
+
+/// A command that names things of another machine. This side's gate decides about it like about any other, and only then
+/// is it passed on.
+pub(super) struct Elsewhere {
+    pub machine: MachineId,
+    pub command: Rc<Command>,
+}
+impl AnyCommand for Elsewhere {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(machines::about(cx.model, self.machine, &self.command))
+    }
+    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
+        None
+    }
+    fn asks(&self, _: &Cx<'_>) -> String {
+        self.command.name().about().into()
+    }
+    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        machines::pass_on(cx, self.machine, &self.command).map(told)
+    }
+}
+
+pub(crate) fn not_built(command: CommandName) -> Refusal {
+    Refusal::new(ErrorCode::Unsupported, format!("This Deckhand has no {command} yet."))
+}

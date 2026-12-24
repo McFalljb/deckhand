@@ -618,7 +618,7 @@ fn a_plugin_rings_for_whoever_waits() {
             }
         };
         for (n, (at, what)) in events.iter().enumerate() {
-            assert_eq!(comes_back_as::<Event>(&json!({ "seq": n + 1, "at": at, "what": what })), Ok(()));
+            assert_eq!(comes_back_as::<Event>(&json!({ "place": { "epoch": "1", "seq": n + 1 }, "at": at, "what": what })), Ok(()));
             let tab = what["tab"].as_str().unwrap_or_default().to_owned();
             match what["event"].as_str().unwrap() {
                 "tab.changed" if ["waiting", "question"].contains(&what["to"].as_str().unwrap()) => {
@@ -771,7 +771,7 @@ fn a_text_that_waits_says_who_it_is_from() {
 fn a_session_that_closed_says_whether_it_was_empty() {
     for emptied in [true, false] {
         let closed = json!({ "event": "session.closed", "session": "ses_1", "by": { "kind": "user_here" }, "emptied": emptied });
-        assert_eq!(comes_back_as::<Event>(&json!({ "seq": 1, "at": 5, "what": closed })), Ok(()));
+        assert_eq!(comes_back_as::<Event>(&json!({ "place": { "epoch": "1", "seq": 1 }, "at": 5, "what": closed })), Ok(()));
     }
 }
 

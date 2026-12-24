@@ -1,0 +1,6 @@
+["req_0000000000000009_0000000000000005_9",{"by":{"kind":"user_here"},"command":"web.pair","end":"Untold"}]
+["req_dbc1b4c900ffe48d_0000000000001001_1",{"by":{"kind":"user_here"},"command":"terminal.send_text","end":{"Over":{"end":"ok","reply":{}}}}]
+["req_dbc1b4c900ffe48d_0000000000001001_2",{"by":{"kind":"user_here"},"command":"terminal.send_text","end":"Running"}]
+["req_dbc1b4c900ffe48d_0000000000001001_3",{"by":{"kind":"user_here"},"command":"terminal.send_text","end":{"Over":{"end":"refused","refusal":{"code":"not_now","message":"no"}}}}]
+["req_dbc1b4c900ffe48d_0000000000001002_1",{"by":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"command":"terminal.send_text","end":{"Over":{"end":"ok","reply":{}}}}]
+["req_dbc1b4c900ffe48d_0000000000001002_2",{"by":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"command":"terminal.send_text","end":{"Over":{"end":"ok","reply":{}}}}]

@@ -6,7 +6,7 @@
 
 use crate::{
     read::{self, Links, Of, Opened, ReadError, Stamp, is_name},
-    write::{Moved, Sync, if_it_can, moved, nonce, sync, sync_folder},
+    write::{Moved, Sync, if_it_can, is_litter, moved, nonce, sync, sync_folder},
 };
 use rustix::{
     fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags},
@@ -120,9 +120,14 @@ fn names(folder: BorrowedFd, most: usize) -> rustix::io::Result<Option<Vec<OsStr
 
 /// Gives each file below `root` to `visit`, with its path, in order. `root` itself may not be a link.
 pub fn walk(root: &Path, limits: TreeLimits, of: Of, mut visit: impl FnMut(&str, Opened) -> Result<(), TreeError>) -> Result<(), TreeError> {
-    let folder = open_folder(CWD, root.as_os_str()).map_err(unread(""))?;
     let mut left = limits;
-    walk_in(folder.as_fd(), "", &mut left, of, &mut visit)
+    walk_on(root, "", &mut left, of, &mut visit)
+}
+
+/// [`walk`] for one of several folders, which share what is `left`. All paths begin with `within`.
+pub(crate) fn walk_on(root: &Path, within: &str, left: &mut TreeLimits, of: Of, visit: &mut dyn FnMut(&str, Opened) -> Result<(), TreeError>) -> Result<(), TreeError> {
+    let folder = open_folder(CWD, root.as_os_str()).map_err(unread(within))?;
+    walk_in(folder.as_fd(), within, left, of, visit)
 }
 
 fn walk_in(folder: BorrowedFd, path: &str, left: &mut TreeLimits, of: Of, visit: &mut dyn FnMut(&str, Opened) -> Result<(), TreeError>) -> Result<(), TreeError> {
@@ -210,21 +215,44 @@ impl NewFolder {
     }
 
     /// Gives all folders in it the permissions `mode`, and gives it its name if that is free. The disk has all that is
-    /// in it before the name, and the name when this returns. Whoever wrote the files has given them to the disk.
+    /// in it before the name, and the name as `last` says when this returns. Whoever wrote the files has given them to
+    /// the disk.
     ///
     /// Its own permissions come last: macOS 15 doesn't rename a folder that its owner can't write to. After a crash
     /// between the two it is whole, has its name, and only lacks them ([`set_mode`]).
-    pub fn publish(mut self, name: &OsStr, mode: u32) -> io::Result<Published> {
+    pub fn publish(self, name: &OsStr, mode: u32, last: Sync) -> io::Result<Published> {
+        self.name_it(name, mode, last, RenameFlags::NOREPLACE)
+    }
+
+    /// [`Self::publish`] in the place of a folder that has the name. That one is removed.
+    pub fn replace(self, name: &OsStr, mode: u32, last: Sync) -> io::Result<()> {
+        match self.name_it(name, mode, last, RenameFlags::EXCHANGE)? {
+            Published::Done => Ok(()),
+            Published::Taken => unreachable!("an exchange asks for something in its place"),
+        }
+    }
+
+    /// Whether nothing has this name yet.
+    pub fn is_free(&self, name: &OsStr) -> io::Result<bool> {
+        match rustix::fs::statat(&self.parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => Ok(true),
+            there => Ok(there.map(|_| false)?),
+        }
+    }
+
+    fn name_it(mut self, name: &OsStr, mode: u32, last: Sync, how: RenameFlags) -> io::Result<Published> {
         seal_inner(self.folder.as_fd(), mode)?;
         if_it_can(sync(&self.folder.try_clone()?.into(), Sync::InOrder))?;
         let own = Mode::from_raw_mode(rustix::fs::fstat(&self.folder)?.st_mode);
         assert!(own.contains(Mode::WUSR), "a folder that is renamed can be written to by its owner");
-        match moved(rustix::fs::renameat_with(&self.parent, &self.name, &self.parent, name, RenameFlags::NOREPLACE)) {
+        match moved(rustix::fs::renameat_with(&self.parent, &self.name, &self.parent, name, how)) {
             Moved::Done => {
-                self.name = name.to_owned();
+                if how == RenameFlags::NOREPLACE {
+                    self.name = name.to_owned(); // else the other one has our old name now, and goes with us
+                }
                 rustix::fs::fchmod(&self.folder, crate::write::permissions(mode))?;
-                if_it_can(sync_folder(&self.parent_path, Sync::Kept))?;
-                self.is_published = true;
+                if_it_can(sync_folder(&self.parent_path, last))?;
+                self.is_published = how == RenameFlags::NOREPLACE;
                 Ok(Published::Done)
             }
             Moved::Taken => Ok(Published::Taken),
@@ -296,10 +324,15 @@ pub fn copy_out(from: &Path, parent: &Path, name: &OsStr, limits: TreeLimits) ->
         copied.bytes += count;
         Ok(())
     })?;
-    match new.publish(name, 0o700).map_err(unwritten(""))? {
+    match new.publish(name, 0o700, Sync::Kept).map_err(unwritten(""))? {
         Published::Done => Ok(copied),
         Published::Taken => Err(unwritten("")(io::ErrorKind::AlreadyExists.into())),
     }
+}
+
+/// Whether a name is what a folder, a link or a file has while it is being made here.
+pub fn is_unfinished(name: &OsStr) -> bool {
+    name.to_str().is_some_and(is_litter)
 }
 
 /// Removes what `is_wanted` chooses in a folder, by its name, with all that is in it, read-only folders too. The

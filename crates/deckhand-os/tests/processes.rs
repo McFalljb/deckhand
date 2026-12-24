@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use deckhand_os::poll;
-use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, hold_back, let_through, life, program, reap};
+use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, hold_back, let_through, life, line, program, reap};
 use deckhand_os::start::Start;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use started::Guard;
@@ -227,4 +227,22 @@ fn a_program_that_goes_on_by_itself_has_only_what_it_is_given() {
     assert_eq!(run("", "/nonexistent").unwrap_err().kind(), std::io::ErrorKind::NotFound);
     assert_eq!(run("", "/etc/hosts").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(run("a\0b", "/bin/sh").unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// A grandchild's line leads through its parent to this process and on, and each has the birth that `born` says.
+#[test]
+fn a_line_leads_to_whoever_started_it_all() {
+    let (_guard, mut shell) = start(Command::new("/bin/sh").args(["-c", "/bin/sh -c 'echo $$; read x; :'; :"]));
+    let mut said = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(shell.stdout.take().unwrap()), &mut said).unwrap();
+    let grandchild = Pid::from_raw(said.trim().parse().unwrap()).unwrap();
+    let me = rustix::process::getpid();
+    let all = line(grandchild);
+    assert_eq!(all[..3].iter().map(|(process, _)| *process).collect::<Vec<_>>(), [grandchild, pid(&shell), me]);
+    assert_eq!(all[1..], [vec![(pid(&shell), born(pid(&shell)).unwrap())], line(me)].concat());
+    assert!(all.iter().all(|(process, birth)| born(*process) == Some(*birth)), "{all:?}");
+    drop(shell.stdin.take());
+    let gone = pid(&shell);
+    ended(gone);
+    assert_eq!(line(gone), [], "whoever is gone has none");
 }

@@ -303,6 +303,21 @@ pub fn born(process: Pid) -> Option<u64> {
     about(process).ok().map(|it| it.born)
 }
 
+/// It, the one that started it, and so on, up to the system's first one: each with when it [began](born). Whoever outlives its
+/// parent has another one from then on, so this is no proof that somebody was *not* started by somebody else. Empty: it is gone.
+pub fn line(process: Pid) -> Vec<(Pid, u64)> {
+    const MOST: usize = 64;
+    let mut line = vec![];
+    let mut next = Some(process);
+    while let Some(process) = next.filter(|_| line.len() < MOST)
+        && let Ok(it) = about(process)
+    {
+        line.push((process, it.born));
+        next = Pid::from_raw(it.parent).filter(|parent| *parent != process);
+    }
+    line
+}
+
 /// The file a process runs: its device and its number there. An exec of another program changes it.
 pub fn program(process: Pid) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -312,6 +327,8 @@ pub fn program(process: Pid) -> Option<(u64, u64)> {
 
 struct About {
     born: u64,
+    /// 0: it has none.
+    parent: i32,
     ended: bool,
 }
 
@@ -363,7 +380,7 @@ mod linux {
         let ticks = ticks_per_second();
         let used = number(14)?.checked_add(number(15)?)?;
         let cpu = Duration::from_millis(used.checked_mul(1000)? / ticks);
-        let about = About { born: number(22)?, ended: matches!(field(3)?, "Z" | "X") };
+        let about = About { born: number(22)?, parent: field(4)?.parse().ok()?, ended: matches!(field(3)?, "Z" | "X") };
         Some(Stat { about, group: field(5)?.parse().ok()?, cpu })
     }
 
@@ -419,7 +436,7 @@ mod macos {
         // SAFETY: that is this kind's struct, of numbers only. The 1 asks for one that waits to be reaped, too.
         let it: libc::proc_bsdinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTBSDINFO, 1) }?;
         let born = it.pbi_start_tvsec * 1_000_000 + it.pbi_start_tvusec;
-        Ok(About { born, ended: it.pbi_status == libc::SZOMB })
+        Ok(About { born, parent: it.pbi_ppid as i32, ended: it.pbi_status == libc::SZOMB })
     }
 
     pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
@@ -464,7 +481,7 @@ mod tests {
         let rest = "S 1 77 5 0 -1 4194304 1 2 3 4 150 50 0 0 20 0 1 0 98765 1 2 3";
         for name in ["sh", "a b", ") Z 9 9 (", "\u{1}"] {
             let it = super::linux::parse(format!("42 ({name}) {rest}").as_bytes()).unwrap();
-            assert_eq!((it.about.born, it.about.ended, it.group), (98765, false, 77), "{name:?}");
+            assert_eq!((it.about.born, it.about.ended, it.about.parent, it.group), (98765, false, 1, 77), "{name:?}");
             assert_eq!(it.cpu.as_millis() as u64 * super::linux::ticks_per_second(), 200_000);
         }
         for bad in ["", "42", "42 (sh)", "42 (sh) S 1 77", "42 (sh) S x"] {

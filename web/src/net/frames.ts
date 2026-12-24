@@ -1,7 +1,7 @@
 // How messages and the bytes of streams share the WebSocket: `frame.rs` in the protocol crate. One binary message is
 // exactly one frame: [channel u32][kind u8][length u32][payload], numbers little-endian.
 
-import { CHUNK_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX, HEADER_BYTES, type Grid, type PictureFormat } from "./protocol.ts";
+import { CHUNK_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX, HEADER_BYTES, type Grid, type PictureFormat } from "./protocol.ts";
 
 /** A frame of a stream: a terminal, or something large. `offset`: where in the stream it stands. */
 export type StreamFrame =
@@ -79,5 +79,10 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** A message as the frame that carries it. */
 export const writeMessage = (message: object): Uint8Array<ArrayBuffer> => writeFrame({ kind: "message", bytes: encoder.encode(JSON.stringify(message)) });
+/** The same, for what the user can make as large as they like. `null`: the core takes nothing so large from a page. */
+export function writeRequest(message: object): Uint8Array<ArrayBuffer> | null {
+  const bytes = encoder.encode(JSON.stringify(message));
+  return bytes.length > CLIENT_BYTES_MAX ? null : writeFrame({ kind: "message", bytes });
+}
 /** The text in these bytes, a mark at its beginning included. It throws if they aren't UTF-8. */
 export const textOf = (bytes: Uint8Array): string => decoder.decode(bytes);

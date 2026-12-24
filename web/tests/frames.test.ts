@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import fc from "fast-check";
-import { readFrame, textOf, writeFrame, writeMessage, type Frame } from "../src/net/frames.ts";
-import { CHUNK_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX, type Streamed } from "../src/net/protocol.ts";
+import { readFrame, textOf, writeFrame, writeMessage, writeRequest, type Frame } from "../src/net/frames.ts";
+import { CHUNK_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX, type Streamed } from "../src/net/protocol.ts";
 import { Channels, type Payload } from "../src/net/streams.ts";
 import { Sha256 } from "../src/sha256.ts";
 
@@ -55,6 +55,8 @@ test("what isn't exactly one frame is none", () => {
   assert.ok(readFrame(raw(1, 3, side(GRID_MAX))) && readFrame(raw(1, 1, zeros(8 + CHUNK_BYTES_MAX))) && readFrame(raw(1, 1, [255, 255, 255, 255, 255, 255, 31, 0])));
   assert.throws(() => writeFrame({ kind: "data", channel: 1, offset: 0, bytes: new Uint8Array(CHUNK_BYTES_MAX + 1) }), RangeError);
   assert.throws(() => writeFrame({ kind: "message", bytes: new Uint8Array(FRAME_BYTES_MAX + 1) }), RangeError);
+  const most = "x".repeat(CLIENT_BYTES_MAX - 2); // and two quotes
+  assert.deepEqual([writeRequest(most as never)!.length, writeRequest((most + "x") as never)], [CLIENT_BYTES_MAX + 9, null]);
 });
 
 test("frames come back as they were, and no bytes make it throw", () => {

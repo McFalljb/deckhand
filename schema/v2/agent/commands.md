@@ -626,7 +626,9 @@ Web pages in tabs: open, read, act, take pictures.
 4. Act on a reference: `deckhand browser click tab_7 ref=e12`, or `deckhand browser type tab_7 'blue shoes' --selector ref=e4 --submit`.
 5. The answer says what you hit, and whether the page changed or still loads. If it changed, begin again at 2: the old references are gone.
 
-If an action was interrupted or took too long, it may have been done all the same. Read the page before you do it again. How it looks: `deckhand browser screenshot tab_7`.
+If an action was interrupted or took too long, it may have been done all the same. Read the page before you do it again.
+
+To see how it looks: `deckhand browser screenshot tab_7`.
 
 ## What is the user's
 

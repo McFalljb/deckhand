@@ -7,7 +7,8 @@
 5. The answer says what you hit, and whether the page changed or still loads. If it changed, begin again at 2: the old references are gone.
 
 If an action was interrupted or took too long, it may have been done all the same. Read the page before you do it again.
-How it looks: {deckhand browser.screenshot tab_7}.
+
+To see how it looks: {deckhand browser.screenshot tab_7}.
 
 ## What is the user's
 

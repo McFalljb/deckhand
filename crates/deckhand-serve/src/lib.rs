@@ -3,6 +3,7 @@
 #[cfg(panic = "abort")]
 compile_error!("deckhand-serve catches panics, so it can't be built with panic = \"abort\" (the profile `release-cli` is the CLI's)");
 
+pub mod command;
 pub mod edge;
 pub mod handover;
 pub mod holder;

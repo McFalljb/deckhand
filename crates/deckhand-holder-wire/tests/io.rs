@@ -207,7 +207,7 @@ impl Machine for Scripted {
         if let Err(fault) = may_take_over(1, WIRE, 1, core) {
             return Upgraded::Refused(fault);
         }
-        let mut owners = vec![Owner::Listener, Owner::Lock];
+        let mut owners = vec![Owner::Listener, Owner::HolderLock, Owner::Lock];
         owners.extend(state.children.iter().flat_map(|c| [Owner::Input(c.key), Owner::Output(c.key)]));
         self.left = Some((state.write(&owners).unwrap(), owners.len()));
         self.links.values_mut().for_each(|l| l.open = false);

@@ -1,5 +1,5 @@
 //! What the core, the holder and the CLI need of the system. Each part takes what it works on and keeps nothing for the
-//! whole process: no globals, no threads, no folders, no clock.
+//! whole process: no globals, no threads, no clock.
 //!
 //! - [`poll`] - waits for many descriptors at once.
 //! - [`wake`] - ends that wait from another thread.
@@ -7,7 +7,10 @@
 //! - [`framed`] - whole messages from a socket's bytes, and a bounded queue the other way.
 //! - [`pty`] - terminals.
 //! - [`process`] - forking safely, noticing ends, and who a process is.
+//! - [`start`] - a program that goes on by itself.
 //! - [`fd`] - which descriptors a started program gets.
+//! - [`lock`] - that there is only one of something.
+//! - [`places`] - where Deckhand's folders are, and which installed core is meant.
 //!
 //! **Nothing but [`poll::wait`] waits.** Sockets and terminals made here don't block, and an operation that can't go on
 //! now says `WouldBlock`.
@@ -21,6 +24,10 @@ pub mod fd;
 #[cfg(unix)]
 pub mod framed;
 #[cfg(unix)]
+pub mod lock;
+#[cfg(unix)]
+pub mod places;
+#[cfg(unix)]
 pub mod poll;
 #[cfg(unix)]
 pub mod process;
@@ -28,5 +35,7 @@ pub mod process;
 pub mod pty;
 #[cfg(unix)]
 pub mod sock;
+#[cfg(unix)]
+pub mod start;
 #[cfg(unix)]
 pub mod wake;

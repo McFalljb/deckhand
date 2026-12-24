@@ -219,7 +219,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 | No `gpui*` | the whole root `Cargo.lock` |
 | Never both QuickJS engines | both lockfiles: the root's has none but ours, the window's exactly the one it has today |
 | No dependency on `deckhand-core` | every crate but `-serve` and `-sim`, so limits can't form a cycle ([§3.3](#33-limits)) |
-| A domain of `deckhand-core` uses only the domains on its line of the list and none makes a part of itself public. (That no two use each other, the list's macro refuses.) | `deckhand-core`; W2-A builds it with the first domains, before the parallel lanes of Wave 3 |
+| A domain of `deckhand-core` uses only the domains on its line of the list, and all of them once it has no `stubs!` left. No part of it is public for more than itself, nobody passes on what is another domain's, and a command's handler is in its domain's folder. Of our other crates the core uses only data and what works on nothing but what it is given (`scripts/check-rust-domains.py`; that no two use each other, the list's macro refuses) | `deckhand-core`, without what only its tests have |
 | No `CommandExt::pre_exec` (Clippy `disallowed-methods`) | both workspaces, except tests. The window's three present calls carry an `#[expect]` until W2-F removes them. The script counts them too, since Clippy sees only the code of the system it runs on |
 | v1 names (`workspace.json`, `machines.json`, `PI_DESK_`, `pi-desk`) appear only in `import_v1` and its tests | every text file under `crates/` and `window/`. The script lists how often each file has one; a lane that changes a listed file changes its number. **Staged:** W0-A starts with a list of the files in `window/` that use them today, and the list may only shrink. At v0.32.0 there are eleven: `window/crates/deckhand-core-client/src/{client,ctl,env,launch,login_env,paths}.rs`, `crates/deckhand-trust/src/lib.rs` (moved by W0-A; W1-B clears it), `window/crates/deckhand-app-tab/src/wire.rs`, `window/crates/deckhand-browser/src/files.rs` and `window/src/{autotest,surfaces}.rs`. W2-F and W5-B empty it, and W6-D requires it empty. Names in the credential refusal lists stay, since they protect old folders |
 
@@ -340,6 +340,7 @@ A new protocol and state format, keeping v1's hard-won safety rules.
   - **A new epoch begins** when the store is opened after a reboot, when it is marked `restored`, and when old request ids are cleaned out. A client asks with the epoch it sent under: its request ids hold it. A missing id from an earlier epoch is `unknown`, never `not_run`, and a command that arrives with one is not started.
   Messages, fields and the order of commits are in `REPORT.md` on `rust/spike-u10` until W1-B has them in `schema/holder-v2.json` (U10).
 - **A small frozen core.** A running holder outlives app updates, so the frame's header, `HELLO`, `WELCOME`, `REFUSED` (a code beside its text) and `UPGRADE` (with the file's path) freeze at the first v2 release in `schema/holder-v2.json`. `HELLO` and `UPGRADE` name the oldest and the newest version the core speaks, so an upgrade to a holder it couldn't talk to is refused. Everything else is versioned and may only grow.
+- **There is one holder for a runtime folder because of its lock, which is an `flock` on the folder itself,** `<run>/v2`. There is no lock file that somebody could remove, replace or write into. The holder takes it before it has a socket and has it for its whole life, through every upgrade; a keeper that adopts has it then. A new program that is only tried gets the folder without the lock, so one that hangs can't keep it. The core does the same with `<data dir>/v2`, first of all and before anything slow, and an install with `<data dir>/v2/core` while it is at work. One that finds another waits 3 s for it, which may just be ending, and then ends with **exit code 3: there is one already**. Whoever starts them can't see to that, because nobody knows whether a start that was asked for earlier still comes. So a launcher may start one twice; after a 3 it waits for the other one's answer, and starts again if that one is gone by then. Which process it is, only the system says: the peer at the socket. If nobody answers and the lock is held, no process is named.
 - **Live upgrades between v2 holders keep the proven sequence** (`src/holder/upgrade.odin`, `keeper.odin`): check the file, dry-run the new image, fork a keeper that holds the descriptors, `execve` in place, hand over, and serve only after `GO`. The pid stays, so sessions stay its children. Never downgrade.
   - Nobody reads the terminals during an upgrade, and macOS throws away the last output of a program that ends while nobody reads for about 0.6 s. With 200 children an upgrade takes about 0.1 s there (longest of 202: 0.16 s; one earlier run, unexplained: 0.59 s). Up to the 5 s that the holder may stand still, that output can be lost, as in v1.
   - **A program's file is never written over in place:** macOS then forgets the signature of the running one and refuses its next upgrade. Each version gets a folder of its own (W2-D, W4-H).
@@ -900,10 +901,14 @@ Memory tells the next agent **what happened here**: what was said, decided, trie
 
 | | v1 | v2 |
 |---|---|---|
-| Installed cores, with `current` and `previous` | `<data dir>/core/` | `<data dir>/v2/core/` |
+| Installed cores, with `current` and `previous` | `<data dir>/core/` | `<data dir>/v2/core/`; the links are in the folder that `chosen` leads to, with a third one, `turned-away` |
+| Locks for "one of these runs" ([§3.4](#34-holder-v2)) | the files `<data dir>/core.lock` and `<data dir>/instance.lock` | the folders `<data dir>/v2` and `<run>/v2` themselves |
 | Sockets, where `<run>` is v1's runtime folder | `<run>/core.sock`, `<run>/holder-*.sock` | the same names under `<run>/v2/`, checked against the socket path limit |
 | launchd label prefixes | `dev.deckhand.core.`, `dev.deckhand.hold.` | `dev.deckhand.v2.core.`, `dev.deckhand.v2.hold.` |
 | systemd user unit and scopes | `deckhand-core.service`, `deckhand-{core,holder}-<rand>.scope` | `deckhand-core-v2.service`, `deckhand-v2-{core,holder}-<rand>.scope` |
+
+- **`current` is the core that is started, always.** The unit, the launcher, the holder and the window look at nothing else. `previous` is the other one that is kept. *Use previous core* changes the two around, and notes in `turned-away` which version the user doesn't want: an install of that one, which the app does at every start, leaves `current` alone. Any other version that is installed becomes `current` and ends that. **All three change in one step:** `v2/core/chosen` is a link to a folder beside it with the three links in it. A change makes a new such folder and exchanges that one link, so nothing is ever between two choices. The unit starts `v2/core/chosen/current/deckhand-core-serve`.
+- **`<data dir>/v2` and `<data dir>/v2/core` have to be real folders of this user's.** A link there would lead an install, or the removal of old versions, into v1's. What is above them is the user's business.
 
 The code-signing identity stays `dev.deckhand.core` ([§3.1](#31-two-workspaces-15-crates)).
 
@@ -1004,7 +1009,7 @@ Whether `v2/` exists doesn't say whether it is in use, or whether v1 has run sin
 **The choice when both have been used** is *Take over from v1 again* or *Keep what v2 had*. After going back, the first is the default, because v1 was used last. The two are never merged. The v2 store that isn't chosen is kept as `v2.kept-<generation>/`, and no job or service starts before the choice.
 
 **Keeping v1 out, across v2 core restarts too**
-- v2 has its own lock for "one v2 core": `<data dir>/v2/core.lock`. On top of that, the v2 core holds both v1 locks exclusively and **never downgrades `instance.lock` to shared**. With a shared lock, a v1 core could start beside v2's holder whenever v2's core was down.
+- v2 has its own lock for "one v2 core", on the folder `<data dir>/v2`. On top of that, the v2 core holds both v1 locks exclusively and **never downgrades `instance.lock` to shared**. With a shared lock, a v1 core could start beside v2's holder whenever v2's core was down.
 - The core passes its `instance.lock` descriptor to the v2 holder over their socket, in a versioned message. An `flock` belongs to the open file, so both now hold the same lock and it lasts until the later one exits. A restarted core gets the descriptor back from the holder instead of locking again. The holder keeps it through upgrades and never passes it to a session or service.
 - With no v2 holder, a starting core takes both locks itself. If that fails, it looks up **who** has the file open. A v1 process means the switch screen of [§4.5](#45-cut-over). A silent v2 holder is only *away*, and never leads to that screen.
 - Only `import_v1` knows the two v1 file names. The holder and engine carry an opaque descriptor.
@@ -1263,11 +1268,11 @@ Each of these holds several independent results or tens of thousands of v1 lines
 | Lane | Parts |
 |---|---|
 | W1-A | 1. Ids, frames, codec, limits · 2. Authority, policy and Z3 · 3. The agent catalogue and `Activity` |
-| W2-A | 1. Engine, `Model` and tokens · 2. The simulator · 3. `policy` and `launch` |
+| W2-A | 1. Engine, `Model` and tokens · 2. The simulator · 3a. What is stored of `policy` · 3b. `launch` · 3c. Who may use whom, checked · 3d. The whole matrix and the proofs that bind it · 4. What a client and the core promise each other, and `deckhand-sim stand-in`: the real engine as a program that every client's tests talk to |
 | W2-B | 1. The logic, against W1-B's traits: links, children, hand-over, supervision · 2. The real system: processes, `execve` and keeper, services' set-up, `relaunch`, the program |
-| W2-C | 1. The plugin host: workers, `deck.store`, `do` · 2. The CLI: every command of the catalogue, output, help, hooks, MCP, status line, diagnostics · 3. The parity runner's side for v2 |
-| W2-D | 1. Install, version folders, starting holder and core, `check`, `linger` · 2. `serve`: the writer loop, links, hello, tokens, the real `Io`, handover, `web`, macOS shims |
-| W2-G | 1. The web client · 2. Pi's `lib/protocol.ts` and its suites |
+| W2-C | 1a. `deckhand-client`: one link to the core for every program of ours but the window and a browser · 1b. The plugin host: workers, `deck.store`, `do` · 2. The CLI: every command of the catalogue, output, help, hooks, MCP, status line, diagnostics · 3. The parity runner's side for v2 |
+| W2-D | 1. Install, version folders, starting holder and core, `check`, `linger` · 2. `serve`: a. the real `Io`: store, workers, files, logs · b. the writer loop, `core.sock`, links, hello, tokens · c. attaching to the holder, idle, quitting, a successor and the way back · d. `web` from a server's shell, macOS shims. a and b side by side, c after both |
+| W2-G | 1. The web client: a. its link, copy of the views and requests · b. documents and editor · c. all other screens · d. terminals · e. the whole page, then v1's link goes. b, c and d side by side after a · 2. Pi's `lib/protocol.ts` and its suites |
 | W3-A | `workspace` · `docs` |
 | W4-B | 1. The shared ACP client · 2. Codex · Antigravity · Copilot |
 | W4-F | `jobs` · `services` with the login agent |

@@ -76,7 +76,8 @@ macro_rules! domains {
     };
 }
 domains! {
-    // Each may call those on its line, and hears their news. They stand above it.
+    // Each may call those on its line, and hears their news. They stand above it. Whoever uses another, or doesn't use one of
+    // them, is refused by `scripts/check-rust-domains.py`.
     settings: Settings [];
     policy: Policy [];
     terminal: Terminals [];
@@ -167,7 +168,7 @@ views! {
 
 /// Whose each command is: the highest domain's that it touches. So one that names a tab or a session stands in `sessions` or
 /// above it. News that comes from above lifts none: `wait` stands where they are kept, and `mail` puts its own there. (The
-/// compiler looks that each is here once, and part 3's check that its handler is in that domain's folder.)
+/// compiler looks that each is here once, and `scripts/check-rust-domains.py` that its handler is in that domain's folder.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
         pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {

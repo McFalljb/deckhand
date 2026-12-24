@@ -181,7 +181,7 @@ mod live {
     use std::os::unix::net::UnixStream;
     use std::process::{Child, Command};
 
-    use deckhand_trust::secframework::{NotForked, code_of_file};
+    use deckhand_trust::secframework::{NotForked, check_file, code_of_file};
 
     use super::*;
 
@@ -308,7 +308,12 @@ mod live {
         assert_eq!(own, CodeIdentity { valid: true, identifier: CORE_IDS[0].into() });
         let folder = tempfile::tempdir().unwrap();
         let proof = NotForked::proof().unwrap();
-        let ask = |name: &str| image_allowed(Some(&own), code_of_file(&proof, &folder.path().join(name)).as_ref());
+        let ask = |name: &str| {
+            let path = folder.path().join(name);
+            let decision = image_allowed(Some(&own), code_of_file(&proof, &path).as_ref());
+            assert_eq!(check_file(&proof, &path, CORE_IDS), decision, "{name}: the same question");
+            decision
+        };
         for (name, bytes, mode, want) in [
             ("ok", &b"\x7fELF\x02\x01\x01\0"[..], 0o755, Decision::Allow),
             ("our group may write it", b"\x7fELF\x02\x01\x01\0", 0o775, Decision::Allow),
@@ -344,5 +349,49 @@ mod live {
         std::fs::remove_file(&copy).unwrap();
         std::fs::write(&copy, bytes).unwrap();
         assert_eq!(ask(), Decision::BadSignature);
+    }
+
+    /// Every file of a bundle counts, not only the program that it is named after.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundle_is_ours_as_long_as_nothing_in_it_was_changed() {
+        let proof = NotForked::proof().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let bundle = folder.path().join("Some Core.app");
+        let at = |name: &str| bundle.join("Contents").join(name);
+        for name in ["MacOS", "Resources/deep"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>main</string><key>CFBundleIdentifier</key><string>dev.deckhand.core</string></dict></plist>"#;
+        std::fs::write(at("Info.plist"), plist).unwrap();
+        std::fs::write(at("Resources/deep/notes"), "as it was").unwrap();
+        let program = std::env::current_exe().unwrap();
+        for name in ["main", "beside"] {
+            std::fs::copy(&program, at("MacOS").join(name)).unwrap();
+        }
+        // signed by nobody, as this test is
+        let sign = |arguments: &[&str], path: &std::path::Path| {
+            let done = Command::new("/usr/bin/codesign").args(["-f", "-s", "-"]).args(arguments).arg(path).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        sign(&["-i", "dev.deckhand.cli"], &at("MacOS/beside"));
+        sign(&[], &bundle);
+        let ask = |ids: &[&str]| check_file(&proof, &bundle, ids);
+        assert_eq!(ask(CORE_IDS), Decision::Allow);
+        assert_eq!(ask(WINDOW_IDS), Decision::WrongIdentity);
+        assert_eq!(check_file(&proof, &at("MacOS/beside"), CORE_IDS), Decision::WrongIdentity);
+        assert_eq!(check_file(&proof, &folder.path().join("none"), CORE_IDS), Decision::NoCode);
+
+        std::fs::write(at("Resources/deep/notes"), "changed").unwrap();
+        assert_eq!(ask(CORE_IDS), Decision::BadSignature);
+        std::fs::write(at("Resources/deep/notes"), "as it was").unwrap();
+        assert_eq!(ask(CORE_IDS), Decision::Allow);
+        std::fs::write(at("Resources/more"), "").unwrap();
+        assert_eq!(ask(CORE_IDS), Decision::BadSignature);
+        std::fs::remove_file(at("Resources/more")).unwrap();
+        // the other program, by one that is valid but isn't the one that was sealed
+        std::fs::remove_file(at("MacOS/beside")).unwrap();
+        std::fs::copy(&program, at("MacOS/beside")).unwrap();
+        assert_eq!(ask(CORE_IDS), Decision::BadSignature);
     }
 }

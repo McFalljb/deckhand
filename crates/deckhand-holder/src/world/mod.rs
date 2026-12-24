@@ -26,12 +26,13 @@ mod upgrade;
 
 pub(crate) use check::answer as check_for_a_holder;
 #[cfg(target_os = "macos")]
-pub(crate) use hold::{prepare, settle};
+pub(crate) use hold::settle;
 #[cfg(target_os = "macos")]
 pub(crate) use log::Log;
 #[cfg(target_os = "macos")]
 pub(crate) use responsible::begin_again;
 
+use std::collections::BTreeMap;
 use std::fmt::Arguments;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -45,7 +46,7 @@ use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::record::{Front, Process, Program};
 use deckhand_holder_wire::state::{Owner, State};
 use deckhand_holder_wire::{ChildKey, Moment, Versions};
-use deckhand_os::{poll, wake};
+use deckhand_os::{lock, places, poll, wake};
 use rustix::fs::FileType;
 
 use given::Given;
@@ -54,9 +55,8 @@ use links::{Links, Sent};
 #[cfg(not(target_os = "macos"))]
 use log::Log;
 
-/// Everything of v2's is below the folder that v1 has its own in.
 fn folder(run_dir: &str) -> PathBuf {
-    Path::new(run_dir).join("v2")
+    places::run_v2(Path::new(run_dir))
 }
 
 pub(crate) struct World {
@@ -71,22 +71,23 @@ pub(crate) struct World {
 }
 
 impl World {
-    fn new(run_dir: &str, data_dir: &str, socket: &Path, listener: OwnedFd, log: Log, given: Given) -> io::Result<Self> {
-        Ok(Self { run_dir: run_dir.into(), data_dir: data_dir.into(), links: Links::new(listener, socket)?, kids: Kids::new()?, given, log, stop: hold::told_to_stop()? })
+    fn new(run_dir: &str, data_dir: &str, socket: &Path, [listener, own_lock]: [OwnedFd; 2], log: Log, given: Given) -> io::Result<Self> {
+        Ok(Self { run_dir: run_dir.into(), data_dir: data_dir.into(), links: Links::new(listener, socket, own_lock)?, kids: Kids::new()?, given, log, stop: hold::told_to_stop()? })
     }
 
     /// With all that another holder had. `ours`: in this very process, so it is the children's parent.
     fn with(state: &State, has: Vec<(Owner, OwnedFd)>, ours: bool, log: Log, given: Given) -> io::Result<Self> {
-        let (listener, rest): (Vec<_>, Vec<_>) = has.into_iter().partition(|(owner, _)| *owner == Owner::Listener);
-        let (_, listener) = listener.into_iter().next().ok_or(io::ErrorKind::NotFound)?;
-        let mut world = Self::new(&state.run_dir, &state.data_dir, Path::new(&state.socket), listener, log, given)?;
+        let mut has: BTreeMap<_, _> = has.into_iter().collect();
+        let own = [Owner::Listener, Owner::HolderLock].map(|owner| has.remove(&owner));
+        let [Some(listener), Some(own_lock)] = own else { return Err(io::ErrorKind::NotFound.into()) };
+        let mut world = Self::new(&state.run_dir, &state.data_dir, Path::new(&state.socket), [listener, own_lock], log, given)?;
         for child in &state.children {
             let Some(program) = child.program else { continue };
             if let Err(e) = world.kids.take_over(child.key, program, child.process == Process::Running, ours) {
                 world.log.say(format_args!("the end of child {} isn't told by the system, so it is asked about: {e}", child.key.get()));
             }
         }
-        for (owner, fd) in rest {
+        for (owner, fd) in has {
             if owner == Owner::Lock {
                 world.links.take_over_lock(fd);
             } else {
@@ -159,18 +160,20 @@ impl World {
 
 /// Every descriptor that the next holder needs, in the order that it gets them.
 fn everything<'a>(links: &'a Links, kids: &'a Kids) -> impl Iterator<Item = (Owner, BorrowedFd<'a>)> {
-    let first = [(Owner::Listener, links.listener()), (Owner::Lock, links.lock())];
+    let first = [(Owner::Listener, links.listener()), (Owner::HolderLock, Some(links.own_lock())), (Owner::Lock, links.lock())];
     first.into_iter().filter_map(|(owner, fd)| Some((owner, fd?))).chain(kids.streams())
 }
 
-/// Whether a descriptor that came with a state can be what the state says.
-fn is_what_it_is_said_to_be(owner: Owner, fd: &OwnedFd, socket: &str) -> Result<(), &'static str> {
+/// Whether a descriptor that came with a state can be what the state says. `ours`: it is to be this program's for good, and
+/// isn't only shown to it.
+fn is_what_it_is_said_to_be(owner: Owner, fd: &OwnedFd, state: &State, ours: bool) -> Result<(), &'static str> {
     let kind = rustix::fs::fstat(fd).map(|about| FileType::from_raw_mode(about.st_mode));
     let right = match owner {
         Owner::Listener => {
             let address = rustix::net::getsockname(fd).ok().and_then(|a| rustix::net::SocketAddrUnix::try_from(a).ok());
-            address.is_some_and(|a| a.path_bytes() == Some(socket.as_bytes()))
+            address.is_some_and(|a| a.path_bytes() == Some(state.socket.as_bytes()))
         }
+        Owner::HolderLock => lock::is_at(fd, &folder(&state.run_dir)) && (!ours || lock::is_ours(fd)),
         Owner::Lock => kind == Ok(FileType::RegularFile),
         Owner::Terminal(_) => rustix::pty::ptsname(fd, vec![]).is_ok(),
         Owner::Input(_) | Owner::Output(_) | Owner::Errors(_) => kind == Ok(FileType::Fifo),

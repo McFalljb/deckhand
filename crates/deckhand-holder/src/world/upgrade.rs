@@ -12,8 +12,9 @@
 //! A limit for 1 and 2 together, and one for each step of 5.
 
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -53,10 +54,11 @@ impl World {
             return Err(refused("the file isn't a session holder of Deckhand's, signed as this one is"));
         }
         let checked = since.elapsed();
-        let (owners, descriptors): (Vec<_>, Vec<_>) = everything(&self.links, &self.kids).unzip();
+        let has: Vec<_> = everything(&self.links, &self.kids).collect();
+        let owners: Vec<_> = has.iter().map(|(owner, _)| *owner).collect();
         let bytes = Taken(state.write(&owners).map_err(|e| refused(e.0))?);
         let own = code_of_self();
-        let (revision, wire) = dry_run(program, state, &bytes, &descriptors, own.as_ref(), until).map_err(|why| {
+        let (revision, wire) = dry_run(program, state, &bytes, &has, own.as_ref(), until).map_err(|why| {
             self.log.say(format_args!("the try of {program}: {why}"));
             refused("the new program couldn't go on with what this one has")
         })?;
@@ -121,7 +123,15 @@ impl World {
 }
 
 /// Starts it beside this program, which goes on whatever it does. What it is: its revision, and the wire that it speaks.
-fn dry_run(program: &str, state: &State, bytes: &Taken, descriptors: &[BorrowedFd<'_>], own: Option<&CodeIdentity>, until: Instant) -> io::Result<(u32, Versions)> {
+fn dry_run(program: &str, state: &State, bytes: &Taken, has: &[(Owner, BorrowedFd<'_>)], own: Option<&CodeIdentity>, until: Instant) -> io::Result<(u32, Versions)> {
+    // It gets no lock, only something that looks like one: if it hangs, it would keep them longer than this holder lives
+    let (folder, file) = (File::open(super::folder(&state.run_dir))?, File::open(program)?);
+    let shown = has.iter().map(|(owner, fd)| match owner {
+        Owner::HolderLock => folder.as_fd(),
+        Owner::Lock => file.as_fd(),
+        _ => *fd,
+    });
+    let shown: Vec<_> = shown.collect();
     let (talk, its) = pair()?;
     fd::pass_on(&its)?; // it is closed here before anything else is started
     let arguments = Taker::Dry { socket: its.as_raw_fd() }.arguments(&state.run_dir, &state.data_dir);
@@ -135,7 +145,7 @@ fn dry_run(program: &str, state: &State, bytes: &Taken, descriptors: &[BorrowedF
         if (who, what) != (Decision::Allow, Decision::Allow) {
             return Err(io::Error::other(format!("it isn't one of ours ({}, {}: {its:?}, and this is {own:?})", who.odin_name(), what.odin_name())));
         }
-        talk.give(&bytes.0, descriptors, until)?;
+        talk.give(&bytes.0, &shown, until)?;
         talk.took(until)
     })();
     // If it said nothing of use, there is nothing to wait for
@@ -165,7 +175,7 @@ pub(super) fn inherit(socket: RawFd, run_dir: &str, data_dir: &str, ours: bool, 
     }
     let has: Vec<_> = owners.into_iter().zip(descriptors).collect();
     for (owner, fd) in &has {
-        super::is_what_it_is_said_to_be(*owner, fd, &state.socket).map_err(io::Error::other)?;
+        super::is_what_it_is_said_to_be(*owner, fd, &state, ours).map_err(io::Error::other)?;
     }
     let world = World::with(&state, has, ours, Log::new(&super::folder(run_dir)), given)?;
     Ok((world, state, talk))

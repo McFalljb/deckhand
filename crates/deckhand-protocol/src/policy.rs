@@ -11,7 +11,7 @@
 //! | `reach` | How far from its own session? |
 //! | `level` | Which rules hold that none of the others can loosen? |
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use crate::{
     agent::Confinement,
@@ -214,7 +214,8 @@ impl Policy {
     /// The policy that comes with a level. It is v1's, by way of what v1's settings become, so that a user who
     /// changed nothing there finds the same here.
     pub fn preset(level: Level) -> Self {
-        crate::authority::v1::Settings::level(level).policy()
+        static ALL: LazyLock<BTreeMap<Level, Policy>> = LazyLock::new(|| Level::ALL.iter().map(|it| (*it, crate::authority::v1::Settings::level(*it).policy())).collect());
+        ALL[&level].clone()
     }
 
     /// What holds where nobody can read what the user chose: everybody asks before everything, handles only their own work

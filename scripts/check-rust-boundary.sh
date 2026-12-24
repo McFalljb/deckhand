@@ -13,11 +13,13 @@
 #   modules   a source file that no `mod` declares, which would never be compiled, or a #[path], which
 #             could hide one
 #   lints     a crate without the workspace's lints
+# and what the domains of deckhand-core use of each other: scripts/check-rust-domains.py, whose head names its rules
 #
 #   scripts/check-rust-boundary.sh [ROOT]   ROOT: the tree to check (default: this one; the test,
 #                                           tests/check-rust-boundary-test.sh, passes a copy)
 set -euo pipefail
-cd "${1:-$(dirname "$0")/..}"
+scripts=$(cd "$(dirname "$0")" && pwd)
+cd "${1:-$scripts/..}"
 export LC_ALL=C # sort the same everywhere
 failed=0
 fail() { echo "check-rust-boundary: $1: $2"; failed=1; }
@@ -62,6 +64,7 @@ uses pre_exec 'pre_exec *\(|::pre_exec' '
 1 window/crates/deckhand-core-client/src/login_env.rs
 ' 'crates/*.rs' 'window/*.rs' ':!crates/*/tests/*' ':!window/crates/*/tests/*'
 uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
+1 crates/deckhand-os/src/places.rs
 6 window/crates/deckhand-app-tab/src/wire.rs
 1 window/crates/deckhand-browser/src/files.rs
 1 window/crates/deckhand-core-client/src/client.rs
@@ -89,6 +92,8 @@ done
 for manifest in crates/*/Cargo.toml; do
   grep -A1 '^\[lints\]$' "$manifest" | grep -qx 'workspace = true' || fail lints "$manifest lacks: [lints] workspace = true"
 done
+
+python3 -I "$scripts/check-rust-domains.py" || failed=1
 
 [ $failed != 0 ] || echo "check-rust-boundary: ok"
 exit $failed

@@ -145,7 +145,7 @@ args! {
     /// Everything as it is now. An integration with a link says it first, each time the link is made: until then
     /// nothing is claimed of its agent, since nobody knows what happened meanwhile.
     pub struct NowFact { turn: bool, running: Vec<TaskBeganFact>, dialogs: Vec<DialogOpenedFact> }
-    pub struct DialogOpenedFact { dialog: Line, question: Line }
+    pub struct DialogOpenedFact { dialog: Line, question: Line ; waits_for: WaitsFor }
     pub struct DialogClosedFact { dialog: Line }
     pub struct TodosFact { todos: Vec<Todo> ; subagent: Line }
     /// One of them, by the harness's own id, for a harness that tells no more than what changed. `removed`: it is

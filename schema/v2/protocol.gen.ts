@@ -968,8 +968,7 @@ export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin:
 /**
  * Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
  * any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
- * ask for. `agent` can be a tab in which there is none, like a shell's. Without `on`: whatever can happen there
- * (`AgentWatch::wishes`).
+ * ask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.
  */
 export type AgentWatch = { agent: AgentRef, on?: [WatchedFor, ...Array<WatchedFor>], };
 export type AllAgents = { harness: HarnessId, };
@@ -1432,7 +1431,7 @@ export type DetailPage = "plugins" | "services";
 export type DeviceId = `dev_${string}` | `dev_${string}@${string}`;
 export type DialogClosedFact = { dialog: Line, };
 export type DialogKind = "alert" | "confirm" | "prompt" | "before_unload";
-export type DialogOpenedFact = { dialog: Line, question: Line, };
+export type DialogOpenedFact = { dialog: Line, question: Line, waits_for?: WaitsFor, };
 /**
  * `note`: why it isn't all of it.
  */
@@ -1884,8 +1883,8 @@ export type IntegrationAbility = "prompt" | "notices" | "reload" | "rename" | "p
 export type IntegrationHello = { token: Secret, integration: Integration, };
 export type InterruptTurn = Record<symbol, never>;
 /**
- * Not for a plugin: for that one it is open. `shortened`: paths in `text` were cut for whoever reads it here, so it is
- * nothing to edit.
+ * A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
+ * paths in `text` were cut for whoever reads it here, so it is nothing to edit.
  */
 export type ItemAnswered = { chosen: Array<Line>, text?: Text, shortened?: boolean, };
 /**
@@ -2171,7 +2170,10 @@ export type NeedingYouReply = { session?: SessionId, tab?: TabId, };
  * with it. Then, or when they don't, `finished` follows.
  */
 export type NeedsConfirmation = { ask: AskId, summary: Text, token?: AcceptToken, detail?: Text, };
-export type NeedsUser = { ask: AskId, };
+/**
+ * `waits_for`: what the user has to do, if it is known.
+ */
+export type NeedsUser = { ask: AskId, waits_for?: WaitsFor, };
 /**
  * What becomes a project.
  */

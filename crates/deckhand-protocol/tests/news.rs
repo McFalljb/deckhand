@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, HashSet};
 
 use deckhand_protocol::{
-    agent::{News, NewsItem, TaskRow, WaitFor, WatchedFor},
-    command::agents::{AgentWatch, WaitReply},
+    agent::{News, NewsItem, TaskRow, WaitFor, Watched, WatchedFor},
+    command::agents::{WaitReply, WatchRow},
     error::{ErrorCode, Refusal},
     id::RequestId,
     news::{Closed, Closing, LAST_MAX, NeverGiven, Queue},
     number::Count,
     text::Wall,
+    view::Mark,
 };
 use serde_json::{Value, json};
 
@@ -322,22 +323,29 @@ fn a_wait_is_ended_by_what_it_is_for() {
     }
 }
 
-/// Atlas follows a shell's tab, too: that it ended is all that can be told of it, and nobody waits for what can't come.
+/// Atlas follows a tab without an agent, too, by its dot. v1, too, told of a run that ended with a question or an error.
 #[test]
-fn a_tab_without_an_agent_is_watched_for_its_end() {
-    let watch = |on: Value| {
-        let mut watch = json!({ "agent": "tab_7" });
-        if !on.is_null() {
-            watch["on"] = on;
-        }
-        serde_json::from_value::<AgentWatch>(watch).unwrap()
-    };
-    let wishes = |on: Value, agent: bool| watch(on).wishes(agent).map(Vec::from).map_err(|refusal| refusal.message().to_string());
-    assert_eq!(wishes(Value::Null, true).unwrap(), WatchedFor::ALL);
-    assert_eq!(wishes(json!(["finished"]), true).unwrap(), [WatchedFor::Finished]);
-    for on in [Value::Null, json!(["exited"])] {
-        assert_eq!(wishes(on, false).unwrap(), [WatchedFor::Exited]);
+fn a_tab_without_an_agent_is_watched_by_its_dot() {
+    let told = |on: &[WatchedFor], from, to| WatchRow { what: Watched::Tab("tab_7".parse().unwrap()), on: on.to_vec() }.told_by(from, to);
+    let (finished, needs_user, exited) = (Some(WatchedFor::Finished), Some(WatchedFor::NeedsUser), Some(WatchedFor::Exited));
+    // What whoever watches for all of it is told, and then for each alone.
+    for (from, to, all, each) in [
+        (Mark::Working, Mark::Quiet, finished, [finished, None, None]),
+        (Mark::Working, Mark::Unseen, finished, [finished, None, None]),
+        (Mark::Working, Mark::Error, finished, [finished, None, None]),
+        (Mark::Working, Mark::Question, needs_user, [finished, needs_user, None]),
+        (Mark::Working, Mark::Waiting, needs_user, [None, needs_user, None]),
+        (Mark::Working, Mark::Exited, exited, [finished, None, exited]),
+        (Mark::Quiet, Mark::Waiting, needs_user, [None, needs_user, None]),
+        (Mark::Quiet, Mark::Question, needs_user, [None, needs_user, None]),
+        (Mark::Quiet, Mark::Exited, exited, [None, None, exited]),
+        (Mark::Waiting, Mark::Working, None, [None; 3]),
+        (Mark::Quiet, Mark::Working, None, [None; 3]),
+        (Mark::Quiet, Mark::Unseen, None, [None; 3]),
+        (Mark::Unseen, Mark::Quiet, None, [None; 3]),
+        (Mark::Working, Mark::Working, None, [None; 3]),
+    ] {
+        assert_eq!(told(WatchedFor::ALL, from, to), all, "{from:?} {to:?}");
+        assert_eq!(WatchedFor::ALL.iter().map(|wish| told(&[*wish], from, to)).collect::<Vec<_>>(), each, "{from:?} {to:?}");
     }
-    let refused = wishes(json!(["exited", "needs_user"]), false).unwrap_err();
-    assert_eq!(refused, "There is no agent in this tab, so it can't be watched for \"needs_user\". It can be watched for [\"exited\"].");
 }

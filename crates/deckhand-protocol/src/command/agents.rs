@@ -7,13 +7,13 @@ use crate::{
     activity::{Exit, NonEmpty},
     agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
     caller::Placement,
-    error::{ErrorCode, Refusal},
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, RuleId, SessionId, TabId},
     json::Json,
     macros::{args, choice, union, wire},
     number::{Count, Serial},
     policy::Bounds,
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
+    view::Mark,
     which::{OneTab, OrAll, Place},
 };
 
@@ -111,8 +111,7 @@ args! {
     pub struct AgentList { ; project: ProjectId }
     /// Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
     /// any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
-    /// ask for. `agent` can be a tab in which there is none, like a shell's. Without `on`: whatever can happen there
-    /// (`AgentWatch::wishes`).
+    /// ask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.
     pub struct AgentWatch { agent: AgentRef ; on: NonEmpty<WatchedFor> }
     pub struct AgentUnwatch { which: OrAll<OneAgent> }
     /// What was sent to the caller. With `mail`: that one, and it counts as read.
@@ -155,16 +154,17 @@ wire! {
     pub struct AskUserReply { ask: AskId, chosen: Vec<Line> ; text: Text }
 }
 
-impl AgentWatch {
-    /// What it is watched for. `agent`: whether there is one. In a tab without one nobody finishes a turn or asks the user.
-    pub fn wishes(&self, agent: bool) -> Result<NonEmpty<WatchedFor>, Refusal> {
-        let possible = if agent { WatchedFor::ALL } else { &[WatchedFor::Exited] };
-        let wishes = self.on.as_ref().map_or(possible, NonEmpty::as_slice);
-        if let Some(wish) = wishes.iter().find(|wish| !possible.contains(wish)) {
-            let message = format!("There is no agent in this tab, so it can't be watched for {}. It can be watched for {}.", serde_json::json!(wish), serde_json::json!(possible));
-            return Err(Refusal::new(ErrorCode::BadArguments, message));
-        }
-        Ok(NonEmpty::new(wishes.to_vec()).expect("there is one"))
+impl WatchRow {
+    /// What the caller is told when the dot of a tab without an agent changes (`tab.changed`), if it is watched for that. When
+    /// several fit, what matters most: that it is gone, then that the user is needed.
+    pub fn told_by(&self, from: Mark, to: Mark) -> Option<WatchedFor> {
+        let fits = |wish: &WatchedFor| match wish {
+            WatchedFor::Exited => to == Mark::Exited,
+            WatchedFor::NeedsUser => matches!(to, Mark::Waiting | Mark::Question),
+            // (one that stopped with a question or an error, or is gone, is at work no longer)
+            WatchedFor::Finished => from == Mark::Working && !matches!(to, Mark::Working | Mark::Waiting),
+        };
+        [WatchedFor::Exited, WatchedFor::NeedsUser, WatchedFor::Finished].into_iter().find(|wish| self.on.contains(wish) && fits(wish))
     }
 }
 
@@ -291,8 +291,8 @@ wire! {
     /// `rev`: the core counts it up with each change of what is `asked`.
     pub struct ActionItem { asked: ActionItemSet, rev: Count, state: ActionItemState }
     pub struct ItemOpen {}
-    /// Not for a plugin: for that one it is open. `shortened`: paths in `text` were cut for whoever reads it here, so it is
-    /// nothing to edit.
+    /// A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
+    /// paths in `text` were cut for whoever reads it here, so it is nothing to edit.
     pub struct ItemAnswered { chosen: Vec<Line> ; text: Text, shortened: bool }
     pub struct ItemWithdrawn {}
     /// All that are open, and the last 50 of the others. The oldest first.

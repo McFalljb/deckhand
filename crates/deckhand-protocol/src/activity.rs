@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 
 use crate::{
-    agent::{DialogOpenedFact, Fact, SubagentAskedFact, TaskBeganFact, TaskEndedFact, TaskKind, TaskRow, TurnEnd},
+    agent::{DialogOpenedFact, Fact, SubagentAskedFact, TaskBeganFact, TaskEndedFact, TaskKind, TaskRow, TurnEnd, WaitsFor},
     caller::{AgentRole, Caller},
     error::ErrorCode,
     id::{AgentId, AskId, HasIds, SeeId, TaskId},
@@ -93,7 +93,8 @@ wire! {
     pub struct Working {}
     /// Its turn is over, and work it will be woken by still runs.
     pub struct WaitingOnBackground { what: NonEmpty<TaskId> }
-    pub struct NeedsUser { ask: AskId }
+    /// `waits_for`: what the user has to do, if it is known.
+    pub struct NeedsUser { ask: AskId ; waits_for: WaitsFor }
     pub struct Parked { why: Quota ; until: Wall }
     pub struct Idle {}
     /// Who reports for it is gone or silent, so nothing is claimed.
@@ -415,7 +416,7 @@ impl Activity {
             return ActivityState::Unknown(Unknown { since });
         }
         if let Some(Ask { ask, .. }) = facts.asks.first() {
-            return ActivityState::NeedsUser(NeedsUser { ask: *ask });
+            return ActivityState::NeedsUser(NeedsUser { ask: *ask, waits_for: None });
         }
         if let Some(parked) = &facts.quota {
             return ActivityState::Parked(parked.clone());

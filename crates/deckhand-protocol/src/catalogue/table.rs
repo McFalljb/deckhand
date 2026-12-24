@@ -393,7 +393,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentList => gets!(Reads [PROJECT.may("every project you reach")] ""),
         AgentWatch => gets!(Changes [
             AGENT.about(WATCHED),
-            some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("whatever can happen there. Without an agent in the tab only `exited` can"),
+            some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("all three"),
         ] "tab_12 --for finished"),
         AgentUnwatch => gets!(Changes [
             AGENT.about(WATCHED).into("which.agent").one_of("`agent`, or `all`").placed(),

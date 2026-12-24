@@ -2766,7 +2766,7 @@
     },
     "AgentWatch": {
       "additionalProperties": false,
-      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for. `agent` can be a tab in which there is none, like a shell's. Without `on`: whatever can happen there\n(`AgentWatch::wishes`).",
+      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
@@ -20496,6 +20496,16 @@
         },
         "question": {
           "$ref": "#/$defs/Line"
+        },
+        "waits_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitsFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -23241,6 +23251,16 @@
             },
             "question": {
               "$ref": "#/$defs/Line"
+            },
+            "waits_for": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WaitsFor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -26258,7 +26278,7 @@
       "type": "object"
     },
     "ItemAnswered": {
-      "description": "Not for a plugin: for that one it is open. `shortened`: paths in `text` were cut for whoever reads it here, so it is\nnothing to edit.",
+      "description": "A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:\npaths in `text` were cut for whoever reads it here, so it is nothing to edit.",
       "properties": {
         "chosen": {
           "items": {
@@ -29855,9 +29875,20 @@
       "type": "object"
     },
     "NeedsUser": {
+      "description": "`waits_for`: what the user has to do, if it is known.",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
+        },
+        "waits_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitsFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

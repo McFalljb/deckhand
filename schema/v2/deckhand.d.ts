@@ -350,8 +350,8 @@ declare module "deckhand" {
    */
   export type InstructionFile = { name: Line, there: boolean, path?: FileArg, why_not?: Line, };
   /**
-   * Not for a plugin: for that one it is open. `shortened`: paths in `text` were cut for whoever reads it here, so it is
-   * nothing to edit.
+   * A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
+   * paths in `text` were cut for whoever reads it here, so it is nothing to edit.
    */
   export type ItemAnswered = { chosen: Array<Line>, text?: Text, shortened?: boolean, };
   export type ItemOpen = Record<symbol, never>;
@@ -451,7 +451,10 @@ declare module "deckhand" {
    * How far an agent is with something it needs.
    */
   export type NeedState = "open" | "queued" | "doing" | "by_hand";
-  export type NeedsUser = { ask: AskId, };
+  /**
+   * `waits_for`: what the user has to do, if it is known.
+   */
+  export type NeedsUser = { ask: AskId, waits_for?: WaitsFor, };
   export type NoPlanLimits = { paid_by: PaidBy, };
   /**
    * Its tab is there again after a restart, and it starts when it is shown.

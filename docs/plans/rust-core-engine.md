@@ -175,7 +175,7 @@ The list, and the four rules for two that seem to need each other, are in plan Â
 6. `policy::rights_of(model, &agent)` is what it may do *now*. `None` is nothing. Ask each time and keep no copy, neither in a row nor in a `Step`: the user can change it between any two of them.
 7. **Its token holds no rights.** It is given with `Gets::Nothing`, and the gate asks `rights_of` for each command and before each step after a wait. So a change needs no push, and holds from the next turn on, also for what waits already.
 8. `policy::standing(model, &project, role)` is what the user approves of, to be told to an agent when it starts and after each compaction. It is text and decides nothing.
-9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project.
+9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project. `policy::import(&settings)` gives the rows that a new store gets for v1's settings, before there is a core.
 10. A test gives an agent its rights with `may(cx, n, level, reach)`, or with `Desk::agent(n, level)`, which gives it a token and a link too.
 
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:

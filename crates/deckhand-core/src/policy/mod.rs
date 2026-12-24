@@ -43,7 +43,7 @@ use crate::{
     engine::{Cx, Handle, Outcome},
     model::{
         Domain, Model,
-        rows::{State as _, state},
+        rows::{Change, State as _, Table as _, state},
     },
     views::See,
 };
@@ -216,12 +216,15 @@ pub fn forgotten(cx: &mut Cx<'_>, agent: &AgentId) {
 pub fn standing<'a>(model: &'a Model, project: &'a ProjectId, role: AgentRole) -> impl Iterator<Item = &'a StandingApproval> {
     model.policy.set().standing(project, role)
 }
-/// The import: `settings` of v1's workspace file become what is chosen everywhere.
-pub fn import(cx: &mut Cx<'_>, settings: &serde_json::Value) {
-    let policy = &mut cx.model.policy;
+/// The import, before there is a core: what a new store gets for `settings` of v1's workspace file. They become what is chosen
+/// everywhere.
+pub fn import(settings: &serde_json::Value) -> Vec<Change> {
+    let mut policy = Policy::default();
     let choices = v1::Settings::read(settings).policy().choices();
     policy.chosen.insert(None, choices.into_iter().map(Choice::Known).collect());
-    policy.work_out();
+    let mut changes = vec![];
+    policy.chosen.changes(&mut changes).expect("there is no row that it can't read");
+    changes
 }
 
 impl Domain for Policy {

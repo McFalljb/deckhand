@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{
     engine::{
+        io::{Lasts, Storage as _},
         testing::{Heard::*, *},
         tokens::{self, Gets, Good, Token},
     },
@@ -628,9 +629,9 @@ fn a_change_holds_for_whatever_waits() {
             desk.asks(&mut window, less());
             // (what was allowed again before it goes on was never missing, but for a question: that is gone)
             if restored {
-                desk.does(|cx| may(cx, 1, Level::Free, None));
+                desk.asks(&mut window, choose(Some(project(1)), PolicyChange::Control(PolicyControl { role: TAB, control: Control::Workspace })));
             }
-            assert_eq!(desk.answer(&mut window), Done);
+            assert_eq!(desk.heard(&mut window), vec![Done; 1 + usize::from(restored)]);
             let asks = waits.starts_with("for a yes");
             let ended = desk.heard(&mut client);
             assert_eq!(ended, if asks { vec![refused()] } else { vec![] }, "{waits}");
@@ -701,10 +702,10 @@ fn a_change_holds_from_the_next_turn_on() {
 #[test]
 fn who_sees_what_the_user_chose() {
     let mut desk = Desk::new();
-    let (mut window, mut browser, mut client) = (desk.window(), desk.browser(), desk.agent(1, Level::Balanced));
+    let (mut window, mut browser, mut machine, mut client) = (desk.window(), desk.browser(), desk.machine(), desk.agent(1, Level::Balanced));
     desk.does(|cx| may(cx, 1, Level::Balanced, Some(Reach::AllLocal)));
-    [&mut window, &mut browser, &mut client].into_iter().for_each(|it| desk.watch(it, &[ViewName::Settings]));
-    for other in [&mut browser, &mut client] {
+    [&mut window, &mut browser, &mut machine, &mut client].into_iter().for_each(|it| desk.watch(it, &[ViewName::Settings]));
+    for other in [&mut browser, &mut machine, &mut client] {
         desk.asks(other, choose(None, preset(Level::Free)));
         assert_eq!(desk.answer(other), Refused(ErrorCode::UserOnly));
         desk.asks(other, StandingApprovalAdd { project: project(1), text: Line::new("Merge.").unwrap(), which: OrAll::This(OneRole { role: TAB }) });
@@ -717,7 +718,7 @@ fn who_sees_what_the_user_chose() {
     }
     let at_the_window = window.link;
     let named = |names: [Preset; 3]| AgentRole::ALL.iter().copied().zip(names).collect::<BTreeMap<_, _>>();
-    for client in [&mut window, &mut browser, &mut client] {
+    for client in [&mut window, &mut browser, &mut machine, &mut client] {
         assert_eq!(desk.hears(client), []);
         let policy = &client.views.views().settings.as_ref().expect("it is there").policy;
         let here = client.link == at_the_window;
@@ -729,11 +730,16 @@ fn who_sees_what_the_user_chose() {
             assert_eq!(set.get().everywhere.roles[&TAB].capabilities[&Capability::Files], Decision::Deny);
         }
     }
+    let who = [&window, &browser, &machine].map(|it| desk.caller(it).unwrap());
+    assert!(matches!(&who, [Caller::UserHere {}, Caller::UserInBrowser { .. }, Caller::UserElsewhere { .. }]), "{who:?}");
     finds(&mut desk, "policy", &json!(null), &json!(7));
-    desk.comes_back(&mut browser);
-    desk.hears(&mut browser);
-    let policy = &browser.views.views().settings.as_ref().unwrap().policy;
-    assert_eq!((policy.level, &policy.unread[..]), (Level::Strict, &[Place::Default(Yes)][..]));
+    for ((client, here), who) in [(&mut window, true), (&mut browser, false), (&mut machine, false)].into_iter().zip(who) {
+        desk.comes_back(client);
+        assert_eq!(desk.caller(client), Some(who.clone()));
+        desk.hears(client);
+        let policy = &client.views.views().settings.as_ref().unwrap().policy;
+        assert_eq!((policy.level, &policy.unread[..], policy.set.is_some()), (Level::Strict, &[Place::Default(Yes)][..], here), "{who:?}");
+    }
 }
 
 /// A project that follows again has no row, and its agents have what holds everywhere.
@@ -805,11 +811,11 @@ fn what_v1_saved_is_taken_over() {
         [json!({}), json!({ "permission_level": "free", "confirm": { "control": { "delete": "ask" } } }), json!({ "dial_mods": "strict", "confirm": { "script": { "delete": "auto" } } }), json!(7)]
     {
         let mut desk = Desk::new();
-        desk.does(|cx| import(cx, &file));
-        let want = v1::Settings::read(&file).policy();
-        assert_eq!(desk.model().policy.everywhere(), &want, "{file}");
+        desk.there.0.borrow_mut().store.clear();
+        desk.there.commit(&import(&file), Lasts::PowerCut).unwrap();
         desk.restart(Ends::Killed);
-        assert_eq!(desk.model().policy.everywhere(), &want, "{file}");
+        assert_eq!(desk.model().policy.everywhere(), &v1::Settings::read(&file).policy(), "{file}");
+        assert_eq!(desk.there.0.borrow().notes, Vec::<String>::new());
     }
 }
 

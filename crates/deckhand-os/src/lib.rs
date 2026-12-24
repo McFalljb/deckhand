@@ -9,6 +9,7 @@
 //! - [`process`] - forking safely, noticing ends, and who a process is.
 //! - [`start`] - a program that goes on by itself.
 //! - [`fd`] - which descriptors a started program gets.
+//! - [`lock`] - that there is only one of something.
 //! - [`places`] - where Deckhand's folders are, and which installed core is meant.
 //!
 //! **Nothing but [`poll::wait`] waits.** Sockets and terminals made here don't block, and an operation that can't go on
@@ -22,6 +23,8 @@
 pub mod fd;
 #[cfg(unix)]
 pub mod framed;
+#[cfg(unix)]
+pub mod lock;
 #[cfg(unix)]
 pub mod places;
 #[cfg(unix)]

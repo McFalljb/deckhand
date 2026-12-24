@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use deckhand_holder_wire::handoff::Took;
 use deckhand_holder_wire::limits::HANDOFF_WAIT;
 use deckhand_holder_wire::state::{Owner, State};
-use deckhand_os::{fd, process, sock};
+use deckhand_os::{fd, lock, process, sock};
 use deckhand_trust::kernel::{CodeIdentity, code_of_peer, image_allowed, successor_allowed};
 use deckhand_trust::{Decision, Peer, own_uid};
 use rustix::process::{Pid, getppid};
@@ -71,6 +71,7 @@ pub(super) fn keep(it: Keeper) -> ! {
         let _ = sock::listen_again(listener);
     }
     let world = World::with(&state, has, false, log, it.given).expect("this very process had all of it");
+    lock::sign(world.links.own_lock());
     hold::serve_adopted(world, state, format!("the new session holder didn't take over: {why}"))
 }
 

@@ -90,6 +90,8 @@ pub fn run_folder(data: &Path, home: &Path) -> PathBuf {
 const V2: &str = "v2";
 /// In [`run_v2`].
 pub const CORE_SOCKET: &str = "core.sock";
+/// In [`run_v2`]. The holder has it for its whole life, through every upgrade ([`crate::lock`]).
+pub const HOLDER_LOCK: &str = "holder.lock";
 
 /// The longest path that a socket can have, without the zero at its end.
 const SOCKET_PATH_MOST: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
@@ -164,6 +166,12 @@ fn is_ours(path: &Path, (others, what): (u32, &str)) -> Result<(), String> {
         return Err(format!("{} has to be a folder of yours{what}, and no link", path.display()));
     }
     Ok(())
+}
+
+/// The core of a data folder has this for its whole life ([`crate::lock`]). Getting it is the first thing that a core does,
+/// before its store and everything else that can take long, in [a folder of ours](Cores::make).
+pub fn core_lock(data: &Path) -> PathBuf {
+    data.join(V2).join("core.lock")
 }
 
 // ---- the installed cores

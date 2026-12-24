@@ -6,6 +6,7 @@ use deckhand_holder_wire::launch::Role;
 use deckhand_holder_wire::message::{Leave, Supervise, ToHolder};
 use deckhand_os::places::{self, Cores, Which};
 use deckhand_os::process::{self, Life};
+use deckhand_os::sock;
 use rustix::process::Pid;
 
 use crate::core::{Core, News};
@@ -17,6 +18,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("everything_ends_when_the_system_says_so", everything_ends_when_the_system_says_so),
     ("who_says_much_while_it_cleans_up_can_do_so", who_says_much_while_it_cleans_up_can_do_so),
     ("it_ends_by_itself_when_nobody_needs_it", it_ends_by_itself_when_nobody_needs_it),
+    ("a_second_holder_ends_and_says_so", a_second_holder_ends_and_says_so),
+    ("the_next_holder_waits_for_one_that_is_ending", the_next_holder_waits_for_one_that_is_ending),
     ("who_started_it_isnt_kept_waiting", who_started_it_isnt_kept_waiting),
     ("its_log_is_bounded_and_goes_on_if_somebody_takes_it_away", its_log_is_bounded_and_goes_on_if_somebody_takes_it_away),
     ("a_crashed_core_is_started_again_and_is_nobodys_child", a_crashed_core_is_started_again_and_is_nobodys_child),
@@ -198,6 +201,56 @@ fn a_crashed_core_is_started_again_and_is_nobodys_child() {
     core.leave();
     let line = launched(&mut rig, 2);
     assert!(line.starts_with(&cores.program(ONE, places::CORE).display().to_string()), "{line}");
+}
+
+/// Also while the first one is upgraded, when its lock goes from one program to the next.
+fn a_second_holder_ends_and_says_so() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    core.ping();
+    let start = Instant::now();
+    let mut second = rig.another();
+    while second.0.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < crate::rig::SOON);
+        assert_eq!(core.upgrade(&rig.programs.holder), None);
+        core.attach(&mut rig);
+    }
+    assert_eq!(second.0.wait().unwrap().code(), Some(3));
+    assert!(start.elapsed() > Duration::from_secs(2), "one that is ending would have had this time: {:?}", start.elapsed());
+    assert!(rig.log().contains(&format!("a session holder runs here already (process {}), so this one ends", rig.pid())), "{}", rig.log());
+    assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (Some(rig.pid()), 1));
+    core.ping();
+
+    // where a lock can't be, there is no holder either
+    let folder = crate::rig::folder();
+    std::fs::create_dir(folder.path().join("run/v2")).unwrap();
+    std::fs::set_permissions(folder.path().join("run/v2"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink("elsewhere", folder.path().join("run/v2/holder.lock")).unwrap();
+    let mut without = std::process::Command::new(&rig.programs.holder);
+    without.args(["hold", "--run"]).arg(folder.path().join("run")).arg("--data").arg(folder.path().join("data"));
+    assert_eq!(without.output().unwrap().status.code(), Some(1));
+    assert!(!folder.path().join("run/v2/elsewhere").exists() && places::holder_sockets(&folder.path().join("run")).unwrap().is_empty());
+}
+
+/// It was told to end by the system, and one of its programs takes its time. The next one listens only when it is gone, and
+/// takes away what others left that were killed.
+fn the_next_holder_waits_for_one_that_is_ending() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    drop(sock::listen(&rig.path("run/v2/holder-00000001.sock")).unwrap()); // a dead one's
+    core.start(&mut rig, 1, shell(Role::Stdio, "trap '' TERM; echo ready; while :; do sleep 0.05; done"));
+    core.until_text(1, "ready\n");
+    let first = rig.socket().unwrap();
+    process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
+    let mut second = rig.another();
+    let pid = second.0.id() as i32;
+    rig.wait_until("the second one listens", |rig| {
+        let is_there = rig.socket().is_some_and(|socket| socket != first);
+        assert!(!is_there || rig.has_ended(), "both of them are there");
+        is_there
+    });
+    assert!(second.0.try_wait().unwrap().is_none());
+    assert_eq!((rig.has_lock(), places::holder_sockets(&rig.path("run")).unwrap().len()), (Some(pid), 1));
 }
 
 /// Its start hangs, and is over as soon as it is told to end.

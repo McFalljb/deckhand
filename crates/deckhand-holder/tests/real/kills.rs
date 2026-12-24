@@ -88,6 +88,7 @@ impl Scene {
         self.core.attach(&mut self.rig);
         let about = self.core.attached.as_ref().unwrap().holder.clone();
         assert_eq!((about.pid, about.after, about.upgrade_failed), (self.rig.pid(), After::Upgrade, None));
+        assert_eq!(self.rig.has_lock(), Some(self.rig.pid()));
         for (n, pid) in &self.pids {
             assert_eq!((self.core.kids[n].process(), self.core.kids[n].pid()), (Process::Running, *pid));
         }

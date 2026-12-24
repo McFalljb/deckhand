@@ -16,7 +16,7 @@ use deckhand_holder_wire::limits::{HANDOFF_WAIT, WIRE};
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::state::State;
 use deckhand_os::wake::{self, Waker, Wakes};
-use deckhand_os::{fd, process, sock};
+use deckhand_os::{fd, lock, places, process, sock};
 
 use super::given::Given;
 use super::kids::Kids;
@@ -26,7 +26,7 @@ use super::{World, folder, upgrade};
 /// At the system's word everything ends within this time: launchd gives a job 20 seconds.
 const END_WAIT: Duration = Duration::from_secs(2);
 
-/// `hold --run DIR --data DIR`.
+/// `hold --run DIR --data DIR`. It listens only once it is sure that no other holder is there.
 pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
     // What was left open for it by mistake: whoever waits for the end of that would wait for as long as this process lives.
     // SAFETY: it has opened nothing yet.
@@ -36,12 +36,28 @@ pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
         Ok(place) => place,
         Err(why) => return failed(&why),
     };
-    let log = Log::new(&place);
+    let mut log = Log::new(&place);
+    let path = place.join(places::HOLDER_LOCK);
+    let own_lock = match lock::be_the_one(&path) {
+        Ok(Some(own_lock)) => own_lock,
+        Ok(None) => {
+            let who = lock::signed_by(&path).map(|pid| format!(" (process {pid})")).unwrap_or_default();
+            log.say(format_args!("a session holder runs here already{who}, so this one ends"));
+            return ExitCode::from(lock::THERE_IS_ONE);
+        }
+        Err(e) => return failed(&format!("it can't have {}: {e}", path.display())),
+    };
+    // It is the only one, so what the others left is in nobody's use. (One that answers all the same stays)
+    for left in places::holder_sockets(Path::new(run_dir)).unwrap_or_default() {
+        if sock::connect(&left).is_err() {
+            let _ = std::fs::remove_file(left);
+        }
+    }
     let mut name = [0; 4];
     // SAFETY: it is writable for its length.
     unsafe { libc::getentropy(name.as_mut_ptr().cast(), name.len()) };
     let socket = place.join(format!("holder-{:08x}.sock", u32::from_ne_bytes(name)));
-    let world = sock::listen(&socket).and_then(|listener| World::new(run_dir, data_dir, &socket, listener, log, given));
+    let world = sock::listen(&socket).and_then(|listener| World::new(run_dir, data_dir, &socket, [listener, own_lock.into()], log, given));
     let mut world = match world {
         Ok(world) => world,
         Err(e) => return failed(&format!("it can't listen on {}: {e}", socket.display())),

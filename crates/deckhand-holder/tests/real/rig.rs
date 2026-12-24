@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::launch::{Confinement, Launch, Role, Service, Size};
 use deckhand_os::process::{self, Life};
-use deckhand_os::sock;
+use deckhand_os::{lock, sock};
 use rustix::process::Pid;
 
 /// Longer than any test may take (`.config/nextest.toml`).
@@ -81,6 +81,23 @@ impl Rig {
             rig.wait_until("it was started by this program, and declines that", |rig| rig.log().contains(&own));
         }
         rig
+    }
+
+    /// Another holder for the same folder.
+    pub fn another(&self) -> Ends {
+        let mut command = Command::new(&self.programs.holder);
+        command.arg("hold").arg("--run").arg(self.path("run")).arg("--data").arg(self.path("data")).stdin(Stdio::null());
+        before(&mut command, || {
+            // SAFETY: a system call without conditions.
+            unsafe { libc::alarm(ALARM) };
+            Ok(())
+        });
+        Ends(command.spawn().unwrap())
+    }
+    /// Who has the holder's lock, by the lock itself and by what is written in it.
+    pub fn has_lock(&self) -> Option<i32> {
+        let path = self.path("run/v2/holder.lock");
+        lock::take(&path, Instant::now()).unwrap().is_none().then(|| lock::signed_by(&path).unwrap())
     }
 
     pub fn path(&self, name: &str) -> PathBuf {

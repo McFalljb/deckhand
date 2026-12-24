@@ -83,6 +83,9 @@ pub struct Child {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Owner {
     Listener,
+    /// The holder's own, which says that there is one of it. It is in every state.
+    HolderLock,
+    /// The one that a core gave it.
     Lock,
     /// A terminal: its input and output.
     Terminal(ChildKey),
@@ -110,6 +113,7 @@ struct Head {
 #[serde(rename_all = "snake_case")]
 enum What {
     Listener,
+    HolderLock,
     Lock,
     Terminal,
     Input,
@@ -219,8 +223,8 @@ impl State {
             return Err(Refused("a path that isn't one"));
         }
         let owned: BTreeSet<_> = owners.iter().copied().collect();
-        if owned.len() != owners.len() || owners.len() > DESCRIPTORS_MAX || !owned.contains(&Owner::Listener) {
-            return Err(Refused("a descriptor named twice, or no listener"));
+        if owned.len() != owners.len() || owners.len() > DESCRIPTORS_MAX || ![Owner::Listener, Owner::HolderLock].iter().all(|owner| owned.contains(owner)) {
+            return Err(Refused("a descriptor named twice, or no listener or lock of the holder's"));
         }
         let children: BTreeMap<_, _> = self.children.iter().map(|c| (c.key, c)).collect();
         if children.len() != self.children.len() {
@@ -233,7 +237,7 @@ impl State {
         }
         let fits = |key: &ChildKey, kind: Kind| children.get(key).is_some_and(|c| c.kind == kind && !c.released);
         let nobodys = owners.iter().any(|o| match o {
-            Owner::Listener | Owner::Lock => false,
+            Owner::Listener | Owner::HolderLock | Owner::Lock => false,
             Owner::Terminal(key) => !fits(key, Kind::Terminal),
             Owner::Input(key) | Owner::Output(key) | Owner::Errors(key) => !fits(key, Kind::Stdio),
         });
@@ -355,6 +359,7 @@ impl Owner {
     fn written(self) -> (What, u64) {
         match self {
             Self::Listener => (What::Listener, 0),
+            Self::HolderLock => (What::HolderLock, 0),
             Self::Lock => (What::Lock, 0),
             Self::Terminal(key) => (What::Terminal, key.get()),
             Self::Input(key) => (What::Input, key.get()),
@@ -365,8 +370,9 @@ impl Owner {
     fn read((what, key): (What, u64)) -> Result<Self, Refused> {
         let child = ChildKey::new(key).ok_or(Refused("a descriptor of no child"));
         match what {
-            What::Listener | What::Lock if key != 0 => Err(Refused("a child's descriptor that isn't one")),
+            What::Listener | What::HolderLock | What::Lock if key != 0 => Err(Refused("a child's descriptor that isn't one")),
             What::Listener => Ok(Self::Listener),
+            What::HolderLock => Ok(Self::HolderLock),
             What::Lock => Ok(Self::Lock),
             What::Terminal => child.map(Self::Terminal),
             What::Input => child.map(Self::Input),

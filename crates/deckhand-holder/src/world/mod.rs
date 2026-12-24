@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn its_clock_stands_still_while_the_machine_sleeps() {
         let asleep_too = if cfg!(target_os = "macos") {
-            libc::CLOCK_MONOTONIC
+            libc::CLOCK_MONOTONIC_RAW // the other one there is corrected by the time of day, and can be behind
         } else {
             7 /* CLOCK_BOOTTIME */
         };

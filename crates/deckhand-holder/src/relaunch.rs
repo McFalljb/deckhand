@@ -242,9 +242,10 @@ fn write_all(socket: &OwnedFd, mut bytes: &[u8], until: Instant) -> io::Result<(
 mod tests {
     use super::*;
 
-    /// A socket's path has to be short on macOS, and the user's own folder for such things can have a long one.
+    /// A socket's path has to be short on macOS, and the user's own folder for such things can have a long one. And nobody
+    /// else may enter it.
     fn folder() -> tempfile::TempDir {
-        tempfile::tempdir_in("/tmp").unwrap()
+        tempfile::Builder::new().permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap()
     }
 
     #[test]

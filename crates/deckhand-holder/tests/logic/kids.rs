@@ -139,7 +139,7 @@ fn input_has_offsets() {
     let mut t = Run::new(bounds());
     let (core, _) = t.attach();
     t.spawn(core, 1, Kind::Stdio);
-    let mut say = |t: &mut Run, at, bytes: &[u8]| refusals(&t.ask(core, &input(1, at, bytes)));
+    let say = |t: &mut Run, at, bytes: &[u8]| refusals(&t.ask(core, &input(1, at, bytes)));
     assert_eq!(say(&mut t, 0, b"abc"), []);
     assert_eq!(say(&mut t, 0, b"abc"), [], "a repetition is skipped");
     assert_eq!(say(&mut t, 1, b"bcde"), [], "and so is the part that was accepted");

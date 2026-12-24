@@ -141,7 +141,7 @@ impl<Io: HolderIo> Holder<Io> {
             successor,
             watch: if adopts { Watch::off() } else { Watch::new(watch) },
             children: Children::new(children.into_iter().map(|c| Child::from_state(c, adopts, now))),
-            life: Life::default(),
+            life: Life::On { idle: Some(now) },
             scratch: Scratch(vec![0; READ_MAX].into()),
         }
     }

@@ -38,8 +38,14 @@ impl<T> fmt::Debug for Aside<T> {
 
 /// A descriptor that came over a link. As long as somebody has a copy, it is open.
 #[derive(Clone, Debug)]
-pub struct Token(#[expect(dead_code, reason = "a state's name has it")] pub u8, #[expect(dead_code, reason = "only counted")] Rc<()>);
+pub struct Token(#[expect(dead_code, reason = "a state's name has it")] pub u8, Rc<()>);
 
+impl Token {
+    /// How many others there are of it: this one is the test's.
+    pub fn copies(&self) -> usize {
+        Rc::strong_count(&self.1) - 1
+    }
+}
 pub fn token(name: u8) -> Token {
     Token(name, Rc::new(()))
 }
@@ -102,13 +108,11 @@ pub enum News {
 
 #[derive(Debug)]
 pub struct Kid {
-    pub launch: Aside<Launch>,
     pub kind: Kind,
     /// `None`: it doesn't run yet.
     pub start: Option<Started>,
     /// Killed before anybody knew: it ran already.
     pub ran_just_before: bool,
-    pub born: u64,
 
     /// What it was given, all of it.
     pub got: Vec<u8>,
@@ -367,11 +371,9 @@ impl Children for World {
         assert!(!self.started.0.contains(&key), "{key:?} is started twice");
         self.started.0.push(key);
         let kid = Kid {
-            launch: Aside(launch.clone()),
             kind: launch.kind(),
             start: None,
             ran_just_before: false,
-            born: self.now.0,
             got: vec![],
             unread: 0,
             room: usize::MAX,
@@ -562,7 +564,7 @@ pub struct Run {
 
 impl Run {
     pub fn new(bounds: Bounds) -> Self {
-        let mut world = World::new();
+        let world = World::new();
         let place = Place { run_dir: "/run/h".into(), data_dir: "/data".into(), socket: "/run/h/holder.sock".into() };
         Self::from(world, Origin::Nothing(place), bounds)
     }

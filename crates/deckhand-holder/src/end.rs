@@ -29,12 +29,6 @@ pub(crate) enum Life {
     Over(Over),
 }
 
-impl Default for Life {
-    fn default() -> Self {
-        Self::On { idle: None }
-    }
-}
-
 impl Life {
     pub fn over(&self) -> Option<Over> {
         if let Self::Over(over) = self { Some(*over) } else { None }
@@ -69,19 +63,19 @@ impl<Io: HolderIo> Holder<Io> {
         let now = io.now();
         match self.life {
             Life::On { idle } => {
-                let since = idle.unwrap_or(now);
-                if !self.is_idle() {
-                    self.life = Life::On { idle: None };
-                } else if now < since.after(IDLE_WAIT) {
-                    self.life = Life::On { idle: Some(since) };
-                } else {
+                let since = idle.filter(|_| self.is_idle());
+                if since.is_some_and(|since| now >= since.after(IDLE_WAIT)) {
                     self.let_in(io); // somebody may be at the door by now
-                    if self.is_idle() {
+                }
+                self.life = match since {
+                    _ if !self.is_idle() => Life::On { idle: None },
+                    Some(since) if now >= since.after(IDLE_WAIT) => {
                         io.log(format_args!("nobody needs it any more, so it ends"));
                         io.stop_listening();
-                        self.life = Life::Over(Over::Idle);
+                        Life::Over(Over::Idle)
                     }
-                }
+                    since => Life::On { idle: since.or(Some(now)) },
+                };
             }
             Life::Ending { until, killed } => {
                 let gone = self.children.is_empty();

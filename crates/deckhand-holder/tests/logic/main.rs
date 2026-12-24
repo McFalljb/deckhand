@@ -1,6 +1,8 @@
 //! The holder's logic, in a world that is only memory.
+mod handover;
 mod kids;
 mod links;
+mod watch;
 mod world;
 
 use deckhand_holder_wire::ChildKey;

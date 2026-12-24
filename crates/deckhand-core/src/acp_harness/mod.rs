@@ -1,6 +1,9 @@
 //! The adapter for any other agent that speaks the Agent Client Protocol.
 
-use crate::model::{Domain, rows::state};
+use crate::{
+    engine::command::stubs,
+    model::{Domain, rows::state},
+};
 
 state! {
     pub struct AcpHarness {}
@@ -8,3 +11,5 @@ state! {
 #[derive(Debug)]
 pub enum News {}
 impl Domain for AcpHarness {}
+
+stubs! {}

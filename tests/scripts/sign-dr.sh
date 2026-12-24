@@ -73,6 +73,9 @@ expect "the checker's own mode" "SelfSigned" "$W/check-self" mode
 expect "a peer signed as we are" "Allow 1.2.3" "$W/check-self" peer dev.deckhand.signdr "$W/peer-self"
 expect "the same program ad hoc" "Wrong_Signer 1.2.3" "$W/check-self" peer dev.deckhand.signdr "$W/peer-adhoc"
 expect "signed as we are, another identifier" "Wrong_Identity 1.2.3" "$W/check-self" peer dev.deckhand.signdr "$W/peer-other"
+expect "a file signed as we are" "Allow" "$W/check-self" file dev.deckhand.signdr "$W/peer-self"
+expect "the same file ad hoc" "Wrong_Signer" "$W/check-self" file dev.deckhand.signdr "$W/peer-adhoc"
+expect "a file signed as we are, another identifier" "Wrong_Identity" "$W/check-self" file dev.deckhand.signdr "$W/peer-other"
 expect "a peer that is another program by now" "Allow 1.2.3 No_Code -67065" "$W/check-self" exec dev.deckhand.signdr "$W/peer-self"
 
 # the requirement as codesign reads it, and against the bundle that build.sh makes
@@ -83,6 +86,7 @@ CORE="build/Deckhand.app/Contents/Helpers/Deckhand Core.app"
 if [ -d "$CORE" ] && codesign -dvv "$CORE" 2>&1 | grep -qxF "Authority=$ID"; then
   REQ=$("$W/check-self" req dev.deckhand.core)
   if codesign --verify --strict --deep -R "=$REQ" "$CORE"; then ok "$CORE meets $REQ"; else bad "$CORE does not meet $REQ"; fi
+  expect "that bundle as a file" "Allow" "$W/check-self" file dev.deckhand.core "$CORE"
   if codesign -dr - "$CORE" 2>&1 | grep -qF "designated => $REQ"; then ok "and it is the bundle's own"; else bad "$CORE's designated requirement is not $REQ"; fi
 else
   echo "sign-dr: no $CORE signed with \"$ID\" here, so the bundle itself is not checked"

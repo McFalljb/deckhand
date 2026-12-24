@@ -52,9 +52,19 @@ pub fn code_of_file(proof: &NotForked, path: &Path) -> Option<CodeIdentity> {
     if proof.holds() { system::code_of_file(path) } else { None }
 }
 
+/// Whether a file, or a bundle with all that is in it, is the code of one of `ids`, signed as we are. For what is about to
+/// be installed or started. Linux has no signatures: there it is a program of this user's ([`crate::kernel::image_allowed`]).
+pub fn check_file(proof: &NotForked, path: &Path, ids: &[&str]) -> Decision {
+    if proof.holds() { system::check_file(path, ids) } else { Decision::NoCode }
+}
+
 #[cfg(target_os = "linux")]
 mod system {
+    use std::path::Path;
+
     pub use super::super::kernel::code_of_file;
+    use crate::kernel::{code_of_self, image_allowed};
+
     use super::{AuditToken, CodeCheck, Decision, OwnSignature};
 
     /// There is no such framework, so nothing that a forked process couldn't use.
@@ -66,6 +76,9 @@ mod system {
     }
     pub fn check_peer(_tok: &AuditToken, _ids: &[&str]) -> (Decision, CodeCheck) {
         (Decision::Allow, CodeCheck::default())
+    }
+    pub fn check_file(path: &Path, _ids: &[&str]) -> Decision {
+        image_allowed(code_of_self().as_ref(), code_of_file(path).as_ref())
     }
 }
 
@@ -85,5 +98,8 @@ mod system {
     }
     pub fn code_of_file(_path: &Path) -> Option<CodeIdentity> {
         None
+    }
+    pub fn check_file(_path: &Path, _ids: &[&str]) -> Decision {
+        Decision::NoCode
     }
 }

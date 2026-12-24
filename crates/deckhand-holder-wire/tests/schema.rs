@@ -229,5 +229,5 @@ fn state() -> String {
             errors: vec![],
         }],
     };
-    hex(&state.write(&[Owner::Listener, Owner::Input(key), Owner::Output(key), Owner::Errors(key)]).unwrap())
+    hex(&state.write(&[Owner::Listener, Owner::HolderLock, Owner::Input(key), Owner::Output(key), Owner::Errors(key)]).unwrap())
 }

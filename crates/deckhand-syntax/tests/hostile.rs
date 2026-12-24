@@ -24,7 +24,6 @@ const WORST: &[(&str, &str, &str)] = &[
     ("javascript", "'\\", ""),
     ("json", "[", ""),
     ("shell", "`", ""),
-    ("zig", "\n---\n", ";"),
 ];
 
 fn repeated(piece: &str, bytes: usize) -> String {

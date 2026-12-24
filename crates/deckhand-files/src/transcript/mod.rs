@@ -1,0 +1,140 @@
+//! What the agents write down of a chat: Claude Code, Codex, Copilot and Pi, each a JSON object on a line.
+//!
+//! [`Lines`] reads the lines, and a module per agent says what one means. All of it is another program's: a line
+//! that is too long, broken or of an unknown kind is passed over, never an error of the file.
+
+pub mod claude;
+pub mod codex;
+pub mod copilot;
+mod lines;
+pub mod pi;
+
+pub use lines::{Limits, Line, Lines, LinesError, Place};
+
+use serde_json::{Map, Value};
+
+pub type Object = Map<String, Value>;
+
+/// The object on a line. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text
+/// within an emoji writes half of it down.
+pub fn parse(line: &[u8]) -> Option<Object> {
+    let object = serde_json::from_slice(line).or_else(|_| serde_json::from_str(&with_whole_characters(&String::from_utf8_lossy(line))));
+    match object {
+        Ok(Value::Object(object)) => Some(object),
+        _ => None,
+    }
+}
+
+/// `json` with `\ufffd` for each half of a character pair that stands alone.
+fn with_whole_characters(json: &str) -> String {
+    let half = |at: usize| {
+        let digits = json.get(at..at + 6)?.strip_prefix("\\u")?;
+        u16::from_str_radix(digits, 16).ok().filter(|code| (0xd800..0xe000).contains(code))
+    };
+    let mut out = String::with_capacity(json.len());
+    let mut at = 0;
+    while let Some(next) = json[at..].find('\\') {
+        out.push_str(&json[at..at + next]);
+        at += next;
+        let end = match half(at) {
+            Some(..0xdc00) if half(at + 6).is_some_and(|second| second >= 0xdc00) => at + 12,
+            Some(_) => {
+                out.push_str("\\ufffd");
+                at += 6;
+                continue;
+            }
+            None => at + 1 + json[at + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+        out.push_str(&json[at..end]);
+        at = end;
+    }
+    out + &json[at..]
+}
+
+fn text<'a>(object: &'a Object, key: &str) -> Option<&'a str> {
+    object.get(key)?.as_str()
+}
+
+/// A text, or `None` if it is empty.
+fn filled<'a>(object: &'a Object, key: &str) -> Option<&'a str> {
+    text(object, key).filter(|text| !text.is_empty())
+}
+
+fn object<'a>(of: &'a Object, key: &str) -> Option<&'a Object> {
+    of.get(key)?.as_object()
+}
+
+fn is_set(object: &Object, key: &str) -> bool {
+    object.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// A count: one that is negative, absurd or no number is 0.
+fn count(object: &Object, key: &str) -> u64 {
+    object.get(key).and_then(as_count).unwrap_or(0)
+}
+
+fn as_count(value: &Value) -> Option<u64> {
+    let number = value.as_f64()?;
+    Some(value.as_u64().filter(|n| *n <= i64::MAX as u64).unwrap_or(if (0.0..1e15).contains(&number) { number as u64 } else { 0 }))
+}
+
+/// A sum of money. What is negative or no number is 0.
+fn cost(object: &Object, key: &str) -> f64 {
+    object.get(key).and_then(Value::as_f64).unwrap_or(0.0).max(0.0)
+}
+
+/// The objects in a list.
+fn objects(value: Option<&Value>) -> impl Iterator<Item = &Object> {
+    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object)
+}
+
+/// The texts of a content: the text itself, or those of its parts of one of the `kinds` (of any, if there are none).
+fn texts<'a>(content: Option<&'a Value>, kinds: &'static [&'static str]) -> impl Iterator<Item = &'a str> {
+    let is_wanted = move |part: &&Object| kinds.is_empty() || text(part, "type").is_some_and(|kind| kinds.contains(&kind));
+    content.and_then(Value::as_str).into_iter().chain(objects(content).filter(is_wanted).filter_map(|part| text(part, "text")))
+}
+
+/// Texts that aren't empty, each from a new line.
+fn joined<'a>(texts: impl Iterator<Item = &'a str>) -> String {
+    texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// What a program gave back: its text, or its parts of text, an empty one between two others as an empty line.
+fn output(content: Option<&Value>) -> String {
+    let mut out = String::new();
+    for text in texts(content, &[]) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(text);
+    }
+    out
+}
+
+/// A program that an agent started.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Call<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub arguments: Option<&'a Value>,
+}
+
+/// What a program that an agent started gave back.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Outcome<'a> {
+    pub id: &'a str,
+    /// Whether it went wrong, if the agent wrote that down.
+    pub is_error: Option<bool>,
+    pub text: String,
+}
+
+/// The tokens and the cost of an answer, or of all so far.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// In US dollars, 0 if it isn't said.
+    pub cost: f64,
+}

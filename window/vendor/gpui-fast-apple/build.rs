@@ -92,7 +92,7 @@ mod apple_build {
 
         let mut builder = cbindgen::Builder::new();
 
-        let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let crate_dir = PathBuf::from("."); // DECKHAND: not CARGO_MANIFEST_DIR, for the same reason
 
         // Source files from gpui that define types used in shaders
         let gpui_src_paths = [
@@ -132,6 +132,12 @@ mod apple_build {
         println!("cargo::rerun-if-env-changed=DEP_GPUI_ROOT");
         let root = env::var_os("DEP_GPUI_ROOT")
             .expect("gpui's build script passes its source directory as `root` metadata");
+        // DECKHAND: by its place beside this crate where it is that one. A path of the checkout in
+        // `rerun-if-changed` makes the compiled crate useless to another checkout (scripts/window_cargo.py).
+        let beside = Path::new("../gpui-fast");
+        if beside.canonicalize().is_ok_and(|beside| Path::new(&root).canonicalize().is_ok_and(|root| root == beside)) {
+            return beside.to_path_buf();
+        }
         PathBuf::from(root)
     }
 

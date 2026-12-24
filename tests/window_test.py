@@ -36,7 +36,7 @@ class Window(unittest.TestCase):
             cargo = Path(fake, "cargo")
             cargo.write_text(CARGO)
             cargo.chmod(0o755)
-            env = {**os.environ, "CARGO": str(cargo), "FAKE": fake}
+            env = {**os.environ, "CARGO": str(cargo), "FAKE": fake, "DECKHAND_BUILD_CACHE": "0"}
             return subprocess.run([sys.executable, "-B", window.__file__, "deckhand-kit"], env=env, capture_output=True, text=True, timeout=60)
 
     def artifact(self, name, path, test=True):
@@ -76,6 +76,8 @@ class Window(unittest.TestCase):
         self.assertEqual(self.lanes("docs/TESTING.md")["window"], "false")
         for both in ["window/Cargo.lock", "window/crates/tests/program.rs", "window/crates/deckhand-shell/vendor/a.rs", ".github/workflows/ci.yml", "window/crates/deckhand-new/src/lib.rs"]:
             self.assertEqual(self.lanes("window/src/app.rs", both)["crates"], "true", both)
+        for alone in window.BUILD:
+            self.assertEqual(self.lanes(alone)["crates"], "true", f"{alone} builds or runs the tests: ci-lanes.sh")
         # and no crate of it needs one of the first part, or reads a file that would leave it out
         top, read = window.WINDOW.parent, set()
         for name in window.crates("2/2"):
@@ -110,7 +112,7 @@ class Window(unittest.TestCase):
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        for said in [f"in {KIT}", "deckhand-kit two: ok", "doc tests of test --locked --no-fail-fast --doc -p deckhand-kit"]:
+        for said in [f"in {KIT}", "deckhand-kit two: ok", f"doc tests of test --manifest-path {window.WINDOW}/Cargo.toml --locked --no-fail-fast --doc -p deckhand -p deckhand-kit"]:
             self.assertIn(said, done.stdout)
         self.assertNotIn("a program", done.stdout)
 

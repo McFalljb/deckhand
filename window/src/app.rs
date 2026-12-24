@@ -4817,9 +4817,10 @@ mod link_tests {
         open_app_with(launch, None, (300.0, 200.0))
     }
 
-    /// `user`: the user's own UI files.
+    /// Without the app's own panels, whose scripts are most of what opening a window takes: a test that needs
+    /// them opens it with [`open_app_from`] or [`Desk::with_panels`]. `user`: the user's own UI files.
     fn open_app_with(launch: Launch, user: Option<&Path>, size: (f32, f32)) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
-        open_app_from(&host::defaults_dir().0, launch, user, size)
+        open_app_from(defaults_with(|_| false).path(), launch, user, size)
     }
 
     /// `defaults`: the window's own UI files.
@@ -4836,6 +4837,9 @@ mod link_tests {
         let (handle, view) = ready(opening).unwrap();
         (cx, handle, view.upgrade().unwrap())
     }
+
+    /// What a pane draws: the terminal of the active tab.
+    const TERMINAL: &str = "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))";
 
     /// Both ends of the app's link.
     struct AppLink {
@@ -4894,7 +4898,7 @@ mod link_tests {
 
     impl Desk {
         fn new(tabs: Value) -> Self {
-            Self::made(tabs, "{}", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))")
+            Self::made(tabs, "{}", TERMINAL)
         }
 
         /// The pane of its tabs draws `body`.
@@ -4904,23 +4908,32 @@ mod link_tests {
 
         /// The user's `keys.json` is `keys`.
         fn with_keys(tabs: Value, keys: &str) -> Self {
-            Self::made(tabs, keys, "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))")
+            Self::made(tabs, keys, TERMINAL)
         }
 
         fn made(tabs: Value, keys: &str, body: &str) -> Self {
+            Self::open(tabs, defaults_with(|_| false).path(), Self::fixture(keys, body), WINDOW_MIN)
+        }
+
+        /// The app's own panels are there too, around a pane as [`Self::new`]'s.
+        fn with_panels(tabs: Value, keys: &str) -> Self {
+            Self::open(tabs, &host::defaults_dir().0, Self::fixture(keys, TERMINAL), WINDOW_MIN)
+        }
+
+        fn fixture(keys: &str, body: &str) -> tempfile::TempDir {
             let user = tempfile::tempdir().unwrap();
             std::fs::write(user.path().join("keys.json"), keys).unwrap();
             super::tests::fixture_panel(user.path(), "panes", "work", body);
-            Self::open(tabs, user, WINDOW_MIN)
+            user
         }
 
         /// With the app's own panels.
         fn whole(tabs: Value) -> Self {
-            Self::open(tabs, tempfile::tempdir().unwrap(), (1200.0, 800.0))
+            Self::open(tabs, &host::defaults_dir().0, tempfile::tempdir().unwrap(), (1200.0, 800.0))
         }
 
-        fn open(tabs: Value, user: tempfile::TempDir, size: (f32, f32)) -> Self {
-            let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), size);
+        fn open(tabs: Value, defaults: &Path, user: tempfile::TempDir, size: (f32, f32)) -> Self {
+            let (mut cx, handle, view) = open_app_from(defaults, Launch::None, Some(user.path()), size);
             let (surfaces, dir) = with_surfaces(&mut cx, handle, &view);
             cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
             cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
@@ -5277,7 +5290,7 @@ mod link_tests {
     // Nothing is left, hidden or marked read before the user let go of what is typed.
     #[test]
     fn a_clicked_notification_loses_nothing_that_is_typed() {
-        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let (mut cx, handle, view) = open_app_from(&host::defaults_dir().0, Launch::None, None, WINDOW_MIN);
         let link = AppLink::connect(&mut cx, &view);
         hear(&mut cx, &view, &[&asking(json!({})), &talking("", "")]);
         let ui = |cx: &HeadlessAppContext, field: &str| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"][field].clone());
@@ -5430,7 +5443,7 @@ mod link_tests {
     #[test]
     fn a_notification_is_about_the_conversation_that_raised_it() {
         for (session, tab, was, other) in [(3, 7, talking("p", ""), talking("q", "")), (4, 9, talking("", "p"), talking("", "q"))] {
-            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let (mut cx, handle, view) = open_app_from(&host::defaults_dir().0, Launch::None, None, WINDOW_MIN);
             let (_surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
             let link = AppLink::connect(&mut cx, &view);
             let item = json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open" });
@@ -5524,7 +5537,7 @@ mod link_tests {
     #[test]
     fn the_editors_menu_items_work_wherever_the_keyboard_is() {
         for kind in ["editor_tab", "markdown_tab"] {
-            let mut desk = Desk::new(json!([[7, kind, {"path": if kind == "editor_tab" { FILE } else { "/p/a.md" }}]]));
+            let mut desk = Desk::with_panels(json!([[7, kind, {"path": if kind == "editor_tab" { FILE } else { "/p/a.md" }}]]), "{}");
             let all: Vec<&str> = deckhand_kit::code::COMMANDS.iter().map(|row| row.id).filter(|id| deckhand_kit::action(id).is_some()).collect();
             assert_eq!(desk.enabled(&all), vec![true; all.len()], "{kind}");
             // find looks in what is on screen: a preview stays one
@@ -5822,7 +5835,7 @@ mod link_tests {
     #[test]
     fn ctrl_tab_has_no_part_in_what_the_user_does_not_see() {
         let (one, two, three) = (json!([7, "shell_tab", {}]), json!([8, "shell_tab", {}]), json!([9, "shell_tab", {}]));
-        let mut desk = Desk::new(json!([one]));
+        let mut desk = Desk::with_panels(json!([one]), "{}");
         assert_eq!((desk.enabled(&["recent_tab"]), desk.press("ctrl-tab"), desk.hold("")), (vec![false], vec![], vec![]), "it is alone");
         desk.tabs(json!([two, one]));
         // the window is not in front: a tab the core brings there was not looked at
@@ -5894,7 +5907,7 @@ mod link_tests {
 
     #[test]
     fn no_way_to_the_last_tab_leads_behind_a_dialog() {
-        let mut desk = Desk::with_keys(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]), r#"{"recent_tab": "f6"}"#);
+        let mut desk = Desk::with_panels(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]), r#"{"recent_tab": "f6"}"#);
         let go = [json!({"type": "focus_tab", "tab_id": 8})];
         assert_eq!(desk.press("f6"), go);
         desk.run("edit_ui");
@@ -6024,11 +6037,13 @@ mod link_tests {
         let theirs = std::fs::File::open(dir.path()).unwrap();
         theirs.lock().unwrap();
         let free = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (enough, waits) = mpsc::channel::<()>();
         let let_go = std::thread::spawn({
             let free = free.clone();
             move || {
-                std::thread::sleep(Duration::from_secs(3));
-                free.store(true, std::sync::atomic::Ordering::SeqCst);
+                if waits.recv_timeout(Duration::from_secs(3)).is_err() {
+                    free.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 drop(theirs);
             }
         });
@@ -6038,6 +6053,7 @@ mod link_tests {
         assert!(!free.load(std::sync::atomic::Ordering::SeqCst), "it waited for the lock");
         assert!(answer.take().unwrap().unwrap_err().contains("Try again"));
         assert_eq!((desk.ui("editor")["autosave"].clone(), file.exists()), (json!("off"), false));
+        enough.send(()).unwrap();
         let_go.join().unwrap();
         // two presses at once are both written
         let asked = [json!({"tab_size": 2}), json!({"wrap_code": true})].map(|settings| desk.ask_editor(settings));
@@ -6141,7 +6157,7 @@ mod link_tests {
 
     #[test]
     fn menu_items_that_once_did_nothing_do_something() {
-        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let mut desk = Desk::with_panels(json!([[7, "shell_tab", {}]]), "{}");
         for (keys, command) in [("cmd-/", json!({"type": "set_focus", "widget": "shortcuts"})), ("alt-shift-cmd-f", json!({"type": "set_focus", "widget": "sidebar_filter"}))] {
             assert_eq!(desk.press(keys), [command], "{keys}");
         }
@@ -6645,7 +6661,7 @@ mod link_tests {
 
     #[test]
     fn window_facts_follow_the_window() {
-        let (mut cx, handle, view) = open_app(Launch::None);
+        let (mut cx, handle, view) = open_app_from(&host::defaults_dir().0, Launch::None, None, (300.0, 200.0));
         let link = AppLink::connect(&mut cx, &view);
         let facts = |sent: Vec<Value>| -> Vec<WindowFacts> { sent.into_iter().filter(|m| m["type"] == "window.facts").map(|m| serde_json::from_value(m["facts"].clone()).unwrap()).collect() };
         let seen = |f: &WindowFacts| (f.active, f.dpi, f.scale, f.centre[2]);
@@ -6702,7 +6718,7 @@ mod link_tests {
         let user = tempfile::tempdir().unwrap();
         let half = |tab: u64| format!("div().flex_1().h_full().child(deckhand.Surface.new('t{tab}', {{ kind: 'terminal', tab: {tab} }}))");
         super::tests::fixture_panel(user.path(), "panes", "work", &format!("div().size_full().flex().child({}).child({})", half(7), half(8)));
-        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), (1200.0, 600.0));
+        let (mut cx, handle, view) = open_app_from(&host::defaults_dir().0, Launch::None, Some(user.path()), (1200.0, 600.0));
         let (_surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let link = AppLink::connect(&mut cx, &view);
         let state = |second: u64| {
@@ -6731,7 +6747,7 @@ mod link_tests {
     fn the_active_tab_is_on_screen() {
         let user = tempfile::tempdir().unwrap();
         super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
-        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (mut cx, handle, view) = open_app_from(&host::defaults_dir().0, Launch::None, Some(user.path()), WINDOW_MIN);
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let link = AppLink::connect(&mut cx, &view);
         let types = |sent: &[Value]| sent.iter().map(|m| m["type"].as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -7372,7 +7388,7 @@ mod link_tests {
     #[test]
     fn a_scripts_action_sends_nothing_a_script_may_not() {
         use deckhand_shell::{HostApi as _, Origin as Of};
-        let (mut cx, _, view) = open_app(Launch::None);
+        let (mut cx, _, view) = open_app_from(&host::defaults_dir().0, Launch::None, None, (300.0, 200.0));
         let link = AppLink::connect(&mut cx, &view);
         let views = json!({ "status": { "current_session": 1, "active_tab": 11 }, "tabs": { "items": [{ "id": 11, "session": 1, "kind": "browser" }] } });
         hear(&mut cx, &view, &[&json!({ "type": "view.full", "rev": 1, "views": views }).to_string()]);
@@ -7628,7 +7644,7 @@ mod link_tests {
         let user = tempfile::tempdir().unwrap();
         let init = "this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');";
         super::tests::fixture_view(user.path(), "aside", "inspector", init, "div().size_full().child(ui.Select.new(this.pick).w_full())");
-        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (mut cx, handle, view) = open_app_from(&host::defaults_dir().0, Launch::None, Some(user.path()), WINDOW_MIN);
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
         // one draw, and nothing more happens
@@ -7646,17 +7662,17 @@ mod link_tests {
         assert!(!inspector(&mut cx, 5, false));
     }
 
-    /// The shipped UI files without one panel.
-    fn defaults_without(panel: &str) -> tempfile::TempDir {
+    /// The window's own UI files, with those of its panels only that `has` names.
+    fn defaults_with(has: impl Fn(&str) -> bool) -> tempfile::TempDir {
         let (shipped, dir) = (host::defaults_dir().0, tempfile::tempdir().unwrap());
-        let link = |from: PathBuf, to: PathBuf, but: &str| {
-            for entry in std::fs::read_dir(from).unwrap().map(|entry| entry.unwrap()).filter(|entry| entry.file_name() != but) {
+        let link = |from: PathBuf, to: PathBuf, has: &dyn Fn(&str) -> bool| {
+            for entry in std::fs::read_dir(from).unwrap().map(|entry| entry.unwrap()).filter(|entry| entry.file_name().to_str().is_some_and(has)) {
                 std::os::unix::fs::symlink(entry.path(), to.join(entry.file_name())).unwrap();
             }
         };
-        link(shipped.clone(), dir.path().into(), "panels");
+        link(shipped.clone(), dir.path().into(), &|name| name != "panels");
         std::fs::create_dir(dir.path().join("panels")).unwrap();
-        link(shipped.join("panels"), dir.path().join("panels"), panel);
+        link(shipped.join("panels"), dir.path().join("panels"), &has);
         dir
     }
 
@@ -7740,7 +7756,7 @@ mod link_tests {
     /// The palette's key puts it away again, and the core's focus with it.
     #[test]
     fn the_palettes_key_opens_and_closes_it() {
-        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let mut desk = Desk::with_panels(json!([[7, "shell_tab", {}]]), "{}");
         let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
         for _ in 0..2 {
             assert_eq!(desk.press("cmd-k"), [focus("palette")]);
@@ -7761,7 +7777,7 @@ mod link_tests {
     /// So does the key of Settings: `again: back to the session` in the guide.
     #[test]
     fn the_key_of_settings_opens_and_closes_it() {
-        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let mut desk = Desk::with_panels(json!([[7, "shell_tab", {}]]), "{}");
         let focus = |widget: &str| json!({"type": "set_focus", "widget": widget});
         let press = |desk: &mut Desk| {
             let mut asked = desk.press("cmd-,");
@@ -8004,7 +8020,7 @@ mod link_tests {
 
     #[test]
     fn the_gallery_covers_the_pages_only_where_the_layout_has_it() {
-        let (user, defaults) = (tempfile::tempdir().unwrap(), defaults_without("kit_gallery"));
+        let (user, defaults) = (tempfile::tempdir().unwrap(), defaults_with(|name| name != "kit_gallery"));
         let (mut cx, handle, view) = open_app_from(defaults.path(), Launch::None, Some(user.path()), WINDOW_MIN);
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
@@ -8375,7 +8391,7 @@ mod link_tests {
     // The panel is the bundled one: what the core asks of the form is done, and the core knows it is there.
     #[test]
     fn the_cores_job_sheet_is_the_panels_form() {
-        let (mut cx, handle, view) = open_app(Launch::None);
+        let (mut cx, handle, view) = open_app_from(&host::defaults_dir().0, Launch::None, None, (300.0, 200.0));
         let link = AppLink::connect(&mut cx, &view);
         let projects = json!([{"id": 1, "machine": 0, "cwd": "/w/desk", "name": "Desk"}, {"id": 2, "machine": 0, "cwd": "/x/twin"}, {"id": 3, "machine": 0, "cwd": "/y/twin"}, {"id": 4, "machine": 2, "cwd": "/z/far"}]);
         let views =
@@ -8610,7 +8626,7 @@ mod link_tests {
     // A field's menu is macOS's own: it would stand on the user's screen until they end it, and the scene with it.
     #[test]
     fn a_script_opens_no_menu_of_the_systems() {
-        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let mut desk = Desk::with_panels(json!([[7, "shell_tab", {}]]), "{}");
         hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev + 1, "views": {"navigation": {"left_tab": "sessions", "focus_widget": "palette"}}}).to_string()]);
         desk.settle();
         for (step, status) in [("clicknode overlay-0/input-state", 0), ("rclicknode overlay-0/input-state", 1)] {

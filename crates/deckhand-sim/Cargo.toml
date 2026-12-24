@@ -11,11 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-deckhand-core.workspace = true
+base64.workspace = true
+deckhand-core = { workspace = true, features = ["sim"] }
 deckhand-holder-wire.workspace = true
 deckhand-holder.workspace = true
 deckhand-protocol.workspace = true
 itf.workspace = true
 proptest-state-machine.workspace = true
 proptest.workspace = true
+serde.workspace = true
 serde_json.workspace = true

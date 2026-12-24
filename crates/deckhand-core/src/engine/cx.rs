@@ -139,10 +139,11 @@ pub(super) struct Turn {
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
     /// After the answer.
-    pub streams: Vec<(LinkId, Channel, Arc<[u8]>)>,
-    pub dropped: Vec<LinkId>,
+    pub streams: Vec<(Option<LinkId>, Channel, Arc<[u8]>)>,
+    /// Which links end, and why.
+    pub ended: Vec<(LinkId, Refusal)>,
     /// Tokens whose programs have ended, as the gate has found.
-    pub ended: Vec<Sha256>,
+    pub dead: Vec<Sha256>,
     /// Why the engine itself couldn't do something for it: `Life::because`.
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.
@@ -154,7 +155,7 @@ impl Turn {
     }
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
-            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.dropped.is_empty())
+            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves.
     pub fn effect(&self) -> Effect {
@@ -196,7 +197,7 @@ impl Cx<'_> {
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "sim"))]
     pub(crate) fn command_text(&self) -> String {
         match self.asked.map(|asked| &*asked.command) {
             Some(deckhand_protocol::command::Command::TerminalSendText(it)) => it.text.as_str().into(),
@@ -257,10 +258,11 @@ impl Cx<'_> {
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         self.turn.messages.push((link, message));
     }
-    /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel of
-    /// their own.
-    pub fn stream(&mut self, to: LinkId, bytes: Arc<[u8]>) -> Streamed {
-        let channel = self.new_channel();
+    /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
+    /// link has used. `to`: `link()`, for a reply. If nobody is there, they hear of it without the bytes, and an answer that
+    /// names some is kept for nobody who asks once more: nothing would follow it.
+    pub fn stream(&mut self, to: Option<LinkId>, bytes: Arc<[u8]>) -> Streamed {
+        let channel = next_channel(self.last_channel);
         let streamed = Streamed::new(channel, &bytes);
         self.turn.streams.push((to, channel, bytes));
         streamed
@@ -317,14 +319,16 @@ impl Cx<'_> {
     pub fn holder_has_room(&self) -> bool {
         self.io.has_room()
     }
-    /// Ends a link: whoever is there may nothing any more, whatever they have sent already.
-    pub(super) fn drop_link(&mut self, link: LinkId) {
-        let Some(it) = self.model.engine.links.change(&link) else { return };
+    /// Ends a link: whoever is there may nothing any more, whatever they have sent already. They are told why, and by its code
+    /// they know what to do.
+    pub fn end_link(&mut self, link: LinkId, why: Refusal) {
+        let Some(it) = self.model.engine.links.change(&link).filter(|link| !link.has_ended()) else { return };
+        it.until = None;
         if it.caller.is_some() {
             (it.caller, it.events) = (None, None);
             self.tell(links::News::Went(link));
         }
-        self.turn.dropped.push(link);
+        self.turn.ended.push((link, why));
     }
 
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.

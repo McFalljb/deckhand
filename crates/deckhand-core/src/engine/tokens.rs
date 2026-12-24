@@ -113,7 +113,8 @@ pub(super) fn look_after(cx: &mut Cx<'_>, secret: &Secret) {
 }
 fn end_links(cx: &mut Cx<'_>, gone: &[Sha256]) {
     let links: Vec<_> = cx.model.engine.links.iter().filter(|(_, link)| link.token.is_some_and(|token| gone.contains(&token))).map(|(id, _)| *id).collect();
-    links.into_iter().for_each(|link| cx.drop_link(link));
+    let why = Refusal::new(ErrorCode::UnknownToken, "Whoever this token was for may do nothing any more.");
+    links.into_iter().for_each(|link| cx.end_link(link, why.clone()));
 }
 /// After a start: whoever ended while no core was there has none any more. One that was never bound stays, for its
 /// program may just have been started: whoever started it finds out.

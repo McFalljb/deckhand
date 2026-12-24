@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use deckhand_protocol::{
     agent::Confinement,
     caller::Caller,
-    command::Command,
+    command::{Command, CommandName},
     error::ErrorCode,
     id::AgentId,
     message::{ClientMessage, CoreMessage, Final, Finally, Request, ResultMessage, Said},
     policy::{Act, Bounds, Capability, Control, Decision, PolicyAct, PolicyCapability, PolicyControl, PolicyFollow, PolicyPreset, PolicyReach, PolicyScript, Preset, Reach, SettingRef, Starting},
     text::Line,
+    version::OrNew,
     view::ViewName,
     which::{Everything, OneRole, OrAll},
 };
@@ -244,7 +245,7 @@ fn what_a_refusal_names_lifts_it() {
 }
 
 /// An agent whose starter doesn't get to it any more may nothing, and neither may those that it started. It still hears why, and
-/// what would help: whoever does that has it go on.
+/// what would help: whoever does that has it go on. Until then its hello says that there is nothing it can do.
 #[test]
 fn whoever_lost_their_place_hears_what_gives_it_back() {
     let reach = |reach| PolicyChange::Reach(PolicyReach { role: TAB, reach });
@@ -276,6 +277,8 @@ fn whoever_lost_their_place_hears_what_gives_it_back() {
         for (n, changes) in steps.into_iter().enumerate() {
             assert_eq!([2, 3].map(|n| rights(&desk, n)), [None, None]);
             for client in &mut clients {
+                desk.comes_back(client);
+                assert_eq!(client.welcome.commands, []);
                 desk.runs(client, "set a 2");
                 let refusal = refused(&mut desk, client);
                 let lift = refusal.lift().unwrap_or_else(|| panic!("{refusal:?}"));
@@ -288,6 +291,8 @@ fn whoever_lost_their_place_hears_what_gives_it_back() {
             desk.hears(&mut window);
         }
         for client in &mut clients {
+            desk.comes_back(client);
+            assert!(client.welcome.commands.contains(&OrNew::Known(CommandName::TerminalSendText)), "{unread:?}");
             desk.runs(client, "set a 2");
             assert_eq!(desk.answer(client), Done, "{unread:?}");
         }
@@ -855,7 +860,7 @@ fn a_change_holds_from_the_next_turn_on() {
 #[test]
 fn who_sees_what_the_user_chose() {
     let mut desk = Desk::new();
-    let (mut window, mut browser, mut machine, mut client) = (desk.window(), desk.browser(), desk.machine(), desk.agent(1, Level::Balanced));
+    let (mut window, mut browser, mut machine, mut client) = (desk.window(), desk.browser(), desk.pairs(a_machine()).unwrap(), desk.agent(1, Level::Balanced));
     desk.does(|cx| may(cx, 1, Level::Balanced, Some(Reach::AllLocal)));
     [&mut window, &mut browser, &mut machine, &mut client].into_iter().for_each(|it| desk.watch(it, &[ViewName::Settings]));
     for other in [&mut browser, &mut machine, &mut client] {

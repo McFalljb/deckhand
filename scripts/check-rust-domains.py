@@ -64,7 +64,9 @@ class Source:
         path = file.relative_to(CORE).with_suffix("").parts
         self.module = path[:-1] if path[-1] in ("mod", "lib") else path
         self.home = path[0]  # a domain, or another folder or file beside them
-        code = NOT_CODE.sub(lambda it: blank(it[0]), file.read_text(encoding="utf-8"))
+        # (`sim` is the tests' own world for another crate's tests. No program that is released has it: src/lib.rs)
+        text = file.read_text(encoding="utf-8").replace('any(test, feature = "sim")', "test")
+        code = NOT_CODE.sub(lambda it: blank(it[0]), text)
         self.test_modules = {(*self.module, name) for name in re.findall(rf"#\[cfg\(test\)\]\s*(?:{PUB})?mod\s+(\w+)\s*;", code)}
         self.code = without_tests(code)
         self.names = {}  # what this file calls something, and its path

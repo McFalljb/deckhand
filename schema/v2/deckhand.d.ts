@@ -674,10 +674,10 @@ declare module "deckhand" {
   export type RecipeRow = { recipe: RecipeId, name: Line, resources: Array<DockResource>, description?: Line, tools?: Array<ToolChoice>, };
   export type Recovery = "kept" | "sensitive" | "too_large" | "read_only" | "no_room";
   /**
-   * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift
-   * can't be made without naming it, and no other can name one. Whoever reads one always gets the code and the
-   * sentence: a setting or a detail of a later build is left out. It is never large: a longer sentence or detail
-   * is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
+   * A refusal: the code, a sentence, and the setting that would lift it. A code that a setting can lift can't be made without
+   * naming it, and no other can name one. Only somebody who may not hear more is told such a code by itself (`only_code`).
+   * Whoever reads one always gets the code and the sentence: a setting or a detail of a later build is left out. It is never
+   * large: a longer sentence or detail is cut (`limits::REFUSAL_BYTES_MAX`), whoever makes it and whoever sent it.
    */
   export type Refusal = { code: ErrorCode, message: string, lift?: Lift, detail?: Detail, };
   /**

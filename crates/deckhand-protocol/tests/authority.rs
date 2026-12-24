@@ -1029,11 +1029,12 @@ fn what_atlas_chooses_of_a_harness_and_what_the_user_is_always_asked() {
     }
 }
 
-/// Every plugin has a store and tells what went wrong in it, whatever it was approved for (§3.10 C).
+/// Every plugin has a store and tells what went wrong in it, whatever it was approved for (§3.10 C). And each may ask what
+/// became of its requests, and take them and their questions back.
 #[test]
 fn a_plugin_has_its_own_without_a_capability() {
     let own: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).plugins == Plugins::Itself).collect();
-    assert_eq!(own, [RequestCancel, RequestOutcome, PluginReportError, PluginStore]);
+    assert_eq!(own, [ConfirmCancel, RequestCancel, RequestOutcome, PluginReportError, PluginStore]);
     for command in own {
         assert_eq!(decide(Asker::Plugin(&[]), command, &Target::ITSELF), Verdict::Allow, "{command}");
     }

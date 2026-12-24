@@ -45,12 +45,13 @@ pub struct Outbox {
     /// Of the views, and of all else.
     bytes: (usize, usize),
     asked: bool,
+    ended: bool,
 }
 
 impl Outbox {
     pub fn send(&mut self, what: Sending) -> Sent {
         // (one more than fills it still goes, or a large picture or view would never fit)
-        if self.bytes.1 >= OUTBOX_BYTES_MAX {
+        if self.ended || self.bytes.1 >= OUTBOX_BYTES_MAX {
             return Sent::No;
         }
         self.bytes.1 += what.bytes();
@@ -71,6 +72,9 @@ impl Outbox {
         self.send(Sending::Message(message))
     }
     pub fn view(&mut self, message: Vec<u8>, beside: Option<Sending>) -> Sent {
+        if self.ended {
+            return Sent::No;
+        }
         let bytes = view_bytes(&message, &beside);
         if let Some(place) = self.waits.iter().position(|waits| matches!(waits, Waits::Place)) {
             self.asked = false;
@@ -89,9 +93,19 @@ impl Outbox {
         self.waits.push_back(Waits::View(message, beside));
         Sent::Yes
     }
-    /// The link ends once this is sent. No view comes any more, so nothing waits for one.
-    pub fn ends(&mut self) {
+    /// No view comes any more, so nothing waits for one.
+    pub fn no_views(&mut self) {
         self.waits.retain(|waits| !matches!(waits, Waits::Place));
+        self.asked = false;
+    }
+    /// The link ends once this is sent. Only the first counts: whatever comes after it isn't sent.
+    pub fn ends(&mut self, last: Vec<u8>) {
+        if !self.ended {
+            self.no_views();
+            self.bytes.1 += last.len();
+            self.waits.push_back(Waits::Other(Sending::Message(last)));
+            self.ended = true;
+        }
     }
     /// What it gives out is on its way: nothing takes its place any more.
     pub fn take(&mut self) -> Next {
@@ -172,5 +186,33 @@ pub(super) mod tests {
         assert_eq!(outbox.send(message(b"x")), Sent::No, "and then nothing more");
         assert_eq!(all(&mut outbox).len(), 3);
         assert_eq!((outbox.send(message(b"x")), outbox.view(vec![1], None)), (Sent::Yes, Sent::Yes));
+    }
+
+    /// However full it is, and whatever still comes.
+    #[test]
+    fn a_link_that_ends_says_why_and_nothing_after() {
+        for is_full in [false, true] {
+            let mut outbox = Outbox::default();
+            while outbox.view(vec![1; OUTBOX_VIEW_BYTES_MAX / 2], None) == Sent::Yes {}
+            while is_full && outbox.send(Sending::Message(vec![1; OUTBOX_BYTES_MAX / 4])) == Sent::Yes {}
+            outbox.ends(b"why".into());
+            assert_eq!((outbox.send(message(b"x")), outbox.view(vec![1], None), outbox.call(b"x".into())), (Sent::No, Sent::No, Sent::No));
+            outbox.ends(b"another".into());
+            let all = all(&mut outbox);
+            assert_eq!((all.last(), all.contains(&Next::AskForView), outbox.bytes), (Some(&Next::Send(message(b"why"))), false, (0, 0)));
+        }
+    }
+
+    /// It is asked for the next ones as if there had been none.
+    #[test]
+    fn whoever_wants_no_views_waits_for_none() {
+        let mut outbox = Outbox::default();
+        let large = || vec![1; OUTBOX_VIEW_BYTES_MAX];
+        for _ in 0..2 {
+            assert_eq!((outbox.view(large(), None), outbox.view(large(), None)), (Sent::Yes, Sent::No));
+            assert_eq!(outbox.take(), Next::AskForView);
+            outbox.no_views();
+            assert_eq!(outbox.take(), Next::Nothing);
+        }
     }
 }

@@ -73,7 +73,7 @@ impl<'a> Cx<'a> {
         // (whoever only hung up has theirs still)
         let is_good = asked.token.is_none_or(|token| self.model.engine.tokens.get(&token).is_some_and(|it| it.good.is_now(&*self.io, None)));
         if !is_good {
-            self.turn.ended.extend(asked.token);
+            self.turn.dead.extend(asked.token);
             return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
         }
         let whose = Whose::of(&asked.command, self.handlers)?;

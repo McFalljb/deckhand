@@ -371,6 +371,10 @@ impl Target {
     pub const fn new(at: Reach, is: Is) -> Self {
         Self { at, harmless: false, off: None, is }
     }
+    /// What a caller may do the most with: if they may not do the command about this, then about nothing.
+    pub const fn easiest(command: CommandName) -> Self {
+        Self { harmless: true, ..Self::new(Reach::OwnSession, Is::easiest(row(command).about)) }
+    }
 }
 
 /// What `decide` says.
@@ -432,8 +436,7 @@ impl Stranded {
 /// of goes by this:** the commands in `deckhand help`, and an agent's tools (`Profile::offered`). If not, each try would be
 /// refused.
 pub fn offers(asker: Asker<'_>, command: CommandName) -> bool {
-    let easiest = Target { harmless: true, ..Target::new(Reach::OwnSession, Is::easiest(row(command).about)) };
-    !matches!(decide(asker, command, &easiest), Verdict::Refuse(_))
+    !matches!(decide(asker, command, &Target::easiest(command)), Verdict::Refuse(_))
 }
 
 /// Whether this place of the user may say yes to a question about `command`: only one that could have sent

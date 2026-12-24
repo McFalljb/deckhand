@@ -2,13 +2,13 @@
 
 mod orders;
 
-use deckhand_holder_wire::{ChildKey, launch::Role, message::Code, record::Step as At};
+use deckhand_holder_wire::{ChildKey, message::Code, record::Step as At};
 use deckhand_protocol::{
     caller::{AgentRole, Caller, Placement},
     command::desk::Done,
     error::{ErrorCode, Refusal},
     hello::{Client, ProgramHello},
-    id::{AgentId, SandboxId, SessionId, TabId},
+    id::{AgentId, SandboxId, TabId},
     policy::Level,
     text::Secret,
 };
@@ -21,11 +21,9 @@ use crate::{
         on,
         testing::{self, Desk, Ends, Heard, Someone, finished, holder::Asked, program},
     },
-    model::place::Place,
-    policy, probe,
+    policy,
+    probe::{AGENT, launch as begin, plan, spec},
 };
-
-const AGENT: u64 = 7;
 
 /// Whether the agent may anything from now on.
 fn may(desk: &mut Desk, anything: bool) {
@@ -43,23 +41,6 @@ fn desk() -> Desk {
 fn knows(desk: &mut Desk) {
     let users = [("HOME", "/home/ada"), ("PATH", "/home/ada/bin:/bin"), ("EDITOR", "vi"), ("API_KEY", "the user's secret")];
     desk.does(|cx| users_environment(cx, users.map(|(name, is)| (name.into(), is.into())).into()));
-}
-fn spec() -> Spec {
-    let place = |path: &str| Place::new(path).unwrap();
-    Spec { program: place("/home/ada/bin/pi"), args: vec!["--key".into(), "an argument's secret".into()], folder: place("/w/site"), env: Env { is_for: For::User, sets: BTreeMap::new() } }
-}
-fn plan(speaker: Speaker) -> LaunchPlan {
-    let speaks = Speaks { speaker, tab: Some(TabId::here(1)), session: Some(SessionId::here(1)) };
-    LaunchPlan { spec: spec(), role: Role::Stdio, placement: Placement::Host, speaks: Some(speaks) }
-}
-/// `child.2`: tab 2 has a program from now on. `next.2`: it has another as soon as that runs. `child.u/web`: a service has it.
-pub(crate) fn begin(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
-    let child = start(cx, probe::owner(row), plan)?;
-    cx.model.probe.set(row, &child.get().to_string());
-    Ok(child)
-}
-pub(crate) fn plan_of_an_agent() -> LaunchPlan {
-    plan(Speaker::Agent(AgentId::here(AGENT)))
 }
 /// Tab `n` has a program from now on.
 fn begins(desk: &mut Desk, n: u64, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
@@ -259,7 +240,7 @@ fn nothing_starts_in_the_unit_of_something_that_has_happened() {
 #[test]
 fn an_agent_that_may_nothing_when_it_runs_can_go_on_later() {
     let mut desk = desk();
-    let child = begins(&mut desk, 1, plan_of_an_agent()).unwrap();
+    let child = begins(&mut desk, 1, plan(Speaker::Agent(AgentId::here(AGENT)))).unwrap();
     may(&mut desk, false);
     desk.holder(|holder| holder.reads_all());
     desk.holder(|holder| vec![holder.starts(child)]);
@@ -306,7 +287,8 @@ fn nobody_acts_in_the_name_of_a_program_that_is_gone() {
         }
         let refused = |code| if asks_before { finished(Heard::Refused(code)) } else { Heard::Refused(code) };
         let code = if way.starts_with("act x") { ErrorCode::Interrupted } else { ErrorCode::UnknownToken };
-        assert_eq!((desk.answer(&mut left), desk.model().probe.row("did")), (refused(code), None), "{way}");
+        let heard: Vec<_> = desk.hears(&mut left).into_iter().map(Heard::of).collect();
+        assert_eq!((heard, desk.model().probe.row("did")), (vec![refused(code), Heard::Ended(ErrorCode::UnknownToken)], None), "{way}");
         assert!(!desk.there.0.borrow().trail.iter().any(|it| it.contains("Acts(\"full\")")), "it never began");
         let is_gone = tokens::get(desk.model(), &tokens::hash(&token)).is_none() && desk.there.0.borrow().dropped.contains(&left.link);
         assert!(is_gone, "its token is taken back, and its link ends: {way}");

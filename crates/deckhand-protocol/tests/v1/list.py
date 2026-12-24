@@ -141,6 +141,13 @@ READ_BY_EYE = {
     ("json_write.odin", "key(&fo, enum_wire_name(f))"): "Folder_Kind",
 }
 
+# Lines that the keys in READ_BY_EYE were read from, where that isn't the line it has them at.
+READ_THERE = [
+    ("session_info.odin", 'for kv in ([?][2]string{{"id", f.id}, {"file", f.file}, {"project", f.project}, {"cwd", f.cwd}, {"title", redact_secrets(f.title)}, {"created", f.created}, {"modified", f.modified}, {"model", f.model}, {"agent", f.agent}, {"used", f.used}}) {'),
+    ("harness_project.odin", 'private_data^ = fmt.tprintf(`%s,"retry":{{"type":%q,%s,"harness":%q,"use_default_for_now":true,"command":%s}}}}`, data[:len(data)-1], command_type(cmd), target, enum_wire_name(h), command_wire_json(retry))'),
+    ("harness_project.odin", 'target := session == 0 ? fmt.tprintf(`"project_id":%d`, pid) : fmt.tprintf(`"session":%d`, session)'),
+]
+
 # Where a bracket is opened by the first round of a loop and closed after it if there was one: read right all the same.
 BRACKETS_ARE_RIGHT = {
     ("browser_facts.odin", 'if len(f.downloads) > 0 do strings.write_byte(b, \']\')'),
@@ -1211,6 +1218,8 @@ def answers(source):
     wrong = [f"{file}: `{line}` can't be followed: {why}" for (file, line), why in reader.unread.items()]
     wrong += [f"{file}: `{line}` leaves different brackets open" for file, line in reader.crooked]
     wrong += [f"{file}: `{line}` isn't there any more, or nothing comes to it" for file, line in set(READ_BY_EYE) - reader.used]
+    lines = {file.name: {line.strip() for line in file.text.split("\n")} for file in reader.files}
+    wrong += [f"{file}: `{line}` isn't there any more" for file, line in READ_THERE if line not in lines[file]]
     wrong += [f"{path}: `{start.strip()}` isn't what WINDOW was read from ({now})" for path, start, then in WINDOW_READ_FROM if (now := digest(source, path, start)) != then]
     if wrong:
         sys.exit("Read these by eye, and put them into the tables of list.py:\n  " + "\n  ".join(sorted(wrong)))

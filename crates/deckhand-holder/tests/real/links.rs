@@ -232,8 +232,9 @@ fn only_a_window_asks_for_the_core_before() {
     let mut core = Core::new(&mut rig);
     let window = copy_signed(&std::env::current_exe().unwrap(), &rig.path("window"), "dev.deckhand.app");
     let other = copy_signed(&std::env::current_exe().unwrap(), &rig.path("other"), "dev.deckhand.other");
+    let place = rig.socket().unwrap();
     let ask = |program: &std::path::Path, wish: &str| {
-        let output = Command::new(program).args(["window", rig.socket().unwrap().to_str().unwrap(), wish]).output().unwrap();
+        let output = Command::new(program).args(["window", place.to_str().unwrap(), wish]).output().unwrap();
         String::from_utf8(output.stdout).unwrap()
     };
     for wish in ["status", "previous"] {

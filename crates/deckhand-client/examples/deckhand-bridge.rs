@@ -2,6 +2,7 @@
 //! as it is, whatever it is written in, against the core that it will meet.
 //!
 //!   deckhand-bridge STAND_IN SOCKET     STAND_IN: the program `deckhand-sim`. SOCKET: a path that isn't there yet
+//!   cargo build -p deckhand-sim && cargo build -p deckhand-client --examples     target/debug/examples/deckhand-bridge
 //!
 //! It opens, feeds and closes the links of the stand-in: a client that connects to the socket gets one, and speaks frames. All
 //! else is as with the stand-in itself: the test says one line of JSON on stdin and reads lines on stdout until `done`, and

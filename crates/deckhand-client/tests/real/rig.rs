@@ -145,7 +145,7 @@ fn program(name: &str) -> PathBuf {
     let sources = fs::read_to_string(program.with_extension("d")).unwrap_or_default();
     let changed = |path: &Path| fs::metadata(path).and_then(|about| about.modified()).ok();
     let is_old = sources.split_whitespace().skip(1).any(|source| changed(Path::new(source)) > changed(&program));
-    assert!(!sources.is_empty() && !is_old, "{} is missing or older than its sources: cargo build -p deckhand-sim", program.display());
+    assert!(!sources.is_empty() && !is_old, "{} is missing or older than its sources: cargo build -p deckhand-sim, and cargo build -p deckhand-client --examples", program.display());
     program
 }
 

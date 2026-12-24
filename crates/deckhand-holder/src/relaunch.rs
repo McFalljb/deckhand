@@ -242,6 +242,11 @@ fn write_all(socket: &OwnedFd, mut bytes: &[u8], until: Instant) -> io::Result<(
 mod tests {
     use super::*;
 
+    /// A socket's path has to be short on macOS, and the user's own folder for such things can have a long one.
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir_in("/tmp").unwrap()
+    }
+
     #[test]
     fn only_a_secret_is_one() {
         let hex = "00112233445566778899aabbccddeeff".repeat(2);
@@ -253,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_secret_isnt_kept_for_ever() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = folder();
         let listener = sock::listen(&folder.path().join("s")).unwrap();
         let secret = Secret::from_hex("0f".repeat(32).as_bytes()).unwrap();
         let start = Instant::now();
@@ -274,7 +279,7 @@ mod tests {
     /// The time for the secret is over while the old app still runs.
     #[test]
     fn an_app_that_hangs_doesnt_keep_the_secret_alive() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = folder();
         let path = folder.path().join("s");
         let mut old = Command::new("/bin/cat").stdin(Stdio::piped()).spawn().unwrap();
         let (gone, opened) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false));

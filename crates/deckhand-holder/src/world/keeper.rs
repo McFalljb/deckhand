@@ -61,7 +61,9 @@ pub(super) fn keep(it: Keeper) -> ! {
     };
     log.say(format_args!("the keeper goes on as the holder, because of the new program: {why}"));
     end_the_other(&it.holder, &mut log);
-    std::mem::forget(talk); // never closed while this process lives
+    // Never closed while this process lives: that would say it is dead. No test can show it, since whoever could hear that was
+    // ended just above, but for one that is stuck in the system
+    std::mem::forget(talk);
     let (state, _) = State::read(&it.state.0, has.len()).expect("this very program wrote it");
     let listener = has.iter().find(|(owner, _)| *owner == Owner::Listener);
     if let Some((_, listener)) = listener {

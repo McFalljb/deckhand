@@ -1,0 +1,206 @@
+# The engine of the new core
+
+How `deckhand-core` works, and what a lane writes to add a domain (plan [§3.1–3.3](rust-core-rewrite.md#31-two-workspaces-15-crates)). The code here is shortened from code that runs. Its proofs go from the bytes of a message to those of the answer: `engine/proofs/`.
+
+## 1. Adding a domain
+What a lane does, in ten lines:
+
+1. **Your folder**, your line in `domains!`, your views in `views!` and your commands in `commands!` are there already, as stubs (`tables.rs`). An ordinary domain is two files: `<domain>/mod.rs`, and `stored/<table>.jsonl` for each table that is stored. Only whoever has something in a tab adds a line elsewhere: to `IN_TABS` in `tables.rs` (section 3).
+2. **State:** a table for each kind of thing, in `state!`. `Kept` is stored, `Live` ends with the core. `Loose` is for what can't be copied, like a terminal's screen: only what the world did changes it, never a request.
+3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line.
+4. **A command:** take its name out of `stubs!` and write `Handle`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
+5. **`run` changes the model and answers.** It may refuse anywhere: the engine takes back what it did. What the user is told, but for `Refusal`s, is `Words` as soon as a path can be in it.
+6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`. What your job made is there even if your step never hears of it (its thing went, the core was killed): find it again by its id or its place.
+7. **What nobody asked for:** `cx.begin(on::…, step)`, from `hear` or `due`. Its step is `Unasked`: `still` says whether it is wanted when it gets its place. For what somebody takes back, that has to be no. When you want to be woken, `next` says so, worked out from the state.
+8. **Others:** call the domains on your line; tell the ones above with `cx.tell(News::…)`; hear in `hear`, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
+9. **A view** is a function of `See`. A path is a `Place`, and only `See` turns one into something that can be sent. Where others make the view and you know a part of it, you have an `in_<view>` that fills in yours.
+10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder.
+
+**Simple: the bell** (`activity/notices.rs`):
+```rust
+state! { pub struct Activity { notices: Kept<NoticeId, Notice> = "notices" } }
+
+pub fn bell(see: &See<'_>) -> NotificationsView {
+    let activity = &see.model.activity;
+    NotificationsView { unread: activity.unread(), rows: activity.newest_first().collect() }
+}
+impl Handle for NoticeMarkRead {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        cx.model.activity.notices.change_each(|id, notice| notice.read |= match &self.which { … });
+        Ok(Done {}.into())
+    }
+}
+```
+**Hard: closing a tab** with unsaved text, unsent comments and a running program (`sessions/close.rs`):
+```rust
+impl Handle for TabClose {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> { /* the tab, how far away it is, whether anything is lost */ }
+    /// The program that ends, and what the domains above have in the tab. The user agrees to each by its value.
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> { lost(self, cx).ok()? }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let closing = Closing { tab: self.tab, closes: closes(&self, cx), unsaved: self.unsaved.unwrap_or_default() };
+        if !cx.model.docs.is_shown_in(self.tab) { return closing.go(cx); }
+        // The window sends what was typed and isn't here yet, and then answers.
+        cx.wait(on::window(self.tab, DocState { … }), closing)
+    }
+}
+impl Step for Closing { type Came = DocStateReply;          … { came?;  self.go(cx) } }
+impl Step for Saved   { type Came = Result<(), Refusal>;    … { came??; self.0.go(cx) } }
+impl Step for Stopped { type Came = Exit;                   … { came?;  self.0.go(cx) } }
+
+impl Closing {
+    /// As far as it gets now. It looks at everything anew, so what was typed while the program ended isn't lost.
+    fn go(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        lost_above(cx, &self.closes)?;                                                 // a comment that came meanwhile
+        if let Some(doc) = cx.model.docs.lost_with(self.tab)
+            && docs::decided(cx, doc, &self.unsaved)? == UnsavedFate::Save            // only the revision that the user saw
+        {
+            docs::save(cx, doc)?;                                                      // only over what the text began from
+            return cx.wait(on::word(docs::SAVE_WAIT), Saved(self, doc));
+        }
+        let child = cx.model.sessions.tab(self.tab)?.child();
+        if let Some(child) = child.filter(|child| cx.model.terminal.running(*child).is_some()) {
+            terminal::stop(cx, child);
+            return cx.wait(on::word(STOP_WAIT), Stopped(self));
+        }
+        IN_TABS.iter().for_each(|it| it.let_go(cx, &self.closes));
+        docs::let_go(cx, self.tab);
+        cx.model.sessions.tabs.remove(&self.tab);
+        cx.tell(News::TabClosed(self.tab));
+        Ok(Done {}.into())
+    }
+}
+// in `hear`, when the terminal says that the program ended: everybody who waited for it goes on
+cx.end(exit, |step: &Stopped| step.0.tab == tab);
+```
+**Slow, and by itself:** a worker's task, and what is due.
+```rust
+#[derive(Debug, PartialEq)]                                      // the same twice in the queue is one
+struct ReadNote(Place);
+impl Work for ReadNote {
+    type Made = Vec<u8>;                                         // what the step is given
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(10);           // once it has its place
+    fn work(self, outside: &mut dyn Outside) -> Result<Vec<u8>, Refusal> { outside.read(&self.0, 1 << 20) }
+}
+impl Domain for Jobs {
+    /// The first time that something is due, also if that is past. `Moment` only ever goes on: an hour of the day is worked
+    /// out from `now.wall`.
+    fn next(&self, now: Now) -> Option<Moment> { self.rows.iter().filter_map(|(_, job)| job.due(now)).min() }
+    /// Does what is due by `cx.now()`, in a unit of its own. Afterwards `next` says something later, or it is called again
+    /// only in 5 s.
+    fn due(cx: &mut Cx<'_>) { … cx.begin(on::work(ReadNote(place)), Began(job)) … }
+}
+```
+`Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
+
+**What isn't about the domain:** 5 lines for a domain with a view, 4 for each command, 7 for each wait. What can be forgotten doesn't build: a command without a handler, one that is about something and has no `about` (`cargo build` and the tests say so, `cargo check` doesn't), a reply of another type, `pending` without a wait.
+
+| `on::` | What comes | How long at most |
+|---|---|---|
+| `work(work)` | what a worker made | `Work` names its pool, its effect and its time; before that, 60 s for a place |
+| `window(tab, command)` | the window's answer | the command's own time (`timeout_ms`), a minute for a page or an app, three for a person; and 10 s |
+| `call(link, what)` | *done* | 10 s |
+| `command(command)` | the reply of another command | as long as that takes. Section 3 |
+| `word(at_most)` | whatever `cx.end` is given | what you say |
+
+## 2. A turn
+An event goes in: a link opened, said something, closed or has room again; a job is done; it is time. It is done in one or several **units.** A unit is all or nothing:
+
+> read → *known already?* (its stored answer is said again) → `about`, and the policy decides → `warns` → a question to the user if either wants one → `run` → the domains above hear the news → **one commit** → views → messages → events → what goes to others → the answer
+
+- **The tables remember what a unit changed.** That one record saves it, undoes it, says that it did something, and says which views to build again.
+- **What leaves, leaves after the commit.** `Cx` collects it.
+
+| `Effect` | For example | Before it leaves |
+|---|---|---|
+| `Looks` | a `git status`, a question to the window | nothing |
+| `Writes`: twice harms nobody | a file is saved, with a flush of its own | the request is stored as `running` |
+| `Acts`: never twice | a click in a page, a prompt, a program | the same, and the drive has every commit so far |
+
+- **A request has one record,** whoever does its parts. A part (`on::command`) that changes or does something writes `running` under the request's own id, and only the request itself ends it.
+- **Everything is looked at again before it goes on:** `about`, the policy and `warns`, before each step after a wait and before anything leaves, and for a part also those of its whole. What is gone or isn't allowed any more is refused. An open question goes with its thing, and with the rights of whoever asked: a token that is taken back ends its questions and what it has in the queue.
+- **A yes is to the target and to each loss, by value.** Something else to lose is a new question. If less would be lost by now, the yes still holds. Who asks for the same thing again takes the first one's place in the question, and the first ends as `cancelled`.
+- **A request that isn't over is in one place** (`life.rs`): it is the next to be done, or it asks the user, or it waits. Each wait has one end, and what comes later finds nothing to end. A link that closes ends what was asked of it. A program that hangs up, like a command line that was killed, ends what it only waited for: a page, or a word. Its jobs go on, and so does its question to the user, whose yes still does the command. A job that isn't wanted any more is cancelled, and keeps its place until it has really ended.
+- **A cancel counts from the unit that accepts it.** Nothing new begins, and what only looked gives its step the cancel instead of what it saw. What acts has 5 s to say what became of it, and that is its true result; then nobody knows.
+- **Too late, and it may have been done, is `interrupted`** and `unknown`, never `timeout`. What came in time is never called late. Whoever hears `disk_full` or `not_found` takes it that nothing was done, and sends it again. So once something of a request was stored, or has left and acts, in whichever of its steps, no reason that the engine itself has against the rest is told like that: the disk is full, the tab is gone, there was no time, no place or no window. That is `interrupted` too, with the reason in its words. **What a step says in its own words, or passes on from whoever did the work, is told as it is.** So a step that refuses after an earlier one did something says itself what is done, or undoes it.
+- **A turn does at most 1,000 units.** The next one goes on at once with the rest, after whatever else has happened. So work that begins itself again and again costs nobody else their turn.
+- **A mistake (a panic)** costs the one command if nothing was changed yet. Otherwise the core ends, and the next one goes on from the last commit.
+
+## 3. Domains and each other
+The list, and the four rules for two that seem to need each other, are in plan §3.1. Down goes a call, up goes news: a domain says what happened and doesn't know who listens. Those that have it on their line hear it in the same unit, after the handler, in the list's order. Some places need a word:
+
+- **A command that names a tab or a session** stands in `sessions` or above it.
+- **News that comes from above lifts no command.** They are kept below, and whoever is above puts theirs there: `wait` gives out what `activity` has for an agent, and `mail` adds its messages to that.
+- **What a lower domain has to know, it is told beforehand.** `doc.open` and `doc.state` can name a tab, and stand in `docs`, below `sessions`. So whoever makes a tab that shows a file, `viewer` for a new one and `sessions` for one that comes back after a restart, tells `docs` in the same unit which file it is, long before anybody opens it. `docs` keeps that by the tab, until `docs::let_go`.
+- **What closes asks upwards.** Something in a tab can belong to a domain above `sessions`: unsent comments, a job's run, a half filled form. `sessions::InTabs` has two functions: what would be lost, or why it can't be done as the user decided; and doing it, in the very unit in which the tab goes. `Closes` says which tabs, whether a whole session goes with them, and after which unit the user's command came: `cx.unit()`, kept in a row when it is made or changed, says whether they can have known of it (`#[serde(skip)]` in a stored one: no question outlives the core). `IN_TABS` in `tables.rs` names who has such things; `comments` shows the way. An unsent comment is spoken of first, an unsaved text after it, each with a code of its own.
+- **A view of several domains** has several names on its line in `views!`. The first makes it, and each of the others fills in what is its own. `confirmations` is one: the engine's questions, those of agents and those of plugins stand in it side by side, with ids of one kind.
+- **A proposal is a stored command.** `proposal.approve` waits with `on::command(…)`: the engine does it as the caller's own, just as if they had sent it now, by their rights, for what it is about now, and with a question if something would be lost. So `ledger` names none of those whose changes are proposed.
+- **A grant answers in one way:** as a fact in the target. Every command that a grant can cover is about `Is::LibraryItem { granted }` and stands in a domain above `ledger`. Its `about` asks `ledger` whether a grant covers this agent, this act and this item. `decide` can turn an *ask* into a yes with it, and never a *refuse*. A standing approval decides nothing: agents are told it.
+- **Another machine's things.** This side's gate decides about a command that names them, by this side's rights. Only then does `machines` pass it on, and no domain here sees it. A few are done here all the same, because they are about what is shown here: selecting a project, showing a session, copying a selection, a click on a link in a terminal; or because they go from this machine to the other, like a copy of a conversation (`stays_here` in `tables.rs`). They alone may name things of two machines.
+
+## 4. What lasts
+All `Kept` tables are in one SQLite file, a row of JSON for each row. A unit is one transaction. **If that fails** (a full disk), it depends on what the unit was:
+
+- **What somebody wants** is undone: the command is refused with `disk_full`, and no view moves. A step that wanted to change or begin something is called once more with that as its reason.
+- **What has happened** can't be undone: a program ended, a request is over or was refused, the user said no, somebody cancelled, a client is gone. It stays in memory, is *owed* to the store, and goes with the next commit. The core tries that by itself every 5 s. An answer is said although it is owed; if the core is killed before it is stored, the next one says `unknown`, which is true.
+
+Until then `status` says why, and nothing that does more than look begins by itself. A full disk doesn't keep the core from starting either: whoever has one needs it, to be told so.
+
+| The core is killed | In the store | The next one says |
+|---|---|---|
+| before the commit | nothing | `not_run` |
+| after it, before anything left | all of it, the answer too | the stored answer |
+| while a request waits for the user's yes | nothing: it had done nothing | `not_run` |
+| while it waits for anything else, and has done or sent something, or something that acts waits for its place | `running` | `unknown` |
+| while it has only looked | nothing | `not_run` |
+| by a power cut | everything up to the last commit after which something acted | begins a new epoch: what is missing is `unknown` |
+
+- **A question that has to outlive the core** is a row of its domain, whose `start` takes it up again.
+- **Answers are kept** until the client says that it has them, or an hour after its link. A client that has nothing to come back for, like nearly every CLI call, is forgotten at once. A no of the user's is an answer like any other. A secret and an answer over 64 KiB aren't written down: *it was done, and its answer isn't kept*. One small row for each run of a client stays, so that nobody is told `not_run` of what was let go; one that can't be read counts as *up to everything*.
+- **A file of the user's is saved by a worker** (`io::Save`), and only over what it is to replace: what the text began from, or nothing, if there was nothing. `Saved` says what became of it. If another program was there first, nothing is written, and the text stays unsaved.
+- **`folders`** holds what a handle stands for that somebody elsewhere was given. It loses a folder with its project, and that is W3-B's to do. Nothing bounds it before.
+- **The holder's mark** (§3.4) is `Process::stored`, after each commit and before anything leaves. W2-E passes it on.
+- **A row that can't be read** stays, and its key stays taken. `unread` names it, and whoever finds no row where one is `unread` allows less, never more.
+
+## 5. What each reader sees
+A view is built for one reader. Tables note who looks at them, so the engine knows what a view was built from, and builds only that again. `See` knows whether its reader is at this machine: `file` gives a path here and a handle elsewhere, `host` and `here` give nobody elsewhere anything, `only_here` nobody but this machine's own window (`OnlyHere`), `words` and `line` leave folders out of a sentence.
+
+- **Everything that is said goes through `See`** by itself: answers, also one that is said again, questions, outcomes, events. In a view, a sentence that may hold a path is `Words`, and only `See` turns that into text. In every test, whatever is sent to somebody elsewhere is searched for several folders.
+- **An answer names the view that shows what it speaks of** (`needs`). While its client is away, that is the one its next link brings.
+- **A window call is a border.** The client has the view of that moment when it is asked, and nothing that comes later takes the place of what came before. So no click comes to a page that has changed since.
+- **There is one window: the newer program.** The older is told to close, and is refused with `already_exists` while the newer one runs. One that only lost its link is neither.
+
+**Events** are what happened, for whoever listens. Each command that is meant to change something is told to the others, done or refused, with its code, the things that it names, and its own numbers and yes or no: never a text, however much it looks like an id, nor anything of what goes through to an app. But not `doc.edit` and `agent.report`, which come in streams. Nobody hears of their own commands, nor of the tab and session that they are in: two agents would react to each other for ever. That is so live and for whoever asks for what they missed (`Kept::is_for`), and what an event is about is noted when the command comes, or with `cx.happened`: nobody could tell afterwards whose tab it was that closed. An event's place names the run of the core, so after a restart whoever asks is told that they missed some. Each is also a line for `commands.log` (`Log::happened`); W2-D writes and turns the files.
+
+**What it costs** (Linux desktop, release build, 24 threads): a turn that no view shows takes 4 µs. With its message read, 100 requests waiting and 10,000 answers in the store, a command that changes something takes 12 µs, and one that looks first 18 µs, in two turns. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
+
+## 6. Limits
+Every one is in `limits.rs`, with its class and what happens when it is full. Whoever adds one names the test that shows it full, or the tests don't build (`engine/proofs/limits.rs`).
+
+| Limit | | When it is full |
+|---|---:|---|
+| Links | 512 | the new one is refused |
+| Messages of one link that wait | 256, or one frame's bytes | that link isn't read on |
+| Views that wait for one link | 4 MiB | one whole view takes their place, behind the last call |
+| All else that waits for one link | 32 MiB | the link is dropped; its client comes back |
+| Requests of one client that wait | 64 | `queue_full` |
+| Questions of one caller to the user | 12, unless it is the user | `queue_full` |
+| Answers kept for a client | 256, 4 MiB; those of an earlier run count among the 256 | the oldest goes, and its outcome is `unknown` |
+| Events kept | 1,024, 4 MiB | the oldest goes, and whoever asks for it is told |
+| Units in one turn | 1,000 | the next turn goes on at once |
+| Clients without a link that can come back | 4,096 | the oldest goes, as after its hour |
+| Clients remembered | 20,000 | a new epoch. Whoever can still come back stays |
+| Workers | files 4, git 4, network 4, programs 8, index 1 | 64, 64, 32, 64, 16 more wait; then `queue_full`. The same work that nobody asked for, twice in the queue, is one |
+| Waiting for a worker's place | 60 s | `timeout`; it never started |
+
+**A question to the user has no end** while whoever asked is still there: the user may take a day.
+
+## 7. Not there, and why
+- **No nested command and no handler that waits.** A window or a worker is never waited for inside a turn (U2).
+- **No declared sections of a view, no `after_change`, no derived state that is stored.** What follows from the state is worked out where it is read.
+- **No list of timers.** Nothing has to be cancelled.
+- **No save inside a turn.** A file on a dead network folder would stop everybody.
+- **No refusal from `hear`.** News is what has happened. What has to be asked first is asked first: `InTabs`.
+- **No two waits in one request.** Whoever needs two things asks for one after the other.

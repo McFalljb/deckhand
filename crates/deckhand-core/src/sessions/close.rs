@@ -1,0 +1,451 @@
+//! Closing a tab: nothing typed is lost unasked, and its program has ended before the tab is gone.
+
+use std::time::Duration;
+
+use deckhand_protocol::{
+    activity::Exit,
+    authority::{Is, Target},
+    command::{
+        desk::{CommentsFate, DocDecision, Done, TabClose, UnsavedFate},
+        files::{DocInTab, DocState, DocStateReply, DocTarget},
+    },
+    error::Refusal,
+    id::{DocId, SessionId, TabId},
+    policy::Reach,
+};
+
+use super::News;
+use crate::{
+    docs,
+    engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
+    tables::IN_TABS,
+    terminal,
+};
+
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// What closes: a tab, or a session with all that it has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closes {
+    pub tabs: Vec<TabId>,
+    /// If it is a whole session. Its agent ends with it, and can be sent nothing more.
+    pub session: Option<SessionId>,
+    pub comments: Option<CommentsFate>,
+    /// What was changed in a later unit nobody decided about.
+    pub after: UnitNo,
+}
+/// Something in a tab that belongs to a domain above this one, and goes with the tab: comments that nobody was sent, a job
+/// that runs there, a page's half filled form. `tables::IN_TABS` names whoever has such a thing.
+pub trait InTabs: Sync {
+    /// What would be lost now that the user hasn't agreed to. Refused, and nothing closes: they have to decide first, or it
+    /// can't be done as they decided.
+    fn lost(&self, cx: &Cx<'_>, closes: &Closes) -> Result<Option<Warning>, Refusal>;
+    /// Does what they decided, in the unit in which the tabs go, and before them.
+    fn let_go(&self, cx: &mut Cx<'_>, closes: &Closes);
+}
+fn closes(it: &TabClose, cx: &Cx<'_>) -> Closes {
+    Closes { tabs: vec![it.tab], session: None, comments: it.comments, after: cx.came_after() }
+}
+/// What would be lost of all that belongs to domains above.
+fn lost_above(cx: &Cx<'_>, closes: &Closes) -> Result<Option<Warning>, Refusal> {
+    let each: Result<Vec<_>, _> = IN_TABS.iter().map(|it| it.lost(cx, closes)).collect();
+    Ok(Warning::all(each?.into_iter().flatten()))
+}
+
+/// What would be lost with the tab: the program in it, and what is in it of the domains above.
+fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
+    let tab = cx.model.sessions.tab(it.tab)?;
+    let program = tab.child().and_then(|child| cx.model.terminal.running(child));
+    let program = program.map(|program| Warning::new(&(tab.child, program), format!("{program} still runs in {}, and ends with it.", tab.title)));
+    Ok(Warning::all(program.into_iter().chain(lost_above(cx, &closes(it, cx))?)))
+}
+
+impl Handle for TabClose {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        cx.model.sessions.tab(self.tab)?;
+        cx.not_itself(Some(self.tab), None)?;
+        let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_none();
+        Ok(Target { harmless, ..Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }) })
+    }
+    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
+        lost(self, cx).ok()?
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let closing = Closing { tab: self.tab, closes: closes(&self, cx), unsaved: self.unsaved.unwrap_or_default() };
+        if !cx.model.docs.is_shown_in(self.tab) {
+            return closing.go(cx);
+        }
+        // The window sends what was typed and isn't here yet, and then answers.
+        cx.wait(on::window(self.tab, DocState { target: DocTarget::Tab(DocInTab { tab: self.tab }) }), closing)
+    }
+}
+
+/// The window has sent all that was typed.
+#[derive(Debug, Clone, PartialEq)]
+struct Closing {
+    tab: TabId,
+    closes: Closes,
+    unsaved: Vec<DocDecision>,
+}
+impl Step for Closing {
+    type Came = DocStateReply;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<DocStateReply, Refusal>) -> Outcome<Done> {
+        came?;
+        self.go(cx)
+    }
+}
+/// Its text is in its file, or isn't. That matters only if it was to be saved.
+#[derive(Debug, Clone, PartialEq)]
+struct Saved {
+    closing: Closing,
+    doc: DocId,
+    then: UnsavedFate,
+}
+impl Step for Saved {
+    type Came = Result<(), Refusal>;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        came?.or_else(|why| if self.then == UnsavedFate::Save { Err(why) } else { Ok(()) })?;
+        self.closing.go(cx)
+    }
+}
+/// The program has ended.
+#[derive(Debug, Clone, PartialEq)]
+struct Stopped(Closing);
+impl Step for Stopped {
+    type Came = Exit;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Exit, Refusal>) -> Outcome<Done> {
+        came?;
+        self.0.go(cx)
+    }
+}
+
+impl Closing {
+    /// As far as it gets now. It looks at everything anew, so what was typed while the program ended isn't lost.
+    fn go(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        lost_above(cx, &self.closes)?;
+        if let Some(doc) = cx.model.docs.lost_with(self.tab) {
+            let then = docs::decided(cx, doc, &self.unsaved)?;
+            let waits = match then {
+                UnsavedFate::Save => docs::save(cx, doc).map(|()| true)?,
+                UnsavedFate::Discard => docs::discard(cx, doc),
+            };
+            if waits {
+                return cx.wait(on::word(docs::SAVE_WAIT), Saved { closing: self, doc, then });
+            }
+        }
+        let child = cx.model.sessions.tab(self.tab)?.child();
+        if let Some(child) = child.filter(|child| cx.model.terminal.running(*child).is_some()) {
+            terminal::stop(cx, child);
+            return cx.wait(on::word(STOP_WAIT), Stopped(self));
+        }
+        IN_TABS.iter().for_each(|it| it.let_go(cx, &self.closes));
+        docs::let_go(cx, self.tab);
+        cx.model.sessions.tabs.remove(&self.tab);
+        cx.model.sessions.exits.remove(&self.tab);
+        cx.tell(News::TabClosed(self.tab));
+        Ok(Done {}.into())
+    }
+}
+
+pub(super) fn program_ended(cx: &mut Cx<'_>, tab: TabId, exit: &Exit) {
+    cx.end(exit, |step: &Stopped| step.0.tab == tab);
+}
+pub(super) fn text_saved(cx: &mut Cx<'_>, doc: DocId, how: Result<(), Refusal>) {
+    cx.end(&how, |step: &Saved| step.doc == doc);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        comments,
+        engine::{
+            testing::{Desk, Heard::*, Someone, finished, on_disk},
+            tokens::{Gets, Good, Token},
+        },
+        model::place::Place,
+        sessions::Tab,
+    };
+    use deckhand_holder_wire::ChildKey;
+    use deckhand_protocol::{caller::Caller, command::desk::ConfirmAccept, error::ErrorCode, message::Final, number::Count, text::Line, view::ViewName};
+
+    const TAB: u64 = 1;
+    fn child() -> ChildKey {
+        ChildKey::new(5).unwrap()
+    }
+    const FILE: &str = "/w/a.md";
+    /// Its text began from what is in the file.
+    fn types(desk: &mut Desk, text: &str, rev: u32) {
+        let disk = on_disk(desk.there.0.borrow().files.get(FILE).map(|file| &**file));
+        desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new(FILE).unwrap(), text, rev, disk, TabId::here(TAB)));
+    }
+    fn file(desk: &Desk) -> String {
+        String::from_utf8(desk.there.0.borrow().files[FILE].clone()).unwrap()
+    }
+    fn exits(desk: &mut Desk) {
+        desk.does(|cx| terminal::exited(cx, child(), Exit::Code(0)));
+    }
+
+    /// The user has agreed to end npm, and to save what was there at `rev`. The window is asked what else was typed.
+    fn agreed(rev: u32) -> (Desk, Someone, Count) {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        desk.watch(&mut window, &[ViewName::Tabs]);
+        desk.does(|cx| {
+            cx.model.terminal.put(child(), "npm");
+            cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: Some(5) });
+        });
+        desk.there.0.borrow_mut().files.insert(FILE.into(), b"base".into());
+        types(&mut desk, "typed", 3);
+        let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: rev.into(), then: UnsavedFate::Save }]);
+        desk.asks(&mut window, TabClose { tab: TabId::here(TAB), comments: None, unsaved });
+        let Asks(ask, words, Some(token)) = desk.answer(&mut window) else { panic!() };
+        assert!(words.contains("npm still runs in site"), "{words}");
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        let said: Vec<_> = desk.heard(&mut window);
+        let [Done, Called(call)] = said[..] else { panic!("{said:?}") };
+        (desk, window, call)
+    }
+    fn answers(desk: &mut Desk, window: &Someone, call: Count) {
+        let state = r#"{"doc":"doc_1","path":"/w/a.md","rev":3,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":5}"#;
+        desk.answers(window, call, Final::ok::<DocState>(&serde_json::from_str(state).unwrap()));
+    }
+    fn tabs(window: &Someone) -> usize {
+        window.views.views().tabs.as_ref().unwrap().0.len()
+    }
+
+    #[test]
+    fn a_tab_closes_when_its_text_is_saved_and_its_program_has_ended() {
+        let (mut desk, mut window, call) = agreed(3);
+        answers(&mut desk, &window, call);
+        assert!(!desk.model().terminal.is_stopping(child()), "the text comes first");
+        desk.works("Save");
+        assert_eq!(file(&desk), "typed");
+        assert!(desk.heard(&mut window).is_empty() && desk.model().terminal.is_stopping(child()) && tabs(&window) == 1);
+        exits(&mut desk);
+        assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Done), 0));
+    }
+
+    /// All scripts are one caller, and yet each is in a tab of its own.
+    #[test]
+    fn nobody_closes_the_tab_that_they_run_in() {
+        let mut desk = Desk::new();
+        let tabs = [1, 2, 3].map(TabId::here);
+        desk.does(|cx| tabs.iter().for_each(|tab| cx.model.sessions.put(*tab, Tab { session: SessionId::here(1), title: Line::new("sh").unwrap(), child: None })));
+        for own in &tabs[..2] {
+            let token = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: Some(*own), session: None, good: Good::Anywhere };
+            let mut script = desk.program(token);
+            let mut closes = |tab: TabId| {
+                desk.asks(&mut script, TabClose { tab, comments: None, unsaved: None });
+                desk.answer(&mut script)
+            };
+            assert_eq!(closes(*own), Refused(ErrorCode::NotNow));
+            assert!(closes(tabs[2]) != Refused(ErrorCode::NotNow));
+        }
+    }
+
+    fn closes_with(desk: &mut Desk, who: &mut Someone, comments: Option<CommentsFate>) -> Vec<crate::engine::testing::Heard> {
+        desk.asks(who, TabClose { tab: TabId::here(TAB), comments, unsaved: None });
+        desk.heard(who)
+    }
+    /// A tab with a comment that nobody was sent, and maybe a program.
+    fn commented(desk: &mut Desk, runs: bool) {
+        desk.does(|cx| {
+            if runs {
+                cx.model.terminal.put(child(), "npm");
+            }
+            cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: runs.then_some(5) });
+            comments::comment(cx, TabId::here(TAB));
+        });
+    }
+    fn is_open(desk: &Desk) -> (bool, usize) {
+        (desk.model().sessions.tab(TabId::here(TAB)).is_ok(), desk.model().comments.waiting())
+    }
+
+    #[test]
+    fn what_belongs_to_a_domain_above_is_asked_about_before_anything_closes() {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        commented(&mut desk, false);
+        types(&mut desk, "typed", 3);
+        // The comment comes first. When it is decided about, the text follows, and is as unsaved as before.
+        assert_eq!(closes_with(&mut desk, &mut window, None), [Refused(ErrorCode::UnsentComments)]);
+        let said = closes_with(&mut desk, &mut window, Some(CommentsFate::Drop));
+        let [Called(call), Pending] = said[..] else { panic!("{said:?}") };
+        answers(&mut desk, &window, call);
+        assert_eq!((desk.answer(&mut window), is_open(&desk)), (finished(Refused(ErrorCode::UnsavedChanges)), (true, 1)));
+        // The user has said it, so nobody asks them once more.
+        desk.does(|cx| docs::let_go(cx, TabId::here(TAB)));
+        assert_eq!((closes_with(&mut desk, &mut window, Some(CommentsFate::Drop)), is_open(&desk)), (vec![Done], (false, 0)));
+    }
+
+    /// An agent that drops the user's comment has to ask, in one question with the rest. A yes to both is one to the
+    /// comment as well, once the program has ended. Whatever was written after the command came, nobody decided about: before
+    /// the yes, after it, and all in one moment.
+    #[test]
+    fn a_comment_that_came_after_the_decision_is_not_lost() {
+        let new: fn(&mut Cx<'_>) = |cx| comments::comment(cx, TabId::here(TAB));
+        let edited: fn(&mut Cx<'_>) = |cx| comments::edit(cx, TabId::here(TAB));
+        for by_agent in [false, true] {
+            for (before_yes, after_yes) in [(None, None), (Some(new), None), (Some(edited), None), (None, Some(new)), (None, Some(edited))] {
+                let mut desk = Desk::new();
+                let (mut window, mut agent) = (desk.window(), desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+                commented(&mut desk, true);
+                let who = if by_agent { &mut agent } else { &mut window };
+                let said = closes_with(&mut desk, who, Some(CommentsFate::Drop));
+                let (ask, token) = match &said[..] {
+                    [Asks(ask, words, Some(token))] => {
+                        assert!(!by_agent && words.contains("npm still runs") && !words.contains("comment"), "{words}");
+                        (*ask, token.clone())
+                    }
+                    _ => {
+                        let (ask, words, token) = desk.question(&mut window).unwrap_or_else(|| panic!("{said:?}"));
+                        assert!(by_agent && words.contains("npm still runs") && words.contains("A comment there wasn't sent to its agent, and would be lost."), "{words}");
+                        (ask, token)
+                    }
+                };
+                let another = before_yes.or(after_yes).is_some();
+                before_yes.into_iter().for_each(|writes| desk.does(writes));
+                desk.asks(&mut window, ConfirmAccept { ask, token });
+                desk.heard(&mut window);
+                assert_eq!(desk.model().terminal.is_stopping(child()), before_yes.is_none(), "nothing stops for a yes to something else");
+                after_yes.into_iter().for_each(|writes| desk.does(writes));
+                exits(&mut desk);
+                let (is_there, comments) = is_open(&desk);
+                assert_eq!((is_there, comments > 0), (another, another), "by an agent: {by_agent}, before: {}, after: {}", before_yes.is_some(), after_yes.is_some());
+            }
+        }
+    }
+
+    /// Closing a session ends the agent that would be sent them. The session's only tab closes in another way.
+    #[test]
+    fn whoever_has_something_in_a_tab_knows_whether_its_session_closes() {
+        let mut desk = Desk::new();
+        commented(&mut desk, false);
+        desk.does(|cx| {
+            let sends = |session| {
+                let closes = Closes { tabs: vec![TabId::here(TAB)], session, comments: Some(CommentsFate::Send), after: cx.unit() };
+                comments::InClosing.lost(cx, &closes).unwrap_err().code()
+            };
+            assert_eq!([sends(None), sends(Some(SessionId::here(1)))], [ErrorCode::Unsupported, ErrorCode::NotNow]);
+        });
+    }
+
+    #[test]
+    fn a_text_that_moved_on_is_asked_about_again() {
+        let (mut desk, mut window, call) = agreed(2);
+        answers(&mut desk, &window, call);
+        assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Refused(ErrorCode::UnsavedChanges)), 1));
+        assert_eq!(file(&desk), "base");
+    }
+
+    #[test]
+    fn what_is_typed_while_it_closes_is_not_lost() {
+        // while its text is saved, and while its program ends
+        for saved in [false, true] {
+            let (mut desk, mut window, call) = agreed(3);
+            answers(&mut desk, &window, call);
+            if saved {
+                desk.works("Save");
+            }
+            types(&mut desk, "typed more", 4);
+            if saved {
+                exits(&mut desk)
+            } else {
+                desk.works("Save")
+            }
+            assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Refused(ErrorCode::UnsavedChanges)), 1));
+        }
+    }
+
+    /// The save replaces what the text began from, and nothing else.
+    #[test]
+    fn what_another_program_wrote_meanwhile_is_not_lost() {
+        let (mut desk, mut window, call) = agreed(3);
+        desk.there.0.borrow_mut().files.insert(FILE.into(), b"theirs".into());
+        answers(&mut desk, &window, call);
+        desk.works("Save");
+        assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Refused(ErrorCode::Conflict)), 1));
+        assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), ("theirs", Some(DocId::here(1))), "and neither is the user's");
+        assert!(!desk.model().terminal.is_stopping(child()));
+    }
+
+    /// A save that waits for its place isn't begun any more, and one that has begun is waited for. Whoever wanted it is told.
+    #[test]
+    fn a_text_that_was_discarded_is_not_written_later() {
+        let unsaved = |then| Some(vec![DocDecision { doc: DocId::here(1), rev: 3.into(), then }]);
+        for begun in [false, true] {
+            let mut desk = Desk::new();
+            let (mut window, mut browser) = (desk.window(), desk.browser());
+            desk.does(|cx| cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None }));
+            types(&mut desk, "mine", 3);
+            let (places, _) = crate::limits::workers(crate::engine::io::Pool::Files);
+            if !begun {
+                (0..places).for_each(|n| _ = desk.runs(&mut browser, &format!("look {n}")));
+                desk.hears(&mut browser);
+            }
+            let mut closes = |desk: &mut Desk, who: &mut Someone, then| {
+                desk.asks(who, TabClose { tab: TabId::here(TAB), comments: None, unsaved: unsaved(then) });
+                let Called(call) = desk.heard(&mut window)[0] else { panic!() };
+                answers(desk, &window, call);
+                desk.heard(who)
+            };
+            assert_eq!(closes(&mut desk, &mut browser, UnsavedFate::Save), [Pending]);
+            let mut second = desk.browser();
+            let said = closes(&mut desk, &mut second, UnsavedFate::Discard);
+            if begun {
+                assert_eq!((said, is_open(&desk).0), (vec![Pending], true), "it may be half way through");
+                desk.works("Save");
+                assert_eq!((desk.heard(&mut browser), desk.heard(&mut second)), (vec![finished(Done)], vec![finished(Refused(ErrorCode::NotFound))]));
+                assert_eq!(file(&desk), "mine");
+            } else {
+                assert_eq!((said, is_open(&desk).0), (vec![Pending, finished(Done)], false));
+                assert_eq!(desk.heard(&mut browser), [finished(Refused(ErrorCode::NotFound))], "right away, for the tab is gone");
+                (0..places).for_each(|n| desk.works(&format!("Looks(\"{n}\")")));
+                assert!(desk.there.0.borrow().jobs.is_empty() && desk.there.0.borrow().files.is_empty(), "nobody wants it any more");
+            }
+        }
+    }
+
+    /// Discarded, and then saved after all, before the first save had its place. Those who wait now are told of theirs.
+    #[test]
+    fn a_text_can_be_saved_after_all() {
+        for more in [false, true] {
+            let mut desk = Desk::new();
+            let mut browser = desk.browser();
+            let (places, _) = crate::limits::workers(crate::engine::io::Pool::Files);
+            (0..places).for_each(|n| _ = desk.runs(&mut browser, &format!("look {n}")));
+            types(&mut desk, "mine", 3);
+            desk.does(|cx| {
+                docs::save(cx, DocId::here(1)).unwrap();
+            });
+            desk.does(|cx| assert!(!docs::discard(cx, DocId::here(1)), "it hasn't begun"));
+            if more {
+                types(&mut desk, "mine, too", 4);
+            }
+            desk.does(|cx| docs::save(cx, DocId::here(1)).unwrap());
+            (0..places).for_each(|n| desk.works(&format!("Looks(\"{n}\")")));
+            assert_eq!(desk.there.0.borrow().jobs.len(), 1);
+            desk.works("Save");
+            assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), (if more { "mine, too" } else { "mine" }, None));
+        }
+    }
+
+    #[test]
+    fn a_text_that_cant_be_saved_stays_unsaved() {
+        let mut desk = Desk::new();
+        types(&mut desk, "typed", 3);
+        desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+        let saves = |desk: &mut Desk| {
+            desk.does(|cx| docs::save(cx, DocId::here(1)).unwrap());
+            desk.works("Save");
+            desk.model().docs.lost_with(TabId::here(TAB)).is_none()
+        };
+        assert!(!saves(&mut desk));
+        desk.there.0.borrow_mut().trouble = None;
+        assert!(saves(&mut desk));
+    }
+}

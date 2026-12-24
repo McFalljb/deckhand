@@ -534,6 +534,49 @@ test("each link says once that it is live, and a terminal's channel is dead with
   core.check();
 });
 
+test("a terminal is taken while it is told, each time anew: what was given out for it before stays dead", async () => {
+  const { core, browser, page } = await connected();
+  const channels: Channel[] = [], told: TerminalAttached[] = [], frames: string[] = [];
+  const listener = { frame: ({ kind }: { kind: string }) => void frames.push(kind) }; // the same one each time
+  page.hear("terminal.attached", (on) => {
+    told.push(on);
+    channels.push(page.channel(on, listener));
+  });
+  const focus = { kind: "focus", gained: true } as const;
+  const sends = () => channels.map((channel) => channel.send(focus));
+  core.say(ATTACHED);
+  await core.clock.pass(5);
+  assert.equal(page.channel(told[0], listener).send(focus), false, "that is over, and the number may be another terminal's");
+  assert.deepEqual(sends(), [true]);
+  core.frame({ kind: "close", channel: 1077 });
+  await core.clock.pass(5);
+  core.say(ATTACHED); // another terminal has the number now
+  await core.clock.pass(5);
+  assert.deepEqual(sends(), [false, true]);
+  channels[0].stop();
+  assert.deepEqual(sends(), [false, true]);
+  browser.cut();
+  await core.clock.pass(1000 + 20);
+  core.say(ATTACHED);
+  await core.clock.pass(5);
+  channels[1].stop();
+  assert.deepEqual([sends(), frames], [[false, false, true], ["close"]]);
+  core.check();
+});
+
+test("a listener that ends the link leaves no terminal of it for the next one", async () => {
+  const { core, page } = await connected();
+  const channels: Channel[] = [];
+  page.hear("terminal.attached", () => page.unpaired());
+  page.hear("terminal.attached", (on) => channels.push(page.channel(on, { frame: () => {} })));
+  core.say(ATTACHED);
+  await core.clock.pass(5);
+  page.start();
+  await core.clock.pass(20);
+  assert.deepEqual([is(page), channels.map((channel) => channel.send({ kind: "focus", gained: true }))], ["live", [false]]);
+  core.check();
+});
+
 test("a page that is disposed leaves nothing behind", async () => {
   const { core, browser, page } = await connected();
   const run = page.run("tab.close", { tab: "tab_1" });

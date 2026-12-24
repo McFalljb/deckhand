@@ -43,8 +43,10 @@ export class Channels {
 
   /** Every frame of this channel, until it closes or the link goes. */
   listen(channel: number, listener: Listener): Channel {
-    this.open.set(channel, listener);
-    const isOpen = () => this.open.get(channel) === listener;
+    // (each listening is one of its own, also if the same listener comes again)
+    const mine: Listener = { frame: (frame) => listener.frame(frame), lost: () => listener.lost?.() };
+    this.open.set(channel, mine);
+    const isOpen = () => this.open.get(channel) === mine;
     return {
       send: (frame) => isOpen() && this.send({ ...frame, channel }),
       stop: () => void (isOpen() && this.open.delete(channel)),

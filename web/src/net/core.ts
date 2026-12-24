@@ -1,6 +1,19 @@
 // The page's one door to the core. It has one link, one copy of the views and one record for each command, and everything
 // a screen shows of the core is read out of `shown`.
 //
+// How a screen uses it:
+//
+//   const core = new Core(); // one for the whole page
+//   core.holdsUnsent(() => draft !== ""); // what was typed and not sent. An edit that was sent counts by itself until it ends
+//   core.onLive(() => core.tell({ type: "terminal.attach", tab, formats: ["vt"] })); // each link has to be told
+//   core.hear("terminal.attached", (on) => (terminal = core.channel(on, listener))); // one for each, and at once
+//   core.start();
+//   core.shown.subscribe(({ views, link }) => draw(views, link.is === "live"));
+//   const ask = asks(core.shown.getState()).find((it) => it.kind === "confirm");
+//   if (ask?.may === "yes_or_no") void core.decide(ask, true); // a second click sends nothing
+//   const opened = await core.run("doc.open", { target: { kind: "path", path } });
+//   if (opened.end === "ok") text = await core.payload(opened.reply.text); // `lost`: open it again. `unknown`: say so
+//
 // Five lives go on here, and none is taken for another:
 //
 //   life          begins                      ends                                 its owner, and what goes with it
@@ -71,8 +84,8 @@ export class Core {
   private readonly link: Link;
   private readonly requests: Requests;
   private readonly channels: Channels;
-  /** The terminals that this link said are there. */
-  private attached = new WeakSet<TerminalAttached>();
+  /** What the listeners are being told now. */
+  private telling: CoreMessage | null = null;
   private replica: Replica = NOTHING;
   /** A whole view was asked for and isn't here. */
   private awaiting = false;
@@ -179,10 +192,11 @@ export class Core {
     return added(this.onLives, listener);
   }
 
-  /** The terminal that `terminal.attached` speaks of. Call it while that is heard: its frames come right after it. What
-   *  comes back is the only way to send there, and is dead with the channel or its link. */
+  /** The terminal that `terminal.attached` speaks of. Call it once for each, while that is heard: its frames come right after
+   *  it, and later the number can be another terminal's, so what you get then is dead. What comes back is the only way to
+   *  send there, and is dead with the channel or its link. */
   channel(on: TerminalAttached, listener: Listener): Channel {
-    return this.attached.has(on) ? this.channels.listen(on.channel, listener) : { send: () => false, stop: () => {} };
+    return this.telling === on ? this.channels.listen(on.channel, listener) : { send: () => false, stop: () => {} };
   }
   /** Bytes that were sent and haven't left this browser yet. */
   waiting(): number {
@@ -227,7 +241,7 @@ export class Core {
     // (what is shown stays, and says nothing of what the next link's answers need)
     this.replica = NOTHING;
     this.large = null;
-    this.attached = new WeakSet();
+    this.telling = null;
     this.channels.lost();
     this.requests.lost();
   }
@@ -252,16 +266,18 @@ export class Core {
       case "pong":
         if (!this.requests.proves(message.n)) this.link.broken("Deckhand lost something that this page asked.");
         return;
-      case "terminal.attached":
-        this.attached.add(message);
-        break;
       case "call":
         // The core waits for an answer. Nothing it asks of a client is for a browser.
         this.link.send(writeMessage({ type: "answer", call: message.call, answer: { end: "refused", refusal: { code: "unsupported", message: "A browser can't do that." } } }));
         return;
     }
-    // (one of a later build has no listener)
-    for (const listener of [...(this.listeners.get(message.type) ?? [])]) listener(message as never);
+    this.telling = message;
+    try {
+      // (one of a later build has no listener)
+      for (const listener of [...(this.listeners.get(message.type) ?? [])]) listener(message as never);
+    } finally {
+      this.telling = null;
+    }
   }
 
   /** What a new answer announces comes right behind it. So it is taken in at once, however long the answer waits for its

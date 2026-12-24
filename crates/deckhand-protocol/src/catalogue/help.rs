@@ -6,7 +6,7 @@
 use super::{
     Arg, GROUPS, Many, Need, Takes,
     given::Named,
-    names::{self, Reader},
+    names::{self, Names, Reader, sentences},
 };
 use crate::{
     command::CommandName,
@@ -24,7 +24,7 @@ pub fn help(typed: &[String], may: impl Fn(Named) -> bool) -> Result<String, Ref
     }
     let is = |named: &Named| plain(&named.words()) == wanted || matches!(named, Named::Command(command) if plain(command.as_str()) == wanted);
     if let Some(named) = Named::all().find(is) {
-        return Ok(page(named, may(named)));
+        return Ok(page(named, may));
     }
     let within: Vec<_> = Named::all().filter(|named| plain(&named.words()).starts_with(&format!("{wanted} "))).collect();
     if within.is_empty() {
@@ -68,8 +68,8 @@ pub fn commands(these: &[Named]) -> String {
     format!("deckhand COMMAND\n{}\n`{one}` shows one with all its arguments and an example.\n", columns(&lines))
 }
 
-/// Everything about one command. `may`: whether whoever reads it may use it.
-pub fn page(named: Named, may: bool) -> String {
+/// Everything about one command. What it says of others is left out if whoever reads it may not use those.
+pub fn page(named: Named, may: impl Fn(Named) -> bool) -> String {
     let args = named.args();
     let mut rows = vec![];
     for (i, arg) in args.iter().enumerate() {
@@ -80,9 +80,12 @@ pub fn page(named: Named, may: bool) -> String {
         rows.push((label(arg), is.into_iter().flatten().collect::<Vec<_>>().join(" ")));
         rows.extend(needed.filter(|_| one_of).map(|needed| (String::new(), needed)));
     }
-    let args = if rows.is_empty() { String::new() } else { format!("\n{}", columns(&rows)) };
-    let may = if may { String::new() } else { format!("\n{NOT_YOURS}\n") };
-    format!("{}\n\n{}\n{args}\nExample:\n  {}\n{may}", usage(named), named.about(), names::line(named, named.entry().example))
+    let shown = if rows.is_empty() { String::new() } else { format!("\n{}", columns(&rows)) };
+    let theirs = |names: Names<'_>| if let Names::Named(other) | Names::Line(other, _) = names { may(other) } else { true };
+    let advice = named.entry().advice.iter().map(|advice| sentences(advice, |names| Reader::Line.says(names, args).filter(|_| theirs(names)), |_| String::new()));
+    let is = [named.about().to_string()].into_iter().chain(advice).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+    let not_yours = if may(named) { String::new() } else { format!("\n{NOT_YOURS}\n") };
+    format!("{}\n\n{is}\n{shown}\nExample:\n  {}\n{not_yours}", usage(named), names::line(named, named.entry().example))
 }
 
 /// Of the command that the entry of `help` has as its example: its words, and their first.

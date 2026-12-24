@@ -1,49 +1,37 @@
 //! The tools of each profile, as its harness is told of them: by MCP, or by what Pi's extension registers.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::{
     catalogue::{
+        commands,
+        mcp::{self, Server},
         names::Reader,
-        tools::{Harness, Profile, Tool},
+        tools::{Agent, Harness, Profile, Tool},
     },
+    command::CommandName,
     r#gen::catalogue::{Schema, takes},
 };
 
-/// What an MCP server says of itself and in answer to `tools/list`.
-#[derive(Debug, Serialize)]
-struct Server {
-    instructions: String,
-    tools: Vec<McpTool>,
-}
-
-#[derive(Debug, Serialize)]
-struct McpTool {
-    name: String,
-    description: String,
-    #[serde(rename = "inputSchema")]
-    takes: Schema,
-    annotations: Annotations,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(clippy::struct_field_names, reason = "they are MCP's")]
-struct Annotations {
-    read_only_hint: bool,
-    destructive_hint: bool,
-    open_world_hint: bool,
-}
-
 /// What Pi's `registerTool` takes, but for what the extension does itself.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PiTool {
+struct PiTool {
+    #[serde(flatten)]
+    tool: PiData,
+    prompt_guidelines: Vec<String>,
+}
+
+/// What of it is the same for every agent that has the tool.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiData {
     pub name: String,
     label: String,
     description: String,
     prompt_snippet: String,
-    prompt_guidelines: Vec<String>,
     parameters: Schema,
 }
 
@@ -52,46 +40,41 @@ pub fn name(profile: Profile) -> String {
     format!("{}{}", profile.harness.name(), if profile.shell { "" } else { "-no-shell" })
 }
 
-/// Everything that the harness is told, as it is sent.
+/// Everything that the harness of an agent with these tools is told, as it is sent.
 pub fn told(profile: Profile, tools: &[Tool]) -> String {
-    let told = if profile.harness == Harness::Pi { serde_json::to_string(&tools.iter().map(|tool| pi(profile, *tool)).collect::<Vec<_>>()) } else { serde_json::to_string(&mcp(profile, tools)) };
-    told.expect("it is JSON")
+    with_all(profile, |agent| {
+        let agent = Agent { given: tools, ..agent };
+        let told = if profile.harness == Harness::Pi {
+            serde_json::to_string(&tools.iter().map(|tool| PiTool { tool: pi(agent, *tool), prompt_guidelines: agent.advice(*tool) }).collect::<Vec<_>>())
+        } else {
+            serde_json::to_string(&server(agent))
+        };
+        told.expect("it is JSON")
+    })
 }
 
-pub fn server(profile: Profile) -> String {
-    serde_json::to_string_pretty(&mcp(profile, &profile.tools())).expect("it is JSON") + "\n"
+/// An agent that was given every tool of its profile and may use every command.
+pub fn with_all<T>(profile: Profile, then: impl FnOnce(Agent<'_>) -> T) -> T {
+    let may: Vec<CommandName> = commands().map(|(command, _)| command).collect();
+    then(Agent { profile, given: &profile.tools(), may: &may })
 }
 
-fn mcp(profile: Profile, tools: &[Tool]) -> Server {
-    let all = profile.tools();
-    let tool = |tool: &Tool| {
-        let hints = tool.hints();
-        McpTool {
-            name: tool.name(),
-            description: [text(profile, *tool, tool.about())].into_iter().chain(advice(profile, *tool)).collect::<Vec<_>>().join(" "),
-            takes: takes(*tool, Reader::Agent(profile, &all)),
-            annotations: Annotations { read_only_hint: hints.read_only, destructive_hint: hints.destructive, open_world_hint: hints.open_world },
-        }
-    };
-    Server { instructions: profile.instructions(&all), tools: tools.iter().map(tool).collect() }
+pub fn server(agent: Agent<'_>) -> Server<Schema> {
+    mcp::server(agent, |tool| takes(tool, Reader::Agent(agent)))
 }
 
-pub fn pi(profile: Profile, tool: Tool) -> PiTool {
-    let (name, about) = (tool.name(), text(profile, tool, tool.about()));
-    PiTool {
+/// Of every tool, what it takes, by the tool's name.
+pub fn schemas(agent: Agent<'_>) -> BTreeMap<String, Schema> {
+    Tool::all().into_iter().map(|tool| (tool.name(), takes(tool, Reader::Agent(agent)))).collect()
+}
+
+pub fn pi(agent: Agent<'_>, tool: Tool) -> PiData {
+    let (name, about) = (tool.name(), agent.about(tool));
+    PiData {
         label: super::capital(&name.replace('_', " ")),
         prompt_snippet: about.split_inclusive(". ").next().unwrap_or_default().trim_end().into(),
         description: about,
-        prompt_guidelines: advice(profile, tool),
-        parameters: takes(tool, Reader::Agent(profile, &profile.tools())),
+        parameters: takes(tool, Reader::Agent(agent)),
         name,
     }
-}
-
-fn advice(profile: Profile, tool: Tool) -> Vec<String> {
-    tool.advice().iter().map(|advice| text(profile, tool, advice)).collect()
-}
-
-fn text(profile: Profile, tool: Tool, text: &str) -> String {
-    Reader::Agent(profile, &profile.tools()).text(text, tool.args())
 }

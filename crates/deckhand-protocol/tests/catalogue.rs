@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_protocol::{
     authority::{Is, Plugins, row},
     catalogue::{
-        Arg, Does, Entry, Need, Offer, Own, Takes,
+        Arg, Does, Entry, Need, Offer, Own, READS_AND_MORE, Takes, commands,
         given::{self, Named},
         mistake,
         names::Reader,
-        tools::{self, Harness, Profile, TOOLS_MAX, Tool},
+        tools::{self, Agent, Harness, Profile, TOGETHER, TOOLS_MAX, Tool},
     },
     command::{
         CommandName::{self, *},
@@ -17,6 +17,7 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Then},
     r#gen::catalogue::{check, of_tools, problems},
+    limits::APP_PARAMS_BYTES_MAX,
     plugin::PluginCapability,
     settings::SettingName,
 };
@@ -175,14 +176,17 @@ fn a_command_that_can_start_a_program_is_marked() {
 #[test]
 fn a_next_step_is_one_its_reader_can_take() {
     let (mut named, mut asked) = (0, 0);
-    // All that its harness can have, nothing at all, and all but one.
+    let all: Vec<_> = commands().map(|(command, _)| command).collect();
+    // All that its harness can have, nothing at all, and all but one. Each of them may use everything, or nothing that a step names.
     let lists = |profile: Profile| {
-        let all = profile.tools();
-        let but_one = all.iter().map(|without| all.iter().filter(|tool| *tool != without).copied().collect()).collect::<Vec<Vec<Tool>>>();
-        [all, vec![]].into_iter().chain(but_one)
+        let given = profile.tools();
+        let but_one = given.iter().map(|without| profile.offered(|tool| tool != *without)).collect::<Vec<_>>();
+        [given, vec![]].into_iter().chain(but_one).flat_map(|given| [(given.clone(), true), (given, false)])
     };
-    for (code, profile, given) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().flat_map(move |profile| lists(profile).map(move |given| (*code, profile, given)))) {
-        let (step, text) = (code.next_step(), profile.next_step(code, &given));
+    for (code, profile, (given, may)) in ErrorCode::ALL.iter().flat_map(|code| Profile::all().flat_map(move |profile| lists(profile).map(move |given| (*code, profile, given)))) {
+        let step = code.next_step();
+        let may: Vec<_> = all.iter().filter(|command| may || !step.commands().contains(command)).copied().collect();
+        let text = Agent { profile, given: &given, may: &may }.next_step(code);
         for tool in profile.tools() {
             assert!(given.contains(&tool) || !text.contains(&profile.shows(tool)), "{code}, {profile:?}: it wasn't given `{}`: {text}", tool.name());
         }
@@ -195,7 +199,7 @@ fn a_next_step_is_one_its_reader_can_take() {
             if text.contains(&format!("{line}`")) {
                 let entry = command.entry().unwrap_or_else(|| panic!("{code}: agents don't have {command}: {text}"));
                 let tool = if entry.does == Does::Reads && given.contains(&Tool::Read) { Tool::Read } else { Tool::Run };
-                assert!(profile.shell || text.contains(&tool.name()) && can(tool), "{code}, {profile:?}: it can't do {command}: {text}");
+                assert!(may.contains(command) && (profile.shell || text.contains(&tool.name()) && can(tool)), "{code}, {profile:?}: it can't do {command}: {text}");
                 named += 1;
             } else if text.contains(&format!("{}`", command.tool_name())) {
                 assert!(given.contains(&Tool::Command(*command)), "{code}, {profile:?}: it has no such tool: {text}");
@@ -203,7 +207,7 @@ fn a_next_step_is_one_its_reader_can_take() {
             } else {
                 assert!(text.contains("Ask the user to "), "{code}, {profile:?}: {command} is lost: {text}");
                 let native = command.entry().is_some_and(|entry| entry.native);
-                let itself = if native { given.contains(&Tool::Command(*command)) } else { command.entry().is_some() && (profile.shell || can(Tool::Run) || can(Tool::Read)) };
+                let itself = if native { given.contains(&Tool::Command(*command)) } else { may.contains(command) && (profile.shell || can(Tool::Run) || can(Tool::Read)) };
                 assert!(!itself, "{code}, {profile:?}: it could do {command} itself: {text}");
                 asked += 1;
             }
@@ -212,7 +216,7 @@ fn a_next_step_is_one_its_reader_can_take() {
         }
     }
     println!("{named} named, {asked} asked for");
-    assert!(named > 300 && asked > 20);
+    assert!(named > 300 && asked > 300);
 }
 
 struct Nowhere;
@@ -247,14 +251,25 @@ fn stop_isnt_take_over() {
     }
 }
 
-/// `deckhand_read` changes nothing: no command that it takes has a row which says that something lasts, but for one, and
-/// both the tool and that command say what it is.
+/// What reads changes nothing that lasts and nothing that anybody else notices. Four do a little more, for their caller
+/// alone: each says so itself, and no other has a row that says something lasts.
 #[test]
-fn reading_changes_nothing_but_what_counts_as_read() {
-    let reads = CommandName::ALL.iter().copied().filter(|command| command.entry().is_some_and(|entry| entry.does == Does::Reads));
-    let lasting: Vec<_> = reads.filter(|command| row(*command).lasts()).collect();
-    assert_eq!(lasting, [AgentInbox]);
-    assert!([AgentInbox.about(), Tool::Read.about()].iter().all(|text| text.contains("counts as read")));
+fn what_reads_does_nothing_else_but_for_four_that_say_so() {
+    let own = |command: CommandName| [&[command.about()][..], entry(command).advice].concat().join(" ");
+    for (command, says) in [
+        (AgentInbox, "counts as read"),
+        (Wait, "Another {wait} takes the place of the one before"),
+        (BrowserConsole, "Recording starts with the first call"),
+        (BrowserNetwork, "Recording starts with the first call"),
+    ] {
+        assert!(READS_AND_MORE.contains(&command) && own(command).contains(says), "{command}: {}", own(command));
+    }
+    assert_eq!(READS_AND_MORE.len(), 4);
+    for (command, _) in commands().filter(|(_, entry)| entry.does == Does::Reads) {
+        assert!(READS_AND_MORE.contains(&command) || !row(command).lasts() && row(command).act.is_none(), "{command}");
+    }
+    assert!(READS_AND_MORE.iter().all(|command| entry(*command).does == Does::Reads));
+    assert!(Tool::Read.about().contains("It changes nothing that lasts, and nobody else notices it."));
 }
 
 /// What the CLI does by itself has no row that says so: with a path of the caller's it writes there, or runs what is there.
@@ -284,6 +299,8 @@ fn numbers_are_said() {
             }
         }
     }
+    let app_call = entry(AppCall).args.iter().find(|arg| arg.name == "params").unwrap().about;
+    assert!(app_call.contains(&format!("at most {} KB", APP_PARAMS_BYTES_MAX >> 10)), "{app_call}");
     let usual = [
         ("app events", "100"),
         ("browser console", "100"),
@@ -306,7 +323,10 @@ fn a_tool_that_isnt_allowed_isnt_offered() {
         assert_eq!(profile.offered(|_| false), []);
         assert_eq!(profile.offered(|_| true), profile.tools());
         for tool in profile.tools() {
-            assert!(!profile.offered(|other| other != tool).contains(&tool));
+            let left = profile.offered(|other| other != tool);
+            // (of the two that speak of each other nobody has one alone)
+            let gone: Vec<_> = profile.tools().into_iter().filter(|tool| !left.contains(tool)).collect();
+            assert_eq!(gone, if TOGETHER.contains(&tool) { TOGETHER.to_vec() } else { vec![tool] });
         }
     }
     let live = Own::Shot.entry().args.iter().find(|arg| arg.name == "live").unwrap();
@@ -317,7 +337,7 @@ fn a_tool_that_isnt_allowed_isnt_offered() {
 fn a_command_is_named_as_the_harness_shows_it() {
     let may_say = |harness, shell, command| {
         let profile = Profile { harness, shell };
-        profile.says(command, &profile.tools())
+        Agent { profile, given: &profile.tools(), may: &commands().map(|(command, _)| command).collect::<Vec<_>>() }.says(command)
     };
     let says = |harness, shell, command| may_say(harness, shell, command).unwrap();
     assert_eq!(says(Harness::Pi, true, Wait), "`wait`");

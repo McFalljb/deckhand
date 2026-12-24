@@ -8,7 +8,7 @@ use deckhand_protocol::{
         Does, Many, Own, Takes,
         given::{self, ALIASES, Edge, Given, Named},
         names::{self, Reader},
-        tools::{self, Harness, Profile, Tool},
+        tools::{self, Agent, Harness, Local, Profile, Tool},
     },
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 /// An agent in `/work/web`, and how it gives what it says: on a line, or by a tool.
 struct Here(Reader<'static>);
 const LINE: Here = Here(Reader::Line);
-const CALL: Here = Here(Reader::Agent(Profile { harness: Harness::Pi, shell: false }, &[Tool::Read, Tool::Run]));
+const CALL: Here = Here(Reader::Agent(Agent { profile: Profile { harness: Harness::Pi, shell: false }, given: &[Tool::Read, Tool::Run], may: &[] }));
 impl Edge for Here {
     fn reader(&self) -> Reader<'_> {
         self.0
@@ -83,7 +83,7 @@ fn however_it_is_given_it_is_the_same_command() {
 
 #[test]
 fn an_alias_stands_for_its_name() {
-    let tools = Profile::all().flat_map(Profile::tools).map(Tool::args);
+    let tools = Tool::all().into_iter().map(Tool::args);
     let lists: Vec<_> = Named::all().map(Named::args).chain(tools).collect();
     for (alias, name) in ALIASES {
         let mut used = 0;
@@ -177,10 +177,7 @@ fn a_mistake_is_named() {
 
 #[test]
 fn what_a_value_can_look_like() {
-    // Models write numbers as texts and texts as numbers, and `null` for what they leave out.
-    assert_eq!(sent(called(CommandName::BrowserClick, json!({ "tab": "tab_7", "x": "5", "y": 6, "selector": null }))), sent(typed("browser click tab_7 --x 5 --y 6")));
     assert_eq!(sent(typed("agent reply mail_3 3000"))["text"], "3000");
-    assert_eq!(sent(called(CommandName::AgentReply, json!({ "mail": "mail_3", "text": 3000 })))["text"], "3000");
     assert_eq!(sent(given::command(CommandName::AgentReply, args(r#"{"mail": "mail_3", "text": 18446744073709551617}"#), &CALL))["text"], "18446744073709551617");
     // `-` is what stands on the input, without the line's end that every program puts there.
     assert_eq!(sent(typed("agent reply mail_3 -"))["text"], "two\nlines");
@@ -248,6 +245,63 @@ fn what_a_value_can_look_like() {
     }
 }
 
+/// What no schema promises, and is taken all the same, for a harness that doesn't check: a call, and the one it stands for.
+/// (`tool_calls.mjs` holds that there is no other kind.)
+#[test]
+fn each_kindness_to_a_harness_that_doesnt_check() {
+    use CommandName::*;
+    let page = |rect: Value| json!({ "tab": "tab_7", "rect": rect });
+    let ask = |option: Value| json!({ "question": "Which?", "options": [option] });
+    let send = |text: Value, wake: Value| json!({ "agent": "agt_5", "text": text, "wake": wake });
+    for (kind, command, is, stands_for) in [
+        ("null for what is left out", AgentStatus, json!({ "agent": "agt_5", "tail": null }), json!({ "agent": "agt_5" })),
+        ("the same in an object", AskUser, ask(json!({ "label": "One", "about": null })), ask(json!({ "label": "One" }))),
+        ("a number as a text", AgentStatus, json!({ "agent": "agt_5", "tail": " 3 " }), json!({ "agent": "agt_5", "tail": 3 })),
+        ("a yes or no as a text", AgentSend, send(json!("Go on."), json!("false")), send(json!("Go on."), json!(false))),
+        ("a number for a text", AgentSend, send(json!(3000), json!(true)), send(json!("3000"), json!(true))),
+        ("a yes for a text", AgentSend, send(json!(true), json!(true)), send(json!("true"), json!(true))),
+        ("one that isn't in a list", Wait, json!({ "task": "task_3" }), json!({ "task": ["task_3"] })),
+        ("several in one text", Wait, json!({ "task": "task_3, task_4" }), json!({ "task": ["task_3", "task_4"] })),
+        ("a list for one text", MemorySearch, json!({ "words": ["login", "timeout"] }), json!({ "words": "login timeout" })),
+        ("numbers in a list", BrowserScreenshot, page(json!([0, 0, 8, 6])), page(json!("0,0,8,6"))),
+        ("numbers by their names", BrowserScreenshot, page(json!({ "x": 0, "y": 0, "w": 8, "h": 6 })), page(json!("0,0,8,6"))),
+        // These two a schema does let through: it can't tell a whole number from one, nor a text from another.
+        ("a whole number with a point", AgentStatus, json!({ "agent": "agt_5", "tail": 3.0 }), json!({ "agent": "agt_5", "tail": 3 })),
+        ("an object as a text", AskUser, ask(json!("{\"label\": \"One\"}")), ask(json!({ "label": "One" }))),
+    ] {
+        assert_eq!(sent(called(command, is.clone())), sent(called(command, stands_for)), "{kind}: {is}");
+    }
+    // What only looks like JSON is a text, and so is an object that nobody can have meant.
+    for text in ["{rust}", "{", "{}", "{\"rust\": 1}", "{\"label\": 1}", "[draft]"] {
+        assert_eq!(sent(called(AskUser, ask(json!(text))))["options"], json!([{ "label": text }]));
+        assert_eq!(sent(typed(&format!("ask-user Which? --options '{text}'")))["options"], json!([{ "label": text }]));
+    }
+}
+
+/// What the CLI does by itself, and a harness's own tool, have no type of the core's. Their arguments are held all the same.
+#[test]
+fn what_isnt_a_command_is_checked_too() {
+    let own = |own: Own, line: &str| given::values(own.entry().args, given::words(own.entry().args, &given::split(line).unwrap(), &LINE)?, &LINE).map(Value::from);
+    assert_eq!(
+        own(Own::Do, "steps.js --cap read_state,network --max-steps 3 -- a b").unwrap(),
+        json!({ "file": "/work/web/steps.js", "cap": ["read_state", "network"], "max_steps": 3, "script_args": ["a", "b"] })
+    );
+    let watch = |json: Value| given::values(Tool::Local(Local::BgShell).args(), args(&json.to_string()), &CALL).map(Value::from);
+    assert_eq!(watch(json!({ "cmd": "make", "timeout_ms": 5, "watch": null })).unwrap(), json!({ "command": "make", "timeout_ms": 5 }));
+    for (is, said) in [
+        (own(Own::Diagnostics, "--log old"), "`--log` is one of core, window, holder"),
+        (own(Own::Do, ""), "`<file>` is missing"),
+        (own(Own::Do, "steps.js --max-steps 1.5"), "`--max-steps` can't be 1.5: "),
+        (own(Own::Do, "steps.js --max-steps=-1"), "`--max-steps` can't be -1: "),
+        (watch(json!({ "after_ms": 9_007_199_254_740_992_u64 })), "`after_ms` can't be 9007199254740992: "),
+        (watch(json!({ "prompt": "Look." })), "Say one of these: `command`, `id` or `after_ms`."),
+        (given::values(Tool::Local(Local::Workflow).args(), args(r#"{ "steps": "all" }"#), &CALL).map(Value::from), "`steps` is a list: "),
+    ] {
+        let is = is.unwrap_err();
+        assert!(is.message().starts_with(said), "{}\n{said}", is.message());
+    }
+}
+
 /// An app, a plugin, a script: whose JSON it is reads the very bytes that the agent wrote.
 #[test]
 fn json_that_is_somebody_elses_arrives_as_it_was_written() {
@@ -308,6 +362,11 @@ fn the_two_tools_start_no_program() {
     let reply = |input| tools::line(Tool::Run, "deckhand agent reply mail_3 -", input, &CALL);
     assert_eq!(sent(reply(Some("it's $5 | ok")))["text"], "it's $5 | ok");
     assert_eq!(why(reply(None)), "A `-` stands for `input`, and there is none.");
+    // And as a harness calls the tool, by another name of its argument, too.
+    let call = |json: Value| tools::call(Tool::Run, args(&json.to_string()), &CALL);
+    assert_eq!(call(json!({ "cmd": "deckhand agent reply mail_3 -", "input": "it's $5 | ok" })), reply(Some("it's $5 | ok")));
+    assert!(why(call(json!({ "input": "a" }))).starts_with("`command` is missing: "));
+    assert_eq!(tools::call(Tool::Local(Local::Workflow), args("{}"), &CALL).unwrap_err().code(), ErrorCode::UnknownCommand);
 }
 
 /// What it says it takes is what it does take, as far as a type can say it.

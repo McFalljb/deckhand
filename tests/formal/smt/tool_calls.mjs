@@ -1,8 +1,8 @@
 /**
  * What agents are given to call (`schema/v2/agent/`), as a harness takes it: it checks each call against the tool's schema
- * before Deckhand sees it. So whatever Deckhand takes, another name of an argument included, has to pass
- * (`schema/smt/tool_calls.json`). And each command's example has to fit the schema of the protocol, which the core's own help
- * is cut out of.
+ * before Deckhand sees it. So the schema and Deckhand have to mean the same, on calls that were made without asking either
+ * (`schema/smt/tool_calls.json`, with what Deckhand says to each). Where they differ, it is for one of the reasons here.
+ * And each command's example has to fit the schema of the protocol, which the core's own help is cut out of.
  */
 
 import fs from 'node:fs';
@@ -14,7 +14,34 @@ import { load } from './prover.mjs';
 
 const v2 = new URL('../../../schema/v2/', import.meta.url);
 const read = (path) => JSON.parse(fs.readFileSync(new URL(path, v2), 'utf8'));
-const passes = (schema, call) => new Ajv({ allErrors: true }).compile(schema)(call);
+
+/** What no schema can say, by what Deckhand says then. */
+const ONLY_DECKHAND_KNOWS = {
+  'a text that is no id or name': /isn't an? \w+: that starts with \w+_\.$|^a harness is a short lower-case word/,
+  'an empty path': /is a path, and an empty one names nothing\.$/,
+  'numbers in a text': /is 4 numbers, `x,y,w,h`, and not/,
+  'one of several has to be there': /^Say one of these: /,
+  // (an argument with another name isn't among the needed ones, and others than those with a name are let through)
+  'an argument that has another name is missing': /^`(tab|command|text)` is missing: /,
+  'a name that nobody has': /^There is no argument /,
+  'two names of one argument, which differ': /are the same argument, and say different things/,
+  'a line that is no command': /^There is no command “/,
+  'a line that this tool doesn\'t take': /changes something, and this tool only reads|starts a program, and your shell is off/,
+};
+
+/** What Deckhand takes besides, for a harness that doesn't check. The schema promises none of it (`catalogue::given`). */
+const KINDNESSES = ['nothing', 'an object with nothing in it', 'a number', 'a yes', 'a number as a text', 'a yes or no as a text', 'one that isn\'t in a list', 'several in one text', 'numbers in a list', 'numbers by their names'];
+
+/** Where a schema and Deckhand don't mean the same. `used`: the reasons that were needed. */
+function differ(schema, calls, used = new Set()) {
+  const passes = new Ajv({ allErrors: true, strict: false }).compile(schema);
+  return calls.filter(({ how, call, refused }) => {
+    if (passes(call) === (refused === null)) return false;
+    const why = refused === null ? KINDNESSES.find((kindness) => kindness === how) : Object.keys(ONLY_DECKHAND_KNOWS).find((reason) => ONLY_DECKHAND_KNOWS[reason].test(refused));
+    if (why) used.add(why);
+    return !why;
+  });
+}
 
 /** Each list of tools as its harness has it: `{ name, schema }`. */
 async function lists() {
@@ -27,61 +54,73 @@ async function lists() {
 
 export async function toolCalls({ calls, examples } = load('tool_calls')) {
   const done = [];
-  const caught = (name, schema, call) => {
-    if (passes(schema, call)) throw new Error(`tool-calls: nothing noticed ${name}: ${JSON.stringify(call)}`);
-    done.push({ kind: 'caught', name });
-  };
   const { all, pi } = await lists();
-  const schemas = {};
+  const [schemas, used] = [{}, new Set()];
   for (const [list, tools] of all) {
     for (const { name, schema } of tools) {
-      if (!calls[name]?.length) throw new Error(`tool-calls: ${name} has no call`);
-      for (const call of calls[name]) {
-        if (!passes(schema, call)) throw new Error(`tool-calls: ${list}: ${name} would be refused by its harness: ${JSON.stringify(call)}`);
-      }
+      if (!calls[name]?.some(({ refused }) => refused) || !calls[name].some(({ refused }) => refused === null)) throw new Error(`tool-calls: ${name} has no call that is refused, or none that is taken`);
+      const [first] = differ(schema, calls[name], used);
+      if (first) throw new Error(`tool-calls: ${list}: ${name}: the schema ${first.refused ? 'lets through' : 'refuses'} ${JSON.stringify(first)}`);
       done.push({ kind: 'agrees', name: `${list} ${name}`, examples: calls[name].length });
       schemas[name] ??= schema;
     }
   }
+  const unused = [...Object.keys(ONLY_DECKHAND_KNOWS), ...KINDNESSES].filter((reason) => !used.has(reason));
+  if (unused.length) throw new Error(`tool-calls: nothing differs any more because of: ${unused.join('; ')}`);
   for (const tool of Object.keys(calls)) if (!schemas[tool]) throw new Error(`tool-calls: nobody has ${tool}`);
-  for (const [tool, schema] of Object.entries(schemas)) {
-    const names = Object.keys(schema.properties);
-    const unused = names.filter((name) => !calls[tool].some((call) => name in call));
-    if (unused.length) throw new Error(`tool-calls: no call of ${tool} has ${unused}`);
-    // (JSON can be anything, so one that has a type)
-    const typed = names.find((name) => schema.properties[name].type);
-    caught(`${tool} with a value of another kind`, schema, { ...calls[tool].find((call) => typed in call), [typed]: { no: [] } });
-    if (schema.required) caught(`${tool} without what it needs`, schema, {});
-    // An alias is no property, so that such a call passes is held only by what the schema lets through besides.
-    const other = calls[tool].find((call) => Object.keys(call).some((key) => !names.includes(key)));
-    if (other) caught(`${tool} that lets no other names through`, { ...schema, additionalProperties: false }, other);
-  }
-  const object = calls.ask_user.find((call) => call.options?.some((option) => typeof option === 'object'));
-  if (!object) throw new Error('tool-calls: ask_user has no call with an object as an option');
-  const texts = { ...schemas.ask_user, properties: { ...schemas.ask_user.properties, options: { type: 'array', items: { type: 'string' } } } };
-  caught('ask_user whose options are only texts', texts, object);
-  return [...done, ...nextSteps(pi), ...inProtocol(examples)];
+  return [...done, ...caught(schemas, calls), ...promptTexts(pi), ...inProtocol(examples)];
 }
 
-/** No next step names a tool that the agent wasn't given, whatever it was given, and a code of a later Deckhand has one, too. */
-function nextSteps({ OFFERED, nextStep }) {
-  const done = [];
-  const codes = [...Object.keys(read('protocol.schema.json').errors), 'a_code_of_a_later_build'];
-  const names = [...new Set(Object.values(OFFERED).flat())];
-  const named = (text) => names.filter((name) => text.includes(`\`${name}\``));
-  let some = 0;
-  for (const code of codes) {
-    for (const [shell, offered] of [[true, OFFERED.shell], [false, OFFERED.noShell]]) {
-      for (const given of [offered, [], ...offered.map((without) => offered.filter((name) => name !== without))]) {
-        const text = nextStep(code, shell, (name) => given.includes(name));
-        const lacks = named(text).filter((name) => !given.includes(name));
-        if (lacks.length || text.length < 15 || /[{}]|undefined/.test(text)) throw new Error(`tool-calls: ${code} for one with ${given}: ${text}`);
-        some += named(text).length;
+/** Each way in which a schema can say something else than Deckhand, planted in every tool that has a place for it. */
+function caught(schemas, calls) {
+  const each = (schema, change) => ({ ...schema, properties: Object.fromEntries(Object.entries(schema.properties).map(([name, property]) => [name, change(property, name)])) });
+  const without = (key) => (property) => (key in property ? Object.fromEntries(Object.entries(property).filter(([name]) => name !== key)) : property);
+  const faults = {
+    'an argument that isn\'t in it': (schema) => ({ ...schema, properties: Object.fromEntries(Object.entries(schema.properties).slice(1)), additionalProperties: false }),
+    'no other names': (schema) => ({ ...schema, additionalProperties: false }),
+    'nothing that is needed': ({ required, ...schema }) => schema,
+    'no least number': (schema) => each(schema, without('minimum')),
+    'no largest number': (schema) => each(schema, without('maximum')),
+    'any number': (schema) => each(schema, (property) => (property.type === 'integer' ? { ...property, type: 'number' } : property)),
+    'any word': (schema) => each(schema, without('enum')),
+    'any kind of value': (schema) => each(schema, without('type')),
+    'only texts in a list': (schema) => each(schema, (property) => (property.items?.anyOf ? { ...property, items: { type: 'string' } } : property)),
+  };
+  return Object.entries(faults).flatMap(([name, plant]) => {
+    const planted = Object.entries(schemas).map(([tool, schema]) => [tool, schema, plant(schema)]).filter(([, schema, fault]) => JSON.stringify(schema) !== JSON.stringify(fault));
+    const missed = planted.filter(([tool, , fault]) => !differ(fault, calls[tool]).length).map(([tool]) => tool);
+    if (!planted.length || missed.length) throw new Error(`tool-calls: nothing noticed a schema with ${name}: ${missed}`);
+    return planted.map(([tool]) => ({ kind: 'caught', name: `${tool} with ${name}` }));
+  });
+}
+
+/** Pi's guidelines and next steps name nothing that the agent hasn't got, whatever it has. With everything all is said. */
+function promptTexts({ TOOLS, OFFERED, nextStep, promptGuidelines }) {
+  const { commands, errors } = read('protocol.schema.json');
+  const words = Object.fromEntries(Object.keys(commands).map((command) => [command === 'state.get' ? 'state' : command.replaceAll('.', ' ').replaceAll('_', '-'), command]));
+  const codes = [...Object.keys(errors), 'a_code_of_a_later_build'];
+  const every = Object.keys(commands);
+  const [done, counted] = [[], { everything: 0, nothing: 0 }];
+  for (const [shell, offered] of [[true, OFFERED.shell], [false, OFFERED.noShell]]) {
+    const agents = [['everything', offered, every], ['no command', offered, []], ['no tool', [], every], ['nothing', [], []]];
+    for (const tool of offered) agents.push([`all but ${tool}`, offered.filter((name) => name !== tool), every], [`only ${tool}`, [tool], every]);
+    for (const command of new Set(Object.values(errors).flatMap((error) => error.commands))) agents.push([`all but ${command}`, offered, every.filter((name) => name !== command)]);
+    for (const [who, given, may] of agents) {
+      const agent = { shell, has: (tool) => given.includes(tool), may: (command) => may.includes(command) };
+      const texts = [...codes.map((code) => nextStep(code, agent)), ...given.flatMap((name) => promptGuidelines(TOOLS[name], agent))];
+      if (texts.some((text) => text.length < 15 || /[{}]|undefined/.test(text))) throw new Error(`tool-calls: Pi with ${who}: ${texts.find((text) => text.length < 15 || /[{}]|undefined/.test(text))}`);
+      for (const text of texts) {
+        for (const [, named] of text.matchAll(/`([^`]+)`/g)) {
+          const command = named.startsWith('deckhand ') && words[Object.keys(words).filter((line) => `${named} `.startsWith(`deckhand ${line} `)).sort((a, b) => b.length - a.length)[0]];
+          const theirs = command ? may.includes(command) && (shell || given.includes('deckhand_read') || given.includes('deckhand_run')) : !(named in TOOLS) || given.includes(named);
+          if (!theirs) throw new Error(`tool-calls: Pi with ${who}, shell: ${shell}, has no ${named}: ${text}`);
+          if (who in counted) counted[who] += 1;
+        }
       }
+      done.push({ kind: 'agrees', name: `what Pi is told with ${who}, shell: ${shell}`, examples: texts.length });
     }
-    done.push({ kind: 'agrees', name: `the next step of ${code}`, examples: 1 });
   }
-  if (some < 100) throw new Error(`tool-calls: next steps name only ${some} tools`);
+  if (counted.everything < 90 || counted.nothing > 0) throw new Error(`tool-calls: Pi's texts name ${JSON.stringify(counted)}`);
   return done;
 }
 

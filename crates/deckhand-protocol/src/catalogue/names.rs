@@ -8,12 +8,16 @@
 //! | `{deckhand browser.read tab_7}` | a whole line that works | as it is typed | the same |
 //! | `{{task}}` | no reference: `{task}` | | |
 //!
-//! `gen::agent` refuses one that leads nowhere, a name that was written by hand, and one that not every reader can use.
+//! **What a thing is said to be names only the thing itself:** `about`, and the texts of its arguments. Whoever has it can
+//! be told all of that (`Reader::text`). What names another command or tool is a sentence by itself: advice, a server's
+//! instructions, a next step. It is told to those who have that other one, by their tools as they are registered and the
+//! commands they may use, and left out for the others (`Reader::says`). `gen::agent` holds the texts to that, and refuses
+//! a reference that leads nowhere and a name that was written by hand.
 
 use super::{
     Arg, Own,
     given::Named,
-    tools::{Local, Profile, Tool},
+    tools::{Agent, Tool},
 };
 use crate::command::CommandName;
 
@@ -41,8 +45,8 @@ pub enum Piece<'a> {
 pub enum Reader<'a> {
     /// Whoever types a line that begins with `deckhand`.
     Line,
-    /// An agent, for what its harness tells it. With its tools, as they are registered.
-    Agent(Profile, &'a [Tool]),
+    /// An agent, for what it gives and is told as a tool's arguments and texts.
+    Agent(Agent<'a>),
 }
 
 impl<'a> Names<'a> {
@@ -54,8 +58,7 @@ impl<'a> Names<'a> {
             let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
             return Some(Self::Line(named(name)?, rest));
         }
-        let others = [Tool::Read, Tool::Run, Tool::Local(Local::BgShell), Tool::Local(Local::BgControl), Tool::Local(Local::Workflow)];
-        named(reference).map(Self::Named).or_else(|| others.into_iter().find(|tool| tool.name() == reference).map(Self::Tool))
+        named(reference).map(Self::Named).or_else(|| Tool::all().into_iter().find(|tool| tool.name() == reference && !matches!(tool, Tool::Command(_))).map(Self::Tool))
     }
 }
 
@@ -110,9 +113,13 @@ pub fn spell<'a>(text: &'a str, spelled: impl Fn(Names<'a>) -> Option<String>) -
         .collect()
 }
 
+pub fn each_sentence(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(". ").map(str::trim_end)
+}
+
 /// The same for whole sentences. `without`: what stands in place of one that has no word for something.
 pub fn sentences(text: &str, spelled: impl Fn(Names<'_>) -> Option<String>, without: impl Fn(Names<'_>) -> String) -> String {
-    let said = text.split_inclusive(". ").map(|sentence| spell(sentence.trim_end(), &spelled).unwrap_or_else(&without));
+    let said = each_sentence(text).map(|sentence| spell(sentence, &spelled).unwrap_or_else(&without));
     said.filter(|sentence| !sentence.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
@@ -122,40 +129,51 @@ pub fn line(named: Named, rest: &str) -> String {
 }
 
 impl Reader<'_> {
-    /// `args`: those of what the text is about. `None` for what this reader hasn't got.
+    /// How this reader is told of what a sentence names. `None` for what they haven't got: then the sentence isn't for them.
+    /// `args`: those of what the text is about.
     pub fn says(self, names: Names<'_>, args: &[Arg]) -> Option<String> {
         match (names, self) {
             (Names::Arg(name), _) => args.iter().find(|arg| arg.name == name).map(|arg| self.arg(arg)),
-            (Names::Line(named, rest), _) => Some(format!("`{}`", line(named, rest))),
             (Names::Named(named), Self::Line) => Some(format!("`{}`", line(named, ""))),
-            (Names::Named(Named::Command(command)), Self::Agent(profile, given)) => profile.says(command, given),
-            (Names::Named(own), Self::Agent(profile, _)) => profile.shell.then(|| format!("`{}`", line(own, ""))),
+            (Names::Line(named, rest), Self::Line) => Some(format!("`{}`", line(named, rest))),
             (Names::Tool(_), Self::Line) => None,
-            (Names::Tool(tool), Self::Agent(profile, given)) => given.contains(&tool).then(|| profile.shows(tool)),
+            (Names::Named(named), Self::Agent(agent)) => agent.says_line(named, ""),
+            (Names::Line(named, rest), Self::Agent(agent)) => agent.says_line(named, rest),
+            (Names::Tool(tool), Self::Agent(agent)) => agent.shows(tool),
         }
+    }
+    /// Those of a text's sentences that this reader can be told.
+    pub fn sentences(self, text: &str, args: &[Arg]) -> String {
+        sentences(text, |names| self.says(names, args), |_| String::new())
     }
 
     pub fn arg(self, arg: &Arg) -> String {
         match self {
             Self::Line if arg.by_place => format!("`<{}>`", arg.name),
             Self::Line => format!("`--{}`", arg.name.replace('_', "-")),
-            Self::Agent(..) => format!("`{}`", arg.name),
+            Self::Agent(_) => format!("`{}`", arg.name),
         }
     }
 
-    /// A text about something with these arguments.
+    /// What something with these arguments is, or one of the arguments. All that it names is there for whoever has the thing.
     ///
     /// # Panics
-    /// If it names what this reader hasn't got. `gen::agent` holds every text to what all its readers have.
+    /// If it names an argument that isn't there or another command. `gen::agent` holds every text to that.
     pub fn text(self, text: &str, args: &[Arg]) -> String {
-        spell(text, |names| self.says(names, args)).unwrap_or_else(|names| panic!("{self:?} has no {names:?}: {text}"))
+        let spelled = |names| match (names, self) {
+            (Names::Arg(_), _) => self.says(names, args),
+            (Names::Line(named, rest), _) => Some(format!("`{}`", line(named, rest))),
+            (Names::Tool(tool), Self::Agent(agent)) => Some(agent.profile.shows(tool)),
+            (Names::Tool(_), Self::Line) | (Names::Named(_), _) => None,
+        };
+        spell(text, spelled).unwrap_or_else(|names| panic!("{self:?} has no {names:?}: {text}"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalogue::tools::Harness;
+    use crate::catalogue::tools::{Harness, Local, Profile};
 
     #[test]
     fn a_text_is_taken_apart() {
@@ -176,15 +194,21 @@ mod tests {
     fn each_reader_sees_a_name_as_they_give_it() {
         let args = CommandName::BrowserClick.entry().unwrap().args;
         let text = "{--tab}, {--x}, {wait}, {browser.read}, {deckhand browser.read tab_7}, {shot}";
-        assert_eq!(Reader::Line.text(text, args), "`<tab>`, `--x`, `deckhand wait`, `deckhand browser read`, `deckhand browser read tab_7`, `deckhand shot`");
+        assert_eq!(Reader::Line.sentences(text, args), "`<tab>`, `--x`, `deckhand wait`, `deckhand browser read`, `deckhand browser read tab_7`, `deckhand shot`");
         let profile = Profile { harness: Harness::Claude, shell: true };
-        let given = profile.tools();
-        let agent = Reader::Agent(profile, &given);
-        assert_eq!(agent.text(text, args), "`tab`, `x`, `mcp__plugin_deckhand_deckhand__wait`, `deckhand browser read`, `deckhand browser read tab_7`, `deckhand shot`");
-        // What this one hasn't got has no word.
-        assert_eq!(Reader::Agent(profile, &[]).says(Names::Named(Named::Command(CommandName::Wait)), args), None);
-        assert_eq!(agent.says(Names::Tool(Tool::Local(Local::BgShell)), args), None);
-        assert_eq!(Reader::Agent(Profile { shell: false, ..profile }, &given).says(Names::Named(Named::Own(Own::Shot)), args), None);
-        assert_eq!(sentences("Read it. Use {bg_shell}. Go on.", |names| agent.says(names, args), |_| String::new()), "Read it. Go on.");
+        let (given, may) = (profile.tools(), [CommandName::BrowserRead]);
+        let agent = Agent { profile, given: &given, may: &may };
+        let says = |agent, text| Reader::Agent(agent).sentences(text, args);
+        assert_eq!(says(agent, text), "`tab`, `x`, `mcp__plugin_deckhand_deckhand__wait`, `deckhand browser read`, `deckhand browser read tab_7`, `deckhand shot`");
+        // A sentence isn't for whoever lacks what it names: the tool, the command, or something that takes a line.
+        let all = "Read it. Use {wait}. Use {deckhand browser.read tab_7}. Use {shot}. Use {bg_shell}. Go on.";
+        assert_eq!(says(Agent { given: &[], ..agent }, all), "Read it. Use `deckhand browser read tab_7`. Use `deckhand shot`. Go on.");
+        assert_eq!(says(Agent { given: &[], may: &[], ..agent }, all), "Read it. Use `deckhand shot`. Go on.");
+        let without = Profile { shell: false, ..profile };
+        let one = [Tool::Read];
+        assert_eq!(says(Agent { profile: without, ..agent }, all), "Read it. Use `mcp__plugin_deckhand_deckhand__wait`. Go on.");
+        assert_eq!(says(Agent { profile: without, given: &one, may: &may }, all), "Read it. Use `mcp__plugin_deckhand_deckhand__deckhand_read` with `deckhand browser read tab_7`. Go on.");
+        // What a thing itself takes is always there for whoever reads of it.
+        assert_eq!(Reader::Agent(Agent { profile: without, given: &[], may: &[] }).text("{--x}: {deckhand browser.click tab_7 a}", args), "`x`: `deckhand browser click tab_7 a`");
     }
 }

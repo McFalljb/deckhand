@@ -61,7 +61,8 @@ impl Arg {
         Self { about, ..self }
     }
 
-    /// What it is, as a sentence for this reader. `args`: it and those beside it, which it may name.
+    /// What it is, as a sentence for this reader. `args`: it and those beside it, which it may name. It names no other
+    /// command and no tool, so it is the same for every agent that has this one.
     pub fn is(&self, args: &[Self], reader: Reader<'_>) -> String {
         let about = reader.text(self.about, args);
         let mut rest = about.chars();
@@ -157,7 +158,7 @@ pub const OWNER_FOLDER: Arg = FOLDER.into("owner.folder").kind("folder");
 pub const JOB_OWNER: Arg = must("owner", Text, "`atlas`, `chats` or `nobody`, or leave it out and name a {--project}").into("owner.kind");
 
 // In a page. What says a point and what says a selector go into the same object, so both together are refused.
-pub const SELECTOR: Arg = must("selector", Text, "a CSS selector, or a reference of the last outline, like `ref=e12`");
+pub const SELECTOR: Arg = must("selector", Text, "a simple CSS selector (tags, `#id`, `.class`, with spaces or `>` between them), or a reference of the last outline, like `ref=e12`");
 const TARGET: &str = "{--selector}, or {--x} and {--y}";
 pub const AT: Arg = SELECTOR.into("at.selector").kind("selector").one_of(TARGET).placed();
 pub const X: Arg = must("x", Number, "pixels from the left of what is shown").into("at.x").kind("point").one_of(TARGET);

@@ -7,7 +7,8 @@
 //! | what of a command an agent gets | [`offer`], [`Entry`], and the rows in `table` |
 //! | how an agent names and gives the arguments | [`Arg`], [`given`] |
 //! | the native tools, and which of them each harness gets | [`tools`] |
-//! | how a text names a command, a tool or an argument | [`names`] |
+//! | how a text names a command, a tool or an argument, and who can be told it | [`names`] |
+//! | what Deckhand's MCP server tells an agent's harness | [`mcp`] |
 //! | what `deckhand help` prints | [`help`] |
 //! | what the CLI does by itself, without the core | [`Own`] |
 //!
@@ -25,6 +26,7 @@
 pub(crate) mod args;
 pub mod given;
 pub mod help;
+pub mod mcp;
 pub mod names;
 mod table;
 pub mod tools;
@@ -60,12 +62,16 @@ pub struct Entry {
     pub native: bool,
     /// What it is refused with that other commands aren't. What any command can answer is in `EVERYWHERE`.
     pub errors: &'static [ErrorCode],
+    /// What to know about when and how to use it, each as whole sentences. Here another command may be named: whoever
+    /// hasn't got that one isn't told the sentence.
+    pub advice: &'static [&'static str],
 }
 
 /// What a command changes. In order: each does more than the one before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Does {
-    /// Nothing, whatever its arguments are, but what counts as read (`agent.inbox`).
+    /// Nothing that lasts and nothing that anybody else notices, whatever its arguments are. `READS_AND_MORE` do a little
+    /// more than read, for the caller alone.
     Reads,
     /// Only what is on the user's screen. It closes nothing and leaves the keyboard where it is.
     Shows,
@@ -73,6 +79,10 @@ pub enum Does {
     ActsInTab,
     Changes,
 }
+
+/// What reads, and does something else for its caller alone. Each says so itself: a message that is read whole counts as
+/// read, a `wait` takes the place of the caller's own earlier one, and what a page says is kept from the first look on.
+pub const READS_AND_MORE: &[CommandName] = &[CommandName::AgentInbox, CommandName::Wait, CommandName::BrowserConsole, CommandName::BrowserNetwork];
 
 impl Does {
     /// Whether an agent may do it without its harness asking the user each time: what reads or shows, and what it does in a
@@ -216,6 +226,11 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("setting.name=close_confirm", "only the user sets it"),
     ("owner.kind=unknown", "nobody gives a note to nobody"),
 ];
+
+/// Every command that agents may use, with what they get of it.
+pub fn commands() -> impl Iterator<Item = (CommandName, Entry)> {
+    CommandName::ALL.iter().filter_map(|command| Some((*command, command.entry()?)))
+}
 
 /// What agents get of this command.
 pub const fn offer(command: CommandName) -> Offer {

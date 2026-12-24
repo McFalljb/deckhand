@@ -11,7 +11,7 @@ use crate::{
         Arg, Entry, GROUPS, Many, NOT_GIVEN, Need, Takes,
         given::{self, ALIASES, Edge, Named},
         names::Reader,
-        tools::{DEFINITIONS_BYTES_MAX, Profile, TOOLS_MAX, Tool},
+        tools::{Agent, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
     },
     command::{CommandName, agents::ImageData},
     text::Line,
@@ -135,6 +135,25 @@ impl Types {
         let fields: Map<_, _> = object["properties"].as_object()?.iter().map(|(name, field)| (name.clone(), json!({ "type": self.forms(field)[0]["type"] }))).collect();
         Some(json!({ "type": "object", "properties": fields, "required": object["required"], "additionalProperties": false }))
     }
+    /// A number: any, or a whole one with its least and its largest. Where there is no type, it is a `Count` (`given::values`).
+    fn number(&self, at: &[At<'_>]) -> Value {
+        let is = |form: &&Value, kind: &str| form["type"] == kind || form["type"].as_array().is_some_and(|kinds| kinds.iter().any(|of| of == kind));
+        let count = &self.0["$defs"]["Count"];
+        let forms: Vec<_> = if at.is_empty() { vec![count] } else { at.iter().flat_map(|at| self.forms(at.schema)).collect() };
+        if let Some(whole) = forms.iter().find(|form| is(form, "integer")) {
+            // (a type of Rust's own has its name there, and not its largest)
+            let largest = match whole["format"].as_str() {
+                Some("uint8") => u8::MAX.into(),
+                Some("uint16") => u16::MAX.into(),
+                Some("uint32") => u32::MAX.into(),
+                _ => whole["maximum"].clone(),
+            };
+            assert!(whole["minimum"].is_number() && largest.is_number(), "a whole number without bounds: {whole}");
+            return json!({ "type": "integer", "minimum": whole["minimum"], "maximum": largest });
+        }
+        assert!(forms.iter().any(|form| is(form, "number")), "no number where one goes: {forms:?}");
+        json!({ "type": "number" })
+    }
     /// The words it can be, if it is one of a few, but for those that agents don't say.
     pub fn words(&self, arg: &Arg, at: &[At<'_>]) -> Vec<String> {
         let mut words = vec![];
@@ -146,11 +165,15 @@ impl Types {
     }
 }
 
-/// Stands for whoever would read files: for the examples.
-pub(super) struct Nowhere;
+/// Stands for whoever would read files: for the examples, and for whoever reads what is said of them.
+pub(super) struct Nowhere(Reader<'static>);
+/// They are typed.
+pub(super) const TYPED: Nowhere = Nowhere(Reader::Line);
+/// They are given to a tool.
+pub(super) const CALLED: Nowhere = Nowhere(Reader::Agent(Agent { profile: Profile { harness: Harness::Other, shell: false }, given: &[], may: &[] }));
 impl Edge for Nowhere {
     fn reader(&self) -> Reader<'_> {
-        Reader::Line
+        self.0
     }
     fn whole(&self, path: &str) -> String {
         path.into()
@@ -178,12 +201,12 @@ pub fn problems() -> Vec<String> {
         .flat_map(|named| {
             let of = match named {
                 Named::Command(command) => of_entry(types, command, &command.entry().expect("one of those that have one")),
-                Named::Own(own) => of_args(own.entry().args),
+                Named::Own(own) => of_args(own.entry().args).into_iter().chain(of_example(named, &own.entry())).collect(),
             };
             of.into_iter().map(move |problem| format!("{}: {problem}", named.words()))
         })
         .collect();
-    let args: Vec<_> = Named::all().map(|named| (named.words(), named.args())).chain(Profile::all().flat_map(Profile::tools).map(|tool| (tool.name(), tool.args()))).collect();
+    let args: Vec<_> = Named::all().map(|named| (named.words(), named.args())).chain(Tool::all().into_iter().map(|tool| (tool.name(), tool.args()))).collect();
     found.extend(of_names(&args));
     found.extend(of_words(Named::all().map(Named::words).collect()));
     found.extend(of_groups());
@@ -251,11 +274,12 @@ fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
     let mut fields = BTreeSet::new();
     types.fields(takes, "", &mut fields);
     found.extend(fields.iter().filter(|field| !given_by(entry.args, field)).map(|field| format!("nobody can give `{field}`: it has no argument, and `NOT_GIVEN` doesn't say why")));
-    let sent = given::split(entry.example).and_then(|typed| given::words(entry.args, &typed, &Nowhere)).and_then(|given| given::command(command, given, &Nowhere));
-    if let Err(why) = sent {
-        found.push(format!("its example doesn't work: {}", why.message()));
-    }
+    found.extend(of_example(Named::Command(command), entry));
     found
+}
+
+fn of_example(named: Named, entry: &Entry) -> Option<String> {
+    agent::texts::works(named, entry.args, entry.example).err().map(|why| format!("its example doesn't work: {why}"))
 }
 
 fn first_of(arg: &Arg) -> &str {
@@ -404,7 +428,7 @@ pub fn of_tools(profile: Profile, tools: &[Tool]) -> Vec<String> {
             found.push(format!("{name}: a tool is a command that agents may use, or one of the harness's own"));
         }
         // (as long as most harnesses' own models take, with what the harness puts before it)
-        let shown = profile.harness.prefix().unwrap_or(LONGEST_PREFIX).len() + name.len();
+        let shown = profile.harness.prefix().map_or_else(longest_prefix, str::len) + name.len();
         if shown > NAME_MAX || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
             found.push(format!("{whose}: {name}: a name is of a to z, 0 to 9 and _, and has at most {NAME_MAX} with the harness's prefix"));
         }
@@ -417,7 +441,9 @@ pub fn of_tools(profile: Profile, tools: &[Tool]) -> Vec<String> {
 }
 const NAME_MAX: usize = 64;
 /// Of the prefixes that are known. For a harness whose own isn't.
-const LONGEST_PREFIX: &str = "mcp__plugin_deckhand_deckhand__";
+fn longest_prefix() -> usize {
+    Harness::ALL.iter().filter_map(|harness| harness.prefix()).map(str::len).max().unwrap_or(0)
+}
 
 /// The schema of a tool's arguments, which stay in the order of the catalogue.
 ///
@@ -442,13 +468,7 @@ pub fn takes(tool: Tool, reader: Reader<'_>) -> Schema {
     let args = tool.args();
     let has_alias = |arg: &Arg| ALIASES.iter().any(|(_, name)| *name == arg.name);
     let property = |arg: &Arg| {
-        let (words, object) = if let Tool::Command(command) = tool {
-            let at = cached().at(cached().command(command), arg.into);
-            (cached().words(arg, &at), cached().object(&at))
-        } else {
-            (vec![], None)
-        };
-        let mut property = of_arg(arg, words, object);
+        let mut property = of_arg(arg, &if let Tool::Command(command) = tool { cached().at(cached().command(command), arg.into) } else { vec![] });
         property["description"] = format!("{} {}", arg.is(args, reader), arg.needed(args, reader)).into();
         (arg.name, property)
     };
@@ -466,11 +486,14 @@ pub(super) fn cached() -> &'static Types {
     &TYPES
 }
 
-fn of_arg(arg: &Arg, words: Vec<String>, object: Option<Value>) -> Value {
+/// `at`: where in the command it goes. Nowhere for what is no command of the core.
+fn of_arg(arg: &Arg, at: &[At<'_>]) -> Value {
+    let types = cached();
+    let words = types.words(arg, at);
     let one = match arg.takes {
         Takes::Text | Takes::Long | Takes::Path | Takes::Time | Takes::Picture | Takes::Folder | Takes::Numbers(_) => json!({ "type": "string" }),
-        Takes::TextOr(_) => json!({ "anyOf": [{ "type": "string" }, object.expect("the command has an object there")] }),
-        Takes::Number => json!({ "type": "number" }),
+        Takes::TextOr(_) => json!({ "anyOf": [{ "type": "string" }, types.object(at).expect("the command has an object there")] }),
+        Takes::Number => types.number(at),
         Takes::Truth | Takes::Mark(_) => json!({ "type": "boolean" }),
         Takes::Word(words) => json!({ "type": "string", "enum": words }),
         Takes::Json => json!({}),

@@ -5,15 +5,20 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    sync::LazyLock,
 };
 
 use deckhand_protocol::{
+    agent::Confinement,
+    authority::{Asker, Effect, offers, row},
+    caller::AgentRole,
     catalogue::{
-        Does, GROUPS, Own,
+        self, Does, Entry, GROUPS, Own, Takes,
         given::{self, Edge, Given, Named},
         help::{commands, help, list},
+        mcp,
         names::{self, Reader},
-        tools::{self, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
+        tools::{Agent, DEFINITIONS_BYTES_MAX, Harness, INSTRUCTIONS, Local, Profile, TOOLS_MAX, Tool},
     },
     command::{
         Command,
@@ -25,9 +30,11 @@ use deckhand_protocol::{
         FOLDER,
         agent::{
             calls,
-            texts::{For, of_text},
+            texts::{About, Kind, of_text},
         },
     },
+    json::Json,
+    policy::{AgentRights, Capability, Decision, Level, Policies, Policy, PolicyCapability, PolicyChange},
     text::Line,
 };
 use serde_json::{Map, Value, json};
@@ -65,7 +72,7 @@ fn server(profile: Profile) -> Value {
 /// Whoever gives a line, or calls a tool.
 struct Giving(Reader<'static>);
 const LINE: Giving = Giving(Reader::Line);
-const CALL: Giving = Giving(Reader::Agent(Profile { harness: Harness::Claude, shell: false }, &[]));
+const CALL: Giving = Giving(Reader::Agent(Agent { profile: Profile { harness: Harness::Claude, shell: false }, given: &[], may: &[] }));
 impl Edge for Giving {
     fn reader(&self) -> Reader<'_> {
         self.0
@@ -91,55 +98,49 @@ fn typed(line: &str) -> Result<Command, Refusal> {
 fn as_given(call: &Map<String, Value>) -> Given {
     serde_json::from_str(&Value::Object(call.clone()).to_string()).unwrap()
 }
-fn sent(command: Result<Command, Refusal>) -> Value {
-    serde_json::to_value(command.unwrap()).unwrap()
-}
 
-/// *Prove first*, 3. Every argument of every command, on a line and in a call.
+/// *Prove first*, 3. Every argument of every command, on a line and in a call. What the one is refused, the other is.
 #[test]
 fn a_call_and_a_line_make_the_same_command() {
-    let (mut commands, mut all) = (0, 0);
-    for command in CommandName::ALL.iter().copied().filter(|command| command.entry().is_some()) {
+    let (mut commands, mut all, mut refused) = (0, 0, 0);
+    let whatever = |sent: Result<Command, Refusal>| sent.map(|command| serde_json::to_value(command).unwrap()).map_err(|why| why.code());
+    for (command, entry) in catalogue::commands() {
         let calls = calls::of(command);
         for call in &calls {
-            assert_eq!(sent(typed(&call.line)), sent(given::command(command, as_given(&call.given), &CALL)), "{}\n{:?}", call.line, call.given);
+            let is = whatever(given::command(command, as_given(&call.given), &CALL));
+            assert_eq!(whatever(typed(&call.line)), is, "{}\n{:?}", call.line, call.given);
+            refused += usize::from(is.is_err());
+        }
+        for arg in entry.args.iter().filter(|arg| arg.takes == Takes::Truth) {
+            assert!([true, false].iter().all(|yes| calls.iter().any(|call| call.given.get(arg.name) == Some(&json!(yes)))), "{command}: `{}` is said in only one way", arg.name);
         }
         commands += 1;
         all += calls.len();
     }
-    println!("{commands} commands, {all} calls");
-    assert!(commands > 100 && all > 400);
+    println!("{commands} commands, {all} calls, {refused} refused");
+    assert!(commands > 100 && all > 800 && refused < 20);
 }
 
-/// And the calls that the validator takes through the files are those: as a tool of its own, or as a line for one of the two.
+/// And the validator has calls of every tool, with each of its arguments, that Deckhand takes, and others that it refuses.
+/// Through the two that take a line goes every command that they may do at all.
 #[test]
-fn what_the_validator_sees_is_what_deckhand_takes() {
+fn the_validator_sees_every_argument_and_every_command() {
     let shown: Value = serde_json::from_str(&file("schema/smt/tool_calls.json")).unwrap();
-    let calls = |tool: &str| shown["calls"][tool].as_array().unwrap().iter().map(|call| call.as_object().unwrap().clone()).collect::<Vec<_>>();
-    let mut through = BTreeSet::new();
-    let mut tools = BTreeSet::new();
-    for tool in Profile::all().flat_map(Profile::tools).filter(|tool| tools.insert(tool.name())) {
-        for call in calls(&tool.name()) {
-            match tool {
-                Tool::Command(command) => assert_eq!(given::command(command, as_given(&call), &CALL).unwrap().name(), command),
-                Tool::Read | Tool::Run => {
-                    let given = given::named(tool.args(), as_given(&call), CALL.0).unwrap().into_iter().map(|(name, value)| (name, value.read::<String>().unwrap())).collect::<BTreeMap<_, _>>();
-                    let line = &given["command"];
-                    assert_eq!(sent(tools::line(tool, line, Some(&given["input"]), &CALL)), sent(typed(line)), "{line}");
-                    through.insert(typed(line).unwrap().name());
-                }
-                Tool::Local(_) => drop(given::named(tool.args(), as_given(&call), CALL.0).unwrap()),
-            }
+    assert_eq!(shown["calls"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>(), Tool::all().into_iter().map(Tool::name).collect());
+    for tool in Tool::all() {
+        let calls = shown["calls"][tool.name()].as_array().unwrap();
+        let (taken, refused): (Vec<_>, Vec<_>) = calls.iter().partition(|call| call["refused"].is_null());
+        assert!(refused.len() > 3, "{}", tool.name());
+        for arg in tool.args() {
+            assert!(taken.iter().any(|call| !call["call"][arg.name].is_null()), "{}: `{}` is in no call that is taken", tool.name(), arg.name);
+        }
+        if let Tool::Read | Tool::Run = tool {
+            let through: BTreeSet<_> = taken.iter().filter(|call| call["how"] == "as it is").map(|call| typed(call["call"]["command"].as_str().unwrap()).unwrap().name()).collect();
+            let may = |(command, entry): &(CommandName, Entry)| (tool == Tool::Run || entry.does == Does::Reads) && row(*command).effect != Effect::Programs;
+            assert_eq!(through, catalogue::commands().filter(may).map(|(command, _)| command).collect(), "{}", tool.name());
         }
     }
-    let named: BTreeSet<_> = shown["calls"].as_object().unwrap().keys().cloned().collect();
-    assert_eq!(tools, named);
-    // Whatever these two may do at all is there.
-    let line = |command: CommandName| names::line(Named::Command(command), command.entry().unwrap().example);
-    let may = CommandName::ALL.iter().copied().filter(|command| command.entry().is_some() && tools::line(Tool::Run, &line(*command), Some("a text"), &CALL).is_ok());
-    assert_eq!(through, may.collect());
-    let examples: BTreeSet<_> = shown["examples"].as_object().unwrap().keys().map(|name| CommandName::from_name(name).unwrap()).collect();
-    assert_eq!(examples, CommandName::ALL.iter().copied().filter(|command| command.entry().is_some()).collect());
+    assert_eq!(shown["examples"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>(), catalogue::commands().map(|(command, _)| command.to_string()).collect());
 }
 
 /// *Prove first*, 4: what is really sent, whatever is sent of a tool.
@@ -171,35 +172,140 @@ fn only_what_reads_says_so() {
     }
 }
 
-/// *Prove first*, 2 and 5: a name in a text is one that its reader has, spelled as they have it. In all that is written.
-#[test]
-fn every_text_names_what_its_reader_has() {
-    let (mut named, all) = (0, Profile::all().flat_map(Profile::tools).map(Tool::name).collect::<BTreeSet<_>>());
-    for profile in Profile::all() {
-        let tools = profile.tools();
-        let shown: BTreeSet<_> = tools.iter().map(|tool| profile.shows(*tool).split('`').nth(1).unwrap().to_string()).collect();
-        let prefix = profile.harness.prefix().unwrap_or("");
-        let mut texts = vec![profile.instructions(&tools)];
-        assert!(profile.harness == Harness::Pi || server(profile)["instructions"] == texts[0].as_str());
-        told(profile).iter().for_each(|tool| texts_in(tool, &mut texts));
-        for text in &texts {
-            assert!(!text.contains("{agent") && !text.contains("{--") && !text.contains("{deckhand"), "{text}");
-            for word in text.split('`').skip(1).step_by(2) {
-                let is_tool = all.iter().any(|name| word == name || word == format!("{prefix}{name}"));
-                // (words of their own: the arguments and what they can be)
-                if is_tool && word.contains('_') || word.starts_with("mcp__") {
-                    assert!(shown.contains(word), "{profile:?} has no {word}: {text}");
-                    named += 1;
+/// Agents of each role and level, with a shell and without one, by what the authority table lets them do. And one in an
+/// ordinary tab whom the user keeps from the desk and from other agents.
+fn each_agent() -> Vec<(String, bool, AgentRights)> {
+    let mut all = vec![];
+    for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(|level| (*role, *level))) {
+        let mut denied = Policies::new(Policy::preset(level));
+        for capability in [Capability::Workspace, Capability::Agents] {
+            denied.change(None, PolicyChange::Capability(PolicyCapability { role, capability, decision: Decision::Deny })).unwrap();
+        }
+        for (what, policies) in [("", Policies::new(Policy::preset(level))), (", kept from the desk", denied)] {
+            all.extend([true, false].iter().filter_map(|shell| Some((format!("{role:?} on {level:?}{what}"), *shell, policies.rights(None, role, Confinement::None, *shell)?))));
+        }
+    }
+    all
+}
+
+/// Every name in what an agent is told is one of a tool that it has or of a command that it may use, spelled as its
+/// harness has it, and nothing is left of a reference. How many there are.
+fn hold(agent: Agent<'_>, texts: &[String], who: &str) -> usize {
+    let mut named = 0;
+    let shown: BTreeSet<_> = agent.given.iter().map(|tool| agent.profile.shows(*tool).split('`').nth(1).unwrap().to_string()).collect();
+    let prefix = agent.profile.harness.prefix().unwrap_or("");
+    for text in texts {
+        assert!(!["{agent", "{--", "{deckhand", "{wait"].iter().any(|reference| text.contains(reference)), "{text}");
+        for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            // (`wait` is a word like any other, but between backticks)
+            let is_tool = word.starts_with("mcp__") || word.contains('_') && Tool::all().iter().any(|tool| word == tool.name() || word == format!("{prefix}{}", tool.name()));
+            assert!(!is_tool || shown.contains(word), "{who} has no {word}: {text}");
+            named += usize::from(is_tool);
+        }
+        for word in text.split('`').skip(1).step_by(2) {
+            assert!(word != "wait" || shown.contains(word), "{who} has no {word}: {text}");
+            if let Some(line) = word.strip_prefix("deckhand ") {
+                let typed = given::split(line).unwrap();
+                match given::find(&typed).unwrap_or_else(|| panic!("{line}")).0 {
+                    Named::Command(command) => assert!(agent.may.contains(&command), "{who} may not use {command}: {text}"),
+                    Named::Own(_) => assert!(agent.profile.shell, "{who} has no shell: {text}"),
                 }
-                if let Some(line) = word.strip_prefix("deckhand ") {
-                    let typed = given::split(line).unwrap();
-                    assert!(given::find(&typed).is_some(), "{line}");
-                }
+                assert!(agent.profile.shell || agent.given.contains(&Tool::Read) || agent.given.contains(&Tool::Run), "{who} can type nothing: {text}");
+                named += 1;
             }
         }
     }
-    println!("{named} names");
-    assert!(named > 40);
+    named
+}
+
+/// All that an agent is told, whatever it does: with its list, and after each refusal.
+fn all_told(agent: Agent<'_>) -> Vec<String> {
+    let mut texts = vec![agent.instructions()];
+    if agent.profile.harness == Harness::Pi {
+        texts.extend(agent.given.iter().flat_map(|tool| [vec![agent.about(*tool)], agent.advice(*tool)].concat()));
+    } else {
+        for tool in mcp::server(agent, schema).tools {
+            texts.push(tool.description);
+            texts_in(&tool.takes.read().unwrap(), &mut texts);
+        }
+    }
+    texts.extend(ErrorCode::ALL.iter().map(|code| agent.next_step(*code)));
+    texts
+}
+/// Of a tool's arguments, from the file that a server has them from.
+fn schema(tool: Tool) -> Json {
+    static SCHEMAS: LazyLock<BTreeMap<String, Json>> = LazyLock::new(|| serde_json::from_str(&agents_file("schemas.json")).unwrap());
+    SCHEMAS[&tool.name()].clone()
+}
+
+/// *Prove first*, 2 and 5, for whoever is told something: with a tool less, with only one, and with what each kind of agent
+/// may do at all.
+#[test]
+fn nobody_is_told_of_what_they_havent_got() {
+    let (mut named, mut agents, agents_there) = (0, 0, each_agent());
+    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    let mut told = |profile: Profile, given: &[Tool], may: &[CommandName], who: &str| {
+        let agent = Agent { profile, given, may };
+        named += hold(agent, &all_told(agent), &format!("{who}, {profile:?}"));
+        agents += 1;
+    };
+    for profile in Profile::all() {
+        let tools = profile.tools();
+        told(profile, &tools, &every, "one with everything");
+        told(profile, &tools, &[Help, AgentInbox, ActionItemSet], "one that may do nothing");
+        for tool in &tools {
+            told(profile, &profile.offered(|other| other != *tool), &every, &format!("one without {}", tool.name()));
+            told(profile, &profile.offered(|other| other == *tool), &every, &format!("one with only {}", tool.name()));
+        }
+        for (who, _, rights) in agents_there.iter().filter(|(_, shell, _)| *shell == profile.shell) {
+            let may: Vec<_> = every.iter().filter(|command| offers(Asker::Agent(rights), **command)).copied().collect();
+            // (Deckhand's own helpers and read-only jobs don't get the two that take a line)
+            for lines in [true, false] {
+                let offered = profile.offered(|tool| if let Tool::Command(command) = tool { may.contains(&command) } else { lines || !matches!(tool, Tool::Read | Tool::Run) });
+                told(profile, &offered, &may, who);
+            }
+        }
+    }
+    println!("{agents} agents, {named} names");
+    assert!(agents > 400 && named > 10_000);
+}
+
+/// And whoever has everything is told every sentence. Otherwise the test above would hold for texts that say nothing.
+#[test]
+fn whoever_has_everything_is_told_everything() {
+    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    let sentences = |texts: &[String]| texts.iter().map(|text| names::each_sentence(text).count()).sum::<usize>();
+    for profile in Profile::all() {
+        let agent = Agent { profile, given: &profile.tools(), may: &every };
+        for tool in agent.given {
+            let all: Vec<_> = tool.advice().iter().map(ToString::to_string).collect();
+            assert_eq!(sentences(&agent.advice(*tool)), sentences(&all), "{profile:?}: {}: {:?}", tool.name(), agent.advice(*tool));
+        }
+        assert_eq!(sentences(&[agent.instructions()]), sentences(&[INSTRUCTIONS.into()]), "{}", agent.instructions());
+        for code in ErrorCode::ALL {
+            let theirs = |command: &CommandName| command.entry().is_none() || !profile.shell && row(*command).effect == Effect::Programs;
+            let asks = code.next_step().commands().iter().filter(|command| theirs(command)).count();
+            assert_eq!(agent.next_step(*code).matches("Ask the user to ").count(), asks + code.next_step().say.matches("Ask the user to ").count(), "{code}: {}", agent.next_step(*code));
+        }
+    }
+}
+
+/// The files are what is told to one with everything, whether the schemas come from the types or from their file.
+#[test]
+fn the_files_are_what_a_server_says_with_everything() {
+    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    for profile in Profile::all() {
+        let agent = Agent { profile, given: &profile.tools(), may: &every };
+        if profile.harness == Harness::Pi {
+            let is = told(profile);
+            assert_eq!(is.len(), agent.given.len());
+            for (tool, is) in agent.given.iter().zip(&is) {
+                assert_eq!((is["description"].as_str(), &is["parameters"]), (Some(&*agent.about(*tool)), &schema(*tool).read::<Value>().unwrap()));
+            }
+        } else {
+            assert_eq!(serde_json::to_value(mcp::server(agent, schema)).unwrap(), server(profile), "{profile:?}");
+        }
+    }
 }
 fn texts_in(value: &Value, texts: &mut Vec<String>) {
     match value {
@@ -213,44 +319,67 @@ fn texts_in(value: &Value, texts: &mut Vec<String>) {
 /// Each mistake that a text can have, planted.
 #[test]
 fn a_text_with_a_wrong_name_is_found() {
-    let of = |text: &str, reader: For| of_text(text, Some(Tool::Command(BrowserClick)), BrowserClick.entry().unwrap().args, reader).join("\n");
-    let status = For::Tool(Tool::Command(AgentStatus));
-    for right in ["Use {browser.read} and {--tab}.", "`left` or `{{x}}`", "{deckhand browser.click tab_7 ref=e12}", "Run one `deckhand` command", "`tab_7`, `ref=e12`"] {
-        assert_eq!(of(right, For::Help), "", "{right}");
-    }
-    for (text, reader, found) in [
-        // A renamed command, tool or argument.
-        ("Use {browser.look}.", For::Help, "“browser.look” names nothing"),
-        ("Use {deckhand browser.look tab_7}.", For::Help, "“deckhand browser.look tab_7” names nothing"),
-        ("Not with {--window}.", For::Help, "it has no argument “window”"),
-        // A line that doesn't work.
-        ("Use {deckhand browser.read tab_7 --softly}.", For::Help, "the line for `browser read` doesn't work: There is no argument `softly`"),
-        // One that agents don't have.
-        ("Use {policy.set}.", For::Help, "agents don't have `policy.set`"),
-        ("Use {bg_shell}.", For::Help, "`bg_shell` is no command"),
-        // By hand.
-        ("Use `deckhand browser read`.", For::Help, "“deckhand browser read” is written by hand"),
-        ("Use deckhand browser read.", For::Help, "“deckhand browser read” is written by hand"),
-        ("Use `browser read`.", For::Help, "“browser read” is written by hand"),
-        ("Use `browser.read`.", For::Help, "“browser.read” is written by hand"),
-        ("Use `wait`.", For::Help, "“wait” is written by hand"),
-        ("Use agent_start.", For::Help, "“agent_start” is written by hand"),
-        ("Not with `tab`.", For::Help, "“tab” is written by hand"),
-        ("Not with --tab.", For::Help, "“--tab” is written by hand"),
-        // What some of its readers lack: in their harness, without a shell, or because of what the user set.
-        ("Use {bg_shell}.", status, "not everybody who has agent_status can use bg_shell: Profile"),
-        ("Use {deckhand_read}.", status, "not everybody who has agent_status can use deckhand_read: Profile"),
-        ("Use {browser_screenshot}.", status, "names nothing"),
-        ("Use {browser.screenshot}.", status, "not everybody who has agent_status can use browser_screenshot: "),
-        ("Use {agent.list}.", status, "`agent list` is no tool, so give the whole line"),
-        ("Use {deckhand shell.open ses_3}.", status, "not everybody who has agent_status can use shell_open: Profile"),
-        ("Use {deckhand shot out.png}.", status, "`deckhand shot` takes a shell"),
+    use About::{Named as Of, Tool as Is};
+    let click = Of(Named::Command(BrowserClick));
+    let args = |about| match about {
+        Of(named) => named.args(),
+        Is(tool) => tool.args(),
+        About::Nothing => &[],
+    };
+    let of = |text: &str, about: About, kind: Kind| of_text(text, about, args(about), kind).join("\n");
+    let (bg_shell, bg_control) = (Is(Tool::Local(Local::BgShell)), Is(Tool::Local(Local::BgControl)));
+    for (text, about, kind) in [
+        ("`left` or `{{x}}`, not with {--tab}: {deckhand browser.click tab_7 ref=e12}", click, Kind::Arg),
+        ("Run one `deckhand` command. `tab_7`, `ref=e12`", click, Kind::Is),
+        ("Use {browser.read}, {wait}, {bg_shell}, {shot}, {--tab} and {deckhand shell.open ses_3}.", click, Kind::Sentences),
+        ("Ask {deckhand help browser click}, {deckhand help browser} or {deckhand help agent.start}.", click, Kind::Sentences),
+        ("What {bg_shell} started.", bg_control, Kind::Is),
+        ("With {bg_shell} and {bg_control}.", bg_shell, Kind::Is),
+        ("As in {deckhand browser.read tab_7}.", Is(Tool::Read), Kind::Arg),
+        ("As in {deckhand browser.click tab_7 ref=e12}.", Is(Tool::Run), Kind::Is),
+        ("Update it with {machine.update}.", About::Nothing, Kind::NextStep),
     ] {
-        let is = of(text, reader);
+        assert_eq!(of(text, about, kind), "", "{text}");
+    }
+    for (text, about, kind, found) in [
+        // A renamed command, tool or argument.
+        ("Use {browser.look}.", click, Kind::Sentences, "“browser.look” names nothing"),
+        ("Use {browser_screenshot}.", click, Kind::Sentences, "“browser_screenshot” names nothing"),
+        ("Use {deckhand browser.look tab_7}.", click, Kind::Sentences, "“deckhand browser.look tab_7” names nothing"),
+        ("Not with {--window}.", click, Kind::Arg, "it has no argument “window”"),
+        // A line that doesn't work, in the command's own text, in advice, for `help`, and for what the CLI does itself.
+        ("As in {deckhand browser.click tab_7 --softly}.", click, Kind::Is, "the line for `browser click` doesn't work: There is no argument `softly`"),
+        ("Use {deckhand browser.read tab_7 --softly}.", click, Kind::Sentences, "the line for `browser read` doesn't work: There is no argument `softly`"),
+        ("Ask {deckhand help browser tap}.", click, Kind::Sentences, "the line for `help` doesn't work: There is no command “browser tap”"),
+        ("See {deckhand diagnostics --old-log core}.", click, Kind::Sentences, "the line for `diagnostics` doesn't work: There is no argument `old_log`"),
+        ("See {deckhand diagnostics --log old}.", click, Kind::Sentences, "`--log` is one of core, window, holder"),
+        ("Stop {deckhand agent.stop agt_5}.", click, Kind::Sentences, "`agent stop` is a tool, and a tool takes no line"),
+        // One that the tool itself doesn't take.
+        ("As in {deckhand action_item.set database 'Which database?'}.", Is(Tool::Read), Kind::Arg, "deckhand_read doesn't take `deckhand action-item set database 'Which database?'`: "),
+        ("As in {deckhand shell.open ses_3}.", Is(Tool::Run), Kind::Is, "deckhand_run doesn't take `deckhand shell open ses_3`: "),
+        // One that agents don't have.
+        ("Use {policy.set}.", click, Kind::Sentences, "agents don't have `policy.set`"),
+        // What a thing is said to be names nothing that its reader may lack.
+        ("What {wait} ends.", click, Kind::Is, "not everybody who reads it has `wait`, so say it in a sentence of its own"),
+        ("What {bg_shell} started.", Is(Tool::Local(Local::Workflow)), Kind::Is, "not everybody who reads it has `bg_shell`"),
+        ("As {app.list} has it.", click, Kind::Arg, "not everybody who reads it has `app list`"),
+        ("As in {deckhand browser.read tab_7}.", click, Kind::Arg, "`browser read` is another command, so say it in a sentence of its own"),
+        // And an argument's text no tool at all, since each harness has another name for one.
+        ("What {bg_shell} started.", bg_control, Kind::Arg, "not everybody who reads it has `bg_shell`"),
+        // By hand.
+        ("Use `deckhand browser read`.", click, Kind::Sentences, "“deckhand browser read” is written by hand"),
+        ("Use deckhand browser read.", click, Kind::Sentences, "“deckhand browser read” is written by hand"),
+        ("Use `browser read`.", click, Kind::Sentences, "“browser read” is written by hand"),
+        ("Use `browser.read`.", click, Kind::Sentences, "“browser.read” is written by hand"),
+        ("Use `wait`.", click, Kind::Sentences, "“wait” is written by hand"),
+        ("Use agent_start.", click, Kind::Sentences, "“agent_start” is written by hand"),
+        ("Use mcp__plugin_deckhand_deckhand__wait.", click, Kind::Sentences, "“mcp__plugin_deckhand_deckhand__wait” is written by hand"),
+        ("Not with `tab`.", click, Kind::Arg, "“tab” is written by hand"),
+        ("Not with --tab.", click, Kind::Arg, "“--tab” is written by hand"),
+    ] {
+        let is = of(text, about, kind);
         assert!(is.contains(found), "{text}\n  {is}\n  {found}");
     }
-    // What none of its readers can lack is fine. Whoever may ask for the status of an agent may write to one they started, and end it.
-    assert_eq!(of("Use {wait}, {ask_user}, {agent.reply}, {agent.send}, {agent.stop} or {deckhand agent.inbox mail_3}.", status), "");
 }
 
 /// *Prove first*, 1 and 2, for the help: a page for each command, with every argument and its example.
@@ -261,6 +390,8 @@ fn the_help_has_everything() {
     assert!(reference.contains(&format!("```text\n{}```", ask(""))));
     for named in Named::all() {
         let page = ask(&named.words());
+        let advice: Vec<_> = named.entry().advice.iter().map(|advice| Reader::Line.sentences(advice, named.args())).collect();
+        assert!(advice.iter().all(|advice| page.contains(&format!("\n{advice}\n"))), "{page}");
         for arg in named.args() {
             let shown = if arg.by_place { format!("  <{}>", arg.name) } else { format!("  --{}", arg.name.replace('_', "-")) };
             assert!(page.contains(&shown), "{shown} isn't in:\n{page}");
@@ -306,6 +437,9 @@ fn the_help_lists_what_the_caller_may_use() {
     for not_theirs in ["agent stop", "browser", "browser click"] {
         assert!(ask(not_theirs).contains("You may not use this now.") && ask(not_theirs).contains(not_theirs), "{}", ask(not_theirs));
     }
+    // And no page sends anybody to what isn't theirs.
+    let page = |may: bool| help(&["agent".into(), "send".into()], |named| may || named != Named::Command(Wait)).unwrap();
+    assert!(page(true).contains("With `--expects-reply`, give the id that you get back to `deckhand wait`.") && !page(false).contains("deckhand wait") && page(false).contains("--expects-reply"));
     // Nobody may do anything: still no panic, and the ways to ask are there.
     assert!(list(|_| false).lines().count() == 3);
 }

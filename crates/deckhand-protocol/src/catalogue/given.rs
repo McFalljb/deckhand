@@ -9,9 +9,14 @@
 //! | the arguments, from there or from a tool call, into the command | [`command`] |
 //!
 //! Every mistake is said with the names that the agent used, and with what would be right.
+//!
+//! **What a tool's schema lets through is taken here,** or refused for a reason that no schema can say, such as an id that
+//! isn't one. What is taken besides is a kindness for a harness that doesn't check: the schema doesn't promise it. Each is
+//! marked with *Kindness* where it is done, and `schema/smt/tool_calls.json` has calls for all of them.
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{Arg, Entry, Many, Need, Own, Takes, names::Reader};
@@ -20,6 +25,7 @@ use crate::{
     error::{ErrorCode, Refusal},
     json::{self, Json, Typed},
     limits::JSON,
+    number::Count,
 };
 
 /// Arguments by their names, as a tool call has them: each still as it was written. JSON that is for somebody else, like an
@@ -73,7 +79,7 @@ pub enum Named {
 
 impl Named {
     pub fn all() -> impl Iterator<Item = Self> {
-        CommandName::ALL.iter().filter(|command| command.entry().is_some()).map(|command| Self::Command(*command)).chain(Own::ALL.iter().map(|own| Self::Own(*own)))
+        super::commands().map(|(command, _)| Self::Command(command)).chain(Own::ALL.iter().map(|own| Self::Own(*own)))
     }
     pub fn words(self) -> String {
         match self {
@@ -250,7 +256,7 @@ pub fn named(args: &[Arg], given: Given, reader: Reader<'_>) -> Result<BTreeMap<
     let mut named: BTreeMap<&'static str, (String, Typed)> = BTreeMap::new();
     for (name, value) in given {
         let arg = arg_of(args, &name).ok_or_else(|| no_such(args, &name, reader))?;
-        // (many models write `null` for what they leave out)
+        // (Kindness: `null` for what is left out, as many models write it.)
         if value.text() == "null" {
             continue;
         }
@@ -270,14 +276,36 @@ pub fn command(name: CommandName, given: Given, edge: &impl Edge) -> Result<Comm
     let Some(entry) = name.entry() else {
         return Err(Refusal::new(ErrorCode::UserOnly, format!("Agents can't use `{name}`.")));
     };
+    let mut fields = fields(entry.args, given, edge)?;
+    fields.insert("type".into(), Part::Value(name.as_str().into()));
+    let sent = serde_json::to_vec(&fields).expect("it is JSON");
+    json::parse(&sent).map_err(|why| bad(format!("{}.", json::why(&why))))
+}
+
+/// The same for what is no command of the core: of the CLI's own, or of a tool that takes a line or runs in its harness.
+/// There is no type for these, so a number is what it is on the wire, a `Count`, and nothing else is asked of a text.
+pub fn values(args: &[Arg], given: Given, edge: &impl Edge) -> Result<Map<String, Value>, Refusal> {
+    let Value::Object(values) = serde_json::to_value(fields(args, given, edge)?).expect("it is JSON") else { unreachable!("fields are an object") };
+    for arg in args.iter().filter(|arg| arg.takes == Takes::Number) {
+        if let Some(value) = values.get(arg.into)
+            && let Err(why) = Count::deserialize(value)
+        {
+            return Err(Of { arg, args, reader: edge.reader() }.bad(format!("can't be {value}: {}.", json::why(&why))));
+        }
+    }
+    Ok(values)
+}
+
+/// What was given, each where it belongs.
+fn fields(args: &[Arg], given: Given, edge: &impl Edge) -> Result<BTreeMap<String, Part>, Refusal> {
     let reader = edge.reader();
-    let of = |arg| Of { arg, args: entry.args, reader };
-    let mut given = named(entry.args, given, reader)?;
-    complete(entry.args, &given, reader)?;
+    let of = |arg| Of { arg, args, reader };
+    let mut given = named(args, given, reader)?;
+    complete(args, &given, reader)?;
     let in_session = given.contains_key("session");
     let mut fields = BTreeMap::new();
     let mut said: Vec<&Arg> = vec![];
-    for arg in entry.args {
+    for arg in args {
         let value = match (given.remove(arg.name), arg.need) {
             (Some(value), _) => value,
             (None, Need::Usually(value)) => Typed::of(&value),
@@ -291,9 +319,7 @@ pub fn command(name: CommandName, given: Given, edge: &impl Edge) -> Result<Comm
         }
         said.push(arg);
     }
-    fields.insert("type".into(), Part::Value(name.as_str().into()));
-    let sent = serde_json::to_vec(&fields).expect("it is JSON");
-    json::parse(&sent).map_err(|why| bad(format!("{}.", json::why(&why))))
+    Ok(fields)
 }
 
 /// Whether everything is there that has to be.
@@ -378,16 +404,20 @@ fn value_of(of: Of<'_>, value: &Typed, in_session: bool, edge: &impl Edge) -> Re
     let arg = of.arg;
     let unread = |why: json::BadJson| of.bad(format!("can't be read: {why}."));
     if arg.takes == Takes::Json {
+        if arg.many == Many::Again && !value.text().starts_with('[') {
+            return Err(of.bad(format!("is a list: {}.", of.about())));
+        }
         return value.read().map(|json| Some(Part::Json(json))).map_err(unread);
     }
     let one = |value: Value| one_value(of, value, in_session, edge);
-    // (models write `5` for `"5"`: the text is what they wrote)
+    // (Kindness: `5` for `"5"`. The text is what was written.)
     let is_number = value.text().starts_with(|c: char| c == '-' || c.is_ascii_digit());
     let value = if is_number && matches!(arg.takes, Takes::Text | Takes::Long) { value.text().into() } else { value.read().map_err(unread)? };
     let value = match (arg.many, arg.takes, value) {
         (_, Takes::Mark(stands_for), value) => {
             return Ok(truth(of, &value)?.then(|| Part::Value(serde_json::from_str(stands_for).expect("checked by `gen::catalogue`"))));
         }
+        // (Kindness: one for a list of one, or several in one text with commas between them; and a list for one text.)
         (Many::Commas, _, Value::String(text)) => text.split(',').map(str::trim).filter(|one| !one.is_empty()).map(|text| one(text.into())).collect::<Result<Vec<_>, _>>()?.into(),
         (Many::Commas | Many::Again, _, Value::Array(values)) => values.into_iter().map(one).collect::<Result<Vec<_>, _>>()?.into(),
         (Many::Again | Many::Commas, _, value) => vec![one(value)?].into(),
@@ -412,12 +442,16 @@ fn one_value(of: Of<'_>, value: Value, in_session: bool, edge: &impl Edge) -> Re
         Takes::Number => number(&value).ok_or_else(|| wrong("a number"))?,
         Takes::Truth => truth(of, &value)?.into(),
         Takes::Time => value.as_str().and_then(moment).ok_or_else(|| wrong("a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`"))?.into(),
-        Takes::TextOr(field) => match &value {
-            Value::Object(_) => value,
-            Value::String(text) if text.trim_start().starts_with('{') => json_or_text(of, text)?.read().map_err(|why| of.bad(format!("can't be read: {why}.")))?,
-            _ => Map::from_iter([(field.to_string(), plain(of, &value)?.into())]).into(),
-        },
+        Takes::TextOr(field) => {
+            // (On a line an object is a text, too. One without the field isn't meant as one: `{rust}` is an answer to choose.)
+            let typed = value.as_str().and_then(|text| json::read::<Value>(text.as_bytes(), JSON).ok()).filter(|object| object[field].is_string());
+            match typed.unwrap_or(value) {
+                object @ Value::Object(_) => object,
+                text => Map::from_iter([(field.to_string(), plain(of, &text)?.into())]).into(),
+            }
+        }
         Takes::Numbers(names) => {
+            // (Kindness: a list of them, or an object with their names.)
             let parts: Option<Vec<Value>> = match &value {
                 Value::Object(_) => return Ok(value),
                 Value::Array(parts) => parts.iter().map(number).collect(),
@@ -451,7 +485,7 @@ fn path(of: Of<'_>, value: &Value) -> Result<String, Refusal> {
     Ok(path)
 }
 
-/// A text. A number or a truth in its place is one, too.
+/// A text. (Kindness: a number or a truth in its place is one, too.)
 fn plain(of: Of<'_>, value: &Value) -> Result<String, Refusal> {
     match value {
         Value::String(text) => Ok(text.clone()),
@@ -460,17 +494,18 @@ fn plain(of: Of<'_>, value: &Value) -> Result<String, Refusal> {
     }
 }
 
+/// A number. (Kindness: its digits as a text.) A whole one is whole however it is written: a schema can't tell `3.0` from `3`.
 fn number(value: &Value) -> Option<Value> {
-    match value {
-        Value::Number(_) => Some(value.clone()),
-        Value::String(text) => {
-            let text = text.trim();
-            text.parse::<i64>().map(Value::from).ok().or_else(|| serde_json::Number::from_f64(text.parse().ok()?).map(Value::from))
-        }
-        _ => None,
-    }
+    let number: serde_json::Number = match value {
+        Value::Number(number) => number.clone(),
+        Value::String(text) => text.trim().parse::<i64>().map(Into::into).ok().or_else(|| serde_json::Number::from_f64(text.trim().parse().ok()?))?,
+        _ => return None,
+    };
+    let whole = number.to_string().strip_suffix(".0").and_then(|whole| whole.parse::<i64>().ok());
+    Some(whole.map_or(Value::Number(number), Into::into))
 }
 
+/// Yes or no. (Kindness: the word as a text.)
 fn truth(of: Of<'_>, value: &Value) -> Result<bool, Refusal> {
     match value {
         Value::Bool(yes) => Ok(*yes),

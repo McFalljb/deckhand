@@ -207,7 +207,8 @@ impl BrowserView {
                 }
             });
         };
-        if focus_address {
+        if focus_address && keys_here {
+            // (once the page has the keyboard: the window gives it to a new tab after this has drawn it)
             self.with(cx, |page, _| page.focus_address = false);
             set(&address, shown, true, window, cx);
         } else if !address.focus_handle(cx).is_focused(window) {

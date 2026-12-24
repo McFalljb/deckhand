@@ -1114,6 +1114,23 @@ mod window {
         assert_eq!(s.commands().last().unwrap()["step"], "in");
     }
 
+    // A new tab is drawn before the window gives it the keyboard.
+    #[test]
+    fn a_blank_tab_takes_an_address_from_the_first_key() {
+        let mut s = Shown::new(false);
+        s.d.cx.update_window(s.window, |_, window, cx| window.blur(cx)).unwrap();
+        s.d.update(|t, cx| {
+            t.script_pages().for_each(|page| page.focus_address = true);
+            t.turn(cx);
+        });
+        s.draw();
+        let focus = s.d.cx.read_entity(&s.d.tabs, |t, cx| gpui_kit::Focusable::focus_handle(t.view(9).unwrap().read(cx), cx));
+        s.d.cx.update_window(s.window, |_, window, cx| window.focus(&focus, cx)).unwrap();
+        s.draw();
+        s.keys("e x . o r g enter");
+        assert_eq!(s.commands(), [json!({ "type": "browser_navigate", "tab_id": 9, "url": "ex.org" })]);
+    }
+
     // The core says who has the keyboard, and it knows of a field only by the window.
     #[test]
     fn the_core_hears_which_field_the_user_types_in() {

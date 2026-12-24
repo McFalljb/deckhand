@@ -330,12 +330,16 @@ impl Desk {
     }
     /// Something that the world does to the model, in a turn of its own.
     pub fn does(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
+        // (the engine catches every panic: one in here is the test's own)
+        let mut is_through = false;
         self.core
             .unit(None, |cx| {
                 what(cx);
+                is_through = true;
                 Ok(Told::Later)
             })
             .unwrap();
+        assert!(is_through, "what the test does or claims in here is wrong");
         self.core.go_on_with_all().unwrap();
         self.check();
     }

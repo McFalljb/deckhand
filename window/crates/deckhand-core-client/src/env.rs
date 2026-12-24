@@ -228,9 +228,20 @@ mod tests {
 
     #[test]
     fn every_hook_this_window_reads_is_registered() {
-        for h in
-            [Hook::DataDir, Hook::RuntimeDir, Hook::Script, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs, Hook::TestAsid, Hook::SeparateCore, Hook::Quiet, Hook::FirstRun, Hook::GpuLag]
-        {
+        for h in [
+            Hook::DataDir,
+            Hook::RuntimeDir,
+            Hook::Script,
+            Hook::HolderDirect,
+            Hook::CoreHandover,
+            Hook::AskAnswer,
+            Hook::PathDirs,
+            Hook::TestAsid,
+            Hook::SeparateCore,
+            Hook::Quiet,
+            Hook::FirstRun,
+            Hook::GpuLag,
+        ] {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }
         assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE") && env_desk_owned("PI_DESK_X"));

@@ -1272,6 +1272,7 @@ int dh_cef_test_scheme(const char* root) {
     return ok;
 }
 
+#ifndef DH_RELEASE // a scene script's web_js
 void dh_cef_exec_js(int i, const char* js) {
     if (i < 1 || i > MAX_BROWSERS || !slots[i].browser || slots[i].closing) return;
     cef_frame_t* f = slots[i].browser->get_main_frame(slots[i].browser);
@@ -1283,6 +1284,7 @@ void dh_cef_exec_js(int i, const char* js) {
     RELEASE(f);
     arm(0);
 }
+#endif
 
 // Counters for the spike's report: paints by path, first paint after create
 // (ms), pumps, paints dropped (no ring slot free).

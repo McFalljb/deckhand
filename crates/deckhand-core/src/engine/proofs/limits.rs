@@ -61,7 +61,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     assert_eq!(client(&desk), ANSWERS_KEPT_MAX);
     let mut away = agent.clone();
     desk.comes_back(&mut away);
-    assert_eq!(away.welcome.answers_from, Some(1.into()), "the first one is gone, and it is told so");
+    assert_eq!(away.welcome.again.map(|again| again.after), Some(1.into()), "the first one is gone, and it is told so");
     assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
 
     // One that is too large for the store is said once, and later only that it was done.

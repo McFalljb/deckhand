@@ -384,7 +384,7 @@ fn a_client_is_taken_up_again_only_by_itself() {
     desk.leaves(&agent);
     let run = std::mem::replace(&mut other.run, agent.run);
     desk.comes_back(&mut other);
-    assert_eq!(other.welcome.answers_from, None);
+    assert_eq!(other.welcome.again, None);
     desk.works("x");
     assert_eq!(desk.hears(&mut other), []);
     desk.says(&other, &ClientMessage::Command(Request { id: RequestId { seq: 9.into(), ..id }, command: a_script("set b 1") }));

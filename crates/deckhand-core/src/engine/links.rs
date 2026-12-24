@@ -12,7 +12,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::{CommandName, desk::Done},
     error::{ErrorCode, Refusal},
-    hello::{Client as Kind, CoreInfo, FirstMessage, Hello, Refused, Welcome, read_hello},
+    hello::{Again, Client as Kind, CoreInfo, FirstMessage, Hello, Refused, Welcome, read_hello},
     id::{RequestId, StoreEpoch},
     message::{CallWhat, CloseWindow, CoreMessage, EventsSubscribe, write},
     number::Count,
@@ -220,18 +220,18 @@ impl Core {
         }
         let caller = self.model.engine.links.get(&link).and_then(|link| link.caller.clone()).expect("just accepted");
         let resumed = back.filter(|back| back.caller == caller).map(|back| back.client);
-        let received = hello.resume.as_ref().map(|resume| resume.received).unwrap_or_default();
-        let mut again = vec![];
-        let answers_from = resumed.map(|client| {
+        let received = hello.run.map(|run| run.received).unwrap_or_default();
+        let mut messages = vec![];
+        let again = resumed.map(|client| {
             let client = self.clients.0.get_mut(&client).expect("just seen");
             client.until = None;
-            let (from, messages) = client.again(received);
-            again = messages.cloned().collect();
-            from
+            let (again, kept) = client.again(received);
+            messages = kept.cloned().collect();
+            again
         });
-        let welcome = self.welcome(protocol, caller, answers_from);
+        let welcome = self.welcome(protocol, caller, again);
         self.send(link, CoreMessage::Welcome(welcome));
-        again.iter().for_each(|message| self.send_bytes(link, message.to_vec()));
+        messages.iter().for_each(|message| self.send_bytes(link, message.to_vec()));
         if let Some(client) = resumed {
             let gone = self.clients.0.get_mut(&client).expect("just seen").drop_until(received);
             self.let_go(&gone)?;
@@ -240,11 +240,10 @@ impl Core {
     }
     /// The run of a client that this hello wants to go on with.
     fn back(&self, hello: &Hello) -> Option<Back> {
-        let run = &hello.resume.as_ref()?.run;
-        let client = u64::from_str_radix(run, 16).ok().filter(|_| run.len() == 16)?;
+        let client = hello.run?.id.0;
         self.clients.0.get(&client).filter(|it| !it.is_from_before).map(|it| Back { client, caller: it.caller.clone(), epoch: it.epoch })
     }
-    fn welcome(&self, protocol: u16, caller: Caller, answers_from: Option<Count>) -> Welcome {
+    fn welcome(&self, protocol: u16, caller: Caller, again: Option<Again>) -> Welcome {
         let own = &self.model.engine;
         let (store, setup) = (own.store.get(&()).expect("a core has a store"), own.setup.get(&()).expect("a core was set up"));
         let core = CoreInfo {
@@ -258,7 +257,7 @@ impl Core {
             runs_without_login: Some(setup.runs_without_login),
         };
         let door = if let Caller::App { tab } = caller { tabhost::door(&self.model, tab) } else { None };
-        Welcome { protocol, core, store_epoch: store.epoch, caller, commands: CommandName::ALL.iter().map(|name| OrNew::Known(*name)).collect(), answers_from, door }
+        Welcome { protocol, core, store_epoch: store.epoch, caller, commands: CommandName::ALL.iter().map(|name| OrNew::Known(*name)).collect(), again, door }
     }
 
     pub(super) fn client_of(&self, link: LinkId) -> Option<u64> {
@@ -422,12 +421,11 @@ impl Client {
     pub fn has_too_many(&self) -> bool {
         self.before.len() + self.kept.len() > ANSWERS_KEPT_MAX || self.bytes > ANSWERS_KEPT_BYTES_MAX
     }
-    /// What comes again on a new link, and after which serial. If that is later than the client asked for, some are gone,
-    /// and it asks what became of those requests.
-    pub fn again(&self, received: Count) -> (Count, impl Iterator<Item = &Arc<[u8]>>) {
+    /// What comes again on a new link, of a client that has the answers up to `received`.
+    pub fn again(&self, received: Count) -> (Again, impl Iterator<Item = &Arc<[u8]>>) {
         let first = self.kept.front().map_or(self.serial, |first| Count::new(first.serial.get() - 1).expect("one less"));
-        let from = first.max(received).min(self.serial);
-        (from, self.kept.iter().filter(move |kept| kept.serial > from).map(|kept| &kept.message))
+        let after = first.max(received).min(self.serial);
+        (Again { after, up_to: self.serial }, self.kept.iter().filter(move |kept| kept.serial > after).map(|kept| &kept.message))
     }
 }
 
@@ -446,8 +444,8 @@ pub(super) mod tests {
         assert!(client.has_too_many());
         assert_eq!(client.drop_until(Count::default()), [id(1)]);
         assert!(!client.has_too_many());
-        let (from, rest) = client.again(Count::default());
-        assert_eq!((from, rest.count()), (1.into(), 2));
+        let (again, rest) = client.again(Count::default());
+        assert_eq!((again, rest.count()), (Again { after: 1.into(), up_to: 3.into() }, 2));
     }
 
     /// `pending` and the end of a request are two answers. Whoever has only the first needs the record still.

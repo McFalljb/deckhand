@@ -12,7 +12,7 @@ use crate::{
         pages::AppCall,
     },
     frame::Grid,
-    id::{Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
+    id::{ClientId, Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
     json::{Json, Typed},
     limits::GRID_MAX,
     number::{Count, Serial},
@@ -175,6 +175,7 @@ samples! {
     MachineId: from => MachineId([from.byte(); 8]);
     SandboxId: from => SandboxId::new(1 + u64::from(from.byte()));
     StoreEpoch: from => StoreEpoch(from.number());
+    ClientId: from => ClientId(from.number());
     RequestId: from => RequestId { epoch: Sample::sample(from), client: from.number(), seq: Seq::new(1 + u64::from(from.byte())) };
     std::num::NonZeroU16: from => std::num::NonZeroU16::new(1 + u16::from(from.byte())).unwrap();
     std::num::NonZeroU32: from => std::num::NonZeroU32::new(1 + u32::from(from.byte())).unwrap();

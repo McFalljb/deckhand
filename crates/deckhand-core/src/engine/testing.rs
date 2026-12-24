@@ -17,8 +17,8 @@ use deckhand_protocol::{
     caller::AgentRole,
     command::files::{DiskHas, DiskHasNothing, OnDisk},
     frame::Channel,
-    hello::{BrowserHello, Client as Kind, Hello, MachineHello, ProgramHello, Resume, Welcome, WindowHello, write_hello},
-    id::AgentId,
+    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, ProgramHello, Welcome, WindowHello, write_hello},
+    id::{AgentId, ClientId},
     message::{Answer, FromCore, Received, ViewSubscribe, read_core},
     policy::{AgentRights, Control, Level, Policies, Policy, PolicyChange, PolicyControl, PolicyReach, Reach},
     stream::{Incoming, Streamed},
@@ -415,16 +415,14 @@ impl Desk {
     pub fn opens(&mut self, peer: Peer, kind: Kind) -> Result<Someone, Refusal> {
         self.links += 1;
         let run = 0x1000 + self.links;
-        self.says_hello(peer, kind, run, None)
+        self.says_hello(peer, kind, run, Count::default())
     }
     /// The same client on a new link, with the answers that it has.
     pub fn comes_back(&mut self, client: &mut Someone) {
         self.links += 1;
-        let resume = Resume { run: format!("{:016x}", client.run), received: client.serial };
-        let back = self.says_hello(client.peer.clone(), client.kind.clone(), client.run, Some(resume)).unwrap();
-        let from = back.welcome.answers_from;
+        let back = self.says_hello(client.peer.clone(), client.kind.clone(), client.run, client.serial).unwrap();
         client.link = back.link;
-        if from.is_none() {
+        if back.welcome.again.is_none() {
             // (a new run of the core, or it was away for too long)
             (client.serial, client.epoch) = (Count::default(), back.welcome.store_epoch);
         }
@@ -432,13 +430,13 @@ impl Desk {
         client.has_views = false;
         self.watches(client);
     }
-    fn says_hello(&mut self, peer: Peer, kind: Kind, run: u64, resume: Option<Resume>) -> Result<Someone, Refusal> {
+    fn says_hello(&mut self, peer: Peer, kind: Kind, run: u64, received: Count) -> Result<Someone, Refusal> {
         let link = LinkId(self.links);
         self.turn(Event::Opened { link, peer: peer.clone() });
         if !matches!(peer, Peer::Program { .. }) {
             self.there.0.borrow_mut().elsewhere.insert(link);
         }
-        let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, resume };
+        let hello = Hello { protocol: PROTOCOL, client: kind.clone(), version: None, run: Some(ClientRun { id: ClientId(run), received }) };
         self.turn(Event::Said { link, bytes: write_hello(&hello) });
         match self.next(link).expect("a hello is answered") {
             CoreMessage::Welcome(welcome) => {

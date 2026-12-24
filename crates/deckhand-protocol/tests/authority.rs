@@ -584,6 +584,16 @@ fn only_the_user_changes_what_isnt_about_looks() {
     }
 }
 
+/// Every plugin has a store and tells what went wrong in it, whatever it was approved for (§3.10 C).
+#[test]
+fn a_plugin_has_its_own_without_a_capability() {
+    let own: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).plugins == Plugins::Itself).collect();
+    assert_eq!(own, [RequestCancel, RequestOutcome, PluginReportError, PluginStore]);
+    for command in own {
+        assert_eq!(decide(Asker::Plugin(&[]), command, &Target::ITSELF), Verdict::Allow, "{command}");
+    }
+}
+
 #[test]
 fn a_question_is_answered_where_the_command_could_have_come_from() {
     let service = Target::new(Reach::AllLocal, Is::Deckhand);
@@ -784,6 +794,10 @@ fn reach_is_a_set_inside_the_parents() {
         }
     }
     assert_eq!(met.len(), 15, "every reach at every place it includes");
+    // The settings here say LinkedProjects for whoever is started, too. Over a link that would be the links of links.
+    let (tab, policy) = (rights(AgentRole::TabAgent), policy());
+    let started = |place| tab.child(&Starting { place, beside: false, policy: &policy, confinement: Confinement::None, shell: true, asked: None }).map(|child| child.reach());
+    assert_eq!([Reach::SameProject, Reach::LinkedProjects, Reach::AllLocal].map(started), [Some(Reach::LinkedProjects), Some(Reach::SameProject), None]);
 }
 
 /// The settings change while agents run. Worked out again from the top, each has what it would have if it were started

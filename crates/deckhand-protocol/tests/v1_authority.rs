@@ -89,6 +89,16 @@ impl When {
             _ => panic!("{word}"),
         })
     }
+    /// What a row has to be about to say whether this is so. None: any will do.
+    fn needs(&self) -> Option<&'static [About]> {
+        match self {
+            Self::Foreign | Self::TakenOver => Some(&[About::Thing, About::Agent]),
+            Self::Muted | Self::OtherAccount | Self::ToAtlas(true) => Some(&[About::Agent]),
+            Self::Guarded | Self::Window => Some(&[About::Setting]),
+            Self::Wide => Some(&[About::Extent]),
+            _ => None,
+        }
+    }
     fn so(&self, at: Reach, is: &Is, settings: &Settings) -> bool {
         match self {
             Self::Beyond(reach) => at > *reach,
@@ -596,6 +606,30 @@ fn every_difference_from_v1_is_named() {
     let unnamed: Vec<_> = found.difference(&named).map(String::as_str).collect();
     let gone: Vec<_> = named.difference(&found).map(String::as_str).collect();
     assert!(unnamed.is_empty() && gone.is_empty(), "not named:\n{}\nnamed, and not there:\n{}", unnamed.join("\n"), gone.join("\n"));
+}
+
+/// A refusal of v1 that depends on what the target is counts for nothing above if the row knows no such thing.
+#[test]
+fn a_row_knows_what_v1_refused_on() {
+    let v1 = v1();
+    let policy = Settings::level(Level::Free).policy();
+    let agents = [AgentRole::Atlas, AgentRole::TabAgent, AgentRole::Job].map(|role| rights(&policy, role));
+    let (mut looked, mut blind) = (0, BTreeSet::new());
+    for (command, olds) in &v1.of {
+        let about = row(*command).about;
+        for (old, handler) in olds.iter().flat_map(|old| v1.handlers.get(old).into_iter().flatten().map(move |handler| (old, handler))) {
+            let unknown = handler.when.iter().filter_map(When::needs).any(|needs| !needs.contains(&about));
+            looked += usize::from(handler.when.iter().any(|when| when.needs().is_some()));
+            let may = |who: &Who1| {
+                let targets = Reach::ALL.iter().flat_map(|at| all_facts(about).into_iter().map(move |is| Target::new(*at, is)));
+                targets.into_iter().any(|target| now(&asks(*who, &policy, &agents, *command, &target)) > Decision::Deny)
+            };
+            if unknown && handler.who.iter().any(may) {
+                blind.insert(format!("{command} {old}"));
+            }
+        }
+    }
+    assert!(looked > 20 && blind.is_empty(), "{looked}: {blind:#?}");
 }
 
 #[test]

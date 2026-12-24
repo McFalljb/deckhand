@@ -46,7 +46,8 @@ refuses | here browser atlas | pi_handoff pi_handoff_part | beyond all_local | m
 
 # ---- agents to each other
 refuses | everyone | peer_send peer_ask | muted | peer_mail.odin:1551
-refuses | everyone | peer_send peer_ask peer_list | other_account | peer_mail.odin:672
+refuses | everyone | peer_send peer_ask | other_account | peer_mail.odin:672
+holds | atlas tab | peer_list | agents of another account aren't in it, nor is Atlas on Strict | peer_mail.odin:1661 | W4-E
 refuses | everyone | peer_send peer_ask | atlas & level=strict | peer_mail.odin:677
 refuses | others | pi_tab_close | taken_over | peer_pi.odin:740
 asks | everyone | peer_send peer_ask | level=strict & not atlas | peer_mail.odin:1601

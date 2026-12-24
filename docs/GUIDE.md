@@ -797,8 +797,8 @@ or New session is shortened to fit the dialog.
   match either state. **Pinned** narrows those results. With two filters on, the control says
   so (**Working +1**). On a phone, open **Sessions**.
 - Beside **Sessions**, use **Sort** for **Recent**, **Name**, **Created** or **Needs you first**.
-  Choose **Compact rows** to fit more sessions. **Group by project** is on by itself once
-  other machines are listed. The eye toggles **Show hidden**; **…** acts on the current session.
+  Choose **Compact rows** to fit more sessions, or **Group by project** for a heading for each
+  project. The eye toggles **Show hidden**; **…** acts on the current session.
 - Right-click a card or use its **…** menu for [session actions](#everyday-tasks).
   To rename a project, right-click its heading and choose **Rename…**, then **Save**.
   Leave the name empty to use the folder name. On the Mac, **⌘K → Rename project** selects

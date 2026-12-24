@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256 as Hash};
 use super::*;
 
 /// Longer than anything here takes.
-const LONG: Duration = Duration::from_secs(60);
+const LONG: Duration = Duration::from_secs(30);
 
 type Does = Box<dyn FnOnce(&mut dyn Outside) -> Made + Send>;
 struct This(Does);
@@ -50,7 +50,8 @@ fn ends(workers: &Workers, wakes: &Wakes, wanted: usize) -> Vec<(Slot, Made)> {
     let (mut all, until) = (vec![], Instant::now() + LONG);
     while all.len() < wanted {
         assert!(Instant::now() < until, "only {} of {wanted} ended", all.len());
-        poll::wait(&[Want { name: (), fd: wakes.as_fd(), read: true, write: false }], Some(LONG)).unwrap();
+        let woken = poll::wait(&[Want { name: (), fd: wakes.as_fd(), read: true, write: false }], Some(LONG)).unwrap();
+        assert!(!woken.is_empty(), "a job has ended, or none ever does, and nobody woke the loop");
         wakes.clear();
         while let Some(event) = workers.take() {
             let Event::Done { slot, made } = event else { panic!("{event:?}") };

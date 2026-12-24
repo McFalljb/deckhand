@@ -121,9 +121,10 @@ fn dry_run(program: &str, state: &State, bytes: &Taken, descriptors: &[BorrowedF
     let answer = (|| {
         let (peer, token) = talk.who_takes(until)?;
         let who = peer_is(own_uid(), i64::from(child.id()), peer);
-        let what = image_allowed(own, code_of_peer(&token).as_ref());
+        let its = code_of_peer(&token);
+        let what = image_allowed(own, its.as_ref());
         if (who, what) != (Decision::Allow, Decision::Allow) {
-            return Err(io::Error::other(format!("it isn't one of ours ({}, {})", who.odin_name(), what.odin_name())));
+            return Err(io::Error::other(format!("it isn't one of ours ({}, {}: {its:?}, and this is {own:?})", who.odin_name(), what.odin_name())));
         }
         talk.give(&bytes.0, descriptors, until)?;
         talk.took(until)

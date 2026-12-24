@@ -164,8 +164,10 @@ impl Core {
         self.socket.is_some()
     }
 
+    /// Goes out at once, as far as there is room. That the link has ended is heard at the next turn.
     pub fn say(&mut self, words: &ToHolder<'_>) {
         words.put(&mut self.out).unwrap();
+        let _ = self.flush();
     }
 
     /// Hears what comes until `take` has had enough, or nothing more is there. Waits for the first.
@@ -279,6 +281,13 @@ impl Core {
 
     // ---- what a core asks for
 
+    pub fn keep_lock(&mut self, lock: &OwnedFd) {
+        self.until("nothing waits before it", |core| core.out.is_empty());
+        let mut frame = vec![];
+        ToHolder::KeepLock.put(&mut frame).unwrap();
+        assert_eq!(sock::send(self.socket.as_ref().unwrap(), &frame, &[lock.as_fd()]).unwrap(), frame.len());
+    }
+
     pub fn start(&mut self, rig: &mut Rig, key: u64, launch: Launch) -> i32 {
         self.spawn(key, launch);
         self.until("it runs", |core| !matches!(core.kids[&key].process(), Process::Starting));
@@ -296,6 +305,7 @@ impl Core {
         let from = kid.input.len();
         kid.input.extend(bytes);
         send_input(&mut self.out, key, kid, from);
+        let _ = self.flush();
     }
     pub fn close_input(&mut self, key: u64) {
         let kid = self.kids.get_mut(&key).unwrap();

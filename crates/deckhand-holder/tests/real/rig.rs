@@ -21,6 +21,7 @@ pub const SOON: Duration = Duration::from_secs(20);
 pub struct Rig {
     pub folder: tempfile::TempDir,
     pub holder: Child,
+    pub programs: Programs,
     /// Processes that aren't ours to reap, with their births: a holder's children, a keeper.
     known: Vec<(Pid, u64)>,
 }
@@ -31,7 +32,7 @@ pub struct Programs {
     pub this: PathBuf,
 }
 
-pub fn programs(folder: &Path) -> Programs {
+fn programs(folder: &Path) -> Programs {
     let (holder, this) = (PathBuf::from(env!("CARGO_BIN_EXE_deckhand-core")), std::env::current_exe().unwrap());
     if !cfg!(target_os = "macos") {
         return Programs { holder, this };
@@ -40,8 +41,10 @@ pub fn programs(folder: &Path) -> Programs {
     Programs { holder: signed(&holder, "deckhand-core"), this: signed(&this, "stand-in") }
 }
 
-/// Signed by nobody, with that name. No keychain is asked.
+/// Signed by nobody, with that name. No keychain is asked. Never over a file that is there: macOS forgets who a running
+/// program is when its file is written over.
 pub fn copy_signed(from: &Path, to: &Path, name: &str) -> PathBuf {
+    assert!(!to.exists());
     std::fs::copy(from, to).unwrap();
     if cfg!(target_os = "macos") {
         let signed = Command::new("/usr/bin/codesign").args(["-f", "-s", "-", "-i", name]).arg(to).stderr(Stdio::null()).status().unwrap();
@@ -78,7 +81,7 @@ impl Rig {
             })
         };
         how(&mut command);
-        let mut rig = Self { holder: command.spawn().unwrap(), folder, known: vec![] };
+        let mut rig = Self { holder: command.spawn().unwrap(), programs, folder, known: vec![] };
         rig.wait_until("it listens", |rig| rig.socket().is_some());
         rig
     }
@@ -94,6 +97,25 @@ impl Rig {
     }
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.path("run/v2/holder.log")).unwrap_or_default()
+    }
+
+    pub fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(name)).unwrap()
+    }
+    /// The holder's own processes, also those that wait to be reaped.
+    pub fn children(&self) -> Vec<i32> {
+        let listed = Command::new("/bin/ps").args(["-A", "-o", "ppid=,pid="]).output().unwrap().stdout;
+        let listed = String::from_utf8(listed).unwrap();
+        let pairs = listed.lines().filter_map(|line| line.trim().split_once(char::is_whitespace));
+        pairs.filter(|(parent, _)| *parent == self.pid().to_string()).map(|(_, pid)| pid.trim().parse().unwrap()).collect()
+    }
+    /// How many files the holder has open.
+    pub fn open_files(&self) -> usize {
+        if cfg!(target_os = "linux") {
+            return std::fs::read_dir(format!("/proc/{}/fd", self.pid())).unwrap().count();
+        }
+        let listed = Command::new("/usr/sbin/lsof").args(["-w", "-n", "-P", "-Ff", "-p", &self.pid().to_string()]).output().unwrap().stdout;
+        String::from_utf8(listed).unwrap().lines().filter(|line| line.strip_prefix('f').is_some_and(|n| n.parse::<i32>().is_ok())).count()
     }
 
     /// As a core finds it: the socket in the folder that somebody listens on.

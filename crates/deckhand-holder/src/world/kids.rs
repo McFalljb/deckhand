@@ -299,7 +299,7 @@ impl Kid {
             }
         }
         self.stage = match (start::came(said), self.process) {
-            (Came::Ran, Some(process)) => Stage::Ran(Program { pid: process.as_raw_nonzero().get(), born: self.born, file: file_of(process) }),
+            (Came::Ran, Some(process)) => Stage::Ran(Program { pid: process.as_raw_nonzero().get(), born: self.born, file: file_of(process).map(what_it_becomes) }),
             (Came::Ran, None) => unreachable!("only a process can say that"),
             (Came::Failed(step, errno), _) => {
                 self.streams = Streams::default();
@@ -311,6 +311,19 @@ impl Kid {
 
 fn file_of(process: Pid) -> Option<File> {
     process::program(process).map(|(device, inode)| File { device, inode })
+}
+
+/// macOS's `/bin/sh` only looks up which shell it is to be, and becomes that one. So it is taken for that from the start, or
+/// it would never count as the program that was started.
+#[cfg(target_os = "macos")]
+fn what_it_becomes(file: File) -> File {
+    use std::os::unix::fs::MetadataExt;
+    let of = |path: &str| std::fs::metadata(path).ok().map(|it| File { device: it.dev(), inode: it.ino() });
+    if Some(file) == of("/bin/sh") { of("/private/var/select/sh").unwrap_or(file) } else { file }
+}
+#[cfg(not(target_os = "macos"))]
+fn what_it_becomes(file: File) -> File {
+    file
 }
 
 fn read(from: Option<BorrowedFd<'_>>, into: &mut [u8]) -> Read {

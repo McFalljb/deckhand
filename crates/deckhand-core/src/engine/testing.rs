@@ -184,7 +184,8 @@ impl MessageBus for There {
         self.0.borrow_mut().links.entry(to).or_default().no_views();
     }
     fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
-        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))), "a link ends without a reason");
+        let to_an_app = || bridge::Message::read(&last).is_ok_and(|it| it.field::<serde_json::Value>("result").is_some_and(|result| result["ok"] == false));
+        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))) || to_an_app(), "a link ends without a reason");
         let mut world = self.0.borrow_mut();
         world.dropped.insert(link);
         world.links.entry(link).or_default().ends(last);
@@ -641,6 +642,30 @@ impl Desk {
                 Next::Nothing => return None,
             }
         }
+    }
+    /// A token for the app in tab 1.
+    pub fn app_token(&mut self, good: Good) -> Secret {
+        self.there.0.borrow_mut().runs.extend([program(200), program(201)]);
+        let mut secret = None;
+        let caller = Caller::App { tab: "tab_1".parse().unwrap() };
+        self.does(|cx| secret = Some(tokens::give(cx, Token { caller, gets: Gets::Nothing, tab: None, session: None, good })));
+        secret.unwrap()
+    }
+    /// Its program connects, which was started by the one that the window started.
+    pub fn app_says_hello(&mut self, link: LinkId, token: &Secret) {
+        self.turn(Event::Opened { link, peer: Peer::Program { line: vec![program(203), program(200)], ours: false } });
+        self.turn(Event::Said { link, bytes: serde_json::to_vec(&serde_json::json!({ "id": "h", "v": 1, "type": "hello", "token": token, "app": "an engine" })).unwrap() });
+    }
+    /// What `tabhost` heard of apps.
+    pub fn app_said(&self) -> Option<&str> {
+        self.model().probe.live("app said")
+    }
+    /// The lines that an app was sent: its link has them instead of messages.
+    pub fn lines(&mut self, link: LinkId) -> Vec<serde_json::Value> {
+        let mut world = self.there.0.borrow_mut();
+        let links = world.links.entry(link).or_default();
+        let next = || if let Next::Send(Sending::Message(line)) = links.take() { Some(serde_json::from_slice(&line).unwrap()) } else { None };
+        std::iter::from_fn(next).collect()
     }
     fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
         let next = self.there.0.borrow_mut().links.entry(link).or_default().take();

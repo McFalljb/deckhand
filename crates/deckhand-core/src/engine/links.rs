@@ -10,27 +10,28 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     agent::Integration,
     authority::offers,
+    bridge::{self, AppHello},
     caller::Caller,
     command::{CommandName, desk::Done},
     error::{ErrorCode, Refusal},
     hello::{Again, Client as Kind, ClientRun, CoreInfo, FirstMessage, Hello, Welcome, read_hello},
-    id::{RequestId, StoreEpoch},
-    message::{CallWhat, CloseWindow, CoreMessage, EventsSubscribe},
+    id::{RequestId, StoreEpoch, TabId},
+    message::{AppDoor, CallWhat, CloseWindow, CoreMessage, EventsSubscribe},
     number::Count,
-    text::{Line, Sha256},
+    text::{Line, Secret, Sha256},
     version::OrNew,
 };
 
 use super::{
-    By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
+    Broken, By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
     command::Told,
     io::{LinkId, Peer, ProcessId},
     on,
     requests::new_epoch,
-    tokens::{self, Gets, Given},
+    tokens::{self, Gets, Given, Token},
 };
 use crate::{
-    limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, LINKS_MAX},
+    limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, APP_EARLY_BYTES_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, LINKS_MAX},
     machines, tabhost, web,
 };
 
@@ -50,10 +51,37 @@ pub struct Link {
     pub(super) events: Option<EventsSubscribe>,
     /// When it has to have said hello.
     pub(super) until: Option<Moment>,
+    /// It is the program of an app tab, and is answered in its own protocol.
+    pub app: Option<App>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct App {
+    /// What it calls itself.
+    pub name: Option<Line>,
+    /// Of its hello, until that is answered. It asks nothing else, so then it is empty, as v1's was.
+    pub(super) id: String,
+    /// Its hello can't be answered yet.
+    waits: Option<Early>,
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Early {
+    token: Secret,
+    /// What it has said since.
+    lines: Vec<u8>,
 }
 impl Link {
     pub(super) fn new(peer: Peer, epoch: StoreEpoch, until: Moment) -> Self {
-        Self { peer, caller: None, integration: None, client: None, epoch, token: None, events: None, until: Some(until) }
+        Self { peer, caller: None, integration: None, client: None, epoch, token: None, events: None, until: Some(until), app: None }
+    }
+    /// It said hello as an app, and can't be answered yet.
+    pub(super) fn waits(&self) -> bool {
+        self.app.as_ref().is_some_and(|app| app.waits.is_some())
+    }
+    fn early(&mut self) -> Option<&mut Early> {
+        self.app.as_mut()?.waits.as_mut()
+    }
+    pub(super) fn waits_no_more(&mut self) {
+        self.app.iter_mut().for_each(|app| app.waits = None);
     }
     /// It was told why, and nothing that it says counts any more. Its `Closed` is still to come.
     pub(super) fn has_ended(&self) -> bool {
@@ -105,17 +133,23 @@ fn who(cx: &mut Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sh
         (Kind::Program(it), _) => (&it.token, |caller| matches!(caller, Caller::Agent { .. } | Caller::Script {} | Caller::Sandboxed { .. })),
         (Kind::Integration(it), _) => (&it.token, |caller| matches!(caller, Caller::Agent { .. })),
         (Kind::Plugin(it), _) => (&it.token, |caller| matches!(caller, Caller::Plugin { .. })),
-        (Kind::App(it), _) => (&it.token, |caller| matches!(caller, Caller::App { .. })),
         _ => return refuse(ErrorCode::NotDeckhand, "A client of this kind can't connect this way."),
     };
+    by_token(cx, peer, token, |token| {
+        let same_package = match (&hello.client, &token.gets) {
+            (Kind::Plugin(it), Gets::Plugin { package, .. }) => it.package == *package,
+            (Kind::Plugin(_), _) => false,
+            _ => true,
+        };
+        fits(&token.caller) && same_package
+    })
+    .map(|(caller, hash)| (caller, Some(hash)))
+}
+/// Whom a token is for, if whoever comes with it may use it now, and for this.
+fn by_token(cx: &mut Cx<'_>, peer: &Peer, token: &Secret, fits: impl Fn(&Token) -> bool) -> Result<(Caller, Sha256), Refusal> {
     tokens::look_after(cx, token);
     let (hash, token) = cx.model.engine.token(cx, token, peer)?;
-    let same_package = match (&hello.client, &token.gets) {
-        (Kind::Plugin(it), Gets::Plugin { package, .. }) => it.package == *package,
-        (Kind::Plugin(_), _) => false,
-        _ => true,
-    };
-    if fits(&token.caller) && same_package { Ok((token.caller.clone(), Some(hash))) } else { refuse(ErrorCode::UnknownToken, "This token is for something else.") }
+    if fits(token) { Ok((token.caller.clone(), hash)) } else { Err(Refusal::new(ErrorCode::UnknownToken, "This token is for something else.")) }
 }
 
 /// What is known of the run that a hello names.
@@ -224,6 +258,7 @@ impl Core {
     pub(super) fn hello(&mut self, link: LinkId, bytes: &[u8]) -> Ran {
         let (protocol, hello) = match read_hello(bytes) {
             FirstMessage::Hello { protocol, hello } => (protocol, hello),
+            FirstMessage::App { id, hello } => return self.app_came(link, id, hello),
             FirstMessage::Refuse(refused) => return self.end_link(link, refused.refusal),
         };
         let back = hello.run.and_then(|run| self.clients.0.get(&run.id.0)).map(|it| Back { of: it.of.clone(), epoch: it.epoch, newest: it.newest });
@@ -272,10 +307,72 @@ impl Core {
             version: setup.version.clone(),
             runs_without_login: Some(setup.runs_without_login),
         };
-        let door = if let Caller::App { tab } = caller { tabhost::door(&self.model, tab) } else { None };
         let offered = CommandName::ALL.iter().filter(|name| offers(caller.asker(&Given(&self.model)), **name));
         let commands = offered.map(|name| OrNew::Known(*name)).collect();
-        Welcome { protocol, core, store_epoch: epoch, caller, commands, again, door }
+        Welcome { protocol, core, store_epoch: epoch, caller, commands, again }
+    }
+
+    /// The program of an app tab says hello. `let_apps_in` answers it, at the end of this turn or of a later one.
+    fn app_came(&mut self, link: LinkId, id: String, hello: Result<AppHello, Refusal>) -> Ran {
+        self.news(None, |cx| {
+            let it = cx.model.engine.links.change(&link).expect("it said this");
+            let app = it.app.insert(App { name: None, id, waits: None });
+            match hello {
+                Ok(AppHello { token, app: name }) => (app.name, app.waits) = (name, Some(Early { token, lines: vec![] })),
+                Err(why) => cx.end_link(link, why),
+            }
+        })
+    }
+    /// It needn't wait for the answer before it goes on. What it says meanwhile is heard after that.
+    pub(super) fn app_goes_on(&mut self, link: LinkId, line: &[u8]) -> Ran {
+        self.news(None, |cx| {
+            let lines = &mut cx.model.engine.links.change(&link).and_then(Link::early).expect("it waits").lines;
+            if lines.len() + line.len() < APP_EARLY_BYTES_MAX {
+                lines.extend_from_slice(line);
+                lines.push(b'\n');
+            } else {
+                cx.end_link(link, Refusal::new(ErrorCode::QueueFull, "This app said too much before its hello was answered."));
+            }
+        })
+    }
+    /// Answers the hello of every app that has waited long enough: its window has said by now which program it is and where it
+    /// draws, or nobody knows its token. Whether there were any.
+    pub(super) fn let_apps_in(&mut self) -> Result<bool, Broken> {
+        let waiting = self.model.engine.links.iter().filter_map(|(link, it)| Some((*link, it.app.as_ref()?.waits.as_ref()?)));
+        let now: Vec<_> = waiting.filter_map(|(link, early)| Some((link, early.clone(), self.door(&early.token)?))).collect();
+        for (link, Early { token, lines }, door) in &now {
+            let mut welcome = None;
+            let unit = self.attempt(None, None, IfNotStored::Owed, |cx| {
+                let peer = cx.model.engine.links.get(link).expect("it waits").peer.clone();
+                match by_token(cx, &peer, token, |token| matches!(token.caller, Caller::App { .. })) {
+                    Ok((caller, hash)) => {
+                        let it = cx.model.engine.links.change(link).expect("it waits");
+                        let app = it.app.as_mut().expect("it is one");
+                        app.waits = None;
+                        let (tab, door) = door.as_ref().expect("an app's token has a tab");
+                        welcome = Some(bridge::welcome(&std::mem::take(&mut app.id), tab.local.get(), token, door));
+                        (it.caller, it.token, it.until) = (Some(caller), Some(hash), None);
+                        cx.tell(News::Came(*link));
+                    }
+                    Err(why) => cx.end_link(*link, why),
+                }
+                Ok(Told::Later)
+            })?;
+            // (first of all, whatever a domain has for it)
+            welcome.into_iter().for_each(|welcome| self.send_bytes(*link, welcome));
+            self.leave(unit, None);
+            for line in lines.split_inclusive(|byte| *byte == b'\n') {
+                self.said(*link, &line[..line.len() - 1])?;
+            }
+        }
+        Ok(!now.is_empty())
+    }
+    /// Where whoever has this token draws. `None`: that, or which program it is for, isn't known yet. `Some(None)`: it is no
+    /// app's, and waits for nothing.
+    fn door(&self, token: &Secret) -> Option<Option<(TabId, AppDoor)>> {
+        let token = tokens::get(&self.model, &tokens::hash(token));
+        let Some(Token { caller: Caller::App { tab }, good, .. }) = token else { return Some(None) };
+        tabhost::door(&self.model, *tab).filter(|_| !good.is_for_nobody_yet()).map(|door| Some((*tab, door)))
     }
 
     pub(super) fn client_of(&self, link: LinkId) -> Option<u64> {

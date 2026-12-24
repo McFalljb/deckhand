@@ -7,12 +7,13 @@ use deckhand_protocol::{
     policy::{Control, PolicyChange, PolicyControl},
     which,
 };
+use serde_json::json;
 
 use super::*;
 
 #[test]
 fn only_who_proves_it_gets_in() {
-    use deckhand_protocol::hello::{AppHello, Client as Kind, IntegrationHello, PluginHello, ProgramHello, WindowHello};
+    use deckhand_protocol::hello::{Client as Kind, IntegrationHello, PluginHello, ProgramHello, WindowHello};
     let mut desk = Desk::new();
     let token = |caller, gets| Token { caller, gets, tab: None, session: None, good: tokens::Good::Anywhere };
     let agent = Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent };
@@ -55,7 +56,6 @@ fn only_who_proves_it_gets_in() {
         (here(false), Kind::Integration(IntegrationHello { token: of_script.clone(), integration: integration() }), Err(UnknownToken)),
         (here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package }), Ok(plugin)),
         (here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package: Sha256([6; 32]) }), Err(UnknownToken)),
-        (here(false), Kind::App(AppHello { token: of_app.clone() }), Ok(app)),
     ] {
         let said = format!("{kind:?} of {peer:?}");
         assert_eq!(desk.opens(peer, kind).map(|it| it.welcome.caller).map_err(|refusal| refusal.code()), want, "{said}");
@@ -112,6 +112,156 @@ fn there_is_one_window_and_it_is_the_newer_one() {
     // Once the newer one has ended, the one that is left is the window.
     desk.there.0.borrow_mut().runs.remove(&io::ProcessId { pid: 40, started: 6 });
     assert!(opens(&mut desk, 50, 5).is_ok());
+}
+
+/// Which program it is and where it draws, its window says in any order and at any time: before the app comes, or after. The
+/// answer is the app's own protocol's, its first line, and what the app said meanwhile isn't lost.
+#[test]
+fn an_app_is_let_in_once_its_window_has_said_which_it_is_and_where_it_draws() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum It {
+        Comes,
+        IsKnown,
+        HasADoor,
+    }
+    use It::*;
+    for order in [[Comes, IsKnown, HasADoor], [Comes, HasADoor, IsKnown], [IsKnown, Comes, HasADoor], [HasADoor, Comes, IsKnown], [IsKnown, HasADoor, Comes], [HasADoor, IsKnown, Comes]] {
+        let mut desk = Desk::new();
+        let token = desk.app_token(tokens::Good::Inside(vec![]));
+        let link = LinkId(70);
+        for (n, step) in order.into_iter().enumerate() {
+            assert_eq!(desk.lines(link), [json!(null); 0], "{order:?}");
+            match step {
+                Comes => {
+                    desk.app_says_hello(link, &token);
+                    desk.turn(Event::Said { link, bytes: b"early 1".into() });
+                    desk.turn(Event::Said { link, bytes: b"early 2".into() });
+                }
+                // (a wrapper, which starts the one that connects)
+                IsKnown => desk.does(|cx| tokens::bind(cx, &tokens::hash(&token), program(200))),
+                HasADoor => desk.does(|cx| cx.model.probe.set("door tab_1", "frames.1")),
+            }
+            let is_in = desk.model().engine.links().any(|(id, _)| *id == link);
+            assert_eq!((is_in, desk.app_said().is_some()), (n == 2, n == 2), "{order:?}");
+        }
+        desk.turn(Event::Said { link, bytes: b"late".into() });
+        let [welcome] = &desk.lines(link)[..] else { panic!("{order:?}") };
+        let data = &welcome["result"]["data"];
+        assert_eq!((&welcome["id"], &welcome["v"], &data["tab_id"], &data["frames"]["service"], &data["display"]["fps"]), (&json!("h"), &json!(1), &json!(1), &json!("frames.1"), &json!(120)));
+        assert_eq!(data["reconnect_token"], token.reveal());
+        assert_eq!(desk.app_said().unwrap(), "tab_1: early 1\ntab_1: early 2\ntab_1: late\n", "{order:?}");
+        // It comes back with the token that it has, and hears of its end in the same way.
+        let again = LinkId(71);
+        desk.turn(Event::Closed { link, by_them: false });
+        desk.app_says_hello(again, &token);
+        assert_eq!(desk.lines(again).len(), 1);
+        desk.does(|cx| tokens::revoke(cx, |caller| matches!(caller, Caller::App { .. })));
+        let [end] = &desk.lines(again)[..] else { panic!("{order:?}") };
+        assert_eq!((&end["id"], &end["result"]["ok"], &end["result"]["code"]), (&json!(""), &json!(false), &json!("unknown_token")));
+        assert!(desk.there.0.borrow().dropped.contains(&again));
+    }
+}
+
+/// Each in the app's own form, by the id of its hello, and nothing that it said is heard.
+#[test]
+fn an_app_that_isnt_let_in_hears_why() {
+    let hello = |token: &Secret, v: u8| json!({ "id": "h", "v": v, "type": "hello", "token": token }).to_string();
+    let here = |pid| Peer::Program { line: vec![program(pid)], ours: true };
+    let mut desk = Desk::new();
+    let ours = desk.app_token(tokens::Good::Inside(vec![program(200)]));
+    let ended = desk.app_token(tokens::Good::While(vec![program(201)]));
+    let mut agents = None;
+    desk.does(|cx| agents = Some(tokens::give(cx, Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere })));
+    desk.does(|cx| cx.model.probe.set("door tab_1", "frames.1"));
+    desk.there.0.borrow_mut().runs.remove(&program(201));
+    for (n, (peer, line, why)) in (80..).zip([
+        (here(200), hello(&Secret::new("guess"), 1), "unknown_token"),
+        (here(200), hello(&agents.unwrap(), 1), "unknown_token"),
+        (here(200), hello(&ended, 1), "unknown_token"),
+        (here(202), hello(&ours, 1), "unknown_token"),
+        (a_browser().0, hello(&ours, 1), "unknown_token"),
+        (a_machine().0, hello(&ours, 1), "unknown_token"),
+        (here(200), hello(&ours, 2), "core_outdated"),
+        (here(200), r#"{"id":"h","v":1,"type":"hello"}"#.into(), "bad_message"),
+    ]) {
+        let link = LinkId(n);
+        desk.turn(Event::Opened { link, peer });
+        desk.turn(Event::Said { link, bytes: line.into() });
+        desk.turn(Event::Said { link, bytes: b"more".into() });
+        let [refused] = &desk.lines(link)[..] else { panic!("{n}") };
+        assert_eq!((&refused["id"], &refused["type"], &refused["result"]["ok"], &refused["result"]["code"]), (&json!("h"), &json!("result"), &json!(false), &json!(why)), "{n}");
+        assert!(desk.there.0.borrow().dropped.contains(&link) && desk.app_said().is_none(), "{n}");
+    }
+    // Its window doesn't say it in time.
+    desk.does(|cx| cx.model.probe.unset("door tab_1"));
+    let link = LinkId(90);
+    desk.app_says_hello(link, &ours);
+    desk.later(crate::limits::HELLO_WAIT - std::time::Duration::from_millis(1));
+    assert!(!desk.there.0.borrow().dropped.contains(&link));
+    desk.later(std::time::Duration::from_millis(1));
+    let [late] = &desk.lines(link)[..] else { panic!() };
+    assert_eq!((&late["id"], &late["result"]["code"]), (&json!("h"), &json!("timeout")));
+    desk.does(|cx| cx.model.probe.set("door tab_1", "frames.1"));
+    assert_eq!(desk.lines(link), [json!(null); 0], "it has ended");
+}
+
+#[test]
+pub fn an_app_that_says_too_much_before_it_is_let_in_is_refused() {
+    let mut desk = Desk::new();
+    let token = desk.app_token(tokens::Good::Inside(vec![program(200)]));
+    let link = LinkId(70);
+    desk.app_says_hello(link, &token);
+    let line = vec![b'x'; crate::limits::APP_EARLY_BYTES_MAX / 4 - 1];
+    for n in 1..=5 {
+        assert!(!desk.there.0.borrow().dropped.contains(&link), "after {n}");
+        desk.turn(Event::Said { link, bytes: line.clone() });
+    }
+    let [refused] = &desk.lines(link)[..] else { panic!() };
+    assert_eq!((&refused["id"], &refused["result"]["code"]), (&json!("h"), &json!("queue_full")));
+}
+
+/// What the window tells of its apps, and is told: nobody else may say it, or hears it.
+#[test]
+fn only_the_window_hosts_apps() {
+    let mut desk = Desk::new();
+    let tab: deckhand_protocol::id::TabId = "tab_1".parse().unwrap();
+    let line = || deckhand_protocol::text::AppLine::new(r#"{"v":1}"#).unwrap();
+    let says = [
+        ClientMessage::AppStarts(deckhand_protocol::message::AppStarts { tab }),
+        ClientMessage::AppLine(deckhand_protocol::message::ToApp { tab, line: line() }),
+        ClientMessage::TabReport(serde_json::from_value(json!({ "what": { "kind": "app", "tab": tab, "state": "running" } })).unwrap()),
+    ];
+    let hears = [
+        CoreMessage::AppEnv(deckhand_protocol::message::AppEnv { tab, env: [].into() }),
+        CoreMessage::AppSaid(deckhand_protocol::message::FromApp { tab, line: line() }),
+        CoreMessage::AppLink(deckhand_protocol::message::AppLink { tab, up: true, app: None }),
+    ];
+    let script = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
+    let machine = |desk: &mut Desk| desk.pairs(a_machine()).unwrap();
+    let who: [&dyn Fn(&mut Desk) -> Someone; 5] = [&Desk::window, &Desk::browser, &machine, &|desk| desk.agent(1, Level::Free), &|desk| desk.program(script.clone())];
+    for (n, who) in who.into_iter().enumerate() {
+        let is_window = n == 0;
+        for said in &says {
+            let mut them = who(&mut desk);
+            let notes = desk.there.0.borrow().notes.len();
+            desk.says(&them, said);
+            let (noted, ended) = (desk.there.0.borrow().notes.len() > notes, desk.there.0.borrow().dropped.contains(&them.link));
+            // (whoever starts an app waits for an answer, so they are told that none comes)
+            let waits = matches!(said, ClientMessage::AppStarts(_));
+            assert_eq!((noted, ended), if is_window { (false, false) } else { (!waits, waits) }, "{n}: {said:?}");
+            if ended {
+                assert_eq!(desk.heard(&mut them), [Ended(ErrorCode::BadMessage)]);
+            }
+        }
+        let mut them = who(&mut desk);
+        for message in &hears {
+            _ = desk.core.unit(None, |cx| {
+                cx.send(them.link, message.clone());
+                Ok(Told::Later)
+            });
+        }
+        assert_eq!(desk.hears(&mut them), if is_window { &hears[..] } else { &[] }, "{n}");
+    }
 }
 
 #[test]

@@ -59,6 +59,10 @@ impl Good {
             Self::Inside(programs) => programs.iter().any(|it| line.is_none_or(|line| line.contains(it)) && io.runs(*it)),
         }
     }
+    /// It was made for a program that wasn't there yet, and nobody has said which one that is.
+    pub(super) fn is_for_nobody_yet(&self) -> bool {
+        matches!(self, Self::While(programs) | Self::Inside(programs) if programs.is_empty())
+    }
     /// Every program that it was made for has ended. (One that was never bound waits for its own.)
     fn is_over(&self, io: &dyn Io) -> bool {
         matches!(self, Self::While(programs) | Self::Inside(programs) if !programs.is_empty()) && !self.is_now(io, None)

@@ -1,7 +1,11 @@
 //! The holder's logic, in a world that is only memory.
+mod cost;
 mod handover;
 mod kids;
 mod links;
+mod search;
+mod sim;
+mod trace;
 mod watch;
 mod world;
 

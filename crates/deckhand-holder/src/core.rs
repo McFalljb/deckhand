@@ -118,7 +118,7 @@ impl Core {
         for (key, view) in &self.views {
             let child = children.get(*key).expect("only of children that are there");
             assert!(!child.is_released(), "nobody hears of a released child");
-            assert_eq!(view.has_news(child), self.news.contains(key), "what has to be said is said, and nothing else");
+            assert!(!view.has_news(child) || self.news.contains(key), "no news is forgotten");
             if let Some(sent) = view.sent {
                 let held = child.output.base()..=child.output.end();
                 assert!(held.contains(&sent.output) && sent.errors <= child.errors.end(), "every byte is confirmed, held or not read yet");

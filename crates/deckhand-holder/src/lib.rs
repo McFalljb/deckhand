@@ -193,7 +193,10 @@ impl<Io: HolderIo> Holder<Io> {
                         self.hear_link(io, id);
                     }
                 }
-                Source::Start(key) => self.start_went(io, key),
+                Source::Start(key) => {
+                    self.start_went(io, key);
+                    self.write_input(io, key); // what came while it started
+                }
                 Source::Input(key) => self.input_has_room(io, key),
                 Source::Output(key) => self.read_output(io, key),
                 Source::Errors(key) => {

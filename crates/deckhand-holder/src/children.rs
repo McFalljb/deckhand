@@ -165,7 +165,6 @@ impl<Io: HolderIo> Holder<Io> {
             self.children.set_deadline(key, None);
             if news {
                 self.changed(key);
-                self.write_input(io, key);
             }
         } else if child.is_gone() {
             self.children.remove(key);
@@ -224,6 +223,9 @@ impl<Io: HolderIo> Holder<Io> {
             news = match io.write_input(key, bytes) {
                 Write::Took(count) => child.wrote(count),
                 Write::Gone => {
+                    if child.has_input() {
+                        io.close_input(key);
+                    }
                     child.input_broke();
                     true
                 }
@@ -253,6 +255,9 @@ impl<Io: HolderIo> Holder<Io> {
             }
             let Some(child) = self.children.get_mut(key).filter(|c| !c.is_gone()) else { continue };
             let waiting = if child.reads_output() { io.output_waiting(key) } else { 0 };
+            if child.has_input() {
+                io.close_input(key);
+            }
             let killed_late = child.is_unsettled();
             child.ended(exit, waiting);
             if child.is_released() {

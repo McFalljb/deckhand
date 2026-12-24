@@ -1,0 +1,310 @@
+//! Every order of events in a small world, and random long runs in a larger one. Both step [`crate::sim`].
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashSet};
+use std::hash::{DefaultHasher, Hasher};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use deckhand_holder::Bounds;
+use deckhand_holder_wire::launch::Kind;
+use proptest::prelude::*;
+use proptest::test_runner::{TestError, TestRunner};
+
+use crate::sim::{Act, Scope, Sim, Sometimes, With};
+use crate::world::bounds;
+
+// ---- every order
+
+/// Which act was taken at each step, by its place in the list of them.
+type Path = Vec<u8>;
+
+/// A small world, how it begins, and how far it is searched.
+struct Search {
+    scope: Scope,
+    opening: &'static [Act],
+    /// In a debug build with everything else, and by itself in a release build.
+    quick: usize,
+    deep: usize,
+    /// In every so many states: whether all still comes to its end from there.
+    sample: u64,
+    sees: &'static [Sometimes],
+}
+
+fn begin(Search { scope, opening, .. }: &Search) -> Sim {
+    let mut sim = Sim::new(scope);
+    for act in *opening {
+        assert!(sim.acts().contains(act), "the opening goes another way: {act:?} is none of {:?}", sim.acts());
+        sim.act(*act);
+    }
+    sim
+}
+fn replay(search: &Search, path: &[u8]) -> Sim {
+    let mut sim = begin(search);
+    for step in path {
+        let act = sim.acts()[usize::from(*step)];
+        sim.act(act);
+    }
+    sim
+}
+
+struct Hash(DefaultHasher);
+impl std::fmt::Write for Hash {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.write(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// Tries every order of up to `depth` acts, each state once.
+fn search(search: &Search, depth: usize) {
+    let (seen, sometimes) = (Mutex::new(HashSet::new()), Mutex::new(BTreeSet::new()));
+    let (steps, finished) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut level = vec![Path::new()];
+    let begun = std::time::Instant::now();
+    for _ in 0..depth {
+        let (next, at) = (Mutex::new(vec![]), AtomicUsize::new(0));
+        let work = || {
+            let (mut mine, mut saw) = (vec![], BTreeSet::new());
+            loop {
+                let from = at.fetch_add(16, Ordering::Relaxed);
+                let Some(paths) = level.get(from..level.len().min(from + 16)).filter(|p| !p.is_empty()) else { break };
+                for path in paths {
+                    let acts = replay(search, path).acts();
+                    for (i, act) in acts.iter().enumerate() {
+                        let mut sim = replay(search, path);
+                        let all = [&path[..], &[i as u8]].concat();
+                        let step = catch_unwind(AssertUnwindSafe(|| {
+                            sim.act(*act);
+                            let mut hash = Hash(DefaultHasher::new());
+                            sim.state(&mut hash);
+                            let state = hash.0.finish();
+                            saw.extend(sim.sometimes.iter().copied());
+                            if !seen.lock().unwrap().insert(state) {
+                                return false;
+                            }
+                            if state % search.sample == 0 {
+                                finished.fetch_add(1, Ordering::Relaxed);
+                                saw.extend(sim.finish());
+                            }
+                            true
+                        }));
+                        steps.fetch_add(1, Ordering::Relaxed);
+                        match step {
+                            Ok(true) => mine.push(all),
+                            Ok(false) => {}
+                            Err(why) => {
+                                eprintln!("after:\n{}", story(search, &all));
+                                resume_unwind(why);
+                            }
+                        }
+                    }
+                }
+            }
+            next.lock().unwrap().extend(mine);
+            sometimes.lock().unwrap().extend(saw);
+        };
+        std::thread::scope(|s| (0..threads).for_each(|_| drop(s.spawn(work))));
+        level = next.into_inner().unwrap();
+        level.sort_unstable(); // the same work in the same order, however the threads ran
+    }
+    let sometimes = sometimes.into_inner().unwrap();
+    let states = seen.into_inner().unwrap().len();
+    println!("{depth} acts: {states} states in {} steps and {:?}, {} of them brought to their end; seen: {sometimes:?}", steps.into_inner(), begun.elapsed(), finished.into_inner());
+    for what in search.sees {
+        assert!(sometimes.contains(what), "never seen: {what:?}");
+    }
+}
+
+/// The acts of a path, for whoever reads why a search failed.
+fn story(search: &Search, path: &[u8]) -> String {
+    let mut sim = begin(search);
+    let mut story = format!("  (the opening)\n");
+    for (i, step) in path.iter().enumerate() {
+        let act = sim.acts()[usize::from(*step)];
+        story += &format!("  {act:?}\n");
+        if i + 1 < path.len() {
+            sim.act(act);
+        }
+    }
+    story
+}
+
+/// Small enough that a few steps fill every buffer.
+fn small() -> Scope {
+    Scope {
+        bounds: Bounds { output: 2, errors: 2, input: 4, queue: 400, ..bounds() },
+        link_room: 1000,
+        input_room: 1,
+        cores: 2,
+        kids: &[Kind::Stdio],
+        starts: 1,
+        sizes: &[1],
+        output: 3,
+        input: 2,
+        upgrades: 0,
+        waits: 0,
+        with: &[],
+    }
+}
+/// A core is attached.
+const ATTACHED: &[Act] = &[Act::Connect, Act::Turn, Act::Turn, Act::Hear(0)];
+/// And a child runs.
+const RUNNING: &[Act] = &[Act::Connect, Act::Turn, Act::Turn, Act::Hear(0), Act::Spawn(1), Act::Turn, Act::Starts(1, true), Act::Turn, Act::Hear(0)];
+
+/// Cores that come, talk at the same time, leave and die, and holders that replace one another.
+fn owners() -> Search {
+    use {Sometimes::*, With::*};
+    Search {
+        scope: Scope { cores: 4, upgrades: 2, waits: 2, output: 2, input: 1, with: &[OneByOne, Deaths, Goodbyes, OldTalk, Lock], ..small() },
+        opening: RUNNING,
+        quick: 6,
+        deep: 10,
+        sample: 8,
+        sees: &[TwoCoresAtOnce, WordsOfADeadCoreDone, Refused(2), Refused(3), UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, Successor, SuccessorNeverCame, LockCameBack, SilentCoreDropped],
+    }
+}
+/// One child and all its streams, from its start to its end.
+fn streams() -> Search {
+    use {Sometimes::*, With::*};
+    Search {
+        scope: Scope { upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
+        opening: RUNNING,
+        quick: 5,
+        deep: 11,
+        sample: 8,
+        sees: &[WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
+    }
+}
+/// Two children of different kinds: how they start, end, and are released, and the end of everything.
+fn lives() -> Search {
+    use {Sometimes::*, With::*};
+    Search {
+        scope: Scope { kids: &[Kind::Terminal, Kind::Service], starts: 2, output: 1, input: 1, waits: 3, upgrades: 1, with: &[Failures, Exits, Release, Deaths, Goodbyes, EndAll], ..small() },
+        opening: ATTACHED,
+        quick: 7,
+        deep: 11,
+        sample: 8,
+        sees: &[Refused(4), StartFailed, KilledForBeingLate, ReleasedWhileItRan, EndedWithOutputUnread, EndedAll, Idle],
+    }
+}
+
+/// A core that makes mistakes, and guests who are none, in the middle of everything else.
+fn rude() -> Search {
+    use {Sometimes::*, With::*};
+    Search {
+        scope: Scope { cores: 3, upgrades: 1, waits: 1, output: 1, input: 0, with: &[OneByOne, Deaths, Mistakes], ..small() },
+        opening: RUNNING,
+        quick: 4,
+        deep: 7,
+        sample: 4,
+        // with the others: every code but NO_ROOM, which takes more children than fit in here
+        sees: &[Refused(1), Refused(5), Refused(6), Refused(16), Refused(17), Refused(18), Refused(19), Refused(20), Refused(22), Refused(24), Refused(25)],
+    }
+}
+
+#[test]
+fn every_order_of_owners() {
+    let s = owners();
+    search(&s, s.quick);
+}
+#[test]
+fn every_order_of_one_childs_streams() {
+    let s = streams();
+    search(&s, s.quick);
+}
+#[test]
+fn every_order_of_starts_and_ends() {
+    let s = lives();
+    search(&s, s.quick);
+}
+#[test]
+fn every_order_with_mistakes() {
+    let s = rude();
+    search(&s, s.quick);
+}
+/// The same, further. In a release build, and by itself:
+/// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture deep`
+#[test]
+#[ignore = "some minutes in a release build"]
+fn deep_search() {
+    for s in [owners(), streams(), lives(), rude()] {
+        search(&s, s.deep);
+    }
+}
+
+// ---- long runs
+
+fn large() -> Scope {
+    use With::*;
+    Scope {
+        bounds: Bounds { output: 500, errors: 90, input: 300, queue: 3000, ..bounds() },
+        link_room: 5000,
+        input_room: 100,
+        cores: 40,
+        kids: &[Kind::Stdio, Kind::Terminal, Kind::Service, Kind::Stdio, Kind::Terminal],
+        starts: 40,
+        sizes: &[1, 7, 260, 2000],
+        output: 50_000,
+        input: 20_000,
+        upgrades: 20,
+        waits: 200,
+        with: &[Failures, Exits, Foreign, Errors, Deaf, Release, Deaths, Goodbyes, OldTalk, Lock, Typing, OneByOne, Stalls],
+    }
+}
+
+/// One step of a long run, chosen by a number. Its last bits say how rare it may be, unless there is nothing else to do.
+fn choose(sim: &mut Sim, choice: u16) -> Option<Act> {
+    let mut acts = sim.acts();
+    let least = acts.iter().map(|a| a.is_rare()).min()?;
+    let rare = if choice.is_multiple_of(128) { 2 } else { u8::from(choice.is_multiple_of(16)) };
+    acts.retain(|a| a.is_rare() <= least.max(rare));
+    Some(acts[usize::from(choice / 128) % acts.len()])
+}
+
+/// Whatever the cores do: no byte of any child is lost, repeated or out of its place.
+#[test]
+fn long_runs() {
+    run_long(10);
+}
+/// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture many`
+#[test]
+#[ignore = "some minutes in a release build"]
+fn many_long_runs() {
+    run_long(5000);
+}
+fn run_long(cases: u32) {
+    let (saw, steps) = (RefCell::new(BTreeSet::new()), Cell::new(0));
+    let mut runner = TestRunner::new(ProptestConfig { cases, failure_persistence: None, max_shrink_iters: 3000, ..ProptestConfig::default() });
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {})); // of every run that is tried while the shortest is looked for
+    let ran = runner.run(&prop::collection::vec(any::<u16>(), 1..3000), |tape| {
+        let mut sim = Sim::new(&large());
+        for choice in tape {
+            let Some(act) = choose(&mut sim, choice) else { break };
+            sim.act(act);
+            steps.set(steps.get() + 1);
+        }
+        saw.borrow_mut().extend(sim.finish());
+        Ok(())
+    });
+    std::panic::set_hook(hook);
+    println!("{cases} runs, {} steps; seen: {:?}", steps.get(), saw.borrow());
+    if let Err(TestError::Fail(why, tape)) = &ran {
+        let (mut sim, mut story) = (Sim::new(&large()), String::new());
+        for choice in tape {
+            let act = choose(&mut sim, *choice).unwrap();
+            story += &format!("  {act:?}\n");
+            if catch_unwind(AssertUnwindSafe(|| sim.act(act))).is_err() {
+                break;
+            }
+        }
+        panic!("{why}, after:\n{story}");
+    }
+    ran.unwrap();
+    for what in [Sometimes::WordsOfADeadCoreDone, Sometimes::InputFull, Sometimes::OutputFull, Sometimes::OutputLost, Sometimes::RefusedUpgradeWithNewsUnread] {
+        assert!(saw.borrow().contains(&what), "never seen: {what:?}");
+    }
+}

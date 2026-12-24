@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use deckhand_holder_wire::frame::{Frame, Type};
+use deckhand_holder_wire::frame::Type;
 use deckhand_holder_wire::io::{Source, Started};
 use deckhand_holder_wire::launch::Kind;
 use deckhand_holder_wire::limits::*;
@@ -202,30 +202,26 @@ fn nonsense_costs_its_link_and_a_bad_message_only_itself() {
     let mut t = Run::new(bounds());
     let (core, _) = t.attach();
     t.spawn(core, 1, Kind::Terminal);
-    let raw = |t: u8, key, number, data: &[u8]| {
-        let mut out = vec![];
-        Frame { number_of_type: t, key, number, data, descriptor: false }.put(&mut out);
-        out
-    };
+    let plain = written("/x", NO_LIMITS);
+    let mut unknown = wrong(Type::Release, 1, 0, b"");
+    unknown[4] = 99;
     // of each code that is about one message: what brings it
-    let launch = |confinement: &str| format!(r#"{{"argv":["/x"],"env":[],"cwd":"","label":""{confinement}}}"#).into_bytes();
-    let plain = launch(r#","confinement":{}"#);
     for (words, code) in [
-        (raw(99, 1, 0, b""), Code::Message),
-        (raw(Type::Welcome as u8, 0, 1, &[0; 16]), Code::Message),
-        (raw(Type::Signal as u8, 1, 15, &[3]), Code::Message),
-        (raw(Type::Signal as u8, 1, 64, &[1]), Code::Message),
-        (raw(Type::Resize as u8, 1, 0, &[0; 8]), Code::Message),
-        (raw(Type::Hello as u8, 0, 1 << 32 | 1, b""), Code::Message),
-        (raw(Type::Supervise as u8, 0, 2, b""), Code::Message),
-        (raw(Type::Release as u8, 2, 0, b""), Code::NoChild),
-        (raw(Type::Spawn as u8, 7, 4, &plain), Code::Kind),
-        (raw(Type::Spawn as u8, 7, 9, &plain), Code::Kind),
-        (raw(Type::Spawn as u8, 7, 3, &launch("")), Code::Confinement),
-        (raw(Type::Spawn as u8, 7, 3, &launch(r#","confinement":{"net":false}"#)), Code::Confinement),
-        (raw(Type::Spawn as u8, 7, 1, &plain), Code::Launch),
-        (raw(Type::KeepLock as u8, 0, 0, b""), Code::Lock),
-        (raw(Type::CloseInput as u8, 1, 0, b""), Code::Kind),
+        (unknown, Code::Message),
+        (wrong(Type::Welcome, 0, 1, &[0; 16]), Code::Message),
+        (wrong(Type::Signal, 1, 15, &[3]), Code::Message),
+        (wrong(Type::Signal, 1, 64, &[1]), Code::Message),
+        (wrong(Type::Resize, 1, 0, &[0; 8]), Code::Message),
+        (wrong(Type::Hello, 0, 1 << 32 | 1, b""), Code::Message),
+        (wrong(Type::Supervise, 0, 2, b""), Code::Message),
+        (wrong(Type::Release, 2, 0, b""), Code::NoChild),
+        (wrong(Type::Spawn, 7, 4, &plain), Code::Kind),
+        (wrong(Type::Spawn, 7, 9, &plain), Code::Kind),
+        (wrong(Type::Spawn, 7, 3, &written("/x", "")), Code::Confinement),
+        (wrong(Type::Spawn, 7, 3, &written("/x", r#","confinement":{"net":false}"#)), Code::Confinement),
+        (wrong(Type::Spawn, 7, 1, &plain), Code::Launch),
+        (wrong(Type::KeepLock, 0, 0, b""), Code::Lock),
+        (wrong(Type::CloseInput, 1, 0, b""), Code::Kind),
     ] {
         t.raw(core, &words, None);
         t.settle();

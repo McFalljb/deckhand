@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use deckhand_holder::{Bounds, Holder, Origin, Over, Place};
-use deckhand_holder_wire::frame::{Frame, measure};
+use deckhand_holder_wire::frame::{Frame, Type, measure};
 use deckhand_holder_wire::io::*;
 use deckhand_holder_wire::launch::{Confinement, Kind, Launch, Role, Service, Size};
 use deckhand_holder_wire::message::{Code, Fault, InputResult, Piece, ToCore, ToHolder, Whom};
@@ -111,6 +111,8 @@ pub struct Kid {
     pub kind: Kind,
     /// `None`: it doesn't run yet.
     pub start: Option<Started>,
+    /// The holder knows that it runs, and hadn't killed it before.
+    pub known: bool,
     /// Killed before anybody knew: it ran already.
     pub ran_just_before: bool,
 
@@ -120,6 +122,7 @@ pub struct Kid {
     pub unread: usize,
     pub room: usize,
     pub got_end: bool,
+    pub input_closed: bool,
     pub deaf: bool,
 
     /// What it wrote and nobody has read.
@@ -264,7 +267,7 @@ impl World {
                 Kind::Terminal => owners.push(Owner::Terminal(*key)),
                 Kind::Service => {}
                 Kind::Stdio => {
-                    owners.extend((!kid.got_end && kid.exit.is_none_or(|_| !kid.named)).then_some(Owner::Input(*key)));
+                    owners.extend((!kid.input_closed).then_some(Owner::Input(*key)));
                     owners.extend([Owner::Output(*key), Owner::Errors(*key)]);
                 }
             }
@@ -373,11 +376,13 @@ impl Children for World {
         let kid = Kid {
             kind: launch.kind(),
             start: None,
+            known: false,
             ran_just_before: false,
             got: vec![],
             unread: 0,
             room: usize::MAX,
             got_end: false,
+            input_closed: false,
             deaf: false,
             out: VecDeque::new(),
             printed: 0,
@@ -399,7 +404,9 @@ impl Children for World {
         assert!(before.is_none());
     }
     fn started(&mut self, key: ChildKey) -> Started {
-        let started = self.kid(key).start.unwrap_or(Started::Waiting);
+        let kid = self.kid(key);
+        let started = kid.start.unwrap_or(Started::Waiting);
+        kid.known |= matches!(started, Started::Running(_)) && kid.signals.is_empty();
         if matches!(started, Started::Failed { .. }) {
             self.kids.remove(&key);
         }
@@ -410,7 +417,7 @@ impl Children for World {
         self.touched.0.push(key);
         let piece = self.piece;
         let kid = self.kid(key);
-        assert!(!kid.closed && !kid.got_end && !kid.named && kid.kind != Kind::Service, "{key:?} has no input");
+        assert!(!kid.closed && !kid.input_closed && !kid.named && kid.kind != Kind::Service, "{key:?} has no input");
         if kid.deaf {
             return Write::Gone;
         }
@@ -421,8 +428,8 @@ impl Children for World {
     }
     fn close_input(&mut self, key: ChildKey) {
         let kid = self.kid(key);
-        assert!(!kid.closed && !kid.got_end && kid.kind == Kind::Stdio, "{key:?} has no input that ends");
-        kid.got_end = true;
+        assert!(!kid.closed && !kid.input_closed && kid.kind == Kind::Stdio, "{key:?} has no input that ends");
+        (kid.input_closed, kid.got_end) = (true, !kid.deaf && kid.exit.is_none());
     }
     fn read_output(&mut self, key: ChildKey, into: &mut [u8]) -> Read {
         self.touched.0.push(key);
@@ -620,7 +627,8 @@ impl Run {
             Some(Over::Replaced) => {
                 // its links end with it
                 self.world.replaced = false;
-                for wire in self.world.links.values_mut().filter(|w| !w.holder_closed) {
+                let waits: Vec<_> = self.world.door.iter().map(|d| d.0).collect();
+                for (_, wire) in self.world.links.iter_mut().filter(|(id, w)| !w.holder_closed && !waits.contains(id)) {
                     (wire.holder_closed, wire.up) = (true, Pipe::default());
                 }
                 let state = self.world.next.take().unwrap();
@@ -769,6 +777,18 @@ pub fn frame(words: &ToHolder<'_>) -> Vec<u8> {
 pub fn input(n: u64, offset: u64, bytes: &[u8]) -> ToHolder<'_> {
     ToHolder::Input { key: key(n), piece: Piece { offset, bytes } }
 }
+
+/// A frame that says something no core should. `data` is what is behind the header.
+pub fn wrong(t: Type, key: u64, number: u64, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    Frame { number_of_type: t as u8, key, number, data, descriptor: false }.put(&mut out);
+    out
+}
+/// A launch as it is sent, with something of it changed.
+pub fn written(program: &str, confinement: &str) -> Vec<u8> {
+    format!(r#"{{"argv":["{program}"],"env":[],"cwd":"","label":""{confinement}}}"#).into_bytes()
+}
+pub const NO_LIMITS: &str = r#","confinement":{}"#;
 
 pub fn launch(kind: Kind) -> Launch {
     let role = match kind {

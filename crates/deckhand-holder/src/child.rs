@@ -239,6 +239,11 @@ impl Child {
         Ok(())
     }
 
+    /// Whether the world still has an input of its own to close: a terminal's is the terminal.
+    pub fn has_input(&self) -> bool {
+        self.kind == Kind::Stdio && self.input.state == InputState::Open
+    }
+
     /// The rest of a text for an idle shell, of which the first bytes were written just now.
     pub fn queue_if_idle(&mut self, rest: &[u8]) {
         assert!(self.kind == Kind::Terminal && self.queued.is_empty(), "nothing goes before it");

@@ -9,7 +9,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, PluginId, SessionId, TabId},
     plugin::PluginCapability,
-    policy::{AgentRights, Policy},
+    policy::{AgentRights, Policy, Stranded},
     text::{Secret, Sha256},
 };
 use serde::{Deserialize, Serialize};
@@ -144,8 +144,8 @@ impl Own {
 /// What callers may, for `decide`.
 pub(crate) struct Given<'a>(pub &'a Model);
 impl Holds for Given<'_> {
-    fn agent(&self, agent: &AgentId) -> Option<&AgentRights> {
-        policy::rights_of(self.0, agent)
+    fn agent(&self, agent: &AgentId) -> Result<&AgentRights, Option<&Stranded>> {
+        policy::stands(self.0, agent)
     }
     fn everywhere(&self) -> &Policy {
         self.0.policy.everywhere()

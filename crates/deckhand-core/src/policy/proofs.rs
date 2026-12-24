@@ -230,9 +230,8 @@ fn what_a_refusal_names_lifts_it() {
         [&mut window, &mut client].into_iter().for_each(|it| desk.comes_back(it));
         for (at, step) in steps.iter().enumerate() {
             desk.runs(&mut client, "set a 1");
-            let said = desk.hears(&mut client).pop();
-            let Some(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(refused) }), .. })) = said else { panic!("{unread:?}, {at}: {said:?}") };
-            let lift = refused.refusal.lift().unwrap_or_else(|| panic!("{unread:?}, {at}: {:?}", refused.refusal));
+            let refusal = refused(&mut desk, &mut client);
+            let lift = refusal.lift().unwrap_or_else(|| panic!("{unread:?}, {at}: {refusal:?}"));
             let SettingRef::Policy(set) = &lift.setting else { panic!("{lift:?}") };
             let change = if at < unread.len() { preset(Level::NEW) } else { PolicyChange::Control(PolicyControl { role: TAB, control: Control::Workspace }) };
             assert_eq!((set, &lift.also[..]), (&choose(step.map(project), change), &[][..]), "{unread:?}, {at}");
@@ -241,6 +240,63 @@ fn what_a_refusal_names_lifts_it() {
         }
         desk.runs(&mut client, "set a 1");
         assert_eq!((desk.answer(&mut client), desk.model().probe.row("a")), (Done, Some("1")), "{unread:?}");
+    }
+}
+
+/// An agent whose starter doesn't get to it any more may nothing, and neither may those that it started. It still hears why, and
+/// what would help: whoever does that has it go on.
+#[test]
+fn whoever_lost_their_place_hears_what_gives_it_back() {
+    let reach = |reach| PolicyChange::Reach(PolicyReach { role: TAB, reach });
+    let control = PolicyChange::Control(PolicyControl { role: TAB, control: Control::Workspace });
+    // (the preset gives the starter less than it had: then all that this takes is named)
+    let after = [control.clone(), reach(Reach::AllLocal)];
+    for (unread, steps) in [(None, vec![&after[1..]]), (Some(1), vec![&[preset(Level::NEW)][..], &after])] {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        desk.does(|cx| {
+            may(cx, 1, Level::Free, Some(Reach::AllLocal));
+            may(cx, 2, Level::Free, None);
+            forgotten(cx, &agent(2));
+            begins(cx, agent(2), by_agent(1, Reach::AllLocal, 2)).unwrap();
+            begins(cx, agent(3), by_agent(2, Reach::OwnSession, 2)).unwrap();
+        });
+        let mut clients = [2, 3].map(|n| desk.program(Token { caller: Caller::Agent { agent: agent(n), role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+        for client in &mut clients {
+            desk.runs(client, "set a 1");
+            assert_eq!(desk.answer(client), Done);
+        }
+        if let Some(n) = unread {
+            finds(&mut desk, "policy", &json!(project(n)), &json!(7));
+            clients.iter_mut().chain([&mut window]).for_each(|it| desk.comes_back(it));
+        } else {
+            desk.asks(&mut window, choose(Some(project(1)), reach(Reach::SameProject)));
+            desk.hears(&mut window);
+        }
+        for (n, changes) in steps.into_iter().enumerate() {
+            assert_eq!([2, 3].map(|n| rights(&desk, n)), [None, None]);
+            for client in &mut clients {
+                desk.runs(client, "set a 2");
+                let refusal = refused(&mut desk, client);
+                let lift = refusal.lift().unwrap_or_else(|| panic!("{refusal:?}"));
+                let named: Vec<_> = std::iter::once(&lift.setting).chain(&lift.also).cloned().collect();
+                assert_eq!(named, changes.iter().map(|change| SettingRef::Policy(choose(Some(project(1)), change.clone()))).collect::<Vec<_>>(), "{refusal:?}");
+                let why = if unread.is_some() && n == 0 { "can't read" } else { "doesn't get to where it works" };
+                assert!(refusal.message().contains(why), "{refusal:?}");
+            }
+            changes.iter().for_each(|change| _ = desk.asks(&mut window, choose(Some(project(1)), change.clone())));
+            desk.hears(&mut window);
+        }
+        for client in &mut clients {
+            desk.runs(client, "set a 2");
+            assert_eq!(desk.answer(client), Done, "{unread:?}");
+        }
+    }
+}
+fn refused(desk: &mut Desk, client: &mut Someone) -> Refusal {
+    match desk.hears(client).pop() {
+        Some(CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(refused) }), .. })) => refused.refusal,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -292,16 +348,18 @@ mod whose_child_an_agent_is_is_kept {
             let it = &origins[n as usize - 1];
             let StartedBy::Agent { agent, place, beside, for_job, asked } = &it.by else { return set.rights(it.project.as_ref(), AgentRole::Atlas, it.confinement, it.shell) };
             let parent = told(agent.local.get(), origins, set)?;
-            parent.child(&Starting {
-                place: *place,
-                beside: *beside,
-                for_job: *for_job,
-                policies: set,
-                project: it.project.as_ref(),
-                confinement: it.confinement,
-                shell: it.shell,
-                asked: asked.as_deref(),
-            })
+            parent
+                .child(&Starting {
+                    place: *place,
+                    beside: *beside,
+                    for_job: *for_job,
+                    policies: set,
+                    project: it.project.as_ref(),
+                    confinement: it.confinement,
+                    shell: it.shell,
+                    asked: asked.as_deref(),
+                })
+                .ok()
         }
         let mut orders: Vec<Vec<It>> = vec![vec![]];
         let all = [AStartsB, BStartsC, Forgotten(1), Forgotten(2), BGoesOn, Tightens, Loosens, Restarts];
@@ -563,8 +621,12 @@ fn a_start_that_isnt_allowed_leaves_nothing() {
     let there = |desk: &Desk| (desk.there.0.borrow().store.clone(), [1, 2, 3].map(|n| rights(desk, n)));
     let before = there(&desk);
     assert_eq!([&before.1[0], &before.1[2]], [&None; 2]);
-    for (n, origin) in [(3, by_agent(2, Reach::PairedMachines, 1)), (3, by_agent(1, Reach::OwnSession, 1)), (3, by_agent(9, Reach::OwnSession, 1)), (1, by_user(TAB, 1))] {
-        assert_eq!(tries(&mut desk, agent(n), &origin), Err(ErrorCode::GivenLess), "{origin:?}");
+    let less = ErrorCode::GivenLess;
+    // (a setting would let it start one there, and nothing starts one for somebody that is forgotten)
+    for (n, origin, why) in
+        [(3, by_agent(2, Reach::PairedMachines, 1), ErrorCode::OutOfReach), (3, by_agent(1, Reach::OwnSession, 1), less), (3, by_agent(9, Reach::OwnSession, 1), less), (1, by_user(TAB, 1), less)]
+    {
+        assert_eq!(tries(&mut desk, agent(n), &origin), Err(why), "{origin:?}");
         assert_eq!(there(&desk), before);
     }
 }

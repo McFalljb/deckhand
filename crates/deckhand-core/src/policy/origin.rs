@@ -8,6 +8,8 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::Standing;
+
 /// What it takes to work out an agent's rights again, whatever the user has set by then. (Whoever adds a limit here sees to it
 /// that an older Deckhand can't read a row that has one: then its agent may nothing there, instead of too much.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,16 +61,19 @@ impl Origin {
     pub(super) fn parent(&self) -> Option<&AgentId> {
         if let StartedBy::Agent { agent, .. } = &self.by { Some(agent) } else { None }
     }
-    /// `parent`: what whoever started it has. `None`: it may nothing.
-    pub(super) fn rights(&self, parent: Option<&AgentRights>, set: &Policies) -> Option<AgentRights> {
+    /// `parent`: how whoever started it stands. `None`: nobody knows what it may.
+    pub(super) fn rights(&self, parent: Option<&Standing>, set: &Policies) -> Option<Standing> {
         let (project, confinement, shell) = (self.project.as_ref(), self.confinement, self.shell);
         match &self.by {
-            StartedBy::User { role } => set.rights(project, *role, confinement, shell),
+            StartedBy::User { role } => set.rights(project, *role, confinement, shell).map(Ok),
             StartedBy::Agent { place, beside, for_job, asked, .. } => {
-                let asked = asked.as_deref();
-                parent?.child(&Starting { place: *place, beside: *beside, for_job: *for_job, policies: set, project, confinement, shell, asked })
+                let starting = Starting { place: *place, beside: *beside, for_job: *for_job, policies: set, project, confinement, shell, asked: asked.as_deref() };
+                Some(match parent? {
+                    Ok(parent) => parent.child(&starting),
+                    Err(parent) => Err(parent.child(&starting)),
+                })
             }
-            StartedBy::Elsewhere { rights } => rights.visiting(set),
+            StartedBy::Elsewhere { rights } => Some(rights.visiting(set)),
         }
     }
 }

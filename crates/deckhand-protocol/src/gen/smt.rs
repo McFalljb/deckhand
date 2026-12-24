@@ -275,7 +275,7 @@ fn capabilities() -> String {
             let child = parent.child(&Starting { place, beside, for_job, policies: &policies, project: None, confinement: there.confinement, shell: there.shell, asked: asked.as_ref() });
             json!({
                 "parent": rights_json(&parent), "there": bounds_json(&there), "asked": asked.as_ref().map(bounds_json), "place": place, "beside": beside, "for_job": for_job,
-                "child": child.as_ref().map(rights_json), "visitor": parent.visiting(&policies).as_ref().map(rights_json),
+                "child": child.as_ref().ok().map(rights_json), "visitor": parent.visiting(&policies).as_ref().ok().map(rights_json),
             })
             .to_string()
         })

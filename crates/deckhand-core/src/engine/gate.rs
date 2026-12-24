@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use deckhand_protocol::{
-    authority::{Target, Verdict, decide},
+    authority::{Target, Verdict, decide_losing},
     command::Command,
     error::{ErrorCode, Refusal},
     id::machine_of,
@@ -79,19 +79,14 @@ impl<'a> Cx<'a> {
         let whose = Whose::of(&asked.command, self.handlers)?;
         let command = whose.it();
         let about = command.about(self)?;
-        let verdict = decide(asked.caller.asker(&Given(self.model)), asked.command.name(), &about);
+        let warning = command.warns(self);
+        let verdict = decide_losing(asked.caller.asker(&Given(self.model)), asked.command.name(), &about, warning.as_ref().map(|warning| &*warning.words));
         self.granted = verdict == Verdict::Granted;
         let asks = match verdict {
             Verdict::Refuse(refusal) => return Err(refusal),
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
-        let warning = command.warns(self);
-        // (`decide` asks nothing of whoever has nobody to answer, and this is no different. But no setting lifts it, so it isn't
-        // `Unattended`.)
-        if let Some(warning) = warning.as_ref().filter(|_| asked.caller.asker(&Given(self.model)).is_unattended()) {
-            return Err(Refusal::new(ErrorCode::UserOnly, format!("This needs the user's yes, and nobody watches a job. {}", warning.words)));
-        }
         let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()).unwrap_or_default() };
         // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)
         if warning.is_none() && !asks || task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {

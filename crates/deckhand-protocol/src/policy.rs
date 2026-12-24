@@ -509,6 +509,11 @@ impl Bounds {
     pub fn act(&self, act: Act) -> Decision {
         decided(&self.acts, act)
     }
+    /// The same for whoever is started there, and whether this gets that far at all.
+    fn at(self, place: Reach) -> (Self, bool) {
+        let reach = self.reach.carried_to(place);
+        (Self { reach: reach.unwrap_or(Reach::OwnSession), ..self }, reach.is_some())
+    }
     fn both(&self, other: &Self) -> Self {
         Self {
             level: self.level.min(other.level),
@@ -584,32 +589,31 @@ impl AgentRights {
     }
 
     /// The rights of an agent that this one starts: a subagent, a tab, a session, one on another machine, or
-    /// one for a job. Never more than its own, and never less confined. `None`: it may not start one there.
+    /// one for a job. Never more than its own, and never less confined. An error: it may not start one there.
     ///
     /// The user can change the settings while the child runs, and it follows them (§3.13). So the core (W2-A) keeps
     /// `place`, `asked` and the rest of `Starting` with every agent. After a change it asks `Policies::rights` for those
-    /// at the top again, and then this for each child, from its parent's new rights. `None` means that the settings
-    /// no longer let the parent reach there: such a child may nothing.
-    pub fn child(&self, starting: &Starting<'_>) -> Option<Self> {
+    /// at the top again, and then this for each child, from its parent's new rights. An error means that the parent
+    /// doesn't reach there any more: such a child may nothing, and hears why.
+    pub fn child(&self, starting: &Starting<'_>) -> Result<Self, Stranded> {
         // Whoever a job starts has nobody to ask either.
         let role = if starting.for_job || self.role == AgentRole::Job { AgentRole::Job } else { AgentRole::TabAgent };
-        let reach = self.reach().carried_to(starting.place)?;
-        let (mut bounds, parents) = if starting.place == Reach::PairedMachines {
-            (Bounds { reach, ..self.all() }, vec![])
-        } else {
-            let reach = self.bounds.reach.carried_to(starting.place)?;
-            (Bounds { reach, ..self.bounds.clone() }, self.set.clone())
-        };
+        // (no setting of this machine counts on another one. If it doesn't get there, they may be why)
+        let is_away = starting.place == Reach::PairedMachines && self.reach() == starting.place;
+        let (bounds, parents) = if is_away { (self.all(), vec![]) } else { (self.bounds.clone(), self.set.clone()) };
+        let (mut bounds, in_bounds) = bounds.at(starting.place);
+        let own = starting.policies.role_rights(starting.project, role);
+        let for_good = !in_bounds || own.is_none();
         let from_there = |it: RoleRights| RoleRights { placed: it.placed.max(it.reach_for(starting.place)), over_link: it.over_link || starting.place == Reach::LinkedProjects, ..it };
         let mut set: Vec<RoleRights> = vec![];
-        for it in parents.into_iter().map(from_there).chain([starting.policies.role_rights(starting.project, role)?]) {
+        for it in parents.into_iter().map(from_there).chain(own) {
             // (each once, however many generations there are)
             match set.iter_mut().find(|there| **there == RoleRights { placed: there.placed, ..it.clone() }) {
                 Some(there) => there.placed = there.placed.max(it.placed),
                 None => set.push(it),
             }
         }
-        debug_assert!(set.iter().all(|it| it.placed <= it.allows.reach));
+        let gets_there = set.iter().all(|it| it.placed <= it.allows.reach);
         bounds.confinement = bounds.confinement.max(starting.confinement);
         bounds.shell &= starting.shell;
         if let Some(asked) = starting.asked {
@@ -617,14 +621,16 @@ impl AgentRights {
         }
         let child = Self { role, opens_tabs: self.opens_tabs && !starting.beside, bounds, set };
         debug_assert!(child.is_within(self));
-        Some(child)
+        if gets_there && !for_good { Ok(child) } else { Err(Stranded { would: child, for_good }) }
     }
 
     /// What this agent may do on another machine that it reaches: `policies` are that machine's. It is in none of the
     /// projects there.
-    pub fn visiting(&self, policies: &Policies) -> Option<Self> {
-        let bounds = Bounds { reach: self.reach().carried_to(Reach::PairedMachines)?, ..self.all() };
-        Some(Self { role: self.role, opens_tabs: self.opens_tabs, bounds, set: vec![policies.role_rights(None, self.role)?] })
+    pub fn visiting(&self, policies: &Policies) -> Result<Self, Stranded> {
+        let ((bounds, in_bounds), own) = (self.all().at(Reach::PairedMachines), policies.role_rights(None, self.role));
+        let for_good = !in_bounds || own.is_none();
+        let visitor = Self { role: self.role, opens_tabs: self.opens_tabs, bounds, set: own.into_iter().collect() };
+        if for_good { Err(Stranded { would: visitor, for_good }) } else { Ok(visitor) }
     }
 
     /// Whether it allows nothing that `other` doesn't.
@@ -637,27 +643,15 @@ impl AgentRights {
 
     /// The settings that have to change until all of them allow something: `lift` says how the one of a role has to, or
     /// nothing if that role's allows it. `None`: no setting helps, since the bounds don't allow it.
-    pub(crate) fn lifts(&self, in_bounds: bool, lift: impl Fn(&RoleRights) -> Option<PolicyChange>) -> Option<Vec<SettingRef>> {
-        in_bounds.then(|| {
-            let mut all = vec![];
-            for (it, change) in self.set.iter().filter_map(|it| Some((it, lift(it)?))) {
-                let setting = it.anew().unwrap_or_else(|| SettingRef::Policy(PolicySet { place: it.place_of(&change), change }));
-                if !all.contains(&setting) {
-                    all.push(setting);
-                }
-            }
-            all
-        })
+    pub(crate) fn lifts(&self, in_bounds: bool, lift: impl Fn(&RoleRights) -> Option<PolicyChange>) -> Option<Vec<Lifts>> {
+        let lifts = |(it, change): (&RoleRights, PolicyChange)| it.anew().map_or_else(|| Lifts::Choice(SettingRef::Policy(PolicySet { place: it.place_of(&change), change })), Lifts::Anew);
+        in_bounds.then(|| self.set.iter().filter_map(|it| Some((it, lift(it)?))).map(lifts).collect())
     }
-    /// Whether this is what helps where nobody can read what the user chose.
-    pub(crate) fn is_anew(&self, setting: &SettingRef) -> bool {
-        self.set.iter().any(|it| it.anew().as_ref() == Some(setting))
-    }
-    pub(crate) fn lifts_level(&self, needed: Level) -> Option<Vec<SettingRef>> {
+    pub(crate) fn lifts_level(&self, needed: Level) -> Option<Vec<Lifts>> {
         self.lifts(self.bounds.level >= needed, |it| (it.level < needed).then_some(PolicyChange::Preset(PolicyPreset { preset: needed, role: None })))
     }
     /// To get that far, and to be where it is at all, which another preset can end.
-    pub(crate) fn lifts_reach(&self, at: Reach) -> Option<Vec<SettingRef>> {
+    pub(crate) fn lifts_reach(&self, at: Reach) -> Option<Vec<Lifts>> {
         let needed = |it: &RoleRights| it.placed.max(it.reach_for(at));
         let to = |it: &RoleRights, reach| PolicyChange::Reach(PolicyReach { role: it.role, reach });
         self.lifts(self.bounds.reach >= at, |it| {
@@ -671,6 +665,34 @@ impl AgentRights {
     pub(crate) fn under(&self, level: Level) -> Self {
         let set = self.set.iter().filter_map(|it| if it.level < level { it.under(level) } else { Some(it.clone()) });
         Self { set: set.collect(), ..self.clone() }
+    }
+}
+
+/// A setting that has to change until something is allowed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Lifts {
+    Choice(SettingRef),
+    /// Nobody can read what the user chose there, so they have to choose anew.
+    Anew(SettingRef),
+}
+
+/// An agent that may nothing, since whoever started it doesn't get to where it is: a setting changed, or one of the two went
+/// elsewhere. **These are no rights.** They only serve to say what is in its way (`authority`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stranded {
+    /// What it has once its starter gets there.
+    pub(crate) would: AgentRights,
+    /// No setting of this machine gets it there.
+    pub(crate) for_good: bool,
+}
+impl Stranded {
+    pub fn role(&self) -> AgentRole {
+        self.would.role
+    }
+    /// Whoever it started is so, too.
+    pub fn child(&self, starting: &Starting<'_>) -> Self {
+        let child = self.would.child(starting).map_or_else(|stranded| stranded, |would| Self { would, for_good: false });
+        Self { for_good: child.for_good || self.for_good, ..child }
     }
 }
 

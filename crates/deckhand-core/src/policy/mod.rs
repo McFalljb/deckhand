@@ -14,6 +14,9 @@
 //! | a row that can't be read | `Policy::unread` for everybody there, and no choice for another place widens it. Only the user's next choice there replaces it |
 //! | an agent without a row, or with one that can't be read | it may nothing, and neither may those that it started |
 //!
+//! **An agent whose starter doesn't get to it may nothing either,** as long as that is so: a setting changed, or one of the two went to
+//! another project. It hears what would help.
+//!
 //! **An agent has what it was given for as long as it can come back,** and not only while its program runs. So nothing is said here
 //! when that ends: then its token is gone, and with it all that it could do. It goes on with the rights that follow by then.
 
@@ -34,7 +37,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId},
     number::Count,
-    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, StandingApproval},
+    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, StandingApproval, Stranded},
     view::{PolicyView, PolicyWithin, SettingsView},
     which::{Place, Yes},
 };
@@ -60,10 +63,11 @@ state! {
         origins: Kept<AgentId, Origin> = "agent_origins",
         /// What the user's choices come to.
         set: Live<(), Policies>,
-        /// What each agent that is there may do.
-        rights: Live<AgentId, AgentRights>,
+        /// What each agent that is there may do, or why it may nothing.
+        rights: Live<AgentId, Standing>,
     }
 }
+type Standing = Result<AgentRights, Stranded>;
 #[derive(Debug)]
 pub enum News {
     /// The user chose something else for agents or scripts. It holds from now on.
@@ -101,13 +105,13 @@ impl Policy {
     }
 
     /// What each agent has now, from the top of its chain.
-    fn all_rights(&self, set: &Policies) -> BTreeMap<AgentId, AgentRights> {
+    fn all_rights(&self, set: &Policies) -> BTreeMap<AgentId, Standing> {
         let mut found = BTreeMap::new();
         self.origins.iter().for_each(|(agent, _)| drop(self.rights_from(agent, set, &mut found)));
         let is_there = |agent: &AgentId| self.origins.get(agent).is_some_and(|origin| !origin.forgotten);
         found.into_iter().filter_map(|(agent, rights)| rights.filter(|_| is_there(&agent)).map(|rights| (agent, rights))).collect()
     }
-    fn rights_from(&self, agent: &AgentId, set: &Policies, found: &mut BTreeMap<AgentId, Option<AgentRights>>) -> Option<AgentRights> {
+    fn rights_from(&self, agent: &AgentId, set: &Policies, found: &mut BTreeMap<AgentId, Option<Standing>>) -> Option<Standing> {
         if let Some(rights) = found.get(agent) {
             return rights.clone();
         }
@@ -115,8 +119,8 @@ impl Policy {
         found.insert(*agent, None);
         let origin = self.origins.get(agent)?;
         let parent = origin.parent().and_then(|parent| match &self.origins.get(parent)?.by {
-            // What it starts here is on another machine for it, and gets no more than what it has at home.
-            StartedBy::Elsewhere { rights } => Some((**rights).clone()),
+            // What it starts here is on another machine for it, and gets no more than what it has at home. No setting here is why.
+            StartedBy::Elsewhere { rights } => Some(Ok(AgentRights { bounds: rights.all(), set: vec![], ..(**rights).clone() })),
             _ => self.rights_from(parent, set, found),
         });
         let rights = origin.rights(parent.as_ref(), set);
@@ -183,10 +187,15 @@ impl Policy {
 
 /// What this agent may do now, whoever started it and whatever was changed since. `None`: nothing.
 pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRights> {
-    model.policy.rights.get(agent)
+    stands(model, agent).ok()
+}
+/// The same for `authority`. An error: it may nothing, and hears why if somebody knows.
+pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> {
+    model.policy.rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
 }
 /// **This comes first, whoever starts an agent:** it writes down where its rights come from, in the unit that makes the agent and
-/// before `launch::start`. Without it the agent may nothing. Refused if whoever starts it may not start one there.
+/// before `launch::start`. Without it the agent may nothing. Refused if whoever starts it may not start one there: it says which
+/// setting it takes, if one helps.
 ///
 /// One that goes on needs no word, unless it does so in another project or confined otherwise. Then this is called for it again,
 /// and it stays whose it was, whatever `origin.by` says. (Who may have it go on, `authority` has decided before: the row of
@@ -199,8 +208,11 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     };
     policy.origins.insert(agent, origin);
     policy.work_out();
-    let may = may_start && policy.rights.get(&agent).is_some();
-    if may { Ok(()) } else { Err(Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.")) }
+    let less = || Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.");
+    if !may_start {
+        return Err(less());
+    }
+    stands(cx.model, &agent).map(drop).map_err(|why| why.map_or_else(less, Stranded::why))
 }
 /// It can never go on. **Whoever keeps its record calls this,** in the unit in which that goes, and nobody when only its program
 /// ends.

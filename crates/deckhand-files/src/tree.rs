@@ -102,6 +102,11 @@ fn open_folder(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> 
     })
 }
 
+/// Has the user open and change a folder of theirs, whatever the process that made it was told to take away from new ones.
+fn unlock(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<()> {
+    rustix::fs::chmodat(within, name, Mode::RWXU, AtFlags::empty())
+}
+
 /// The names in an open folder, sorted, or `None` if there are more than `most`.
 fn names(folder: BorrowedFd, most: usize) -> rustix::io::Result<Option<Vec<OsString>>> {
     let mut names = Vec::new();
@@ -186,6 +191,7 @@ impl NewFolder {
         let parent = open_folder(CWD, parent.as_os_str())?;
         let name = OsString::from(format!(".tmp-{}", nonce()));
         rustix::fs::mkdirat(&parent, &name, Mode::RWXU)?;
+        unlock(parent.as_fd(), &name)?;
         let folder = open_folder(parent.as_fd(), &name)?;
         Ok(Self { parent, parent_path, name, folder, is_published: false })
     }
@@ -203,15 +209,19 @@ impl NewFolder {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             match rustix::fs::mkdirat(&folder, part, Mode::RWXU) {
-                Err(error) if error != Errno::EXIST => return Err(error.into()),
-                _ => folder = open_folder(folder.as_fd(), OsStr::new(part))?,
+                Err(Errno::EXIST) => {}
+                made => made.and_then(|()| unlock(folder.as_fd(), OsStr::new(part)))?,
             }
+            folder = open_folder(folder.as_fd(), OsStr::new(part))?;
         }
         if !is_name(OsStr::new(name)) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(rustix::fs::openat(&folder, name, flags, crate::write::permissions(mode))?.into())
+        let mode = crate::write::permissions(mode);
+        let file = rustix::fs::openat(&folder, name, flags, mode)?;
+        rustix::fs::fchmod(&file, mode)?;
+        Ok(file.into())
     }
 
     /// Gives all folders in it the permissions `mode`, and gives it its name if that is free. The disk has all that is
@@ -358,7 +368,10 @@ fn remove_in(parent: BorrowedFd, name: &OsStr) -> io::Result<()> {
     if FileType::from_raw_mode(about.st_mode) != FileType::Directory {
         return Ok(rustix::fs::unlinkat(parent, name, AtFlags::empty())?);
     }
-    let folder = open_folder(parent, name)?;
+    let folder = match open_folder(parent, name) {
+        Err(Errno::ACCESS) => unlock(parent, name).and_then(|()| open_folder(parent, name)),
+        folder => folder,
+    }?;
     rustix::fs::fchmod(&folder, Mode::RWXU)?;
     for inner in names(folder.as_fd(), usize::MAX)?.unwrap_or_default() {
         remove_in(folder.as_fd(), &inner)?;

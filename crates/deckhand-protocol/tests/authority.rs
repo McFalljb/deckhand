@@ -424,7 +424,8 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
 /// refusal says and asks again, and again, gets there: one step for each place that can't be read, and one for all the rest.
 #[test]
 fn whoever_does_what_refusals_say_gets_there() {
-    let unread = [vec![None], vec![Some(1)], vec![None, Some(1)], vec![Some(1), Some(2)], vec![None, Some(1), Some(2)]];
+    // (2 alone: whoever is there was started from 1, where something that can be read is in the way, too)
+    let unread = [vec![None], vec![Some(1)], vec![Some(2)], vec![None, Some(1)], vec![Some(1), Some(2)], vec![None, Some(1), Some(2)]];
     let all = mixed(300).into_iter().enumerate().map(|(n, mut policies)| {
         for place in &unread[n % unread.len()] {
             match place {

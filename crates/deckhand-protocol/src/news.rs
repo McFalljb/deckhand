@@ -12,7 +12,7 @@
 //! dies between showing and saying so repeats an event, and never loses one.
 //!
 //! A `wait` belongs to the request that opened it. Another one takes its place, since a harness that broke off a tool call
-//! doesn't always say so. The answer to the first is [`Closed`].
+//! doesn't always say so. The answer to the first is in [`Closing`], as it is when a hook ends one.
 
 use std::collections::VecDeque;
 
@@ -51,9 +51,15 @@ struct Wait {
     over: bool,
 }
 
+/// What a call `gives` that can end somebody else's `wait`.
+#[derive(Debug, Clone, PartialEq)]
+#[must_use = "the `wait` that it closed needs its answer"]
+pub struct Closing<T> {
+    pub closed: Option<Closed>,
+    pub gives: T,
+}
 /// A `wait` that nobody listens to any more. Its request gets this as its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[must_use = "every request is answered"]
 pub struct Closed(pub RequestId, &'static str);
 impl From<Closed> for Refusal {
     fn from(closed: Closed) -> Self {
@@ -68,9 +74,12 @@ pub struct NeverGiven;
 impl Queue {
     /// One that goes on after a run before: `last` is the number of its last event, so that none is used twice, and
     /// `waiting` what the agent never said it was shown. All of it counts as given: the run before may have sent it, and
-    /// what an honest program says it has shown, it was given.
-    pub fn again(last: Count, waiting: Vec<News>) -> Self {
-        Self { last: last.get(), given: last.get(), waiting: waiting.into(), ..Self::default() }
+    /// what an honest program says it has shown, it was given. `shown`: the last ones that it was shown, the oldest first,
+    /// for a `wait` that finds nothing. More than `LAST_MAX` are no use.
+    pub fn again(last: Count, waiting: Vec<News>, shown: Vec<News>) -> Self {
+        let mut again = Self { last: last.get(), given: last.get(), waiting: waiting.into(), shown: shown.into(), ..Self::default() };
+        again.keep_last();
+        again
     }
 
     /// `ends_wait`: an open `wait` is for this (`WaitFor::is_ended_by`; without any, for everything the agent started).
@@ -94,10 +103,10 @@ impl Queue {
 
     /// The agent waits. The answer, if there is one at once: something it hasn't been told, or that nothing can come any
     /// more. `running`: its tasks. `may_come`: whether anything it waits for still can happen.
-    pub fn open_wait(&mut self, request: RequestId, running: &[TaskRow], may_come: bool) -> (Option<Closed>, Option<WaitReply>) {
+    pub fn open_wait(&mut self, request: RequestId, running: &[TaskRow], may_come: bool) -> Closing<Option<WaitReply>> {
         let before = self.wait.replace(Wait { request, over: !self.waiting.is_empty() || !may_come });
         let closed = before.filter(|before| before.request != request).map(|before| Closed(before.request, "Another `wait` took its place."));
-        (closed, self.wait_reply(running).map(|(_, reply)| reply))
+        Closing { closed, gives: self.wait_reply(running).map(|(_, reply)| reply) }
     }
     /// The answer to the open `wait`, as soon as there is one. To look at after everything that `happened`.
     pub fn wait_reply(&mut self, running: &[TaskRow]) -> Option<(RequestId, WaitReply)> {
@@ -127,9 +136,9 @@ impl Queue {
     }
     /// What a hook takes along: at the next prompt, or when a turn ends. For a harness that can't be sent anything. A `wait`
     /// that is still open then has nobody listening.
-    pub fn for_hook(&mut self) -> (Option<Closed>, Vec<News>) {
+    pub fn for_hook(&mut self) -> Closing<Vec<News>> {
         let closed = self.wait.take().map(|wait| Closed(wait.request, "Its turn is over."));
-        (closed, self.batch())
+        Closing { closed, gives: self.batch() }
     }
 
     /// The batch that is on its way, or a new one of all there is.
@@ -150,11 +159,13 @@ impl Queue {
         while self.waiting.front().is_some_and(|news| news.seq.get() <= upto) {
             self.shown.extend(self.waiting.pop_front());
         }
-        while self.shown.len() > LAST_MAX {
-            self.shown.pop_front();
-        }
+        self.keep_last();
         self.under_way = self.under_way.filter(|under_way| *under_way > upto);
         Ok(())
+    }
+
+    fn keep_last(&mut self) {
+        self.shown.drain(..self.shown.len().saturating_sub(LAST_MAX));
     }
 
     /// Nobody will say any more that the batch was shown: the link, or the program that asked for it, is gone.

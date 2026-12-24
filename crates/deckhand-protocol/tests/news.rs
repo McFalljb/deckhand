@@ -8,7 +8,7 @@ use deckhand_protocol::{
     command::agents::{AgentWatch, WaitReply},
     error::{ErrorCode, Refusal},
     id::RequestId,
-    news::{Closed, LAST_MAX, NeverGiven, Queue},
+    news::{Closed, Closing, LAST_MAX, NeverGiven, Queue},
     number::Count,
     text::Wall,
 };
@@ -150,7 +150,7 @@ fn each_event_arrives_and_by_one_way() {
                         Step::Waits { request: id, may_come } => {
                             let there = truth.happened > truth.said;
                             let before = truth.waits.replace(id).filter(|before| *before != id);
-                            let (replaced, reply) = queue.open_wait(request(id), &running, may_come);
+                            let Closing { closed: replaced, gives: reply } = queue.open_wait(request(id), &running, may_come);
                             assert_eq!(closed(replaced, "Another `wait` took its place."), before.map(request), "{path:?}: each is answered");
                             if before.is_some() {
                                 count("a wait takes the place of another");
@@ -186,7 +186,7 @@ fn each_event_arrives_and_by_one_way() {
                             }
                         }
                         Step::Hook => {
-                            let (over, news) = queue.for_hook();
+                            let Closing { closed: over, gives: news } = queue.for_hook();
                             assert_eq!(closed(over, "Its turn is over."), truth.waits.take().map(request), "{path:?}: nobody listens to it any more");
                             if over.is_some() {
                                 count("a hook ends a wait");
@@ -256,11 +256,11 @@ fn a_wait_that_finds_nothing_says_how_it_ended() {
     }
     queue.notice().unwrap();
     queue.seen(Count::new(LAST_MAX as u64 + 2).unwrap()).unwrap();
-    let reply = queue.open_wait(request(1), &[], false).1.unwrap();
+    let reply = queue.open_wait(request(1), &[], false).gives.unwrap();
     assert_eq!((reply.news, reply.timed_out), (vec![], None));
     assert_eq!(numbers(&reply.last.unwrap()), (3..=LAST_MAX as u64 + 2).collect::<Vec<_>>());
     // With something that runs, it says that instead.
-    assert_eq!(queue.open_wait(request(1), &runs(), true), (None, None));
+    assert_eq!(queue.open_wait(request(1), &runs(), true), Closing { closed: None, gives: None });
     assert_eq!(queue.wait_timed_out(request(1), &runs()).unwrap(), WaitReply { news: vec![], running: runs(), last: None, timed_out: Some(true) });
 }
 
@@ -274,14 +274,20 @@ fn after_a_restart_the_numbers_go_on() {
     queue.seen(Count::new(2).unwrap()).unwrap();
     assert_eq!(queue.notice(), None, "the batch is still on its way");
 
-    let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()]);
+    let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()], sent[..2].to_vec());
     queue.happened(Wall::at(0), time(), false);
     assert_eq!(numbers(&queue.notice().unwrap()), [3, 4]);
 
     // What says that it was shown can come only now.
-    let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()]);
+    let mut queue = Queue::again(sent[2].seq, vec![sent[2].clone()], sent[..2].to_vec());
     queue.seen(sent[2].seq).unwrap();
     assert_eq!(queue.notice(), None);
+
+    // How it all ended is known as before, to whoever waits for nothing any more.
+    let last = |mut queue: Queue| numbers(&queue.open_wait(request(1), &[], false).gives.unwrap().last.unwrap());
+    assert_eq!(last(queue), [1, 2, 3]);
+    let many: Vec<_> = (1..=LAST_MAX as u64 + 5).map(|n| News { seq: Count::new(n).unwrap(), ..sent[0].clone() }).collect();
+    assert_eq!(last(Queue::again(many.last().unwrap().seq, vec![], many.clone())), (6..=LAST_MAX as u64 + 5).collect::<Vec<_>>());
 }
 
 #[test]

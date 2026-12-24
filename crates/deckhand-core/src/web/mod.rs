@@ -4,11 +4,13 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::DeviceId,
     text::Secret,
+    view::SettingsView,
 };
 
 use crate::{
     engine::command::stubs,
     model::{Domain, Model, rows::state},
+    views::See,
 };
 
 state! {
@@ -22,6 +24,8 @@ impl Domain for Web {}
 pub fn lets_in(_: &Model, _: &DeviceId, _: &Secret) -> Result<(), Refusal> {
     Err(Refusal::new(ErrorCode::NotAccepting, "This browser isn't paired with this Deckhand."))
 }
+
+pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
     desk: WebSetAccess WebSetListen WebPair WebDevices WebRevoke;

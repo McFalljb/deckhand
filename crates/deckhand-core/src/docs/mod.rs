@@ -129,5 +129,5 @@ pub fn recoverable(_: &See<'_>) -> Option<Table<String, RecoverableRow>> {
 }
 
 stubs! {
-    files: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState DocGoto DocWrap DocViewSource DocScroll;
+    files: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
 }

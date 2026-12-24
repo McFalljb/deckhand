@@ -35,13 +35,17 @@ impl<R> From<R> for Answer<R> {
 /// program that would end stays the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {
-    pub(super) what: String,
+    pub(super) what: Vec<String>,
     pub(super) words: String,
 }
 impl Warning {
     /// `what`: for example the child and its program. A sentence follows, for the user.
     pub fn new(what: &impl Serialize, words: impl Into<String>) -> Self {
-        Self { what: serde_json::to_string(what).expect("ids, names and numbers"), words: words.into() }
+        Self { what: vec![serde_json::to_string(what).expect("ids, names and numbers")], words: words.into() }
+    }
+    /// All of them in one question. Whoever agrees to it agrees to each, also if by then another has gone.
+    pub fn all(them: impl IntoIterator<Item = Self>) -> Option<Self> {
+        them.into_iter().reduce(|all, it| Self { what: [all.what, it.what].concat(), words: format!("{} {}", all.words, it.words) })
     }
 }
 

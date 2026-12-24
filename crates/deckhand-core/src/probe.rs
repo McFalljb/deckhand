@@ -5,6 +5,7 @@ use std::{fmt::Debug, marker::PhantomData, time::Duration};
 
 use deckhand_protocol::{
     authority::{Is, Target},
+    caller::Caller,
     command::{
         Command,
         desk::{Done, NoticeKind, TerminalSendText},
@@ -12,10 +13,12 @@ use deckhand_protocol::{
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
-    id::TabId,
+    id::{AskId, TabId},
     message::{CallWhat, CopySecret, CopyText, OpenOutside},
     policy::Reach,
-    text::{Line, Secret, Text},
+    table::Table,
+    text::{Line, Secret, Text, Wall},
+    view::{AskRow, Asked, AskedInTerminal},
 };
 
 use crate::{
@@ -28,6 +31,7 @@ use crate::{
     },
     model::{Domain, News as AnyNews, place::Place, rows::state},
     tables,
+    views::See,
 };
 
 state! {
@@ -79,6 +83,13 @@ pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
 }
 pub fn does(cx: &mut Cx<'_>, script: &str) {
     run(cx, script).map(drop).expect("nobody hears of a refusal");
+}
+
+/// A question of its own, beside the engine's.
+pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
+    let Some(ask) = see.model.probe.row("question").map(|id| id.parse().unwrap()) else { return };
+    let asked = Asked::Terminal(AskedInTerminal { question: Line::new("Go on?").unwrap() });
+    all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
 }
 
 pub fn a_script(script: &str) -> Command {

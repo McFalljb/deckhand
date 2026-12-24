@@ -2,6 +2,8 @@
 
 mod close;
 
+pub use close::{Closes, InTabs};
+
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::Exit,
@@ -10,7 +12,7 @@ use deckhand_protocol::{
     id::{ConversationId, ProjectId, SessionId, TabId},
     table::Table,
     text::Line,
-    view::{ActionsView, AttentionView, ConversationRow, DeskView, Mark, NavigationView, SessionPanes, SessionRow, ShellState, ShellTab, TabRow, TabShows},
+    view::{AttentionView, ConversationRow, DeskView, Mark, NavigationView, ProjectRow, SessionPanes, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,13 +118,15 @@ pub fn desk(_: &See<'_>) -> Option<DeskView> {
 pub fn navigation(_: &See<'_>) -> Option<NavigationView> {
     None
 }
-pub fn actions(_: &See<'_>) -> Option<ActionsView> {
-    None
-}
+
+/// How its sessions are, and whether it is pinned or hidden.
+pub fn in_projects(_: &See<'_>, _: &mut Table<ProjectId, ProjectRow>) {}
 
 stubs! {
-    desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread SessionMarkAllRead ConversationInfo
-        ConversationRename ConversationResumeCopy ConversationReceiveCopy ShellOpen TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize
-        PaneEqualize PaneZoom ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail;
+    desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
+        ConversationRename ConversationReceiveCopy ShellOpen TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom ViewFocus
+        ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail ProjectForgetMissing WorktreeRemove
+        WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection;
     agents: AgentStart AgentResume AgentStop AgentRestart AgentReload;
+    files: DockCreate;
 }

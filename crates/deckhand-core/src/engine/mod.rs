@@ -48,7 +48,7 @@ pub use command::{Handle, Outcome, Warning};
 pub use cx::{Cx, Step};
 pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
-pub(crate) use requests::questions;
+pub(crate) use requests::{in_status, questions};
 
 use crate::{
     activity,

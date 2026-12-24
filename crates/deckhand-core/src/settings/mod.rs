@@ -20,5 +20,5 @@ pub fn settings(_: &See<'_>) -> Option<SettingsView> {
 }
 
 stubs! {
-    desk: SettingSet SetupOpen FolderSet TokenCopyControl;
+    desk: SettingSet TokenCopyControl;
 }

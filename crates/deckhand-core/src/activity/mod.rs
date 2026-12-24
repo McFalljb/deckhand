@@ -4,9 +4,10 @@ mod notices;
 
 use deckhand_protocol::{
     agent::AgentRow,
-    id::{AgentId, NoticeId},
+    id::{AgentId, AskId, NoticeId},
     message::NewsSeen,
     table::Table,
+    view::AskRow,
 };
 
 pub use notices::{Notice, bell, post};
@@ -32,7 +33,10 @@ pub fn agents(_: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
 /// The agent whose link this is was shown its news.
 pub fn news_seen(_: &mut Cx<'_>, _: NewsSeen) {}
 
+/// What agents ask: with `ask_user`, and in their own terminals.
+pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
+
 stubs! {
     desk: NoticeClear NoticePost AskAnswer;
-    agents: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch Wait AskUser;
+    agents: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskUser;
 }

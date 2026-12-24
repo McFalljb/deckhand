@@ -20,5 +20,5 @@ pub fn atlas(_: &See<'_>) -> Option<AtlasView> {
 }
 
 stubs! {
-    desk: AtlasShow AtlasStart AtlasPickModel AtlasSetModel AtlasSetName AtlasOverview AtlasDraft;
+    desk: AtlasShow AtlasStart AtlasPickModel AtlasSetModel AtlasSetName AtlasDraft;
 }

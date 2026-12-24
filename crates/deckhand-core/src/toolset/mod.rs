@@ -13,5 +13,5 @@ pub enum News {}
 impl Domain for Toolset {}
 
 stubs! {
-    desk: Help;
+    desk: Help AtlasOverview;
 }

@@ -60,7 +60,7 @@ pub fn stop(cx: &mut Cx<'_>, child: ChildKey) {
 }
 
 stubs! {
-    desk: TerminalSendText TerminalCopySelection TerminalOpenLink HolderReplace HolderRecover HolderRestart SetupRefreshShellEnv;
+    desk: HolderReplace HolderRecover HolderRestart;
 }
 
 #[cfg(test)]

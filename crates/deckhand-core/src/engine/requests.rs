@@ -20,7 +20,7 @@ use deckhand_protocol::{
     table::Table,
     text::{Secret, Sha256, Text, Wall},
     version::OrNew,
-    view::{AskRow, Asked as AskedOf, AskedToConfirm},
+    view::{AskRow, Asked as AskedOf, AskedToConfirm, StatusView},
 };
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -57,7 +57,7 @@ pub(super) struct Asked {
 }
 impl Asked {
     pub fn has_agreed_to(&self, seen: &Seen) -> bool {
-        matches!(&self.user, Some(TheUser::Agreed(agreed)) if agreed == seen)
+        matches!(&self.user, Some(TheUser::Agreed(agreed)) if agreed.covers(seen))
     }
     pub fn new(id: RequestId, caller: Caller, token: Option<Sha256>, command: Command) -> Self {
         Self { id, caller, token, command: Rc::new(command), user: None, cancelled: false, part_of: None }
@@ -317,6 +317,11 @@ pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
         AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked, until: None, project: None, session, tab }
     };
     Table(see.model.engine.asks.iter().map(|(ask, question)| (*ask, row(*ask, question))).collect())
+}
+
+/// Why the last change isn't on the disk.
+pub(crate) fn in_status(see: &See<'_>, status: &mut StatusView) {
+    status.not_saved = see.model.engine.not_saved().map(|why| see.line(why));
 }
 
 fn answered() -> Refusal {

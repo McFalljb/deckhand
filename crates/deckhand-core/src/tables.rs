@@ -3,16 +3,18 @@
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    command::Command,
+    command::{Command, CommandName},
     view::{ViewName, Views},
 };
 
 use crate::{
+    comments,
     engine::{Cx, Now, command::AnyCommand},
     model::{
         Domain,
         rows::{State, Table},
     },
+    sessions,
     views::See,
 };
 
@@ -92,16 +94,16 @@ domains! {
     agents: Agents [Terminals Activity Usage Memory Harness Acp];
     pi: Pi [Terminals Activity Usage Memory Harness];
     acp_harness: AcpHarness [Activity Harness Acp];
-    sessions: Sessions [Settings Workspace Docs Terminals Activity Harness];
+    sessions: Sessions [Settings Workspace Docs Terminals Activity Library Harness];
     mail: Mail [Workspace Activity Harness Sessions];
     viewer: Viewer [Workspace Docs Sessions];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
     comments: Comments [Docs Activity Harness Sessions TabHost];
     web: Web [Docs Activity Sessions TabHost];
-    atlas: Atlas [Memory Ledger Harness Activity Sessions];
-    jobs: Jobs [Workspace Terminals Activity Ledger Harness Sessions];
+    atlas: Atlas [Settings Memory Ledger Harness Activity Sessions];
+    jobs: Jobs [Settings Workspace Terminals Activity Ledger Harness Sessions Viewer Atlas];
     plugins: Plugins [Settings Ledger Services Activity Harness Sessions TabHost Jobs];
-    updates: Updates [Terminals Docs Activity Sessions Jobs];
+    updates: Updates [Terminals Docs Activity Services Sessions Jobs];
     machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(test)]
@@ -109,10 +111,13 @@ domains! {
 }
 
 macro_rules! views {
-    ($( $field:ident $view:ident: $($build:ident)::*; )*) => {
+    ($( $field:ident $view:ident: $($make:ident)::* $($(#[$m:meta])* + $($fill:ident)::*)*; )*) => {
         /// Builds one view. What a domain has no view of yet is left out.
         pub(crate) fn build(view: ViewName, see: &See<'_>, into: &mut Views) {
-            match view { $( ViewName::$view => into.$field = crate::$($build)::*(see).into(), )* }
+            match view { $( ViewName::$view => {
+                into.$field = crate::$($make)::*(see).into();
+                $( $(#[$m])* if let Some(view) = &mut into.$field { crate::$($fill)::*(see, view) } )*
+            } )* }
         }
         /// Moves one view, if it is there.
         pub(crate) fn take(view: ViewName, from: &mut Views, to: &mut Views) {
@@ -121,21 +126,22 @@ macro_rules! views {
     };
 }
 views! {
-    projects Projects: workspace::projects;
-    sessions Sessions: sessions::sessions;
-    tabs Tabs: sessions::tabs;
+    // The first makes it. Where several domains know something of it, the others then fill in what is their own.
+    projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
+    sessions Sessions: sessions::sessions + comments::in_sessions;
+    tabs Tabs: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
     panes Panes: sessions::panes;
     agents Agents: activity::agents;
     history History: sessions::history;
     docs Docs: docs::docs;
     recoverable Recoverable: docs::recoverable;
     chat Chat: acp::chat;
-    start Start: harness::start;
-    confirmations Confirmations: engine::questions;
-    attention Attention: sessions::attention;
+    start Start: harness::start + machines::in_start;
+    confirmations Confirmations: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(test)] + probe::in_confirmations;
+    attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications: activity::bell;
-    workspaces Workspaces: machines::workspaces;
-    file_tree FileTree: workspace::file_tree;
+    workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
+    file_tree FileTree: workspace::file_tree + viewer::in_file_tree;
     jobs Jobs: jobs::jobs;
     services Services: services::services;
     plugins Plugins: plugins::plugins;
@@ -143,15 +149,17 @@ views! {
     library Library: library::library;
     tools Tools: harness::tools;
     usage Usage: usage::usage;
-    settings Settings: settings::settings;
-    status Status: updates::status;
+    settings Settings: settings::settings + policy::in_settings + harness::in_settings + usage::in_settings + memory::in_settings + web::in_settings + jobs::in_settings
+        + plugins::in_settings + machines::in_settings;
+    status Status: updates::status + engine::in_status + harness::in_status;
     desk Desk: sessions::desk;
     navigation Navigation: sessions::navigation;
     client Client: views::client;
-    actions Actions: sessions::actions;
+    actions Actions: views::actions;
 }
 
-/// (Each command has to be there once: the compiler looks.)
+/// Whose each command is: the highest domain's that it touches. So one that names a tab or a session stands in `sessions` or
+/// above it. (The compiler looks that each is here once, and part 3's check that its handler is in that domain's folder.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
         pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
@@ -161,47 +169,60 @@ macro_rules! commands {
 }
 commands! {
     engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome StateGet;
-    settings: SettingSet SetupOpen FolderSet TokenCopyControl;
+    settings: SettingSet TokenCopyControl;
     policy: PolicySet StandingApprovalAdd StandingApprovalRevoke;
-    terminal: TerminalSendText TerminalCopySelection TerminalOpenLink HolderReplace HolderRecover HolderRestart SetupRefreshShellEnv;
-    workspace: ProjectAdd ProjectSelect ProjectRename ProjectForgetMissing ProjectRescan WorkspaceOpen WorkspaceForget WorktreeList WorktreeRemove WorktreeSession
-        ViewExpandRow FileList FileFind FileSearch FileCreate FileCreateFolder FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath FileTreeExpand
-        FileTreeCollapseAll FileTreeReveal FileTreeSetRoot FileTreeFilter FileTreeHideIgnored FileTreePage ChangesList ChangesSelect ChangesStage ChangesUnstage
-        ChangesDiscard ChangesCommit ChangesDiffFile DockCreate DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
-    ledger: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList GrantPause
-        GrantResume GrantRevoke GrantNarrow GrantUndoGroup;
-    docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState DocGoto DocWrap DocViewSource DocScroll;
-    activity: NoticeList NoticeMarkRead NoticeClear NoticePost AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer Wait AskUser;
+    terminal: HolderReplace HolderRecover HolderRestart;
+    workspace: ProjectAdd ProjectSelect ProjectRename ProjectRescan WorkspaceForget WorktreeList FileList FileFind FileSearch FileCreate FileCreateFolder
+        FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath FileTreeExpand FileTreeCollapseAll FileTreeSetRoot FileTreeFilter
+        FileTreeHideIgnored FileTreePage DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
+    ledger: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList
+        GrantPause GrantResume GrantRevoke GrantNarrow;
+    docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
+    activity: NoticeList NoticeMarkRead NoticeClear NoticePost AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser;
     usage: UsageRefresh UsageSetSources;
-    memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention MemoryLinkProjects
-        ConversationSearch;
+    memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
+        MemoryLinkProjects ConversationSearch;
     library: SkillList SkillWrite SkillLint SkillGraduate SkillScope SkillTrust SkillVerify SkillRemove SkillPurge SkillRecordUse SkillAdopt AgentProfileList
         AgentProfileSet AgentProfileCreate AgentProfileClone AgentProfileRemove AgentProfileArchive AgentProfilePurge AgentProfileAdopt LibraryInstructions
         LibraryInstructionsSet LibraryInstructionsAdopt LibraryInstructionPlan LibraryInstructionApply LibraryTools LibraryToolActivate LibraryToolPolicy
         LibraryPromptCreate LibraryTemplateSave LibraryTemplateApply LibraryTemplateSync LibraryTemplateUnlink LibraryAdoptions LibraryAdoptionRestore
         LibraryAdoptionPurge;
     services: ServiceList ServiceLogs ServiceStart ServiceStop ServiceRestart ServiceSave ServiceDelete;
-    harness: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject AgentRuleRemove
-        AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault PanelSet PanelRemove PanelAction AgentReloadLater AgentDismissBanner;
-    sessions: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread SessionMarkAllRead ConversationInfo
-        ConversationRename ConversationResumeCopy ConversationReceiveCopy ShellOpen TabClose TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize
-        PaneEqualize PaneZoom ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail AgentStart AgentResume
-        AgentStop AgentRestart AgentReload;
-    mail: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld ActionItemSet ActionItemAnswer;
-    viewer: FileOpen FileShow ChangesOpen DocOpenMarkdown DocFollowLink;
-    tabhost: BrowserOpen BrowserNavigate BrowserBack BrowserForward BrowserReload BrowserStop BrowserTabs BrowserRead BrowserScreenshot BrowserWait BrowserConsole
-        BrowserNetwork BrowserClick BrowserHover BrowserType BrowserPress BrowserScroll BrowserSelect BrowserUpload BrowserZoom BrowserFind BrowserFindClose BrowserEdit
-        BrowserDevtools BrowserOpenOutside BrowserDownload BrowserAnswerDialog BrowserAnswerPermission BrowserAnswerPopup BrowserAnswerUpload BrowserStopAgent
-        BrowserTakeOver AppOpen AppList AppRestart AppInput AppEvents AppCall AppScreenshot AppInspect;
+    harness: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
+        AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater AgentDismissBanner SetupOpen
+        SetupRefreshShellEnv FolderSet;
+    sessions: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
+        ConversationRename ConversationReceiveCopy ShellOpen TabClose TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom
+        ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail AgentStart AgentResume AgentStop
+        AgentRestart AgentReload ProjectForgetMissing WorktreeRemove WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection DockCreate;
+    mail: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld ActionItemSet ActionItemAnswer PanelSet
+        PanelRemove PanelAction Wait;
+    viewer: FileOpen FileShow ChangesOpen DocOpenMarkdown DocFollowLink ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit
+        ChangesDiffFile FileTreeReveal DocGoto DocWrap DocViewSource DocScroll WorkspaceOpen;
+    tabhost: BrowserOpen BrowserNavigate BrowserBack BrowserForward BrowserReload BrowserStop BrowserTabs BrowserRead BrowserScreenshot BrowserWait
+        BrowserConsole BrowserNetwork BrowserClick BrowserHover BrowserType BrowserPress BrowserScroll BrowserSelect BrowserUpload BrowserZoom BrowserFind
+        BrowserFindClose BrowserEdit BrowserDevtools BrowserOpenOutside BrowserDownload BrowserAnswerDialog BrowserAnswerPermission BrowserAnswerPopup
+        BrowserAnswerUpload BrowserStopAgent BrowserTakeOver AppOpen AppList AppRestart AppInput AppEvents AppCall AppScreenshot AppInspect TerminalOpenLink;
     comments: CommentAdd CommentEdit CommentDelete CommentResolve CommentClear CommentSend CommentKeep CommentList CommentTake;
     web: WebSetAccess WebSetListen WebPair WebDevices WebRevoke;
-    atlas: AtlasShow AtlasStart AtlasPickModel AtlasSetModel AtlasSetName AtlasOverview AtlasDraft;
-    jobs: JobList JobRuns JobReport JobFollowUp JobRun JobStop JobPause JobResume JobSave JobCreate JobMarkRead JobSetEnabled JobTrash JobSetOwner JobOpen JobSetPiPath
-        JobSetLimits ViewJobForm;
-    plugins: PluginList PluginCheck PluginReload PluginPropose PluginApprove PluginApproveRemotePanel PluginRevokeRemotePanel PluginDisable PluginRevert PluginOpen
-        PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReportError PluginPrompt PluginPromptReply PluginExec PluginExecStatus
-        PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore;
+    atlas: AtlasShow AtlasStart AtlasPickModel AtlasSetModel AtlasSetName AtlasDraft;
+    jobs: JobList JobRuns JobReport JobFollowUp JobRun JobStop JobPause JobResume JobSave JobCreate JobMarkRead JobSetEnabled JobTrash JobSetOwner JobOpen
+        JobSetPiPath JobSetLimits ViewJobForm;
+    plugins: PluginList PluginCheck PluginReload PluginPropose PluginApprove PluginApproveRemotePanel PluginRevokeRemotePanel PluginDisable PluginRevert
+        PluginOpen PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReportError PluginPrompt PluginPromptReply
+        PluginExec PluginExecStatus PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore GrantUndoGroup;
     updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
-    machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage;
-    toolset: Help;
+    machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
+        SessionMarkAllRead ConversationResumeCopy;
+    toolset: Help AtlasOverview;
 }
+
+/// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at
+/// this one, or copied and opened here. (W4-G completes the list.)
+pub(crate) const fn stays_here(command: CommandName) -> bool {
+    use CommandName::*;
+    matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink)
+}
+
+/// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
+pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];

@@ -14,7 +14,7 @@ use deckhand_protocol::{
     number::{Count, Serial},
     policy::Reach,
     stream::Streamed,
-    view::{ClientView, MIRROR, Selector, ViewDelta, ViewFull, ViewLarge, ViewName, ViewRev, Views, ViewsDelta},
+    view::{ActionsView, ClientView, MIRROR, Selector, ViewDelta, ViewFull, ViewLarge, ViewName, ViewRev, Views, ViewsDelta},
 };
 
 pub use see::See;
@@ -48,6 +48,9 @@ pub struct Shown {
     rev: Count,
     /// It has no room for a change now. It gets everything whole when it has.
     waits: bool,
+    /// Each time that one is built.
+    #[cfg(test)]
+    pub built: Vec<ViewName>,
 }
 /// Which tables, and the generation each had.
 type Read = Vec<(usize, u64)>;
@@ -70,6 +73,10 @@ pub(crate) fn may_look_everywhere(see: &See<'_>) -> bool {
 pub(crate) fn client(see: &See<'_>) -> ClientView {
     ClientView { caller: see.who.clone() }
 }
+/// What they may do.
+pub(crate) fn actions(_: &See<'_>) -> Option<ActionsView> {
+    None
+}
 
 impl Shown {
     /// `rev`: the last one that this client was sent, by whichever link. `waits`: its link has no room yet.
@@ -78,18 +85,21 @@ impl Shown {
             Selector::View(one) => vec![one.view],
             Selector::Mirror(_) => MIRROR.to_vec(),
         };
-        Self { wanted: wanted.iter().flat_map(each).collect(), views: Views::default(), read: BTreeMap::new(), rev, waits }
+        Self {
+            wanted: wanted.iter().flat_map(each).collect(),
+            views: Views::default(),
+            read: BTreeMap::new(),
+            rev,
+            waits,
+            #[cfg(test)]
+            built: vec![],
+        }
     }
     pub fn rev(&self) -> Count {
         self.rev
     }
     pub fn waits(&self) -> bool {
         self.waits
-    }
-
-    #[cfg(test)]
-    pub(crate) fn generations(&self) -> BTreeMap<Option<ViewName>, Read> {
-        self.read.clone()
     }
 
     /// Everything whole: at first, and where a slow reader has room again.
@@ -116,13 +126,10 @@ impl Shown {
             return self.send_moved(before.diff(&self.views), to);
         }
         let (mut old, mut new) = (Views::default(), Views::default());
-        for (view, read) in &mut self.read {
-            if let Some(view) = view
-                && has_moved(read)
-            {
-                *read = noting(see.model, || tables::build(*view, see, &mut new));
-                tables::take(*view, &mut self.views, &mut old);
-            }
+        let views: Vec<_> = self.read.iter().filter(|(_, read)| has_moved(read)).filter_map(|(view, _)| *view).collect();
+        for view in views {
+            self.build(view, see, &mut new);
+            tables::take(view, &mut self.views, &mut old);
         }
         let moved = old.diff(&new);
         self.read.keys().flatten().for_each(|view| tables::take(*view, &mut new, &mut self.views));
@@ -130,11 +137,17 @@ impl Shown {
     }
 
     fn build_all(&mut self, see: &See<'_>) {
-        self.views = Views::default();
         let mut seen = vec![];
         let who = noting(see.model, || seen = self.wanted.iter().copied().filter(|view| may_see(see, *view)).collect());
-        self.read = seen.into_iter().map(|view| (Some(view), noting(see.model, || tables::build(view, see, &mut self.views)))).collect();
-        self.read.insert(None, who);
+        self.read = BTreeMap::from([(None, who)]);
+        let mut views = Views::default();
+        seen.into_iter().for_each(|view| self.build(view, see, &mut views));
+        self.views = views;
+    }
+    fn build(&mut self, view: ViewName, see: &See<'_>, into: &mut Views) {
+        #[cfg(test)]
+        self.built.push(view);
+        self.read.insert(Some(view), noting(see.model, || tables::build(view, see, into)));
     }
     fn send_moved(&mut self, moved: Option<ViewsDelta>, to: &mut To<'_>) {
         let Some(moved) = moved else { return };

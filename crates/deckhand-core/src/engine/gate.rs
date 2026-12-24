@@ -15,13 +15,20 @@ use super::{
     command::{AnyCommand, Elsewhere},
     tokens::Given,
 };
+use crate::tables;
 
 /// What the user is asked about. They agree to both by their value: if either is another by now, it is another question.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Seen {
     pub about: Target,
-    /// What would be lost: `Warning`. `None`: it only has to be agreed to.
-    pub lost: Option<String>,
+    /// What would be lost: `Warning`. Nothing: it only has to be agreed to.
+    pub lost: Vec<String>,
+}
+impl Seen {
+    /// Whether somebody who agreed to this agreed to that. Less may be lost by now, and nothing else.
+    pub fn covers(&self, now: &Self) -> bool {
+        self.about == now.about && now.lost.iter().all(|it| self.lost.contains(it))
+    }
 }
 
 /// Who does a command: the domain that has it, or the other machine whose things it names.
@@ -33,6 +40,7 @@ impl<'a> Whose<'a> {
     pub fn of(command: &'a Rc<Command>, handlers: Handlers) -> Result<Self, Refusal> {
         match machine_of(&mut (**command).clone()) {
             Ok(None) => Ok(Self::Ours(handlers(command))),
+            Ok(Some(_)) if tables::stays_here(command.name()) => Ok(Self::Ours(handlers(command))),
             Ok(Some(machine)) => Ok(Self::Elsewhere(Elsewhere { machine, command: command.clone() })),
             Err(_) => Err(Refusal::new(ErrorCode::MixedMachines, "This names things on two machines.")),
         }
@@ -67,7 +75,7 @@ impl Cx<'_> {
             Verdict::Allow | Verdict::Granted => false,
         };
         let warning = command.warns(self);
-        let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()) };
+        let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()).unwrap_or_default() };
         if warning.is_none() && !asks || asked.has_agreed_to(&seen) {
             return Ok(None);
         }

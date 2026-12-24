@@ -2,7 +2,7 @@
 
 pub mod manifest;
 
-use deckhand_protocol::view::{StartView, ToolsView};
+use deckhand_protocol::view::{SettingsView, StartView, StatusView, ToolsView};
 
 use crate::{
     engine::command::stubs,
@@ -24,7 +24,13 @@ pub fn tools(_: &See<'_>) -> Option<ToolsView> {
     None
 }
 
+/// Its accounts and extensions.
+pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
+/// Why the login shell gave no environment.
+pub fn in_status(_: &See<'_>, _: &mut StatusView) {}
+
 stubs! {
-    agents: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject AgentRuleRemove
-        AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault PanelSet PanelRemove PanelAction AgentReloadLater AgentDismissBanner;
+    agents: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
+        AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater AgentDismissBanner;
+    desk: SetupOpen SetupRefreshShellEnv FolderSet;
 }

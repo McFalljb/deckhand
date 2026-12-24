@@ -3,7 +3,7 @@
 use deckhand_protocol::{
     id::ProjectId,
     table::Table,
-    view::{FileTreeView, ProjectRow},
+    view::{FileTreeView, ProjectRow, WorkspacesView},
 };
 
 use crate::{
@@ -26,10 +26,12 @@ pub fn file_tree(_: &See<'_>) -> Option<FileTreeView> {
     None
 }
 
+/// The recent folders and the Dry Docks.
+pub fn in_workspaces(_: &See<'_>, _: &mut WorkspacesView) {}
+
 stubs! {
-    desk: ProjectAdd ProjectSelect ProjectRename ProjectForgetMissing ProjectRescan WorkspaceOpen WorkspaceForget WorktreeList WorktreeRemove WorktreeSession
-        ViewExpandRow;
+    desk: ProjectAdd ProjectSelect ProjectRename ProjectRescan WorkspaceForget WorktreeList;
     files: FileList FileFind FileSearch FileCreate FileCreateFolder FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath FileTreeExpand
-        FileTreeCollapseAll FileTreeReveal FileTreeSetRoot FileTreeFilter FileTreeHideIgnored FileTreePage ChangesList ChangesSelect ChangesStage ChangesUnstage
-        ChangesDiscard ChangesCommit ChangesDiffFile DockCreate DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
+        FileTreeCollapseAll FileTreeSetRoot FileTreeFilter FileTreeHideIgnored FileTreePage DockList DockAddResource DockRemoveResource DockRecipeSave
+        DockRecipeDelete;
 }

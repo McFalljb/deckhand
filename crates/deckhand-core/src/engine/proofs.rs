@@ -246,7 +246,7 @@ fn a_yes_is_to_what_was_shown() {
     assert_eq!((desk.answer(&mut window), row(&desk, "a")), (Done, None));
     let again = desk.core.model.engine.asks.iter().map(|(ask, it)| (*ask, it.seen.lost.clone())).collect::<Vec<_>>();
     assert_eq!(again.len(), 1);
-    assert_eq!(again[0].1.as_deref(), Some("\"make\""));
+    assert_eq!(again[0].1, ["\"make\""]);
 
     // After a wait there is nobody to ask, so what isn't as it was agreed to is refused.
     desk.asks(&mut window, ConfirmCancel { ask: again[0].0 });
@@ -1298,21 +1298,14 @@ fn a_handler_knows_that_a_grant_answered() {
         }
         desk.asks(&mut agent, write.clone());
         desk.heard(&mut agent);
-        let question = window_question(&mut desk, &mut window);
+        let question = desk.question(&mut window);
         assert_eq!(question.is_some(), level == Level::Balanced && !granted);
-        if let Some((ask, token)) = question {
+        if let Some((ask, _, token)) = question {
             desk.asks(&mut window, ConfirmAccept { ask, token });
         }
         desk.works("skill");
         assert_eq!([row(&desk, "at first"), row(&desk, "then")], [Some(want.into()), Some(want.into())], "{level:?} {granted}");
     }
-}
-/// The question that the window shows, if there is one.
-fn window_question(desk: &mut Desk, window: &mut Someone) -> Option<(AskId, deckhand_protocol::authority::AcceptToken)> {
-    desk.hears(window);
-    let (ask, row) = window.views.views().confirmations.as_ref()?.0.first_key_value()?;
-    let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { panic!() };
-    Some((*ask, it.token.clone()?))
 }
 
 /// This side's own rules come first, whatever the other machine would say.
@@ -1329,9 +1322,36 @@ fn a_command_for_another_machine_passes_this_sides_gate_first() {
     assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::OutOfReach));
     desk.asks(&mut script, there);
     assert_eq!((desk.answer(&mut script), row(&desk, "a")), (Refused(ErrorCode::NotAccepting), None));
+    // What it shows here is copied here.
+    desk.asks(&mut window, serde_json::from_str::<Command>(r#"{"type":"terminal.copy_selection","tab":"tab_1@0707070707070707"}"#).unwrap());
+    assert_ne!(desk.answer(&mut window), Refused(ErrorCode::NotAccepting));
 }
 
 // ---- views
+/// Each fills in what is its own, and the view moves with each of them. What the user is asked has ids of one kind, whoever
+/// asks, and nobody can answer one of another.
+#[test]
+fn a_view_can_be_of_several_domains() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Balanced));
+    let asks = |window: &Someone| window.views.views().confirmations.as_ref().unwrap().0.keys().copied().collect::<Vec<_>>();
+    desk.does(|cx| {
+        let ask: AskId = cx.new_id();
+        cx.model.probe.set("question", &ask.to_string());
+        cx.model.probe.set("lost", "x");
+    });
+    desk.hears(&mut window);
+    let [its] = asks(&window)[..] else { panic!() };
+    desk.runs(&mut agent, "set a 1");
+    desk.hears(&mut window);
+    assert!(asks(&window).len() == 2 && asks(&window).contains(&its));
+    desk.asks(&mut window, ConfirmCancel { ask: its });
+    assert_eq!((desk.answer(&mut window), asks(&window).len()), (Refused(ErrorCode::AlreadyAnswered), 2));
+    desk.does(|cx| cx.model.probe.unset("question"));
+    desk.hears(&mut window);
+    assert!(asks(&window).len() == 1 && !asks(&window).contains(&its));
+}
+
 #[test]
 fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     let mut desk = Desk::new();
@@ -1414,15 +1434,20 @@ fn whoever_reads_nothing_at_all_is_dropped_and_can_come_back() {
 fn only_what_moved_is_built_again() {
     let mut desk = Desk::new();
     let mut window = desk.window();
-    let read = |desk: &Desk| desk.core.shown[&window.link].generations();
-    let before = read(&desk);
-    desk.does(|cx| cx.model.probe.set("a", "1"));
-    assert_eq!(read(&desk), before);
-    desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, "x", None));
-    let after = read(&desk);
-    let moved: Vec<_> = before.iter().filter(|(view, read)| after[view] != **read).map(|(view, _)| *view).collect();
-    assert_eq!(moved, [Some(ViewName::Notifications)]);
-    desk.hears(&mut window);
+    let mut built = |desk: &mut Desk, what: &dyn Fn(&mut Cx<'_>)| {
+        desk.core.shown.get_mut(&window.link).unwrap().built.clear();
+        desk.does(what);
+        desk.hears(&mut window);
+        desk.core.shown[&window.link].built.clone()
+    };
+    let tab = |cx: &mut Cx<'_>| {
+        cx.model.sessions.put(deckhand_protocol::id::TabId::here(1), crate::sessions::Tab { session: deckhand_protocol::id::SessionId::here(1), title: Line::new("sh").unwrap(), child: None })
+    };
+    let bell = |cx: &mut Cx<'_>| crate::activity::post(cx, NoticeKind::Finished, "x", None);
+    assert_eq!(built(&mut desk, &tab), [], "nobody looks at tabs here");
+    assert_eq!(built(&mut desk, &bell), [ViewName::Notifications]);
+    // (a domain that only fills something in counts as well)
+    assert_eq!(built(&mut desk, &|cx| cx.model.probe.set("a", "1")), [ViewName::Confirmations]);
 }
 
 // ---- the store

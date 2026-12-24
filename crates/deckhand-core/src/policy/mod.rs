@@ -2,11 +2,15 @@
 
 use std::sync::LazyLock;
 
-use deckhand_protocol::policy::{Level, Policy as Rules};
+use deckhand_protocol::{
+    policy::{Level, Policy as Rules},
+    view::SettingsView,
+};
 
 use crate::{
     engine::command::stubs,
     model::{Domain, rows::state},
+    views::See,
 };
 
 state! {
@@ -23,6 +27,8 @@ impl Policy {
         &NEW
     }
 }
+
+pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
     desk: PolicySet StandingApprovalAdd StandingApprovalRevoke;

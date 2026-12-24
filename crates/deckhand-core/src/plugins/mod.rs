@@ -1,6 +1,10 @@
 //! Plugins: approval by hash, capabilities, their store, what they show, and quarantine.
 
-use deckhand_protocol::{id::PluginId, table::Table, view::PluginView};
+use deckhand_protocol::{
+    id::{AskId, PluginId},
+    table::Table,
+    view::{AskRow, PluginView, SettingsView},
+};
 
 use crate::{
     engine::command::stubs,
@@ -19,8 +23,12 @@ pub fn plugins(_: &See<'_>) -> Option<Table<PluginId, PluginView>> {
     None
 }
 
+pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
+pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
+
 stubs! {
-    automation: PluginList PluginCheck PluginReload PluginPropose PluginApprove PluginApproveRemotePanel PluginRevokeRemotePanel PluginDisable PluginRevert PluginOpen
-        PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReportError PluginPrompt PluginPromptReply PluginExec PluginExecStatus
-        PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore;
+    automation: PluginList PluginCheck PluginReload PluginPropose PluginApprove PluginApproveRemotePanel PluginRevokeRemotePanel PluginDisable PluginRevert
+        PluginOpen PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReportError PluginPrompt PluginPromptReply
+        PluginExec PluginExecStatus PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore;
+    library: GrantUndoGroup;
 }

@@ -9,7 +9,7 @@ use deckhand_protocol::{
     json::Typed,
     message::AgentRequest,
     policy::Reach,
-    view::WorkspacesView,
+    view::{SettingsView, StartView, WorkspacesView},
 };
 
 use crate::{
@@ -51,6 +51,10 @@ pub fn workspaces(_: &See<'_>) -> Option<WorkspacesView> {
     None
 }
 
+pub fn in_start(_: &See<'_>, _: &mut StartView) {}
+pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
+
 stubs! {
-    desk: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage;
+    desk: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
+        SessionMarkAllRead ConversationResumeCopy;
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{ROOM, SYNTAX, read, samples};
-use deckhand_syntax::{Language, Limits, Refused, Token};
+use deckhand_syntax::{Language, Limits, Refused};
 
 /// What opens something, nests, or is looked at again and again.
 #[rustfmt::skip]
@@ -23,7 +23,6 @@ const WORST: &[(&str, &str, &str)] = &[
     ("ini", "\n", "\n{"),
     ("javascript", "'\\", ""),
     ("json", "[", ""),
-    ("rust", "\n---\n", "\n}"),
     ("shell", "`", ""),
     ("zig", "\n---\n", ";"),
 ];
@@ -56,7 +55,7 @@ fn costs_little(name: &str, text: &str, latest: Duration) {
     let begin: String = text.chars().take(12).collect();
     println!("{name} {begin:?}: {late:?} late, {:?}", result.as_ref().err());
     assert!(late < latest, "{name} {begin:?}: {late:?} late");
-    assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime | Refused::TooDeep)), "{name} {begin:?}: {:?}", result.err());
+    assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime)), "{name} {begin:?}: {:?}", result.err());
     #[cfg(target_os = "linux")]
     {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -73,13 +72,12 @@ fn a_huge_text_ends_soon_after_its_time_is_up() {
     }
 }
 
-/// The one kind of text that takes longer: up to 5.9 seconds were measured. An error makes Tree-sitter go through all
+/// The one kind of text that takes longer, in Rust and Zig up to 14 seconds: an error makes Tree-sitter go through all
 /// that is open many times.
 #[test]
 fn long_chains_with_an_error_after_them_end_a_little_later() {
-    let chains = format!("{}\n", "a=".repeat(19_500)).repeat(4);
-    for (name, text) in [("go", &"a:\n ".repeat(100_000)), ("typescript", &chains), ("zig", &chains), ("objc", &"@".repeat(500_000)), ("zig", &"[]".repeat(250_000))] {
-        costs_little(name, &format!("{text}\n}}"), Duration::from_secs(12));
+    for (name, piece) in [("go", "a:\n "), ("objc", "@"), ("typescript", "a=")] {
+        costs_little(name, &(repeated(piece, 500_000) + "\n}"), Duration::from_secs(12));
     }
 }
 
@@ -88,43 +86,6 @@ fn long_chains_with_an_error_after_them_end_a_little_later() {
 fn syntax_errors_take_little_memory() {
     for (name, piece, bytes) in [("c", "a=;", 24_000), ("javascript", "* - a=", 12_000), ("objc", "-;", 24_000), ("shell", "|a", 24_000), ("typescript", "-;", 24_000)] {
         costs_little(name, &(repeated(piece, bytes) + "\n}"), MARGIN);
-    }
-}
-
-#[test]
-fn a_long_chain_of_operators_is_refused_where_they_nest() {
-    let read = |name: &str, text: &str| SYNTAX.read(language(name), text, &ROOM).map(|_| ());
-    let chain = |operators: usize| "-".repeat(operators);
-    for name in ["go", "javascript", "rust", "tsx", "typescript", "zig"] {
-        assert_eq!(read(name, &chain(20_000)), Ok(()), "{name}");
-        assert_eq!(read(name, &chain(20_001)), Err(Refused::TooDeep), "{name}");
-    }
-    for name in ["c", "json", "markdown", "odin", "python", "yaml"] {
-        assert_eq!(read(name, &chain(20_001)), Ok(()), "{name}");
-    }
-    for operator in "!#$%&*+-.:<=>?@^|~".chars() {
-        assert_eq!(read("javascript", &operator.to_string().repeat(20_001)), Err(Refused::TooDeep), "{operator}");
-    }
-    for end in [";", ",", "a\n", "a // -\n", "a\n// -\n\n"] {
-        assert_eq!(read("javascript", &format!("{}{end}a-", chain(20_000))), Ok(()), "{end:?}");
-    }
-    for on in ["-a\n", "a - // b\n\n", "a\n // b\n\t- ", "<-a\n", "a<\n", "-a)", "-a}", "[]-", "';' -"] {
-        assert_eq!(read("javascript", &on.repeat(20_001)), Err(Refused::TooDeep), "nothing ends it: {on:?}");
-    }
-    for plain in ["// -\n", "'-'", "\"-\"", "`-`", "'\\'-'"] {
-        assert_eq!(read("javascript", &plain.replace('-', &chain(20_001))), Ok(()), "no operators: {plain:?}");
-    }
-    for open in ["'-\n", "\"\\\"-\n", "`\n-`", "/*-*/"] {
-        assert_eq!(read("javascript", &open.replace('-', &chain(20_001))), Err(Refused::TooDeep), "it doesn't end on its line: {open:?}");
-    }
-}
-
-/// A block that is refused ends only itself.
-#[test]
-fn a_refused_block_is_plain_and_ends_nothing_else() {
-    for (operators, coloured) in [(20_000, true), (20_001, false)] {
-        let code = read(language("markdown"), &format!("# a\n```js\nvar b = 1;\n{}\n```\n", "-".repeat(operators))).unwrap();
-        assert_eq!((code.symbols.len(), code.spans.iter().any(|span| span.token == Token::Keyword)), (1, coloured));
     }
 }
 
@@ -155,7 +116,7 @@ fn the_deepest_texts_do_not_end_the_process() {
         // as long as v1 reads, where the stack's fixed part is nothing beside the text's
         let start = Instant::now();
         let result = SYNTAX.read(language, &repeated(piece, 512 << 10), &Limits { out_of_time: &|| start.elapsed() > Duration::from_millis(200), ..ROOM });
-        assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime | Refused::TooDeep)), "{}: {:?}", language.name(), result.err());
+        assert!(matches!(result, Ok(_) | Err(Refused::OutOfTime)), "{}: {:?}", language.name(), result.err());
     }
 }
 

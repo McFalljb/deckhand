@@ -130,64 +130,24 @@ fn ordinary_files_have_colours_and_an_outline() {
     }
 }
 
-/// Generated files of half a megabyte in which no line ends with a semicolon or a comma.
+/// Generated files of half a megabyte. A guard before the parse once refused each of them: it took their punctuation for a
+/// chain of operators, which Tree-sitter takes long to read.
 #[test]
-fn a_long_file_without_semicolons_is_read() {
+fn long_generated_files_are_read() {
     let files = [
         ("go", "package a\n\nconst (\n", "\tEvent00001 = 1\n", ")\n"),
         ("javascript", "", "exports.name00001 = lib.name00001\n", ""),
+        ("javascript", "", "/**\n * Does it.\n */\nfunction f() { return 1 }\n", ""),
         ("typescript", "interface A {\n", "  field00001: string\n", "}\n"),
         ("typescript", "interface A {\n", "  field00001: Array<string>\n", "}\n"),
+        ("typescript", "type Icon =\n", "  | 'icon-00001'\n", "const a = 1\n"),
         ("tsx", "const icon = <svg>\n", "  <path d=\"M0 0\" /> // a -\n\n", "</svg>\n"),
     ];
     let read = files.map(|(name, head, line, foot)| {
         let text = [head, &line.repeat(((512 << 10) - 100) / line.len()), foot].concat();
         read(language(name), &text).map(|code| !code.spans.is_empty())
     });
-    assert_eq!(read, [Ok(true); 5]);
-}
-
-/// Every file of this repository, as it is, as one JSON string, and in a code block. That is decided before the text is
-/// parsed, so each is stopped soon after.
-#[test]
-fn no_file_here_is_too_deep() {
-    let refused = |name: &str, text: &str| {
-        let asked = AtomicUsize::new(0);
-        let soon = || asked.fetch_add(1, Ordering::Relaxed) > 4;
-        SYNTAX.read(language(name), text, &Limits { out_of_time: &soon, ..ROOM }) == Err(Refused::TooDeep)
-    };
-    let mut files = 0;
-    let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))];
-    while let Some(folder) = folders.pop() {
-        for entry in folder.read_dir().unwrap() {
-            let entry = entry.unwrap();
-            let (path, kind, name) = (entry.path(), entry.file_type().unwrap(), entry.file_name().into_string().unwrap());
-            if kind.is_dir() && !name.starts_with('.') && !["build", "node_modules", "target", "vendor"].contains(&name.as_str()) {
-                folders.push(path);
-            } else if kind.is_file()
-                && let Ok(text) = std::fs::read_to_string(&path)
-            {
-                files += 1;
-                let ticks = "`".repeat(3 + text.split(|c| c != '`').map(str::len).max().unwrap());
-                assert!(!Language::for_path(&name).is_some_and(|language| refused(language.name(), &text)), "{name}");
-                assert!(!refused("json", &format!("{{\"text\": {}}}\n", json_string(&text))), "{name}");
-                assert!(!refused("markdown", &format!("# a\n{ticks}text\n{text}\n{ticks}\n# b\n")), "{name}");
-            }
-        }
-    }
-    assert!(files > 1000, "{files} files");
-}
-
-fn json_string(text: &str) -> String {
-    let mut json = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => json.extend(['\\', c]),
-            '\0'..='\x1f' => json += &format!("\\u{:04x}", c as u32),
-            _ => json.push(c),
-        }
-    }
-    json + "\""
+    assert_eq!(read, [Ok(true); 7]);
 }
 
 #[test]

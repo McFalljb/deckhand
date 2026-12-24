@@ -5,7 +5,7 @@
 //! A view is for the client it is sent to: what that one may not see isn't there, and no field says
 //! otherwise. Two types ask who they are for, so that nobody else can be sent what they hold: `AcceptToken`, the token of a
 //! question, and `OnlyHere`, what only this machine's own window is told: the folder of an account, the flags of a harness,
-//! which can hold a password, and what that window watches.
+//! which can hold a password, what that window watches, and which of those files changed.
 //!
 //! **Paths**, here and in every answer. One that a client sends back is a `FileArg`: at this machine the path, for a browser
 //! and another machine a handle, to be sent back as it is. A `HostPath` is only for whoever is at this machine, and is left
@@ -289,24 +289,22 @@ whole! {
 choice! {
     /// What a name in a file's outline is.
     pub enum SymbolKind { Function, Method, Struct, Type, Class, Interface, Enum, Constant, Module, Heading, Key }
-    /// How a tab is, and for a session or a project the strongest of what is inside. In order, strongest first.
+    /// The dot of a tab, as it is drawn. One function in the core decides it. That of a session or a project is the strongest
+    /// of its tabs', in this order. (For what needs the user first, `view.attention` has the order.)
     ///
-    /// Whether the user has seen it is a fact of its own, `unseen`, beside each mark: an error stays one once it was looked
-    /// at, and a tab that does nothing can be marked as unread. **The dot** is drawn from both. Of a tab it is that of its
-    /// mark, but for one that is unseen and `done` or `quiet`: *finished, not seen yet*. Of a session or a project it is the
-    /// strongest dot of its tabs, and there *not seen yet* comes after `error` and before `question`. (For what needs the
-    /// user first, `view.attention` has the order.)
+    /// `unseen` stays beside it, since an error or a question can be unseen, too.
     pub enum Mark {
         /// Waits for the user's yes, or at a question of its own.
         Waiting,
         /// It stopped with an error.
         Error,
+        /// It has ended what it did, or the user marked it as unread, and nobody has looked yet.
+        Unseen,
         /// It ended its turn with a question, or has an action item open.
         Question,
         Working,
         Exited,
-        /// It said that it is done.
-        Done,
+        /// Nothing of all that. So is one that said it is done (`TabReport.state`), once it was seen.
         Quiet,
     }
     /// What a program in a tab says it is at.
@@ -339,6 +337,15 @@ choice! {
         /// Its program takes no pasted text now.
         NoPaste,
     }
+    /// How far an agent is with something it needs.
+    pub enum NeedState {
+        Open,
+        /// The user chose it, and it comes when the agent is idle.
+        Queued,
+        Doing,
+        /// Deckhand can't do it, since this agent never told it of itself, so the user does.
+        ByHand,
+    }
 }
 
 wire! {
@@ -368,7 +375,7 @@ wire! {
 
     pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit: Exit }
     /// `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
-    /// (`HarnessOffer`) it is about.
+    /// (`HarnessOffer`) are for it.
     pub struct AgentTab { agent: AgentId ; needs: Vec<AgentNeed>, held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
     /// `compared_with`: what a `diff` compares the text with.
     pub struct DocTab { view: DocView, path: FileArg ; doc: DocId, compared_with: CompareWith }
@@ -381,9 +388,10 @@ wire! {
     pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
     /// What is wrong with this agent alone, one at a time: what keeps it from working comes first.
     pub struct Banner { kind: BannerKind, text: Line ; until: Wall }
-    /// `asked`: the user chose it already, and it comes when the agent is idle, if it isn't at it now. `by_hand`: Deckhand
-    /// can't do it, since this agent never told it of itself, so the user does. `runs`: the version of the harness it is.
-    pub struct AgentNeed { offer: OfferKind, asked: bool, by_hand: bool ; runs: Line }
+    /// `restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of
+    /// Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
+    /// harness it is.
+    pub struct AgentNeed { offer: OfferKind, restart: bool, state: NeedState ; runs: Line }
 }
 args! {
     /// The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
@@ -715,10 +723,10 @@ wire! {
         ; job_pi: FileArg, choices_problem: Line
     }
     /// What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen
-    /// there: then the choice for everywhere holds, and without one the harness's own. (What a session would start with
-    /// now, the account that was used last included, `view.start` says.) `flag_count`: how many flags, and
-    /// `flags`: which, in one line as in a shell, to change them.
-    pub struct HarnessChoice { harness: HarnessId ; project: ProjectId, account: AccountName, model: Line, thinking: Line, fallback: Line, skips_permissions: bool, used_here: bool, flag_count: u32, flags: OnlyHere<Line> }
+    /// there: then the choice for everywhere holds, and without one the harness's own. `last_account`: the one that was used
+    /// there last, whichever was chosen. (What a session would start with now, `view.start` says.) `flag_count`: how many
+    /// flags, and `flags`: which, in one line as in a shell, to change them.
+    pub struct HarnessChoice { harness: HarnessId ; project: ProjectId, account: AccountName, last_account: AccountName, model: Line, thinking: Line, fallback: Line, skips_permissions: bool, used_here: bool, flag_count: u32, flags: OnlyHere<Line> }
     /// Agents of each see the chats and notes of the other. One row for the two, in either order.
     pub struct MemoryLink { project: ProjectId, other: ProjectId }
     /// Where Deckhand keeps the user's things, for `folder.set`. `chosen`: by the user. (There is no main one until then.)
@@ -743,31 +751,19 @@ wire! {
     /// folders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with
     /// `files`).
     pub struct StatusView { version: Line, holder: HolderState, update: UpdateView, offers: Vec<HarnessOffer> ; holder_sessions: Count, not_saved: Line, shell_env_problem: Line, watch: OnlyHere<Vec<HostPath>> }
-    /// Something of a harness changed since its agents started. There can be several of one harness, and it is there also
-    /// when none of its agents runs, since new ones have it. Which agents need it, each `AgentTab` says. `later`: the user put
-    /// it off (`agent.reload_later`), until the next change.
-    pub struct HarnessOffer { harness: HarnessId, offer: OfferKind, cause: OfferCause, later: bool }
-    /// `names`: files that it reads at its start, as a person writes them: `~/.pi/agent/settings.json`. `more`: how many there
-    /// are besides.
-    pub struct ChangedFiles { names: Vec<Line>, more: u32 }
-    pub struct NewerVersion { version: Line }
+    /// Something of a harness changed since its agents started: at most one of each kind. It is there also when none of its
+    /// agents runs, since new ones have it. Which agents need it, and whether they have to start again for it, each
+    /// `AgentTab` says. `later`: the user put it off (`agent.reload_later`), until the next change. `files`: those
+    /// that changed, and `version`: the newer one, each with the offer that is about it.
+    pub struct HarnessOffer { harness: HarnessId, offer: OfferKind, later: bool ; files: ChangedFiles, version: Line }
+    /// `count`: how many. `names`: the first of them, as a person writes them: `~/.pi/agent/settings.json`.
+    pub struct ChangedFiles { count: u32 ; names: OnlyHere<Vec<Line>> }
     /// `checks`: Deckhand looks for one by itself. `later`: the user said so, so no bar offers it, and its page still does.
     /// `signed`: that release is, else it can't be installed. `problem`: why the last try didn't work, and `cannot`: why
     /// this copy can't be replaced at all. `effects`: what the restart stops, once it is ready.
     pub struct UpdateView { state: UpdateState, checks: bool, later: bool, signed: bool ; version: Line, notes: Text, per_cent: u8, problem: Line, cannot: Line, effects: Text, checked: Wall }
 }
 union! {
-    "kind"
-    pub enum OfferCause {
-        Files(ChangedFiles) = "files",
-        Version(NewerVersion) = "version",
-        /// Deckhand's own part in it, with an update of Deckhand.
-        Integration(NothingMore) = "integration",
-        /// Which of Deckhand's extensions it has.
-        Extensions(NothingMore) = "extensions",
-        /// Which tools it has.
-        Tools(NothingMore) = "tools",
-    }
     "kind"
     /// How an account is, as it was last read.
     pub enum UsageState {
@@ -1000,13 +996,23 @@ mod tests {
         assert!(told(&Caller::UserHere {}));
         let _the_folder_has_that_type: fn(AccountRow) -> Option<OnlyHere<HostPath>> = |row| row.folder;
         let _so_have_the_flags: fn(HarnessChoice) -> Option<OnlyHere<Line>> = |row| row.flags;
-        let _and_the_list_to_watch: fn(StatusView) -> Option<OnlyHere<Vec<HostPath>>> = |view| view.watch;
+        // A file that is watched is no less private once it changed.
+        let status = |reader: &Caller| {
+            let mut status = StatusView::sample(&mut Source::new(vec![]));
+            let files = ChangedFiles { count: 1, names: OnlyHere::told_to(reader, vec![Line::new("~/secret/settings.json").unwrap()]) };
+            status.offers = vec![HarnessOffer { harness: HarnessId::sample(&mut Source::new(vec![])), offer: OfferKind::Files, later: false, files: Some(files), version: None }];
+            status.watch = OnlyHere::told_to(reader, vec![HostPath::new("/home/me/secret/settings.json").unwrap()]);
+            serde_json::to_string(&status).unwrap()
+        };
+        assert_eq!(status(&Caller::UserHere {}).matches("secret").count(), 2);
         let mut others = BTreeMap::new();
         for byte in 0..=255u8 {
             for next in 0..=9 {
                 let reader = Caller::sample(&mut Source::new(vec![byte, next, 0]));
                 if reader != (Caller::UserHere {}) {
                     assert!(!told(&reader), "{reader:?}");
+                    let status = status(&reader);
+                    assert!(!status.contains("secret") && status.contains(r#""files":{"count":1}"#), "{reader:?}: {status}");
                     others.insert(serde_json::to_value(&reader).unwrap()["kind"].to_string(), ());
                 }
             }

@@ -816,10 +816,11 @@ export type AgentMailCancel = { mail: MailId, };
 export type AgentMailDrop = { mail: MailId, };
 export type AgentMute = { agent: AgentRef, muted: boolean, };
 /**
- * `asked`: the user chose it already, and it comes when the agent is idle, if it isn't at it now. `by_hand`: Deckhand
- * can't do it, since this agent never told it of itself, so the user does. `runs`: the version of the harness it is.
+ * `restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of
+ * Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
+ * harness it is.
  */
-export type AgentNeed = { offer: OfferKind, asked: boolean, by_hand: boolean, runs?: Line, };
+export type AgentNeed = { offer: OfferKind, restart: boolean, state: NeedState, runs?: Line, };
 export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
@@ -844,11 +845,13 @@ export type AgentProfileRemove = { role: Line, scope: ProfileScope, hash?: Sha25
 export type AgentProfileSet = { role: Line, scope: ProfileScope, text?: Text, fields?: ProfileFields, reset?: boolean, hash?: Sha256, };
 export type AgentRef = `agt_${string}` | `tab_${string}` | "parent" | "atlas";
 /**
- * Reads its changed settings and extensions, once it is idle.
+ * Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is
+ * enough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a
+ * harness that can't.
  */
 export type AgentReload = { which: AgentSet, };
 /**
- * Puts one offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
+ * Puts an offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
  * of it is dropped, and the other offers stay.
  */
 export type AgentReloadLater = { harness: HarnessId, offer: OfferKind, };
@@ -925,7 +928,7 @@ export type AgentStatusReply = { agent: AgentRow, result?: Text, };
 export type AgentStop = { agent: AgentRef, };
 /**
  * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
- * (`HarnessOffer`) it is about.
+ * (`HarnessOffer`) are for it.
  */
 export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
 export type AgentUnwatch = { which: OrAll<OneAgent>, };
@@ -1192,10 +1195,9 @@ export type ChangedAgents = { harness: HarnessId, offer: OfferKind, };
  */
 export type ChangedFile = { path: string, state: GitState, };
 /**
- * `names`: files that it reads at its start, as a person writes them: `~/.pi/agent/settings.json`. `more`: how many there
- * are besides.
+ * `count`: how many. `names`: the first of them, as a person writes them: `~/.pi/agent/settings.json`.
  */
-export type ChangedFiles = { names: Array<Line>, more: number, };
+export type ChangedFiles = { count: number, names?: OnlyHere<Array<Line>>, };
 /**
  * Without `now` the file is gone.
  */
@@ -1558,7 +1560,7 @@ export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "t
  * `seq` goes up by one with every event of this run of the core, those that this client doesn't get included.
  */
 export type Event = { seq: Count, at: Wall, what: Happened, };
-export type EventName = "command" | "session.opened" | "session.closed" | "session.focused" | "tab.exited" | "tab.reported" | "agent.changed" | "turn.finished" | "prompt.submitted" | "service.changed" | "job.finished" | "notice.posted" | "plugin.action" | "plugin.exec_done" | "core.tick";
+export type EventName = "command" | "session.opened" | "session.closed" | "session.focused" | "tab.exited" | "tab.changed" | "agent.changed" | "turn.finished" | "prompt.submitted" | "service.changed" | "job.finished" | "notice.posted" | "plugin.action" | "plugin.exec_done" | "core.tick";
 /**
  * `since`: the last event the client has, to be sent those it missed.
  */
@@ -1724,21 +1726,22 @@ export type HandoffStatus = "opened" | "still_open" | "over_limit" | "failed";
 /**
  * Something that happened, for whoever listens. What is so now is in the views.
  */
-export type Happened = { "event": "command" } & CommandEvent | { "event": "session.opened" } & SessionOpened | { "event": "session.closed" } & SessionClosed | { "event": "session.focused" } & SessionFocused | { "event": "tab.exited" } & TabExited | { "event": "tab.reported" } & TabReported | { "event": "agent.changed" } & AgentChanged | { "event": "turn.finished" } & TurnFinished | { "event": "prompt.submitted" } & PromptSubmitted | { "event": "service.changed" } & ServiceChanged | { "event": "job.finished" } & JobFinished | { "event": "notice.posted" } & NoticePosted | { "event": "plugin.action" } & PluginActionEvent | { "event": "plugin.exec_done" } & PluginExecDone | { "event": "core.tick" } & Tick;
+export type Happened = { "event": "command" } & CommandEvent | { "event": "session.opened" } & SessionOpened | { "event": "session.closed" } & SessionClosed | { "event": "session.focused" } & SessionFocused | { "event": "tab.exited" } & TabExited | { "event": "tab.changed" } & TabChanged | { "event": "agent.changed" } & AgentChanged | { "event": "turn.finished" } & TurnFinished | { "event": "prompt.submitted" } & PromptSubmitted | { "event": "service.changed" } & ServiceChanged | { "event": "job.finished" } & JobFinished | { "event": "notice.posted" } & NoticePosted | { "event": "plugin.action" } & PluginActionEvent | { "event": "plugin.exec_done" } & PluginExecDone | { "event": "core.tick" } & Tick;
 /**
  * What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen
- * there: then the choice for everywhere holds, and without one the harness's own. (What a session would start with
- * now, the account that was used last included, `view.start` says.) `flag_count`: how many flags, and
- * `flags`: which, in one line as in a shell, to change them.
+ * there: then the choice for everywhere holds, and without one the harness's own. `last_account`: the one that was used
+ * there last, whichever was chosen. (What a session would start with now, `view.start` says.) `flag_count`: how many
+ * flags, and `flags`: which, in one line as in a shell, to change them.
  */
-export type HarnessChoice = { harness: HarnessId, project?: ProjectId, account?: AccountName, model?: Line, thinking?: Line, fallback?: Line, skips_permissions?: boolean, used_here?: boolean, flag_count?: number, flags?: OnlyHere<Line>, };
+export type HarnessChoice = { harness: HarnessId, project?: ProjectId, account?: AccountName, last_account?: AccountName, model?: Line, thinking?: Line, fallback?: Line, skips_permissions?: boolean, used_here?: boolean, flag_count?: number, flags?: OnlyHere<Line>, };
 export type HarnessId = "pi" | "claude" | "codex" | "antigravity" | "copilot" | (string & {});
 /**
- * Something of a harness changed since its agents started. There can be several of one harness, and it is there also
- * when none of its agents runs, since new ones have it. Which agents need it, each `AgentTab` says. `later`: the user put
- * it off (`agent.reload_later`), until the next change.
+ * Something of a harness changed since its agents started: at most one of each kind. It is there also when none of its
+ * agents runs, since new ones have it. Which agents need it, and whether they have to start again for it, each
+ * `AgentTab` says. `later`: the user put it off (`agent.reload_later`), until the next change. `files`: those
+ * that changed, and `version`: the newer one, each with the offer that is about it.
  */
-export type HarnessOffer = { harness: HarnessId, offer: OfferKind, cause: OfferCause, later: boolean, };
+export type HarnessOffer = { harness: HarnessId, offer: OfferKind, later: boolean, files?: ChangedFiles, version?: Line, };
 /**
  * `can`: what its adapter says it can do, by the operation's name. `instructions`: which it reads, in order.
  * `models`: the names of those it offers, if it can say so.
@@ -2023,15 +2026,12 @@ export type ManifestEvent = { event: Line, };
 export type ManifestLinkHandler = { id: Line, pattern: Line, action?: Line, pane?: Line, };
 export type ManifestPane = { id: Line, title: Line, kind: PaneKind, entry?: Line, argv?: Array<string>, folder?: Line, placement?: Line, };
 /**
- * How a tab is, and for a session or a project the strongest of what is inside. In order, strongest first.
+ * The dot of a tab, as it is drawn. One function in the core decides it. That of a session or a project is the strongest
+ * of its tabs', in this order. (For what needs the user first, `view.attention` has the order.)
  *
- * Whether the user has seen it is a fact of its own, `unseen`, beside each mark: an error stays one once it was looked
- * at, and a tab that does nothing can be marked as unread. **The dot** is drawn from both. Of a tab it is that of its
- * mark, but for one that is unseen and `done` or `quiet`: *finished, not seen yet*. Of a session or a project it is the
- * strongest dot of its tabs, and there *not seen yet* comes after `error` and before `question`. (For what needs the
- * user first, `view.attention` has the order.)
+ * `unseen` stays beside it, since an error or a question can be unseen, too.
  */
-export type Mark = "waiting" | "error" | "question" | "working" | "exited" | "done" | "quiet";
+export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "exited" | "quiet";
 export type MemoryForget = { note: NoteRef, };
 /**
  * `open`: what `memory.open` takes.
@@ -2101,6 +2101,10 @@ export type NativeRow = { kind: NativeKind, name: Line, harness: HarnessId, in_d
  * `drawer`: Atlas's.
  */
 export type NavigationView = { left_open: boolean, right_open: boolean, left_width: number, right_width: number, drawer_width: number, drawer_pinned: boolean, sidebar: SidebarView, folded: Array<SidebarSection>, sort: { [key in SidebarSection]?: SortBy }, focus?: Line, filter?: SidebarFilter, panels?: Array<Line>, collapsed_panels?: Array<Line>, expanded?: Array<FileArg>, page?: DetailPage, plugin?: PluginId, service?: ServiceId, };
+/**
+ * How far an agent is with something it needs.
+ */
+export type NeedState = "open" | "queued" | "doing" | "by_hand";
 export type NeedingYouReply = { session?: SessionId, tab?: TabId, };
 /**
  * The user has to agree first. A client that may ask them has the token, and sends `confirm.accept`
@@ -2113,7 +2117,6 @@ export type NeedsUser = { ask: AskId, };
  */
 export type NewProject = { "kind": "folder" } & FolderProject | { "kind": "dock" } & DockProject;
 export type NewShell = { size?: StartSize, };
-export type NewerVersion = { version: Line, };
 /**
  * `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
  * only with the same number.
@@ -2184,11 +2187,10 @@ export type NotifyBy = { bell: boolean, system: NotifyWhen, sound: NoticeSound, 
  * When a notice is one of the system's, too.
  */
 export type NotifyWhen = "never" | "background" | "always";
-export type OfferCause = { "kind": "files" } & ChangedFiles | { "kind": "version" } & NewerVersion | { "kind": "integration" } & NothingMore | { "kind": "extensions" } & NothingMore | { "kind": "tools" } & NothingMore;
 /**
- * What its agents are offered when something of a harness changed. Each is an offer of its own.
+ * What of a harness changed since its agents started. Each is an offer of its own, and this is its name.
  */
-export type OfferKind = "reload" | "restart" | "new_version";
+export type OfferKind = "files" | "version" | "integration" | "extensions" | "tools";
 /**
  * What is where the document's file should be.
  */
@@ -2595,9 +2597,9 @@ export type ProposalRejected = Record<symbol, never>;
 export type ProposalReply = { proposal: ProposalId, change?: ChangeId, rejection?: RejectionId, warning?: Line, };
 export type ProposalRestore = { rejection: RejectionId, };
 /**
- * `target`: what it changes, a file by its name, or the command that approving it runs.
+ * `target`: what it changes, a file by its name. `command`: what approving it runs, if that is a command.
  */
-export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope>, why?: Line, preview?: Text, target?: Line, sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
+export type ProposalRow = { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope>, why?: Line, preview?: Text, target?: Line, command?: (CommandName | (string & {})), sessions?: number, similar_to?: ProposalId, conflict?: Line, room?: Line, locked?: boolean, conversation?: ConversationId, agent?: AgentId, plugin?: PluginId, };
 export type ProposalsReply = { proposals: Array<ProposalRow>, };
 /**
  * The newest protocol a side speaks and the oldest it still understands.
@@ -3049,6 +3051,10 @@ export type SyntaxSplice = { base: Count, at: number, delete: number, };
  * has had it confirmed.
  */
 export type TabCall = { tab: TabId, by: Caller, command: Command, };
+/**
+ * `waits_for`: what the user has to do, if `to` is `waiting` or `question` and it is known.
+ */
+export type TabChanged = { tab: TabId, session: SessionId, from: Mark, to: Mark, agent?: AgentId, harness?: HarnessId, waits_for?: WaitsFor, };
 export type TabClose = { tab: TabId, comments?: CommentsFate, unsaved?: Array<DocDecision>, };
 export type TabExited = { tab: TabId, session: SessionId, outcome: Outcome, exit?: Exit, };
 export type TabFocus = { tab: TabId, };
@@ -3071,10 +3077,6 @@ export type TabReport = { state: ReportedState, by: Line, at: Wall, waits_for?: 
  * what is shown of that tab, and nothing else.
  */
 export type TabReportMessage = { what: TabNews, };
-/**
- * A program that said nothing yet, or nothing more, is `idle`. `waits_for`: if `to` is `waiting` and it said for what.
- */
-export type TabReported = { tab: TabId, session: SessionId, from: ReportedState, to: ReportedState, waits_for?: WaitsFor, };
 /**
  * `pinned`: one of Atlas's own, which can't be closed.
  */

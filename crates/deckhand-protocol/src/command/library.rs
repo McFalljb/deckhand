@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::agents::Applies;
+use super::{CommandName, agents::Applies};
 use crate::{
     activity::NonEmpty,
     caller::Caller,
@@ -11,6 +11,7 @@ use crate::{
     memory::{MemoryRef, NoteRef},
     number::Count,
     text::{FileArg, HarnessId, HostPath, Line, Sha256, Text, Wall},
+    version::OrNew,
     which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TemplatePlace, TheseHarnesses, TheseProjects, TheseTools, ToolPlace},
 };
 
@@ -383,8 +384,8 @@ wire! {
     pub struct UndoReply { undone: Vec<ChangeId>, skipped: Vec<Line> ; conflict: UndoConflict, suspended: GrantId }
     pub struct UndoConflict { target: Line, why: Line, before: Sha256, by_agent: Sha256, now: Sha256 }
     pub struct ProposalsReply { proposals: Vec<ProposalRow> }
-    /// `target`: what it changes, a file by its name, or the command that approving it runs.
-    pub struct ProposalRow { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope> ; why: Line, preview: Text, target: Line, sessions: u32, similar_to: ProposalId, conflict: Line, room: Line, locked: bool, conversation: ConversationId, agent: AgentId, plugin: PluginId }
+    /// `target`: what it changes, a file by its name. `command`: what approving it runs, if that is a command.
+    pub struct ProposalRow { proposal: ProposalId, kind: Line, summary: Line, at: Wall, scope: OrAll<ToolScope> ; why: Line, preview: Text, target: Line, command: OrNew<CommandName>, sessions: u32, similar_to: ProposalId, conflict: Line, room: Line, locked: bool, conversation: ConversationId, agent: AgentId, plugin: PluginId }
     pub struct ProposalReply { proposal: ProposalId ; change: ChangeId, rejection: RejectionId, warning: Line }
     pub struct RejectedReply { rejected: Vec<RejectedRow> }
     pub struct RejectedRow { rejection: RejectionId, target: Line, summary: Line, at: Wall ; reason: Line }

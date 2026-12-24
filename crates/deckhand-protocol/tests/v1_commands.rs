@@ -310,14 +310,17 @@ fn wrong(schema: &Schema, list: &str, parity: &Value, answers: &Value) -> (Vec<S
             for word in of("value") {
                 let (line, has) = (own.get(word).copied(), |one: &str| choice.as_ref().is_none_or(|choice| choice.contains(one)));
                 let is_place = |one: &str| one.contains(": ") || one.starts_with("view.");
-                let fits = match line {
-                    None => has(word).then_some(word),
-                    Some(gone) if gone.starts_with("gone: ") => (holds(gone, &Fields::new(), false) && !(choice.is_some() && has(word))).then_some(gone),
-                    Some(line) => line.split(", ").find(|one| !is_place(one) && has(one)).or_else(|| line.split(", ").find(|one| is_place(one) && holds(one, &Fields::new(), false))),
+                let fits: Vec<_> = match line {
+                    None => Some(word).filter(|word| has(word)).into_iter().collect(),
+                    Some(gone) if gone.starts_with("gone: ") => Some(gone).filter(|gone| holds(gone, &Fields::new(), false) && !(choice.is_some() && has(word))).into_iter().collect(),
+                    Some(line) => {
+                        let words: Vec<_> = line.split(", ").filter(|one| !is_place(one) && has(one)).collect();
+                        if words.is_empty() { line.split(", ").find(|one| is_place(one) && holds(one, &Fields::new(), false)).into_iter().collect() } else { words }
+                    }
                 };
-                match fits {
-                    Some(one) => drop(fitted.insert((word, one))),
-                    None => wrong.push(format!("{name}: {word} in {field}: {}, of {:?}", line.map_or("no answer".into(), |line| format!("{line:?}")), choice.iter().flatten().collect::<Vec<_>>())),
+                match fits[..] {
+                    [_, ..] => fitted.extend(fits.iter().map(|one| (word, *one))),
+                    [] => wrong.push(format!("{name}: {word} in {field}: {}, of {:?}", line.map_or("no answer".into(), |line| format!("{line:?}")), choice.iter().flatten().collect::<Vec<_>>())),
                 }
             }
         }
@@ -347,7 +350,7 @@ fn everything_of_v1s_commands_has_an_answer() {
 fn a_wrong_answer_is_found() {
     let schema = schema();
     let (list, plan) = (
-        "one\n  arg tab_id!\n  arg old\n  field rows.at\n  field state\n  refusal busy\n*\n  refusal lost\nvalues:how\n  value idle\n  value done\n  at one state\n",
+        "one\n  arg tab_id!\n  arg old\n  field rows.at\n  field state\n  refusal busy\n*\n  refusal lost\nvalues:how\n  value idle\n  value working\n  at one state\n",
         r#"row = [{ id = "command:one", status = "kept", v2 = "tab.close" }]"#,
     );
     let answers = r#"
@@ -383,16 +386,20 @@ fn a_wrong_answer_is_found() {
         (("[why]", "[two]\nargs.a = \"tab\"\n[why]"), "two has an answer, and isn't in list.txt"),
         (("long = ", "short = \"another\"\nlong = "), "why.short is used nowhere"),
         (("[\"pane\", \"tab\"]", "[\"pane\"]"), "one: arg tab_id: no answer"),
-        (("value done", "value ended"), "values:how: ended in one state: no answer, of [\"done\", "),
+        (("value working", "value ended"), "values:how: ended in one state: no answer, of "),
         (("\"quiet\"", "\"quite\""), "values:how: idle in one state: \"quite\", of "),
         (("\"quiet\"", "\"quiet, view.tabs: unseen\""), "values:how: idle is \"view.tabs: unseen\" in no field"),
         (("\"quiet\"", "\"view.tabs: seen\""), "values:how: idle in one state: \"view.tabs: seen\", of "),
-        (("value.idle", "value.done = \"gone: long\"\nvalue.idle"), "values:how: done in one state: \"gone: long\", of "),
-        (("value.idle", "value.odd = \"done\"\nvalue.idle"), "values:how: odd is \"done\" in no field"),
+        (("value.idle", "value.working = \"gone: long\"\nvalue.idle"), "values:how: working in one state: \"gone: long\", of "),
+        (("\"quiet\"", "\"quiet, unseen, seen\""), "values:how: idle is \"seen\" in no field"),
+        (("value.idle", "value.odd = \"working\"\nvalue.idle"), "values:how: odd is \"working\" in no field"),
         (("at one state", "at one status"), "values:how: one status isn't in list.txt"),
     ] {
         let changed = |text: &str| text.replace(from, to);
-        assert!(found(&changed(list), &changed(plan), &changed(answers)).iter().any(|why| why.starts_with(expected)), "{expected}: {:?}", found(&changed(list), &changed(plan), &changed(answers)));
+        let found = found(&changed(list), &changed(plan), &changed(answers));
+        // (which words there are is up to the schema)
+        let is_it = |why: &String| if expected.ends_with(", of ") { why.starts_with(expected) } else { why == expected };
+        assert!(found.iter().any(is_it), "{expected}: {found:?}");
     }
 }
 

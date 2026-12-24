@@ -36,9 +36,11 @@ args! {
     pub struct AgentStop { agent: AgentRef }
     /// `pick_model`: its model chooser opens once it is up. `losing_work`: it was seen to be at work.
     pub struct AgentRestart { which: AgentSet ; pick_model: bool, losing_work: bool }
-    /// Reads its changed settings and extensions, once it is idle.
+    /// Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is
+    /// enough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a
+    /// harness that can't.
     pub struct AgentReload { which: AgentSet }
-    /// Puts one offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
+    /// Puts an offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
     /// of it is dropped, and the other offers stay.
     pub struct AgentReloadLater { harness: HarnessId, offer: OfferKind }
     pub struct AgentDismissBanner { agent: AgentRef }
@@ -49,14 +51,18 @@ args! {
     pub struct AllAgents { harness: HarnessId }
 }
 choice! {
-    /// What its agents are offered when something of a harness changed. Each is an offer of its own.
+    /// What of a harness changed since its agents started. Each is an offer of its own, and this is its name.
     pub enum OfferKind {
-        /// `agent.reload` is enough.
-        Reload,
-        /// Only `agent.restart` helps.
-        Restart,
-        /// There is a newer version than the one they run: `agent.restart`, too.
-        NewVersion,
+        /// Files that it reads at its start.
+        Files,
+        /// There is a newer one than they run.
+        Version,
+        /// Deckhand's own part in it, with an update of Deckhand.
+        Integration,
+        /// Which of Deckhand's extensions it has.
+        Extensions,
+        /// Which tools it has.
+        Tools,
     }
 }
 union! {

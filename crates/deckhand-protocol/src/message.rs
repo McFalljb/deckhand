@@ -36,7 +36,7 @@ use crate::{
     settings::NoticeSound,
     text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
     version::OrNew,
-    view::{AppState, BrowserTab, ReportedState, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
+    view::{AppState, BrowserTab, Mark, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
 };
 
 // ---- asking the core
@@ -217,9 +217,9 @@ events! {
     SessionFocused(SessionFocused) = "session.focused";
     /// A tab's program ended.
     TabExited(TabExited) = "tab.exited";
-    /// The program in a tab without an agent says that it is at something else (`TabReport`). Of an agent `agent.changed`
-    /// says it.
-    TabReported(TabReported) = "tab.reported";
+    /// The dot of a tab moved (`TabRow.mark`), with an agent or without. Whoever wants to know how a tab is needs no other.
+    TabChanged(TabChanged) = "tab.changed";
+    /// An agent is at something else, also one without a tab.
     AgentChanged(AgentChanged) = "agent.changed";
     TurnFinished(TurnFinished) = "turn.finished";
     /// The user, or somebody for them, gave an agent something to do.
@@ -243,8 +243,8 @@ wire! {
     pub struct SessionClosed { session: SessionId, by: Caller, emptied: bool ; project: ProjectId, harness: HarnessId, conversation: ConversationId }
     pub struct SessionFocused { session: SessionId, title: Line }
     pub struct TabExited { tab: TabId, session: SessionId, outcome: Outcome ; exit: Exit }
-    /// A program that said nothing yet, or nothing more, is `idle`. `waits_for`: if `to` is `waiting` and it said for what.
-    pub struct TabReported { tab: TabId, session: SessionId, from: ReportedState, to: ReportedState ; waits_for: WaitsFor }
+    /// `waits_for`: what the user has to do, if `to` is `waiting` or `question` and it is known.
+    pub struct TabChanged { tab: TabId, session: SessionId, from: Mark, to: Mark ; agent: AgentId, harness: HarnessId, waits_for: WaitsFor }
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
     pub struct TurnFinished { agent: AgentId, harness: HarnessId, how: TurnEnd ; tab: TabId, session: SessionId, message: Line }
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }

@@ -12,7 +12,7 @@ use crate::{
         desk::{AnsweredRequest, ConversationInfoReply, RequestOutcomeReply},
         each_command,
         files::{DocChange, DocEdit, DocImage},
-        library::{InstructionRow, SqlReply, TemplateReply, ToolsReply},
+        library::{InstructionRow, ProposalsReply, SqlReply, TemplateReply, ToolsReply},
         pages::AppCall,
     },
     error::ErrorCode,
@@ -24,7 +24,7 @@ use crate::{
     message::{ClientMessage, CoreMessage, Event, Final, FromCore, WithReply, read_client, read_core, write},
     number::Count,
     sample::{Sample, Source},
-    view::{AtlasView, AttentionView, JobsView, ProjectRow, SessionRow, SettingsView, StatusView, TabRow, ToolsView, UsageView},
+    view::{AtlasView, AttentionView, HarnessChoice, JobsView, Mark, ProjectRow, SessionRow, SettingsView, StatusView, TabRow, ToolsView, UsageView},
 };
 
 const THERE: MachineId = MachineId([0x3f, 0x9a, 0x0c, 0x11, 0xd2, 0xe4, 0xb5, 0xa6]);
@@ -419,7 +419,7 @@ fn nothing_left_out_means_all_of_it() {
         bar(all.clone()),
         bar(session.clone()),
         json!({ "type": "plugin.bar_remove", "bar": "b", "on": session }),
-        json!({ "type": "agent.restart", "which": { "kind": "changed", "harness": "claude", "offer": "new_version" } }),
+        json!({ "type": "agent.restart", "which": { "kind": "changed", "harness": "claude", "offer": "version" } }),
         json!({ "type": "library.template_apply", "template": "tpl_1", "place": { "project": "prj_2" }, "pinned": false }),
         create(json!({ "fields": { "harnesses": all } })),
         create(json!({ "template": "reviewer", "fields": { "harnesses": { "harnesses": ["pi"] } } })),
@@ -578,86 +578,105 @@ fn a_session_says_that_it_is_missing() {
     }
 }
 
-/// An error that the user looked at is still one, and what is unread can be anything.
+/// v1's `status_rank` (`agent_status.odin:792`), strongest first: of a session's tabs and a project's sessions, that one is
+/// drawn. An error that the user looked at is still one, and an error or a question can be unseen, so each row says both.
 #[test]
-fn whether_it_was_seen_is_told_beside_how_it_is() {
-    for mark in ["waiting", "error", "question", "working", "exited", "done", "quiet"] {
-        for unseen in [true, false] {
-            let row = |more: Value| {
-                let mut row = json!({ "mark": mark, "unseen": unseen });
-                row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-                row
-            };
-            let tab = row(json!({ "tab": "tab_1", "session": "ses_1", "title": "zsh", "placement": "host", "preview": false, "pinned": false, "shows": { "kind": "shell", "state": "running" } }));
-            let session = row(json!({ "session": "ses_1", "title": "One", "placement": "host", "missing": false, "hidden": false, "tabs": ["tab_1"], "created": 1, "unsent_comments": 0 }));
-            let project = row(json!({ "project": "prj_1", "name": "app", "folder": "/example/app", "repository": true, "missing": false, "temporary": false, "hidden": false }));
-            let first = row(json!({ "title": "One", "at": 5, "session": "ses_1", "tab": "tab_1" }));
-            assert_eq!(comes_back_as::<TabRow>(&tab), Ok(()));
-            assert_eq!(comes_back_as::<SessionRow>(&session), Ok(()));
-            assert_eq!(comes_back_as::<ProjectRow>(&project), Ok(()));
-            assert_eq!(comes_back_as::<AttentionView>(&json!({ "rows": [first], "proposals": 0, "mail": 0 })), Ok(()));
-        }
+fn the_mark_is_the_dot_that_v1_draws() {
+    let ranked = ["waiting", "error", "unseen", "question", "working", "exited", "quiet"];
+    assert_eq!(serde_json::to_value(Mark::ALL).unwrap(), json!(ranked));
+    assert!(Mark::ALL.is_sorted(), "the strongest is the least");
+    for (mark, unseen) in ranked.iter().flat_map(|mark| [(mark, true), (mark, false)]) {
+        let row = |more: Value| {
+            let mut row = json!({ "mark": mark, "unseen": unseen });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            row
+        };
+        let tab = row(json!({ "tab": "tab_1", "session": "ses_1", "title": "zsh", "placement": "host", "preview": false, "pinned": false, "shows": { "kind": "shell", "state": "running" } }));
+        let session = row(json!({ "session": "ses_1", "title": "One", "placement": "host", "missing": false, "hidden": false, "tabs": ["tab_1"], "created": 1, "unsent_comments": 0 }));
+        let project = row(json!({ "project": "prj_1", "name": "app", "folder": "/example/app", "repository": true, "missing": false, "temporary": false, "hidden": false }));
+        let first = row(json!({ "title": "One", "at": 5, "session": "ses_1", "tab": "tab_1" }));
+        assert_eq!(comes_back_as::<TabRow>(&tab), Ok(()));
+        assert_eq!(comes_back_as::<SessionRow>(&session), Ok(()));
+        assert_eq!(comes_back_as::<ProjectRow>(&project), Ok(()));
+        assert_eq!(comes_back_as::<AttentionView>(&json!({ "rows": [first], "proposals": 0, "mail": 0 })), Ok(()));
     }
 }
 
-/// v1's plugin `examples/mods/blocked-permission-bell`, with the events there are now. It rings once for a tab that has
-/// waited for the user for five minutes, and stops when it goes on. How it maps:
-///
-/// - `tab.status_changed` is two events: `tab.reported` for a tab without an agent, `agent.changed` for an agent. `to` is
-///   `to`, and `to.state`. What v1 called `waiting` is `waiting` there and `needs_user` here.
-/// - v1 also said `waiting` of an agent that ended its turn with a question. That is `turn.finished` with `how`: `question`,
-///   and the next `agent.changed` says that it goes on.
-/// - `reason` is `waits_for`. An agent's comes with `needs_user`; until then the plugin says `permission`, as it does in v1
-///   when it isn't told.
-/// - `ts_unix` is `at` of each event, `core.tick` as well, which comes every 30 seconds again. `tab.exited` is the same.
+/// v1's plugin `examples/mods/blocked-permission-bell`, line by line, with the events there are now. It rings once for a tab
+/// that has waited for the user for five minutes. `tab.status_changed` is `tab.changed`, its `reason` is `waits_for`, and
+/// `ts_unix` is `at`. An event looks only at its own tab, and `core.tick`, which comes every 30 seconds, at all.
 #[test]
 fn a_plugin_rings_for_whoever_waits() {
     const PATIENCE: u64 = 300_000;
-    let rings = |events: &[(u64, Value)]| {
+    let rings = |events: &[(u64, &Value)]| {
         let mut blocked = std::collections::BTreeMap::<String, (u64, String, bool)>::new();
         let mut rung = vec![];
-        for (n, (at, what)) in events.iter().enumerate() {
-            let event = json!({ "seq": n + 1, "at": at, "what": what });
-            assert_eq!(comes_back_as::<Event>(&event), Ok(()));
-            let what = &event["what"];
-            let tab = what["tab"].as_str().unwrap_or_default().to_owned();
-            let waits = match what["event"].as_str().unwrap() {
-                "tab.reported" => Some(what["to"] == "waiting"),
-                "agent.changed" => Some(what["to"]["state"] == "needs_user"),
-                "turn.finished" => (what["how"] == "question").then_some(true),
-                "tab.exited" => Some(false),
-                _ => None,
-            };
-            match waits {
-                Some(true) => {
-                    let one = blocked.entry(tab).or_insert((*at, "permission".into(), false));
-                    one.1 = what["waits_for"].as_str().map_or(one.1.clone(), str::to_owned);
-                }
-                Some(false) => drop(blocked.remove(&tab)),
-                None => {}
-            }
-            for (tab, (since, reason, done)) in blocked.iter_mut().filter(|(_, (since, _, done))| !done && at - since >= PATIENCE) {
+        let mut ring = |tab: &str, (since, reason, done): &mut (u64, String, bool), now: u64| {
+            if !*done && now - *since >= PATIENCE {
                 *done = true;
-                rung.push(format!("{tab} {reason} {}", (at - *since) / 60_000));
+                rung.push(format!("{tab} {} {}", if reason.is_empty() { "permission" } else { reason }, (now - *since) / 60_000));
+            }
+        };
+        for (n, (at, what)) in events.iter().enumerate() {
+            assert_eq!(comes_back_as::<Event>(&json!({ "seq": n + 1, "at": at, "what": what })), Ok(()));
+            let tab = what["tab"].as_str().unwrap_or_default().to_owned();
+            match what["event"].as_str().unwrap() {
+                "tab.changed" if ["waiting", "question"].contains(&what["to"].as_str().unwrap()) => {
+                    let one = blocked.entry(tab.clone()).or_insert((*at, String::new(), false));
+                    if let Some(reason) = what["waits_for"].as_str() {
+                        one.1 = reason.into();
+                    }
+                    ring(&tab, one, *at);
+                }
+                "tab.changed" | "tab.exited" => drop(blocked.remove(&tab)),
+                "core.tick" => blocked.iter_mut().for_each(|(tab, one)| ring(tab, one, *at)),
+                _ => {}
             }
         }
         rung
     };
-    let tick = || json!({ "event": "core.tick" });
-    let shell = |from: &str, to: &str| json!({ "event": "tab.reported", "tab": "tab_1", "session": "ses_1", "from": from, "to": to });
-    let mut sign_in = shell("working", "waiting");
+    let tick = json!({ "event": "core.tick" });
+    let shell = |tab: &str, from: &str, to: &str| json!({ "event": "tab.changed", "tab": tab, "session": "ses_1", "from": from, "to": to });
+    let mut sign_in = shell("tab_1", "working", "waiting");
     sign_in["waits_for"] = json!("sign_in");
-    assert_eq!(rings(&[(0, sign_in.clone()), (299_999, tick()), (330_000, tick()), (360_000, tick())]), ["tab_1 sign_in 5"]);
-    for goes_on in [shell("waiting", "working"), shell("waiting", "idle"), json!({ "event": "tab.exited", "tab": "tab_1", "session": "ses_1", "outcome": { "result": "lost" } })] {
-        assert_eq!(rings(&[(0, sign_in.clone()), (30_000, goes_on), (400_000, tick())]), [""; 0]);
+    assert_eq!(rings(&[(0, &sign_in), (299_999, &tick), (330_000, &tick), (360_000, &tick)]), ["tab_1 sign_in 5"]);
+    let exited = json!({ "event": "tab.exited", "tab": "tab_1", "session": "ses_1", "outcome": { "result": "lost" } });
+    for goes_on in [&shell("tab_1", "waiting", "working"), &shell("tab_1", "waiting", "quiet"), &shell("tab_1", "waiting", "unseen"), &exited] {
+        assert_eq!(rings(&[(0, &sign_in), (30_000, goes_on), (400_000, &tick)]), [""; 0]);
     }
-    let agent = |from: Value, to: Value| json!({ "event": "agent.changed", "agent": "agt_1", "harness": "pi", "from": from, "to": to, "tab": "tab_2", "session": "ses_1" });
-    let (working, idle, asks) = (json!({ "state": "working" }), json!({ "state": "idle" }), json!({ "state": "needs_user", "ask": "ask_1" }));
-    assert_eq!(rings(&[(0, agent(working.clone(), asks.clone())), (300_000, tick())]), ["tab_2 permission 5"]);
-    let question = json!({ "event": "turn.finished", "agent": "agt_1", "harness": "pi", "how": "question", "tab": "tab_2" });
-    let ended = [(0, agent(working.clone(), idle.clone())), (1, question)];
-    assert_eq!(rings(&[&ended[..], &[(400_000, tick())]].concat()), ["tab_2 permission 6"]);
-    assert_eq!(rings(&[&ended[..], &[(2, agent(idle, working)), (400_000, tick())]].concat()), [""; 0]);
+
+    // An agent that ends its turn with a question waits, whatever goes on behind it and whatever is told first.
+    let of_agent = |mut event: Value| {
+        event.as_object_mut().unwrap().extend(json!({ "agent": "agt_1", "harness": "pi" }).as_object().unwrap().clone());
+        event
+    };
+    let mut asks = of_agent(shell("tab_2", "working", "question"));
+    asks["waits_for"] = json!("question");
+    let ended = of_agent(json!({ "event": "turn.finished", "how": "question", "tab": "tab_2" }));
+    for state in ["idle", "waiting_on_background"] {
+        let mut to = json!({ "state": state });
+        if state != "idle" {
+            to["what"] = json!(["task_1"]);
+        }
+        let agent = of_agent(json!({ "event": "agent.changed", "from": { "state": "working" }, "to": to, "tab": "tab_2" }));
+        for order in [[&ended, &agent, &asks], [&agent, &ended, &asks], [&asks, &ended, &agent], [&ended, &asks, &agent]] {
+            let told = order.map(|event| (0, event));
+            assert_eq!(rings(&[&told[..], &[(300_000, &tick)]].concat()), ["tab_2 question 5"], "{order:?}");
+        }
+    }
+    // One wait, from a permission to a question.
+    let mut goes_over = asks.clone();
+    goes_over["from"] = json!("waiting");
+    let allow = of_agent(shell("tab_2", "working", "waiting"));
+    assert_eq!(rings(&[(0, &allow), (200_000, &goes_over), (300_000, &tick), (600_000, &tick)]), ["tab_2 question 5"]);
+    assert_eq!(rings(&[(0, &allow), (300_000, &tick)]), ["tab_2 permission 5"]);
+    // Two at once: the first goes on before the next tick, and what the second does isn't about it.
+    let first = [(0, &sign_in), (310_000, &asks)];
+    assert_eq!(rings(&[&first[..], &[(320_000, &shell("tab_1", "waiting", "working")), (330_000, &tick), (610_000, &tick)]].concat()), ["tab_2 question 5"]);
+    assert_eq!(rings(&[&first[..], &[(330_000, &tick), (610_000, &tick)]].concat()), ["tab_1 sign_in 5", "tab_2 question 5"]);
+    // An agent without a tab has none that could wait.
+    let nowhere = json!({ "event": "agent.changed", "agent": "agt_1", "harness": "pi", "from": { "state": "working" }, "to": { "state": "needs_user", "ask": "ask_1" } });
+    assert_eq!(rings(&[(0, &nowhere), (300_000, &tick)]), [""; 0]);
 }
 
 /// In v1 the user has one rule for closing pi's tabs and another for those of all other agents.
@@ -671,25 +690,32 @@ fn a_harness_can_have_a_closing_rule_of_its_own() {
     assert!(set(json!({ "kind": "shell", "rule": "always", "harness": "pi" })).unwrap_err().contains("only the tab of an agent"));
 }
 
-/// Settings that changed and a newer version are two offers of one harness, and each can be put off by itself. One is there
-/// also when no agent runs. Which agents need it is up to each of them.
+/// An offer is known by what changed: it can be put off or taken up by itself, and is there also when no agent runs. What it
+/// takes is up to each agent: after an update of Deckhand one of pi's tabs has to read its part again, and another to start
+/// again.
 #[test]
 fn every_change_of_a_harness_is_an_offer_of_its_own() {
-    let offer = |harness: &str, offer: &str, cause: Value, later: bool| json!({ "harness": harness, "offer": offer, "cause": cause, "later": later });
-    let offers = [
-        offer("pi", "reload", json!({ "kind": "files", "names": ["~/.pi/agent/settings.json"], "more": 2 }), false),
-        offer("pi", "restart", json!({ "kind": "extensions" }), false),
-        offer("pi", "new_version", json!({ "kind": "version", "version": "0.80.1" }), true),
-        offer("codex", "restart", json!({ "kind": "files", "names": ["~/.codex/config.toml"], "more": 0 }), false),
-    ];
+    let kinds = ["files", "version", "integration", "extensions", "tools"];
+    let mut offers: Vec<_> = kinds.iter().map(|offer| json!({ "harness": "pi", "offer": offer, "later": *offer == "tools" })).collect();
+    offers[0]["files"] = json!({ "count": 3, "names": ["~/.pi/agent/settings.json"] });
+    offers[1]["version"] = json!("0.80.1");
+    offers.push(json!({ "harness": "codex", "offer": "files", "later": false, "files": { "count": 1 } }));
     let update = json!({ "state": "up_to_date", "checks": true, "later": false, "signed": true });
     assert_eq!(comes_back_as::<StatusView>(&json!({ "version": "2.0.0", "holder": "connected", "update": update, "offers": offers })), Ok(()));
-    let needs = json!([{ "offer": "reload", "asked": true, "by_hand": false }, { "offer": "new_version", "asked": false, "by_hand": true, "runs": "0.79.0" }]);
-    let tab = json!({ "tab": "tab_1", "session": "ses_1", "title": "pi", "mark": "working", "unseen": false, "placement": "host", "preview": false, "pinned": false, "shows": { "kind": "agent", "agent": "agt_1", "needs": needs, "banner": { "kind": "quota", "text": "Its limit is reached.", "until": 9 } } });
-    assert_eq!(comes_back_as::<TabRow>(&tab), Ok(()));
-    for command in [json!({ "type": "agent.reload_later", "harness": "pi" }), json!({ "type": "agent.restart", "which": { "kind": "changed", "harness": "pi" } })] {
+
+    let tab = |needs: Value| json!({ "tab": "tab_1", "session": "ses_1", "title": "pi", "mark": "working", "unseen": false, "placement": "host", "preview": false, "pinned": false, "shows": { "kind": "agent", "agent": "agt_1", "needs": needs, "banner": { "kind": "quota", "text": "Its limit is reached.", "until": 9 } } });
+    for (offer, restart) in kinds.iter().flat_map(|offer| [(offer, true), (offer, false)]) {
+        for state in ["open", "queued", "doing", "by_hand"] {
+            assert_eq!(comes_back_as::<TabRow>(&tab(json!([{ "offer": offer, "restart": restart, "state": state }]))), Ok(()));
+        }
+    }
+    let both = json!([{ "offer": "files", "restart": false, "state": "queued" }, { "offer": "version", "restart": true, "state": "open", "runs": "0.79.0" }]);
+    assert_eq!(comes_back_as::<TabRow>(&tab(both)), Ok(()));
+
+    let changed = |command: &str| json!({ "type": command, "which": { "kind": "changed", "harness": "pi" } });
+    for command in [json!({ "type": "agent.reload_later", "harness": "pi" }), changed("agent.restart"), changed("agent.reload")] {
         assert!(taken(command.clone()).is_err(), "{command} doesn't say which");
-        for offer in ["reload", "restart", "new_version"] {
+        for offer in kinds {
             let mut said = command.clone();
             let place = if said["which"].is_null() { &mut said } else { &mut said["which"] };
             place["offer"] = json!(offer);
@@ -707,6 +733,15 @@ fn one_problem_doesnt_hide_another() {
     assert_eq!(comes_back_as::<StatusView>(&json!({ "version": "2.0.0", "holder": "connected", "update": update, "offers": [] })), Ok(()));
     for (truncated, chats_left_out) in [(true, false), (false, true), (true, true)] {
         assert_eq!(comes_back_as::<SqlReply>(&json!({ "columns": ["n"], "rows": [[3.0]], "truncated": truncated, "chats_left_out": chats_left_out })), Ok(()));
+    }
+    // what it changes, and what runs with a yes
+    let proposal = json!({ "proposal": "prop_1", "kind": "customization", "summary": "Only for pi", "at": 5, "scope": { "all": true }, "target": "skills/review/SKILL.md", "command": "skill.scope" });
+    assert_eq!(comes_back_as::<ProposalsReply>(&json!({ "proposals": [proposal] })), Ok(()));
+    // the account that was chosen, and the one that was used last
+    for choice in [json!({ "account": "work", "last_account": "private" }), json!({ "last_account": "private" }), json!({ "account": "work" })] {
+        let mut row = json!({ "harness": "claude", "project": "prj_1" });
+        row.as_object_mut().unwrap().extend(choice.as_object().unwrap().clone());
+        assert_eq!(comes_back_as::<HarnessChoice>(&row), Ok(()));
     }
     let info = json!({ "conversation": "conv_claude:1", "harness": "claude", "title": "One", "folder": "/example/app", "text": "", "changed": 5, "used": 9 });
     assert_eq!(comes_back_as::<ConversationInfoReply>(&info), Ok(()));

@@ -1102,16 +1102,13 @@
       "type": "object"
     },
     "AgentNeed": {
-      "description": "`asked`: the user chose it already, and it comes when the agent is idle, if it isn't at it now. `by_hand`: Deckhand\ncan't do it, since this agent never told it of itself, so the user does. `runs`: the version of the harness it is.",
+      "description": "`restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of\nDeckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the\nharness it is.",
       "properties": {
-        "asked": {
-          "type": "boolean"
-        },
-        "by_hand": {
-          "type": "boolean"
-        },
         "offer": {
           "$ref": "#/$defs/OfferKind"
+        },
+        "restart": {
+          "type": "boolean"
         },
         "runs": {
           "anyOf": [
@@ -1122,12 +1119,15 @@
               "type": "null"
             }
           ]
+        },
+        "state": {
+          "$ref": "#/$defs/NeedState"
         }
       },
       "required": [
         "offer",
-        "asked",
-        "by_hand"
+        "restart",
+        "state"
       ],
       "type": "object"
     },
@@ -1537,7 +1537,7 @@
     },
     "AgentReload": {
       "additionalProperties": false,
-      "description": "Reads its changed settings and extensions, once it is idle.",
+      "description": "Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is\nenough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a\nharness that can't.",
       "properties": {
         "which": {
           "$ref": "#/$defs/AgentSet"
@@ -1550,7 +1550,7 @@
     },
     "AgentReloadLater": {
       "additionalProperties": false,
-      "description": "Puts one offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because\nof it is dropped, and the other offers stay.",
+      "description": "Puts an offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because\nof it is dropped, and the other offers stay.",
       "properties": {
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -2589,7 +2589,7 @@
       "type": "object"
     },
     "AgentTab": {
-      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers\n(`HarnessOffer`) it is about.",
+      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it.",
       "properties": {
         "action_items": {
           "items": {
@@ -5766,23 +5766,26 @@
       "type": "object"
     },
     "ChangedFiles": {
-      "description": "`names`: files that it reads at its start, as a person writes them: `~/.pi/agent/settings.json`. `more`: how many there\nare besides.",
+      "description": "`count`: how many. `names`: the first of them, as a person writes them: `~/.pi/agent/settings.json`.",
       "properties": {
-        "more": {
+        "count": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "names": {
-          "items": {
-            "$ref": "#/$defs/Line"
-          },
-          "type": "array"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_Array_of_Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "names",
-        "more"
+        "count"
       ],
       "type": "object"
     },
@@ -22232,7 +22235,6 @@
             "session.opened",
             "session.closed",
             "session.focused",
-            "agent.changed",
             "turn.finished",
             "service.changed",
             "job.finished",
@@ -22251,8 +22253,13 @@
           "type": "string"
         },
         {
-          "const": "tab.reported",
-          "description": "The program in a tab without an agent says that it is at something else (`TabReport`). Of an agent `agent.changed`\nsays it.",
+          "const": "tab.changed",
+          "description": "The dot of a tab moved (`TabRow.mark`), with an agent or without. Whoever wants to know how a tab is needs no other.",
+          "type": "string"
+        },
+        {
+          "const": "agent.changed",
+          "description": "An agent is at something else, also one without a tab.",
           "type": "string"
         },
         {
@@ -24667,11 +24674,11 @@
           "type": "object"
         },
         {
-          "$ref": "#/$defs/TabReported",
-          "description": "The program in a tab without an agent says that it is at something else (`TabReport`). Of an agent `agent.changed`\nsays it.",
+          "$ref": "#/$defs/TabChanged",
+          "description": "The dot of a tab moved (`TabRow.mark`), with an agent or without. Whoever wants to know how a tab is needs no other.",
           "properties": {
             "event": {
-              "const": "tab.reported",
+              "const": "tab.changed",
               "type": "string"
             }
           },
@@ -24682,6 +24689,7 @@
         },
         {
           "$ref": "#/$defs/AgentChanged",
+          "description": "An agent is at something else, also one without a tab.",
           "properties": {
             "event": {
               "const": "agent.changed",
@@ -24804,7 +24812,7 @@
       ]
     },
     "HarnessChoice": {
-      "description": "What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen\nthere: then the choice for everywhere holds, and without one the harness's own. (What a session would start with\nnow, the account that was used last included, `view.start` says.) `flag_count`: how many flags, and\n`flags`: which, in one line as in a shell, to change them.",
+      "description": "What `agent.configure` chose for a harness: in `project`, or without one everywhere. What is left out wasn't chosen\nthere: then the choice for everywhere holds, and without one the harness's own. `last_account`: the one that was used\nthere last, whichever was chosen. (What a session would start with now, `view.start` says.) `flag_count`: how many\nflags, and `flags`: which, in one line as in a shell, to change them.",
       "properties": {
         "account": {
           "anyOf": [
@@ -24846,6 +24854,16 @@
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
+        },
+        "last_account": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountName"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "model": {
           "anyOf": [
@@ -24900,10 +24918,17 @@
       "type": "string"
     },
     "HarnessOffer": {
-      "description": "Something of a harness changed since its agents started. There can be several of one harness, and it is there also\nwhen none of its agents runs, since new ones have it. Which agents need it, each `AgentTab` says. `later`: the user put\nit off (`agent.reload_later`), until the next change.",
+      "description": "Something of a harness changed since its agents started: at most one of each kind. It is there also when none of its\nagents runs, since new ones have it. Which agents need it, and whether they have to start again for it, each\n`AgentTab` says. `later`: the user put it off (`agent.reload_later`), until the next change. `files`: those\nthat changed, and `version`: the newer one, each with the offer that is about it.",
       "properties": {
-        "cause": {
-          "$ref": "#/$defs/OfferCause"
+        "files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangedFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "harness": {
           "$ref": "#/$defs/HarnessId"
@@ -24913,12 +24938,21 @@
         },
         "offer": {
           "$ref": "#/$defs/OfferKind"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "harness",
         "offer",
-        "cause",
         "later"
       ],
       "type": "object"
@@ -28366,13 +28400,12 @@
       "type": "object"
     },
     "Mark": {
-      "description": "How a tab is, and for a session or a project the strongest of what is inside. In order, strongest first.\n\nWhether the user has seen it is a fact of its own, `unseen`, beside each mark: an error stays one once it was looked\nat, and a tab that does nothing can be marked as unread. **The dot** is drawn from both. Of a tab it is that of its\nmark, but for one that is unseen and `done` or `quiet`: *finished, not seen yet*. Of a session or a project it is the\nstrongest dot of its tabs, and there *not seen yet* comes after `error` and before `question`. (For what needs the\nuser first, `view.attention` has the order.)",
+      "description": "The dot of a tab, as it is drawn. One function in the core decides it. That of a session or a project is the strongest\nof its tabs', in this order. (For what needs the user first, `view.attention` has the order.)\n\n`unseen` stays beside it, since an error or a question can be unseen, too.",
       "oneOf": [
         {
           "enum": [
             "working",
-            "exited",
-            "quiet"
+            "exited"
           ],
           "type": "string"
         },
@@ -28387,13 +28420,18 @@
           "type": "string"
         },
         {
+          "const": "unseen",
+          "description": "It has ended what it did, or the user marked it as unread, and nobody has looked yet.",
+          "type": "string"
+        },
+        {
           "const": "question",
           "description": "It ended its turn with a question, or has an action item open.",
           "type": "string"
         },
         {
-          "const": "done",
-          "description": "It said that it is done.",
+          "const": "quiet",
+          "description": "Nothing of all that. So is one that said it is done (`TabReport.state`), once it was seen.",
           "type": "string"
         }
       ]
@@ -29322,6 +29360,28 @@
       ],
       "type": "object"
     },
+    "NeedState": {
+      "description": "How far an agent is with something it needs.",
+      "oneOf": [
+        {
+          "enum": [
+            "open",
+            "doing"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "The user chose it, and it comes when the agent is idle.",
+          "type": "string"
+        },
+        {
+          "const": "by_hand",
+          "description": "Deckhand can't do it, since this agent never told it of itself, so the user does.",
+          "type": "string"
+        }
+      ]
+    },
     "NeedingYouReply": {
       "properties": {
         "session": {
@@ -29457,17 +29517,6 @@
           ]
         }
       },
-      "type": "object"
-    },
-    "NewerVersion": {
-      "properties": {
-        "version": {
-          "$ref": "#/$defs/Line"
-        }
-      },
-      "required": [
-        "version"
-      ],
       "type": "object"
     },
     "News": {
@@ -30338,94 +30387,32 @@
         }
       ]
     },
-    "OfferCause": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/ChangedFiles",
-          "properties": {
-            "kind": {
-              "const": "files",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/NewerVersion",
-          "properties": {
-            "kind": {
-              "const": "version",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/NothingMore",
-          "description": "Deckhand's own part in it, with an update of Deckhand.",
-          "properties": {
-            "kind": {
-              "const": "integration",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/NothingMore",
-          "description": "Which of Deckhand's extensions it has.",
-          "properties": {
-            "kind": {
-              "const": "extensions",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/NothingMore",
-          "description": "Which tools it has.",
-          "properties": {
-            "kind": {
-              "const": "tools",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "OfferKind": {
-      "description": "What its agents are offered when something of a harness changed. Each is an offer of its own.",
+      "description": "What of a harness changed since its agents started. Each is an offer of its own, and this is its name.",
       "oneOf": [
         {
-          "const": "reload",
-          "description": "`agent.reload` is enough.",
+          "const": "files",
+          "description": "Files that it reads at its start.",
           "type": "string"
         },
         {
-          "const": "restart",
-          "description": "Only `agent.restart` helps.",
+          "const": "version",
+          "description": "There is a newer one than they run.",
           "type": "string"
         },
         {
-          "const": "new_version",
-          "description": "There is a newer version than the one they run: `agent.restart`, too.",
+          "const": "integration",
+          "description": "Deckhand's own part in it, with an update of Deckhand.",
+          "type": "string"
+        },
+        {
+          "const": "extensions",
+          "description": "Which of Deckhand's extensions it has.",
+          "type": "string"
+        },
+        {
+          "const": "tools",
+          "description": "Which tools it has.",
           "type": "string"
         }
       ]
@@ -30553,6 +30540,13 @@
       "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it.",
       "items": {
         "$ref": "#/$defs/HostPath"
+      },
+      "type": "array"
+    },
+    "OnlyHere_Array_of_Line": {
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it.",
+      "items": {
+        "$ref": "#/$defs/Line"
       },
       "type": "array"
     },
@@ -34971,7 +34965,7 @@
       "type": "object"
     },
     "ProposalRow": {
-      "description": "`target`: what it changes, a file by its name, or the command that approving it runs.",
+      "description": "`target`: what it changes, a file by its name. `command`: what approving it runs, if that is a command.",
       "properties": {
         "agent": {
           "anyOf": [
@@ -34985,6 +34979,16 @@
         },
         "at": {
           "$ref": "#/$defs/Wall"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrNew"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "conflict": {
           "anyOf": [
@@ -45609,6 +45613,60 @@
       ],
       "type": "object"
     },
+    "TabChanged": {
+      "description": "`waits_for`: what the user has to do, if `to` is `waiting` or `question` and it is known.",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/Mark"
+        },
+        "harness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        },
+        "to": {
+          "$ref": "#/$defs/Mark"
+        },
+        "waits_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitsFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tab",
+        "session",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "TabClose": {
       "additionalProperties": false,
       "properties": {
@@ -45927,40 +45985,6 @@
         "state",
         "by",
         "at"
-      ],
-      "type": "object"
-    },
-    "TabReported": {
-      "description": "A program that said nothing yet, or nothing more, is `idle`. `waits_for`: if `to` is `waiting` and it said for what.",
-      "properties": {
-        "from": {
-          "$ref": "#/$defs/ReportedState"
-        },
-        "session": {
-          "$ref": "#/$defs/SessionId"
-        },
-        "tab": {
-          "$ref": "#/$defs/TabId"
-        },
-        "to": {
-          "$ref": "#/$defs/ReportedState"
-        },
-        "waits_for": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WaitsFor"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "tab",
-        "session",
-        "from",
-        "to"
       ],
       "type": "object"
     },

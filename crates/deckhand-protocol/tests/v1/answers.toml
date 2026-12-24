@@ -8,8 +8,8 @@
 #   "Place: name.of.field"   somewhere else: in another command, a view (`view.jobs`) or a type of the protocol
 #   "view.name"              that whole view
 #   "gone: reason"           not in v2. The reason is one of `[why]`, or a sentence with the plan's section if it has one
-# A word of a choice (`values:`) has the word it is now, if that is another: "word". Where a set of them is in several places,
-# "word, other" is what it is in each. Or it is told by something else: "Place: name.of.field".
+# A word of a choice (`values:`) has the word it is now, if that is another: "word". If it is one of several now, or another in
+# each of several places: "word, other". Or it is told by something else: "Place: name.of.field".
 # A refusal has the code it is now. `is` says what a whole command is, if its row there names no command and no view.
 
 [why]
@@ -284,8 +284,8 @@ answer."open_sessions.tabs.question" = "tabs.mark" # `question`
 answer."open_sessions.tabs.thinking" = "agents.thinking"
 answer."open_sessions.tabs.blockers" = "agents.activity.what" # with agents.tasks.title
 answer."open_sessions.tabs.reload.stale" = "tabs.shows.needs.offer"
-answer."open_sessions.tabs.reload.queued" = "tabs.shows.needs.asked"
-answer."open_sessions.tabs.reload.step" = "tabs.shows.needs.asked" # and its agent is idle
+answer."open_sessions.tabs.reload.queued" = "tabs.shows.needs.state"
+answer."open_sessions.tabs.reload.step" = "tabs.shows.needs.state"
 answer."open_sessions.tabs.reload.version" = "tabs.shows.needs.runs"
 answer."open_sessions.tabs.reload.note" = "view.agents: tasks" # what it waits for
 answer."open_sessions.tabs.panels.rows.head" = "tabs.shows.panels.rows.heading"
@@ -523,39 +523,39 @@ answer."machine_jobs.last_status" = "view.jobs: jobs.last.status"
 answer."machine_jobs.last_headline" = "view.jobs: jobs.last.headline"
 answer."machine_jobs.needs_you" = "view.jobs: jobs.last.needs_you"
 answer."reload.gen" = "gone: a view's own revision says that something changed"
-answer."reload.changed" = "view.status: offers.cause.names"
-answer."reload.changed_more" = "view.status: offers.cause.more"
+answer."reload.changed" = "view.status: offers.files.names"
+answer."reload.changed_more" = "view.status: offers.files.count" # which counts them all
 answer."reload.from_save" = "gone: an offer is there also when no agent runs"
 answer."reload.dismissed" = "view.status: offers.later"
-answer."reload.pi_version" = "view.status: offers.cause.version"
-answer."reload.restart_dismissed" = "view.status: offers.later" # each offer has its own
+answer."reload.pi_version" = "view.status: offers.version"
+answer."reload.restart_dismissed" = "view.status: offers.later" # each offer has its own. An update of Deckhand is one, also where v1 had a bar for those that read it again and another for those that start again
 answer."reload.claude.gen" = "gone: a view's own revision says that something changed"
-answer."reload.claude.changed" = "view.status: offers.cause.names"
-answer."reload.claude.changed_more" = "view.status: offers.cause.more"
+answer."reload.claude.changed" = "view.status: offers.files.names"
+answer."reload.claude.changed_more" = "view.status: offers.files.count"
 answer."reload.claude.from_save" = "gone: an offer is there also when no agent runs"
 answer."reload.claude.dismissed" = "view.status: offers.later"
-answer."reload.claude.version" = "view.status: offers.cause.version"
+answer."reload.claude.version" = "view.status: offers.version"
 answer."reload.claude.update_dismissed" = "view.status: offers.later" # each offer has its own
 answer."reload.codex.gen" = "gone: a view's own revision says that something changed"
-answer."reload.codex.changed" = "view.status: offers.cause.names"
-answer."reload.codex.changed_more" = "view.status: offers.cause.more"
+answer."reload.codex.changed" = "view.status: offers.files.names"
+answer."reload.codex.changed_more" = "view.status: offers.files.count"
 answer."reload.codex.from_save" = "gone: an offer is there also when no agent runs"
 answer."reload.codex.dismissed" = "view.status: offers.later"
-answer."reload.codex.version" = "view.status: offers.cause.version"
+answer."reload.codex.version" = "view.status: offers.version"
 answer."reload.codex.update_dismissed" = "view.status: offers.later" # each offer has its own
 answer."reload.agy.gen" = "gone: a view's own revision says that something changed"
-answer."reload.agy.changed" = "view.status: offers.cause.names"
-answer."reload.agy.changed_more" = "view.status: offers.cause.more"
+answer."reload.agy.changed" = "view.status: offers.files.names"
+answer."reload.agy.changed_more" = "view.status: offers.files.count"
 answer."reload.agy.from_save" = "gone: an offer is there also when no agent runs"
 answer."reload.agy.dismissed" = "view.status: offers.later"
-answer."reload.agy.version" = "view.status: offers.cause.version"
+answer."reload.agy.version" = "view.status: offers.version"
 answer."reload.agy.update_dismissed" = "view.status: offers.later" # each offer has its own
 answer."reload.copilot.gen" = "gone: a view's own revision says that something changed"
-answer."reload.copilot.changed" = "view.status: offers.cause.names"
-answer."reload.copilot.changed_more" = "view.status: offers.cause.more"
+answer."reload.copilot.changed" = "view.status: offers.files.names"
+answer."reload.copilot.changed_more" = "view.status: offers.files.count"
 answer."reload.copilot.from_save" = "gone: an offer is there also when no agent runs"
 answer."reload.copilot.dismissed" = "view.status: offers.later"
-answer."reload.copilot.version" = "view.status: offers.cause.version"
+answer."reload.copilot.version" = "view.status: offers.version"
 answer."reload.copilot.update_dismissed" = "view.status: offers.later" # each offer has its own
 answer."focus.kind" = "view.navigation: focus"
 answer."focus.id" = "view.navigation: focus"
@@ -2423,12 +2423,12 @@ answer."proposals.session_id" = "proposals.conversation"
 answer."proposals.suggested_scope" = "proposals.scope"
 answer."proposals.seen_sessions" = "proposals.sessions"
 answer."proposals.conflict_note" = "proposals.conflict"
-answer."proposals.delivery" = "proposals.target"
+answer."proposals.delivery" = "gone: words"
 answer."proposals.target_file" = "proposals.target"
 answer."proposals.capacity_note" = "proposals.room"
 answer."proposals.target_locked" = "proposals.locked"
 answer."proposals.created_ts" = "proposals.at"
-answer."proposals.custom_cmd_type" = "proposals.target"
+answer."proposals.custom_cmd_type" = "proposals.command"
 [proposal_approve]
 args.id = "proposal"
 args.scope_projects = "scope.projects"
@@ -3123,14 +3123,14 @@ answer."open.pi_session_id" = "conversation"
 answer."open.hidden" = "hidden"
 answer."open.shown_at" = "used"
 answer."open.comments" = "unsent_comments"
-answer."open.waiting" = "view.tabs: mark" # each of its tabs has one, and the session the strongest
+answer."open.waiting" = "view.tabs: mark" # each of its tabs has one, and the session the strongest: that is its dot
 answer."open.unseen" = "unseen"
-answer."open.question" = "view.tabs: mark"
+answer."open.question" = "view.tabs: mark" # or an open one of `shows.action_items`, while it works
 answer."open.error" = "view.tabs: mark"
 answer."open.working" = "view.tabs: mark"
-answer."open.done" = "view.tabs: mark"
+answer."open.done" = "view.tabs: report.state" # what its programs said
 answer."open.quick" = "view.tabs: mark"
-answer."open.attention_tier" = "view.tabs: mark" # with `unseen`: a client works it out from the tabs
+answer."open.attention_tier" = "view.tabs: mark" # of all its tabs
 answer."open.attention_rank" = "view.tabs: mark" # the same, and the rows of `view.attention` are in that order
 answer."open.sort_order" = "gone: a client sorts by `used`, `title`, `created` and `mark`"
 answer."open.job" = "gone: unread"
@@ -3241,18 +3241,18 @@ answer.job_count = "gone: rest"
 answer.project_sessions = "gone: rest"
 answer.project_jobs = "gone: rest"
 answer.project_tools = "view.tools: tools.on"
-answer."pi_update.message" = "view.status: offers.cause.kind" # the sentence and its numbers are the client's, from `needs` of each agent
-answer."pi_update.can" = "shows.needs.by_hand" # or `asked`
+answer."pi_update.message" = "view.status: offers.offer" # the sentence and its numbers are the client's, from `needs` of each agent
+answer."pi_update.can" = "shows.needs.state" # one is `open`
 answer."pi_update.details" = "shows.needs.runs" # of each tab, with what its agent does
-answer."pi_reload.message" = "view.status: offers.cause.kind" # the sentence and its numbers are the client's, from `needs` of each agent
-answer."pi_reload.can" = "shows.needs.by_hand" # or `asked`
-answer."pi_reload.details" = "view.status: offers.cause.names"
-answer."claude_update.message" = "view.status: offers.cause.kind" # the sentence and its numbers are the client's, from `needs` of each agent
-answer."claude_update.can" = "shows.needs.by_hand" # or `asked`
+answer."pi_reload.message" = "view.status: offers.offer" # the sentence and its numbers are the client's, from `needs` of each agent
+answer."pi_reload.can" = "shows.needs.state" # one is `open`
+answer."pi_reload.details" = "view.status: offers.files.names"
+answer."claude_update.message" = "view.status: offers.offer" # the sentence and its numbers are the client's, from `needs` of each agent
+answer."claude_update.can" = "shows.needs.state" # one is `open`
 answer."claude_update.files" = "gone: v1 leaves it empty for a newer version"
-answer."claude_reload.message" = "view.status: offers.cause.kind" # the sentence and its numbers are the client's, from `needs` of each agent
-answer."claude_reload.can" = "shows.needs.by_hand" # or `asked`
-answer."claude_reload.files" = "view.status: offers.cause.names"
+answer."claude_reload.message" = "view.status: offers.offer" # the sentence and its numbers are the client's, from `needs` of each agent
+answer."claude_reload.can" = "shows.needs.state" # one is `open`
+answer."claude_reload.files" = "view.status: offers.files.names"
 answer.session_title = "view.sessions: title"
 answer.main_tab = "view.sessions: main"
 answer.home = "view.atlas: session"
@@ -3273,7 +3273,7 @@ answer."items.pinned" = "pinned"
 answer."items.pane" = "view.panes: main.nodes.tabs"
 answer."items.unseen" = "unseen"
 answer."items.waiting" = "mark"
-answer."items.done" = "mark"
+answer."items.done" = "report.state"
 answer."items.question" = "mark"
 answer."items.machine" = "tab" # the machine is in the id
 answer."items.harness" = "view.agents: harness"
@@ -3376,7 +3376,7 @@ answer."items.unseen" = "view.tabs: unseen"
 answer."items.blockers" = "tasks"
 answer."items.harness" = "harness"
 answer."items.model" = "model"
-answer."items.fleet_rank" = "view.tabs: mark" # with `unseen`
+answer."items.fleet_rank" = "view.tabs: mark"
 answer."items.last_message" = "last_message"
 answer."items.action_items" = "view.tabs: shows.action_items"
 answer."items.action_items.mode" = "view.tabs: shows.action_items.several"
@@ -3668,9 +3668,9 @@ answer."inbox.items.created_ts" = "proposals.at"
 answer."inbox.items.scope" = "proposals.scope"
 answer."inbox.items.seen_sessions" = "proposals.sessions"
 answer."inbox.items.provenance" = "proposals.agent" # v1 always said Atlas
-answer."inbox.items.delivery" = "proposals.kind" # v1 had one sentence for them all
+answer."inbox.items.delivery" = "gone: words"
 answer."inbox.items.similar" = "proposals.similar_to"
-answer."inbox.items.custom" = "proposals.target" # of a change to Deckhand itself: what it runs
+answer."inbox.items.custom" = "proposals.command"
 answer."undo.change_id" = "proposal.approve: change"
 answer."memory.indexing" = "memory_indexing"
 answer."memory.atlas_learns" = "view.settings: memory_on"
@@ -4003,7 +4003,7 @@ answer."harnesses.project_tools" = "gone: unread"
 answer."harnesses.projects.project_id" = "choices.project"
 answer."harnesses.projects.name" = "view.projects: name"
 answer."harnesses.projects.account" = "choices.account"
-answer."harnesses.projects.account_source" = "choices.account"
+answer."harnesses.projects.account_source" = "choices.last_account" # or `account`, if one was chosen
 answer."harnesses.projects.model_source" = "choices.model"
 answer."harnesses.projects.thinking_source" = "choices.thinking"
 answer."harnesses.projects.flags_source" = "choices.project"
@@ -4242,16 +4242,14 @@ answer.unread = "run.read"
 answer.needs_you = "run.needs_you"
 
 ["event:tab.status_changed"]
-is = "AgentChanged"
+is = "TabChanged"
 answer.v = "gone: what the two ends speak is said once, in `Welcome`"
 answer.type = "gone: a message says by its own `type` what it is"
 answer.event = "Happened: event"
 answer.seq = "Event: seq"
 answer.session_id = "session"
-answer.tab_id = "TabReported: tab"
-answer.from = "from.state"
-answer.to = "TabReported: to" # of a tab without an agent; of an agent `to.state`
-answer.reason = "TabReported: waits_for" # of an agent what its question is, `view.confirmations`: `asked`. Who said it, no client shows
+answer.tab_id = "tab"
+answer.reason = "waits_for" # who said it, no client shows
 answer.ts = "Event: at"
 answer.ts_unix = "Event: at"
 
@@ -4684,7 +4682,6 @@ value.taken = "gone: §3.6: every viewer is independent, so no core takes anothe
 ["values:Row_Status"]
 value.none = "quiet"
 value.running = "working"
-value.unseen = "view.sessions: unseen"
 ["values:Agent_State"]
 value.error = "view.tabs: mark"
 ["values:Tab_Status"]
@@ -4806,9 +4803,10 @@ value.dry_dock = "view.projects: dock"
 value.chats = "view.tools: place.chats"
 ["values:attention"]
 value.needs_you = "view.attention"
+value.done = "exited, unseen, quiet" # the rest, not what a program said
 ["values:tab needs"]
-value.update = "new_version"
-value.changed = "reload"
+value.update = "version, integration, tools" # with `restart`
+value.changed = "files, integration" # `restart` says whether it is enough to read them again: only pi can
 ["values:symbol"]
 value.fn = "function"
 value.iface = "interface"
@@ -4886,9 +4884,8 @@ value.pinned = "view.tools: links.pinned_rev"
 ["values:detail page"]
 value.mods = "plugins"
 ["values:tab was"]
-value.waiting = "needs_user, waiting"
-value.error = "error, TurnFinished: how"
-value.exited = "exited, TabExited: tab"
+value.waiting = "waiting, question"
+value.idle = "quiet, unseen"
 ["values:tab because"]
 value.bridge = "gone: from where the core knew it, which no plugin or client reads"
 value.osc7501 = "gone: from where the core knew it, which no plugin or client reads"
@@ -4908,7 +4905,7 @@ value.empty = "SessionClosed: emptied"
 value.none = "gone: nobody ever sends a command as it"
 value.internal = "core"
 value.ui = "user_here"
-value.control = "script"
+value.control = "agent" # `role` says which: Atlas, a job or one that a script started
 value.panel = "agent"
 value.mod = "plugin"
 ["values:Usage_Source"]

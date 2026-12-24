@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use deckhand_core::{engine::testing::Ends, probe};
+use deckhand_core::{
+    engine::{io::Pool, testing::Ends},
+    limits::workers,
+    probe,
+};
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
 use crate::{
@@ -13,7 +17,7 @@ use crate::{
 #[derive(Default)]
 pub struct Faults {
     crowds: u32,
-    /// Work that nobody asked for has taken every place, and all the room in the queue behind them.
+    /// Work that nobody asked for has taken every worker, and maybe all the room in the queue, too.
     is_crowded: bool,
 }
 impl Lane for Faults {
@@ -26,7 +30,7 @@ impl Lane for Faults {
         ("put_back", 1, Self::put_back),
         ("disk_full", 2, Self::disk_full),
         ("has_room", 12, Self::has_room),
-        ("crowd", 1, Self::crowd),
+        ("crowd", 2, Self::crowd),
         ("crowd_ends", 12, Self::crowd_ends),
         ("clock_is_set", 1, Self::clock_is_set),
     ];
@@ -108,16 +112,20 @@ impl Faults {
         run.no_trouble(ErrorCode::DiskFull);
         Some(())
     }
-    fn crowd(&mut self, run: &mut Run, _: &mut Dice) -> Did {
+    fn crowd(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         if self.is_crowded {
             return None;
         }
         (self.is_crowded, self.crowds) = (true, self.crowds + 1);
-        run.trouble(ErrorCode::QueueFull);
+        // (or only the workers: then others wait for one)
+        let most = if dice.below(2) == 0 { workers(Pool::Programs).0 } else { usize::MAX };
+        if most == usize::MAX {
+            run.trouble(ErrorCode::QueueFull);
+        }
         let name = |nth| format!("crowd{}.{nth}", self.crowds);
         let mut many = 0;
         run.does(|cx| {
-            while probe::begin(cx, &name(many), "").is_ok() {
+            while many < most && probe::begin(cx, &name(many), "").is_ok() {
                 many += 1;
             }
         });

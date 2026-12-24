@@ -357,6 +357,8 @@ pub struct Desk {
     pub there: There,
     pub inbox: Inbox,
     pub turns: u64,
+    /// How often a slow reader had room again, and was shown everything anew.
+    pub shown_anew: u64,
     links: u64,
 }
 
@@ -432,7 +434,7 @@ impl Default for Desk {
 impl Desk {
     pub fn new() -> Self {
         let there = There::default();
-        Self { core: start(&there).unwrap(), there, inbox: Inbox::default(), turns: 0, links: 0 }
+        Self { core: start(&there).unwrap(), there, inbox: Inbox::default(), turns: 0, shown_anew: 0, links: 0 }
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -720,7 +722,10 @@ impl Desk {
                     other => panic!("not a message: {other:?}"),
                 },
                 Next::Send(Sending::Stream(..)) => panic!("bytes that nothing told of"),
-                Next::AskForView => self.turn(Event::Room { link }),
+                Next::AskForView => {
+                    self.shown_anew += 1;
+                    self.turn(Event::Room { link });
+                }
                 Next::Nothing => return None,
             }
         }

@@ -37,7 +37,10 @@ use crate::{
 };
 
 /// What a link takes, of views and of all else, before whoever doesn't read it feels that.
-const SMALL: (usize, usize) = (4 << 10, 12 << 10);
+const SMALL: (usize, usize) = (1 << 10, 12 << 10);
+
+/// What an agent is told that has too few rights.
+const NOT_ALLOWED: &[ErrorCode] = &[ErrorCode::NotPermitted, ErrorCode::OutOfReach, ErrorCode::UserOnly, ErrorCode::Stale];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -164,13 +167,11 @@ impl Run {
         self.book.push(Asked::new(id, who, command, does, reasons, self.now()));
         self.book.last_mut().expect("just put there")
     }
-    fn reasons_for(&self, who: usize) -> Vec<ErrorCode> {
-        let mut reasons = self.troubles.clone();
+    /// Why it may be refused before anything is done, and just now.
+    fn reasons_for(&self, who: usize) -> (Vec<ErrorCode>, Vec<ErrorCode>) {
         // (what a level doesn't allow is `decide`'s to say, and proved there)
-        if self.people[who].level != Level::Free || !matches!(self.people[who].kind, Kind::Window | Kind::Agent(_)) {
-            reasons.extend([ErrorCode::NotPermitted, ErrorCode::OutOfReach, ErrorCode::UserOnly, ErrorCode::Stale]);
-        }
-        reasons
+        let may_all = self.people[who].level == Level::Free && matches!(self.people[who].kind, Kind::Window | Kind::Agent(_));
+        (if may_all { vec![] } else { NOT_ALLOWED.to_vec() }, self.troubles.clone())
     }
     /// The same, and it is only on its way: the core hasn't looked at it. (`desk.serves`)
     pub fn puts(&mut self, who: usize, command: impl Into<Command>, does: Vec<Does>) {
@@ -202,9 +203,19 @@ impl Run {
             self.book.iter_mut().for_each(Asked::has_no_room);
         }
     }
-    /// Requests that come after this can't.
+    /// It is over: requests that come after this can't, nor those that weren't until now.
     pub fn no_trouble(&mut self, code: ErrorCode) {
         self.troubles.retain(|it| *it != code);
+        (0..self.people.len()).for_each(|who| self.hears(who));
+        (0..self.people.len()).for_each(|who| self.was_not(who, &[code]));
+    }
+    fn was_not(&mut self, who: usize, codes: &[ErrorCode]) {
+        if self.can_talk(who) {
+            // (what was asked over a window before this one is told to nobody)
+            let run = self.people[who].it.run;
+            let theirs = self.book.iter_mut().filter(|asked| asked.id.client == run);
+            theirs.for_each(|asked| codes.iter().for_each(|code| asked.is_not(*code)));
+        }
     }
     /// Whoever has this view, and what they see.
     pub fn who_see(&self, view: ViewName) -> Vec<(usize, &Views)> {
@@ -323,7 +334,7 @@ impl Run {
     /// Whoever was called answers. A refusal is in their own words.
     pub fn answers(&mut self, nth: usize, ok: bool) {
         let call = self.calls.remove(nth);
-        if self.calls.iter().any(|newer| newer.what == call.what && newer.call > call.call) {
+        if self.calls.iter().chain(&self.old_calls).any(|newer| newer.what == call.what && newer.call > call.call) {
             // (its request was over, and was sent again: nobody waits for this one)
             return self.says_again(&call, call.who, ok);
         }
@@ -364,8 +375,7 @@ impl Run {
         if self.people[who].kind == Kind::Window {
             self.unanswered.clear();
             self.trouble(ErrorCode::NoWindow);
-            self.trouble(ErrorCode::Gone);
-            self.no_trouble(ErrorCode::Gone);
+            self.book.iter_mut().filter(|asked| !asked.is_over()).for_each(|asked| asked.may_be(ErrorCode::Gone));
         }
     }
     /// With the answers that it has, or as a new run. Whatever it doesn't hear the end of then, it asks about.
@@ -459,8 +469,9 @@ impl Run {
         if !self.troubles.contains(&ErrorCode::DiskFull) {
             self.people[who].level = level;
         }
+        self.was_not(who, NOT_ALLOWED);
         for asked in self.book.iter_mut().filter(|asked| asked.who == who && !asked.is_over()) {
-            [ErrorCode::NotPermitted, ErrorCode::OutOfReach, ErrorCode::UserOnly, ErrorCode::Stale].into_iter().for_each(|code| asked.may_be(code));
+            NOT_ALLOWED.iter().for_each(|code| asked.may_be(*code));
         }
         Some(())
     }
@@ -471,7 +482,14 @@ impl Run {
             asked.may_be(ErrorCode::UnknownToken);
         }
         self.does(|cx| tokens::revoke(cx, |of| *of == caller));
+        // (a full disk keeps it from being done)
         if self.is_dropped(who) {
+            if !self.is_dead() {
+                // (from now on nothing more of theirs leaves)
+                self.what_left();
+                let left = self.left();
+                self.book.iter_mut().filter(|asked| asked.who == who).for_each(|asked| _ = asked.stopped.get_or_insert(left));
+            }
             self.hears(who);
             self.is_forgotten(who);
             self.people[who].is = Is::Over;
@@ -588,7 +606,11 @@ impl Run {
     pub fn look(&mut self) {
         if !self.is_dead() {
             self.what_left();
+            let before = self.desk.shown_anew;
             (0..self.people.len()).for_each(|who| self.hears(who));
+            if self.desk.shown_anew > before {
+                self.reached("a slow reader was shown everything anew");
+            }
         }
         if self.is_dead() {
             self.restart();

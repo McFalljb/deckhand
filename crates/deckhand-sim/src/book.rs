@@ -22,8 +22,9 @@ pub struct Asked {
     /// Which of these have begun, and which have come through. What has stays so, until a store is lost.
     begun: Vec<bool>,
     made: Vec<bool>,
-    /// Why the core may refuse it whenever it is sent, and as the run brought it about since.
+    /// Why the core may refuse it whenever it is sent; at first, before anything is done; and as the run brought it about.
     always: Vec<ErrorCode>,
+    at_first: Vec<ErrorCode>,
     pub reasons: Vec<ErrorCode>,
     /// What whoever does the work may say of it, whatever was done by then.
     pub says: Vec<ErrorCode>,
@@ -62,13 +63,36 @@ fn code(end: &Final) -> Option<ErrorCode> {
 }
 
 impl Asked {
-    pub fn new(id: RequestId, who: usize, command: Command, does: Vec<Does>, reasons: Vec<ErrorCode>, since: u64) -> Self {
+    pub fn new(id: RequestId, who: usize, command: Command, does: Vec<Does>, (at_first, reasons): (Vec<ErrorCode>, Vec<ErrorCode>), since: u64) -> Self {
         let none = vec![false; does.len()];
         let (always, says, agreed, stopped, end, after, before) = Default::default();
         let (is_pending, forgotten, killed, lacks) = Default::default();
         let had_no_room = reasons.contains(&ErrorCode::DiskFull);
         let sent = VecDeque::from([false]);
-        Self { id, who, command, begun: none.clone(), made: none, does, always, reasons, says, agreed, since, stopped, end, after, sent, is_pending, before, forgotten, killed, lacks, had_no_room }
+        Self {
+            id,
+            who,
+            command,
+            begun: none.clone(),
+            made: none,
+            does,
+            always,
+            at_first,
+            reasons,
+            says,
+            agreed,
+            since,
+            stopped,
+            end,
+            after,
+            sent,
+            is_pending,
+            before,
+            forgotten,
+            killed,
+            lacks,
+            had_no_room,
+        }
     }
     pub fn is_over(&self) -> bool {
         self.end.is_some() || self.after.is_some()
@@ -81,6 +105,12 @@ impl Asked {
     pub fn may_be(&mut self, code: ErrorCode) {
         if !self.reasons.contains(&code) {
             self.reasons.push(code);
+        }
+    }
+    /// That is over, and they have heard all that came of it: it wasn't refused with this.
+    pub fn is_not(&mut self, code: ErrorCode) {
+        if !self.is_over() && self.sent.is_empty() {
+            self.reasons.retain(|it| *it != code);
         }
     }
     pub fn has_no_room(&mut self) {
@@ -235,7 +265,7 @@ impl Asked {
     }
     /// A refusal has a reason that the run gave. Unless somebody says it in their own words, nothing was done then.
     fn refused(&self, code: ErrorCode, did: bool) {
-        let has_reason = self.always.contains(&code) || self.reasons.contains(&code);
+        let has_reason = [&self.always, &self.at_first, &self.reasons].iter().any(|all| all.contains(&code));
         if self.says.contains(&code) {
             return;
         }
@@ -299,14 +329,16 @@ impl Asked {
         word
     }
     /// It is sent a second time. If nothing was done, that is as if it were the first.
-    pub fn again(&mut self, reasons: Vec<ErrorCode>, now: u64) {
+    pub fn again(&mut self, (at_first, reasons): (Vec<ErrorCode>, Vec<ErrorCode>), now: u64) {
         let never = matches!(self.after, Some(RequestOutcomeReply::NotRun(_)));
         let refused = !self.did() && self.end.as_ref().and_then(code).is_some_and(|code| code != ErrorCode::Interrupted);
         if never || refused {
             self.before = self.end.take();
             self.had_no_room = reasons.contains(&ErrorCode::DiskFull);
-            (self.after, self.stopped, self.killed, self.reasons, self.since) = (None, None, false, reasons, now);
+            (self.after, self.stopped, self.killed, self.at_first, self.reasons, self.since) = (None, None, false, at_first, reasons, now);
             self.agreed.clear();
+            // (at most it had looked)
+            (self.begun, self.made) = (vec![false; self.does.len()], vec![false; self.does.len()]);
         }
         self.sent.push_back(self.did());
     }

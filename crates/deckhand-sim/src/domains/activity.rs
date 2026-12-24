@@ -30,8 +30,10 @@ impl Lane for Bell {
     }
 }
 impl Bell {
-    fn rings(&mut self, run: &mut Run, _: &mut Dice) -> Did {
-        run.does(|cx| activity::post(cx, NoticeKind::Finished, "Done", None));
+    /// Once, or so often that a slow reader's link has no room for the next.
+    fn rings(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let many = dice.one_of([1, 1, 2, 9])?;
+        (0..many).for_each(|_| run.does(|cx| activity::post(cx, NoticeKind::Finished, "Done", None)));
         Some(())
     }
     /// Of the notices that they see, which can be old ones by now.

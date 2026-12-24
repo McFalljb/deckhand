@@ -39,7 +39,7 @@ impl Lane for People {
         ("is_revoked", 1, Self::is_revoked),
         ("floods", 1, Self::floods),
     ];
-    const SOMETIMES: &[&str] = &["the core ended a link", "the user said yes", "the user said no", "a request was cancelled", "it still runs"];
+    const SOMETIMES: &[&str] = &["the core ended a link", "a slow reader was shown everything anew", "the user said yes", "the user said no", "a request was cancelled", "it still runs"];
     const WITH: &[&str] = &["scripts", "activity"];
 
     /// Nobody is told what became of another's request. (One that never came is nobody's.)

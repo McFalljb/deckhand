@@ -26,6 +26,7 @@ use deckhand_files::{
     credentials::{Credentials, Places},
     save::{Saved, Why},
 };
+use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
@@ -39,8 +40,8 @@ pub struct Workers(Arc<Shared>);
 
 struct Shared {
     state: Mutex<State>,
-    /// Somebody has written, or was refused to.
-    written: Condvar,
+    /// Somebody isn't [`Busy`] any more.
+    through: Condvar,
     /// Ends the loop's sleep.
     waker: Waker,
     /// Where the sign-ins are, which no job may read.
@@ -52,8 +53,8 @@ struct State {
     /// Those that run, and whether they should end.
     running: BTreeMap<Slot, Arc<AtomicBool>>,
     ended: VecDeque<Event>,
-    /// How many write something of the user's just now.
-    writing: usize,
+    /// How many are in the middle of something that may not outlive this core: see [`Busy`].
+    busy: usize,
     /// Nothing is begun any more, and nothing written.
     is_over: bool,
 }
@@ -62,7 +63,7 @@ impl State {
     fn check(&self) {
         let runs = |pool: Pool| self.running.keys().filter(|slot| slot.pool == pool).count();
         assert!(Pool::ALL.iter().all(|pool| runs(*pool) <= limits::workers(*pool).0), "more threads than places");
-        assert!(self.writing <= self.running.len(), "only a job writes");
+        assert!(self.busy <= self.running.len(), "only a job does anything");
     }
 }
 
@@ -75,7 +76,7 @@ impl Shared {
 
 impl Workers {
     pub fn new(places: Places, waker: Waker) -> Self {
-        Self(Arc::new(Shared { state: Mutex::default(), written: Condvar::new(), waker, places }))
+        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places }))
     }
 
     /// For [`Process::start`](deckhand_core::engine::io::Process::start).
@@ -118,16 +119,17 @@ impl Workers {
         self.0.state().ended.pop_front()
     }
 
-    /// For the end of this core: every job is cancelled, and **from here on none of them writes in a file of the user's.** It
-    /// waits for those that are in the middle of that, but no longer than this. Whether all are through: if not, only the end of
-    /// this process makes sure, and before that no other core may be told to go on.
+    /// For the end of this core: every job is cancelled, and **from here on none of them writes in a file of the user's, or runs
+    /// a program that only looks.** It waits for those that are in the middle of that, but no longer than this. Whether all are
+    /// through: if not, only the end of this process makes sure that nothing is written, and before that no other core may be told
+    /// to go on.
     #[must_use]
     pub fn end(&self, within: Duration) -> bool {
         let mut state = self.0.state();
         state.is_over = true;
         state.running.values().for_each(|cancelled| cancelled.store(true, Relaxed));
-        let (state, _) = self.0.written.wait_timeout_while(state, within, |state| state.writing > 0).unwrap_or_else(PoisonError::into_inner);
-        state.writing == 0
+        let (state, _) = self.0.through.wait_timeout_while(state, within, |state| state.busy > 0).unwrap_or_else(PoisonError::into_inner);
+        state.busy == 0
     }
 }
 
@@ -169,19 +171,23 @@ impl Worker {
     fn credentials(&self) -> &Credentials {
         self.credentials.get_or_init(|| Credentials::new(&self.shared.places))
     }
+    fn run(&self, launch: &Launch) -> Result<Looked, Refusal> {
+        let _busy = Busy::begin(&self.shared).ok_or_else(is_ending)?;
+        programs::look(launch, &self.cancelled)
+    }
 }
 impl Outside for Worker {
     fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal> {
         files::read(from, most, self.credentials())
     }
     fn save(&mut self, save: &Save) -> Saved {
-        let Some(_writes) = Writes::begin(&self.shared) else {
+        let Some(_busy) = Busy::begin(&self.shared) else {
             return Saved::Untouched(Why::Failed(io::Error::other(is_ending().message().to_owned())));
         };
         files::save(save, self.credentials())
     }
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
-        programs::look(look.launch(), &self.cancelled)
+        self.run(look.launch())
     }
     /// (It isn't cancelled: it takes a few seconds, and half of it is worth nothing.)
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
@@ -192,24 +198,24 @@ impl Outside for Worker {
     }
 }
 
-/// Somebody writes, until this is dropped.
-struct Writes<'a>(&'a Shared);
-impl<'a> Writes<'a> {
+/// Somebody writes something of the user's, or a program runs for them that nobody else would end, until this is dropped.
+struct Busy<'a>(&'a Shared);
+impl<'a> Busy<'a> {
     /// `None`: it is too late for that.
     fn begin(shared: &'a Shared) -> Option<Self> {
         let mut state = shared.state();
         if state.is_over {
             return None;
         }
-        state.writing += 1;
+        state.busy += 1;
         state.check();
         Some(Self(shared))
     }
 }
-impl Drop for Writes<'_> {
+impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        self.0.state().writing -= 1;
-        self.0.written.notify_all();
+        self.0.state().busy -= 1;
+        self.0.through.notify_all();
     }
 }
 

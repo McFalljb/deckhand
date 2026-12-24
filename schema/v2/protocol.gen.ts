@@ -640,7 +640,7 @@ export interface Commands {
   "job.run": { arguments: JobRun; reply: JobReply };
   /** Stop a job that runs, or all of them. */
   "job.stop": { arguments: JobStop; reply: CountReply };
-  /** Start no more runs of a job, or of any. What runs now is finished. */
+  /** Pause a job, or all of them. Running jobs finish; no new ones start. */
   "job.pause": { arguments: JobPause; reply: Done };
   /** Go on with a paused job, or with all of them. */
   "job.resume": { arguments: JobResume; reply: Done };
@@ -826,6 +826,10 @@ export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsT
 export type AgentProfileAdopt = { which: OrAll<FromSource>, scope: ProfileScope, role?: Line, archive_source?: boolean, };
 export type AgentProfileArchive = { role: Line, scope: ProfileScope, archived: boolean, hash?: Sha256, };
 export type AgentProfileClone = { from: Line, from_scope: ProfileScope, role: Line, scope: ProfileScope, };
+/**
+ * `fields` has to say the `harnesses`. What else it doesn't say is as in `template`. Without `projects` there either,
+ * it is wherever `scope` says, and without `tools` it has what its harness gives it.
+ */
 export type AgentProfileCreate = { role: Line, scope: ProfileScope, template?: Line, fields?: ProfileFields, body?: Text, };
 export type AgentProfileList = { edit?: Line, };
 export type AgentProfileListReply = { profiles: Array<ProfileRow>, native: Array<NativeRow>, templates: Array<ProfileTemplate>, };
@@ -895,7 +899,7 @@ export type AgentRuleSet = { harness: HarnessId, row: Line, min_version?: Line, 
 /**
  * `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
  * `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
- * expects a reply waits two minutes for it.
+ * expects a reply waits two minutes for it, and any other until it is read.
  */
 export type AgentSend = { to: AgentRef, text: Text, wake?: boolean, expects_reply?: boolean, expires_ms?: Count, images?: Array<ImageData>, conversation?: ConversationId, folder?: HostPath, };
 /**
@@ -1153,9 +1157,10 @@ export type ChangeReply = { change: ChangeId, };
 export type ChangeRow = { file: ChangedFile, scope: ChangeScope, staged: Staged, binary: boolean, credential: boolean, added?: Count, removed?: Count, from?: string, };
 export type ChangeScope = "uncommitted" | "committed";
 /**
- * Those that something changed for since they started.
+ * Those that a file they read at their start changed for since then. With `update`: those that run an older version
+ * of the harness, instead.
  */
-export type ChangedAgents = { harness?: HarnessId, updates_only?: boolean, };
+export type ChangedAgents = { harness: HarnessId, update?: boolean, };
 /**
  * A change goes by its path and what it is: one deleted in the index and there again is two.
  */
@@ -1759,6 +1764,9 @@ export type IntegrationAbility = "prompt" | "notices" | "reload" | "rename" | "p
 export type IntegrationHello = { token: Secret, integration: Integration, };
 export type InterruptTurn = Record<symbol, never>;
 export type JobAccess = "read" | "workspace" | "full";
+/**
+ * Without `owner`: its folder decides whose it is.
+ */
 export type JobCreate = { name?: Line, schedule?: Line, prompt?: Text, folder?: FileArg, owner?: JobOwner, };
 export type JobEnd = "finished" | "needs_user" | "failed";
 export type JobFinished = { job: JobId, name: Line, run: RunRow, };
@@ -1782,7 +1790,7 @@ export type JobNote = { access: JobAccess, notify: JobNotify, steps: number, mod
 export type JobNotify = "always" | "attention" | "never";
 export type JobOfProject = { project: ProjectId, };
 export type JobOpen = { job: JobId, what: JobPart, };
-export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats;
+export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats | { "kind": "nobody" } & OwnedByNobody;
 export type JobPart = "note" | "report" | "run_folder";
 export type JobPause = { which: OrAll<OneJob>, };
 export type JobReply = { job: JobId, path?: HostPath, run?: RunId, };
@@ -1793,7 +1801,8 @@ export type JobReport = { job: JobId, run?: RunId, };
 export type JobReportReply = { run: RunRow, text: Text, truncated: boolean, };
 export type JobResume = { which: OrAll<OneJob>, };
 /**
- * `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
+ * Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that
+ * isn't listed. `folder`: where it runs, as its note says it.
  * `progress`: the step it is at. `recent`: its last runs, a line each.
  */
 export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
@@ -1810,6 +1819,9 @@ export type JobSetEnabled = { job: JobId, on: boolean, };
  * switched off.
  */
 export type JobSetLimits = { run_usd?: number, run_seconds?: number, run_turns?: number, day_usd?: number, week_usd?: number, month_usd?: number, at_once?: number, same_call?: number, silent_seconds?: number, failures?: number, };
+/**
+ * Without `owner`: from then on its folder decides.
+ */
 export type JobSetOwner = { job: JobId, owner?: JobOwner, };
 export type JobSetPiPath = { path?: HostPath, };
 export type JobStop = { which: OrAll<OneJob>, };
@@ -1855,7 +1867,10 @@ export type LibraryPromptCreate = { harness: HarnessId, name: Line, scope: Profi
  * What Deckhand can do with a harness's skills, hooks, MCP servers and so on, and when a change counts.
  */
 export type LibrarySupport = { kind: Line, can: Array<Line>, applies: Applies, managed_elsewhere: boolean, note?: Line, };
-export type LibraryTemplateApply = { template: TemplateId, project: ProjectId, pinned?: boolean, preview?: boolean, };
+/**
+ * `pinned`: the project keeps what the template is now. If not, it follows every later edit of it.
+ */
+export type LibraryTemplateApply = { template: TemplateId, project: ProjectId, pinned: boolean, preview?: boolean, };
 export type LibraryTemplateSave = { name: Line, harness: HarnessId, template?: TemplateId, model?: Line, choices?: Array<ToolChoice>, created_from?: ProjectId, sync?: boolean, };
 export type LibraryTemplateSync = { template: TemplateId, preview?: boolean, };
 export type LibraryTemplateUnlink = { project: ProjectId, };
@@ -1955,12 +1970,16 @@ export type MemoryMove = { note: NoteRef, owner: NoteOwner, };
  */
 export type MemoryNote = { text: Text, replace?: NoteRef, keep_both?: boolean, error?: Text, pin?: boolean, owner?: NoteOwner, };
 export type MemoryOpen = { what: MemoryRef, tools?: boolean, after?: Line, };
+/**
+ * `what`: what this is. Of a chat, the turns that were really read, which can be fewer than were asked for: it says
+ * them also when there was nothing in them.
+ */
 export type MemoryOpenReply = { what: MemoryRef, title: Line, text: string, date: Wall, note?: NoteRow, after?: Line, turns?: Array<TurnRow>, };
 export type MemoryPin = { note: NoteRef, pinned: boolean, };
 export type MemoryRebuild = { from_scratch?: boolean, };
 export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` | `sess_${string}`;
 /**
- * Without words: chats, newest first.
+ * Without words: chats, newest first. `errors`: only chats in which a call failed.
  */
 export type MemorySearch = { words?: Line, only?: MemoryKind, project?: ProjectId, since?: Wall, until?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: number, };
 /**
@@ -2083,6 +2102,7 @@ export type OneJob = { job: JobId, };
 export type OneOffApp = { argv: Array<string>, folder?: FileArg, };
 export type OnePlugin = { plugin: PluginId, };
 export type OneRole = { role: AgentRole, };
+export type OneSession = { session: SessionId, };
 export type OneSkill = { skill: SkillId, };
 export type OneTab = { tab: TabId, };
 export type OneView = { view: ViewName, };
@@ -2112,6 +2132,7 @@ export type OwnedByAtlas = Record<symbol, never>;
 export type OwnedByChats = Record<symbol, never>;
 export type OwnedByEveryone = Record<symbol, never>;
 export type OwnedByFolder = { folder: HostPath, };
+export type OwnedByNobody = Record<symbol, never>;
 export type OwnedByProject = { project: ProjectId, };
 export type OwnerUnknown = Record<symbol, never>;
 /**
@@ -2242,8 +2263,14 @@ export type PluginApprove = { plugin: PluginId, package: Sha256, };
  * another yes.
  */
 export type PluginApproveRemotePanel = { machine: MachineId, plugin: PluginId, package: Sha256, };
-export type PluginBar = { id: Line, text: Line, tone?: Tone, action?: Line, session?: SessionId, };
-export type PluginBarRemove = { bar: Line, session?: SessionId, };
+/**
+ * `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.
+ */
+export type PluginBar = { id: Line, text: Line, on: OrAll<OneSession>, tone?: Tone, action?: Line, };
+/**
+ * `on`: as it was set.
+ */
+export type PluginBarRemove = { bar: Line, on: OrAll<OneSession>, };
 export type PluginBarSet = { bar: PluginBar, };
 /**
  * A plugin's window code, as the core approved it.
@@ -2412,7 +2439,11 @@ export type Preset = "strict" | "balanced" | "free" | "custom";
  */
 export type PressReply = { page: PageAfter, pressed: number, };
 export type ProfileEverywhere = Record<symbol, never>;
-export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: Array<Line>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: Array<HarnessId>, projects?: Array<ProjectId>, background?: boolean, timeout_ms?: Count, };
+/**
+ * `harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In
+ * what the core sends, one of these three that isn't there is `all`. An empty list of the others is none.
+ */
+export type ProfileFields = { description?: Line, mode?: Line, model?: Line, thinking?: Line, fallback_models?: Array<Line>, other_provider?: boolean, tools?: OrAll<TheseTools>, without_tools?: Array<Line>, skills?: Array<SkillId>, mcp_servers?: Array<Line>, harnesses?: OrAll<TheseHarnesses>, projects?: OrAll<TheseProjects>, background?: boolean, timeout_ms?: Count, };
 export type ProfileInProject = { project: ProjectId, };
 export type ProfileReply = { role: Line, path: HostPath, hash?: Sha256, change?: ChangeId, };
 /**
@@ -2784,6 +2815,9 @@ export type SocketAddress = string;
 export type SortBy = "recent" | "name" | "created" | "attention";
 export type Speaker = "user" | "agent" | "tool";
 export type SplitId = `split_${number}` | `split_${number}@${string}`;
+/**
+ * `truncated`: there are more rows than these, or more chats than one query looks at, so a count can be too low.
+ */
 export type SqlReply = { columns: Array<string>, rows: Array<Array<Cell>>, truncated: boolean, tables?: { [key in string]: Array<string> }, };
 export type Staged = "none" | "partly" | "all";
 /**
@@ -2967,8 +3001,10 @@ export type Text = string;
 export type TextEvent = { text: Line, };
 export type TextSize = "small" | "medium" | "default" | "large";
 export type TheMirror = Record<symbol, never>;
+export type TheseHarnesses = { harnesses: [HarnessId, ...Array<HarnessId>], };
 export type TheseProjects = { projects: [ProjectId, ...Array<ProjectId>], };
 export type TheseStyles = { "match": StyleMatch };
+export type TheseTools = { tools: [Line, ...Array<Line>], };
 export type Tick = Record<symbol, never>;
 export type TimeNews = Record<symbol, never>;
 export type Toast = { text: Line, tone: Tone, };

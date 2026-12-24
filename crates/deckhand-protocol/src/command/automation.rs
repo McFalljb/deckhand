@@ -13,7 +13,7 @@ use crate::{
     number::Count,
     plugin::{LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, ServiceSpec, StoredValue, StyledKind},
     text::{FileArg, HostPath, Line, Sha256, Text, Wall},
-    which::{OneJob, OnePlugin, OrAll},
+    which::{OneJob, OnePlugin, OneSession, OrAll},
 };
 
 // ---- jobs
@@ -29,11 +29,13 @@ args! {
     pub struct JobResume { which: OrAll<OneJob> }
     /// `hash`: of the text it was made from.
     pub struct JobSave { text: Text ; job: JobId, hash: Sha256 }
+    /// Without `owner`: its folder decides whose it is.
     pub struct JobCreate { ; name: Line, schedule: Line, prompt: Text, folder: FileArg, owner: JobOwner }
     /// `run`: only that one. `handled`: the open points, too.
     pub struct JobMarkRead { which: OrAll<OneJob> ; run: RunId, handled: bool }
     pub struct JobSetEnabled { job: JobId, on: bool }
     pub struct JobTrash { job: JobId }
+    /// Without `owner`: from then on its folder decides.
     pub struct JobSetOwner { job: JobId ; owner: JobOwner }
     pub struct JobOpen { job: JobId, what: JobPart }
     pub struct JobSetPiPath { ; path: HostPath }
@@ -43,6 +45,7 @@ args! {
 
     pub struct OwnedByAtlas {}
     pub struct OwnedByChats {}
+    pub struct OwnedByNobody {}
     pub struct JobOfProject { project: ProjectId }
 }
 choice! {
@@ -86,12 +89,15 @@ union! {
         Project(JobOfProject) = "project",
         Atlas(OwnedByAtlas) = "atlas",
         Chats(OwnedByChats) = "chats",
+        /// Whatever its folder is.
+        Nobody(OwnedByNobody) = "nobody",
     }
 }
 wire! {
     pub struct JobReply { job: JobId ; path: HostPath, run: RunId }
     pub struct JobListReply { jobs: Vec<JobRow>, paused: bool, unread: Count ; folder: HostPath }
-    /// `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
+    /// Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that
+    /// isn't listed. `folder`: where it runs, as its note says it.
     /// `progress`: the step it is at. `recent`: its last runs, a line each.
     pub struct JobRow {
         job: JobId, name: Line, schedule: Line, enabled: bool, paused: bool, running: bool, queued: bool, unread: Count, placement: Placement
@@ -204,7 +210,8 @@ args! {
     pub struct PluginExecStatus { exec: ExecId }
     pub struct PluginExecCancel { exec: ExecId }
     pub struct PluginBarSet { bar: crate::plugin::PluginBar }
-    pub struct PluginBarRemove { bar: Line ; session: SessionId }
+    /// `on`: as it was set.
+    pub struct PluginBarRemove { bar: Line, on: OrAll<OneSession> }
     pub struct PluginStyleSet { style: PluginStyle }
     pub struct PluginStyleClear { which: OrAll<TheseStyles> }
     /// The caller's own store. What `set` maps to `null` is removed.

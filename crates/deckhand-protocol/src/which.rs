@@ -6,11 +6,12 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
+    activity::NonEmpty,
     caller::AgentRole,
     id::{HasIds, JobId, NoticeId, PluginId, ProjectId, SeeId, SessionId, SkillId, TabId, no_ids},
     json::{Fields, Object},
     macros::{args, by_fields, one_of},
-    text::{FileArg, HarnessId},
+    text::{FileArg, HarnessId, Line},
 };
 
 /// This one, or all there are.
@@ -28,9 +29,12 @@ args! {
     pub struct OneSkill { skill: SkillId }
     pub struct OneTab { tab: TabId }
     pub struct OneRole { role: AgentRole }
+    pub struct OneSession { session: SessionId }
     pub struct ForOneHarness { harness: HarnessId }
     pub struct FromSource { source: FileArg }
-    pub struct TheseProjects { projects: crate::activity::NonEmpty<ProjectId> }
+    pub struct TheseProjects { projects: NonEmpty<ProjectId> }
+    pub struct TheseHarnesses { harnesses: NonEmpty<HarnessId> }
+    pub struct TheseTools { tools: NonEmpty<Line> }
 }
 one_of! {
     /// Where a choice counts.

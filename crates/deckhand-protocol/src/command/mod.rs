@@ -846,7 +846,7 @@ commands! {
     "job.run" JobRun -> JobReply;
     #[doc = "Stop a job that runs, or all of them."]
     "job.stop" JobStop -> CountReply;
-    #[doc = "Start no more runs of a job, or of any. What runs now is finished."]
+    #[doc = "Pause a job, or all of them. Running jobs finish; no new ones start."]
     "job.pause" JobPause -> Done;
     #[doc = "Go on with a paused job, or with all of them."]
     "job.resume" JobResume -> Done;

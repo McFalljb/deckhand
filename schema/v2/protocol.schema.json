@@ -1229,7 +1229,7 @@
           "$ref": "#/$defs/ProfileScope"
         },
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -1294,6 +1294,7 @@
     },
     "AgentProfileCreate": {
       "additionalProperties": false,
+      "description": "`fields` has to say the `harnesses`. What else it doesn't say is as in `template`. Without `projects` there either,\nit is wherever `scope` says, and without `tools` it has what its harness gives it.",
       "properties": {
         "body": {
           "anyOf": [
@@ -2075,7 +2076,7 @@
     },
     "AgentSend": {
       "additionalProperties": false,
-      "description": "`wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and\n`folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that\nexpects a reply waits two minutes for it.",
+      "description": "`wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and\n`folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that\nexpects a reply waits two minutes for it, and any other until it is read.",
       "properties": {
         "conversation": {
           "anyOf": [
@@ -2206,23 +2207,16 @@
         },
         {
           "additionalProperties": false,
-          "description": "Those that something changed for since they started.",
+          "description": "Those that a file they read at their start changed for since then. With `update`: those that run an older version\nof the harness, instead.",
           "properties": {
             "harness": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/HarnessId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/HarnessId"
             },
             "kind": {
               "const": "changed",
               "type": "string"
             },
-            "updates_only": {
+            "update": {
               "type": [
                 "boolean",
                 "null"
@@ -2230,7 +2224,8 @@
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "harness"
           ],
           "type": "object"
         },
@@ -2625,7 +2620,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll5"
+          "$ref": "#/$defs/OrAll7"
         }
       },
       "required": [
@@ -8673,7 +8668,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll4"
+              "$ref": "#/$defs/OrAll6"
             }
           },
           "required": [
@@ -9751,7 +9746,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll5"
+              "$ref": "#/$defs/OrAll7"
             }
           },
           "required": [
@@ -10685,7 +10680,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll6"
+              "$ref": "#/$defs/OrAll8"
             }
           },
           "required": [
@@ -11516,7 +11511,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll6"
+              "$ref": "#/$defs/OrAll8"
             }
           },
           "required": [
@@ -13971,7 +13966,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll7"
+              "$ref": "#/$defs/OrAll9"
             }
           },
           "required": [
@@ -14177,7 +14172,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
@@ -14469,7 +14464,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll8"
+              "$ref": "#/$defs/OrAll10"
             }
           },
           "required": [
@@ -14641,7 +14636,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll9"
+              "$ref": "#/$defs/OrAll11"
             }
           },
           "required": [
@@ -14873,10 +14868,7 @@
           "description": "Use a setup template in a project.",
           "properties": {
             "pinned": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean"
             },
             "preview": {
               "type": [
@@ -14898,7 +14890,8 @@
           "required": [
             "type",
             "template",
-            "project"
+            "project",
+            "pinned"
           ],
           "type": "object"
         },
@@ -15559,7 +15552,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -15570,14 +15563,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "Start no more runs of a job, or of any. What runs now is finished.",
+          "description": "Pause a job, or all of them. Running jobs finish; no new ones start.",
           "properties": {
             "type": {
               "const": "job.pause",
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -15595,7 +15588,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -15731,7 +15724,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll10"
+              "$ref": "#/$defs/OrAll12"
             }
           },
           "required": [
@@ -16161,7 +16154,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll11"
+              "$ref": "#/$defs/OrAll13"
             }
           },
           "required": [
@@ -16290,7 +16283,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll11"
+              "$ref": "#/$defs/OrAll13"
             }
           },
           "required": [
@@ -16710,15 +16703,8 @@
             "bar": {
               "$ref": "#/$defs/Line"
             },
-            "session": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SessionId"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "on": {
+              "$ref": "#/$defs/OrAll14"
             },
             "type": {
               "const": "plugin.bar_remove",
@@ -16727,7 +16713,8 @@
           },
           "required": [
             "type",
-            "bar"
+            "bar",
+            "on"
           ],
           "type": "object"
         },
@@ -16758,7 +16745,7 @@
               "type": "string"
             },
             "which": {
-              "$ref": "#/$defs/OrAll12"
+              "$ref": "#/$defs/OrAll15"
             }
           },
           "required": [
@@ -18418,7 +18405,7 @@
         },
         {
           "const": "job.pause",
-          "description": "Start no more runs of a job, or of any. What runs now is finished.",
+          "description": "Pause a job, or all of them. Running jobs finish; no new ones start.",
           "type": "string"
         },
         {
@@ -19080,7 +19067,7 @@
           "$ref": "#/$defs/SessionId"
         },
         "which": {
-          "$ref": "#/$defs/OrAll6"
+          "$ref": "#/$defs/OrAll8"
         }
       },
       "required": [
@@ -20205,7 +20192,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll6"
+          "$ref": "#/$defs/OrAll8"
         }
       },
       "required": [
@@ -25463,6 +25450,7 @@
     },
     "JobCreate": {
       "additionalProperties": false,
+      "description": "Without `owner`: its folder decides whose it is.",
       "properties": {
         "folder": {
           "anyOf": [
@@ -25635,7 +25623,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -25778,6 +25766,20 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whatever its folder is.",
+          "properties": {
+            "kind": {
+              "const": "nobody",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -25793,7 +25795,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -25878,7 +25880,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -25887,7 +25889,7 @@
       "type": "object"
     },
     "JobRow": {
-      "description": "`owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.\n`progress`: the step it is at. `recent`: its last runs, a line each.",
+      "description": "Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that\nisn't listed. `folder`: where it runs, as its note says it.\n`progress`: the step it is at. `recent`: its last runs, a line each.",
       "properties": {
         "broken": {
           "anyOf": [
@@ -26254,6 +26256,7 @@
     },
     "JobSetOwner": {
       "additionalProperties": false,
+      "description": "Without `owner`: from then on its folder decides.",
       "properties": {
         "job": {
           "$ref": "#/$defs/JobId"
@@ -26294,7 +26297,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll10"
+          "$ref": "#/$defs/OrAll12"
         }
       },
       "required": [
@@ -26705,7 +26708,7 @@
           "$ref": "#/$defs/Place"
         },
         "which": {
-          "$ref": "#/$defs/OrAll9"
+          "$ref": "#/$defs/OrAll11"
         }
       },
       "required": [
@@ -26904,12 +26907,10 @@
     },
     "LibraryTemplateApply": {
       "additionalProperties": false,
+      "description": "`pinned`: the project keeps what the template is now. If not, it follows every later edit of it.",
       "properties": {
         "pinned": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "preview": {
           "type": [
@@ -26926,7 +26927,8 @@
       },
       "required": [
         "template",
-        "project"
+        "project",
+        "pinned"
       ],
       "type": "object"
     },
@@ -28146,6 +28148,7 @@
       "type": "object"
     },
     "MemoryOpenReply": {
+      "description": "`what`: what this is. Of a chat, the turns that were really read, which can be fewer than were asked for: it says\nthem also when there was nothing in them.",
       "properties": {
         "after": {
           "anyOf": [
@@ -28231,7 +28234,7 @@
     },
     "MemorySearch": {
       "additionalProperties": false,
-      "description": "Without words: chats, newest first.",
+      "description": "Without words: chats, newest first. `errors`: only chats in which a call failed.",
       "properties": {
         "after": {
           "anyOf": [
@@ -29784,6 +29787,18 @@
       ],
       "type": "object"
     },
+    "OneSession": {
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "OneSkill": {
       "additionalProperties": false,
       "properties": {
@@ -29891,7 +29906,7 @@
     "OrAll10": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneJob"
+          "$ref": "#/$defs/FromSource"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29902,7 +29917,7 @@
     "OrAll11": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OnePlugin"
+          "$ref": "#/$defs/ForOneHarness"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29911,6 +29926,39 @@
       "description": "This one, or all there are."
     },
     "OrAll12": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneJob"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll13": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OnePlugin"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll14": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OneSession"
+        },
+        {
+          "$ref": "#/$defs/Everything"
+        }
+      ],
+      "description": "This one, or all there are."
+    },
+    "OrAll15": {
       "anyOf": [
         {
           "$ref": "#/$defs/TheseStyles"
@@ -29946,7 +29994,7 @@
     "OrAll4": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneRole"
+          "$ref": "#/$defs/TheseTools"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29957,7 +30005,7 @@
     "OrAll5": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneAgent"
+          "$ref": "#/$defs/TheseHarnesses"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29968,7 +30016,7 @@
     "OrAll6": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneTab"
+          "$ref": "#/$defs/OneRole"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29979,7 +30027,7 @@
     "OrAll7": {
       "anyOf": [
         {
-          "$ref": "#/$defs/OneSkill"
+          "$ref": "#/$defs/OneAgent"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -29990,7 +30038,7 @@
     "OrAll8": {
       "anyOf": [
         {
-          "$ref": "#/$defs/FromSource"
+          "$ref": "#/$defs/OneTab"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -30001,7 +30049,7 @@
     "OrAll9": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ForOneHarness"
+          "$ref": "#/$defs/OneSkill"
         },
         {
           "$ref": "#/$defs/Everything"
@@ -31707,6 +31755,7 @@
     },
     "PluginBar": {
       "additionalProperties": false,
+      "description": "`on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.",
       "properties": {
         "action": {
           "anyOf": [
@@ -31721,15 +31770,8 @@
         "id": {
           "$ref": "#/$defs/Line"
         },
-        "session": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "on": {
+          "$ref": "#/$defs/OrAll14"
         },
         "text": {
           "$ref": "#/$defs/Line"
@@ -31747,29 +31789,25 @@
       },
       "required": [
         "id",
-        "text"
+        "text",
+        "on"
       ],
       "type": "object"
     },
     "PluginBarRemove": {
       "additionalProperties": false,
+      "description": "`on`: as it was set.",
       "properties": {
         "bar": {
           "$ref": "#/$defs/Line"
         },
-        "session": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "on": {
+          "$ref": "#/$defs/OrAll14"
         }
       },
       "required": [
-        "bar"
+        "bar",
+        "on"
       ],
       "type": "object"
     },
@@ -31931,7 +31969,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll11"
+          "$ref": "#/$defs/OrAll13"
         }
       },
       "required": [
@@ -32447,7 +32485,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll11"
+          "$ref": "#/$defs/OrAll13"
         }
       },
       "required": [
@@ -32902,7 +32940,7 @@
       "additionalProperties": false,
       "properties": {
         "which": {
-          "$ref": "#/$defs/OrAll12"
+          "$ref": "#/$defs/OrAll15"
         }
       },
       "required": [
@@ -33384,6 +33422,7 @@
     },
     "ProfileFields": {
       "additionalProperties": false,
+      "description": "`harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In\nwhat the core sends, one of these three that isn't there is `all`. An empty list of the others is none.",
       "properties": {
         "background": {
           "type": [
@@ -33411,12 +33450,13 @@
           ]
         },
         "harnesses": {
-          "items": {
-            "$ref": "#/$defs/HarnessId"
-          },
-          "type": [
-            "array",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrAll5"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "mcp_servers": {
@@ -33455,12 +33495,13 @@
           ]
         },
         "projects": {
-          "items": {
-            "$ref": "#/$defs/ProjectId"
-          },
-          "type": [
-            "array",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrAll"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "skills": {
@@ -33493,12 +33534,13 @@
           ]
         },
         "tools": {
-          "items": {
-            "$ref": "#/$defs/Line"
-          },
-          "type": [
-            "array",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrAll4"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "without_tools": {
@@ -43071,7 +43113,7 @@
           "$ref": "#/$defs/OrAll3"
         },
         "which": {
-          "$ref": "#/$defs/OrAll8"
+          "$ref": "#/$defs/OrAll10"
         }
       },
       "required": [
@@ -43576,7 +43618,7 @@
           ]
         },
         "which": {
-          "$ref": "#/$defs/OrAll7"
+          "$ref": "#/$defs/OrAll9"
         }
       },
       "required": [
@@ -43830,6 +43872,7 @@
       "type": "string"
     },
     "SqlReply": {
+      "description": "`truncated`: there are more rows than these, or more chats than one query looks at, so a count can be too low.",
       "properties": {
         "columns": {
           "items": {
@@ -43922,7 +43965,7 @@
           "$ref": "#/$defs/Line"
         },
         "which": {
-          "$ref": "#/$defs/OrAll4"
+          "$ref": "#/$defs/OrAll6"
         }
       },
       "required": [
@@ -45612,6 +45655,22 @@
       ],
       "type": "string"
     },
+    "TheseHarnesses": {
+      "additionalProperties": false,
+      "properties": {
+        "harnesses": {
+          "items": {
+            "$ref": "#/$defs/HarnessId"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "harnesses"
+      ],
+      "type": "object"
+    },
     "TheseProjects": {
       "additionalProperties": false,
       "properties": {
@@ -45643,6 +45702,22 @@
           "type": "object"
         }
       ]
+    },
+    "TheseTools": {
+      "additionalProperties": false,
+      "properties": {
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools"
+      ],
+      "type": "object"
     },
     "Tick": {
       "type": "object"
@@ -50355,7 +50430,7 @@
       }
     },
     "job.pause": {
-      "about": "Start no more runs of a job, or of any. What runs now is finished.",
+      "about": "Pause a job, or all of them. Running jobs finish; no new ones start.",
       "arguments": {
         "$ref": "#/$defs/JobPause"
       },

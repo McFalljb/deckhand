@@ -43,8 +43,9 @@ args! {
     pub struct AgentDismissBanner { agent: AgentRef }
 
     pub struct OneAgent { agent: AgentRef }
-    /// Those that something changed for since they started.
-    pub struct ChangedAgents { ; harness: HarnessId, updates_only: bool }
+    /// Those that a file they read at their start changed for since then. With `update`: those that run an older version
+    /// of the harness, instead.
+    pub struct ChangedAgents { harness: HarnessId ; update: bool }
     pub struct AllAgents { harness: HarnessId }
 }
 union! {
@@ -71,7 +72,7 @@ wire! {
 args! {
     /// `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
     /// `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
-    /// expects a reply waits two minutes for it.
+    /// expects a reply waits two minutes for it, and any other until it is read.
     pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: HostPath }
     pub struct AgentReply { mail: MailId, text: Text }
     pub struct AgentStatus { agent: AgentRef }

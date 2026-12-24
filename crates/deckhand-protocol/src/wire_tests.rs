@@ -372,6 +372,50 @@ fn a_scope_says_everywhere_or_names_something() {
     }
 }
 
+/// What would count for more if it were left out, or were an empty list, is said.
+#[test]
+fn nothing_left_out_means_all_of_it() {
+    let (all, session) = (json!({ "all": true }), json!({ "session": "ses_1" }));
+    let bar = |on: Value| json!({ "type": "plugin.bar_set", "bar": { "id": "b", "text": "t", "on": on } });
+    let profile = |field: &str, only: Value| json!({ "type": "agent.profile.set", "role": "scout", "scope": { "kind": "everywhere" }, "fields": { field: only } });
+    let create = |more: Value| {
+        let mut command = json!({ "type": "agent.profile.create", "role": "scout", "scope": { "kind": "everywhere" } });
+        command.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        command
+    };
+    for (command, refused) in [
+        (json!({ "type": "plugin.bar_set", "bar": { "id": "b", "text": "t" } }), "missing field `on`"),
+        (json!({ "type": "plugin.bar_remove", "bar": "b" }), "missing field `on`"),
+        (json!({ "type": "agent.restart", "which": { "kind": "changed" } }), "missing field `harness`"),
+        (json!({ "type": "library.template_apply", "template": "tpl_1", "project": "prj_2" }), "missing field `pinned`"),
+        (create(json!({})), "`harnesses`"),
+        (create(json!({ "fields": { "tools": { "all": true }, "projects": { "all": true } } })), "`harnesses`"),
+        (profile("tools", json!({ "tools": [] })), "at least one"),
+        (profile("harnesses", json!({ "harnesses": [] })), "at least one"),
+        (profile("projects", json!({ "projects": [] })), "at least one"),
+    ] {
+        let why = taken(command.clone()).expect_err(&command.to_string());
+        assert!(why.contains(refused), "{command}: {why}");
+    }
+    for command in [
+        bar(all.clone()),
+        bar(session.clone()),
+        json!({ "type": "plugin.bar_remove", "bar": "b", "on": session }),
+        json!({ "type": "agent.restart", "which": { "kind": "changed", "harness": "claude", "update": true } }),
+        json!({ "type": "library.template_apply", "template": "tpl_1", "project": "prj_2", "pinned": false }),
+        create(json!({ "fields": { "harnesses": all } })),
+        create(json!({ "template": "reviewer", "fields": { "harnesses": { "harnesses": ["pi"] } } })),
+        profile("tools", all.clone()),
+        profile("tools", json!({ "tools": ["read"] })),
+        profile("harnesses", all.clone()),
+        profile("harnesses", json!({ "harnesses": ["pi"] })),
+        profile("projects", all),
+        profile("projects", json!({ "projects": ["prj_2"] })),
+    ] {
+        assert_eq!(taken(command.clone()), Ok(()), "{command}");
+    }
+}
+
 /// A later build's reply goes through one that doesn't know its command, and comes to one that does. It is still said
 /// that it was done.
 #[test]
@@ -404,6 +448,15 @@ fn a_file_that_isnt_there_has_no_hash() {
     let mut empty = row.clone();
     empty["hash"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into();
     assert_eq!(comes_back_as::<InstructionRow>(&empty), Ok(()));
+}
+
+/// A job can be nobody's on purpose. That isn't the same as not saying whose it is: then its folder decides.
+#[test]
+fn a_job_can_be_nobodys() {
+    let nobody = json!({ "kind": "nobody" });
+    assert_eq!(taken(json!({ "type": "job.set_owner", "job": "job_1", "owner": nobody })), Ok(()));
+    assert_eq!(taken(json!({ "type": "job.create", "owner": nobody })), Ok(()));
+    assert_eq!(taken(json!({ "type": "job.set_owner", "job": "job_1" })), Ok(()));
 }
 
 /// Two rules for one part of a harness's setup are two, and one of them can be removed.

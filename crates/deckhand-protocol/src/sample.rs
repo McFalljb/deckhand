@@ -8,7 +8,7 @@ use crate::{
     command::{
         automation::{ServiceSave, StyleMatch},
         files::{DocEdit, DocImage},
-        library::{SkillOp, SkillWrite, ToolScope},
+        library::{AgentProfileCreate, SkillOp, SkillWrite, ToolScope},
         pages::AppCall,
     },
     frame::Grid,
@@ -64,6 +64,13 @@ impl SkillWrite {
     pub fn mended(self) -> Self {
         let scope = self.scope.or((self.op == SkillOp::Add).then_some(OrAll::ALL));
         Self { scope, ..self }
+    }
+}
+impl AgentProfileCreate {
+    pub fn mended(self) -> Self {
+        let mut fields = self.fields.unwrap_or_default();
+        fields.harnesses.get_or_insert(OrAll::ALL);
+        Self { fields: Some(fields), ..self }
     }
 }
 impl ToolScope {

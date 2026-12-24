@@ -11,12 +11,12 @@ use crate::{
     memory::{MemoryRef, NoteRef},
     number::Count,
     text::{FileArg, HarnessId, HostPath, Line, Sha256, Text, Wall},
-    which::{ForOneHarness, FromSource, OneSkill, OrAll, Place},
+    which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TheseHarnesses, TheseProjects, TheseTools},
 };
 
 // ---- memory
 args! {
-    /// Without words: chats, newest first.
+    /// Without words: chats, newest first. `errors`: only chats in which a call failed.
     pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, until: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: u32 }
     pub struct MemoryOpen { what: MemoryRef ; tools: bool, after: Line }
     /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
@@ -61,12 +61,15 @@ wire! {
     pub struct MemorySearchReply { hits: Vec<MemoryHit> ; nowhere: Vec<Line>, after: Line, indexed: u16 }
     /// `open`: what `memory.open` takes.
     pub struct MemoryHit { open: MemoryRef, kind: MemoryKind, title: Line, snippet: String, date: Wall ; owner: NoteOwner, owner_name: Line, harness: HarnessId, project: ProjectId, turns: u32, failed_calls: u32 }
+    /// `what`: what this is. Of a chat, the turns that were really read, which can be fewer than were asked for: it says
+    /// them also when there was nothing in them.
     pub struct MemoryOpenReply { what: MemoryRef, title: Line, text: String, date: Wall ; note: NoteRow, after: Line, turns: Vec<TurnRow> }
     pub struct TurnRow { turn: u32, speaker: Speaker, first_line: String }
     pub struct NoteRow { note: NoteRef, text: Text, date: Wall, owner: NoteOwner, author: Caller, pinned: bool, locked: bool ; owner_name: Line, chats: Vec<ConversationId>, error: Text }
     pub struct NoteReply { note: NoteRef, owner: NoteOwner ; change: ChangeId }
     /// The chat where it was said stays, and this says which.
     pub struct ForgetReply { note: NoteId, change: ChangeId ; still_in: Vec<ConversationId> }
+    /// `truncated`: there are more rows than these, or more chats than one query looks at, so a count can be too low.
     pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool ; tables: BTreeMap<String, Vec<String>> }
     pub struct ChangeReply { change: ChangeId }
 }
@@ -181,16 +184,18 @@ args! {
     pub struct AgentProfileList { ; edit: Line }
     /// Without a field, it stays as it is. `text` replaces the whole file.
     pub struct AgentProfileSet { role: Line, scope: ProfileScope ; text: Text, fields: ProfileFields, reset: bool, hash: Sha256 }
-    pub struct AgentProfileCreate { role: Line, scope: ProfileScope ; template: Line, fields: ProfileFields, body: Text }
     pub struct AgentProfileClone { from: Line, from_scope: ProfileScope, role: Line, scope: ProfileScope }
     pub struct AgentProfileRemove { role: Line, scope: ProfileScope ; hash: Sha256 }
     pub struct AgentProfileArchive { role: Line, scope: ProfileScope, archived: bool ; hash: Sha256 }
     pub struct AgentProfilePurge { role: Line, scope: ProfileScope }
     /// `all`: every one that isn't in Deckhand yet.
     pub struct AgentProfileAdopt { which: OrAll<FromSource>, scope: ProfileScope ; role: Line, archive_source: bool }
+    /// `harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In
+    /// what the core sends, one of these three that isn't there is `all`. An empty list of the others is none.
+    #[derive(Default)]
     pub struct ProfileFields {
-        ; description: Line, mode: Line, model: Line, thinking: Line, fallback_models: Vec<Line>, other_provider: bool, tools: Vec<Line>, without_tools: Vec<Line>,
-          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: Vec<HarnessId>, projects: Vec<ProjectId>, background: bool, timeout_ms: Count
+        ; description: Line, mode: Line, model: Line, thinking: Line, fallback_models: Vec<Line>, other_provider: bool, tools: OrAll<TheseTools>, without_tools: Vec<Line>,
+          skills: Vec<SkillId>, mcp_servers: Vec<Line>, harnesses: OrAll<TheseHarnesses>, projects: OrAll<TheseProjects>, background: bool, timeout_ms: Count
     }
     pub struct ProfileEverywhere {}
     pub struct ProfileInProject { project: ProjectId }
@@ -200,6 +205,17 @@ union! {
     pub enum ProfileScope {
         Everywhere(ProfileEverywhere) = "everywhere",
         Project(ProfileInProject) = "project",
+    }
+}
+checked! {
+    /// `fields` has to say the `harnesses`. What else it doesn't say is as in `template`. Without `projects` there either,
+    /// it is wherever `scope` says, and without `tools` it has what its harness gives it.
+    pub struct AgentProfileCreate { role: Line, scope: ProfileScope ; template: Line, fields: ProfileFields, body: Text }
+}
+impl AgentProfileCreate {
+    pub fn check(&self) -> Result<(), &'static str> {
+        let said = self.fields.as_ref().is_some_and(|fields| fields.harnesses.is_some());
+        if said { Ok(()) } else { Err("say who can start it: the `harnesses` in `fields`") }
     }
 }
 wire! {
@@ -228,7 +244,8 @@ args! {
     pub struct LibraryToolPolicy { managed_only: Inherited, place: Place }
     pub struct LibraryPromptCreate { harness: HarnessId, name: Line, scope: ProfileScope ; from: Line }
     pub struct LibraryTemplateSave { name: Line, harness: HarnessId ; template: TemplateId, model: Line, choices: Vec<ToolChoice>, created_from: ProjectId, sync: bool }
-    pub struct LibraryTemplateApply { template: TemplateId, project: ProjectId ; pinned: bool, preview: bool }
+    /// `pinned`: the project keeps what the template is now. If not, it follows every later edit of it.
+    pub struct LibraryTemplateApply { template: TemplateId, project: ProjectId, pinned: bool ; preview: bool }
     pub struct LibraryTemplateSync { template: TemplateId ; preview: bool }
     pub struct LibraryTemplateUnlink { project: ProjectId }
     pub struct LibraryAdoptions {}

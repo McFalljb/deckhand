@@ -293,9 +293,16 @@ fn what_is_sent_is_what_is_generated() {
     }
     let mut commands = BTreeSet::new();
     for mut example in schema.examples(&client) {
-        // (what no schema says: `SkillWrite::check`)
-        if example["command"]["op"] == "add" && example["command"]["scope"].is_null() {
-            example["command"]["scope"] = json!({ "all": true });
+        // (what no schema says: `SkillWrite::check` and `AgentProfileCreate::check`)
+        if let Some(command) = example.get_mut("command") {
+            let missing = match (command["type"].as_str(), command["op"].as_str()) {
+                (Some("skill.write"), Some("add")) if command["scope"].is_null() => Some(&mut command["scope"]),
+                (Some("agent.profile.create"), _) if command["fields"]["harnesses"].is_null() => Some(&mut command["fields"]["harnesses"]),
+                _ => None,
+            };
+            if let Some(missing) = missing {
+                *missing = json!({ "all": true });
+            }
         }
         commands.extend(example["command"]["type"].as_str().map(String::from));
         read_client(&write(&example)).unwrap_or_else(|why| panic!("{why:?}\n{example}"));

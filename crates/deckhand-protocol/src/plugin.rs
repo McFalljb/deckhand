@@ -7,6 +7,7 @@ use crate::{
     macros::{args, checked, choice, names, wire},
     stream::Streamed,
     text::{Line, Sha256, Wall},
+    which::{OneSession, OrAll},
 };
 
 choice! {
@@ -131,7 +132,8 @@ wire! {
 }
 
 args! {
-    pub struct PluginBar { id: Line, text: Line ; tone: crate::command::agents::Tone, action: Line, session: SessionId }
+    /// `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.
+    pub struct PluginBar { id: Line, text: Line, on: OrAll<OneSession> ; tone: crate::command::agents::Tone, action: Line }
     pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     pub struct StyledSession { session: SessionId }
     pub struct StyledFile { path: String }

@@ -304,9 +304,10 @@ declare module "deckhand" {
    */
   export type JobNotify = "always" | "attention" | "never";
   export type JobOfProject = { project: ProjectId, };
-  export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats;
+  export type JobOwner = { "kind": "project" } & JobOfProject | { "kind": "atlas" } & OwnedByAtlas | { "kind": "chats" } & OwnedByChats | { "kind": "nobody" } & OwnedByNobody;
   /**
-   * `owner_unknown`: its note names a project that isn't listed. `folder`: where it runs, as its note says it.
+   * Without `owner`: neither its note nor its folder says whose it is. `owner_unknown`: its note names a project that
+   * isn't listed. `folder`: where it runs, as its note says it.
    * `progress`: the step it is at. `recent`: its last runs, a line each.
    */
   export type JobRow = { job: JobId, name: Line, schedule: Line, enabled: boolean, paused: boolean, running: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, recent?: Array<Line>, progress?: Line, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
@@ -401,6 +402,7 @@ declare module "deckhand" {
    * When a notice is one of the system's, too.
    */
   export type NotifyWhen = "never" | "background" | "always";
+  export type OneSession = { session: SessionId, };
   /**
    * A project or a session that a run opened.
    */
@@ -415,6 +417,7 @@ declare module "deckhand" {
   export type Outcome = { "result": "done" } & Succeeded | { "result": "failed" } & Failed | { "result": "stopped" } & Stopped | { "result": "lost" } & Lost;
   export type OwnedByAtlas = Record<symbol, never>;
   export type OwnedByChats = Record<symbol, never>;
+  export type OwnedByNobody = Record<symbol, never>;
   /**
    * What a page waits for the user to answer.
    */
@@ -461,7 +464,10 @@ declare module "deckhand" {
    */
   export type Placement = "host" | { "sandbox": SandboxId };
   export type PluginActionEvent = { plugin: PluginId, action: Line, args?: Json, session?: SessionId, project?: ProjectId, };
-  export type PluginBar = { id: Line, text: Line, tone?: Tone, action?: Line, session?: SessionId, };
+  /**
+   * `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.
+   */
+  export type PluginBar = { id: Line, text: Line, on: OrAll<OneSession>, tone?: Tone, action?: Line, };
   /**
    * A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is
    * named by its hash. A window fills in both; the plugin's own code has no say in them. The core runs

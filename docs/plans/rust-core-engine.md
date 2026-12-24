@@ -10,7 +10,7 @@ What a lane does, in ten lines:
 3. **A row is small, or shares what is big** (an `Arc`), and what is stored only grows. `stored/<table>.jsonl` has an example of each kind of row, its key and the row as they are in the store: `["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]`. A line there never changes; a new field gets a new line.
 4. **A command:** take its name out of `stubs!` and write `Handle`: `about` (what it is about, so that the policy can decide), `warns` (what would be lost, by its value), `run`. All of it is asked again before every later step.
 5. **`run` changes the model and answers.** It may refuse anywhere: the engine takes back what it did. What the user is told, but for `Refusal`s, is `Words` as soon as a path can be in it.
-6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`.
+6. **What takes time or leaves this core,** a save too: `return cx.wait(on::…, step)`. A `Step` holds ids and what the user decided, never a copy of the model, and looks at everything anew. Say in `Work::EFFECT` whether it `Looks`, `Writes` (twice harms nobody) or `Acts`. What your job made is there even if your step never hears of it (its thing went, the core was killed): find it again by its id or its place.
 7. **What nobody asked for:** `cx.begin(on::…, step)`, from `hear` or `due`. Its step is `Unasked`: `still` says whether it is wanted when it gets its place. For what somebody takes back, that has to be no. When you want to be woken, `next` says so, worked out from the state.
 8. **Others:** call the domains on your line; tell the ones above with `cx.tell(News::…)`; hear in `hear`, which refuses nothing, since it has happened. What you have in a tab says so through `sessions::InTabs`.
 9. **A view** is a function of `See`. A path is a `Place`, and only `See` turns one into something that can be sent. Where others make the view and you know a part of it, you have an `in_<view>` that fills in yours.
@@ -120,10 +120,11 @@ An event goes in: a link opened, said something, closed or has room again; a job
 | `Acts`: never twice | a click in a page, a prompt, a program | the same, and the drive has every commit so far |
 
 - **A request has one record,** whoever does its parts. A part (`on::command`) that changes or does something writes `running` under the request's own id, and only the request itself ends it.
-- **Everything is looked at again before it goes on:** `about`, the policy and `warns`, before each step after a wait, before a job that waited for its place, and for a part also those of its whole. What is gone or isn't allowed any more is refused. An open question goes with its thing, and with the rights of whoever asked: a token that is taken back ends its questions and what it has in the queue.
+- **Everything is looked at again before it goes on:** `about`, the policy and `warns`, before each step after a wait and before anything leaves, and for a part also those of its whole. What is gone or isn't allowed any more is refused. An open question goes with its thing, and with the rights of whoever asked: a token that is taken back ends its questions and what it has in the queue.
 - **A yes is to the target and to each loss, by value.** Something else to lose is a new question. If less would be lost by now, the yes still holds. Who asks for the same thing again takes the first one's place in the question, and the first ends as `cancelled`.
-- **Everything ends once.** What waits is in one list, and whatever comes first takes it out. A link that closes ends what was asked of it. A program that hangs up, like a command line that was killed, ends what it only waited for: a page, or a word. Its jobs go on, and so does its question to the user, whose yes still does the command. A job that isn't wanted any more is cancelled, and keeps its place until it has really ended.
-- **Too late, and it may have been done, is `interrupted`** and `unknown`, never `timeout`. What came in time is never called late.
+- **A request that isn't over is in one place** (`life.rs`): it is the next to be done, or it asks the user, or it waits. Each wait has one end, and what comes later finds nothing to end. A link that closes ends what was asked of it. A program that hangs up, like a command line that was killed, ends what it only waited for: a page, or a word. Its jobs go on, and so does its question to the user, whose yes still does the command. A job that isn't wanted any more is cancelled, and keeps its place until it has really ended.
+- **A cancel counts from the unit that accepts it.** Nothing new begins, and what only looked gives its step the cancel instead of what it saw. What acts has 5 s to say what became of it, and that is its true result; then nobody knows.
+- **Too late, and it may have been done, is `interrupted`** and `unknown`, never `timeout`. What came in time is never called late. And if what a step waited for did something, and now the disk is full or the tab is gone, that is `interrupted` too, with the reason in its words: whoever hears `disk_full` or `not_found` sends it again.
 - **A turn does at most 1,000 units.** The next one goes on at once with the rest, after whatever else has happened. So work that begins itself again and again costs nobody else their turn.
 - **A mistake (a panic)** costs the one command if nothing was changed yet. Otherwise the core ends, and the next one goes on from the last commit.
 
@@ -142,8 +143,8 @@ The list, and the four rules for two that seem to need each other, are in plan �
 ## 4. What lasts
 All `Kept` tables are in one SQLite file, a row of JSON for each row. A unit is one transaction. **If that fails** (a full disk), it depends on what the unit was:
 
-- **What somebody wants** is undone: the command is refused with `disk_full`, and no view moves. A step that can't be stored is called once more with that as its reason.
-- **What has happened** can't be undone: a program ended, a request is over, a client is gone. It stays in memory, is *owed* to the store, and goes with the next commit. The core tries that by itself every 5 s. An answer is said although it is owed; if the core is killed before it is stored, the next one says `unknown`, which is true.
+- **What somebody wants** is undone: the command is refused with `disk_full`, and no view moves. A step that wanted to change or begin something is called once more with that as its reason.
+- **What has happened** can't be undone: a program ended, a request is over or was refused, the user said no, somebody cancelled, a client is gone. It stays in memory, is *owed* to the store, and goes with the next commit. The core tries that by itself every 5 s. An answer is said although it is owed; if the core is killed before it is stored, the next one says `unknown`, which is true.
 
 Until then `status` says why, and nothing that does more than look begins by itself. A full disk doesn't keep the core from starting either: whoever has one needs it, to be told so.
 
@@ -151,8 +152,8 @@ Until then `status` says why, and nothing that does more than look begins by its
 |---|---|---|
 | before the commit | nothing | `not_run` |
 | after it, before anything left | all of it, the answer too | the stored answer |
-| while a request waits for the user's yes, or for a place | nothing: it had done nothing | `not_run` |
-| while it waits for anything else, and has done or sent something | `running` | `unknown` |
+| while a request waits for the user's yes | nothing: it had done nothing | `not_run` |
+| while it waits for anything else, and has done or sent something, or something that acts waits for its place | `running` | `unknown` |
 | while it has only looked | nothing | `not_run` |
 | by a power cut | everything up to the last commit after which something acted | begins a new epoch: what is missing is `unknown` |
 
@@ -173,7 +174,7 @@ A view is built for one reader. Tables note who looks at them, so the engine kno
 
 **Events** are what happened, for whoever listens. Each command that is meant to change something is told to the others, done or refused, with its code, the things that it names, and its own numbers and yes or no: never a text, however much it looks like an id, nor anything of what goes through to an app. But not `doc.edit` and `agent.report`, which come in streams. Nobody hears of their own commands, nor of the tab and session that they are in: two agents would react to each other for ever. That is so live and for whoever asks for what they missed (`Kept::is_for`), and what an event is about is noted when the command comes, or with `cx.happened`: nobody could tell afterwards whose tab it was that closed. An event's place names the run of the core, so after a restart whoever asks is told that they missed some. Each is also a line for `commands.log` (`Log::happened`); W2-D writes and turns the files.
 
-**What it costs** (Linux desktop, release build, 24 threads): a turn that no view shows takes 4 µs. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
+**What it costs** (Linux desktop, release build, 24 threads): a turn that no view shows takes 4 µs. With its message read, 100 requests waiting and 10,000 answers in the store, a command that changes something takes 12 µs, and one that looks first 18 µs, in two turns. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
 
 ## 6. Limits
 Every one is in `limits.rs`, with its class and what happens when it is full. Whoever adds one names the test that shows it full, or the tests don't build (`engine/proofs.rs`).
@@ -186,7 +187,7 @@ Every one is in `limits.rs`, with its class and what happens when it is full. Wh
 | All else that waits for one link | 32 MiB | the link is dropped; its client comes back |
 | Requests of one client that wait | 64 | `queue_full` |
 | Questions of one caller to the user | 12, unless it is the user | `queue_full` |
-| Answers kept for a client | 256, 4 MiB | the oldest goes, and its outcome is `unknown` |
+| Answers kept for a client | 256, 4 MiB; those of an earlier run count among the 256 | the oldest goes, and its outcome is `unknown` |
 | Events kept | 1,024, 4 MiB | the oldest goes, and whoever asks for it is told |
 | Units in one turn | 1,000 | the next turn goes on at once |
 | Clients without a link that can come back | 4,096 | the oldest goes, as after its hour |

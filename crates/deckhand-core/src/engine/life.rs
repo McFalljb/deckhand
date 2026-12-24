@@ -1,8 +1,8 @@
 //! Everything that isn't over: each request from the moment it is let in until its end is stored, what is waited for, the
 //! workers, and what goes on next.
 //!
-//! **A request is in one place,** and only what is here moves it. Questions, waits and the line of what goes on next hold no
-//! more than its id. So whoever wants to know of one asks here, and a cancel counts wherever it is.
+//! **A request is in one place,** and only what is here moves it. Waits and the line of what goes on next hold no more than its
+//! id, and a question what never changes of it. So whoever wants to know of one asks here, and a cancel counts wherever it is.
 //!
 //! **Each wait ends once** (`came`), whatever it was for and whoever ends it: what comes later finds nothing to end.
 

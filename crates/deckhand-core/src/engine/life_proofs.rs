@@ -467,6 +467,14 @@ fn what_got_no_place_did_nothing() {
     trouble(&d, true);
     d.later(limits::QUEUE_WAIT);
     assert_eq!((d.heard(&mut w), started(&d, "x")), (vec![Pending, finished(Refused(ErrorCode::DiskFull))], false));
+    // The next core can't tell that.
+    let mut d = Desk::new();
+    let mut w = d.window();
+    fill(&mut d);
+    let id = d.runs(&mut w, "act x");
+    d.restart(Ends::Killed);
+    d.comes_back(&mut w);
+    assert_eq!(outcome(&mut d, &mut w, id), "unknown");
 }
 /// A refusal is an end: there is nothing left to do again, only that to store.
 #[test]

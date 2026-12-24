@@ -98,7 +98,8 @@ limits! {
     ASKED_WAIT_MAX: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// For a job's place, until it starts.
     QUEUE_WAIT: Duration = Duration::from_secs(60), Wait GiveUp;
-    /// For the end of a cancelled job, before whoever waits is told that nobody knows.
+    /// For the end of a cancelled job, or the answer to a cancelled call that acts, before whoever waits is told that nobody
+    /// knows.
     CANCEL_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a client whose link was lost: its questions and answers are kept so long.
     CLIENT_WAIT: Duration = Duration::from_secs(60 * 60), Wait GiveUp;

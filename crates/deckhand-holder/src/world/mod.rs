@@ -96,6 +96,10 @@ impl World {
         Ok(world)
     }
 
+    fn is_told_to_stop(&self) -> bool {
+        poll::wait(&[poll::Want { name: (), fd: self.stop.as_fd(), read: true, write: false }], Some(Duration::ZERO)).is_ok_and(|ready| !ready.is_empty())
+    }
+
     /// Waits until something of `wants` is ready, or it is `until`. `None`: the system wants this process to end.
     fn wait(&mut self, wants: &[Readiness], until: Option<Moment>) -> Option<Vec<Readiness>> {
         let mut ready = vec![];

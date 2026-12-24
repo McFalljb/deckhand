@@ -29,6 +29,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_keeper_is_killed_before_it_gave_anything", the_keeper_is_killed_before_it_gave_anything),
     ("the_keeper_sleeps_and_there_is_still_one_owner", the_keeper_sleeps_and_there_is_still_one_owner),
     ("the_core_is_killed_while_it_waits", the_core_is_killed_while_it_waits),
+    ("told_to_end_during_an_upgrade_it_ends", told_to_end_during_an_upgrade_it_ends),
     ("killed_in_the_moment_that_the_program_changes", killed_in_the_moment_that_the_program_changes),
     ("killed_while_everything_is_handed_over", killed_while_everything_is_handed_over),
 ];
@@ -132,6 +133,23 @@ enum Way {
     Upgraded,
     Adopted,
     Over,
+}
+
+/// The system asks only once, and the program that it asked may be gone before it could do anything about it.
+fn told_to_end_during_an_upgrade_it_ends() {
+    for orders in ["dry waits before it takes", "real waits before it takes"] {
+        let mut it = Scene::new(orders);
+        it.at("begin");
+        kill(it.rig.pid(), libc::SIGTERM);
+        std::thread::sleep(Duration::from_millis(50));
+        it.go("begin");
+        it.rig.wait_until("it ends", Rig::has_ended);
+        assert!(it.rig.log().contains("the system tells it to end: so do its 3 children"), "{orders}: {}", it.rig.log());
+        assert_eq!(it.rig.socket(), None, "and nobody goes on: {orders}");
+        for (n, pid) in &it.pids {
+            assert_eq!(process::life(Pid::from_raw(*pid).unwrap(), 0), Life::Ended, "child {n}, {orders}");
+        }
+    }
 }
 
 fn the_holder_is_killed_while_the_new_one_is_tried() {

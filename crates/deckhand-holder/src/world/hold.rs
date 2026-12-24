@@ -91,9 +91,10 @@ fn failed(why: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Whatever it was started by: nothing of that is left in how this process works.
+/// Whatever it was started by: nothing of that is left in how this process works. The system's word to end waits until
+/// [`told_to_stop`] can hear it: it may have been said to the older holder, whose place this program took.
 pub(crate) fn settle() -> Given {
-    process::reset_signals(); // an older holder's, or a launcher's: a child would inherit what is ignored
+    process::reset_signals_but(Some(libc::SIGTERM)); // a child would inherit what is ignored
     // SAFETY: it needs no code of ours. A write to something closed is an error then, and no end.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     let _ = fd::keep_inherited(); // without a list of what is open, a child still lets go of everything
@@ -156,6 +157,7 @@ pub(super) fn told_to_stop() -> io::Result<Wakes> {
     let told: extern "C" fn(libc::c_int) = told;
     // SAFETY: the handler only does what a handler may.
     unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
+    process::let_through(libc::SIGTERM);
     Ok(wakes)
 }
 

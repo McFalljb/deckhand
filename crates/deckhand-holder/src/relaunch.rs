@@ -38,6 +38,7 @@ const PEER_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn relaunch(it: &Relaunch<'_>) -> ExitCode {
     settle();
+    process::let_through(libc::SIGTERM); // it ends this helper, as any program
     let old = Pid::from_raw(it.pid).map(|pid| (pid, process::born(pid).unwrap_or(0)));
     let door = prepare(it.run_dir).and_then(|place| Door::open(place.join("successor.sock")));
     let _ = io::stdout().write_all(b"ready\n");

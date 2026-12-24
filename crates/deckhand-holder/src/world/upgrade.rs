@@ -73,8 +73,16 @@ impl World {
         Err(refused(what))
     }
 
-    /// Comes back only if it didn't work, with everything as it was.
+    /// Comes back only if it didn't work, with everything as it was. If the system wants this process to end, that is said once,
+    /// and maybe just now: then it is this program that hears it, or the next one, but never nobody.
     fn exec(&mut self, program: &str, state: &State, bytes: Taken, own: Option<CodeIdentity>) -> Result<std::convert::Infallible, (&'static str, io::Error)> {
+        process::hold_back(libc::SIGTERM);
+        let Err(why) = if self.is_told_to_stop() { Err(("the system has told this holder to end", io::ErrorKind::Interrupted.into())) } else { self.exec_now(program, state, bytes, own) };
+        process::let_through(libc::SIGTERM);
+        Err(why)
+    }
+
+    fn exec_now(&mut self, program: &str, state: &State, bytes: Taken, own: Option<CodeIdentity>) -> Result<std::convert::Infallible, (&'static str, io::Error)> {
         let at = |what: &'static str| move |e: io::Error| (what, e);
         let program = CString::new(program).map_err(|e| ("the new program's path", e.into()))?;
         let (talk, its) = pair().map_err(at("no socket for the keeper"))?;

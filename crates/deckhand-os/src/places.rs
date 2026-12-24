@@ -8,7 +8,7 @@ use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sock;
@@ -131,15 +131,38 @@ pub fn prepare_run(run: &Path) -> Result<PathBuf, String> {
     if longest > SOCKET_PATH_MOST {
         return Err(format!("{} is too long a path for the sockets in it, by {} bytes: use a data folder with a shorter one", run.display(), longest - SOCKET_PATH_MOST));
     }
-    for (path, others, what) in [(run, 0o022, "change"), (&place, 0o077, "enter")] {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(|e| format!("{} can't be made: {e}", path.display()))?;
-        // not through a link: somebody else could have put it there
-        let about = path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?;
-        if !about.is_dir() || about.uid() != rustix::process::geteuid().as_raw() || about.mode() & others != 0 {
-            return Err(format!("{} has to be a folder of yours that nobody else can {what}, and no link", path.display()));
-        }
+    if let Some(above) = run.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(above).map_err(|e| format!("{} can't be made: {e}", above.display()))?;
     }
+    make_ours(run, CHANGE)?;
+    make_ours(&place, ENTER)?;
     Ok(place)
+}
+
+/// What others may not do with a folder of ours.
+const CHANGE: (u32, &str) = (0o022, "change");
+const ENTER: (u32, &str) = (0o077, "enter");
+
+/// Makes a folder where there is none. Says whether it did, or why the one that is there is none of ours.
+fn make_ours(path: &Path, others: (u32, &str)) -> Result<bool, String> {
+    let made = match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        // (this process may have been told to take away more than that)
+        Ok(()) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map(|()| true),
+        Err(_) if path.symlink_metadata().is_ok() => Ok(false),
+        Err(e) => Err(e),
+    };
+    let made = made.map_err(|e| format!("{} can't be made: {e}", path.display()))?;
+    is_ours(path, others).map(|()| made)
+}
+
+/// Whether it is a real folder of this user's. Never through a link: somebody else could have put it there, and one of the
+/// user's own can lead into v1's folders, which have the same names in them.
+fn is_ours(path: &Path, (others, what): (u32, &str)) -> Result<(), String> {
+    let about = path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !about.is_dir() || about.uid() != rustix::process::geteuid().as_raw() || about.mode() & others != 0 {
+        return Err(format!("{} has to be a folder of yours that nobody else can {what}, and no link", path.display()));
+    }
+    Ok(())
 }
 
 // ---- the installed cores
@@ -180,6 +203,38 @@ impl Cores {
     }
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// `<data>`, `<data>/v2` and `<data>/v2/core`. **The last two have to be real folders of this user's**, looked at one by
+    /// one, for everybody who writes, starts or removes something there: a link in the place of one leads into v1's cores. What
+    /// is above them is the user's business, a link in the data folder's own place too.
+    fn way(&self) -> [&Path; 3] {
+        let v2 = self.folder.parent().expect("it is below the data folder");
+        [v2.parent().expect("it is below the data folder"), v2, &self.folder]
+    }
+
+    /// Makes the folder and what is missing above it. The disk has been given the new names, and nobody has waited for it.
+    pub fn make(&self) -> Result<(), String> {
+        let [data, v2, folder] = self.way();
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(data).map_err(|e| format!("{} can't be made: {e}", data.display()))?;
+        for (path, above) in [(v2, data), (folder, v2)] {
+            if make_ours(path, CHANGE)? {
+                let _ = File::open(above).map(rustix::fs::fsync); // (not every disk can)
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the folder is there. An error: something else is, and nothing of ours may be done there.
+    pub fn is_there(&self) -> Result<bool, String> {
+        let [_, v2, folder] = self.way();
+        for path in [v2, folder] {
+            if path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+                return Ok(false);
+            }
+            is_ours(path, CHANGE)?;
+        }
+        Ok(true)
     }
 
     /// The name of the version that a link leads to. A link to anywhere else than beside it counts for nothing.

@@ -119,7 +119,8 @@ fn a_runtime_folder_is_made_private_and_never_changed() {
     assert!(prepare_run(&link).unwrap_err().contains("no link"));
     assert_eq!(fs::read_dir(home.join("empty")).unwrap().count(), 0, "nothing is made behind a link");
     fs::write(home.join("file"), "").unwrap();
-    assert!(prepare_run(&home.join("file")).unwrap_err().contains("can't be made"));
+    assert!(prepare_run(&home.join("file")).unwrap_err().contains("folder of yours"));
+    assert!(prepare_run(&home.join("file/run")).unwrap_err().contains("can't be made"));
     assert!(prepare_run(Path::new("/")).unwrap_err().contains("folder of yours") || rustix::process::geteuid().is_root());
 }
 
@@ -156,6 +157,41 @@ fn holders_are_found_by_their_names() {
     symlink("holder-11111111.sock", place.join("holder-33333333.sock")).unwrap();
     drop(sockets); // a dead one's name stays
     assert_eq!(holder_sockets(&home).unwrap(), ["holder-0a1b2c3d.sock", "holder-11111111.sock"].map(|name| place.join(name)));
+}
+
+/// A link in the way up to the data folder is the user's; one below it would lead into v1's cores.
+#[test]
+fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
+    let (_guard, home) = home();
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o777;
+    let data = home.join("some/where/data");
+    let cores = Cores::of(&data);
+    assert_eq!((cores.is_there(), data.exists()), (Ok(false), false), "nothing is made by asking");
+    cores.make().unwrap();
+    cores.make().unwrap();
+    assert_eq!((cores.is_there(), mode(&data.join("v2")), mode(cores.folder())), (Ok(true), 0o700, 0o700));
+
+    symlink(home.join("some"), home.join("link")).unwrap();
+    symlink(&data, home.join("data link")).unwrap();
+    for data in [home.join("link/where/data"), home.join("data link")] {
+        assert_eq!((Cores::of(&data).is_there(), Cores::of(&data).make()), (Ok(true), Ok(())), "{data:?}");
+    }
+    let refused = |what: &str, sentence: &str| {
+        for why in [cores.is_there().unwrap_err(), cores.make().unwrap_err()] {
+            assert!(why.contains(sentence) && why.contains(data.to_str().unwrap()), "{what}: {why}");
+        }
+    };
+    fs::set_permissions(cores.folder(), fs::Permissions::from_mode(0o770)).unwrap();
+    refused("others can put a core there", "nobody else can change");
+    for (path, to) in [(cores.folder().to_owned(), "../core"), (data.join("v2"), "."), (data.join("v2"), "gone")] {
+        fs::create_dir_all(data.join("core")).unwrap();
+        fs::rename(&path, home.join(format!("away {to}").replace('/', " "))).unwrap();
+        symlink(to, &path).unwrap();
+        refused(to, "no link");
+        assert_eq!(fs::read_dir(data.join("core")).unwrap().count(), 0, "{to}: nothing is made behind a link");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(cores.folder()).unwrap();
+    }
 }
 
 #[test]

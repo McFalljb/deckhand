@@ -40,6 +40,9 @@ fn unused<'a>(installed: &'a BTreeSet<String>, linked: &[Option<String>], runnin
 pub fn remove_unused(data: &Path, users: &Users) -> Result<Vec<String>, String> {
     let cores = Cores::of(data);
     let folder = cores.folder();
+    if !cores.is_there()? {
+        return Ok(vec![]);
+    }
     let Ok(_one) = only_one(&folder.join(LOCK), Instant::now()) else { return Ok(vec![]) };
     // (what isn't named as a version isn't one of ours to remove)
     let installed: BTreeSet<String> = std::fs::read_dir(folder)

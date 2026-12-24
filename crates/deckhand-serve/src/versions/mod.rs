@@ -58,7 +58,7 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
     let cores = Cores::of(data);
     let folder = cores.folder();
     let in_folder = |e: std::io::Error| format!("{}: {e}", folder.display());
-    programs::make_place(folder).map_err(in_folder)?;
+    cores.make()?;
     let _one = only_one(&folder.join(LOCK), Instant::now() + LOCK_WAIT).map_err(|why| format!("another install is still at it: {why}"))?;
     remove_within(folder, is_unfinished).map_err(in_folder)?;
 
@@ -170,6 +170,7 @@ pub(crate) struct Chosen {
 /// can change while one starts.
 pub(crate) fn chosen(data: &Path) -> Result<Chosen, String> {
     let cores = Cores::of(data);
+    cores.is_there()?;
     let Some((which, version)) = cores.chosen().and_then(|which| Some((which, cores.version(which)?.into_string().ok()?))) else {
         let core = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?;
         return Ok(Chosen { which: None, name: format!("{VERSION}, which isn't installed"), holder: core.with_file_name(places::HOLDER), core });

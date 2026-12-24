@@ -11,7 +11,7 @@ use crate::{
     package::{FileInfo, FileList},
     read::{Links, Of, Opened, Stamp, open},
     tree::{NewFolder, Published, TreeError, TreeLimits, Why, error, walk_on},
-    write::{Sync, folder_of, if_it_can, make_folders, nonce, rename, sync, sync_folder},
+    write::{Sync, folder_of, if_it_can, nonce, rename, sync, sync_folder},
 };
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
@@ -20,12 +20,6 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-
-/// Makes the folder for such copies, which only the user can enter, and the missing ones above it. [`keep`] waits for the
-/// disk.
-pub fn make_place(folder: &Path) -> io::Result<()> {
-    make_folders(folder, Some(Sync::Given))
-}
 
 /// A file or a folder, and where it is in the copy: `a/b`, or nothing for a folder whose contents are the copy.
 #[derive(Clone, PartialEq, Eq, Debug)]

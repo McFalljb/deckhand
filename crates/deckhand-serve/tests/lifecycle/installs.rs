@@ -22,6 +22,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("an_install_that_is_killed_leaves_the_old_state_or_the_new_one", an_install_that_is_killed_leaves_the_old_state_or_the_new_one),
     ("a_disk_that_takes_no_more_leaves_what_was_there", a_disk_that_takes_no_more_leaves_what_was_there),
     ("an_old_version_goes_only_when_nobody_uses_it", an_old_version_goes_only_when_nobody_uses_it),
+    ("no_link_leads_into_the_first_versions_folder", no_link_leads_into_the_first_versions_folder),
 ];
 
 /// A package whose programs do nothing: enough for whoever only installs.
@@ -290,4 +291,45 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     // without a link nobody knows what is meant
     fs::remove_file(rig.cores().folder().join("current")).unwrap();
     assert_eq!(removed(&[], &[]), <[String; 0]>::default());
+}
+
+/// The first version has its cores in `<data>/core`, in folders and links with the names that ours have. Here they are cores
+/// that would pass for ours, so only the way there can keep us out.
+fn no_link_leads_into_the_first_versions_folder() {
+    let plain = |root: &Path| (root.join("data"), root.join("data/run"));
+    let linked = |root: &Path, link: &str, to: &str| {
+        fs::create_dir_all(root.join("real/data")).unwrap();
+        symlink(to, root.join(link)).unwrap();
+    };
+    for (link, to, works) in [("data/v2", ".", false), ("data/v2/core", "../core", false), ("above", "real", true), ("data", "real/data", true)] {
+        let rig = Rig::with(|root| {
+            if works {
+                linked(root, link, to);
+            }
+            if link == "above" { (root.join("above/data"), root.join("above/data/run")) } else { plain(root) }
+        });
+        let packages = ["one", "two", "three"].map(|mark| rig.package(mark));
+        packages[..2].iter().for_each(|package| drop(rig.install(package)));
+        let v1s = rig.data.join("core");
+        fs::rename(rig.data.join("v2/core"), &v1s).unwrap();
+        fs::remove_dir(rig.data.join("v2")).unwrap();
+        if !works {
+            fs::create_dir_all(rig.root.path().join(link).parent().unwrap()).unwrap();
+            symlink(to, rig.root.path().join(link)).unwrap();
+        }
+        let before = picture(&v1s);
+        let stays = |what: &str| assert_eq!(picture(&v1s), before, "{link}: {what}");
+
+        let refused = |what: &str, done: Result<String, String>| {
+            assert!(works == done.is_ok() && (works || done.as_ref().unwrap_err().contains("and no link")), "{link}: {what}: {done:?}");
+            stays(what);
+        };
+        refused("install", said(rig.ask(&packages[2], &["install"])));
+        refused("launch", said(rig.ask(&packages[2], &["launch"])));
+        assert_eq!(rig.starts().len(), usize::from(works), "{link}");
+        refused("remove", remove_unused(&rig.data, &Users { processes: &[], children: &[] }).map(|removed| removed.join(" ")));
+        if !works {
+            assert_eq!((rig.processes(), picture(rig.root.path().join(link).parent().unwrap()).contains_key(&rig.root.path().join(link))), (vec![], true));
+        }
+    }
 }

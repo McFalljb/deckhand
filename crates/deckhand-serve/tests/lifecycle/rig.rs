@@ -45,7 +45,7 @@ impl Rig {
             (data.clone(), places::run_folder(&data, &home))
         })
     }
-    fn with(place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {
+    pub fn with(place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {
         // a socket's path has to be short, and on macOS the usual folder's isn't
         let short = Some(std::env::temp_dir()).filter(|path| path.as_os_str().len() < 25).unwrap_or_else(|| "/tmp".into());
         let root = tempfile::Builder::new().prefix("dh").tempdir_in(short.canonicalize().unwrap()).unwrap();

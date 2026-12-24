@@ -243,6 +243,25 @@ test("a missing answer isn't jumped over: nothing is acknowledged, and the link 
   core.check();
 });
 
+test("a page doesn't wait for ever on a link that looks healthy: a pong proves that all before its ping was answered", async () => {
+  for (const isBusy of [false, true]) {
+    const { core, browser, page } = await connected({ views: { docs: {} } });
+    browser.stall(2502);
+    const first = close(page); // it arrives after the page gave up its link and dialled again, and claims this run of the page
+    browser.look(false);
+    browser.look(true);
+    await core.clock.pass(2600);
+    assert.deepEqual([browser.wires.length, page.shown.getState().link.is], [2, "live"]);
+    const second = close(page, 2);
+    for (let s = 0; s < 60; s++) {
+      if (isBusy) core.show({ docs: { doc_1: { doc: "doc_1", title: `${s}` } } } as unknown as Views); // so the link is never quiet
+      await core.clock.pass(1000);
+    }
+    assert.deepEqual([first, second, core.did.length], [{ is: "ok", times: 1 }, { is: "ok", times: 1 }, 2], isBusy ? "with much to see" : "with nothing to see");
+    core.check();
+  }
+});
+
 // ---- approvals
 
 const row = (ask: string, at: number, token?: string): AskRow => ({ ask, by: { kind: "user_in_browser", device: "dev_1" }, at, asked: { kind: "confirm", command: "file.trash", summary: "Sure?", ...(token && { token }) } }) as AskRow;

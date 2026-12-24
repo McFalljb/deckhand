@@ -108,6 +108,8 @@ export class Core {
       forget: () => this.forget(),
       otherBuild: (refusal) => this.otherBuild(refusal),
       state: (link) => this.shown.setState({ link }),
+      mark: () => this.requests.mark,
+      isWaiting: () => this.requests.isWaiting,
     });
   }
 
@@ -250,6 +252,9 @@ export class Core {
       case "result":
       case "finished":
         if (!this.requests.heard(message)) this.link.broken("An answer of Deckhand's is missing.");
+        return;
+      case "pong":
+        if (!this.requests.proves(message.n)) this.link.broken("Deckhand lost something that this page asked.");
         return;
       case "terminal.attached":
         this.attached.add(message);

@@ -59,6 +59,8 @@ interface Asked {
   isKnown: boolean;
   /** The question that it put to the user before it. The rows of the confirmations say whether that still waits. */
   ask: AskId | null;
+  /** What was sent of it on this link has no answer yet, not even a first one. It was the so-many-th request there. */
+  awaits: number | null;
   /** Its link went before its answer came. `question`: the request by which the core is asked about it, on this link. */
   doubt: { readonly question: RequestId | null } | null;
   /** Its answer. It is given out when its view is here. */
@@ -72,6 +74,8 @@ export class Requests {
   private run: string;
   private epoch = "";
   private last = 0;
+  /** How many requests this link was sent. */
+  private sent = 0;
   /** The serial of the last answer that is here, with none missing before it. */
   private have = 0;
   /** The serial that the core was told. */
@@ -100,6 +104,20 @@ export class Requests {
     return now.size === before.size && [...now].every(([id, it]) => before.get(id) === it) ? before : now;
   }
 
+  /** Whether something was sent to which the core has said nothing yet. */
+  get isWaiting(): boolean {
+    return [...this.table.values()].some((it) => it.awaits !== null);
+  }
+  /** For a ping: what its pong proves. */
+  get mark(): number {
+    return this.sent;
+  }
+  /** The core answers in order. So a pong comes after the first answer to all that was sent before its ping. `false`: one
+   *  is missing, and it would never come. */
+  proves(mark: number): boolean {
+    return [...this.table.values()].every((it) => it.awaits === null || it.awaits > mark);
+  }
+
   // ---- sending
 
   /** `once`: only on this link, never again on another. */
@@ -109,7 +127,7 @@ export class Requests {
     if (!message) return Promise.resolve({ end: "not_run", why: "too_large" });
     if (!this.around.send(message)) return Promise.resolve({ end: "not_run", why: "offline" });
     return new Promise((end) => {
-      this.table.set(id, { id, command: command.type, message, once, end, isKnown: false, ask: null, doubt: null, answer: null, shown: { id, command: command.type, state: "sent" } });
+      this.table.set(id, { id, command: command.type, message, once, end, isKnown: false, ask: null, awaits: ++this.sent, doubt: null, answer: null, shown: { id, command: command.type, state: "sent" } });
       this.around.moved();
     });
   }
@@ -128,7 +146,11 @@ export class Requests {
     return { run: this.run, received: this.told };
   }
   lost(): void {
-    for (const it of this.table.values()) if (!it.answer) it.doubt = { question: null };
+    this.sent = 0;
+    for (const it of this.table.values()) {
+      it.awaits = null;
+      if (!it.answer) it.doubt = { question: null };
+    }
   }
   /** What the core had answered comes again right after this. */
   welcome(welcome: Welcome): void {
@@ -139,7 +161,7 @@ export class Requests {
     for (const it of this.table.values()) {
       if (!it.doubt) continue;
       const question = this.nextId();
-      it.doubt = { question };
+      [it.doubt, it.awaits] = [{ question }, ++this.sent];
       this.tell({ type: "command", id: question, command: { type: "request.outcome", request: it.id } });
     }
   }
@@ -184,7 +206,7 @@ export class Requests {
     this.has(it);
   }
   private has(it: Asked): void {
-    [it.isKnown, it.doubt] = [true, null];
+    [it.isKnown, it.doubt, it.awaits] = [true, null, null];
     this.around.moved();
   }
   /** What the core says became of a request whose link went. */
@@ -199,7 +221,8 @@ export class Requests {
         return this.answer(it, endedBy({ end: "refused", refusal: outcome.refusal }), needs);
       case "not_run":
         if (it.once) return this.answer(it, { end: "not_run", why: "link_lost" }, needs);
-        [it.isKnown, it.ask, it.doubt] = [false, null, { question: null }]; // in doubt until it is answered itself
+        [it.isKnown, it.ask, it.awaits] = [false, null, ++this.sent];
+        it.doubt = { question: null }; // until it is answered itself
         this.around.send(it.message);
         return this.around.moved();
       default:
@@ -207,8 +230,7 @@ export class Requests {
     }
   }
   private answer(it: Asked, ended: Ended, needs: ViewRev): void {
-    it.doubt = null;
-    it.answer = { ended, needs };
+    [it.doubt, it.awaits, it.answer] = [null, null, { ended, needs }];
     if (!this.around.covers(needs)) return;
     this.table.delete(it.id);
     this.around.moved();

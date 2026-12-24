@@ -49,6 +49,10 @@ export interface LinkHooks {
   /** The core refuses a page of this build. */
   otherBuild(refusal: Refusal): void;
   state(state: LinkState): void;
+  /** What the next pong proves, for its ping. */
+  mark(): number;
+  /** Whether something was sent to which nothing was said yet. */
+  isWaiting(): boolean;
 }
 
 export class Link {
@@ -62,7 +66,6 @@ export class Link {
   private key: string | null = null;
   private retryMs = RETRY_MS;
   private heardAt = 0;
-  private pings = 0;
   private retryTimer = () => {};
   private idleTimer = () => {};
   /** Until when a word has to come, and how to call that off. `null`: nobody asked, or it came. */
@@ -248,16 +251,24 @@ export class Link {
     this.retryMs = RETRY_MS;
     this.dial();
   }
-  /** Asks when nothing was heard for long, from the dial on. */
+  /** Asks when nothing was heard for long, from the dial on. A core that says much, and nothing to what it was sent, is
+   *  asked too: its pong tells (`Requests.proves`). */
   private watch(): void {
     this.idleTimer();
     if (!this.world.isVisible()) return;
     const left = this.heardAt + IDLE_MS - this.world.now();
-    this.idleTimer = this.world.after(Math.max(left, 0), () => (this.world.now() - this.heardAt >= IDLE_MS ? this.probe(IDLE_ANSWER_MS) : this.watch()));
+    this.idleTimer = this.world.after(Math.max(left, 0), () => {
+      if (this.world.now() - this.heardAt >= IDLE_MS) return this.probe(IDLE_ANSWER_MS);
+      if (this.hooks.isWaiting()) this.ping();
+      this.watch();
+    });
+  }
+  private ping(): void {
+    this.send(writeMessage({ type: "ping", n: this.hooks.mark() }));
   }
   /** Asks for a word. One that is waited for already has to come when it had to, or sooner. */
   private probe(ms: number): void {
-    this.send(writeMessage({ type: "ping", n: ++this.pings }));
+    this.ping();
     const at = this.world.now() + ms;
     if (this.deadline && this.deadline.at <= at) return;
     this.deadline?.off();

@@ -160,8 +160,8 @@ macro_rules! commands {
     };
 }
 commands! {
-    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome Help StateGet;
-    settings: SettingSet SetupOpen FolderSet;
+    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome StateGet;
+    settings: SettingSet SetupOpen FolderSet TokenCopyControl;
     policy: PolicySet StandingApprovalAdd StandingApprovalRevoke;
     terminal: TerminalSendText TerminalCopySelection TerminalOpenLink HolderReplace HolderRecover HolderRestart SetupRefreshShellEnv;
     workspace: ProjectAdd ProjectSelect ProjectRename ProjectForgetMissing ProjectRescan WorkspaceOpen WorkspaceForget WorktreeList WorktreeRemove WorktreeSession
@@ -201,6 +201,7 @@ commands! {
     plugins: PluginList PluginCheck PluginReload PluginPropose PluginApprove PluginApproveRemotePanel PluginRevokeRemotePanel PluginDisable PluginRevert PluginOpen
         PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReportError PluginPrompt PluginPromptReply PluginExec PluginExecStatus
         PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore;
-    updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit TokenCopyControl;
+    updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
     machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage;
+    toolset: Help;
 }

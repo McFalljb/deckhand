@@ -354,5 +354,5 @@ impl Handle for RequestOutcome {
 }
 
 stubs! {
-    desk: Help StateGet;
+    desk: StateGet;
 }

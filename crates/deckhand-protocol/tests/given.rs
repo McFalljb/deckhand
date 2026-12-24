@@ -122,6 +122,28 @@ fn a_mistake_is_named() {
         let is = why(typed(line));
         assert!(is.starts_with(said), "{line}\n  {is}\n  {said}");
     }
+    // A path is looked at as it was typed: made a whole one, an empty one is the folder it is from.
+    for line in ["file trash ''", "file trash old.md ' '", "agent start pi --folder ''", "file show '' --session ses_3", "agent send agt_5 a --images ''", "plugin propose word-count ''"] {
+        assert!(why(typed(line)).ends_with("is a path, and an empty one names nothing."), "{line}");
+    }
+    assert!(why(called(CommandName::FileTrash, json!({ "paths": ["old.md", ""] }))).starts_with("`paths` is a path, "));
+    // Nobody puts away the folder they are in, or one above it, but by its name.
+    for path in [".", "./", "..", "../..", "web/..", "a/../..", "/", "~", "~/", "~/a/.."] {
+        let said = why(typed(&format!("file trash old.md {path}")));
+        assert_eq!(said, format!("`{path}` is the folder you are in, or one above it. If you mean that one, name it from outside: by its whole path."));
+    }
+    for path in ["../web", "/work/web", "~/a", "./a", "a/../b", "..a", "~a"] {
+        assert!(typed(&format!("file trash {path}")).is_ok(), "{path}");
+    }
+    assert_eq!(sent(typed("agent start pi --folder ."))["folder"], "/work/web/.");
+    // Whether it answers the flag or is a text of its own, nobody can know.
+    for (line, flag) in
+        [("browser type tab_7 --submit false", "submit"), ("agent send agt_2 --wake false", "wake"), ("agent send agt_2 a --wake True", "wake"), ("browser wait tab_7 --loaded false", "loaded")]
+    {
+        let word = line.rsplit(' ').next().unwrap();
+        let said = why(typed(line));
+        assert!(said.starts_with(&format!("`--{flag} {word}` can mean two things. Write `--{flag}={word}`.")) && said.ends_with(&format!("`--{flag} -- {word}`.")), "{line}: {said}");
+    }
     // One place in the command, and two things for it.
     let both = why(typed("browser click tab_7 ref=e1 --x 5 --y 6"));
     assert!(both.contains("doesn't go with `selector`"), "{both}");
@@ -157,6 +179,11 @@ fn what_a_value_can_look_like() {
     // `-` is what stands on the input, without the line's end that every program puts there.
     assert_eq!(sent(typed("agent reply mail_3 -"))["text"], "two\nlines");
     assert_eq!(sent(typed("agent reply mail_3 -- --no"))["text"], "--no");
+    // A yes or no belongs to its flag, and as a text it stands by itself.
+    let sends = |line: &str| (sent(typed(line))["text"].clone(), sent(typed(line))["submit"].clone());
+    assert_eq!(sends("browser type tab_7 --submit -- false"), (json!("false"), json!(true)));
+    assert_eq!(sends("browser type tab_7 false --submit=false"), (json!("false"), json!(false)));
+    assert_eq!(sends("browser type tab_7 false --submit"), (json!("false"), json!(true)));
     // All that is left is one text.
     assert_eq!(sent(typed("memory search login timeout --limit 5")), sent(typed("memory search 'login timeout' --limit=5")));
     // A path is a whole one when it leaves the agent.

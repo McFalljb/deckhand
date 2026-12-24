@@ -5,7 +5,7 @@ use super::{Arg, Many, Need, Takes};
 
 /// One that has to be given, and goes by its place on a command line.
 pub const fn must(name: &'static str, takes: Takes, about: &'static str) -> Arg {
-    Arg { name, takes, many: Many::One, by_place: true, need: Need::Must, about, into: name, beside: None }
+    Arg { name, takes, many: Many::One, by_place: true, need: Need::Must, about, into: name, beside: None, from_outside: false }
 }
 /// One that can be left out: `without` says what happens then.
 pub const fn may(name: &'static str, takes: Takes, about: &'static str, without: &'static str) -> Arg {
@@ -46,6 +46,9 @@ impl Arg {
     }
     pub const fn beside(self, key: &'static str, value: &'static str) -> Self {
         Self { beside: Some((key, value)), ..self }
+    }
+    pub const fn from_outside(self) -> Self {
+        Self { from_outside: true, ..self }
     }
     pub const fn many(self, many: Many) -> Self {
         Self { many, ..self }

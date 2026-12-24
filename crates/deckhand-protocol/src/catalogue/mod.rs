@@ -122,6 +122,8 @@ pub struct Arg {
     pub into: &'static str,
     /// What is said beside it there: `kind` is `selector`.
     pub beside: Option<(&'static str, &'static str)>,
+    /// A path that says what it is by a name. Not `.`, `..`, `~` or `/`: nobody puts away the folder they are in by mistake.
+    pub from_outside: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

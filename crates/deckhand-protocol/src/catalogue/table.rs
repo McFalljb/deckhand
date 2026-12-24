@@ -83,11 +83,8 @@ const APP: &[ErrorCode] = {
     use ErrorCode::*;
     &[NoWindow, NotNow, NoFrame, AppNotResponding, Busy]
 };
-const STARTS: &[ErrorCode] = {
-    use ErrorCode::*;
-    &[NotInstalled, SignedOut, QuotaExhausted, CantNarrow, MissingTools, ProjectChoiceGone, NoSandbox, Unsupported, QueueFull, TooManyTabs, OutsideProject]
-};
-/// Those of `STARTS`, and that it still runs.
+const STARTS: &[ErrorCode] = RESUMES.split_at(1).1;
+/// The first is only for what goes on.
 const RESUMES: &[ErrorCode] = {
     use ErrorCode::*;
     &[StillRunning, NotInstalled, SignedOut, QuotaExhausted, CantNarrow, MissingTools, ProjectChoiceGone, NoSandbox, Unsupported, QueueFull, TooManyTabs, OutsideProject]
@@ -453,7 +450,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         FileCreateFolder => gets!(Changes [PATH.about("the new folder")] "notes").or(NEW_FILE),
         FileMove => gets!(Changes [FROM, TO] "old.md notes/new.md").or(NEW_FILE),
         FileCopy => gets!(Changes [FROM, TO, on("unique", "under another name if there is one already", "it is refused then")] "plan.md plan-2.md").or(NEW_FILE),
-        FileTrash => gets!(Changes [paths("files or folders")] "old.md build").or(&[E::NoAccess, E::CredentialsFile]),
+        FileTrash => gets!(Changes [paths("files or folders").from_outside()] "old.md build").or(&[E::NoAccess, E::CredentialsFile]),
         FileRestore => gets!(Changes [must("trash", Text, "its id in the Trash, like `trash_2`")] "trash_2").or(NEW_FILE),
         FileRevealOutside => gets!(Changes [PATH] "build/report.pdf").or(&[E::NoWindow]),
         FileCopyPath => gets!(Changes [PATH] "src/main.rs").or(&[E::NoWindow]),

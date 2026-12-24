@@ -143,7 +143,7 @@ pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, 
     // Under the names that were typed. Only what can be there more than once has several values.
     let mut given: BTreeMap<String, Vec<Typed>> = BTreeMap::new();
     let mut placed = vec![];
-    let mut typed = typed.iter();
+    let mut typed = typed.iter().peekable();
     let read = |arg: &Arg, text: &str| -> Result<Typed, Refusal> {
         let from_input = text == "-" && matches!(arg.takes, Takes::Long | Takes::Json);
         let text = if from_input { edge.input().map(|text| text.strip_suffix('\n').map_or(text.clone(), Into::into)).map_err(bad)? } else { text.into() };
@@ -163,7 +163,12 @@ pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, 
         let arg = arg_of(args, &name).ok_or_else(|| no_such(args, &name))?;
         let value = match (value, arg.takes) {
             (Some(value), _) => read(arg, value)?,
-            (None, Takes::Truth | Takes::Mark(_)) => Typed::of(&true),
+            (None, Takes::Truth | Takes::Mark(_)) => match typed.peek() {
+                Some(word) if ["true", "false"].iter().any(|truth| word.eq_ignore_ascii_case(truth)) => {
+                    return Err(bad(format!("`--{flag} {word}` can mean two things. Write `--{flag}={word}`. If “{word}” is a text of its own, put it after `--`: `--{flag} -- {word}`.")));
+                }
+                _ => Typed::of(&true),
+            },
             // (what comes next can be meant as the value or as a flag, and guessing wrong does something else)
             (None, _) => match typed.next() {
                 Some(value) if !is_flag(value) => read(arg, value)?,
@@ -366,10 +371,10 @@ fn one_value(arg: &Arg, value: Value, in_session: bool, edge: &impl Edge) -> Res
     let in_edge = |why: String| bad(format!("`{}`: {why}", arg.name));
     Ok(match arg.takes {
         Takes::Text | Takes::Long => plain(arg, &value)?.into(),
-        Takes::Path if in_session => plain(arg, &value)?.into(),
-        Takes::Path => edge.whole(&plain(arg, &value)?).into(),
-        Takes::Picture => serde_json::to_value(edge.picture(&edge.whole(&plain(arg, &value)?)).map_err(in_edge)?).expect("a picture is JSON"),
-        Takes::Folder => serde_json::to_value(edge.folder(&edge.whole(&plain(arg, &value)?)).map_err(in_edge)?).expect("texts are JSON"),
+        Takes::Path if in_session => path(arg, &value)?.into(),
+        Takes::Path => edge.whole(&path(arg, &value)?).into(),
+        Takes::Picture => serde_json::to_value(edge.picture(&edge.whole(&path(arg, &value)?)).map_err(in_edge)?).expect("a picture is JSON"),
+        Takes::Folder => serde_json::to_value(edge.folder(&edge.whole(&path(arg, &value)?)).map_err(in_edge)?).expect("texts are JSON"),
         Takes::Number => number(&value).ok_or_else(|| wrong("a number"))?,
         Takes::Truth => truth(arg, &value)?.into(),
         Takes::Time => value.as_str().and_then(moment).ok_or_else(|| wrong("a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`"))?.into(),
@@ -391,6 +396,25 @@ fn one_value(arg: &Arg, value: Value, in_session: bool, edge: &impl Edge) -> Res
         Takes::Word(there) => value.as_str().filter(|word| there.contains(word)).ok_or_else(|| wrong(&format!("one of {}", there.join(", "))))?.into(),
         Takes::Mark(_) | Takes::Json => unreachable!("answered in `value_of`"),
     })
+}
+
+/// A path, as it was typed. This is looked at before it is made a whole one: then an empty one is the folder it is from.
+fn path(arg: &Arg, value: &Value) -> Result<String, Refusal> {
+    let path = plain(arg, value)?;
+    if path.trim().is_empty() {
+        return Err(bad(format!("`{}` is a path, and an empty one names nothing.", arg.name)));
+    }
+    // What is left of it when each `..` has taken back the name before it.
+    let below = path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/')).unwrap_or(&path);
+    let names = below.split('/').fold(0_usize, |names, part| match part {
+        "" | "." => names,
+        ".." => names.saturating_sub(1),
+        _ => names + 1,
+    });
+    if arg.from_outside && names == 0 {
+        return Err(bad(format!("`{}` is the folder you are in, or one above it. If you mean that one, name it from outside: by its whole path.", json::short(&path))));
+    }
+    Ok(path)
 }
 
 /// A text. A number or a truth in its place is one, too.

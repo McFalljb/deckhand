@@ -86,7 +86,9 @@ fn closes(desk: &mut Desk, n: u64, child: ChildKey) {
 /// What its owner has heard since this was last asked.
 fn heard(desk: &mut Desk) -> Vec<String> {
     let all = desk.model().probe.live("launched").map_or(vec![], |all| all.lines().map(String::from).collect());
-    desk.does(|cx| cx.model.probe.forget("launched"));
+    if !all.is_empty() {
+        desk.does(|cx| cx.model.probe.forget("launched"));
+    }
     all
 }
 fn says(child: ChildKey, how: &str) -> String {

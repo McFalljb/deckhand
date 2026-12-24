@@ -4,7 +4,11 @@
 //! tried once. In each, the holder's own list says whether a program ran twice or has no owner, and whether what an owner was told
 //! is so. Then the disturbance ends, and every start has to come to its end.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    panic::AssertUnwindSafe,
+    sync::Mutex,
+};
 
 use super::*;
 use crate::engine::{Event, io::FromHolder, testing::holder::Asked};
@@ -79,34 +83,46 @@ impl Seen {
     fn of_tab(&self, n: usize) -> Option<ChildKey> {
         self.desk.model().probe.row(&format!("child.{n}")).map(|key| ChildKey::new(key.parse().unwrap()).unwrap())
     }
-    /// `false`: that can't be now.
+    /// The oldest that starts, or for `IsOver` that runs.
+    fn oldest(&self, then: Then) -> Option<ChildKey> {
+        let holder = &self.desk.there.0.borrow().holder;
+        let all = if then == IsOver { holder.running() } else { holder.starting() };
+        self.children.iter().copied().find(|child| all.contains(child))
+    }
+    fn can(&self, then: Then) -> bool {
+        let holder = &self.desk.there.0.borrow().holder;
+        match then {
+            // (it makes no difference which of the two is the first)
+            Starts(n) => (n - 1..STARTS).contains(&self.children.len()) && self.of_tab(n).is_none(),
+            Closes(n) => self.of_tab(n).is_some(),
+            Reads => holder.unread() > 0,
+            TurnsAway => matches!(holder.on_its_way().first(), Some(Asked::Spawn(_))),
+            Runs | Fails | IsOver => self.oldest(then).is_some(),
+            LinkGoes(arrive) => holder.linked && arrive <= holder.unread(),
+            LinkComes => !holder.linked,
+            HolderDies | CoreDies(_) | PowerGoes | DiskFull | TimeGoes | Rights => true,
+        }
+    }
+    /// `false`: that can't be now, or it was refused.
     fn does(&mut self, then: Then) -> bool {
-        let (linked, unread, first) = {
-            let holder = &self.desk.there.0.borrow().holder;
-            (holder.linked, holder.unread(), holder.on_its_way().into_iter().next())
-        };
+        if !self.can(then) {
+            return false;
+        }
+        let linked = self.desk.there.0.borrow().holder.linked;
+        let (of_tab, oldest) = (if let Closes(n) = then { self.of_tab(n) } else { None }, self.oldest(then));
         let desk = &mut self.desk;
         match then {
             Starts(n) => {
-                // (it makes no difference which of the two is the first)
-                if self.children.len() < n - 1 || self.children.len() == STARTS || self.of_tab(n).is_some() {
-                    return false;
-                }
-                let child = begins(&mut self.desk, n as u64, plan(Speaker::Agent(AgentId::here(AGENT))));
+                let child = begins(desk, n as u64, plan(Speaker::Agent(AgentId::here(AGENT))));
                 // (a full disk undoes all of it: then the row of the tab isn't there, either)
                 let Some(child) = child.ok().filter(|child| self.of_tab(n) == Some(*child)) else { return false };
                 self.children.push(child);
             }
-            Closes(n) => {
-                let Some(child) = self.of_tab(n) else { return false };
-                closes(&mut self.desk, n as u64, child);
-            }
-            Reads if unread > 0 => desk.holder(|holder| holder.reads().unwrap()),
-            TurnsAway if matches!(first, Some(Asked::Spawn(_))) => desk.holder(|holder| vec![holder.turns_away(Code::NoRoom)]),
+            Closes(n) => closes(desk, n as u64, of_tab.unwrap()),
+            Reads => desk.holder(|holder| holder.reads().unwrap()),
+            TurnsAway => desk.holder(|holder| vec![holder.turns_away(Code::NoRoom)]),
             Runs | Fails | IsOver => {
-                let there = &desk.there;
-                let all = if then == IsOver { there.0.borrow().holder.running() } else { there.0.borrow().holder.starting() };
-                let Some(child) = self.children.iter().copied().find(|child| all.contains(child)) else { return false };
+                let child = oldest.unwrap();
                 let does = |holder: &mut crate::engine::testing::holder::Scripted| match then {
                     Runs => holder.starts(child),
                     Fails => holder.fails(child, At::Program, 2),
@@ -119,8 +135,8 @@ impl Seen {
                     does(&mut desk.there.0.borrow_mut().holder);
                 }
             }
-            LinkGoes(arrive) if linked && arrive <= unread => desk.cuts(arrive),
-            LinkComes if !linked => desk.attaches(),
+            LinkGoes(arrive) => desk.cuts(arrive),
+            LinkComes => desk.attaches(),
             HolderDies => {
                 desk.there.0.borrow_mut().holder.dies();
                 if linked {
@@ -147,7 +163,6 @@ impl Seen {
                 let nothing = policy::rights_of(desk.model(), &AgentId::here(AGENT)).is_none();
                 may(desk, nothing);
             }
-            Reads | TurnsAway | LinkGoes(_) | LinkComes => return false,
         }
         true
     }
@@ -255,45 +270,45 @@ impl Seen {
     }
 }
 
-/// How many things come between. (7 are 10,391 states and take 25 s on 24 threads: for whoever changes something here.)
+/// How many things come between. (7 are 10,333 states and five minutes of CPU: for whoever changes something here.)
 const MOST: usize = 5;
 
-/// What comes of this order: the state, what was told, and that everything comes to its end from there. `None`: it can't be.
-fn found(then: &[Then]) -> Option<(String, BTreeSet<&'static str>)> {
-    let mut seen = Seen::new();
-    for it in then {
-        if !seen.does(*it) {
-            return None;
+/// All that was found, and what owners were told.
+#[derive(Default)]
+struct Found(Mutex<(BTreeSet<String>, BTreeSet<&'static str>)>);
+impl Found {
+    /// If this order can be and leads to something new, everything has to come to its end from there. And these can be next.
+    fn after(&self, then: &[Then]) -> Vec<Vec<Then>> {
+        let mut seen = Seen::new();
+        for it in then {
+            if !seen.does(*it) {
+                return vec![];
+            }
+            seen.holds();
         }
-        seen.holds();
+        if !self.0.lock().unwrap().0.insert(seen.state()) {
+            return vec![];
+        }
+        let next = ALL.into_iter().filter(|it| seen.can(*it)).map(|it| [then, &[it]].concat()).collect();
+        seen.comes_to_rest();
+        self.0.lock().unwrap().1.extend(seen.told);
+        next
     }
-    let state = seen.state();
-    seen.comes_to_rest();
-    Some((state, seen.told))
 }
 
 #[test]
 fn however_it_goes_no_program_runs_twice_or_without_an_owner() {
-    let (mut known, mut told) = (BTreeSet::new(), BTreeSet::new());
+    let found = Found::default();
     let mut orders = vec![vec![]];
-    for _ in 0..MOST {
-        let next: Vec<Vec<Then>> = orders.iter().flat_map(|before| ALL.map(|next| [&before[..], &[next]].concat())).collect();
-        let each = next.len().div_ceil(std::thread::available_parallelism().map_or(1, usize::from)).max(1);
-        let all: Vec<_> = std::thread::scope(|scope| {
-            let look = |then: &Vec<Then>| std::panic::catch_unwind(|| found(then)).unwrap_or_else(|_| panic!("in this order: {then:?}"));
-            let parts: Vec<_> = next.chunks(each).map(|part| scope.spawn(move || part.iter().map(look).collect::<Vec<_>>())).collect();
+    for _ in 0..=MOST {
+        let each = orders.len().div_ceil(std::thread::available_parallelism().map_or(1, usize::from)).max(1);
+        let after = |then: &Vec<Then>| std::panic::catch_unwind(AssertUnwindSafe(|| found.after(then))).unwrap_or_else(|_| panic!("in this order: {then:?}"));
+        orders = std::thread::scope(|scope| {
+            let parts: Vec<_> = orders.chunks(each).map(|part| scope.spawn(move || part.iter().flat_map(after).collect::<Vec<_>>())).collect();
             parts.into_iter().flat_map(|part| part.join().expect("see above")).collect()
         });
-        orders.clear();
-        for (then, found) in next.into_iter().zip(all) {
-            if let Some((state, heard)) = found {
-                told.extend(heard);
-                if known.insert(state) {
-                    orders.push(then);
-                }
-            }
-        }
     }
-    println!("{} states", known.len());
+    let (states, told) = found.0.into_inner().unwrap();
+    println!("{} states", states.len());
     assert_eq!(told, ["failed", "over", "runs"].into(), "each came about");
 }

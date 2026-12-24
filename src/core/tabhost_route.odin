@@ -172,6 +172,9 @@ tab_host_call :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64
 	return {ok = true, pending = true}, false, false
 }
 
+// How many calls run now, each inside the one before.
+tab_host_calls_running :: proc() -> int {return len(host.calling)}
+
 @(private = "file")
 host_wait :: proc(cmd: Command, caller: Caller, request_id, tab_id: u64, id: string, wait: time.Duration, ended := false, quiet_home := false, in_ide := false) {
 	heap := runtime.heap_allocator()

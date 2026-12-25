@@ -57,7 +57,7 @@ function Picture({ file, pictures, source, words }: { file: Document; pictures: 
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (isSeen && !loaded) return pictures.wants(file.doc, source, setLoaded);
+    if (isSeen && !loaded) return pictures.wants(file.doc!, source, setLoaded);
   }, [isSeen, loaded, source]);
   const url = useMemo(() => (loaded?.is === "here" ? URL.createObjectURL(loaded.picture) : null), [loaded]);
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);

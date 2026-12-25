@@ -3,6 +3,7 @@
 
 import { useLayoutEffect, useMemo } from "preact/hooks";
 import type { Core } from "../../net/core.ts";
+import type { FileArg } from "../../net/protocol.ts";
 import type { Parts } from "../parts.ts";
 import { BothTexts, Comparison } from "./Disk.tsx";
 import type { Document as File } from "./document.ts";
@@ -34,6 +35,19 @@ export const Document: Parts["Document"] = ({ core, tab, doc, isPhone }) => {
     </div>
   );
 };
+/** A file to read that no tab has to show: among the files. */
+export function FileToRead({ core, path }: { core: Core; path: FileArg }) {
+  const isPaired = useStore(core.shown, (it) => it.welcome !== null), isLive = useStore(core.shown, (it) => it.link.is === "live");
+  const file = useMemo(() => Documents.get(core).reads(path), [core, path, isPaired]);
+  useLayoutEffect(() => file.enters(null, false), [file]);
+  const hasText = useStore(file.state, (it) => it.layers !== null), problem = useStore(file.state, (it) => it.problem);
+  return (
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      {problem ? <Problem file={file} words={problem} isLive={isLive} /> : null}
+      {hasText ? <Reader core={core} file={file} path={path} /> : problem ? null : <p class="ed-empty">Opening…</p>}
+    </div>
+  );
+}
 function Problem({ file, words, isLive }: { file: File; words: string; isLive: boolean }) {
   const isStuck = useStore(file.state, (it) => it.isStuck), holds = useStore(file.state, () => file.holds);
   return (

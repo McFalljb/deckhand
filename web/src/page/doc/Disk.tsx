@@ -15,7 +15,7 @@ import { words } from "./words.ts";
 type Compared = { readonly is: "both"; readonly lines: DiffLine[]; readonly there: OnDisk } | { readonly is: "problem"; readonly words: string };
 
 async function compare(core: Core, file: Document, other: CompareWith): Promise<Compared> {
-  const ended = await core.run("doc.compare", { doc: file.doc, with: other });
+  const ended = await core.run("doc.compare", { doc: file.doc!, with: other });
   if (ended.end !== "ok") return { is: "problem", words: words(ended) ?? "There is nothing to compare." };
   const text = await core.payload(ended.reply.text);
   if (text.end !== "whole") return { is: "problem", words: "The other text didn't arrive." };

@@ -60,10 +60,11 @@ export class Document {
   /** For whoever draws a list of them. It is the same one as long as this page has it. */
   readonly key = ++made;
   readonly state: StoreApi<State> = createStore<State>(() => NOTHING);
-  /** As the core names it. It is another one if a core that was started anew has read the file again. */
-  doc: DocId;
-  /** The tab that shows it, or did last. */
-  tab: TabId;
+  /** As the core names it. It is another one if a core that was started anew has read the file again. `null`: it hasn't said so
+   *  yet, of a file that is read by its path. Once there is a text, there is a name. */
+  doc: DocId | null;
+  /** The tab that shows it, or did last. `null`: none ever did. */
+  tab: TabId | null;
   path: FileArg;
   /** The user types in it here. */
   isEditor = false;
@@ -73,7 +74,7 @@ export class Document {
   editor: ((act: Act) => boolean) | null = null;
   private screens = 0;
   private readonly core: Core;
-  private readonly ended: () => void;
+  private readonly ended: (isAttached: boolean) => void;
 
   /** The text has to come whole: at first, and when something of it was missed. */
   private needsText = true;
@@ -95,17 +96,18 @@ export class Document {
   /** The undo step that is being typed, where it goes on, and until when. */
   private step = { number: 0, at: -1, until: 0 };
 
-  /** `ended`: nobody shows it any more, and nothing of it would be lost. */
-  constructor(core: Core, doc: DocId, tab: TabId, path: FileArg, ended: () => void) {
+  /** `ended`: nobody shows it any more, and nothing of it would be lost. The core still has it open for this page, if
+   *  `isAttached`. */
+  constructor(core: Core, doc: DocId | null, tab: TabId | null, path: FileArg, ended: (isAttached: boolean) => void) {
     [this.core, this.doc, this.tab, this.path, this.ended] = [core, doc, tab, path, ended];
   }
 
   // ---- for the screens
 
-  /** A screen shows it, as this tab does. What comes back: it doesn't any more. */
-  enters(tab: TabId, isEditor: boolean): () => void {
+  /** A screen shows it, as this tab does, or to read it without one. What comes back: it doesn't any more. */
+  enters(tab: TabId | null, isEditor: boolean): () => void {
     this.shown(1);
-    if (this.tab !== tab || (isEditor && !this.isEditor)) [this.tab, this.isEditor, this.needsText] = [tab, isEditor || this.isEditor, true];
+    if (tab && (this.tab !== tab || (isEditor && !this.isEditor))) [this.tab, this.isEditor, this.needsText] = [tab, isEditor || this.isEditor, true];
     void this.work();
     return () => {
       this.shown(-1);
@@ -131,7 +133,7 @@ export class Document {
   types(raw: Edits, selection: Selection, at: number): void {
     const { layers, mine } = this.state.getState(), { views } = this.core.shown.getState();
     if (!layers || mine !== null || !raw.length) return this.selects(selection);
-    const edits = raw.map((edit) => typed(edit, layers.text, views.docs?.[this.doc]?.line_end ?? "lf"));
+    const edits = raw.map((edit) => typed(edit, layers.text, views.docs?.[this.doc!]?.line_end ?? "lf"));
     const [first, last] = [edits[0], edits[edits.length - 1]], { step } = this;
     const goesOn = edits.length === 1 && at < step.until && (first.at === step.at || first.at + first.delete === step.at);
     // (what waits to be sent goes as one batch, and so in one step)
@@ -147,21 +149,21 @@ export class Document {
 
   undo(): void {
     this.step.until = 0;
-    this.wants(() => this.changes(this.core.run("doc.undo", { doc: this.doc })));
+    this.wants(() => this.changes(this.core.run("doc.undo", { doc: this.doc! })));
   }
   redo(): void {
     this.step.until = 0;
-    this.wants(() => this.changes(this.core.run("doc.redo", { doc: this.doc })));
+    this.wants(() => this.changes(this.core.run("doc.redo", { doc: this.doc! })));
   }
   /** The file's text again. `losing`: the unsaved revision that the user agreed to lose. */
   reload(losing: Count | undefined): void {
-    this.wants(() => this.changes(this.core.run("doc.reload", { doc: this.doc, losing })));
+    this.wants(() => this.changes(this.core.run("doc.reload", { doc: this.doc!, losing })));
   }
   /** Writes all that was typed until now to the file. `replacing`: what the user saw there, and chose to write over. */
   save(replacing?: OnDisk): void {
     this.wants(async () => {
       // (it can take long, and typing goes on meanwhile)
-      void this.says(this.core.run("doc.save", { doc: this.doc, rev: this.state.getState().layers!.rev, replacing }));
+      void this.says(this.core.run("doc.save", { doc: this.doc!, rev: this.state.getState().layers!.rev, replacing }));
     });
   }
   private wants(wish: () => Promise<void>): void {
@@ -172,7 +174,7 @@ export class Document {
     void this.work();
   }
   keep(): void {
-    void this.says(this.core.run("doc.keep", { doc: this.doc }));
+    void this.says(this.core.run("doc.keep", { doc: this.doc! }));
   }
   /** After a problem: once more. */
   retry(): void {
@@ -192,7 +194,7 @@ export class Document {
   /** The user gives up what couldn't be sent. */
   drops(): void {
     this.state.setState(NOTHING);
-    this.ended();
+    this.ended(this.isAttached);
   }
 
   // ---- what the core says
@@ -252,8 +254,7 @@ export class Document {
       this.working = null;
     }
     if (this.isNeeded || this.isGone) return;
-    if (this.isAttached) void this.core.run("doc.close", { doc: this.doc, which: { all: true } });
-    this.ended();
+    this.ended(this.isAttached);
   }
   private get isNeeded(): boolean {
     return this.screens > 0 || this.holds || this.wishes.length > 0;
@@ -279,9 +280,12 @@ export class Document {
 
   /** Where the core finds it. A tab that shows another file by now isn't asked. */
   private target(): DocTarget | null {
-    const { views } = this.core.shown.getState(), shows = views.tabs?.[this.tab]?.shows, row = views.docs?.[this.doc];
+    const { views } = this.core.shown.getState(), row = this.doc ? views.docs?.[this.doc] : undefined;
+    if (!this.tab) return { kind: "path", path: this.path };
+    const shows = views.tabs?.[this.tab]?.shows;
     if (shows?.kind === "doc" && (shows.doc === this.doc || shows.path === (row?.path ?? this.path))) return { kind: "tab", tab: this.tab };
-    return row ? { kind: "path", path: row.path } : null;
+    // (a browser gets only the name of a file that is in no folder shown to it, and can't open it by that)
+    return row?.tabs.length ? { kind: "tab", tab: row.tabs[0] } : row ? { kind: "path", path: row.path } : null;
   }
   private async opens(): Promise<void> {
     const target = this.target(), { link } = this.core.shown.getState();
@@ -322,7 +326,7 @@ export class Document {
     const now = layered.sends(layers);
     this.sent = { base: now.rev, serial: this.serial };
     this.show(now, []);
-    const ended = await this.core.run("doc.edit", { doc: this.doc, base_rev: now.rev, changes: told(now.sent!, now.core), group: `${this.step.number}` });
+    const ended = await this.core.run("doc.edit", { doc: this.doc!, base_rev: now.rev, changes: told(now.sent!, now.core), group: `${this.step.number}` });
     if (this.isGone) return;
     // (nobody can tell: the text's history may)
     if (ended.end === "unknown") return void (this.needsText = true);

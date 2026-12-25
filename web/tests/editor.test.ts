@@ -8,7 +8,7 @@ import { connected, large, LATER, refuse, type StandInCore } from "./core.ts";
 import { FakeEvent, flush, loadBundle, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
 import { DOC, FILE, shows, TAB, tab, tabs, textAt, Writer, writers } from "./writers.ts";
 
-const bundle = () => loadBundle(`export { Document, Unsent } from "../page/doc/Document.tsx";\nexport { Documents } from "../page/doc/documents.ts";`);
+const bundle = () => loadBundle(`export { Document, FileToRead, Unsent } from "../page/doc/Document.tsx";\nexport { Documents } from "../page/doc/documents.ts";`);
 const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { metaKey: true } : { ctrlKey: true };
 const isButton = (it: FakeElement) => it.localName === "button";
 const names = (root: FakeElement) => root.findAll(isButton).map((it) => it.textContent.trim());
@@ -395,6 +395,16 @@ test("on a phone and in a page a document is only read, and what others write is
     assert.match(root.textContent, /new/);
     assert.equal(await textAt(core), other.text);
   });
+  await editing("one\ntwo", async ({ root, b, page, pass, other }) => {
+    b.render(b.h(b.FileToRead, { core: page, path: "a.txt" }), root as unknown as Element);
+    other.goes(0);
+    other.types("new\n");
+    await pass();
+    assert.match(root.textContent, /1new2one3two/);
+    b.render(b.h(b.FileToRead, { core: page, path: `@${"0".repeat(32)}/none.txt` }), root as unknown as Element);
+    await pass();
+    assert.match(root.one("ed-editor-error")!.textContent, /There is no .*none.txt/);
+  });
   const page = { kind: "doc", view: "page", path: "a.md", doc: DOC } as const;
   await madeUp({ text: `# Title\r\n\r\n[bad](javascript:x) [ok](https://a.b) <b>x</b>\r\n\r\n${"line\r\n".repeat(2500)}`, tabShows: page, views: row({ path: "a.md", line_end: "crlf" }) }, async ({ root, press, core }) => {
     assert.equal(root.find((it) => it.localName === "h2")!.textContent, "Title");
@@ -485,6 +495,7 @@ test("text whose tab is gone is shown until the user has what they need of it", 
     const text = root.find((it) => it.localName === "textarea")!;
     assert.deepEqual([text.value, page.hasUnsent()], ["ab\nmine", true]);
     assert.match(root.textContent, /a\.txt: This document was closed/);
+    core.on("doc.close", () => ({ closed: true }));
     root.button("I don't need it")!.click();
     await pass();
     assert.deepEqual([root.textContent, page.hasUnsent()], ["", false]);

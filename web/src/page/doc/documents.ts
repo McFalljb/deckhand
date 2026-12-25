@@ -5,7 +5,7 @@
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Core } from "../../net/core.ts";
-import type { DocId, TabId } from "../../net/protocol.ts";
+import type { DocId, FileArg, TabId } from "../../net/protocol.ts";
 import { Document, type Act } from "./document.ts";
 
 export class Documents {
@@ -38,20 +38,34 @@ export class Documents {
     const { views } = this.core.shown.getState(), shows = views.tabs?.[tab]?.shows, all = this.all.getState();
     const path = views.docs?.[doc]?.path ?? (shows?.kind === "doc" ? shows.path : "");
     // (after a restart the core has read the same file as another document)
-    const it = all.find((it) => it.doc === doc) ?? all.find((it) => it.tab === tab && it.path === path && !views.docs?.[it.doc]);
-    if (it) {
-      it.path = path;
-      return it;
-    }
-    const made: Document = new Document(this.core, doc, tab, path, () => this.all.setState(this.all.getState().filter((it) => it !== made), true));
-    this.all.setState([...all, made], true);
+    const it = all.find((it) => it.doc === doc) ?? all.find((it) => it.tab === tab && it.path === path && !views.docs?.[it.doc!]);
+    if (!it) return this.makes(doc, tab, path);
+    it.path = path;
+    return it;
+  }
+  /** One to read that no tab has to show: among the files, or beside its changes. `path`: as the core named it there. */
+  reads(path: FileArg): Document {
+    const { views } = this.core.shown.getState(), all = this.all.getState();
+    const known = Object.values(views.docs ?? {}).find((row) => row?.path === path)?.doc ?? null;
+    return all.find((it) => (known ? it.doc === known : it.path === path && !it.tab)) ?? this.makes(known, null, path);
+  }
+  private makes(doc: DocId | null, tab: TabId | null, path: FileArg): Document {
+    const made: Document = new Document(this.core, doc, tab, path, (isAttached) => {
+      const others = this.all.getState().filter((it) => it !== made);
+      this.all.setState(others, true);
+      // (that ends it for the whole page. A tab can have opened it while the core hadn't said yet which one a path is)
+      if (isAttached && !others.some((it) => it.doc === made.doc)) void this.core.run("doc.close", { doc: made.doc!, which: { all: true } });
+    });
+    this.all.setState([...this.all.getState(), made], true);
     return made;
   }
   /** Once all that was typed in this tab is in the core's text. `false`: some of it couldn't be sent. Before a tab is closed,
    *  and before anything else that goes by a document's text. */
   async settled(tab: TabId): Promise<boolean> {
-    const all = await Promise.all(this.all.getState().filter((it) => it.tab === tab).map((it) => it.settled()));
-    return all.every(Boolean);
+    const shows = this.core.shown.getState().views.tabs?.[tab]?.shows, doc = shows?.kind === "doc" ? shows.doc : undefined;
+    // (another tab can have shown the same one last)
+    const all = this.all.getState().filter((it) => it.tab === tab || (doc && it.doc === doc));
+    return (await Promise.all(all.map((it) => it.settled()))).every(Boolean);
   }
   /** For the palette, once it is closed. `false`: this tab shows no editor. */
   does(tab: TabId, act: Act): boolean {

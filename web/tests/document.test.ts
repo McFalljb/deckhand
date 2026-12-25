@@ -163,6 +163,7 @@ test("a page that shows a document in two tabs has it once, and lets go of it on
   await core.clock.pass(20);
   a.goes(1);
   a.types("x");
+  assert.equal(await Promise.race([Documents.get(a.page).settled(TAB), Promise.resolve("waits")]), "waits", "the first tab shows it, too");
   leave();
   assert.equal(a.page.hasUnsent(), true);
   await core.clock.pass(50);
@@ -170,6 +171,50 @@ test("a page that shows a document in two tabs has it once, and lets go of it on
   const closes = core.heard.filter((it) => it.type === "command" && it.command.type === "doc.close");
   assert.equal(closes.length, 1);
   assert.equal(await textAt(core), "axb");
+  core.check();
+});
+
+test("a file is read by its path without a tab: after each lost link too, and a tab that shows it has the same document", async () => {
+  const path = `@${"0".repeat(32)}/src/a.txt`, at = { kind: "path", path } as const;
+  const { core, browser, page } = await connected(), docs = Documents.get(page), file = docs.reads(path), leaves = file.enters(null, false);
+  assert.equal(docs.reads(path), file);
+  const asked = () => core.did.flatMap(({ command }) => (command.type === "doc.open" ? [command.target] : []));
+  for (let n = 1; n <= 4; n++) {
+    core.on("doc.open", () => reply(`${n}`, { rev: n }));
+    await core.clock.pass(3000);
+    assert.deepEqual([file.state.getState().layers?.text, asked()], [`${n}`, Array.from({ length: n }, () => at)]);
+    if (n < 4) browser.cut();
+  }
+  core.say({ type: "doc.patch", doc: DOC, rev: 5, by: "9", changes: [{ at: 0, delete: 0, insert: "x" }] });
+  await core.clock.pass(20);
+  assert.equal(file.state.getState().layers?.text, "x4");
+  assert.equal(docs.open(DOC, TAB), file);
+  core.on("doc.close", () => ({ closed: true }));
+  leaves();
+  await core.clock.pass(20);
+  assert.deepEqual([docs.all.getState().length, core.did.at(-1)!.command], [0, { type: "doc.close", doc: DOC, which: { all: true } }]);
+  // one that somebody has open already
+  core.show({ docs: { [DOC]: { ...ROW, path } } });
+  await core.clock.pass(20);
+  const known = docs.open(DOC, TAB);
+  assert.equal(docs.reads(path), known);
+  core.check();
+});
+
+test("a file that a tab opened while the core hadn't said yet which document it is stays open for that tab", async () => {
+  const { core, browser, page } = await connected({ views: tabs(tab(shows)) }), docs = Documents.get(page);
+  core.on("doc.open", () => reply("ab"));
+  const read = docs.reads(FILE), leaves = read.enters(null, false);
+  const file = docs.open(DOC, TAB);
+  file.enters(TAB, true);
+  assert.notEqual(file, read);
+  leaves();
+  await core.clock.pass(20);
+  core.say({ type: "doc.patch", doc: DOC, rev: 2, by: "9", changes: [{ at: 0, delete: 0, insert: "x" }] });
+  await core.clock.pass(20);
+  assert.deepEqual([docs.all.getState(), file.state.getState().layers?.text], [[file], "xab"]);
+  assert.deepEqual(core.did.map((it) => it.command.type).filter((it) => it === "doc.close"), []);
+  browser.cut();
   core.check();
 });
 
@@ -401,6 +446,22 @@ test("what was typed for one pairing never goes to another", async () => {
   assert.equal(again.state.getState().layers?.text, "ab\n");
 });
 
+test("a tab that shows another file by now: its last document is opened again where it still is, and never as that file", async () => {
+  const it = await opened(), other = { kind: "doc", view: "editor", path: "b.txt", doc: "doc_2" } as const;
+  it.core.isDown = true;
+  it.browser.cut();
+  it.types("x");
+  it.leave();
+  it.core.show({ ...tabs(tab(other), tab(shows, "tab_2")), ...row({ tabs: ["tab_2"] }) });
+  it.core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
+  it.core.on("doc.close", () => ({ closed: false }));
+  it.core.isDown = false;
+  await it.core.clock.pass(20_000);
+  const targets = it.core.did.flatMap(({ command }) => (command.type === "doc.open" ? [command.target] : []));
+  assert.deepEqual([targets, it.edits()], [[{ kind: "tab", tab: TAB }, { kind: "tab", tab: "tab_2" }], [[1, "3-0+x"]]]);
+  assert.equal(Documents.get(it.page).all.getState().length, 0);
+});
+
 test("a tab that is closed while something typed in it is on its way: it is taken, or kept for the user", async () => {
   const it = await opened(), docs = Documents.get(it.page);
   it.core.on("doc.edit", () => LATER);
@@ -417,6 +478,8 @@ test("a tab that is closed while something typed in it is on its way: it is take
   assert.equal(await settled, false);
   const [left] = docs.all.getState();
   assert.deepEqual([left.state.getState().problem, left.state.getState().layers?.text, it.heard("doc.open"), it.page.hasUnsent()], ["This document was closed.", "ab\nxy", 1, true]);
+  it.core.on("doc.close", () => ({ closed: true }));
   left.drops();
+  await it.core.clock.pass(20);
   assert.deepEqual([docs.all.getState().length, it.page.hasUnsent()], [0, false]);
 });

@@ -454,12 +454,14 @@ fn begins(order: &[(u64, Holds)], woken: Option<Duration>) -> Option<(First, Dur
     desk.link.0.borrow_mut().clock = || CLOCK.get();
     desk.link.0.borrow_mut().looks = Arc::new(move |_, _| waits.lock().unwrap().recv().unwrap_or_else(|_| Err(Not::IsAway("the test is over".into()))));
 
-    let (mut looks, mut next, mut there) = (0, None, None);
+    let (mut looks, mut sleeps, mut next, mut there) = (0, 0, None, None);
     let first = desk.link.first(
         FIRST,
         || false,
         |most, want| {
             let now = CLOCK.get();
+            sleeps += 1;
+            assert!(sleeps < 100, "it goes round and round, {:?} after its beginning, with {order:?}", now.since(begin));
             if want.is_none() && !matches!(next, Some((_, Next::LookEnds(_)))) {
                 looks += 1;
                 // (one that nobody has thought of never ends)

@@ -2975,6 +2975,25 @@
       ],
       "type": "object"
     },
+    "AppEnv": {
+      "description": "What its program gets in its environment, the token of this start among it.",
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "type": "object"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab",
+        "env"
+      ],
+      "type": "object"
+    },
     "AppErrorDetail": {
       "description": "The `data` of an app's error, as the app wrote it: its own code, a traceback.",
       "properties": {
@@ -3087,6 +3106,37 @@
       "required": [
         "tab",
         "on"
+      ],
+      "type": "object"
+    },
+    "AppLine": {
+      "maxLength": 1052672,
+      "pattern": "^[^\\n]*$",
+      "type": "string"
+    },
+    "AppLink": {
+      "description": "The app is connected, or isn't any more. `app`: what it calls itself.",
+      "properties": {
+        "app": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        },
+        "up": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tab",
+        "up"
       ],
       "type": "object"
     },
@@ -6562,24 +6612,6 @@
             "package"
           ],
           "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).",
-          "properties": {
-            "kind": {
-              "const": "app",
-              "type": "string"
-            },
-            "token": {
-              "$ref": "#/$defs/Secret"
-            }
-          },
-          "required": [
-            "kind",
-            "token"
-          ],
-          "type": "object"
         }
       ]
     },
@@ -6925,6 +6957,46 @@
           "required": [
             "type",
             "what"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Only from this machine's window, as the next one is.",
+          "properties": {
+            "tab": {
+              "$ref": "#/$defs/TabId"
+            },
+            "type": {
+              "const": "app.starts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.",
+          "properties": {
+            "line": {
+              "$ref": "#/$defs/AppLine"
+            },
+            "tab": {
+              "$ref": "#/$defs/TabId"
+            },
+            "type": {
+              "const": "app.line",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tab",
+            "line"
           ],
           "type": "object"
         },
@@ -20216,6 +20288,46 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/AppEnv",
+          "description": "For this machine's window only, as the next two are.",
+          "properties": {
+            "type": {
+              "const": "app.env",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/FromApp",
+          "properties": {
+            "type": {
+              "const": "app.said",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AppLink",
+          "properties": {
+            "type": {
+              "const": "app.link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/PluginBundles",
           "description": "The code of the approved plugins' panels, for a window.",
           "properties": {
@@ -24481,6 +24593,22 @@
       "required": [
         "note",
         "change"
+      ],
+      "type": "object"
+    },
+    "FromApp": {
+      "description": "A line of the app's, as it is: the answer to one that the window gave it, or the boxes for Inspect.",
+      "properties": {
+        "line": {
+          "$ref": "#/$defs/AppLine"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab",
+        "line"
       ],
       "type": "object"
     },
@@ -46472,7 +46600,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "`door`: when it is ready, and when it moved to another screen.",
+          "description": "`pid`: of the program that the window has started, which alone may use the token of that start. `door`: when it is\nready, and when it moved to another screen. The app's hello is answered once both are known.",
           "properties": {
             "door": {
               "anyOf": [
@@ -46496,6 +46624,14 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "pid": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
               ]
             },
             "state": {
@@ -50452,7 +50588,7 @@
       "type": "object"
     },
     "Welcome": {
-      "description": "The core knows who this is. `store_epoch`: what every request id of this link begins with. `commands`: those that\nthis caller can do something with, as of now. `again`: the core knows this run, and has answers for it. Without it,\nit has none, and the next answer has the serial 1. `door`: for the program of an app tab, once its window has said\nit.",
+      "description": "The core knows who this is. `store_epoch`: what every request id of this link begins with. `commands`: those that\nthis caller can do something with, as of now. `again`: the core knows this run, and has answers for it. Without it,\nit has none, and the next answer has the serial 1.",
       "properties": {
         "again": {
           "anyOf": [
@@ -50475,16 +50611,6 @@
         },
         "core": {
           "$ref": "#/$defs/CoreInfo"
-        },
-        "door": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AppDoor"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "protocol": {
           "format": "uint16",
@@ -54614,6 +54740,7 @@
     "$ref": "#/$defs/FirstWords"
   },
   "limits": {
+    "app_line_bytes": 1052672,
     "app_params_bytes": 262144,
     "chunk_bytes": 65536,
     "doc_bytes": 20971520,

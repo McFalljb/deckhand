@@ -45,7 +45,7 @@ use deckhand_protocol::{
     command::desk::RequestOutcome,
     error::{ErrorCode, Refusal},
     frame::{Channel, Frame, split_line},
-    hello::{AppHello, BrowserHello, Client as Kind, ClientRun, Hello, IntegrationHello, MachineHello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
+    hello::{BrowserHello, Client as Kind, ClientRun, Hello, IntegrationHello, MachineHello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::{ClientId, MachineId, RequestId},
     limits::FRAME_BYTES_MAX,
     message::{ClientMessage, CoreMessage, FromCore, Ping, Pong, Request, Said, read_core, write},
@@ -376,8 +376,20 @@ impl Client {
         let _ = rustix::net::shutdown(&write, rustix::net::Shutdown::Write);
     }
 
-    /// The next message. `None`: the link has ended, and not in the middle of one.
+    /// The next message, unless it is one that this client doesn't know. `None`: see `next`.
     fn hears(&mut self) -> Option<CoreMessage> {
+        loop {
+            match read_core(&self.next()?) {
+                Ok(FromCore::Message(message)) => {
+                    self.last = format!("{message:?}");
+                    return Some(message);
+                }
+                _ => self.others += 1,
+            }
+        }
+    }
+    /// The next message, as it came. `None`: the link has ended, and not in the middle of one.
+    fn next(&mut self) -> Option<Vec<u8>> {
         loop {
             let next = if self.has_frames {
                 Frame::split(&self.bytes, FRAME_BYTES_MAX).unwrap().map(|(frame, count)| (if let Frame::Message(message) = frame { message.to_vec() } else { panic!("{frame:?}") }, count))
@@ -386,14 +398,7 @@ impl Client {
             };
             if let Some((message, count)) = next {
                 self.bytes.drain(..count);
-                match read_core(&message) {
-                    Ok(FromCore::Message(message)) => {
-                        self.last = format!("{message:?}");
-                        return Some(message);
-                    }
-                    _ => self.others += 1,
-                }
-                continue;
+                return Some(message);
             }
             let want = [poll::Want { name: (), fd: self.read.as_fd(), read: true, write: false }];
             assert!(!poll::wait(&want, Some(SOON)).unwrap().is_empty(), "nothing comes after {:?}", self.last);
@@ -590,11 +595,10 @@ fn whoever_proves_who_they_are_is_let_in() {
     let home = Home::new();
     let package = Sha256([5; 32]);
     let plugin = Caller::Plugin { plugin: "notes".parse().unwrap() };
-    let app = Caller::App { tab: "tab_1".parse().unwrap() };
     let of_script = home.script();
     let of_agent = home.gives(agent(), Gets::Nothing, Good::Anywhere);
     let of_plugin = home.gives(plugin.clone(), Gets::Plugin { package, may: vec![] }, Good::While(vec![this_process()]));
-    let of_app = home.gives(app.clone(), Gets::Nothing, Good::Anywhere);
+    let of_app = home.gives(Caller::App { tab: "tab_1".parse().unwrap() }, Gets::Nothing, Good::Anywhere);
     let gone = home.gives(agent(), Gets::Nothing, Good::While(vec![ProcessId { pid: 1, started: 1 }]));
     let core = home.core();
     let of_window = home.window_token();
@@ -630,10 +634,10 @@ fn whoever_proves_who_they_are_is_let_in() {
             (all, here(false), window(&of_window), Err(NotDeckhand)),
             (all, here(false), window(&of_script), Err(UnknownToken)),
             (all, here(false), program(&of_window), Err(UnknownToken)),
-            // A plugin, an app
+            // A plugin. (An app says hello in its own protocol: below.)
             (all, here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package }), Ok(plugin.clone())),
             (all, here(false), Kind::Plugin(PluginHello { token: of_plugin.clone(), package: Sha256([6; 32]) }), Err(UnknownToken)),
-            (all, here(false), Kind::App(AppHello { token: of_app.clone() }), Ok(app.clone())),
+            (all, here(false), program(&of_app), Err(UnknownToken)),
             // A browser and another machine, as the edge has proved them. Who is paired, their own domains say, and as yet nobody is.
             (edge, browser.clone(), of_browser(), Err(NotAccepting)),
             (edge, attic.clone(), of_machine(machine), Err(NotAccepting)),
@@ -650,10 +654,20 @@ fn whoever_proves_who_they_are_is_let_in() {
                 let mut client = Client::over(*over, &home, &core, peer.clone(), has_frames);
                 let let_in = client.hello(kind.clone());
                 assert_eq!(let_in.as_ref().map(|welcome| welcome.caller.clone()).map_err(|code| *code), want, "{what}");
-                // (an app speaks its own protocol from here on)
-                if let_in.is_ok_and(|welcome| welcome.caller != app) {
+                if let_in.is_ok() {
                     client.is_there(7);
                 }
+            }
+        }
+        // The program of an app tab is answered in its own protocol, and only by the token of one. (Whoever has that waits for the
+        // window: `deckhand-core`'s `an_app_is_let_in_once_its_window_has_said_which_it_is_and_where_it_draws`.)
+        for token in [&guess, &of_script] {
+            for over in all {
+                let mut client = Client::over(*over, &home, &core, here(false), has_frames);
+                client.say(json!({ "id": "h", "v": 1, "type": "hello", "token": token }).to_string().as_bytes());
+                let answer: serde_json::Value = serde_json::from_slice(&client.next().unwrap()).unwrap();
+                assert_eq!((&answer["id"], &answer["type"], &answer["result"]["code"]), (&json!("h"), &json!("result"), &json!("unknown_token")), "{over:?}: {answer}");
+                assert!(client.next().is_none(), "nothing comes after that");
             }
         }
         // What is no hello of this protocol: a sandbox, which isn't there yet, v1's hello, and a command before any.

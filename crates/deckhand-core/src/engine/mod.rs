@@ -36,6 +36,7 @@ use deckhand_holder_wire::{
     message::{Code, Fault, ToCore},
 };
 use deckhand_protocol::{
+    bridge,
     caller::Caller,
     command::Command,
     error::{ErrorCode, Refusal},
@@ -286,7 +287,7 @@ impl Core {
                     Goes::Step { of, step, came, did } => self.go_on(of, &*step, came, did)?,
                 }
             }
-            if !self.end_questions()? && !self.end_tokens()? {
+            if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
                 return self.let_go_of_too_many();
             }
         }
@@ -393,7 +394,7 @@ impl Core {
     // ---- messages
     fn said(&mut self, link: LinkId, bytes: &[u8]) -> Ran {
         let Some(it) = self.model.engine.links.get(&link).filter(|link| !link.has_ended()) else { return Ok(()) };
-        let Some(caller) = it.caller.clone() else { return self.hello(link, bytes) };
+        let Some(caller) = it.caller.clone() else { return if it.waits() { self.app_goes_on(link, bytes) } else { self.hello(link, bytes) } };
         let of = By { caller: caller.clone(), token: it.token };
         if let Caller::App { tab } = caller {
             return self.news(Some(&of), |cx| tabhost::app_said(cx, tab, bytes));
@@ -469,9 +470,12 @@ impl Core {
             M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::detach(cx, link, it)),
             M::NewsSeen(it) if matches!(caller, Caller::Agent { .. }) => self.news(Some(&of), |cx| activity::news_seen(cx, it)),
             M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::report(cx, it.what)),
+            M::AppStarts(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::starts(cx, it.tab)),
+            M::AppLine(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::to_app(cx, it)),
+            M::AppStarts(_) => self.end_link(link, Refusal::new(ErrorCode::BadMessage, "Only the window of this machine starts an app.")),
             // (whoever attaches waits for a terminal, and gets none)
             M::TerminalAttach(_) => self.end_link(link, Refusal::new(ErrorCode::BadMessage, "Only a client of the user's can show a terminal.")),
-            M::Panes(_) | M::Facts(_) | M::TerminalDetach(_) | M::NewsSeen(_) | M::TabReport(_) => {
+            M::Panes(_) | M::Facts(_) | M::TerminalDetach(_) | M::NewsSeen(_) | M::TabReport(_) | M::AppLine(_) => {
                 self.io.note(&format!("{caller:?} said something that isn't for them to say"));
                 Ok(())
             }
@@ -871,7 +875,9 @@ impl Core {
     /// The one place where a link ends from this side: it never does without a word.
     fn cut(&mut self, link: LinkId, why: Refusal) {
         self.hide(link);
-        self.io.end_link(link, write(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal: why })));
+        let app = self.model.engine.links.get(&link).and_then(|it| it.app.as_ref());
+        let last = app.map_or_else(|| write(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal: why.clone() })), |app| bridge::refused(&app.id, &why));
+        self.io.end_link(link, last);
     }
     fn answer(&mut self, request: &Living, answer: Final) {
         let Asked { id, caller, .. } = &request.whole.asked;
@@ -967,6 +973,10 @@ impl Core {
             let who = own.links.get(id).and_then(|link| link.caller.as_ref()).expect("a view is of a link");
             shown.check(&See { model: &self.model, who });
         }
+        for (id, link) in own.links.iter() {
+            assert!(!link.waits() || link.caller.is_none() && link.until.is_some(), "{} waits for an answer to its hello, and has it", id.0);
+            assert!(link.app.is_some() || !matches!(link.caller, Some(Caller::App { .. })), "{} is an app's, and isn't answered as one", id.0);
+        }
         let mut clients = vec![];
         for (_, link) in own.links() {
             assert!(link.client.is_none_or(|client| !clients.contains(&client) && self.clients.0.contains_key(&client)), "a client has two links, or isn't known");
@@ -1043,7 +1053,9 @@ impl Domain for Own {
         let now = cx.now().mono;
         let silent: Vec<_> = cx.model.engine.links.iter().filter(|(_, link)| link.until.is_some_and(|until| until <= now)).map(|(id, _)| *id).collect();
         for link in silent {
-            cx.end_link(link, Refusal::new(ErrorCode::Timeout, "Nobody said hello in time."));
+            let app = cx.model.engine.links.get(&link).is_some_and(Link::waits);
+            let why = if app { "Deckhand's window didn't say in time where this app draws." } else { "Nobody said hello in time." };
+            cx.end_link(link, Refusal::new(ErrorCode::Timeout, why));
         }
         let ticked = cx.model.engine.ticked.get(&()).copied();
         if cx.model.engine.has_listeners() && ticked.is_none_or(|last| last.after(TICK) <= now) {

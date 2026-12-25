@@ -1,8 +1,12 @@
-//! App tabs against the real fake app (tests/fake-app, `./build.sh fake-app`): spawned as a child,
-//! drawing on the GPU into rings this process shares over Mach, shown in a headless window.
+//! App tabs against a real app (crates/deckhand-fake-app): spawned as a child, drawing on the GPU into
+//! rings this process shares over Mach, shown in a headless window.
 //!
-//! [`Desk`] stands in for the core: its socket, the app's token and hello, and the messages both
-//! ways, all through `CoreMsg::parse` and the texts the window really sends.
+//! `python3 tests/window.py deckhand-app-tab` builds the app and says where it is in DECKHAND_FAKE_APP
+//! ([`fake_app`]).
+//!
+//! [`Desk`] stands in for the core: its socket, the app's token and hello, and the messages both ways.
+//! To the app it speaks the bridge's protocol, as every core does (`deckhand_protocol::bridge`), to the
+//! window still v1's: all through `CoreMsg::parse` and the texts the window really sends.
 #![cfg(target_os = "macos")]
 
 use std::cell::RefCell;
@@ -11,11 +15,16 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use deckhand_app_tab::{AppLink, AppStatus, AppTabEvent, AppTabView, AppTabs, AppTabsOptions};
+use deckhand_protocol::bridge;
+use deckhand_protocol::hello::{FirstMessage, read_hello};
+use deckhand_protocol::message::AppDoor;
+use deckhand_protocol::number::Count;
+use deckhand_protocol::text::{Line, Secret, Sha256};
 use deckhand_surfaces::{FrameService, testing};
 use deckhand_wire::CoreMsg;
 use gpui_kit::prelude::*;
@@ -26,6 +35,7 @@ use gpui_kit::{
 use gpui_platform_apple::deckhand_metal::{metal_handles, take_bgra_surface_iosurface_id};
 use image::RgbaImage;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 static GPU: Mutex<()> = Mutex::new(());
 
@@ -36,9 +46,24 @@ const COIN: [u8; 3] = [0xF0, 0xD0, 0x20];
 /// The bar over the top of the frame, when there is one.
 const BAR: u32 = 32;
 
-fn fake_app() -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../build/fake-app");
-    path.canonicalize().expect("these tests drive build/fake-app: run ./build.sh fake-app first")
+const FAKE_APP: &str = "crates/deckhand-fake-app";
+
+/// The app these tests start: DECKHAND_FAKE_APP, from the repository's root if it is relative. There is
+/// no other, so that nobody tests yesterday's.
+///
+/// Its path and SHA-256 are in the output of every run, also when all passes: libtest keeps back only
+/// what `print!` and its like write, and this goes to stderr itself.
+fn fake_app() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| {
+        let how = format!("(python3 tests/window.py deckhand-app-tab builds {FAKE_APP} and says it; by hand: cargo build -p deckhand-fake-app, and target/debug/deckhand-fake-app)");
+        let said = std::env::var_os("DECKHAND_FAKE_APP").unwrap_or_else(|| panic!("DECKHAND_FAKE_APP doesn't say which app these tests start {how}"));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap().join(said);
+        let program = std::fs::read(&path).unwrap_or_else(|why| panic!("DECKHAND_FAKE_APP, {}: {why} {how}", path.display()));
+        let mut stderr = std::io::stderr(); // (not eprintln!, which libtest keeps back)
+        writeln!(stderr, "the fake app: {} sha256 {}", path.display(), Sha256(sha2::Sha256::digest(&program).into())).unwrap();
+        path
+    });
+    &PATH
 }
 
 /// The window: the shown tab fills a box whose size a test sets.
@@ -69,7 +94,8 @@ impl AppLink for Link {
 
 /// By connection, in the order they came.
 enum FromApp {
-    Line(usize, UnixStream, String),
+    Hello(usize, UnixStream, String),
+    Line(usize, String),
     Closed(usize),
 }
 
@@ -89,6 +115,8 @@ struct Desk {
     token: Option<String>,
     keys: HashMap<u64, String>,
     app: Option<(usize, UnixStream)>,
+    /// What a connection said after another one had taken its place: nobody's any more
+    late: Vec<String>,
     calls: u64,
     answers: HashMap<String, Value>,
     done: HashMap<u64, Value>,
@@ -115,8 +143,10 @@ impl Desk {
             for (n, stream) in listener.incoming().map_while(Result::ok).enumerate() {
                 let to_desk = to_desk.clone();
                 std::thread::spawn(move || {
-                    for line in BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok) {
-                        if to_desk.send(FromApp::Line(n, stream.try_clone().unwrap(), line)).is_err() {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                    let hello = lines.next().map(|line| FromApp::Hello(n, stream, line));
+                    for said in hello.into_iter().chain(lines.map(|line| FromApp::Line(n, line))) {
+                        if to_desk.send(said).is_err() {
                             return;
                         }
                     }
@@ -160,6 +190,7 @@ impl Desk {
             token: None,
             keys: HashMap::new(),
             app: None,
+            late: Vec::new(),
             calls: 0,
             answers: HashMap::new(),
             done: HashMap::new(),
@@ -212,7 +243,9 @@ impl Desk {
         while let Ok(from_app) = self.from_apps.try_recv() {
             match from_app {
                 FromApp::Closed(n) => drop(self.app.take_if(|(app, _)| *app == n)),
-                FromApp::Line(n, stream, line) => self.app_said(n, stream, &line),
+                FromApp::Hello(n, stream, line) => self.app_came(n, stream, &line),
+                FromApp::Line(n, line) if self.app.as_ref().is_some_and(|(app, _)| *app == n) => self.app_said(&line),
+                FromApp::Line(_, line) => self.late.push(line),
             }
         }
         let connected = self.app.is_some();
@@ -225,17 +258,22 @@ impl Desk {
         self.pids.extend(pid.filter(|pid| !self.pids.contains(pid)));
     }
 
-    fn app_said(&mut self, n: usize, mut stream: UnixStream, line: &str) {
+    fn app_came(&mut self, n: usize, mut stream: UnixStream, line: &str) {
+        let (id, hello) = match read_hello(line.as_bytes()) {
+            FirstMessage::App { id, hello: Ok(hello) } => (id, hello),
+            other => panic!("{} says no hello of an app's: {other:?}", fake_app().display()),
+        };
+        assert_eq!(Some(hello.token.reveal()), self.token.take().as_deref(), "the token is good once");
+        let service = self.service.borrow().clone().expect("the frame service was told before the token was asked for");
+        // (another display than the one that the window tells it of then)
+        let door = AppDoor { service: Line::new(&*service.name).unwrap(), key: Secret::new(&*self.keys[&TAB]), device: Count::new(service.device).unwrap(), fps: 75, scale: 3.0 };
+        stream.write_all(&[&bridge::welcome(&id, TAB, &hello.token, &door)[..], b"\n"].concat()).unwrap();
+        self.app = Some((n, stream));
+    }
+
+    fn app_said(&mut self, line: &str) {
         let message: Value = serde_json::from_str(line).unwrap();
         match message["type"].as_str().unwrap() {
-            "hello" => {
-                assert_eq!(message["token"].as_str(), self.token.take().as_deref(), "the token is good once");
-                let service = self.service.borrow().clone().expect("the frame service was told before the token was asked for");
-                let key = &self.keys[&TAB];
-                let reply = json!({"id":message["id"],"v":1,"type":"result","result":{"ok":true,"data":{"v":1,"tab_id":TAB,"frames":{"service":service.name,"key":key,"device":service.device},"display":{"fps":120,"scale":1}}}});
-                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
-                self.app = Some((n, stream));
-            }
             "result" => {
                 let r = &message["result"];
                 let mut rest = r.as_object().unwrap().clone();
@@ -510,7 +548,8 @@ fn the_app_is_on_screen_and_answers() {
     assert!(!near(&img, 200, 300, GROUND) && !near(&img, 400, 100, GROUND), "only in its pane");
 
     let get = |params: &str, method: &str| json!({"app_call":{"tab_id":TAB,"method":method,"params":params,"timeout_ms":2000}});
-    assert_eq!(desk.result(get(r#"{"path":"display"}"#, "game.get"))["data"]["value"]["fps"], 120, "tab.display reached it");
+    assert!(desk.log().contains("display fps 75 scale 3.00"));
+    assert_eq!(desk.result(get(r#"{"path":"display"}"#, "game.get"))["data"]["value"], json!({"fps":120,"scale":1.0,"pace":60}), "tab.display reached it");
     let missing = desk.result(get(r#"{"path":"nope"}"#, "game.get"));
     assert_eq!((missing["ok"].as_bool(), missing["error"].as_str(), missing["data"]["at"].as_str()), (Some(false), Some("no such path"), Some("game")));
     assert_eq!(desk.result(get("", "no.such.method"))["data"]["code"], "not_supported");
@@ -909,10 +948,13 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
     assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":["/bin/sh", "-c", "sleep 300"],"cwd":"/","title":"silent"}}))["ok"], true);
     desk.show(true);
     desk.until("its token", |desk| desk.token.is_some() && !desk.pids.is_empty());
-    let mut socket = UnixStream::connect(&desk.socket).unwrap();
-    let hello = json!({"id":"1","v":1,"type":"hello","token":desk.token,"app":"silent"});
-    socket.write_all(format!("{hello}\n").as_bytes()).unwrap();
-    desk.until("the hello", |desk| desk.app.is_some());
+    let connects = |desk: &mut Desk| {
+        let mut socket = UnixStream::connect(&desk.socket).unwrap();
+        writeln!(socket, "{}", json!({"id":"1","v":1,"type":"hello","token":desk.token})).unwrap();
+        desk.until("the hello", |desk| desk.token.is_none());
+        socket
+    };
+    let mut first = connects(&mut desk);
     let service = std::ffi::CString::new(desk.service.borrow().as_ref().unwrap().name.clone()).unwrap();
     let key: Vec<u8> = desk.keys[&TAB].as_bytes().chunks(2).map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap()).collect();
     desk.clock = None;
@@ -937,8 +979,24 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
     assert_eq!(desk.reported, [("not_responding".to_string(), -1)]);
     // the bar has its buttons: the last one starts it again
     desk.click(point(px(400.0 - 40.0), px(BAR as f32 / 2.0)));
-    desk.until("another program", |desk| desk.pids.len() == 2);
+    desk.until("another program", |desk| desk.pids.len() == 2 && desk.token.is_some());
     assert_eq!(desk.status(), AppStatus::Starting);
+    // what the one before it still says is no answer of this one's
+    let mut second = connects(&mut desk);
+    desk.skip(2000); // (sooner after a start, that it is connected may still be said of that one)
+    let asked = desk.call(json!({"app_call":{"tab_id":TAB,"method":"tab.ping","params":"","timeout_ms":0}}), "ui");
+    desk.pump();
+    assert_eq!(desk.answers[&format!("h{asked}")]["pending"], true);
+    second.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut lines = BufReader::new(second.try_clone().unwrap()).lines().skip(1).map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let id = lines.find(|line| line["type"] == "tab.ping").unwrap()["id"].clone();
+    let answer = |of: u8| json!({"id":id,"v":1,"type":"result","result":{"ok":true,"data":{"of":of}}});
+    writeln!(first, "{}", answer(1)).unwrap();
+    desk.until("the late line", |desk| desk.late.len() == 1);
+    assert!(!desk.done.contains_key(&asked));
+    writeln!(second, "{}", answer(2)).unwrap();
+    desk.until("the answer", |desk| desk.done.contains_key(&asked));
+    assert_eq!(desk.done[&asked]["data"], json!({"of":2}));
     desk.close();
 }
 
@@ -970,6 +1028,7 @@ fn a_hidden_app_draws_only_when_asked() {
     let mut desk = Desk::open();
     desk.start_hidden(&[]);
     desk.until("its first frame, and rest", |desk| desk.log().contains("visible: false"));
+    desk.until("a second in which it didn't even ask for a surface", |desk| desk.log().contains("last second: 0 frames, no slot 0 of 0"));
     assert_eq!(desk.read(|v| v.surface().unwrap().ring().size()), Some((320, 240, 1.0)), "the size it was given for want of a pane");
     let before = desk.read(|v| v.surface().unwrap().ring().newest()).unwrap();
     let shot = desk.result(json!({"app_screenshot":{"tab_id":TAB,"has_rect":false}}));
@@ -1046,6 +1105,7 @@ fn a_screenshot_nobody_waits_for_any_more_leaves_nothing() {
 fn quitting_leaves_no_app_behind() {
     let mut desk = Desk::open();
     desk.start(&["--hang-after", "5"]);
+    desk.until("the hang", |desk| desk.log().contains("hanging after 5 frames"));
     desk.shell.clone().update(&mut desk.cx, |shell, _| shell.shown = None);
     let tabs = desk.tabs.clone();
     let quitting = Instant::now();

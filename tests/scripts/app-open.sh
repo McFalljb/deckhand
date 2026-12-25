@@ -4,14 +4,14 @@
 # own session, behind the user's view; naming another session, an argv, a command line or an
 # undeclared name is refused; another session's app tab is never restarted, closed or called;
 # its own restarts and closes. Quiet test mode, a fake HOME, a temp data dir. Needs
-# build/fake-app (./build.sh test). Writes build/app-open/ (run.log, apps.log).
+# build/fake-app (./build.sh fake-app). Writes build/app-open/ (run.log, apps.log).
 # Usage: tests/scripts/app-open.sh
 set -eu
 unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code session sets one)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 . tests/scripts/fresh-build.sh
-[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh test (or ./build.sh fake-app)"; exit 1; }
+[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh fake-app"; exit 1; }
 W="$ROOT/build/app-open"
 rm -rf "$W"
 FAKE_HOME="$W/home"

@@ -347,7 +347,8 @@ build/deckhand-core-serve install --data ~/.local/share/deckhand   # the binary 
 ### The browser client
 
 `web/` is the page a core serves for web access ([PROTOCOL.md](PROTOCOL.md) §5b): TypeScript,
-Preact and xterm.js, bundled by esbuild, no CDN. It needs Node 22.18 or later.
+Preact and xterm.js, bundled by esbuild, no CDN. It needs Node 22.18 or later, and its tests the Rust
+release of `rust-toolchain.toml` (or devbox): they talk to the real core's engine, `deckhand-sim stand-in`.
 
 Branch on the caller for authority; never rewrite a result's content because a browser is attached, except to withhold secrets and tokens the caller can't answer.
 

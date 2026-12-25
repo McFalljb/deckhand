@@ -308,6 +308,10 @@ impl Drive for Disk {
         Ok(says.then_some(into))
     }
 
+    fn is_secret(&self, path: &Path) -> bool {
+        let credentials = &self.tree.borrow().credentials;
+        credentials.is_credential(path) || credentials.is_secret_place(path)
+    }
     fn nonce(&mut self) -> String {
         format!("{:016x}", self.tree.borrow_mut().tick())
     }

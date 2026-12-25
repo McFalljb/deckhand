@@ -60,6 +60,8 @@ pub trait Drive {
     /// Into the [`Bin::Systems`], and where it is there, if that is said.
     fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno>;
 
+    /// Whether a path is a sign-in's, or that of a key or another secret ([`crate::credentials`]), whatever is there.
+    fn is_secret(&self, path: &Path) -> bool;
     /// A name that nothing here has.
     fn nonce(&mut self) -> String;
     /// The user's day and hour, as `2026-12-24T18:30:00`.

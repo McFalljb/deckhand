@@ -285,6 +285,21 @@ fn a_copy_is_kept_when_somebody_asks() {
     assert_eq!((other.why, other.left, disk.syncs()), (Hitch::Changed, None, vec![]));
 }
 
+/// By its name alone, there or not. A project's own `.env` isn't one.
+#[test]
+fn a_secret_is_told_by_its_place() {
+    let disk = Disk::default();
+    disk.put("/home/ada/.ssh/config", "x");
+    let mut files = disk.files();
+    let is_secret = |files: &mut dyn Files, path: &str| files.is_secret(&place(path));
+    for path in ["/home/ada/.ssh/config", "/home/ada/.SSH/new", "/home/ada/.claude/.credentials.json", "/w/deploy.pem", "/w/.npmrc"] {
+        assert!(is_secret(&mut files, path), "{path}");
+    }
+    for path in ["/home/ada/.sshd", "/home/ada/.claude/skills/x/SKILL.md", "/w/.env", "/w/ssh/config"] {
+        assert!(!is_secret(&mut files, path), "{path}");
+    }
+}
+
 /// By hand, as others read it: <https://specifications.freedesktop.org/trash-spec/>.
 #[test]
 fn the_note_in_the_trash_says_where_it_was() {

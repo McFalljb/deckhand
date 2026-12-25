@@ -70,6 +70,9 @@ pub trait Files {
     fn save(&mut self, save: &Save) -> Saved;
     /// What is at a place, and where that really is. Its folders' links are followed. An error if that can't be told.
     fn at(&mut self, place: &Place, last: Last) -> Result<Found, Refusal>;
+    /// Whether a place is a sign-in's, a key's or another secret's by its name, whatever is there. [`read`](Files::read) refuses only
+    /// sign-ins: whoever remembers a text, or shows it to somebody else, asks this first.
+    fn is_secret(&self, place: &Place) -> bool;
     /// What is in a folder, and in those in it. An error if the folder itself can't be read, or isn't one.
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal>;
 
@@ -219,6 +222,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn at(&mut self, at: &Place, last: Last) -> Result<Found, Refusal> {
         let found = Acts::at(self, at.path(), last == Last::Followed).map_err(|why| refusal(at, why))?;
         Ok(Found { real: place(&found.real, at)?, is: found.is })
+    }
+    fn is_secret(&self, place: &Place) -> bool {
+        Acts::is_secret(self, place.path())
     }
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal> {
         let Reach { entries, depth, enters } = *reach;

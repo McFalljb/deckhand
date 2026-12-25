@@ -337,6 +337,9 @@ impl Drive for System {
         if let Trash::Systems(trash) = self.trash { trash(path) } else { Err(Errno::NOTSUP) }
     }
 
+    fn is_secret(&self, path: &Path) -> bool {
+        self.credentials.is_credential(path) || self.credentials.is_secret_place(path)
+    }
     fn nonce(&mut self) -> String {
         nonce()
     }

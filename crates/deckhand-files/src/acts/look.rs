@@ -97,6 +97,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
         self.drive.real(above).map(|(real, is)| Found { real, is: Some(is) })
     }
+    /// Whether nobody here remembers what it says: a sign-in, a key, or what is in a folder of secrets under the home folder.
+    pub fn is_secret(&self, path: &Path) -> bool {
+        self.drive.is_secret(path)
+    }
     fn there(&mut self, folder: &Path, name: &OsStr) -> Result<Option<Thing>, Errno> {
         let folder = self.drive.open(folder)?;
         match self.drive.about(&folder, name) {

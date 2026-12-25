@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use deckhand_protocol::{
-    activity::{Activity, ActivityState, ENDED_MAX, Exit, HOOK_MAX_MS, NeedsUser, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, TURN_WAIT_MS},
+    activity::{Activity, ActivityState, Came, ENDED_MAX, Exit, HOOK_MAX_MS, NeedsUser, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, TURN_WAIT_MS},
     agent::{Fact, Fit, Integration, TaskKind, WaitsFor},
     caller::{AgentRole, Caller},
     error::ErrorCode,
@@ -63,9 +63,13 @@ fn now(ms: u32) -> Now {
 /// What comes of these reports, each a second after the one before.
 fn after(reporter: Reporter, answers: bool, reports: impl IntoIterator<Item = Report>) -> (Activity, Vec<Result<usize, Odd>>) {
     let (mut activity, mut ids) = (one(reporter, answers), Ids::default());
-    let said = reports.into_iter().enumerate().map(|(i, report)| activity.report(now(i as u32 * 1000), report, &mut ids).map(|ended| ended.len()));
+    let said = reports.into_iter().enumerate().map(|(i, report)| activity.report(now(i as u32 * 1000), report, &mut ids).map(ended));
     let said = said.collect();
     (activity, said)
+}
+/// How many tasks ended by it.
+fn ended(came: Vec<Came>) -> usize {
+    came.into_iter().filter(|came| matches!(came, Came::Task(_))).count()
 }
 fn word(state: &ActivityState) -> String {
     let state = serde_json::to_value(state).unwrap();
@@ -78,7 +82,10 @@ fn word(state: &ActivityState) -> String {
 /// Everything that can happen, said once for the program and once for `Plain`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
+    GoesOn,
     Started,
+    /// Its conversation begins, or begins anew under the same id.
+    Clear,
     Now,
     LinkLost,
     Prompted,
@@ -105,7 +112,9 @@ const TASKS: [(&str, TaskKind); 4] = [("watch", TaskKind::Watch), ("command", Ta
 const STEPS: &[Step] = {
     use Step::*;
     &[
+        GoesOn,
         Started,
+        Clear,
         Now,
         LinkLost,
         Prompted,
@@ -138,7 +147,9 @@ const STEPS: &[Step] = {
 impl Step {
     fn report(self) -> Report {
         match self {
+            Self::GoesOn => Report::GoesOn,
             Self::Started => Report::Started,
+            Self::Clear => saw(json!({ "fact": "conversation", "conversation": "conv_a", "resumed": false })),
             Self::Now => saw(json!({ "fact": "now", "turn": false, "running": [], "dialogs": [] })),
             Self::LinkLost => Report::LinkLost,
             Self::Prompted => Report::Prompted,
@@ -171,6 +182,7 @@ struct Plain {
     started: bool,
     over: Option<&'static str>,
     silent: bool,
+    talks: bool,
     turn: bool,
     prompted: bool,
     asked: bool,
@@ -186,10 +198,19 @@ struct Plain {
 
 impl Plain {
     fn step(&mut self, step: Step) {
-        if !self.started {
-            if step == Step::Started {
-                (self.started, self.silent) = (true, true);
+        let runs = self.started && self.over.is_none();
+        match step {
+            Step::Asked => self.asked = true,
+            Step::AskEnded => self.asked = false,
+            // (a program that takes the place of one that runs has the same child)
+            Step::Started => {
+                let held = [false, false, runs && self.held[2]];
+                *self = Self { hooks: self.hooks, answers: self.answers, asked: self.asked, started: true, silent: true, held, ..Self::default() };
             }
+            Step::GoesOn if !runs => *self = Self { hooks: self.hooks, answers: self.answers, asked: self.asked, ..Self::default() },
+            _ => {}
+        }
+        if !self.started {
             return;
         }
         if self.over.is_some() {
@@ -197,11 +218,15 @@ impl Plain {
             self.lost = [self.lost[0] && step != Step::Ended(0), self.lost[1] && step != Step::Ended(1), self.lost[2] && step != Step::ChildEnded];
             return;
         }
-        let from_hook =
-            !matches!(step, Step::Started | Step::LinkLost | Step::Prompted | Step::Child | Step::ChildEnded | Step::Asked | Step::AskEnded | Step::Stopping | Step::Exits(_) | Step::Vanishes);
+        let from_hook = !matches!(
+            step,
+            Step::GoesOn | Step::Started | Step::LinkLost | Step::Prompted | Step::Child | Step::ChildEnded | Step::Asked | Step::AskEnded | Step::Stopping | Step::Exits(_) | Step::Vanishes
+        );
         self.silent &= !(self.hooks && from_hook);
         match step {
-            Step::Started | Step::Began(2 | 3) | Step::Ended(2 | 3) => {}
+            Step::GoesOn | Step::Started | Step::Asked | Step::AskEnded | Step::Began(2 | 3) | Step::Ended(2 | 3) => {}
+            Step::Clear if self.talks => (self.turn, self.prompted, self.dialog, self.result, self.held) = (false, false, false, false, [false; 3]),
+            Step::Clear => self.talks = true,
             Step::Now => {
                 (self.silent, self.turn, self.prompted, self.dialog) = (false, false, false, false);
                 self.held = [false, false, self.held[2]];
@@ -216,8 +241,6 @@ impl Plain {
             Step::AllGone => self.held = [false, false, self.held[2]],
             Step::Child => self.held[2] = true,
             Step::ChildEnded => self.held[2] = false,
-            Step::Asked => self.asked = true,
-            Step::AskEnded => self.asked = false,
             Step::Dialog => self.dialog = true,
             Step::DialogClosed => self.dialog = false,
             Step::Quota => self.quota = true,
@@ -329,6 +352,7 @@ fn every_order(reporter: Reporter, answers: bool) {
         ["exited done", "exited done with warnings", "exited failed", "exited lost", "exited stopped", "idle", "needs_user", "not_started", "parked", "unknown", "waiting_on_background", "working"];
     assert_eq!(reached.keys().map(String::as_str).collect::<Vec<_>>(), all, "every state was there");
     assert_eq!(odd.into_iter().collect::<Vec<_>>(), ["Ended", "NotStarted", "Over", "Started", "Unknown"]);
+    // (`Before` only a hook can be: `order.rs`)
 }
 
 /// The next core knows who it is and what it had started, and claims nothing. Once its integration has said how everything is,
@@ -377,19 +401,44 @@ fn a_program_that_never_ran_says_why() {
 fn a_new_core_takes_whatever_is_stored() {
     let reports = [Report::Started, Step::Now.report(), Step::TurnBegan.report(), Step::Began(1).report(), Step::Began(0).report()];
     let mut kept = serde_json::to_value(after(Reporter::Link, false, reports).0.kept()).unwrap();
-    let twice = kept["tasks"][0].clone();
-    kept["tasks"].as_array_mut().unwrap().push(twice);
+    let twice = kept["tasks"]["all"][0].clone();
+    kept["tasks"]["all"].as_array_mut().unwrap().push(twice);
     let mut again = Activity::again(serde_json::from_value(kept).unwrap(), now(1));
     assert_eq!(again.held().count(), 2);
     let ended = again.report(now(1), Step::Now.report(), &mut Ids::default()).unwrap();
-    assert_eq!((ended.len(), word(&again.state(at(1)))), (2, "idle".into()), "a turn from a time that this clock hasn't reached yet");
+    assert_eq!((self::ended(ended), word(&again.state(at(1)))), (2, "idle".into()), "a turn from a time that this clock hasn't reached yet");
+}
+
+/// A harness can also list only what runs in the background, as when one of its subagents stops. Those in front of the turn go on.
+#[test]
+fn a_list_of_the_background_ends_nobody_in_front() {
+    let (mut activity, mut ids) = (one(Reporter::Hooks, false), Ids::default());
+    let mut ms = 0;
+    let mut says = |report: Report| {
+        ms += 1_000;
+        activity.report(now(ms), report, &mut ids).unwrap();
+        activity.tasks().filter(|task| task.ended.is_none()).map(|task| task.title.as_str().to_string()).collect::<Vec<_>>().join(" ")
+    };
+    let list = |running: &[&str], background: bool| {
+        let running: Vec<_> = running.iter().map(|name| task(name, if *name == "shell" { TaskKind::Command } else { TaskKind::Subagent })).collect();
+        saw(json!({ "fact": "tasks", "running": running, "background": background }))
+    };
+    says(Report::Started);
+    ["a", "b", "c"].into_iter().for_each(|name| _ = says(saw(began(name, TaskKind::Subagent))));
+    says(saw(began("shell", TaskKind::Command)));
+    says(saw(json!({ "fact": "task_ended", "task": "a", "result": "42" })));
+    assert_eq!(says(list(&["shell"], true)), "b c shell", "one of three stopped");
+    assert_eq!(says(list(&["b", "shell"], true)), "b c shell", "one goes on in the background");
+    assert_eq!(says(list(&["shell"], true)), "c shell", "it was there, and isn't any more");
+    assert_eq!(says(list(&[], true)), "c", "a command is never in front");
+    assert_eq!(says(list(&[], false)), "", "the turn is over, and nothing is in front of it");
 }
 
 /// What happens in a turn or a task is nothing to store, however often it is said.
 #[test]
 fn only_a_beginning_and_an_end_are_stored() {
     let kept = |reports: Vec<Report>| {
-        let before = [Report::Started, Step::Now.report(), Step::TurnBegan.report(), Step::Began(1).report(), saw(json!({ "fact": "model", "model": "opus" }))];
+        let before = [Report::Started, Step::Now.report(), Step::Clear.report(), Step::TurnBegan.report(), Step::Began(1).report(), saw(json!({ "fact": "model", "model": "opus" }))];
         serde_json::to_string(&after(Reporter::Link, false, before.into_iter().chain(reports)).0.kept()).unwrap()
     };
     let quiet = [
@@ -398,11 +447,10 @@ fn only_a_beginning_and_an_end_are_stored() {
         json!({ "fact": "context", "used": 1, "window": 2 }),
         json!({ "fact": "tasks", "running": [task("command", TaskKind::Command)] }),
         json!({ "fact": "todos", "todos": [] }),
-        json!({ "fact": "dialog_opened", "dialog": "d", "question": "May it?" }),
-        json!({ "fact": "dialog_closed", "dialog": "d" }),
+        json!({ "fact": "conversation", "conversation": "conv_a" }),
     ];
     assert_eq!(kept(quiet.map(saw).into()), kept(vec![]));
-    for lasts in [Step::TurnEnded, Step::Began(0), Step::Ended(1), Step::Child, Step::Prompted, Step::Quota, Step::Exits(true)] {
+    for lasts in [Step::TurnEnded, Step::Began(0), Step::Ended(1), Step::Child, Step::Prompted, Step::Dialog, Step::Clear, Step::Quota, Step::Exits(true)] {
         assert_ne!(kept(vec![lasts.report()]), kept(vec![]), "{lasts:?}");
     }
 }
@@ -518,7 +566,7 @@ fn a_warning_says_only_what_was_so() {
     let mut over = Activity::again(activity.kept(), now(10));
     over.report(now(11), Step::Exits(true).report(), &mut ids).unwrap();
     let ActivityState::Exited(it) = over.state(at(11)) else { panic!() };
-    assert_eq!(serde_json::to_value(it.outcome).unwrap()["warnings"], json!(["“Review” was still running.", "“build” was still running and ended with it."]));
+    assert_eq!(serde_json::to_value(it.outcome).unwrap()["warnings"], json!(["An agent that it started was still running.", "“build” was still running and ended with it."]));
 }
 
 #[test]
@@ -548,7 +596,7 @@ fn word_of(outcome: Option<&Outcome>) -> String {
 #[test]
 fn it_stays_small_and_forgets_nothing_that_runs() {
     let (mut activity, mut ids) = (one(Reporter::Link, false), Ids::default());
-    let mut say = |report| activity.report(now(0), report, &mut ids).map(|ended| ended.len());
+    let mut say = |report| activity.report(now(0), report, &mut ids).map(ended);
     for step in [Step::Started, Step::Now] {
         say(step.report()).unwrap();
     }
@@ -556,10 +604,12 @@ fn it_stays_small_and_forgets_nothing_that_runs() {
         assert_eq!(say(saw(began(&format!("t{i}"), TaskKind::Command))), Ok(0));
     }
     assert_eq!(say(saw(began("one more", TaskKind::Command))), Err(Odd::TooMany));
+    // (an agent that it starts besides is no matter of its harness)
+    assert_eq!([say(Step::Child.report()), say(Step::ChildEnded.report())], [Ok(0), Ok(1)]);
     // All that a list ends is there to be read, and gone when no hook can speak of it any more.
     assert_eq!(say(saw(json!({ "fact": "tasks", "running": [task("t0", TaskKind::Command)] }))), Ok(RUNNING_MAX - 1));
     activity.report(now(HOOK_MAX_MS as u32), Report::Warned(line("later")), &mut ids).unwrap();
-    assert_eq!(activity.tasks().count(), RUNNING_MAX);
+    assert_eq!(activity.tasks().count(), RUNNING_MAX + 1);
     activity.report(now(HOOK_MAX_MS as u32 + 1), Report::Warned(line("later")), &mut ids).unwrap();
     assert_eq!((activity.tasks().count(), activity.held().count()), (ENDED_MAX + 1, 1));
 }

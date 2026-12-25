@@ -896,6 +896,10 @@ export type AgentReply = { mail: MailId, text: Text, };
  * beginning (`activity`).
  * `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
  * that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
+ * **Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over
+ * another link is refused with `not_now`, and nothing of it counts.
+ * **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
+ * end. What isn't answered by then is gone with the program.
  */
 export type AgentReport = { facts: Array<Fact>, began?: Serial, takes_news?: boolean, };
 /**
@@ -3245,8 +3249,10 @@ export type TaskOutputFact = { task: Line, tool?: Line, };
 export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
 /**
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
+ * `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
+ * run in front of the turn.
  */
-export type TasksFact = { running: Array<TaskBeganFact>, };
+export type TasksFact = { running: Array<TaskBeganFact>, background?: boolean, };
 /**
  * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
  */

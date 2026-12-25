@@ -1658,7 +1658,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its\nbeginning (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link doesn't say it, since it is sent notices.",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its\nbeginning (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link doesn't say it, since it is sent notices.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.",
       "properties": {
         "began": {
           "anyOf": [
@@ -23406,8 +23406,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "Every task that runs now, for a harness that tells only the sum. What isn't there has ended.",
+          "description": "Every task that runs now, for a harness that tells only the sum. What isn't there has ended.\n`background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still\nrun in front of the turn.",
           "properties": {
+            "background": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "fact": {
               "const": "tasks",
               "type": "string"

@@ -253,6 +253,10 @@ args! {
     /// beginning (`activity`).
     /// `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
     /// that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
+    /// **Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over
+    /// another link is refused with `not_now`, and nothing of it counts.
+    /// **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
+    /// end. What isn't answered by then is gone with the program.
     pub struct AgentReport { facts: Vec<Fact> ; began: Serial, takes_news: bool }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }

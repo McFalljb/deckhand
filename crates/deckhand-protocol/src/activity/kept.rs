@@ -2,20 +2,20 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Activity, Newest, Now, Parked, Run, Who,
-    tasks::{KeptTask, Tasks},
-};
+use super::{Activity, Ask, At, Failed, Model, Newest, Now, Parked, Run, Turn, Who, tasks::Tasks};
 use crate::{
-    activity::{At, Failed},
     agent::TurnEnd,
     caller::Caller,
-    text::Line,
+    id::ConversationId,
+    text::{HostPath, Line},
 };
 
-/// Who an agent is, and what nobody would say again: that a turn runs or was asked for, which of its tasks run, a result, a
-/// spent quota. **Never what it does:** after a restart it is `Unknown` until somebody reports. It changes with the beginning
-/// and the end of a turn or a task, and not with what happens in one.
+/// Who an agent is, and what nobody would say again: that a turn runs or was asked for, its open dialogs, which of its tasks run, a
+/// result, a spent quota. And of what is newer than the slowest hook, when it was said: so what comes late finds its place with
+/// the next core as it would have with this one.
+///
+/// **Never what it does:** after a restart it is `Unknown` until somebody reports. It changes with the beginning and the end of a
+/// turn, a task or a dialog, and not with what happens in one.
 ///
 /// Its fields only grow: an older core can have written it, and a newer one may have to be read by an older.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,28 +23,43 @@ pub struct Kept {
     who: Who,
     run: Run,
     #[serde(default)]
-    turn: Newest<bool>,
+    since: u64,
+    #[serde(default)]
+    runs_since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation: Option<ConversationId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    talks: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starts: Option<u64>,
+    /// (This and the model without when they were said: some harnesses say them with each line they draw, and nothing of that
+    /// is stored.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<HostPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<Model>,
+    #[serde(default)]
+    turn: Turn,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompted: Option<At>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<(TurnEnd, Option<Line>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dialogs: Vec<Ask>,
     #[serde(default)]
     quota: Newest<Option<Parked>>,
-    /// (without when it was said: some harnesses say it with each line they draw, and nothing of that is stored)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model: Option<Line>,
     #[serde(default)]
     room: u64,
-    #[serde(default)]
-    result: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped: Option<Caller>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     never_ran: Option<Failed>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    tasks: Vec<KeptTask>,
+    #[serde(default)]
+    tasks: Tasks,
 }
 
 impl Activity {
@@ -53,18 +68,25 @@ impl Activity {
         Kept {
             who: self.who.clone(),
             run: self.run,
+            since: self.since,
+            runs_since: self.runs_since,
+            conversation: self.conversation.clone(),
+            talks: self.talks,
+            starts: self.starts,
+            folder: self.folder.is.clone(),
+            model: self.model.is.clone(),
             turn: self.turn.clone(),
             prompted: self.prompted,
             last: self.last.clone(),
+            // (what Deckhand itself asks ends with the core that asked)
+            dialogs: self.asks.iter().filter(|ask| ask.dialog.is_some()).cloned().collect(),
             quota: self.quota.clone(),
-            model: self.model.is.clone(),
             room: self.room,
             result: self.result,
-            // (of what it lost only this is left: its tasks went with it)
-            warnings: self.warnings.iter().cloned().chain(self.lost()).collect(),
+            warnings: self.warnings.clone(),
             stopped: self.stopped.clone(),
             never_ran: self.never_ran.clone(),
-            tasks: self.tasks.kept(),
+            tasks: self.tasks.kept(self.clock, if let Run::Over(_, at) = self.run { Some(at.clock) } else { None }),
         }
     }
 
@@ -75,28 +97,35 @@ impl Activity {
     pub fn again(kept: Kept, now: Now) -> Self {
         // (That clock begins anew with the machine. What is reported from now on is newer than all of this.)
         let clock = now.clock.get();
-        let at = At { clock, wall: now.wall, hook: false };
-        let no_later = |at: At| At { clock: at.clock.min(clock), ..at };
-        let run = if let Run::Over(exit, at) = kept.run { Run::Over(exit, no_later(at)) } else { kept.run };
+        let run = if let Run::Over(exit, at) = kept.run { Run::Over(exit, at.no_later_than(clock)) } else { kept.run };
+        let no_later = |at: u64| at.min(clock);
         let mut again = Self {
-            who: kept.who,
             run,
-            clock: 0,
+            clock,
+            since: no_later(kept.since),
+            runs_since: no_later(kept.runs_since),
+            conversation: kept.conversation,
+            talks: kept.talks.map(no_later),
+            starts: kept.starts.map(no_later),
+            folder: Newest { is: kept.folder, at: 0 },
             silent: (run == Run::Now).then_some(now.wall),
-            turn: kept.turn.no_later_than(clock),
-            prompted: kept.prompted.map(no_later),
+            turn: Turn { runs: kept.turn.runs.no_later_than(clock), began: kept.turn.began.map(no_later), ended: kept.turn.ended.map(no_later) },
+            prompted: kept.prompted.map(|at| at.no_later_than(clock)),
             last: kept.last,
-            asks: vec![],
+            asks: kept.dialogs.into_iter().map(|ask| Ask { said: no_later(ask.said), ..ask }).collect(),
             quota: kept.quota.no_later_than(clock),
             model: Newest { is: kept.model, at: 0 },
-            room: kept.room.min(clock),
-            result: kept.result,
+            room: no_later(kept.room),
+            result: kept.result.map(no_later),
             warnings: kept.warnings,
             stopped: kept.stopped,
             never_ran: kept.never_ran,
-            tasks: Tasks::again(if matches!(run, Run::Over(..)) { vec![] } else { kept.tasks }, at),
+            tasks: kept.tasks.again(At { clock, wall: now.wall, hook: false }),
+            ..Self::of(kept.who)
         };
-        again.clock = again.turn.at.max(again.quota.at).max(again.room);
+        if let Run::Over(_, at) = run {
+            again.tasks.lose(at);
+        }
         debug_assert_eq!(again.check(), Ok(()));
         again
     }

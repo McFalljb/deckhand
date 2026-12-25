@@ -144,7 +144,9 @@ args! {
     /// `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
     pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, output: Text, warnings: Vec<Line>, file: HostPath }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
-    pub struct TasksFact { running: Vec<TaskBeganFact> }
+    /// `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
+    /// run in front of the turn.
+    pub struct TasksFact { running: Vec<TaskBeganFact> ; background: bool }
     /// Everything as it is now. An integration with a link says it first, each time the link is made: until then
     /// nothing is claimed of its agent, since nobody knows what happened meanwhile.
     pub struct NowFact { turn: bool, running: Vec<TaskBeganFact>, dialogs: Vec<DialogOpenedFact> }

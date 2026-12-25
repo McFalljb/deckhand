@@ -1,8 +1,8 @@
 //! The `git` launcher, against the real `git` and folders that are set as traps.
 
 use deckhand_files::{
-    acts::Gate,
-    git::{Answer, Ask, Change, CloneAs, Committed, Did, End, Found, Git, GitError, Head, Kind, Look, Repository},
+    acts::{Gate, Id},
+    git::{Answer, Ask, Change, CloneAs, Cloned, Committed, Did, End, Found, Git, GitError, Head, Kind, Look, Repository, Unsure},
     system,
 };
 use std::{
@@ -687,7 +687,7 @@ fn a_clone_is_a_repository_of_its_own() {
     for (n, (of, how, on, text)) in clones.into_iter().enumerate() {
         let name = format!("c{n}");
         let did = place.git(&[]).clone_to(of, &place.at(&name), &how).unwrap();
-        assert!(did.is_done() && did.left.is_none() && !place.was_caught(), "{:?} {}", did, String::from_utf8_lossy(&did.ran.said));
+        assert!(did.is_done() && did.is == Some(Id::from(&fs::symlink_metadata(place.at(&name)).unwrap())) && !place.was_caught(), "{:?} {}", did, String::from_utf8_lossy(&did.ran.said));
         let found = place.find(&name);
         assert_eq!((found.is_redirected, found.repository.git_dir(), fs::read_to_string(place.at(&name).join("a")).unwrap()), (false, &*place.at(&name).join(".git"), text.into()));
         assert_eq!(place.run(&found.repository, Look::SymbolicRef, &["--short", "HEAD"], "").trim(), on);
@@ -710,7 +710,7 @@ fn a_clone_is_a_repository_of_its_own() {
     // git itself says no: a branch that isn't there, also by the name of an option
     for name in ["none", "--upload-pack=x"] {
         let did = place.git(&[]).clone_to(&main, &place.at("no"), &branch(name)).unwrap();
-        assert!(matches!(did.ran.end, End::Code(128)) && did.left.is_none() && !place.at("no").exists(), "{did:?}");
+        assert!(matches!(did.ran.end, End::Code(128)) && did.is.is_none() && !place.at("no").exists(), "{did:?}");
         assert!(String::from_utf8_lossy(&did.ran.said).contains(name));
     }
 }
@@ -775,6 +775,81 @@ fn a_commit_is_the_users_own() {
     assert!(matches!(git.commit(&worktree, "three"), Err(GitError::Redirected(_))));
 }
 
+/// What a hook is told, what it finds when it asks git, and what becomes of what it does: here, in a folder of the checkout, in another
+/// repository, and in a clone that it makes.
+const HOOK: &str = r#"
+says() { echo "$1: $(shift; "$@" 2>&1 | sed "s|$TOP|~|g" | tr '\n' ' ')"; }
+{ says told sh -c 'env | grep ^GIT_ | grep -v "^GIT_\(CONFIG\|TERMINAL_PROMPT\|AUTHOR_DATE\)" | sort'
+  says here git rev-parse --show-toplevel --absolute-git-dir
+  says 'in a folder' sh -c 'cd in && git rev-parse --show-toplevel --show-prefix && git ls-files'
+  says elsewhere git -C "$TOP/other" rev-parse --show-toplevel
+  says 'its commit' git -C "$TOP/other" log --format=%s -1
+  says 'a clone' sh -c 'git clone -q "$TOP/other" "$TOP/c"; git -C "$TOP/c" log --format=%s -1'
+  echo more >> in/b; says staged sh -c 'git add in/b; git diff --cached --name-only'
+} > "$TOP/said"
+"#;
+/// In each kind of checkout, as when the user commits there in their terminal.
+#[test]
+fn a_hook_sees_what_it_sees_in_a_terminal() {
+    let said = |here: &str, commits: &dyn Fn(&Place)| {
+        let place = Place::new();
+        for name in ["other", "inner", "r"] {
+            place.repository(name);
+            fs::create_dir(place.at(name).join("in")).unwrap();
+            // (the same files in each: a clone made by a hook leaves its own index in a checkout that isn't the main one, also in a terminal)
+            place.write(&format!("{name}/a"), "a");
+            place.write(&format!("{name}/in/b"), "b");
+            assert!(place.plain(name, &["add", "."]) && place.plain(name, &["commit", "-qm", name]));
+        }
+        assert!(place.plain("r", &["worktree", "add", "-q", "../w"]) && place.plain("r", &["submodule", "add", "-q", "../inner", "sub"]) && place.plain("r", &["commit", "-qm", "sub"]));
+        fs::create_dir(place.at("hooks")).unwrap();
+        place.script("hooks/pre-commit", &format!("TOP='{}'; export TOP\n{HOOK}", place.root.display()));
+        assert!(place.plain("r", &["config", "--global", "core.hooksPath", place.at("hooks").to_str().unwrap()]));
+        place.write(&format!("{here}/a"), "changed");
+        assert!(place.plain(here, &["add", "a"]));
+        commits(&place);
+        let commit = std::process::Command::new("git").env_clear().envs(&*place.env).current_dir(place.at(here)).args(["show", "--format=%s", "--name-only"]).output().unwrap();
+        fs::read_to_string(place.at("said")).unwrap() + &String::from_utf8(commit.stdout).unwrap()
+    };
+    for here in ["r", "w", "r/sub"] {
+        let theirs = said(here, &|place| assert!(place.plain(here, &["commit", "-qm", "mine"])));
+        let ours = said(here, &|place| {
+            let found = place.find(here).repository;
+            let Committed { did, head } = place.git(&[]).commit(&found, "mine").unwrap();
+            assert!(did.is_done() && matches!(head, Head::New(_)), "{did:?}");
+        });
+        assert_eq!(ours, theirs, "{here}");
+        // (this is why it is told in one of them, and not in the other)
+        assert_eq!(ours.contains("GIT_DIR="), here != "r", "{ours}");
+    }
+}
+
+/// Then a commit can be in the other one, or in the one that was there, so nobody says that there is none.
+#[test]
+fn a_git_folder_that_is_exchanged_in_the_middle_of_a_commit_is_said_to_be() {
+    let real = "PATH=\"${PATH#*:}\"; git \"$@\"";
+    // whether git still commits, or nothing comes of it
+    for (then, is_there) in [(real, true), ("exit 1", false)] {
+        for here in ["r", "w"] {
+            let place = Place::new();
+            place.repository("r");
+            place.repository("other");
+            assert!(place.plain("r", &["worktree", "add", "-q", "../w"]));
+            for name in [here, "other"] {
+                place.write(&format!("{name}/a"), "staged");
+                assert!(place.plain(name, &["add", "a"]));
+            }
+            let repository = place.find(here).repository;
+            let (folder, kept, other) = (repository.git_dir().display(), place.at("kept"), place.at("other/.git"));
+            let exchanges = stand_in(&place, &format!("case \" $* \" in ' commit '*) mv '{folder}' '{}'; [ {here} = w ] || mv '{}' '{folder}'; {then}; exit;; esac", kept.display(), other.display()));
+            let Committed { did, head } = system::git(exchanges, vec![], LONG, Go).commit(&repository, "mine").unwrap();
+            assert_eq!(head, Head::Unknown(Unsure::Exchanged), "{here} {did:?}");
+            // (that is what the user is told of: a commit in the folder that came there)
+            assert_eq!(did.is_done(), is_there && here == "r");
+        }
+    }
+}
+
 /// What comes after the commit can fail or take too long, and the commit is there all the same.
 #[test]
 fn a_commit_that_is_there_is_said_to_be() {
@@ -827,13 +902,21 @@ fn what_an_ended_git_leaves_is_said() {
     let did = place.git(&[]).change(&repository, &restore).unwrap();
     assert_eq!((did.ran.end, did.is_done(), did.left), (End::Code(128), false, Some(lock.clone())));
     fs::remove_file(&lock).unwrap();
-    // half a clone
+    // half a clone, in the folder that was made for it, or in another one that somebody put there
     let to = place.at("c");
-    let stays = stand_in(&place, &format!("case \" $* \" in *' clone '*) trap '' TERM; mkdir '{}'; {begins}; {FOR_A_WHILE};; esac", to.display()));
-    fs::remove_file(&begun).unwrap();
-    let until = Until::new(&begun);
-    let did = system::git(stays, vec![], LONG, &until).clone_to(&repository, &to, &CloneAs::default()).unwrap();
-    assert_eq!((did.ran.end, did.left), (End::Stopped, Some(to)));
+    for (does, is_ours) in [("true", true), (&*format!("mv '{0}' '{0}.moved'; mkdir '{0}'", to.display()), false)] {
+        let stays = stand_in(&place, &format!("case \" $* \" in *' clone '*) trap '' TERM; {does}; echo > '{}/half'; {begins}; {FOR_A_WHILE};; esac", to.display()));
+        fs::remove_file(&begun).unwrap();
+        let until = Until::new(&begun);
+        let Cloned { ran, is } = system::git(stays, vec![], LONG, &until).clone_to(&repository, &to, &CloneAs::default()).unwrap();
+        assert_eq!((ran.end, is.is_some()), (End::Stopped, is_ours));
+        assert!(to.join("half").exists());
+        fs::remove_dir_all(&to).unwrap();
+    }
+    // and all of one, but not there
+    let moves = stand_in(&place, &format!("case \" $* \" in *' clone '*) mv '{0}' '{0}.away'; mkdir '{0}'; exit 0;; esac", to.display()));
+    let cloned = system::git(moves, vec![], LONG, Go).clone_to(&repository, &to, &CloneAs { at: Some("1".repeat(40)), ..CloneAs::default() }).unwrap();
+    assert_eq!((cloned.ran.end, cloned.is, cloned.is_done()), (End::Code(0), None, false));
 }
 
 /// All that it is asked shares its time, and once that is up, or its job is over, nothing begins.
@@ -889,4 +972,69 @@ fn a_mistake_names_no_folder() {
     assert!(matches!(&why, GitError::Broken(_, words) if words.contains("config")));
     assert_eq!(why.to_string(), "git can't work with r as it is, and says why if it is asked there");
     assert_eq!(format!("{repository:?}"), "Repository(…/r)");
+}
+
+/// What a skill's check runs in: the commit that was asked for, by itself.
+#[test]
+fn a_clone_at_a_commit_has_that_one_and_no_branch() {
+    let place = Place::new();
+    place.repository("r");
+    let of = place.find("r").repository;
+    let head = |of: &Repository| place.run(of, Look::RevParse, &["--verify", "HEAD"], "").trim().to_owned();
+    let at = head(&of);
+    place.write("r/a", "two");
+    assert!(place.plain("r", &["commit", "-qam", "two"]));
+    let trap = place.trap();
+    for event in ["post-checkout", "reference-transaction"] {
+        assert!(place.plain("r", &["config", "--global", "--add", "hook.trap.event", event]));
+    }
+    assert!(place.plain("r", &["config", "--global", "hook.trap.command", &trap]));
+    for borrows in [true, false] {
+        let to = place.at(&format!("copy{borrows}"));
+        let did = place.git(&[]).clone_to(&of, &to, &CloneAs { at: Some(at.clone()), borrows, ..CloneAs::default() }).unwrap();
+        assert!(did.is_done() && !place.was_caught(), "{did:?}");
+        let copy = place.find(&format!("copy{borrows}")).repository;
+        assert_eq!((head(&copy), fs::read_to_string(to.join("a")).unwrap()), (at.clone(), "r".into()));
+        assert_eq!(place.run_with(&[], &copy, Look::SymbolicRef, &["-q", "HEAD"], "").unwrap().0, 1);
+        assert_eq!(place.run(&copy, Look::Status, STATUS, ""), "");
+        assert_eq!(to.join(".git/objects/info/alternates").is_file(), borrows);
+    }
+    assert_eq!(place.run(&of, Look::SymbolicRef, &["--short", "HEAD"], ""), "main\n");
+    // only by its whole number, and not with a branch
+    let to = place.at("none");
+    let clone = |at: &str, branch: Option<&str>| place.git(&[]).clone_to(&of, &to, &CloneAs { at: Some(at.into()), branch: branch.map(Into::into), borrows: false });
+    for (at, branch) in [("main", None), (&at[..12], None), ("--force", None), (&"g".repeat(40), None), (&at, Some("main"))] {
+        assert!(matches!(clone(at, branch), Err(GitError::NotAllowed(_))) && !to.exists(), "{at}");
+    }
+    // one that isn't there: git says so, and what there is of the clone is known
+    let did = clone(&"1".repeat(40), None).unwrap();
+    assert!(did.ran.end == End::Code(128) && !did.is_done() && String::from_utf8_lossy(&did.ran.said).contains("1111"), "{did:?}");
+    assert_eq!(did.is, Some(Id::from(&fs::symlink_metadata(&to).unwrap())));
+}
+
+#[test]
+fn a_stopped_git_does_not_even_begin_its_preliminary_work() {
+    let place = Place::new();
+    place.repository("r");
+    let of = place.find("r").repository;
+    let folder = place.at("r");
+    let until = Until::new(&folder);
+    let stopped = system::git(place.with(&[("PATH", "")]), vec![], LONG, &until);
+    let status = Ask::new(Look::Status, STATUS);
+    let branch = Ask::new(Change::Branch, ["task"]);
+
+    let answers = [
+        stopped.find(&folder).err(),
+        stopped.submodules(&of).err(),
+        stopped.ask(&of, &status, MOST).err(),
+        stopped.change(&of, &branch).err(),
+        stopped.clone_to(&of, &place.at("copy"), &CloneAs::default()).err(),
+        stopped.commit(&of, "not now").err(),
+    ];
+    assert!(answers.iter().all(|why| matches!(why, Some(GitError::Stopped))), "{answers:?}");
+
+    let late = system::git(place.env.clone(), vec![], Duration::ZERO, Go);
+    assert!(matches!(late.find(&folder), Err(GitError::TimedOut)));
+    assert!(matches!(late.submodules(&of), Err(GitError::TimedOut)));
+    assert!(!place.at("copy").exists());
 }

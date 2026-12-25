@@ -168,6 +168,7 @@ impl Run {
         runs(&self.0).map_err(|why| {
             let code = match &why {
                 RunError::Stopped => ErrorCode::Cancelled,
+                RunError::TimedOut => ErrorCode::Timeout,
                 RunError::Io(why) if why.kind() == ErrorKind::NotFound => ErrorCode::NotFound,
                 RunError::Io(why) if why.kind() == ErrorKind::PermissionDenied => ErrorCode::NoAccess,
                 _ => ErrorCode::ProgramFailed,

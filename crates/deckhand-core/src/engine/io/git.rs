@@ -6,7 +6,7 @@
 //! | [`find`](Git::find), [`submodules`](Git::submodules) | none | nobody knows | |
 //! | [`ask`](Git::ask) | their filters, like Git LFS | nobody knows | git's own answer. `code: None`: there was more |
 //! | [`change`](Git::change) | the same | **nothing was done** | it began. [`Did`] says how it ended |
-//! | [`clone_to`](Git::clone_to) | the same | nothing was done | the same |
+//! | [`clone_to`](Git::clone_to) | the same | nothing was done | it began, in a folder of its own. [`Cloned`] says which |
 //! | [`commit`](Git::commit) | all that their terminal would: hooks, signing, their environment | nothing was done | the same, and whether there is a commit |
 //!
 //! **A question is one of two kinds,** [`Ask<Look>`](Ask) or [`Ask<Change>`](Ask), each with the few options that it may have
@@ -14,11 +14,13 @@
 //! else by accident. A commit isn't a question with an option more: it is an act of its own, which takes a message and nothing else.
 //!
 //! **Time.** All that one [`Outside::git`](super::Outside::git) is asked shares the time that it was given. When that is up, or when
-//! the job is cancelled, git is asked to end, and what is left of it is killed with all that it started. What became of it is said at
-//! most [`AFTER`] later. So a job's `AT_MOST` is that time and [`AFTER`], and what else it does. Whoever has to undo something keeps
-//! time for that: a git of its own. But after a cancel nothing is begun any more, no undoing either: say what is left.
+//! the job is cancelled, nothing begins any more, git is asked to end, and what is left of it is killed with all that it started, but for
+//! what has left its process group, as a daemon does. What became of it is said at most [`AFTER`] later. So a job's `AT_MOST` is that
+//! time and [`AFTER`], and what else it does.
 //!
-//! **What was to change something and was ended has done nothing, a part, or all of it.** Nobody undoes it. Look again.
+//! **What was to change something and was ended has done nothing, a part, or all of it.** Nobody undoes it, and in a job that was
+//! cancelled nobody can. Whoever wants it undone says what is its own ([`Cloned::is`], an [`Item`](super::files::Item), a branch that a git
+//! of its own made), and the step that hears of it begins a job of its own for that (`MakeCheckout`, `engine/proofs/git.rs`).
 //!
 //! **If the core is killed,** a git that it began goes on to its end by itself. Nobody hears of that, and the next core can meet its
 //! lock.
@@ -33,7 +35,7 @@ use deckhand_files::{
     git::{self, GitError},
 };
 pub use deckhand_files::{
-    git::{Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
+    git::{Ask, Change, CloneAs, Cloned, Found, Head, Look, Repository, Submodule, Unsure},
     program::{AFTER, Answer, End, Ran},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
@@ -51,8 +53,8 @@ pub trait Git {
     /// So many bytes of the answer, at most: with more to say, git is ended, and has no `code`. One other than 0 is an answer, too.
     fn ask(&self, of: &Repository, what: &Ask<Look>, most: usize) -> Result<Answer, Refusal>;
     fn change(&self, of: &Repository, what: &Ask<Change>) -> Result<Did, Refusal>;
-    /// Makes a repository of its own from one that is here, where nothing is. Its folder has to be there.
-    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Did, Refusal>;
+    /// Makes a repository of its own from one that is here, in a folder that it makes where nothing is. The one above has to be there.
+    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Cloned, Refusal>;
     /// Commits what is staged, as if the user did it in their terminal.
     fn commit(&self, of: &Repository, message: &str) -> Result<Committed, Refusal>;
 }
@@ -72,8 +74,8 @@ impl<G: Gate> Git for git::Git<G> {
     fn change(&self, of: &Repository, what: &Ask<Change>) -> Result<Did, Refusal> {
         git::Git::change(self, of, what).map(did).map_err(refusal)
     }
-    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Did, Refusal> {
-        git::Git::clone_to(self, of, to.path(), how).map(did).map_err(refusal)
+    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Cloned, Refusal> {
+        git::Git::clone_to(self, of, to.path(), how).map_err(refusal)
     }
     fn commit(&self, of: &Repository, message: &str) -> Result<Committed, Refusal> {
         let git::Committed { did: it, head } = git::Git::commit(self, of, message).map_err(refusal)?;

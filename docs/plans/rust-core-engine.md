@@ -119,14 +119,19 @@ In a test, `desk.there.0.borrow().files` is a made-up disk: `put`, `link`, `mode
 ```rust
 let git = outside.git(&self.git, MAKING);
 let Some(Found { repository, .. }) = git.find(&self.of)?.filter(|found| !found.is_redirected) else { return Err(…) };
-let did = git.change(&repository, &Ask::new(Change::WorktreeAdd, ["-b".as_ref(), self.branch.as_ref(), "--".as_ref(), at.as_os_str()]))?;
-if !did.is_done() { outside.git(&self.git, UNDOING).change(…) … outside.files().at(&self.at, Last::Itself) … }
+let folder = outside.files().make(&self.at, &New::Folder(…))…?;                  // its own, where nothing was. Git takes an empty one
+let branch = git.change(&repository, &Ask::new(Change::Branch, ["--", &self.branch]))?;   // `is_done()`: then this one is its own, too
+Ok(Made { mine: Mine { of: repository, folder, branch }, ended })                // and once there is a folder, an error of git's is told with it
+// in the step that hears of it
+if ended != Ok(End::Code(0)) { cx.begin(on::work(TakeBack { git: launch::git(cx)?, mine }), IsTakenBack)?; }
 ```
-(compiled and tested as `MakeCheckout`, `engine/proofs/git.rs`.) Keep the `Repository`, not the folder: `find` is for a folder that the user trusts. An answer whose `code` is `None` was cut.
-- **`Err`: nothing was done. `Ok`: it began,** and `ran.end` says how it ended. After anything but `Code(0)` a part can be done, or all of it: look again. `left` is a lock or half a clone that is there now. A commit says by itself whether there is one, also if a hook after it failed.
-- **Undoing has a time of its own,** and `AT_MOST` has room for both and for `AFTER` each. After a cancel nothing begins any more: say what is left.
-- **A program that changes something and then ends** (a skill's check, a dock's recipe): `outside.run(&run)`, from `launch::run(cx, ToRun { … })?`. All that it started ends with it. What it said last can have a secret in it.
-- **In a test** the answers are yours: `desk.there.0.borrow().answers.to("/w/r: status -z", || answer("…"))`; or the real ones, in a temporary folder: `a_real_worker(home, &steps)` with `users_git(home, path, &[])`.
+(compiled and tested as `MakeCheckout` and `TakeBack`, `engine/proofs/git.rs`: **copy that one.**) Keep the `Repository`, not the folder: `find` is for a folder that the user trusts. An answer whose `code` is `None` was cut.
+- **`Err`: nothing was done. `Ok`: it began,** and `ran.end` says how it ended. After anything but `Code(0)` a part can be done, or all of it: look again. `left` is a lock that is there now. A commit says by itself whether there is one, also if a hook after it failed. `Head::Unknown`: there may be one, so never say that there is none.
+- **Take back only what this very attempt made, known by its identity and not by its name:** the folder that it made itself (`Item`, `Cloned::is`), and the branch that git said it made; what somebody has put in since stays, and is told. That is a job of its own, begun in the step that hears of the failure, since in a job that was cancelled or is out of time nothing begins any more.
+- **After a core's end nobody cleans up.** Whoever makes something for a while (a dock, the copy for a skill's checks) stores where before the job begins, and clears it at the next start.
+- **A clone at a commit** is `CloneAs { at: Some(commit), .. }`: no branch, and that commit, though the other repository goes on meanwhile.
+- **A program that changes something and then ends** (a skill's check, a dock's recipe): `outside.run(&run)`, from `launch::run(cx, ToRun { … })?`. What it started ends with it, but for what has left its process group: a daemon goes on, and nobody here knows of it. What it said last can have a secret in it.
+- **In a test** the answers are yours: `desk.there.0.borrow().answers.to("/w/r: status -z", || answer("…"))` (a word with a space in it is in quotes); or the real ones, in a temporary folder: `a_real_worker(home, &steps)` with `users_git(home, path, &[])`.
 
 **A program that goes on without the job** (`launch`) is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
 ```rust

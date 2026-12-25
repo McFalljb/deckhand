@@ -193,8 +193,8 @@ type Done<T> = Result<T, NotDone>;
 pub trait Gate: Clone {
     /// Does all of an act that changes something, or nothing of it: `false`. The end of the core waits until it is through.
     fn through(&self, act: &mut dyn FnMut()) -> bool;
-    /// Asked right before each change, and before each folder that is listed. `false`: it ends here, takes away what is half done,
-    /// and says how far it came.
+    /// Asked right before each change, each start of a program, and each folder that is listed. `false`: it ends here, takes away what is
+    /// half done, and says how far it came.
     fn goes_on(&self) -> bool;
     /// Whether its job was cancelled. For whoever waits for something, and asks all the time: a test doesn't count that.
     fn is_stopped(&self) -> bool;

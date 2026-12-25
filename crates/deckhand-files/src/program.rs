@@ -1,5 +1,6 @@
 //! One run of a program with an end: in time, in output, and with everything that it started.
 
+use crate::acts::Gate;
 use process_wrap::std::{ChildWrapper, CommandWrap, ProcessGroup};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -73,7 +74,8 @@ pub const AFTER: Duration = Duration::from_millis(1800);
 /// So much of what it said last is kept.
 pub const SAID: usize = 16 << 10;
 
-/// A program that changes something in a folder and then ends, with all that it is given. `system::run` runs it.
+/// A program that changes something in a folder and then ends, with all that it is given. `system::run` runs it, and ends with it all that
+/// it started: its process group. **What has left that goes on,** as a daemon does, and nobody here knows of it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Run {
     /// By its whole path, or by its name on the `PATH` that `env` has: [`on_path`].
@@ -83,6 +85,24 @@ pub struct Run {
     /// All of its environment.
     pub env: BTreeMap<String, String>,
     pub within: Duration,
+}
+
+/// **Whatever a worker begins for git or for a program that changes something begins here:** each start of one, each change on the disk
+/// that goes with it, and each step of a long search. Only as long as nobody has stopped it, and in what is left of its time. (One look
+/// begins without it: at what became of a commit.)
+pub(crate) fn begin(gate: &impl Gate, until: Instant, output: usize) -> Result<RunLimits, RunError> {
+    let is_open = gate.goes_on();
+    let time = until.saturating_duration_since(Instant::now());
+    match (is_open, time.is_zero()) {
+        (false, _) => Err(RunError::Stopped),
+        (_, true) => Err(RunError::TimedOut),
+        _ => Ok(RunLimits { time, grace: GRACE, output }),
+    }
+}
+/// The end of this time from now. (Whoever says "for ever" has a year.)
+pub(crate) fn until(within: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(within).unwrap_or(now + Duration::from_secs(365 * 24 * 60 * 60))
 }
 
 /// Of what it says is wrong, for a message to the user.

@@ -24,19 +24,20 @@
 
 pub use crate::program::{AFTER, Answer, End, Ran};
 
-use crate::acts::Gate;
+use crate::acts::{Gate, Id};
 use crate::program::{self, GRACE, Output, RunError, RunLimits, SAID};
 use crate::read::{Links, Of, Over, ReadError, open};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    fmt, io,
+    fmt, fs, io,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::MetadataExt,
     },
     path::{Component, Path, PathBuf},
+    process::Command,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -252,6 +253,44 @@ impl Repository {
     }
 }
 
+/// How a git that nobody leads comes from a checkout to its repository.
+#[derive(PartialEq)]
+struct Start {
+    /// The checkout's `.git` is a file. Git tells its hooks then which repository it is (`GIT_DIR`), and otherwise not.
+    is_told: bool,
+    /// The folder that it comes to, and which one that is.
+    folder: PathBuf,
+    is: Id,
+}
+impl Start {
+    fn is_still_there(&self) -> bool {
+        // (following a link: git does, too)
+        self.folder.metadata().is_ok_and(|now| Id::from(&now) == self.is)
+    }
+}
+impl Repository {
+    /// An error if it would come to another repository than this one. It runs nothing.
+    fn start(&self, guests: &[PathBuf], owner: Option<u32>) -> Result<Start, GitError> {
+        self.check(guests, owner)?;
+        let dot = self.work_tree.join(".git");
+        if look_at(&self.work_tree, owner)?.is_none_or(|found| found.repository != *self) {
+            return Err(GitError::Redirected(dot));
+        }
+        let is_told = dot.symlink_metadata()?.is_file();
+        let folder = if is_told { self.git_dir.clone() } else { dot };
+        Ok(Start { is: Id::from(&folder.metadata()?), is_told, folder })
+    }
+}
+
+/// Makes this folder, where nothing is, in one that is there.
+fn new_folder(at: &Path) -> Result<Id, GitError> {
+    // (a link anywhere in the path leads to another folder than the one that was meant)
+    let above = at.parent().filter(|above| above.canonicalize().is_ok_and(|real| real == **above));
+    above.ok_or_else(|| GitError::Missing(at.parent().unwrap_or(at).into()))?;
+    fs::create_dir(at).map_err(|why| if why.kind() == io::ErrorKind::AlreadyExists { GitError::Taken(at.into()) } else { why.into() })?;
+    Ok(Id::from(&at.symlink_metadata()?))
+}
+
 /// Whether `path` is `folder` or in it, told by the folders themselves and not by how they are written.
 fn is_within(path: &Path, folder: &Path) -> io::Result<bool> {
     let (path, folder) = match (path.canonicalize(), folder.metadata()) {
@@ -321,10 +360,9 @@ impl<C: Kind> Ask<C> {
         Self { input: input.into(), ..self }
     }
 
-    /// As one would type it.
+    /// As one would type it: [`typed`].
     pub fn typed(&self) -> String {
-        let args = self.args.iter().map(|arg| arg.to_string_lossy());
-        self.what.rule().typed.iter().map(|word| (*word).into()).chain(args).collect::<Vec<_>>().join(" ")
+        typed(self.what.rule().typed.iter().map(OsStr::new).chain(self.args.iter().map(OsString::as_os_str)))
     }
 
     pub fn input(&self) -> &[u8] {
@@ -354,6 +392,12 @@ impl<C: Kind> Ask<C> {
         let changes = rule.typed == ["symbolic-ref"] && self.args.iter().filter(|arg| !is_option(arg)).count() > 1;
         if changes { Err(GitError::NotAllowed(self.args.last().cloned().unwrap_or_default())) } else { Ok(()) }
     }
+}
+/// Words in one line, so that no two lists of them look the same: one that isn't plain, as with a space in it, is in quotes.
+pub fn typed<'a>(words: impl IntoIterator<Item = &'a OsStr>) -> String {
+    let is_plain = |word: &&str| !word.is_empty() && !word.contains(|it: char| it.is_whitespace() || it.is_control() || "\"'\\".contains(it));
+    let quoted = |word: &OsStr| word.to_str().filter(is_plain).map_or_else(|| format!("{word:?}"), Into::into);
+    words.into_iter().map(quoted).collect::<Vec<_>>().join(" ")
 }
 /// (the names in it are the user's, and this ends in logs)
 impl<C: Kind> fmt::Debug for Ask<C> {
@@ -424,12 +468,9 @@ impl Kind for Change {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Did<P = PathBuf> {
     pub ran: Ran,
-    /// What is there now, if git didn't end well, and nobody takes away:
-    /// - `index.lock`, in the checkout's git folder. Git left it, or another git has it and is at work;
-    /// - what there is of a clone.
-    ///
-    /// (A checkout that was being made or removed is looked for where it was to be. The lock of a branch isn't looked for: the next git
-    /// that meets it says so.)
+    /// `index.lock` in the checkout's git folder, if git didn't end well and it is there now. Git left it, or another git has it and is at
+    /// work. Nobody takes it away. (A checkout that was being made or removed is looked for where it was to be. The lock of a branch isn't
+    /// looked for: the next git that meets it says so.)
     pub left: Option<P>,
 }
 impl<P> Did<P> {
@@ -445,8 +486,16 @@ pub enum Head {
     /// that comes after it can have failed, or taken too long.
     New(String),
     AsBefore,
-    /// Nobody could tell.
-    Unknown,
+    /// Nobody can tell, so there may be a commit.
+    Unknown(Unsure),
+}
+/// Why nobody can tell what became of a commit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unsure {
+    /// Git doesn't say what is checked out.
+    NoAnswer,
+    /// The checkout's git folder isn't there any more, or another one is. The commit can be in either.
+    Exchanged,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Committed<P = PathBuf> {
@@ -454,13 +503,38 @@ pub struct Committed<P = PathBuf> {
     pub head: Head,
 }
 
-/// What a clone is to be.
+/// What a clone is to be. Of `branch` and `at` it can have one. Without either it has checked out whatever the other one has.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct CloneAs {
-    /// Which one it has checked out. `None`: whatever the other one has.
     pub branch: Option<String>,
+    /// The commit that it has checked out, and no branch, whatever becomes of the other one meanwhile. By its whole number: a name can
+    /// lead to another one in the next moment.
+    pub at: Option<String>,
     /// It has no objects of its own, so it is quickly made, and only good as long as the other one is there.
     pub borrows: bool,
+}
+impl CloneAs {
+    /// Whether git may be asked for it. It needs no git to say so.
+    pub fn check(&self) -> Result<(), GitError> {
+        let is_number = |at: &String| matches!(at.len(), 40 | 64) && at.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let wrong = self.at.as_ref().filter(|at| self.branch.is_some() || !is_number(at));
+        wrong.map_or(Ok(()), |at| Err(GitError::NotAllowed(at.into())))
+    }
+}
+/// What came of a clone. It was begun, in a folder that was made for it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Cloned {
+    /// Of all of it, as if it was one program. (127: it couldn't be started again for the commit.)
+    pub ran: Ran,
+    /// That folder, whatever is in it, and only by this is it known later as Deckhand's own. `None`: it isn't there any more, or another
+    /// one is. If nothing came of the clone, that is as it should be: one that stayed empty was taken away again.
+    pub is: Option<Id>,
+}
+impl Cloned {
+    /// Whether all of it is done, and there.
+    pub fn is_done(&self) -> bool {
+        self.ran.end == End::Code(0) && self.is.is_some()
+    }
 }
 
 /// The user's `git`, for some time and as long as `gate` lets it: all that it is asked in that time, one after the other. Whoever has
@@ -509,10 +583,7 @@ fn me() -> u32 {
 impl<G: Gate> Git<G> {
     /// All that it is asked has come to its end `within` this time from now, and what became of it is said at most [`AFTER`] later.
     pub(crate) fn new(env: Arc<BTreeMap<String, String>>, guests: Vec<PathBuf>, within: Duration, gate: G) -> Self {
-        let now = Instant::now();
-        // (whoever says "for ever" has a year)
-        let until = now.checked_add(within).unwrap_or(now + Duration::from_secs(365 * 24 * 60 * 60));
-        Self { env, guests, until, gate }
+        Self { env, guests, until: program::until(within), gate }
     }
 
     /// The repository that `folder` is in, if any. The folder has to be one the user trusts.
@@ -542,56 +613,91 @@ impl<G: Gate> Git<G> {
         ask.check()?;
         self.through(|| {
             self.check(repository)?;
-            let ran = self.act(self.question(repository, ask, true)?, &ask.input)?;
+            let git = self.question(repository, ask, true)?;
+            let ran = self.act(git, &ask.input, self.begin(SAID)?)?;
             Ok(did(ran, repository.git_dir.join(LOCK)))
         })
     }
 
-    /// Makes a clone, where nothing is, in a folder that is there. An error: as in [`Self::change`].
-    pub fn clone_to(&self, repository: &Repository, to: &Path, how: &CloneAs) -> Result<Did, GitError> {
+    /// Makes a clone in a folder of its own that wasn't there, in one that is. An error: as in [`Self::change`].
+    pub fn clone_to(&self, repository: &Repository, to: &Path, how: &CloneAs) -> Result<Cloned, GitError> {
+        how.check()?;
         self.through(|| {
             self.check(repository)?;
             let hooks = self.hooks(repository)?;
-            // (a link anywhere in the path leads to another folder than the one that was meant)
-            let folder = to.parent().filter(|folder| folder.canonicalize().is_ok_and(|real| real == **folder));
-            let folder = folder.ok_or_else(|| GitError::Missing(to.parent().unwrap_or(to).into()))?;
-            match to.symlink_metadata() {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-                Ok(_) => return Err(GitError::Taken(to.into())),
-            }
             let mut git = self.bare_command()?;
             // (from nowhere, so that no other repository's settings count)
-            git.args(ALWAYS).args(["clone", "--quiet", "--no-recurse-submodules"]).current_dir("/").env("GIT_CEILING_DIRECTORIES", folder);
-            git.args(how.borrows.then_some("--shared"));
+            git.args(ALWAYS).args(["clone", "--quiet", "--no-recurse-submodules"]).current_dir("/").env("GIT_CEILING_DIRECTORIES", to.parent().unwrap_or(to));
+            git.args(how.borrows.then_some("--shared")).args(how.at.is_some().then_some("--no-checkout"));
             git.args(how.branch.iter().map(|branch| format!("--branch={branch}")));
             // (the recorded folder, and not the checkout, whose `.git` can lead elsewhere by now)
             git.arg("--").arg(&repository.git_dir).arg(to);
+            switch_off(&mut git, hooks.clone());
+
+            let limits = self.begin(SAID)?;
+            // Git takes an empty folder that somebody else made for its own. So this makes one, which fails where anything is
+            let is = new_folder(to)?;
+            let is_ours = || to.symlink_metadata().is_ok_and(|now| Id::from(&now) == is);
+            let take_away = || drop(is_ours().then(|| fs::remove_dir(to))); // (one with anything in it stays)
+            let mut ran = self.act(git, b"", limits).inspect_err(|_| take_away())?;
+            if let Some(commit) = how.at.as_ref().filter(|_| ran.end == End::Code(0) && is_ours()) {
+                ran = self.check_out(to, commit, hooks);
+            }
+            if ran.end != End::Code(0) {
+                take_away();
+            }
+            Ok(Cloned { ran, is: is_ours().then_some(is) })
+        })
+    }
+    /// The second half of a clone, and so it has no errors: what was begun has an end.
+    fn check_out(&self, clone: &Path, commit: &str, hooks: Vec<OsString>) -> Ran {
+        let git_dir = clone.join(".git");
+        let checks_out = || {
+            let mut git = self.command(&Repository { work_tree: clone.into(), common_dir: git_dir.clone(), git_dir })?;
+            git.args(["checkout", "--quiet", "--detach", commit]);
             switch_off(&mut git, hooks);
-            Ok(did(self.act(git, b"")?, to.into()))
+            self.act(git, b"", self.begin(SAID)?)
+        };
+        let ends = |end| Ran { end, said: Vec::new(), cut: false };
+        checks_out().unwrap_or_else(|why| match why {
+            GitError::Stopped => ends(End::Stopped),
+            GitError::TimedOut => ends(End::TimeUp),
+            why => Ran { said: why.to_string().into(), ..ends(End::Code(127)) },
         })
     }
 
     /// Commits what is staged, with this message, as if the user did it in a terminal in the checkout: with their environment, their
     /// hooks and their signature. Nobody can answer what one of those asks. An error: as in [`Self::change`].
+    ///
+    /// **It stays in the repository that was named,** and its hooks see what they see in a terminal. Where `.git` is a file, git is told
+    /// what is in it, as it tells its hooks. Where it is a folder, git has to find that by itself, or a hook that asks about another
+    /// repository gets this one: so whoever puts another folder in its place in the moment between the last look at it and git's own has
+    /// the commit there, and the answer is [`Unsure::Exchanged`], since that folder is looked at again afterwards.
     pub fn commit(&self, repository: &Repository, message: &str) -> Result<Committed, GitError> {
         self.through(|| {
-            self.check(repository)?;
-            // here git looks for the repository by itself, since hooks count on that
-            let there = self.allowed(me(), &repository.work_tree, |owner| look_at(&repository.work_tree, owner))?;
-            if there.is_none_or(|found| found.repository != *repository) {
-                return Err(GitError::Redirected(repository.work_tree.join(".git")));
-            }
-            let before = self.head(repository, self.limits(SETTINGS)?, &|| self.gate.is_stopped())?;
+            let owner = self.owner(repository)?;
+            let start = repository.start(&self.guests, owner)?;
+            let before = self.head(repository, self.begin(SETTINGS)?, &|| self.gate.is_stopped())?;
             let mut git = self.users_command()?;
             git.args(["commit", "-F", "-"]).current_dir(&repository.work_tree);
-            let ran = self.act(git, message.as_bytes())?;
+            let limits = self.begin(SAID)?;
+            // (nothing is asked or begun between this look and git)
+            if repository.start(&self.guests, owner)? != start {
+                return Err(GitError::Redirected(start.folder));
+            }
+            if start.is_told {
+                git.env("GIT_DIR", &repository.git_dir);
+            }
+            let ran = self.act(git, message.as_bytes(), limits)?;
             // (also if there is no time left, or nobody wants to know)
             let last = RunLimits { time: LAST_LOOK, grace: Duration::ZERO, output: SETTINGS };
-            let head = match self.head(repository, last, &|| false) {
+            let now = self.head(repository, last, &|| false);
+            let head = match now {
+                // (looked at last, so that both times it is this one's `HEAD` that was asked)
+                _ if !start.is_still_there() => Head::Unknown(Unsure::Exchanged),
                 Ok(now) if now == before => Head::AsBefore,
                 Ok(Some(new)) => Head::New(new),
-                Ok(None) | Err(_) => Head::Unknown,
+                Ok(None) | Err(_) => Head::Unknown(Unsure::NoAnswer),
             };
             Ok(Committed { did: did(ran, repository.git_dir.join(LOCK)), head })
         })
@@ -603,35 +709,31 @@ impl<G: Gate> Git<G> {
         let (mut act, mut done) = (Some(act), Err(GitError::Stopped));
         self.gate.through(&mut || {
             if let Some(act) = act.take() {
-                done = act();
+                done = self.begin(0).and_then(|_| act());
             }
         });
         done
     }
 
-    fn limits(&self, output: usize) -> Result<RunLimits, GitError> {
-        let time = self.until.saturating_duration_since(Instant::now());
-        if time.is_zero() { Err(GitError::TimedOut) } else { Ok(RunLimits { time, grace: GRACE, output }) }
+    fn begin(&self, output: usize) -> Result<RunLimits, GitError> {
+        Ok(program::begin(&self.gate, self.until, output)?)
     }
 
-    /// Runs what changes something: the gate is asked right before it.
-    fn act(&self, git: std::process::Command, input: &[u8]) -> Result<Ran, GitError> {
-        if !self.gate.goes_on() {
-            return Err(GitError::Stopped);
-        }
-        Ok(program::act(git, input, self.limits(SAID)?, &|| self.gate.is_stopped())?)
+    /// Runs what changes something.
+    fn act(&self, git: Command, input: &[u8], limits: RunLimits) -> Result<Ran, GitError> {
+        Ok(program::act(git, input, limits, &|| self.gate.is_stopped())?)
     }
 
     /// Runs what only looks.
-    fn run(&self, git: std::process::Command, input: &[u8]) -> Result<Output, GitError> {
-        Ok(program::run(git, input, self.limits(SETTINGS)?, &|| self.gate.is_stopped())?)
+    fn run(&self, git: Command, input: &[u8]) -> Result<Output, GitError> {
+        Ok(program::run(git, input, self.begin(SETTINGS)?, &|| self.gate.is_stopped())?)
     }
 
     fn answer(&self, repository: &Repository, ask: &Ask<Look>, most: usize) -> Result<Answer, GitError> {
         // (`diff` writes the index: it notes that a file has only another time, in spite of `--no-optional-locks`, and without that such
         // a file looks changed. That runs hooks)
         let git = self.question(repository, ask, ask.what == Look::Diff)?;
-        Ok(program::ask(git, &ask.input, self.limits(most)?, &|| self.gate.is_stopped())?)
+        Ok(program::ask(git, &ask.input, self.begin(most)?, &|| self.gate.is_stopped())?)
     }
 
     /// What `HEAD` is. `None`: there is no commit yet.
@@ -648,6 +750,7 @@ impl<G: Gate> Git<G> {
     fn find_as(&self, me: u32, folder: &Path) -> Result<Option<Found>, GitError> {
         let real = folder.canonicalize().map_err(|_| GitError::Missing(folder.into()))?;
         for work_tree in real.ancestors() {
+            self.begin(0)?;
             let found = self.allowed(me, work_tree, |owner| {
                 let found = look_at(work_tree, owner)?;
                 found.as_ref().map_or(Ok(()), |found| found.repository.check(&self.guests, owner))?;
@@ -693,6 +796,7 @@ impl<G: Gate> Git<G> {
         let is_one = |path: &Path| output.out.split(|byte| *byte == 0).any(|line| line.starts_with(b"160000 ") && line.ends_with(&[b"\t", path.as_os_str().as_bytes()].concat()));
         let mut submodules = Vec::new();
         for (path, name) in names {
+            self.begin(0)?;
             let work_tree = repository.work_tree.join(path);
             let Ok(dot) = work_tree.join(".git").symlink_metadata() else { continue };
             let git_dir = if dot.is_dir() { work_tree.join(".git") } else { repository.git_dir.join("modules").join(name) };
@@ -706,7 +810,11 @@ impl<G: Gate> Git<G> {
     }
 
     fn check(&self, repository: &Repository) -> Result<(), GitError> {
-        self.allowed(me(), &repository.work_tree, |owner| repository.check(&self.guests, owner))
+        self.owner(repository).map(drop)
+    }
+    /// The same, and whose it has to be: this user's, or anyone's (`None`), if the user's settings allow that.
+    fn owner(&self, repository: &Repository) -> Result<Option<u32>, GitError> {
+        self.allowed(me(), &repository.work_tree, |owner| repository.check(&self.guests, owner).map(|()| owner))
     }
 
     /// Does `look` for a repository of this user's, and then for anyone's, if the user's settings allow that.
@@ -744,7 +852,7 @@ impl<G: Gate> Git<G> {
     }
 
     /// `ask`, at the top of the checkout.
-    fn question<C: Kind>(&self, repository: &Repository, ask: &Ask<C>, runs_hooks: bool) -> Result<std::process::Command, GitError> {
+    fn question<C: Kind>(&self, repository: &Repository, ask: &Ask<C>, runs_hooks: bool) -> Result<Command, GitError> {
         let hooks = if runs_hooks { self.hooks(repository)? } else { Vec::new() };
         let rule = ask.what.rule();
         let mut git = self.command(repository)?;
@@ -775,7 +883,7 @@ impl<G: Gate> Git<G> {
         Ok(hooks)
     }
 
-    fn command(&self, repository: &Repository) -> Result<std::process::Command, GitError> {
+    fn command(&self, repository: &Repository) -> Result<Command, GitError> {
         let mut git = self.bare_command()?;
         git.args(ALWAYS).arg("--git-dir").arg(&repository.git_dir).arg("--work-tree").arg(&repository.work_tree).current_dir(&repository.work_tree);
         Ok(git)
@@ -790,15 +898,15 @@ impl<G: Gate> Git<G> {
 
     /// Without the folders on the user's `PATH` that depend on where git starts, such as `./node_modules/.bin`: a repository could have
     /// a `git` or a `git-lfs` of its own there.
-    fn bare_command(&self) -> Result<std::process::Command, GitError> {
+    fn bare_command(&self) -> Result<Command, GitError> {
         let mut git = self.users_command()?;
         git.env("PATH", program::whole_paths(self.path()).collect::<Vec<_>>().join(":"));
         Ok(git)
     }
 
     /// With all of their environment, but for what leads to another repository. It asks nobody for a password.
-    fn users_command(&self) -> Result<std::process::Command, GitError> {
-        let mut git = std::process::Command::new(program::on_path("git", self.path()).ok_or(GitError::NotInstalled)?);
+    fn users_command(&self) -> Result<Command, GitError> {
+        let mut git = Command::new(program::on_path("git", self.path()).ok_or(GitError::NotInstalled)?);
         git.env_clear().envs(self.env.iter().filter(|(name, _)| !NOT_INHERITED.contains(&name.as_str()))).env("GIT_TERMINAL_PROMPT", "0");
         Ok(git)
     }
@@ -817,7 +925,7 @@ fn did(ran: Ran, left: PathBuf) -> Did {
 }
 
 /// By the environment, since a hook may have a "=" in its name.
-fn switch_off(git: &mut std::process::Command, hooks: Vec<OsString>) {
+fn switch_off(git: &mut Command, hooks: Vec<OsString>) {
     git.env("GIT_CONFIG_COUNT", hooks.len().to_string());
     for (n, mut key) in hooks.into_iter().enumerate() {
         key.push(".enabled");

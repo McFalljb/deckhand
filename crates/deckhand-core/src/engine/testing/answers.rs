@@ -1,11 +1,16 @@
 //! What git and other programs say in a made-up world: **the test writes each answer.** Nobody imitates git. What a domain does with
 //! the real one is shown in a temporary folder: [`a_real_worker`](super::a_real_worker).
 
-use std::{any::Any, cell::RefCell, rc::Rc};
+use std::{
+    any::Any,
+    cell::RefCell,
+    ffi::{OsStr, OsString},
+    rc::Rc,
+};
 
 use deckhand_files::{
     acts::Gate,
-    git::{GitError, Kind},
+    git::{GitError, Kind, typed},
 };
 use deckhand_protocol::error::Refusal;
 
@@ -20,8 +25,11 @@ use crate::{
 ///
 /// A question is written as one would type it, behind the checkout's folder:
 /// - `/w/r: status --porcelain=v1 -z`, `/w/r: commit`, `/w/r: submodules`;
-/// - `/w/r: clone /w/copy`, and then `--branch=main` and `--shared` if they are wanted;
+/// - `/w/r: clone /w/copy`, and then `--branch=main` or `--at=0123…`, and `--shared`, if they are wanted;
 /// - `find /w/r/a`, and `/w/r: npm test` for a program that runs in that folder.
+///
+/// A word that isn't plain, as with a space in it, is in quotes: `/w/r: ls-files -z -- "a b"` has one name, and without them two
+/// ([`typed`]).
 #[derive(Clone, Default)]
 pub struct Answers(Rc<RefCell<Script>>);
 /// Gives a `Result<T, Refusal>`: the act knows its `T`.
@@ -34,7 +42,7 @@ struct Script {
 
 impl Answers {
     /// To this question, the next time that it is asked. `says` can do what git would have done, on the made-up disk, and gives what the
-    /// act gives: an [`Answer`], a [`Did`], a [`Committed`], an `Option<Found>`, a `Vec<Submodule>`, or a [`Ran`].
+    /// act gives: an [`Answer`], a [`Did`], a [`Cloned`], a [`Committed`], an `Option<Found>`, a `Vec<Submodule>`, or a [`Ran`].
     pub fn to<T: 'static>(&self, question: &str, says: impl FnOnce() -> Result<T, Refusal> + 'static) {
         self.0.borrow_mut().waiting.push((question.into(), Box::new(|| Box::new(says()))));
     }
@@ -47,11 +55,11 @@ impl Answers {
         self.0.borrow().waiting.is_empty()
     }
 
-    /// `changes`: right before it begins, `steps` can have something happen, as in the real one.
-    fn says<T: 'static>(&self, steps: &Steps, changes: bool, question: String, input: &[u8]) -> Result<T, Refusal> {
+    /// Right before it begins, `steps` can have something happen, as in the real one. (That asks oftener: before each program.)
+    fn says<T: 'static>(&self, steps: &Steps, question: String, input: &[u8]) -> Result<T, Refusal> {
         let mut said = Err(refusal(GitError::Stopped));
         steps.through(&mut || {
-            if if changes { steps.goes_on() } else { !steps.is_stopped() } {
+            if steps.goes_on() {
                 let says = {
                     let script = &mut *self.0.borrow_mut();
                     script.asked.push((question.clone(), input.into()));
@@ -64,7 +72,7 @@ impl Answers {
         said
     }
     pub(super) fn runs(&self, steps: &Steps, run: &Run) -> Result<Ran, Refusal> {
-        run.by(|run| Ok(self.says(steps, true, [&[format!("{}:", run.folder.display()), run.program.clone()][..], &run.args].concat().join(" "), b"")))?
+        run.by(|run| Ok(self.says(steps, format!("{}: {}", typed([run.folder.as_os_str()]), typed([&run.program].into_iter().chain(&run.args).map(OsStr::new))), b"")))?
     }
     pub(super) fn git(&self, steps: &Steps) -> impl Git + use<> {
         MadeUp { answers: self.clone(), steps: steps.clone() }
@@ -76,37 +84,40 @@ struct MadeUp {
     steps: Steps,
 }
 impl MadeUp {
-    fn says<T: 'static>(&self, changes: bool, of: &Repository, question: &str, input: &[u8]) -> Result<T, Refusal> {
-        self.answers.says(&self.steps, changes, format!("{}: {question}", of.work_tree().display()), input)
+    fn says<T: 'static>(&self, of: &Repository, question: &str, input: &[u8]) -> Result<T, Refusal> {
+        self.answers.says(&self.steps, format!("{}: {question}", typed([of.work_tree().as_os_str()])), input)
     }
     /// (what git may not be asked is refused here, too)
-    fn asks<C: Kind, T: 'static>(&self, changes: bool, of: &Repository, ask: &Ask<C>) -> Result<T, Refusal> {
+    fn asks<C: Kind, T: 'static>(&self, of: &Repository, ask: &Ask<C>) -> Result<T, Refusal> {
         ask.check().map_err(refusal)?;
-        self.says(changes, of, &ask.typed(), ask.input())
+        self.says(of, &ask.typed(), ask.input())
     }
 }
 impl Git for MadeUp {
     fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal> {
-        self.answers.says(&self.steps, false, format!("find {}", folder.path().display()), b"")
+        self.answers.says(&self.steps, typed(["find".as_ref(), folder.path().as_os_str()]), b"")
     }
     fn submodules(&self, of: &Repository) -> Result<Vec<Submodule>, Refusal> {
-        self.says(false, of, "submodules", b"")
+        self.says(of, "submodules", b"")
     }
     fn ask(&self, of: &Repository, what: &Ask<git::Look>, most: usize) -> Result<Answer, Refusal> {
-        let mut answer: Answer = self.asks(false, of, what)?;
+        let mut answer: Answer = self.asks(of, what)?;
         answer.code = answer.code.filter(|_| answer.out.len() <= most);
         answer.out.truncate(most);
         Ok(answer)
     }
     fn change(&self, of: &Repository, what: &Ask<Change>) -> Result<Did, Refusal> {
-        self.asks(true, of, what)
+        self.asks(of, what)
     }
-    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Did, Refusal> {
-        let how = how.branch.iter().map(|branch| format!(" --branch={branch}")).chain(how.borrows.then(|| " --shared".into())).collect::<String>();
-        self.says(true, of, &format!("clone {}{how}", to.path().display()), b"")
+    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Cloned, Refusal> {
+        how.check().map_err(refusal)?;
+        let CloneAs { branch, at, borrows } = how;
+        let options = branch.iter().map(|it| format!("--branch={it}")).chain(at.iter().map(|it| format!("--at={it}"))).chain(borrows.then(|| "--shared".into()));
+        let options: Vec<_> = options.map(OsString::from).collect();
+        self.says(of, &typed(["clone".as_ref(), to.path().as_os_str()].into_iter().chain(options.iter().map(OsString::as_os_str))), b"")
     }
     fn commit(&self, of: &Repository, message: &str) -> Result<Committed, Refusal> {
-        self.says(true, of, "commit", message.as_bytes())
+        self.says(of, "commit", message.as_bytes())
     }
 }
 
@@ -114,6 +125,12 @@ impl Git for MadeUp {
 pub fn repository(work_tree: &str) -> Repository {
     let git = format!("{work_tree}/.git");
     serde_json::from_value(serde_json::json!({ "work_tree": work_tree, "git_dir": git, "common_dir": git })).expect("a row that has one")
+}
+/// A checkout of the repository in `main`, which is another folder.
+pub fn linked(work_tree: &str, main: &str) -> Repository {
+    let common = format!("{main}/.git");
+    let git = format!("{common}/worktrees/{}", work_tree.rsplit('/').next().unwrap_or_default());
+    serde_json::from_value(serde_json::json!({ "work_tree": work_tree, "git_dir": git, "common_dir": common })).expect("a row that has one")
 }
 /// Git says this, and all is well.
 pub fn answer(out: impl Into<Vec<u8>>) -> Result<Answer, Refusal> {

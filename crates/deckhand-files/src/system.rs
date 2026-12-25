@@ -25,7 +25,7 @@ use crate::{
     acts::{Bin, Drive, Gate, Id, Kind, Open, SignIn, Thing, Whole, is_own},
     credentials::{Credentials, Places},
     git::Git,
-    program::{GRACE, Ran, Run, RunError, RunLimits, SAID, act, on_path},
+    program::{Ran, Run, RunError, SAID, act, begin, on_path, until},
     read::{self, Links, Of, Over, ReadError, is_name},
     save::{self, Saved, Why},
     tree::open_folder_as,
@@ -44,11 +44,10 @@ pub fn run(run: &Run, gate: &impl Gate) -> Result<Ran, RunError> {
     let program = program.ok_or_else(|| RunError::Io(io::ErrorKind::NotFound.into()))?;
     let mut command = Command::new(program);
     command.args(&run.args).current_dir(&run.folder).env_clear().envs(&run.env);
-    let limits = RunLimits { time: run.within, grace: GRACE, output: SAID };
-    let (mut command, mut ran) = (Some(command), Err(RunError::Stopped));
+    let (until, mut command, mut ran) = (until(run.within), Some(command), Err(RunError::Stopped));
     gate.through(&mut || {
-        if let Some(command) = command.take().filter(|_| gate.goes_on()) {
-            ran = act(command, b"", limits, &|| gate.is_stopped()).map_err(RunError::Io);
+        if let Some(command) = command.take() {
+            ran = begin(gate, until, SAID).and_then(|limits| Ok(act(command, b"", limits, &|| gate.is_stopped())?));
         }
     });
     ran

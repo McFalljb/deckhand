@@ -33,7 +33,9 @@ pub fn look(launch: &Launch, stop: &AtomicBool) -> Result<Looked, Refusal> {
     let mut command = Command::new(program);
     command.args(args).current_dir(&launch.cwd).env_clear().envs(launch.env.iter().filter_map(|variable| variable.split_once('=')));
     let limits = RunLimits { time: Duration::MAX, grace: Duration::ZERO, output: SAYS_MOST };
-    let ended = program::look(command, limits, &|| stop.load(Relaxed)).map_err(|why| match why {
+    let is_stopped = || stop.load(Relaxed);
+    let ended = if is_stopped() { Err(RunError::Stopped) } else { program::look(command, limits, &is_stopped) };
+    let ended = ended.map_err(|why| match why {
         RunError::Stopped => Refusal::new(ErrorCode::Cancelled, format!("{name} was stopped.")),
         why => Refusal::new(ErrorCode::ProgramFailed, format!("{name} can't be run: {why}.")),
     })?;

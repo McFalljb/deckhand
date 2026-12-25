@@ -329,7 +329,11 @@ fn no_program_of_a_workers_outlives_the_core() {
         system::run(&run, &worker.going).map(|ran| ran.end).map_err(|why| if matches!(why, RunError::Stopped) { ErrorCode::Cancelled } else { ErrorCode::Internal })
     };
     type Runs = fn(&Worker, &Launch) -> Result<End, ErrorCode>;
+    let none = Launch { argv: vec!["/nowhere/none".into()], ..(*launch).clone() };
     for (runs, wanted) in [(looks as Runs, Err(ErrorCode::Cancelled)), (changes, Ok(End::Stopped))] {
+        // (one that was begun would say that it isn't there)
+        let cancelled = Worker::new(workers(home.path()).0.0, Arc::new(AtomicBool::new(true)));
+        assert_eq!(runs(&cancelled, &none), Err(ErrorCode::Cancelled));
         outlives_nobody(home.path(), &file, &launch, runs, wanted);
     }
 }

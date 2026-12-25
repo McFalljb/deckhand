@@ -289,7 +289,7 @@ impl Understood {
                 if arg.by_place && in_place && !words.iter().any(|word| word.starts_with("--")) {
                     places.extend(words.iter().map(|word| for_shell(word)));
                 } else {
-                    flags.extend(words.iter().map(|word| if value.text() == "true" { flag_name(arg.name) } else { flag(arg.name, word) }));
+                    flags.extend(words.iter().map(|word| if arg.takes != Takes::Json && value.text() == "true" { flag_name(arg.name) } else { flag(arg.name, word) }));
                 }
             }
         }
@@ -526,7 +526,9 @@ fn of_argument(args: &[Arg], why: &str, reader: Reader<'_>) -> Option<Refusal> {
 /// The same for what is no command of the core: of the CLI's own, or of a tool that takes a line or runs in its harness.
 /// There is no type for these, so a number is what it is on the wire, a `Count`, and nothing else is asked of a text.
 pub fn values(args: &[Arg], given: Given, edge: &impl Edge) -> Result<Map<String, Value>, Refusal> {
-    let Value::Object(values) = serde_json::to_value(fields(args, given, edge)?).expect("it is JSON") else { unreachable!("fields are an object") };
+    // (JSON can write a number that no program can hold)
+    let values = serde_json::to_value(fields(args, given, edge)?).map_err(|why| bad(format!("One of these can't be read: {}.", json::why(&why))))?;
+    let Value::Object(values) = values else { unreachable!("fields are an object") };
     for arg in args.iter().filter(|arg| arg.takes == Takes::Number) {
         if let Some(value) = values.get(arg.into)
             && let Err(why) = Count::deserialize(value)

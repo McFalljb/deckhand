@@ -580,6 +580,9 @@ fn the_next_line_is_what_was_understood() {
     }
 
     let rest = given::Next::Rest("problems:4%0f".into());
+    // (a truth is said by its name alone, and JSON that says `true` isn't one)
+    let line = "plugin action my-plugin go --package=a --params=true";
+    assert_eq!(understood(&again(line, &rest)).unwrap().1.given, understood(line).unwrap().1.given);
     assert_eq!(again("skill lint -", &rest), "the same command with --rest problems:4%0f, and with the same input");
     assert_eq!(again("skill lint --text=-", &rest), "the same command with --rest problems:4%0f, and with the same input");
     assert_eq!(again(&format!("skill lint {}", "a".repeat(5000)), &rest), "the same command with --rest problems:4%0f");

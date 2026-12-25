@@ -805,7 +805,6 @@ fn the_users_free_text_in_action_item_news_is_theirs() {
     assert_eq!(data["_by_others"], json!(["news[].news.item.asked.item", "news[].news.item.asked.question"]), "{data}");
 }
 
-/// What is secret is gone before a page is cut, also from names and from JSON of somebody else's, and in no part of it.
 /// Only what others wrote is looked through for what was typed. A name, a choice or an id that has it in it says what it said.
 #[test]
 fn what_was_typed_takes_nothing_of_deckhands() {
@@ -839,6 +838,7 @@ fn what_was_typed_takes_nothing_of_deckhands() {
     assert!(said(Fate::Unknown, Why::Refused(refusal), "x").contains("The answer <secret> is lost: nobody can tell"));
 }
 
+/// What is secret is gone before a page is cut, also from names and from JSON of somebody else's, and in no part of it.
 #[test]
 fn a_secret_is_in_no_page() {
     let hidden = Hidden { token: Some("hunter2".into()), typed: None };

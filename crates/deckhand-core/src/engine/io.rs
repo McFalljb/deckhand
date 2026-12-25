@@ -18,7 +18,8 @@ use crate::{
     model::{place::Place, rows::Change},
 };
 
-/// Which link. One that opens later has a higher number, and none is used again.
+/// Which link. One that was opened later has a higher number, and none is used again. The core can hear of them in another order,
+/// since the edge finds out first who somebody is, and for some that takes a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LinkId(pub u64);
 

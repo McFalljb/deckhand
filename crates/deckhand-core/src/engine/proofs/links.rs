@@ -3,7 +3,8 @@
 use deckhand_protocol::{
     caller::AgentRole,
     command::desk::PolicySet,
-    id::ProjectId,
+    hello::ClientRun,
+    id::{ClientId, ProjectId},
     policy::{Control, PolicyChange, PolicyControl},
     which,
 };
@@ -112,6 +113,31 @@ fn there_is_one_window_and_it_is_the_newer_one() {
     // Once the newer one has ended, the one that is left is the window.
     desk.there.0.borrow_mut().runs.remove(&io::ProcessId { pid: 40, started: 6 });
     assert!(opens(&mut desk, 50, 5).is_ok());
+}
+
+/// Whose program it is takes the system a while to say, so whoever connected first can be heard of last. The link that was opened
+/// last stays, in whichever order they come, also if it is for another run in the same window.
+#[test]
+fn of_two_links_the_one_that_was_opened_last_stays() {
+    let window = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
+    let this = Peer::Program { line: vec![program(50), program(1)], ours: signed("1.0.0") };
+    let run = |id| Some(ClientRun { id: ClientId(id), received: Count::default() });
+    for runs in [[7, 7], [7, 8]] {
+        for order in [[1, 2], [2, 1]] {
+            let mut desk = Desk::new();
+            let ends = order.map(|n| {
+                let link = LinkId(n);
+                desk.turn(Event::Opened { link, peer: this.clone() });
+                desk.says_hello(link, &window, run(runs[n as usize - 1]));
+                assert_eq!(desk.model().engine.window(), Some(if order[0] == 2 { LinkId(2) } else { link }), "{runs:?} {order:?}");
+                link
+            });
+            let is_ended = |link: LinkId| desk.there.0.borrow().dropped.contains(&link);
+            assert_eq!(ends.map(is_ended), order.map(|n| n == 1), "{runs:?} {order:?}");
+            let last = desk.reads(LinkId(1)).pop();
+            assert!(matches!(last, Some(CoreMessage::Refused(refused)) if refused.refusal.code() == ErrorCode::AlreadyExists));
+        }
+    }
 }
 
 /// It goes by the version in the window's signature, and is kept: also when the core has ended since.

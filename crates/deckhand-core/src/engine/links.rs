@@ -150,6 +150,10 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
     if let (Caller::UserHere {}, Peer::Program { line, ours: Some(signed) }) = (&caller, &peer) {
         let this = line.first().ok_or_else(|| Refusal::new(ErrorCode::NotDeckhand, "Nobody can tell which program this is."))?;
         is_new_enough(cx, *signed)?;
+        let is_its = |it: &Link| it.caller.as_ref() == Some(&caller) && matches!(&it.peer, Peer::Program { line, .. } if line.first() == Some(this));
+        if cx.model.engine.links().any(|(id, it)| *id > link && is_its(it)) {
+            return exists("This client has opened another link since.");
+        }
         is_the_window(cx, *this)?;
         raise_floor(cx, *signed);
     }
@@ -230,9 +234,8 @@ impl Core {
         }
         self.news(None, |cx| {
             let (until, own) = (cx.now().mono.after(HELLO_WAIT), &mut cx.model.engine);
-            assert!(own.links.iter().next_back().is_none_or(|(last, _)| *last < link), "a link that opens later has a higher number");
             let epoch = own.epoch();
-            own.links.insert(link, Link::new(peer, epoch, until));
+            assert!(own.links.insert(link, Link::new(peer, epoch, until)).is_none(), "no number is used again");
         })
     }
     pub(super) fn end_link(&mut self, link: LinkId, why: Refusal) -> Ran {

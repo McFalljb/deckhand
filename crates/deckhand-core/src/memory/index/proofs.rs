@@ -394,6 +394,24 @@ fn killed_after_every_step_it_goes_on_where_it_was() {
     assert_eq!((only(&desk).turns, finds(&desk, &Sees::everything(), "number11").len()), (12, 1));
 }
 
+/// What the random ones do too seldom: a line comes in two parts, and somebody changes a word far before the end, where nobody reads on.
+#[test]
+fn a_line_is_read_once_it_is_whole_and_a_change_is_seen_wherever_it_is() {
+    let mut desk = a_world();
+    let long = json!({"type": "nothing", "data": "x".repeat(50_000)});
+    let text = lines(&[claude("title"), claude("alpha"), long.clone(), long.clone(), long, claude("gamma"), claude("omega")]);
+    let mut reads = |text: &str| {
+        disk(&desk).put(FILES[0], text);
+        builds_more(&mut desk);
+        ["alpha", "kappa", "gamma", "omega"].map(|word| finds(&desk, &Sees::everything(), word).first().map(|(_, turn)| *turn))
+    };
+    assert_eq!(reads(&text[..text.len() - 9]), [Some(2), None, Some(3), None]);
+    // (now there is nothing new but a part of a line)
+    assert_eq!(reads(&text[..text.len() - 5]), [Some(2), None, Some(3), None]);
+    assert_eq!(reads(&text), [Some(2), None, Some(3), Some(4)]);
+    assert_eq!(reads(&text.replace("alpha", "kappa")), [None, Some(2), Some(3), Some(4)]);
+}
+
 // ---- whose it is
 
 #[test]

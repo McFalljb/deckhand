@@ -303,6 +303,8 @@ fn a_secret_is_in_no_piece_and_no_state() {
         claude("user", &json!([{"type": "tool_result", "tool_use_id": "2", "is_error": true, "content": json!({"stderr": SECRET}).to_string()}])),
     ];
     lines.extend([PIECE - 50, PIECE - 20, PIECE - 1].map(|n| claude("user", &json!(around(n)))));
+    // (without a space where the text could be cut)
+    lines.push(claude("user", &json!(format!("{}/{SECRET}", "x".repeat(PIECE - 10)))));
     for at in 1..=lines.len() {
         let (indexer, pieces) = read(Harness::Claude, &lines[..at]);
         for part in (0..SECRET.len() - 12).map(|n| &SECRET[n..n + 12]) {

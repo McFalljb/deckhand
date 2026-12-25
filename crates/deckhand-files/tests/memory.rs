@@ -177,6 +177,38 @@ fn a_chat_in_three_places_is_there_once_and_keeps_its_project() {
     assert_eq!(index.chats(&sees("/a"), &Filter::default(), 0, 9).unwrap()[0].owner, Some(project("p")));
 }
 
+/// The newest file is looked at first, and that isn't always the one that is read.
+#[test]
+fn an_account_that_was_looked_at_before_the_chat_was_read_knows_whose_it_is() {
+    let mut index = Index::in_memory();
+    let (a, b) = (root(Harness::Claude, "/a"), root(Harness::Claude, "/b"));
+    index.listed(&a, &[file(&a, "one", 10)], true).unwrap();
+    index.listed(&b, &[file(&b, "one", 20)], true).unwrap();
+    let (newest, leads) = (index.next(0).unwrap().unwrap(), index.next(0).unwrap().unwrap().others[0].id);
+    index.pass_over(newest.id, Some(leads)).unwrap();
+    assert_eq!(index.next(0).unwrap().unwrap().id, leads);
+    index.take_in(&Step { same: vec![newest.id], ..whole(leads, chat("one", Some(project("p")), 10), vec![]) }).unwrap();
+    // the account whose file was read goes, and its worktree
+    index.roots(std::slice::from_ref(&b)).unwrap();
+    takes_all(&mut index, 0, |name, _| (chat(name, None, 10), vec![]));
+    assert_eq!(index.chats(&Sees::everything(), &Filter::default(), 0, 9).unwrap()[0].owner, Some(project("p")));
+}
+
+#[test]
+fn whose_a_chat_is_can_be_said_at_a_later_step_and_holds_for_all_of_it() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    index.listed(&pi, &[file(&pi, "one", 10)], true).unwrap();
+    let id = index.next(0).unwrap().unwrap().id;
+    index.take_in(&Step { is_end: false, ..whole(id, chat("one", None, 10), vec![piece(Said::ByUser, 1, 10, "early")]) }).unwrap();
+    let theirs = Sees { speech: Those::These(vec![project("p")]), ..Sees::everything() };
+    let finds = |index: &Index| ["early", "late"].map(|word| found(index, &theirs, &[word], &Filter::default()).len());
+    assert_eq!(finds(&index), [0, 0]);
+    index.take_in(&Step { begins: false, ..whole(id, chat("one", Some(project("p")), 10), vec![piece(Said::ByUser, 2, 10, "late")]) }).unwrap();
+    index.check().unwrap();
+    assert_eq!(finds(&index), [1, 1]);
+}
+
 /// What a list doesn't have is only gone if the list has all.
 #[test]
 fn a_cut_list_takes_nothing_away() {

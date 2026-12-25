@@ -206,3 +206,180 @@ fn it_is_put_right_as_the_user_left_it() {
     let mut window = looks(&mut desk);
     assert_eq!(drawn(&mut desk, &mut window, session), "@[1* 2 3 4 5 6]");
 }
+
+#[test]
+fn a_repaired_pane_never_gets_the_number_of_the_next_one() {
+    let (mut desk, _) = two_sessions();
+    let session = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let key = session.to_string();
+    let next = row(&desk, "ids", "pane_").as_u64().unwrap() + 1;
+    let mut wrong = row(&desk, "sessions", &key);
+    wrong["layout"]["main"][0]["pane"]["id"] = json!(format!("pane_{next}"));
+    puts(&desk, "sessions", &key, &wrong);
+    desk.restart(Ends::Killed);
+
+    let mut window = looks(&mut desk);
+    let pane = pane_of(&desk, 7);
+    desk.asks(&mut window, deckhand_protocol::command::desk::PaneSplit {
+        pane: Some(pane),
+        direction: Direction::Right,
+        content: deckhand_protocol::command::desk::PaneContent::Move(tab(8)),
+        focus: None,
+    });
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    assert_ne!(pane_of(&desk, 7), pane_of(&desk, 8));
+}
+
+#[test]
+fn two_sessions_cannot_own_the_same_pane_after_repair() {
+    let (mut desk, first) = two_sessions();
+    let second = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let mut wrong = row(&desk, "sessions", &second.to_string());
+    wrong["layout"]["main"][0]["pane"]["id"] = json!(pane_of(&desk, 1));
+    puts(&desk, "sessions", &second.to_string(), &wrong);
+    desk.restart(Ends::Killed);
+    for (id, session) in [(1, first), (7, second)] {
+        assert_eq!(desk.model().sessions.with_pane(pane_of(&desk, id)), Ok(session));
+    }
+}
+
+#[test]
+fn a_tab_that_this_core_cannot_read_keeps_its_place_and_protection() {
+    let (mut desk, first) = two_sessions();
+    let key = first.to_string();
+    let layout = row(&desk, "sessions", &key);
+    let saved = row(&desk, "tabs", "tab_1");
+    let mut newer = saved.clone();
+    newer["child"] = json!({"new_kind": 42});
+    puts(&desk, "tabs", "tab_1", &newer);
+    desk.restart(Ends::Killed);
+    assert_eq!(row(&desk, "tabs", "tab_1"), newer);
+    puts(&desk, "tabs", "tab_1", &saved);
+    desk.restart(Ends::Killed);
+    assert_eq!(row(&desk, "sessions", &key), layout);
+}
+
+#[test]
+fn a_session_that_cannot_be_read_shows_none_of_its_tabs() {
+    let (mut desk, first) = two_sessions();
+    let key = first.to_string();
+    let mut newer = row(&desk, "sessions", &key);
+    newer["layout"] = json!("a later layout");
+    puts(&desk, "sessions", &key, &newer);
+    desk.restart(Ends::Killed);
+    let window = looks(&mut desk);
+    let views = window.views.views();
+    assert!(!views.panes.as_ref().unwrap().0.contains_key(&first));
+    assert!(views.tabs.as_ref().unwrap().0.values().all(|it| it.session != first));
+    assert_eq!(row(&desk, "sessions", &key), newer);
+}
+
+#[test]
+fn a_file_whose_place_is_lost_goes_to_the_focused_files_pane() {
+    for omitted in [false] {
+        let (mut desk, session) = two_sessions();
+        let mut window = looks(&mut desk);
+        desk.asks(
+            &mut window,
+            deckhand_protocol::command::desk::TabFocus { tab: tab(5) },
+        );
+        assert_eq!(desk.answer(&mut window), Heard::Done);
+        let before = drawn(&mut desk, &mut window, session);
+        let key = session.to_string();
+        let mut wrong = row(&desk, "sessions", &key);
+        let member = wrong["layout"]["tabs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|member| member["tab"] == json!("tab_5"))
+            .unwrap();
+        if omitted {
+            member.as_object_mut().unwrap().remove("pane");
+        } else {
+            member["pane"] = json!("pane_99");
+        }
+        puts(&desk, "sessions", &key, &wrong);
+        desk.restart(Ends::Killed);
+        let mut window = looks(&mut desk);
+        assert_eq!(
+            drawn(&mut desk, &mut window, session),
+            before,
+            "omitted: {omitted}"
+        );
+        assert_eq!(
+            desk.model().sessions.session(session).unwrap().layout().in_front(),
+            Some(tab(5))
+        );
+    }
+}
+
+#[test]
+fn losing_the_main_tabs_place_does_not_let_it_close() {
+    use deckhand_protocol::command::desk::TabClose;
+
+    let (mut desk, session) = two_sessions();
+    let key = session.to_string();
+    let mut wrong = row(&desk, "sessions", &key);
+    wrong["layout"]["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|member| member["tab"] != json!("tab_1"));
+    puts(&desk, "sessions", &key, &wrong);
+    desk.restart(Ends::Killed);
+    let mut window = looks(&mut desk);
+    let before = drawn(&mut desk, &mut window, session);
+    desk.asks(
+        &mut window,
+        TabClose { tab: tab(1), comments: None, unsaved: None },
+    );
+    assert_eq!(desk.answer(&mut window), Heard::Refused(ErrorCode::NotNow));
+    assert_eq!(drawn(&mut desk, &mut window, session), before);
+}
+
+#[test]
+fn a_stored_divider_is_never_addressable_in_two_sessions() {
+    let (mut desk, first) = two_sessions();
+    let second = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let pane = pane_of(&desk, 7);
+    desk.does(|cx| {
+        change(
+            cx,
+            second,
+            Change::Move {
+                tab: tab(8),
+                to: To::Edge { pane, at: Direction::Right },
+                front: Front::Keys,
+            },
+        )
+        .unwrap();
+    });
+    let key = first.to_string();
+    let mut wrong = row(&desk, "sessions", &key);
+    let other = row(&desk, "sessions", &second.to_string());
+    wrong["layout"]["main"][0]["split"]["id"] =
+        other["layout"]["main"][0]["split"]["id"].clone();
+    puts(&desk, "sessions", &key, &wrong);
+    desk.restart(Ends::Killed);
+    let mut window = looks(&mut desk);
+    let before = drawn(&mut desk, &mut window, first);
+    let second_before = drawn(&mut desk, &mut window, second);
+    let panes = &window.views.views().panes.as_ref().unwrap().0;
+    let divider = |id: SessionId| {
+        match &panes[&id].main.nodes[0] {
+            PaneNode::Split(split) => split.split,
+            _ => panic!("both sessions had a split"),
+        }
+    };
+    let split = divider(second);
+    assert_ne!(divider(first), split);
+    desk.asks(
+        &mut window,
+        deckhand_protocol::command::desk::PaneResize {
+            split,
+            per_mille: 700,
+        },
+    );
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    assert_eq!(drawn(&mut desk, &mut window, first), before);
+    assert_ne!(drawn(&mut desk, &mut window, second), second_before);
+}

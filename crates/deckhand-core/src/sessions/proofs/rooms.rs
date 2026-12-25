@@ -261,3 +261,43 @@ fn a_terminal_fits_in_its_pane() {
         }
     }
 }
+
+#[test]
+fn a_large_pane_does_not_make_room_for_a_split_in_a_squeezed_tree() {
+    let tree = Split(
+        1, true, 900, Pane(1).into(),
+        Split(2, true, 500, Pane(2).into(), Pane(3).into()).into(),
+    ).tree();
+    let small = points(600, 600);
+    assert!(tree.size_of(pane(1), &small).unwrap().0 >= 481);
+    assert!(!tree.has_room(pane(1), Direction::Right, &small));
+    assert!(tree.has_room(pane(1), Direction::Right, &points(1200, 600)));
+}
+
+#[test]
+fn a_large_leaf_cannot_split_when_its_neighbours_are_squeezed() {
+    let nest = Split(
+        1,
+        true,
+        50,
+        Split(2, true, 500, Pane(1).into(), Pane(2).into()).into(),
+        Pane(3).into(),
+    );
+    let tree = nest.tree();
+    let narrow = points(600, 600);
+    assert!(tree.size_of(pane(3), &narrow).unwrap().0 >= 481);
+    assert!(!tree.has_room(pane(3), Direction::Right, &narrow));
+    assert!(tree.has_room(pane(3), Direction::Right, &points(963, 600)));
+}
+
+#[test]
+fn the_leftmost_pane_has_nothing_to_its_left_even_in_a_deep_tree() {
+    let mut tree = Tree::one(pane(1), None);
+    for n in 1..=9 {
+        tree.split(pane(1), Direction::Right, pane(n + 1), SplitId::here(n));
+        tree.share(SplitId::here(n), 50, None);
+    }
+    assert_eq!(tree.check(), Ok(()));
+    assert_eq!(tree.step(pane(1), PaneStep::Left), None);
+    assert_eq!(tree.step(pane(1), PaneStep::Right), Some(pane(10)));
+}

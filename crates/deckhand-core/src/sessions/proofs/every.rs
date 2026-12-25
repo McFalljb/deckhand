@@ -430,3 +430,28 @@ fn every_order_of_a_few_steps_does_what_the_lists_say() {
 fn every_order_of_six_steps_does_what_the_lists_say() {
     assert_kinds(&every_order(nothing(), 6, 6));
 }
+
+#[test]
+fn every_order_includes_a_split_that_vacates_a_pane_at_the_bound() {
+    let mut layout = Layout::empty(PaneId::here(1));
+    let mut new = Next(20);
+    for id in 1..=3 {
+        layout.adopt(TabId::here(id));
+    }
+    for id in [2, 3] {
+        let step = Change::Move {
+            tab: TabId::here(id),
+            to: To::Edge { pane: PaneId::here(1), at: Direction::Right },
+            front: Front::Keys,
+        };
+        layout = layout.after(Covers::default(), &step, false, None, &mut new).unwrap().0;
+    }
+    let step = Change::Move {
+        tab: TabId::here(2),
+        to: To::Edge { pane: PaneId::here(1), at: Direction::Right },
+        front: Front::Keys,
+    };
+    let (after, _) = layout.after(Covers::default(), &step, false, None, &mut new).unwrap();
+    assert_eq!(after.panes_of(Side::Main).count(), PANES);
+    assert!(steps(&layout).contains(&step));
+}

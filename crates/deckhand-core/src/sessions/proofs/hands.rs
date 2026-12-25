@@ -484,3 +484,155 @@ fn what_leaves_all_as_it_was_writes_nothing() {
         assert_eq!((said, written), (Done, vec!["sessions"]), "{text}");
     }
 }
+
+#[test]
+fn a_browser_focus_does_not_move_the_windows_keyboard() {
+    let mut hand = Hand::two();
+    let mut browser = hand.desk.browser();
+    hand.desk.watch(&mut browser, &[ViewName::Panes, ViewName::Tabs]);
+    hand.desk.asks(&mut browser, shows(1));
+    assert_eq!(hand.desk.answer(&mut browser), Done);
+    assert_eq!(
+        drawn(&mut hand.desk, &mut browser, hand.session),
+        "across(500 @[1* 2] [3 4* 5])"
+    );
+    assert_eq!(hand.looks(), "across(500 [1 2*] @[3 4* 5])");
+}
+
+#[test]
+fn splitting_the_keyboard_tab_without_focus_leaves_the_keyboard_behind() {
+    let mut hand = Hand::one([1, 2]);
+    let one = hand.pane(1);
+    hand.says(
+        PaneSplit { focus: Some(false), ..splits(Some(one), Direction::Right, 2) },
+        Done,
+        "across(500 @[1*] [2*])",
+    );
+}
+
+#[test]
+fn an_agent_cannot_end_a_zoom_by_splitting_off_the_keyboard_tab() {
+    let mut hand = Hand::two();
+    let mut agent = hand.agent(1);
+    let pane = hand.pane(4);
+    let now = "across(500 [1 2*] @![3 4* 5])";
+    hand.says(covers(pane, Some(true)), Done, now);
+    hand.by(&mut agent, splits(Some(pane), Direction::Down, 4), USER_ONLY, now);
+}
+
+#[test]
+fn an_agent_cannot_close_an_ordinary_tab_of_atlas() {
+    let mut hand = Hand::one([1]);
+    let mut agent = hand.agent(1);
+    let mut atlas = None;
+    hand.desk.does(|cx| {
+        let session = begin(cx, true);
+        atlas = Some(session);
+        for id in [11, 12] {
+            change(cx, session, Change::New {
+                tab: tab(id),
+                row: a_tab(session.local.get()),
+                to: To::Side(Side::Main),
+                front: Front::Keys,
+                stays: id == 11,
+                preview: false,
+            }).unwrap();
+        }
+    });
+    hand.session = atlas.unwrap();
+    hand.by(&mut agent, closes(12), USER_ONLY, "@[11 12*]");
+}
+
+#[test]
+fn a_change_cannot_borrow_another_sessions_identity() {
+    let mut hand = Hand::one([1, 2]);
+    let first = hand.session;
+    let mut other = None;
+    hand.desk.does(|cx| other = Some(opens(cx, [3, 4])));
+    let other = other.unwrap();
+
+    writes_nothing(&mut hand.desk, |desk| desk.does(|cx| {
+        let new = Change::New {
+            tab: tab(1),
+            row: a_tab(other.local.get()),
+            to: To::Side(Side::Main),
+            front: Front::Behind,
+            stays: false,
+            preview: false,
+        };
+        assert!(change(cx, other, new).is_err());
+        let close = Closes {
+            tabs: vec![tab(1), tab(2)],
+            session: Some(other),
+            comments: None,
+            after: cx.unit(),
+        };
+        assert!(change(cx, first, Change::Close(close)).is_err());
+    }));
+    assert_eq!(hand.looks(), "@[1 2*]");
+    assert_eq!(hand.desk.model().sessions.tab(tab(1)).unwrap().session, first);
+}
+
+#[test]
+fn putting_a_sole_tab_back_in_its_pane_writes_nothing() {
+    let mut hand = Hand::two();
+    let three = hand.pane(3);
+    assert_eq!(hand.hears(splits(Some(three), Direction::Down, 5)), Done);
+    let five = hand.pane(5);
+    assert_eq!(hand.hears(splits(Some(three), Direction::Down, 3)), Done);
+    let before = hand.looks();
+    writes_nothing(&mut hand.desk, |desk| {
+        desk.asks(&mut hand.window, moves(5, five, None));
+        assert_eq!(desk.answer(&mut hand.window), Done);
+    });
+    assert_eq!(hand.looks(), before);
+}
+
+#[test]
+fn an_agent_cannot_move_the_keyboard_out_of_a_zoom() {
+    let mut hand = Hand::two();
+    let (one, three) = (hand.pane(1), hand.pane(3));
+    let mut agent = hand.agent(1);
+    let now = "across(500 [1 2*] @![3 4* 5])";
+    hand.says(covers(three, Some(true)), Done, now);
+    hand.by(&mut agent, moves(4, one, None), USER_ONLY, now);
+}
+
+#[test]
+fn joining_a_background_pane_does_not_promote_its_neighbour() {
+    let mut hand = Hand::one([1, 2, 3, 4]);
+    let one = hand.pane(1);
+    hand.says(
+        splits(Some(one), Direction::Right, 3),
+        Done,
+        "across(500 [1 2 4*] @[3*])",
+    );
+    let three = hand.pane(3);
+    hand.says(
+        splits(Some(one), Direction::Right, 2),
+        Done,
+        "across(500 across(500 [1 4*] @[2*]) [3*])",
+    );
+    hand.says(
+        splits(Some(three), Direction::Right, 4),
+        Done,
+        "across(500 across(500 [1*] [2*]) across(500 [3*] @[4*]))",
+    );
+    let two = hand.pane(2);
+    hand.says(
+        joins(two),
+        Done,
+        "across(500 [1 2*] across(500 [3*] @[4*]))",
+    );
+    hand.says(closes(4), Done, "across(500 [1 2*] @[3*])");
+}
+
+#[test]
+fn keeping_a_shell_is_not_keeping_an_editor() {
+    let mut hand = Hand::one([1, 2]);
+    hand.says(
+        TabKeep { tab: tab(2) },
+        Refused(ErrorCode::WrongKind),
+        "@[1 2*]",
+    );
+}

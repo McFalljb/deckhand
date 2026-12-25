@@ -6,18 +6,17 @@
 use std::{cell::RefCell, collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 use deckhand_protocol::{
-    agent::Confinement,
     authority::Target,
     caller::{AgentRole, Caller},
     command::{Command, CommandName, Replied},
     error::{ErrorCode, Refusal},
     frame::Channel,
-    id::{AgentId, AskId, DeviceId, PluginId, RequestId},
+    id::{AgentId, AskId, DeviceId, PluginId, ProjectId, RequestId},
     json::Typed,
     limits::FRAME_BYTES_MAX,
     message::{CoreMessage, FromCore, read_core, write},
     plugin::PluginCapability,
-    policy::{Level, Policies, Policy},
+    policy::Level,
     stream::Streamed,
     text::{Line, Secret, Sha256},
     view::{ViewName, Views},
@@ -31,7 +30,7 @@ use super::{
     io::Peer,
     on,
     outbox::{Next, Sending},
-    testing::{Desk, Ends, program, setup},
+    testing::{Desk, Ends, is_on, program, setup, signed},
     tokens::{self, Gets, Good, Token},
 };
 use crate::{model::Model, tables, views::See};
@@ -295,11 +294,6 @@ pub enum Who {
     Script(Secret),
     Plugin(PluginId, Sha256, Vec<PluginCapability>, Secret),
 }
-/// The one place where a stand-in's agent gets its rights.
-fn has_rights_of(cx: &mut Cx<'_>, agent: &AgentId, level: Level) {
-    let rights = Policies::new(Policy::preset(level)).rights(None, AgentRole::TabAgent, Confinement::None, true);
-    tokens::change_rights(cx, agent, &rights.expect("a tab's agent has some"));
-}
 impl Who {
     fn is(&self, caller: &Caller) -> bool {
         match (self, caller) {
@@ -319,15 +313,16 @@ impl Who {
                 cx.model.probe.pair(&device, key.as_ref().map(Secret::reveal));
                 return Peer::Browser { device };
             }
-            Self::Window => return Peer::Program { line: vec![program(100)], ours: true },
+            Self::Window => return Peer::Program { line: vec![program(100)], ours: signed("a build") },
             Self::Agent(agent, level, token) => {
                 has(Caller::Agent { agent, role: AgentRole::TabAgent }, Gets::Nothing, &token);
-                has_rights_of(cx, &agent, level);
+                // (in a project of its own, so that no other has what the user chose for it)
+                is_on(cx, agent, ProjectId::here(agent.local), level, []);
             }
             Self::Script(token) => has(Caller::Script {}, Gets::Nothing, &token),
             Self::Plugin(plugin, package, may, token) => has(Caller::Plugin { plugin }, Gets::Plugin { package, may }, &token),
         }
-        Peer::Program { line: vec![program(200)], ours: false }
+        Peer::Program { line: vec![program(200)], ours: None }
     }
 }
 pub struct StandIn {

@@ -15167,12 +15167,6 @@
             "name": {
               "$ref": "#/$defs/Line"
             },
-            "sync": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "template": {
               "anyOf": [
                 {
@@ -27914,6 +27908,7 @@
     },
     "LibraryTemplateSave": {
       "additionalProperties": false,
+      "description": "Whatever follows it keeps what it has, until `library.template_sync`: that writes into projects, and takes another\npermission.",
       "properties": {
         "choices": {
           "items": {
@@ -27949,12 +27944,6 @@
         },
         "name": {
           "$ref": "#/$defs/Line"
-        },
-        "sync": {
-          "type": [
-            "boolean",
-            "null"
-          ]
         },
         "template": {
           "anyOf": [
@@ -31088,6 +31077,14 @@
     },
     "OnlyHere_Line": {
       "$ref": "#/$defs/Line",
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
+    },
+    "OnlyHere_Policies": {
+      "$ref": "#/$defs/Policies",
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
+    },
+    "OnlyHere_Policy": {
+      "$ref": "#/$defs/Policy",
       "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
     },
     "OpenOutside": {
@@ -34395,7 +34392,7 @@
       "type": "object"
     },
     "Policies": {
-      "description": "Everything the user set. What holds in a project: `within`.",
+      "description": "Everything the user set. What holds in a project: `within`. `unread`: where nobody can read what they chose. `everywhere`\nis `Policy::unread` then, and such a project isn't among `projects`.",
       "properties": {
         "approvals": {
           "items": {
@@ -34414,11 +34411,18 @@
             "$ref": "#/$defs/ProjectPolicy"
           },
           "type": "array"
+        },
+        "unread": {
+          "items": {
+            "$ref": "#/$defs/Place"
+          },
+          "type": "array"
         }
       },
       "required": [
         "everywhere",
         "projects",
+        "unread",
         "approvals",
         "next_approval"
       ],
@@ -34453,6 +34457,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Everything that it covers is as the preset has it, whatever was set before. `role`: only what this role has. The\nlevel is one for the place, and stays. Without it: every role, the scripts and the level.",
           "properties": {
             "kind": {
               "const": "preset",
@@ -34460,6 +34465,16 @@
             },
             "preset": {
               "$ref": "#/$defs/Level"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -34615,13 +34630,32 @@
       "type": "object"
     },
     "PolicyView": {
-      "description": "`name`: what to call `set.everywhere`.",
+      "description": "What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,\nand can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until\nthey choose anew there, every agent asks before everything. `set`: each single choice.",
       "properties": {
-        "name": {
-          "$ref": "#/$defs/Preset"
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "names": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Preset"
+          },
+          "type": "object"
         },
         "set": {
-          "$ref": "#/$defs/Policies"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_Policies"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unread": {
+          "items": {
+            "$ref": "#/$defs/Place"
+          },
+          "type": "array"
         },
         "within": {
           "items": {
@@ -34631,20 +34665,34 @@
         }
       },
       "required": [
-        "name",
-        "set",
-        "within"
+        "level",
+        "names",
+        "within",
+        "unread"
       ],
       "type": "object"
     },
     "PolicyWithin": {
       "description": "What it comes to in a project that chose otherwise.",
       "properties": {
-        "name": {
-          "$ref": "#/$defs/Preset"
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "names": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Preset"
+          },
+          "type": "object"
         },
         "policy": {
-          "$ref": "#/$defs/Policy"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_Policy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "project": {
           "$ref": "#/$defs/ProjectId"
@@ -34652,8 +34700,8 @@
       },
       "required": [
         "project",
-        "name",
-        "policy"
+        "level",
+        "names"
       ],
       "type": "object"
     },
@@ -34696,7 +34744,7 @@
       "type": "object"
     },
     "Preset": {
-      "description": "The name of a policy as it is now. `Custom` is what a level is called once something was changed.",
+      "description": "What to call what a role has now: `Custom`, once something of it was changed.",
       "enum": [
         "strict",
         "balanced",
@@ -42106,7 +42154,7 @@
     },
     "RoleRights": {
       "additionalProperties": false,
-      "description": "What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,\nso they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where\nit is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.",
+      "description": "What the settings say for agents of one role. `over_link`: they are those of an agent in a linked project,\nso they reach less far from here (`Reach::carried_to`). `placed`: the least reach with which the agent can be where\nit is, since whoever started it reached there. `own`: what of it the project set itself. The rest holds everywhere.\n`unread`: where nobody can read what the user chose. While that counts, this is the least, and only a new choice there\nmakes it more.",
       "properties": {
         "allows": {
           "$ref": "#/$defs/RolePolicy"
@@ -42132,6 +42180,16 @@
         },
         "role": {
           "$ref": "#/$defs/AgentRole"
+        },
+        "unread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -47257,16 +47315,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "synced": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ChangeId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "template": {
           "$ref": "#/$defs/TemplateId"
         }
@@ -50184,8 +50232,17 @@
       "type": "object"
     },
     "WatchReply": {
-      "description": "What the caller watches now.",
+      "description": "What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens\nunseen between a look and the watch. It isn't watched.",
       "properties": {
+        "already": {
+          "items": {
+            "$ref": "#/$defs/WatchedFor"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "watching": {
           "items": {
             "$ref": "#/$defs/WatchRow"

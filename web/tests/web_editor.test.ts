@@ -895,6 +895,7 @@ test("Editor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banner's
     area.dispatchEvent(new FakeEvent("input", { bubbles: true }));
     client.selection = [8, 8];
     assert.ok(server.edit(2, server.rev, [{ at: 0, del: 0, ins: ">> " }]).ok);
+    while (a.deliver()); // now, before the typing is sent: a machine that stands still for 16 ms would send it first
     await settle(a.deliver);
     await flush();
     assert.equal(area.value, ">> alpha\nbeta\ngamma\ndelta!");

@@ -42,6 +42,8 @@ pub mod number;
 pub mod plugin;
 pub mod policy;
 #[cfg(test)]
+mod replica_cases;
+#[cfg(test)]
 mod sample;
 pub mod sandbox;
 #[cfg(test)]

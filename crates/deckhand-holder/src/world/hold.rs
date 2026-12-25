@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use deckhand_holder::{Bounds, Holder, Origin, Over, Place, REVISION};
 use deckhand_holder_wire::handoff::Took;
 use deckhand_holder_wire::io::{Children as _, Clock as _, Links as _, Machine as _, Read};
+use deckhand_holder_wire::launch::Kind;
 use deckhand_holder_wire::limits::{HANDOFF_WAIT, WIRE};
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::state::State;
 use deckhand_os::wake::{self, Waker, Wakes};
-use deckhand_os::{fd, lock, places, process, sock};
+use deckhand_os::{fd, lock, machine, places, process, sock};
 
 use super::given::Given;
 use super::kids::Kids;
@@ -51,8 +52,7 @@ pub(crate) fn begin(run_dir: &str, data_dir: &str) -> ExitCode {
         }
     }
     let mut name = [0; 4];
-    // SAFETY: it is writable for its length.
-    unsafe { libc::getentropy(name.as_mut_ptr().cast(), name.len()) };
+    machine::random(&mut name);
     let socket = place.join(format!("holder-{:08x}.sock", u32::from_ne_bytes(name)));
     let world = sock::listen(&socket).and_then(|listener| World::new(run_dir, data_dir, &socket, [listener, own_lock.into()], log, given));
     let mut world = match world {
@@ -167,8 +167,8 @@ impl World {
         let all = self.kids.running();
         self.log(format_args!("the system tells it to end: so do its {} children", all.len()));
         self.stop_listening();
-        for (key, on_a_terminal) in all {
-            if on_a_terminal {
+        for (key, kind) in all {
+            if kind == Kind::Terminal {
                 self.close(key);
                 self.signal(key, libc::SIGHUP as u8, Whom::Process);
             } else {
@@ -196,7 +196,12 @@ impl World {
                 }
             }
             let _ = self.kids.look();
-            while self.ended().is_some() {}
+            while let Some(key) = self.ended() {
+                if self.kids.kind(key) == Some(Kind::Stdio) {
+                    self.signal(key, libc::SIGKILL as u8, Whom::Group); // as ever: `Holder::some_ended`
+                }
+                self.reap(key);
+            }
             if !heard {
                 std::thread::sleep(Duration::from_millis(5));
             }

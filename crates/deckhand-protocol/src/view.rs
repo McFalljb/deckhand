@@ -21,7 +21,7 @@ use crate::{
     activity::Exit,
     agent::{AgentRow, ContextUse, Todo, WaitsFor},
     authority::AcceptToken,
-    caller::{Caller, Placement},
+    caller::{AgentRole, Caller, Placement},
     command::{
         Command, CommandName, Wire,
         agents::{ActionItem, AskOption, HarnessRow, MailRow, OfferKind, PanelRow},
@@ -38,13 +38,13 @@ use crate::{
     macros::{args, choice, delta, names, union, wire},
     number::{Count, Serial},
     plugin::{PluginShown, RemoteUiApproved, StoredValue},
-    policy::{Policies, Policy, Preset},
+    policy::{Level, Policies, Policy, Preset},
     settings::{Settings, TabKind},
     stream::Streamed,
     table::{OutOfStep, Part, Table, whole},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
     version::OrNew,
-    which::ToolPlace,
+    which::{Place, ToolPlace},
 };
 
 wire! {
@@ -115,8 +115,12 @@ macro_rules! views {
         #[cfg(test)]
         impl Views {
             /// Other values for the views these have.
-            fn another(&self, from: &mut crate::sample::Source) -> Self {
+            pub(crate) fn another(&self, from: &mut crate::sample::Source) -> Self {
                 Self { $( $field: self.$field.as_ref().map(|_| crate::sample::Sample::sample(from)), )* }
+            }
+            /// Made-up ones of these views.
+            pub(crate) fn of(views: &[ViewName], from: &mut crate::sample::Source) -> Self {
+                Self { $( $field: views.contains(&ViewName::$v).then(|| crate::sample::Sample::sample(from)), )* }
             }
         }
     };
@@ -738,10 +742,12 @@ wire! {
     pub struct ExtensionRow { harness: HarnessId, extension: Line, on: bool }
     /// Where a harness's usage is read, for `usage.set_sources`: from its status line, and in the background.
     pub struct UsageSourceRow { harness: HarnessId, status_line: bool, background: bool }
-    /// `name`: what to call `set.everywhere`.
-    pub struct PolicyView { name: Preset, set: Policies, within: Vec<PolicyWithin> }
+    /// What holds where no project chose otherwise. `names`: what to call what each role has. The level holds beside that,
+    /// and can be another. `unread`: where this Deckhand can't read what the user chose, since a newer one wrote it. Until
+    /// they choose anew there, every agent asks before everything. `set`: each single choice.
+    pub struct PolicyView { level: Level, names: BTreeMap<AgentRole, Preset>, within: Vec<PolicyWithin>, unread: Vec<Place> ; set: OnlyHere<Policies> }
     /// What it comes to in a project that chose otherwise.
-    pub struct PolicyWithin { project: ProjectId, name: Preset, policy: Policy }
+    pub struct PolicyWithin { project: ProjectId, level: Level, names: BTreeMap<AgentRole, Preset> ; policy: OnlyHere<Policy> }
     /// `can_remove`: it isn't the one the user's own shell has, which stays. `method`: how it signs in. `models`: how many it offers. `problem`: why it can't be used, like a folder that is gone.
     pub struct AccountRow { harness: HarnessId, account: AccountName, is_default: bool, can_remove: bool ; signed_in: bool, method: Line, models: u32, folder: OnlyHere<HostPath>, problem: Line }
     /// `listen`: what the user chose, if they did, and `address`: where that is. Both only at this machine. `pairing`: until

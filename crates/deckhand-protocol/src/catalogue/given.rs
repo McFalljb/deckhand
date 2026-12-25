@@ -277,10 +277,48 @@ pub fn command(name: CommandName, given: Given, edge: &impl Edge) -> Result<Comm
     let Some(entry) = name.entry() else {
         return Err(Refusal::new(ErrorCode::UserOnly, format!("Agents can't use `{name}`.")));
     };
+    let args: Vec<_> = entry.args.iter().filter(|arg| given.contains_key(arg.name)).copied().collect();
     let mut fields = fields(entry.args, given, edge)?;
     fields.insert("type".into(), Part::Value(name.as_str().into()));
     let sent = serde_json::to_vec(&fields).expect("it is JSON");
-    json::parse(&sent).map_err(|why| bad(format!("{}.", json::why(&why))))
+    json::parse(&sent).map_err(|why| {
+        let why = json::why(&why);
+        another_word(&args, &sent, &why, edge.reader()).unwrap_or_else(|| bad(format!("{why}.")))
+    })
+}
+
+/// A word that isn't one of a type's, said like every other mistake: of which argument, and with the words that it takes.
+/// Agents don't get all that the type has, so it is those that the argument's own text names. `args`: those that were given.
+fn another_word(args: &[Arg], sent: &[u8], why: &str, reader: Reader<'_>) -> Option<Refusal> {
+    let (word, there) = why.strip_prefix("unknown variant `")?.rsplit_once("`, expected ")?;
+    let there: Vec<_> = there.split('`').skip(1).step_by(2).collect();
+    let sent: Value = serde_json::from_slice(sent).ok()?;
+    let is = |text: &Value| text.as_str().is_some_and(|text| json::short(text) == word);
+    args.iter().find_map(|arg| {
+        let of = Of { arg, args, reader };
+        let named: Vec<_> = arg.about.split('`').skip(1).step_by(2).filter(|word| there.contains(word)).collect();
+        let values = values_at(&sent, arg.into);
+        if arg.takes == Takes::Json {
+            // (its text shows the fields it has, and not each word of each)
+            return values.into_iter().any(|value| has(value, &is)).then(|| of.bad(format!("has `{word}` in it, where one of these goes: {}.", there.join(", "))));
+        }
+        (!named.is_empty() && values.into_iter().any(|value| has(value, &is))).then(|| of.bad(format!("is one of {}, and not \"{word}\".", named.join(", "))))
+    })
+}
+
+/// What stands at a place in the command, by its path as `Arg::into` has it.
+fn values_at<'a>(sent: &'a Value, into: &str) -> Vec<&'a Value> {
+    into.split('.').fold(vec![sent], |at, name| {
+        let there = at.into_iter().filter_map(|value| value.get(name.trim_end_matches("[]")));
+        if name.ends_with("[]") { there.filter_map(Value::as_array).flatten().collect() } else { there.collect() }
+    })
+}
+fn has(value: &Value, is: &impl Fn(&Value) -> bool) -> bool {
+    match value {
+        Value::Array(all) => all.iter().any(|value| has(value, is)),
+        Value::Object(all) => all.values().any(|value| has(value, is)),
+        value => is(value),
+    }
 }
 
 /// The same for what is no command of the core: of the CLI's own, or of a tool that takes a line or runs in its harness.

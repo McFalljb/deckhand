@@ -281,12 +281,15 @@ jobs:
     needs: paths
     if: needs.paths.outputs.web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: "22.18" }
+      # its tests talk to the new core's engine, a Rust program (web/tests/stand_in.ts)
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "false", crates: "true" }
       - name: Typecheck, test and build
         run: cd web && npm ci --no-audit --no-fund && npm run check
 

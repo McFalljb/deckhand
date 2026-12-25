@@ -7,7 +7,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use deckhand_holder_wire::ChildKey;
 use deckhand_holder_wire::io::{Exit, Read, Started, Write};
-use deckhand_holder_wire::launch::{Launch, Size};
+use deckhand_holder_wire::launch::{Kind, Launch, Size};
 use deckhand_holder_wire::message::Whom;
 use deckhand_holder_wire::record::{File, Front, Program, Step};
 use deckhand_holder_wire::state::Owner;
@@ -36,13 +36,14 @@ enum Stage {
 
 #[derive(Debug)]
 struct Kid {
+    kind: Kind,
     /// `None`: there never was one.
     process: Option<Pid>,
     /// When that began, or 0.
     born: u64,
     /// This process is its parent, and nobody else can reap it.
     ours: bool,
-    /// Its end was told, and if it was ours, it was reaped by that. Its number may be anybody's.
+    /// It has ended, and if it was ours, it was reaped. Its number may be anybody's.
     gone: bool,
     stage: Stage,
     streams: Streams,
@@ -75,11 +76,11 @@ impl Kids {
                 let born = process::born(begun.pid).unwrap_or(0);
                 let stage = Stage::Starting { words: begun.words, said: vec![] };
                 let watched = self.ended.watch(key, begun.pid);
-                (Kid { process: Some(begun.pid), born, ours: true, gone: false, stage, streams: begun.streams }, watched)
+                (Kid { kind: launch.kind(), process: Some(begun.pid), born, ours: true, gone: false, stage, streams: begun.streams }, watched)
             }
             Err(e) => {
                 let errno = e.raw_os_error().unwrap_or(if e.kind() == io::ErrorKind::ResourceBusy { libc::EBUSY } else { libc::EINVAL });
-                (Kid { process: None, born: 0, ours: true, gone: true, stage: Stage::Failed(Step::Prepare, errno), streams: Streams::default() }, Err(e))
+                (Kid { kind: launch.kind(), process: None, born: 0, ours: true, gone: true, stage: Stage::Failed(Step::Prepare, errno), streams: Streams::default() }, Err(e))
             }
         };
         self.all.insert(key, kid);
@@ -87,9 +88,9 @@ impl Kids {
     }
 
     /// One that another holder started, with what came along of it. `ours`: in this very process.
-    pub fn take_over(&mut self, key: ChildKey, program: Program, runs: bool, ours: bool) -> io::Result<()> {
+    pub fn take_over(&mut self, key: ChildKey, kind: Kind, program: Program, runs: bool, ours: bool) -> io::Result<()> {
         let pid = Pid::from_raw(program.pid).ok_or(io::ErrorKind::InvalidInput)?;
-        self.all.insert(key, Kid { process: Some(pid), born: program.born, ours, gone: !runs, stage: Stage::Ran(program), streams: Streams::default() });
+        self.all.insert(key, Kid { kind, process: Some(pid), born: program.born, ours, gone: !runs, stage: Stage::Ran(program), streams: Streams::default() });
         if !runs {
             return Ok(());
         }
@@ -187,7 +188,7 @@ impl Kids {
         }
     }
 
-    pub fn ended(&mut self) -> Option<(ChildKey, Exit)> {
+    pub fn ended(&mut self) -> Option<ChildKey> {
         while let Some((key, told)) = self.ended.next() {
             let Some(kid) = self.all.get_mut(&key) else { continue };
             kid.hear();
@@ -196,22 +197,22 @@ impl Kids {
                 continue;
             }
             let Some(process) = kid.process else { continue };
-            let exit = if kid.ours {
-                match process::reap(process) {
-                    Ok(None) => continue,
-                    Ok(Some(exit)) => exit,
-                    Err(_) => process::Exit::default(), // it isn't there any more, and nobody can say how that came
-                }
-            } else if told || process::life(process, kid.born) == Life::Ended {
-                self.ended.told(key)
-            } else {
-                continue;
-            };
-            kid.gone = true;
-            self.ended.forget(key, Some(process));
-            return Some((key, Exit { code: exit.code, signal: exit.signal }));
+            // (an error: it isn't there any more)
+            let has_ended = if kid.ours { process::has_ended(process).unwrap_or(true) } else { told || process::life(process, kid.born) == Life::Ended };
+            if has_ended {
+                return Some(key);
+            }
         }
         None
+    }
+    pub fn reap(&mut self, key: ChildKey) -> Exit {
+        let Some(kid) = self.all.get_mut(&key).filter(|kid| !kid.gone) else { return Exit::default() };
+        // (nobody can say how one ended that isn't there any more)
+        let ours = kid.process.filter(|_| kid.ours).map(|process| process::reap(process).ok().flatten().unwrap_or_default());
+        let exit = ours.unwrap_or_else(|| self.ended.told(key));
+        kid.gone = true;
+        self.ended.forget(key, kid.process);
+        Exit { code: exit.code, signal: exit.signal }
     }
 
     /// `false`: there is no such signal.
@@ -222,17 +223,18 @@ impl Kids {
         let Some(kid) = self.all.get(&key).filter(|kid| !kid.gone) else { return true };
         let Some(process) = kid.process else { return true };
         let (signal, group) = (i32::from(signal), whom == Whom::Group);
-        let by_number = || {
-            let sent = if group { process::signal_group(process, signal) } else { process::signal(process, signal) };
-            // one that was just forked leads no group yet, and nobody else is with it
-            if group && sent.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::ESRCH)) { process::signal(process, signal) } else { sent }
-        };
-        // Our own child keeps its number until it is reaped, and that is when its end is told
+        let by_number = || if group { process::signal_group(process, signal) } else { process::signal(process, signal) };
         let _ = if kid.ours {
-            by_number()
+            // It keeps its number until it is reaped, whether it has ended or not. One that was just forked leads no group yet, and
+            // nobody else is with it
+            by_number().or_else(|e| if group && e.raw_os_error() == Some(libc::ESRCH) { process::signal(process, signal) } else { Err(e) })
         } else {
-            let is_still_it = || kid.born != 0 && process::life(process, kid.born) == Life::Runs;
-            self.ended.signal(process, signal, group).unwrap_or_else(|| if is_still_it() { by_number() } else { Ok(()) })
+            // Somebody else reaps it, and its number may be free by now, or another's. Linux names its group all the same. On macOS
+            // there is only the number: if a process has it, nobody is left in this group. One way to a stranger remains: between its
+            // end and now the group emptied, the number was given out anew, to one that led a group of its own, and that one is gone,
+            // too, but not its group
+            let is_its_own = || kid.born != 0 && (process::born(process) == Some(kid.born) || group && !process::is_taken(process));
+            self.ended.signal(key, process, signal, group).unwrap_or_else(|| if is_its_own() { by_number() } else { Ok(()) })
         };
         true
     }
@@ -288,9 +290,12 @@ impl Kids {
         self.ended.forget(key, process);
     }
 
-    /// Those that still run, and whether they are on a terminal.
-    pub fn running(&self) -> Vec<(ChildKey, bool)> {
-        self.all.iter().filter(|(_, kid)| !kid.gone).map(|(key, kid)| (*key, kid.streams.terminal.is_some())).collect()
+    /// Those that still run.
+    pub fn running(&self) -> Vec<(ChildKey, Kind)> {
+        self.all.iter().filter(|(_, kid)| !kid.gone).map(|(key, kid)| (*key, kid.kind)).collect()
+    }
+    pub fn kind(&self, key: ChildKey) -> Option<Kind> {
+        self.all.get(&key).map(|kid| kid.kind)
     }
 }
 
@@ -360,11 +365,13 @@ mod tests {
         let pid = Pid::from_child(&stranger);
         let (mut kids, key) = (Kids::new().unwrap(), ChildKey::new(1).unwrap());
         let born = process::born(pid).unwrap() - 1;
-        kids.take_over(key, Program { pid: stranger.id() as i32, born, file: None }, true, false).unwrap();
+        kids.take_over(key, Kind::Stdio, Program { pid: stranger.id() as i32, born, file: None }, true, false).unwrap();
         kids.signal(key, libc::SIGKILL as u8, Whom::Process);
         kids.signal(key, libc::SIGKILL as u8, Whom::Group);
         assert!(kids.look().unwrap());
-        assert_eq!(kids.ended(), Some((key, Exit::default())), "our child's end, of which nothing is known");
+        assert_eq!(kids.ended(), Some(key), "our child's end, of which nothing is known");
+        kids.signal(key, libc::SIGKILL as u8, Whom::Group);
+        assert_eq!(kids.reap(key), Exit::default());
         assert_eq!((kids.ended(), kids.look().unwrap(), kids.look_after()), (None, false, None));
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(stranger.try_wait().unwrap(), None);

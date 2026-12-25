@@ -1,0 +1,16 @@
+error[E0603]: tuple struct constructor `Sole` is private
+ --> tests/not_allowed/a_frame_by_hand.rs:6:30
+  |
+6 |     cx.tell_holder(terminal::Sole(()), &ToHolder::Spawn { key, launch }, Effect::Acts).unwrap();
+  |                              ^^^^ private tuple struct constructor
+  |
+ ::: src/terminal/mod.rs
+  |
+  | pub struct Sole(());
+  |                 -- a constructor is private if any of the fields is private
+  |
+note: the tuple struct constructor `Sole` is defined here
+ --> src/terminal/mod.rs
+  |
+  | pub struct Sole(());
+  | ^^^^^^^^^^^^^^^

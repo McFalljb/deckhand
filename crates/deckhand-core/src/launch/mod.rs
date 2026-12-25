@@ -1,1 +1,310 @@
-//! The one way a program is started: a launch plan and where it may run.
+//! The one way a program is started: a launch plan, the record of its start, and what became of it.
+//!
+//! **Each start has one record, for as long as its owner wants it.** The drive has the record before the session holder hears of
+//! the start. So whatever happens to the core, to the link or to a tab in between, the holder's next list settles it:
+//!
+//! | The record says | It is on the list | It isn't | It is another holder's list |
+//! |---|---|---|---|
+//! | it was sent | it is so | it never arrived and never will: it didn't run | over, and nobody knows how, or whether it ever ran |
+//! | it was sent, in an earlier epoch of the store | it is so | the same | the same |
+//! | it starts, or runs | it is so | over, and nobody knows how | the same |
+//! | it is over | nothing new | nothing new | nothing new |
+//! | there is none | nobody wants it: the holder lets it go | | |
+//!
+//! So a start is never sent twice, and no program is left without an owner: `to_end` has those that a holder left running.
+
+mod env;
+mod plan;
+#[cfg(test)]
+pub(crate) mod proofs;
+mod to_end;
+mod why;
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use deckhand_holder_wire::{ChildKey, Instance, Moment, launch::Role, message::Fault};
+use deckhand_protocol::{
+    activity::Exit,
+    caller::{Caller, Placement},
+    error::{ErrorCode, Refusal},
+    id::{AgentId, ExecId, RunId, ServiceId, StoreEpoch, TabId},
+    text::Sha256,
+};
+use serde::{Deserialize, Serialize};
+
+pub use env::{Env, For, SOCKET, TOKEN, UsersOwn};
+pub use plan::{LaunchPlan, Look, Looked, Speaker, Speaks, Spec};
+
+use crate::{
+    engine::{
+        Cx, Now,
+        io::ProcessId,
+        tokens::{self, Gets, Good, Token},
+    },
+    model::{self, Domain, Model, rows::state},
+    policy, terminal,
+};
+
+state! {
+    pub struct Launches {
+        /// Every start that somebody wants.
+        starts: Kept<ChildKey, Start> = "starts",
+        /// What ran when nobody wanted it any more, or when its holder was gone: `to_end`.
+        to_end: Kept<ChildKey, ProcessId> = "to_end",
+        /// How it stands with each of those.
+        endings: Live<ChildKey, to_end::Ending>,
+        /// The user's environment: `users_environment`.
+        users: Live<(), Arc<UsersOwn>>,
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    pub owner: Owner,
+    pub how: How,
+    /// The holder that it was sent to.
+    holder: Instance,
+    /// The epoch of the store that it was sent in. In a later one the store may lack what became of it. `None`: an older core
+    /// didn't say.
+    #[serde(default)]
+    epoch: Option<StoreEpoch>,
+    /// Its token, by what names that. An agent's rights aren't here: `policy` is asked for them each time.
+    token: Option<Sha256>,
+}
+/// Whose program it is. Closing that lets go of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Owner {
+    /// A shell or an agent.
+    Tab(TabId),
+    /// One without a terminal.
+    Agent(AgentId),
+    Service(ServiceId),
+    /// An agent or a script of a job's run.
+    Run(RunId),
+    /// What a plugin has run.
+    Exec(ExecId),
+}
+/// How a start stands. It only ever goes on in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum How {
+    /// Nobody knows whether the holder has it.
+    Sent,
+    /// The holder has it, or can have had it.
+    Starts,
+    Runs(ProcessId),
+    /// Without an `Exit` nobody knows how, nor, if its holder went first, whether it ever ran.
+    Over(Option<Exit>),
+}
+
+/// For the owner. After a new link to the holder, `Runs` and `Over` are said once more of each. Then there can be news of several at
+/// once, also of one that its owner lets go of because of the one before.
+#[derive(Debug, Clone)]
+pub enum News {
+    Runs {
+        child: ChildKey,
+        owner: Owner,
+        program: ProcessId,
+    },
+    /// It is certain that it never ran. Nothing is left of it.
+    Failed {
+        child: ChildKey,
+        owner: Owner,
+        why: Refusal,
+    },
+    /// It is over: see `How::Over`. The holder keeps what it printed last until the owner calls `let_go`: when it has written
+    /// down how it ended, in the same unit.
+    Over {
+        child: ChildKey,
+        owner: Owner,
+        exit: Option<Exit>,
+    },
+}
+
+/// Whoever waits to hear how a start went waits so long: the holder needs 10 s at most to be certain.
+pub const WAIT: Duration = Duration::from_secs(15);
+
+/// Says that it is `launch` that speaks to the holder: nobody else can make one.
+pub struct Sole(());
+#[cfg(test)]
+impl Sole {
+    pub(crate) fn of_a_test() -> Self {
+        Self(())
+    }
+}
+
+impl Launches {
+    pub fn get(&self, child: ChildKey) -> Option<&Start> {
+        self.starts.get(&child)
+    }
+}
+
+/// The user's own environment, from now on: what this core was started with, and later what the login shell says.
+pub fn users_environment(cx: &mut Cx<'_>, users: UsersOwn) {
+    cx.model.launch.users.insert((), Arc::new(users));
+}
+fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
+    cx.model.launch.users.get(&()).cloned().ok_or_else(|| why::not_now("Deckhand doesn't know the environment of your shell yet."))
+}
+
+/// Has a program started. Write its key down in the same unit; `News` says what became of it.
+///
+/// Refused, and nothing was begun: also if the holder can't be told now. So nothing ever waits here, with yesterday's rights: a
+/// request passes the refusal on, and whoever wants something by itself is called again in `due`. For the same reason a `hear`
+/// can't start anything, if it is the world that did something: that can't be undone, and the drive may lack the record.
+pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
+    let LaunchPlan { spec, role, placement, speaks } = plan;
+    if let Placement::Sandbox(_) = placement {
+        return Err(Refusal::new(ErrorCode::NoSandbox, "Deckhand can't start anything in a sandbox yet."));
+    }
+    if cx.has_happened() {
+        return Err(why::not_now("Something has just happened. What follows from it is started afterwards."));
+    }
+    let holder = cx.model.terminal.holder().filter(|_| cx.holder_has_room());
+    let holder = holder.ok_or_else(|| why::not_now("The part of Deckhand that holds the programs can't start one just now."))?;
+    let (users, child) = (users(cx)?, cx.new_child());
+    let (mut own, mut token) = (BTreeMap::new(), None);
+    if let Some(Speaks { speaker, tab, session }) = speaks {
+        let caller = speaks_as(cx.model, speaker)?;
+        let secret = tokens::give(cx, Token { caller, gets: Gets::Nothing, tab, session, good: Good::Inside(vec![]) });
+        token = Some(tokens::hash(&secret));
+        own.insert(env::SOCKET, cx.socket());
+        own.insert(env::TOKEN, secret.reveal().to_string());
+    }
+    let too_large = |Fault(_, why)| Refusal::new(ErrorCode::TooLarge, format!("It can't be started like that: {why}."));
+    let begun = spec.launch(&users, own, role, cx.installed()).and_then(|launch| cx.start_child(Sole(()), child, launch).map_err(too_large));
+    if let Err(why) = begun {
+        token.iter().for_each(|token| tokens::take_back(cx, token));
+        return Err(why);
+    }
+    let epoch = Some(cx.model.engine.epoch());
+    cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, epoch, token });
+    Ok(child)
+}
+/// Whoever it was for doesn't want it any more: in the unit in which that goes. If it runs, it is ended, also if no holder is
+/// there that could do it.
+pub fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
+    let Some(start) = forget(cx, child) else { return };
+    let is_there = cx.model.terminal.holder() == Some(start.holder);
+    if is_there {
+        cx.release_child(Sole(()), child);
+    }
+    to_end::add(cx, child, &start, is_there);
+}
+/// For `cx.wait(on::work(launch::look(cx, spec)?), …)`: a worker runs a program that only looks.
+pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
+    spec.launch(&*users(cx)?, BTreeMap::new(), Role::Stdio, String::new()).map(Look)
+}
+
+/// Who it is when it asks for something. An agent that may nothing now is nobody.
+fn speaks_as(model: &Model, speaker: Speaker) -> Result<Caller, Refusal> {
+    match speaker {
+        Speaker::Script => Ok(Caller::Script {}),
+        Speaker::Agent(agent) => {
+            let none = || Refusal::new(ErrorCode::GivenLess, "Whoever starts this agent may not start one there any more.");
+            let rights = policy::rights_of(model, &agent).ok_or_else(none)?;
+            Ok(Caller::Agent { agent, role: rights.role })
+        }
+    }
+}
+/// Its record and its token are gone.
+fn forget(cx: &mut Cx<'_>, child: ChildKey) -> Option<Start> {
+    cx.model.launch.starts.get(&child)?;
+    let start = cx.model.launch.starts.remove(&child)?;
+    start.token.iter().for_each(|token| tokens::take_back(cx, token));
+    Some(start)
+}
+
+impl Domain for Launches {
+    fn start(cx: &mut Cx<'_>) {
+        to_end::start(cx);
+    }
+    fn next(&self, _: Now) -> Option<Moment> {
+        to_end::next(self)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        to_end::due(cx);
+    }
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        use terminal::News as T;
+        let model::News::Terminals(news) = news else { return };
+        match news {
+            T::Attached { holder, children } => settle(cx, *holder, &children.iter().copied().collect()),
+            T::Started { child, fate } => answered(cx, *child, *fate),
+            // (it answers in order. So once it has the child, this is about something else that it was asked for it.)
+            T::Refused { child, code } if cx.model.launch.get(*child).is_some_and(|start| start.how == How::Sent) => failed(cx, *child, why::refused(*code)),
+            T::Exited { child, exit } => over(cx, *child, *exit),
+            T::Refused { .. } | T::HolderGone | T::HolderHasRoom => {}
+        }
+    }
+    fn check(model: &Model) {
+        to_end::check(model);
+        for (child, start) in model.launch.starts.iter() {
+            let program = if let How::Runs(program) = start.how { Some(program) } else { None };
+            let good = start.token.as_ref().and_then(|token| tokens::get(model, token)).map(|token| &token.good);
+            let is_its_own = |good: &Good| matches!(good, Good::Inside(programs) if programs.iter().copied().eq(program));
+            assert!(good.is_none_or(is_its_own), "{child:?} is {:?}, and its token is good {good:?}", start.how);
+        }
+    }
+}
+
+/// The holder's list, whole: it has done by now whatever it will ever do of what it was sent before.
+fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, terminal::Fate>) {
+    let starts: BTreeMap<_, _> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
+    let cant_tell: Vec<_> = cx.model.launch.starts.unread().collect();
+    let epoch = Some(cx.model.engine.epoch());
+    for child in children.keys().filter(|child| !starts.contains_key(child) && !cant_tell.contains(child)) {
+        cx.release_child(Sole(()), *child);
+    }
+    for (child, start) in starts {
+        let is_its = start.holder == holder;
+        match (start.how, children.get(&child).filter(|_| is_its)) {
+            // (that it has ended follows by itself: `Exited`)
+            (How::Over(_), Some(_)) => {}
+            (How::Over(exit), None) => over(cx, child, exit),
+            (How::Runs(program), Some(_)) => cx.tell(News::Runs { child, owner: start.owner, program }),
+            (_, Some(fate)) => answered(cx, child, *fate),
+            (How::Sent, None) if is_its && start.epoch == epoch => failed(cx, child, why::never_arrived()),
+            (_, None) => {
+                to_end::add(cx, child, &start, false);
+                over(cx, child, None);
+            }
+        }
+    }
+}
+fn answered(cx: &mut Cx<'_>, child: ChildKey, fate: terminal::Fate) {
+    use terminal::Fate;
+    let Some(start) = cx.model.launch.get(child) else { return };
+    match (start.how, fate) {
+        (How::Sent, Fate::Starting) => drop(goes_on(cx, child, How::Starts)),
+        (How::Sent | How::Starts, Fate::Ran(program)) => runs(cx, child, program),
+        (How::Sent | How::Starts, Fate::Failed { step, errno }) => {
+            failed(cx, child, why::failed(step, errno));
+            cx.release_child(Sole(()), child);
+        }
+        // (how it stands is said again with everything that it does)
+        (How::Starts | How::Runs(_) | How::Over(_), _) => {}
+    }
+}
+/// (`child` has a record.)
+fn goes_on(cx: &mut Cx<'_>, child: ChildKey, how: How) -> Start {
+    let start = cx.model.launch.starts.change(&child).expect("it was just there");
+    start.how = how;
+    start.clone()
+}
+/// Its token is good from now on, for this program, whatever its agent may just then.
+fn runs(cx: &mut Cx<'_>, child: ChildKey, program: ProcessId) {
+    let Start { owner, token, .. } = goes_on(cx, child, How::Runs(program));
+    token.iter().for_each(|token| tokens::bind(cx, token, program));
+    cx.tell(News::Runs { child, owner, program });
+}
+fn failed(cx: &mut Cx<'_>, child: ChildKey, why: Refusal) {
+    let Some(Start { owner, .. }) = forget(cx, child) else { return };
+    cx.tell(News::Failed { child, owner, why });
+}
+fn over(cx: &mut Cx<'_>, child: ChildKey, exit: Option<Exit>) {
+    if cx.model.launch.get(child).is_none() {
+        return;
+    }
+    let Start { owner, token, .. } = goes_on(cx, child, How::Over(exit));
+    token.iter().for_each(|token| tokens::take_back(cx, token));
+    cx.tell(News::Over { child, owner, exit });
+}

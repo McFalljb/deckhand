@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! > {"do":"begin"}
-//! < {"is":"done","due":600000}
+//! < {"is":"done"}
 //! > {"do":"open","link":1,"peer":{"kind":"browser","device":"dev_1","key":"k"}}
 //! < {"is":"done","due":5000}
 //! > {"do":"say","link":1,"text":"{\"type\":\"hello\",\"protocol\":{\"speaks\":2,\"accepts\":2},\"client\":{\"kind\":\"browser\",\"key\":\"k\"},\"run\":{\"id\":\"00000000000000a1\",\"received\":0}}"}
@@ -30,7 +30,7 @@
 //! < {"is":"done"}
 //! ```
 //!
-//! What is due after ten minutes with nobody there is the core's own end. This one goes on all the same.
+//! A real core that nobody has needed for ten minutes ends. Something needs this one all the time, so that never comes.
 //!
 //! Links, requests, questions, streams, what is kept and what is told after a restart are the engine's own. What a command does
 //! and what the views show is the test's, all of it, but for the commands `confirm.*` and `request.*`, the view `client`, the

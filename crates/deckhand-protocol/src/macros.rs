@@ -201,7 +201,7 @@ macro_rules! union {
             fn from_fields(mut fields: $crate::json::Fields) -> Result<Self, serde_json::Error> {
                 match fields.needed::<String>($tag)?.as_str() {
                     $( $s => $crate::json::Object::from_fields(fields).map(Self::$v), )*
-                    unknown => Err(serde::de::Error::unknown_variant(unknown, Self::KINDS)),
+                    unknown => Err($crate::json::at($tag, &serde::de::Error::unknown_variant(unknown, Self::KINDS))),
                 }
             }
             fn put_fields<M: serde::ser::SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {

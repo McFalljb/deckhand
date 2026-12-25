@@ -285,6 +285,20 @@ fn what_others_put_into_what_is_being_made_stays() {
     all_reached(&reached, ["AtCall", "Taken", LEFT[1]].map(String::from));
 }
 
+/// A user can have the Trash elsewhere, by a link: then what goes there is where that leads. So is what is made for it, also if nothing
+/// goes there in the end.
+#[test]
+fn a_trash_that_is_a_link_is_where_it_leads() {
+    let folder = |at: &str| Other::Folder(at.into());
+    let elsewhere = vec![folder("/w/z"), folder("/home/ada/.local"), folder("/home/ada/.local/share"), Other::Link(TRASH[4].into(), "/w/z".into())];
+    let mut reached = Reached::new();
+    for meanwhile in [vec![], vec![(0, Meanwhile::AtCall(Other::Delete("/w/b".into())))]] {
+        let steps = vec![Does { before: elsewhere.clone(), looks: "/w/b".into(), act: Act::Trash(None), meanwhile }];
+        history(&History { ignores_case: None, systems_trash: None, steps }, &mut reached).unwrap();
+    }
+    all_reached(&reached, ["Trash done", "Trash not"].map(String::from));
+}
+
 /// Something that didn't happen, and an answer that says that it did.
 #[test]
 fn an_answer_that_isnt_so_is_found_out() {

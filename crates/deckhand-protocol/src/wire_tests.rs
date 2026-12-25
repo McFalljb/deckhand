@@ -220,6 +220,7 @@ fn a_command_by_itself_is_read_as_the_core_reads_it() {
     let all = [
         r#"{"type":"tab.close","tab":"tab_1"}"#,
         r#"{"type":"tab.close"}"#,
+        r#"{"type":"tab.close","tab":"x"}"#,
         r#"{"type":"tab.close","tab":"tab_1","x":1}"#,
         r#"{"type":"tab.shut"}"#,
         r#"{"type":"tab.close","tab":"tab_1","tab":"tab_2"}"#,
@@ -461,7 +462,7 @@ fn a_scope_says_everywhere_or_names_something() {
         (json!({ "type": "skill.adopt", "which": { "source": "/x" } }), false),
         (json!({ "type": "skill.adopt", "which": { "all": true } }), false),
         (json!({ "type": "skill.write", "skill": "review", "op": "add" }), false),
-        (json!({ "type": "skill.write", "skill": "review", "op": "update" }), true),
+        (json!({ "type": "skill.write", "skill": "review", "op": "update", "version": 3 }), true),
         (json!({ "type": "proposal.approve", "proposal": "prop_1" }), true),
     ] {
         assert_eq!(taken(command.clone()).is_ok(), without, "{command}");

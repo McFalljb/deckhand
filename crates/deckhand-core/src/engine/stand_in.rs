@@ -367,7 +367,9 @@ impl StandIn {
         it.begins(Shows::default());
         Ok(it)
     }
+    /// Something needs it all the time: a test's page can stay away for an hour, and then there is a core that has forgotten it.
     fn begins(&mut self, shows: Shows) {
+        self.desk.is_needed();
         self.desk.does(|cx| {
             cx.model.probe.set_live(IS_ONE, "");
             shows.show(cx.model);

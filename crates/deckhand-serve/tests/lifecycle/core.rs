@@ -82,11 +82,13 @@ impl Core {
         let log = File::options().create(true).append(true).open(places::run_v2(&rig.run).join("core.log")).unwrap();
         Self(command.stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap())
     }
-    /// Until it has seen what the holder has, and has stored what follows from that.
+    /// Until it has seen what the holder has, and has stored what follows from that, and the holder knows what to start again. (A Mac
+    /// doesn't say who wrote what is read once its writer is gone, so the holder passes that over.)
     fn settled(rig: &Rig) -> Self {
-        let before = attachments(rig);
+        let is_told = || rig.log("holder.log").matches("without a word, this is started").count();
+        let before = (attachments(rig), is_told());
         let core = Self::new(rig);
-        rig.wait_until("the core has the holder's list", || attachments(rig) > before);
+        rig.wait_until("the core has the holder's list", || attachments(rig) > before.0 && is_told() > before.1);
         core
     }
     fn pid(&self) -> Pid {

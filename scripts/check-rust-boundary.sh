@@ -76,7 +76,11 @@ uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 2 window/src/autotest.rs
 1 window/src/surfaces.rs
 ' crates window ':!crates/deckhand-serve/src/import_v1' ':!crates/deckhand-serve/tests/import_v1.rs'
-uses modules '#!?\[[^]]*path *= *"[^"]*"' '' 'crates/*.rs'
+# (One file of tests reads the model of v1 that the protocol's own tests have, since two of it could say different things. It
+# is in no program. Whoever wants another `#[path]` puts the module where Rust looks for it.)
+uses modules '#!?\[[^]]*path *= *"[^"]*"' '
+1 crates/deckhand-core/src/policy/matrix/mod.rs
+' 'crates/*.rs'
 
 for file in $(find crates/*/src -name '*.rs' | grep -vE '^crates/[^/]*/src/((lib|main)\.rs|bin/[^/]*\.rs)$' | sort); do
   module=${file%.rs}; module=${module%/mod}

@@ -157,6 +157,28 @@ test("what an input method marks isn't sent and isn't disturbed, and is where it
   });
 });
 
+test("two things that come from the field before the page is drawn again are each typed once", async () => {
+  await editing("ab", async ({ area, pass, core, other }) => {
+    const has = (value: string, ...events: string[]) => {
+      area().value = value;
+      area().setSelectionRange(value.length, value.length);
+      events.forEach((type) => area().dispatchEvent(new FakeEvent(type, { bubbles: true })));
+    };
+    has("abc", "input");
+    has("abcd", "input");
+    await pass();
+    assert.deepEqual([area().value, await textAt(core)], ["abcd", "abcd"]);
+    // (some browsers say `input` once more when the input method is done)
+    has("abcd", "compositionstart");
+    has("abcd日", "input", "compositionend", "input");
+    other.goes(0);
+    other.types("0");
+    has("abcd日本", "input");
+    await pass();
+    assert.deepEqual([area().value, await textAt(core)], ["0abcd日本", "0abcd日本"]);
+  });
+});
+
 test("a tab that is left while something of it is on its way has it all when it is shown again", async () => {
   await editing("ab", async ({ root, b, draw, area, pass, types, browser, page, core }) => {
     await types("abc");

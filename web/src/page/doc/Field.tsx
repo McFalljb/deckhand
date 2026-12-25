@@ -5,7 +5,7 @@
 // What an input method still marks is in the text area, and in no document yet. Until it is done, nothing is written there.
 
 import { useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
-import type { Ref, TargetedEvent } from "preact";
+import type { Ref } from "preact";
 import { difference, typedIn } from "./difference.ts";
 import type { Document } from "./document.ts";
 import { moved, transform } from "./edits.ts";
@@ -29,8 +29,10 @@ export function Field(props: { file: Document; isReadonly: boolean; wraps: boole
   const { file, isReadonly, wraps, label } = props;
   const text = useStore(file.state, (it) => it.layers!.text), colours = useStore(file.state, (it) => it.colours), selection = useStore(file.state, (it) => it.selection);
   const area = useRef<HTMLTextAreaElement>(null), mirror = useRef<HTMLDivElement>(null), gutter = useRef<HTMLDivElement>(null), sheet = useRef<HTMLDivElement>(null);
-  /** What was in the field before the letters that are marked in it now. */
-  const marked = useRef<string | null>(null);
+  /** What was in the field when it was last read or written. More than one thing can happen in it before the page is drawn again. */
+  const had = useRef("");
+  /** An input method holds letters in the field. */
+  const isMarked = useRef(false);
   const [, draw] = useReducer((n: number) => n + 1, 0);
   const inField = useMemo(() => shown(text), [text]), lines = useMemo(() => inField.split("\n"), [inField]);
 
@@ -84,7 +86,9 @@ export function Field(props: { file: Document; isReadonly: boolean; wraps: boole
   // What others wrote comes into it here, with the caret where that put it.
   useLayoutEffect(() => {
     const { current: field } = area;
-    if (!field || marked.current !== null || field.value === inField) return;
+    if (!field || isMarked.current) return;
+    had.current = inField;
+    if (field.value === inField) return;
     const { scrollTop, selectionDirection } = field;
     field.value = inField;
     field.setSelectionRange(selection.from, selection.to, selectionDirection);
@@ -94,9 +98,9 @@ export function Field(props: { file: Document; isReadonly: boolean; wraps: boole
     const { current: field } = area, { from, to } = file.state.getState().selection;
     // (the tab was somewhere else meanwhile)
     field!.setSelectionRange(from, to);
-    const selects = () => void (marked.current === null && field!.value === shown(file.state.getState().layers?.text ?? "") && file.selects(selectionOf(field!)));
+    const selects = () => void (!isMarked.current && field!.value === shown(file.state.getState().layers?.text ?? "") && file.selects(selectionOf(field!)));
     // (Preact doesn't know the names of these events)
-    const listens = Object.entries({ selectionchange: selects, compositionstart: () => starts.current(), compositionend: (event: Event) => ends.current(event) });
+    const listens = Object.entries({ select: selects, selectionchange: selects, compositionstart: () => starts.current(), compositionend: (event: Event) => ends.current(event) });
     for (const [name, listener] of listens) field!.addEventListener(name, listener);
     return () => {
       for (const [name, listener] of listens) field!.removeEventListener(name, listener);
@@ -104,9 +108,10 @@ export function Field(props: { file: Document; isReadonly: boolean; wraps: boole
     };
   }, [file]);
 
-  /** Takes what the user did in the field since it had `before`. */
-  const reads = (field: HTMLTextAreaElement, before: string, at: number) => {
-    const { from, to } = selectionOf(field), typed = typedIn(before, field.value, to), mine = typed ? [typed] : [];
+  /** Takes what the user did in the field since then. */
+  const reads = (at: number) => {
+    const field = area.current!, before = had.current, { from, to } = selectionOf(field), typed = typedIn(before, field.value, to), mine = typed ? [typed] : [];
+    had.current = field.value;
     // (what others wrote meanwhile isn't in the field)
     const theirs = difference(before, shown(file.state.getState().layers!.text)), over = transform(theirs, mine, false);
     file.types(transform(mine, theirs, true), { from: moved(from, over, false), to: moved(to, over, false) }, at);
@@ -114,17 +119,15 @@ export function Field(props: { file: Document; isReadonly: boolean; wraps: boole
   };
   const starts = useRef(() => {}), ends = useRef((_: Event) => {});
   starts.current = () => {
-    marked.current = area.current!.value;
-    file.isMarking = true;
+    isMarked.current = file.isMarking = true;
   };
   ends.current = (event) => {
-    const { current: before } = marked;
-    marked.current = null;
-    file.isMarking = false;
-    if (before !== null) reads(area.current!, before, event.timeStamp);
+    if (!isMarked.current) return;
+    isMarked.current = file.isMarking = false;
+    reads(event.timeStamp);
   };
-  const input = (event: TargetedEvent<HTMLTextAreaElement>) => {
-    if (marked.current === null) reads(event.currentTarget, inField, event.timeStamp);
+  const input = (event: Event) => {
+    if (!isMarked.current) reads(event.timeStamp);
   };
 
   useImperativeHandle(props.field, () => ({
@@ -167,7 +170,6 @@ export function Field(props: { file: Document; isReadonly: boolean; wraps: boole
           wrap={wraps ? "soft" : "off"}
           style={{ whiteSpace: wraps ? "pre-wrap" : "pre" }}
           onInput={input}
-          onSelect={(event) => void (marked.current === null && file.selects(selectionOf(event.currentTarget)))}
           onScroll={follows}
         />
       </div>

@@ -285,26 +285,38 @@ fn a_folder_with_two_names_is_one_project() {
     let [row] = &rows(&desk)[..] else { panic!() };
     assert_eq!((row.folder.to_string(), row.used, row.created), ("/w/site".into(), Some(Wall::at(9)), Some(Wall::at(4))));
 }
-/// The scan was sent, and somebody adds a project or opens a session before it is over.
+/// The conversations are read and their folders looked at. Before that is over, somebody talks in two more: one that is a project
+/// already, but for nothing that anybody decided, and one that isn't.
 #[test]
 fn a_scan_takes_nothing_away_that_came_meanwhile() {
     let mut desk = Desk::new();
-    files(&desk).folder("/w/late");
-    talked(&mut desk, &[]);
+    ["/w/old", "/w/late"].iter().for_each(|folder| files(&desk).folder(folder));
+    talked(&mut desk, &["/w/old"]);
+    let at = |desk: &Desk, folder: &str| super::project_at(desk.model(), &place(folder));
+    let old = at(&desk, "/w/old").unwrap();
+    let only = |desk: &Desk| *desk.there.0.borrow().jobs.keys().next().unwrap();
+
+    desk.later(Duration::from_secs(1));
     desk.does(|cx| super::seen(cx, vec![], true).unwrap());
-    desk.does(|cx| {
-        let id = cx.new_id();
-        cx.model.workspace.projects.insert(id, super::Project::at(place("/w/late")));
-    });
-    looks(&mut desk);
-    let late = super::project_at(desk.model(), &place("/w/late")).expect("it is newer than what was looked for");
-    // The next one takes it, since nobody decided anything about it.
+    let whole = only(&desk);
+    desk.later(Duration::from_secs(1));
+    desk.does(|cx| super::seen(cx, vec![seen_at("/w/old", 7), seen_at("/w/late", 8)], false).unwrap());
+    let later = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != whole).unwrap();
+    desk.works_in(later, false);
+    desk.works_in(whole, false);
+    let late = at(&desk, "/w/late").expect("it is newer than what was looked for");
+    assert_eq!(at(&desk, "/w/old"), Some(old));
+    assert_eq!([old, late].map(|id| row(&desk, id).used), [7, 8].map(|at| Some(Wall::at(at))));
+
+    // The next one takes them, since nobody decided anything about them. One that is kept has no conversation any more.
     works(&mut desk, 1, "/w/late", Some(late));
+    desk.later(Duration::from_secs(1));
     talked(&mut desk, &[]);
-    assert!(super::project_at(desk.model(), &place("/w/late")).is_some(), "somebody works there");
+    assert_eq!([at(&desk, "/w/old"), at(&desk, "/w/late")], [None, Some(late)], "somebody works there");
+    assert_eq!(row(&desk, late).used, None);
     desk.does(|cx| super::works_in(cx, SessionId::here(1), None));
     talked(&mut desk, &[]);
-    assert_eq!(super::project_at(desk.model(), &place("/w/late")), None);
+    assert_eq!(at(&desk, "/w/late"), None);
 }
 /// Whoever asks for a scan while one runs waits for that one.
 #[test]

@@ -56,7 +56,7 @@ state! {
         /// Told: what the user does with a project.
         used: Live<ProjectId, Used>,
         /// Told: when somebody first and last talked there.
-        talked: Live<ProjectId, (Option<Wall>, Option<Wall>)>,
+        talked: Live<ProjectId, Talked>,
         /// Told: folders that aren't just the user's.
         own: Live<(Held, Place), ()>,
 
@@ -112,6 +112,13 @@ pub struct Seen {
     pub folder: Place,
     pub newest: Option<Wall>,
     pub oldest: Option<Wall>,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Talked {
+    newest: Option<Wall>,
+    oldest: Option<Wall>,
+    /// When the worker was sent that looked at the folders of these conversations.
+    at: Moment,
 }
 /// What a worker found where a folder was named. (Never as if nothing were there, if it couldn't tell.)
 #[derive(Debug, Clone, PartialEq)]

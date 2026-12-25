@@ -20,7 +20,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Looked, News, Seen, Workspace, folders, git, roots::viewer, tidy};
+use super::{Looked, News, Seen, Talked, Workspace, folders, git, roots::viewer, tidy};
 use crate::{
     engine::{Cx, Handle, Outcome, Step, on},
     model::{Model, place::Place},
@@ -98,8 +98,8 @@ pub fn change(cx: &mut Cx<'_>, id: ProjectId, change: impl FnOnce(&mut Project))
     Ok(())
 }
 
-/// What a scan found. `whole`: whatever isn't among it has no conversations, up to this project.
-pub fn found(cx: &mut Cx<'_>, all: &[Seen], whole: Option<ProjectId>) {
+/// What a scan found that began then. `whole`: whatever isn't among it had no conversations. What was told since counts more.
+pub fn found(cx: &mut Cx<'_>, all: &[Seen], began: Moment, whole: bool) {
     let mut there: BTreeSet<ProjectId> = BTreeSet::new();
     let mut by_folder: BTreeMap<Place, ProjectId> = cx.model.workspace.projects.iter().map(|(id, it)| (it.folder.clone(), *id)).collect();
     for seen in all {
@@ -111,14 +111,19 @@ pub fn found(cx: &mut Cx<'_>, all: &[Seen], whole: Option<ProjectId>) {
         let Some(id) = id.or_else(|| is_new.then(|| at(cx, &folder))) else { continue };
         by_folder.insert(folder, id);
         // (one folder can be written in several ways, and have conversations by each)
-        let (newest, oldest) = cx.model.workspace.talked.get(&id).filter(|_| there.contains(&id)).copied().unwrap_or_default();
-        let oldest = [oldest, seen.oldest].into_iter().flatten().min();
-        cx.model.workspace.talked.insert(id, (newest.max(seen.newest), oldest));
+        let talked = &mut cx.model.workspace.talked;
+        if talked.get(&id).is_none_or(|known| known.at <= began) {
+            let other = talked.get(&id).filter(|_| there.contains(&id)).copied();
+            let newest = other.and_then(|it| it.newest).max(seen.newest);
+            let oldest = [other.and_then(|it| it.oldest), seen.oldest].into_iter().flatten().min();
+            talked.insert(id, Talked { newest, oldest, at: began });
+        }
         there.insert(id);
     }
-    if let Some(last) = whole {
+    if whole {
+        cx.model.workspace.talked.remove_each(|id, it| it.at <= began && !there.contains(id));
         let it = &cx.model.workspace;
-        let ids = it.projects.iter().filter(|(id, project)| **id <= last && !there.contains(id) && !is_wanted(cx.model, **id, project));
+        let ids = it.projects.iter().filter(|(id, project)| !there.contains(id) && it.talked.get(id).is_none() && !is_wanted(cx.model, **id, project));
         for id in ids.map(|(id, _)| *id).collect::<Vec<_>>() {
             goes(cx, id);
         }
@@ -272,7 +277,7 @@ pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
         let folder = &row.is.folder;
         let others = names.get(folder.name()).map_or(0, |all| all - usize::from(row.shown && row.is.name.is_none()));
         let above = stands.under.map(|n| all[n].is.folder.clone());
-        let (newest, oldest) = it.talked.get(&row.id).copied().unwrap_or_default();
+        let talked = it.talked.get(&row.id);
         let row = ProjectRow {
             project: row.id,
             name: row.is.name.clone().unwrap_or_else(|| Line::cleaned(&if others > 0 { longer(see, folder) } else { base(folder).into() })),
@@ -287,8 +292,8 @@ pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
             parent: stands.under.map(|n| all[n].id),
             group: stands.group.as_ref().map(|group| Line::cleaned(&group_name(see, above.as_ref(), group))),
             branch: row.looked.and_then(|looked| it.branch(looked)),
-            used: newest,
-            created: oldest.or(row.is.since),
+            used: talked.and_then(|it| it.newest),
+            created: talked.and_then(|it| it.oldest).or(row.is.since),
             dock: row.is.dock.clone(),
             linked: None,
             elsewhere: None,

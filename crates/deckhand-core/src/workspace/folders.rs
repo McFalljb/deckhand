@@ -10,7 +10,6 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::desk::{Done, ProjectRescan, WorkspaceForget},
     error::{ErrorCode, Refusal},
-    id::ProjectId,
     number::Count,
     text::Line,
     view::RecentFolder,
@@ -187,8 +186,7 @@ pub fn glance(cx: &mut Cx<'_>) {
 pub fn seen(cx: &mut Cx<'_>, found: Vec<Seen>, whole: bool) -> Result<(), Refusal> {
     let folders: BTreeSet<Place> = found.iter().map(|it| it.folder.clone()).chain(known(&cx.model.workspace)).collect();
     let work = Looks { folders: folders.into_iter().collect() };
-    let last = cx.model.workspace.projects.iter().last().map(|(id, _)| *id);
-    let step = Scanned { found, whole, began: cx.now().mono, last };
+    let step = Scanned { found, whole, began: cx.now().mono };
     cx.begin(on::work(work), step)
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -196,8 +194,6 @@ struct Scanned {
     found: Vec<Seen>,
     whole: bool,
     began: Moment,
-    /// The newest project then. What came while the worker looked isn't among what was found.
-    last: Option<ProjectId>,
 }
 impl Step for Scanned {
     type Came = Found;
@@ -209,7 +205,7 @@ impl Step for Scanned {
         if let Ok(came) = came {
             let is_all = came.looks.len() >= self.found.len();
             note(cx, came, self.began);
-            projects::found(cx, &self.found, self.last.filter(|_| self.whole && is_all));
+            projects::found(cx, &self.found, self.began, self.whole && is_all);
         }
         cx.end(&(), |_: &Rescans| true);
         Ok(Done {}.into())

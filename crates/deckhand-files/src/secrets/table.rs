@@ -21,14 +21,15 @@ pub(super) struct Rule {
 
 /// The names of secrets. Something may stand before one, and a number after it.
 const NAME: &str = "(?:passw(?:or)?d|passphrase|(?:db|smtp)_pass|mysql_pwd|secret|token|(?:api|access|private|secret|stripe)[_-]?key|credentials?|auth(?:orization)?)[_-]?[0-9]*";
-/// Who signs in at an address may be called `token`, and that is no name of a value.
-const ADDRESS: &str = r"(://[^\s@/:]*:[^\s/]{0,128}@)";
+/// Who signs in at an address may be called `token`, and that is no name of a value. It holds no sign after which something else
+/// may begin: what stands in here is passed over.
+const ADDRESS: &str = r#"(://[^\s/:?#"'`<>\\,;&]*:[^\s/?#"'`<>\\,;&]{0,128}@)"#;
 /// The `:` after a name. Two of them are code: `Secret::new`.
 const COLON: &str = r#"\\*["']?[ \t]*(?:(::)|:\s*)"#;
 /// Between a flag and its value: `=`, the next item of a list, a space or the end of a line.
 const NEXT: &str = r#"(?:[ \t]*=[ \t]*|\\*["'],\s*|(?:\s|\\\r?\n)+)"#;
 /// Where a command stands: at the beginning, after a sign, a prompt or a space. A path before it is a program's, and no folder's.
-const START: &str = r#"(?im)(?:(?:^|[|;&(`$%#>"'\[]|\\[nrt]|\bsudo)[ \t]*(?:[^\s"'`|;&()]*/)?|[\s=:](?:[^\s"'`|;&()]*bin/)?)"#;
+const START: &str = r#"(?im)(?:(?:^|[|;&(`$%#>"'\[]|\\[nrt]|\bsudo)[ \t]*(?:[^\s"'`|;&()\]]*/)?|[\s=:](?:[^\s"'`|;&()]*bin/)?)"#;
 /// The rest of a command, up to the next one.
 const COMMAND: &str = r#"(?:\.exe)?\\*["']?(?:[ \t,]|\\\r?\n)(?:[^\n;|&"'\\]|\\\r?\n|\\[^\n]|"[^"\n]*"|'[^'\n]*'|["'\\])*"#;
 
@@ -41,7 +42,7 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let shape = |shape: &str| Rule { read: None, ..certain(&format!(r"(?:\b|_|\\[nrt])({shape})"), word) };
     vec![
         // ---- by what stands before it
-        certain(&format!("(?i)authorization{COLON}"), fields),
+        certain(&format!("(?i)(?:{ADDRESS}|authorization{COLON})"), fields),
         // (this says more than that something is a password)
         Rule { kind: Kind::Jwt, ..shape(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)+|eyJ[A-Za-z0-9_-]{20,}\.") },
         certain(&format!(r"(?i)(?:{ADDRESS}|\bx-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*){COLON})"), word),
@@ -86,10 +87,10 @@ pub(super) fn regex(pattern: &str) -> Regex {
 // ---- what is no secret where one could stand
 
 /// The name of a variable, what a command prints, a place to fill in, yes and no, the mark of a key that isn't there, dots and
-/// other signs.
+/// their like, and any other sign alone.
 pub(super) static NONE: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"^(?:(?:(?:\$[A-Z_]+|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}):?)+|\$\((?:(?:[^()]|\([^()]*\))*\))?|<[^<>]*>|\[[A-Z _-]+\]|\{[\w.:?!]*\}|(?i:true|false|yes|no|on|off|none|null|nil|bearer|basic)|-----(?:BEGIN|END)|(?:[-*.=<>|{(\[\\\s]|•|…)*)$",
+        r"^(?:(?:(?:\$[A-Z_]+|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}):?)+|\$\((?:(?:[^()]|\([^()]*\))*\))?|<[^<>]*>|\[[A-Z _-]+\]|\{[\w.:?!]*\}|(?i:true|false|yes|no|on|off|none|null|nil|bearer|basic)|-----(?:BEGIN|END)|(?:[-*.=<>|{(\[\\\s]|•|…)*|[!-/:-@\[-`{-~])$",
     )
 });
 /// `me:hunter2`, but no ports and no address.

@@ -41,8 +41,8 @@ pub struct Found {
     pub kind: Kind,
 }
 
-/// The text as a terminal shows it, with a word in the place of each secret. Such a word is no secret, so whoever does it again
-/// changes nothing.
+/// The text as a terminal shows it, with a word in the place of each secret. Such a word is no secret, so doing it again changes
+/// nothing. (In what no program writes it may hide more. The test `hidden_twice_is_hidden_once` says where.)
 pub fn hidden(text: &str) -> Cow<'_, str> {
     let text = plain(text);
     let found = found(&text);
@@ -110,8 +110,9 @@ impl Rule {
             let seen = self.read.and_then(|_| seen(text, &value));
             let is_long = it.len() - seen.unwrap_or(0) > LONGEST_NAME;
             let is_one = !it.trim().is_empty() && (is_long || seen.is_none() && !NONE.is_match(it.as_bytes()) && (self.is_one)(&text[before.start()..value.start], it));
-            // (what isn't one may be the name of the next)
-            from = if is_one { value.end } else { value.start.max(from + 1) };
+            // (what isn't one may be the name of the next, with the space before it. An empty one says where to look on)
+            let on = if value.is_empty() { value.start } else { at - 1 };
+            from = if is_one { value.end } else { on.max(from + 1) };
             if is_one {
                 all.push(Found { at: value, kind: self.kind });
             }

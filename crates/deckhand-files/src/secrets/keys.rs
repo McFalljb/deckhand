@@ -1,6 +1,6 @@
 //! Private keys: they go over many lines, and a cut takes one of the marks around them.
 
-use super::{Found, Kind, table::regex};
+use super::{Found, Kind, read::seen, table::regex};
 use regex::bytes::{Match, Regex};
 use std::sync::LazyLock;
 
@@ -59,7 +59,8 @@ pub(super) fn keys(text: &str) -> Vec<Found> {
 /// each: the same as before the mark, or as before the first long one.
 fn of_a_key<'a>(head: &str, lines: impl Iterator<Item = &'a str> + Clone) -> usize {
     let long = lines.clone().take(3).find_map(|line| LONG_LINE.find(line.as_bytes()).map(|it| &line[..it.start()]));
-    let heads = ["", head, long.unwrap_or_default()];
+    // (but not what stands for a secret there)
+    let heads = ["", head, long.unwrap_or_default()].map(|head| if seen(head, &(0..head.len())).is_none() { head } else { "" });
     let (mut seen, mut sure) = (0, 0);
     for line in lines {
         seen += line.len();

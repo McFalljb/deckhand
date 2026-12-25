@@ -50,8 +50,9 @@ impl Quotes {
         }
         while self.at < at {
             let c = bytes[self.at];
-            // (after a letter it is an apostrophe, and after what stands for a secret)
-            let opens = c == b'"' || c == b'\'' && !(self.at > 0 && (bytes[self.at - 1].is_ascii_alphanumeric() || bytes[self.at - 1] == b']'));
+            // (after a letter it is an apostrophe, and so it is after a token and what stands for one)
+            let is_letter = |c: &u8| c.is_ascii_alphanumeric() || b"_-]".contains(c);
+            let opens = c == b'"' || c == b'\'' && !bytes[..self.at].last().is_some_and(is_letter);
             match self.open {
                 _ if c == b'\\' => self.at += 1,
                 Some(open) if c == bytes[open] => self.open = None,
@@ -141,7 +142,7 @@ fn sign(bytes: &[u8], brackets: &mut usize) -> Option<usize> {
             [b'\n', line @ ..] | [b'\r', b'\n', line @ ..] if ends(line) => None, // (a command goes on, and not its word)
             [b'\r', b'\n', ..] => Some(3),
             // the end of a line in a text in quotes
-            [b'n' | b'r' | b't', line @ ..] if ends(line) || NAMED.find(line).is_some_and(|it| !it.as_bytes().ends_with(b":")) => None,
+            [b'n' | b'r' | b't', line @ ..] if ends(line) || NAMED.find(line).is_some_and(|it| it.as_bytes().contains(&b'=')) => None,
             [] => Some(1),
             _ => Some(2),
         },
@@ -183,7 +184,7 @@ pub(super) fn in_quotes(text: &str, at: usize, _: Option<usize>) -> Range<usize>
 
 /// Fields as a header has them, `a=b; c="d"`, up to the first without a name, or one word.
 pub(super) fn fields(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
-    static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(r#"^[;,][ \t]*[^\s=:;,"'`]+="#));
+    static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(&format!(r#"^[;,][ \t]*(?:[^\s=:;,"'`]|{})+="#, *MARKERS)));
     let mut all = word(text, at, open);
     while let Some(name) = FIELD.find(&text.as_bytes()[all.end..]) {
         all.end = word(text, all.end + name.end(), open).end;
@@ -227,6 +228,6 @@ pub(super) fn address(text: &str, at: usize, _: Option<usize>) -> Range<usize> {
     }
     let end = first + text[first..next(first, b"/?#")].rfind('@').unwrap_or_default();
     let (name, password) = text[at..end].split_once(':').unwrap_or((&text[at..end], ""));
-    let is_token = matches!(password, "" | "x-oauth-basic") || name.len() >= 16 && is_mixed(name) && name.bytes().any(|c| c.is_ascii_digit());
+    let is_token = matches!(password, "" | "x-oauth-basic") || name.len() >= 16 && !name.contains('[') && is_mixed(name) && name.bytes().any(|c| c.is_ascii_digit());
     if is_token { at..end } else { end - password.len()..end }
 }

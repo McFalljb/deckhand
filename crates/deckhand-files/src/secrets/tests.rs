@@ -171,6 +171,7 @@ const NONE: &[&str] = &[
     "max_tokens=4096, tokens: 123456789012",
     // the name of a value, and no value
     "curl -H \"Authorization: Bearer $TOKEN\" -u \"$USER:$PASSWORD\" --token ${TOKEN} --password <password> --secret --other",
+    "password: ? token=, --token % x, PASSWORD=$ Authorization: :",
     "API_TOKEN=$(cat token.txt) TOKEN=\"$(pass show it)\" PASSWORD=$(f $(g) x) secret=$(\n  cat x)",
     "mysql -p --host=db.local, --token --name=x",
     "docker run --user 1000:1000 -u 1000:1000 alpine",
@@ -271,7 +272,9 @@ fn where_v1s_lists_differ_the_one_that_hides_more_counts() {
         ("wget --user=", "me", " https://a.example"),
         ("http --user ", "me:hunter", " a.example"),
         ("mysqldump -uroot -p", "hunter", " db > x.sql"),
-        // the first of two, too
+        // the first of two, too, and the second
+        ("http -utoken -u", "me:hunter2", " a.example"),
+        ("pip install --user -u", "me:hunter2", " x"),
         ("mysql -p", "hunter", " db # ssh -p"),
         // what looks like a flag, where none can be
         ("--token=", "-a1", ""),
@@ -405,11 +408,29 @@ fn what_was_hidden_stays_as_it_is() {
     }
 }
 
+/// What the random texts have found: once it read differently beside the word than beside the secret.
+#[test]
+fn beside_its_word_all_reads_as_beside_the_secret() {
+    let texts = [
+        format!("{JWT}-'abc PASSWORD=.'\\"),
+        format!("{GITHUB}://mysql -pabc"),
+        format!("Cookie: a\\n{PLAIN}PASSWORD=:b"),
+        format!("{BEGIN}{JWT}\n{JWT} {LONG}"),
+        "://abc@Authorization:hunter2@b.example".to_owned(),
+        format!("Authorization:0,{JWT}PASSWORD=hunter2"),
+    ];
+    for text in texts {
+        let once = hidden(&text).into_owned();
+        assert_eq!(hidden(&once), once, "{:?}", named(&text));
+    }
+}
+
 /// Somebody else may have hidden a part of a text before.
 #[test]
 fn beside_what_was_hidden_a_secret_is_one_too() {
     finds(PLAIN, GITHUB, " x", Plain);
     finds(&format!("TOKEN={PLAIN} --password "), "hunter2", " x", Plain);
+    finds(&format!("https://{PLAIN}abcdefghijklmnop1:"), "hunter2", "@b.example", Plain);
     // so much is no word beside it
     finds("TOKEN=", &format!("{}{PLAIN}", LONG.repeat(4)), " x", Plain);
 }
@@ -627,7 +648,7 @@ proptest! {
     }
 
     #[test]
-    fn whatever_is_found_is_a_piece_of_the_text(text in anything()) {
+    fn whatever_is_found_is_a_piece_of_the_text(text in anything(&WORDS)) {
         let all = found(&text);
         prop_assert!(all.iter().all(|it| !it.at.is_empty() && text.get(it.at.clone()).is_some()));
         prop_assert!(all.windows(2).all(|two| two[0].at.end <= two[1].at.start));
@@ -637,9 +658,9 @@ proptest! {
 
     /// A word for a secret is none, and nothing that wasn't one looks like one beside it.
     #[test]
-    fn hidden_twice_is_hidden_once(text in anything()) {
-        // (if a quote, a line's end, a sign of the shell or half a key's mark is gone with a secret, the rest may read differently.
-        // Then more is hidden, and never less)
+    fn hidden_twice_is_hidden_once(text in anything(&[])) {
+        // The limit: if somebody else's words stand in it, or a quote, a line's end, a sign of the shell or half a key's mark is
+        // gone with a secret, the rest may read differently. Then a second time hides more, and never less.
         let text = plain(&text);
         let is_gone = found(&text).into_iter().any(|it| text[it.at.clone()].contains(['"', '\'', '`', '\\', '\n', '|', '&', ';', '<', '>', '(']) || text[it.at].contains("---"));
         let once = hidden(&text).into_owned();
@@ -682,7 +703,7 @@ proptest! {
 
     /// Any text at all: the end of it says what the whole of it does.
     #[test]
-    fn the_last_lines_are_those_of_the_whole_text(text in anything(), lines in 0..6_usize, bytes in 0..120_usize) {
+    fn the_last_lines_are_those_of_the_whole_text(text in anything(&WORDS), lines in 0..6_usize, bytes in 0..120_usize) {
         let out = last_lines(&text, There, lines, bytes);
         prop_assert!(out.len() <= bytes);
         prop_assert_eq!(out, slow(&hidden(&text), lines, bytes), "{:?}", text);
@@ -733,14 +754,14 @@ fn named(text: &str) -> String {
 }
 
 /// Pieces of secrets and of what tells them, in any order.
-fn anything() -> impl Strategy<Value = String> {
+fn anything(more: &[&'static str]) -> impl Strategy<Value = String> {
     #[rustfmt::skip]
     let pieces = [
         " ", " ", "\n", "\n", "\t", "\r", "\"", "'", "`", "\\", "\\\n", "\\n", "=", ":", ": ", "@", "/", "?", "&", ",", ";", ".", "-", "--", "(", "<", "$", "0", "7", "é", "雪", "abc", "hunter2",
         "password", "PASSWORD=", "token", "--token", "secret", "Authorization:", "Bearer", "Basic ", "Cookie: ", "X-Api-Key: ", "://", "mysql", " -p", "curl", " -u", "--user", "redis-cli", " -a ",
-        PLAIN, WORDS[1], WORDS[2], JWT, GITHUB, "{", "}", ")", "|", ">", "password: |\n  ", "eyJ", "ghp_", "abcdefgh12345678", "sk-", "sk_live_", "AKIA", BEGIN, END, LONG, "\x1b", "\x1b[31m", "\x1b]", "\u{9b}", "\x07",
+        JWT, GITHUB, "{", "}", ")", "|", ">", "password: |\n  ", "eyJ", "ghp_", "abcdefgh12345678", "sk-", "sk_live_", "AKIA", BEGIN, END, LONG, "\x1b", "\x1b[31m", "\x1b]", "\u{9b}", "\x07",
     ];
-    prop::collection::vec(select(pieces.to_vec()), 0..24).prop_map(|all| all.concat())
+    prop::collection::vec(select([&pieces, more].concat()), 0..24).prop_map(|all| all.concat())
 }
 
 // ---- ordinary texts
@@ -933,6 +954,9 @@ fn an_address_is_read_to_its_last_at() {
     finds("postgres://app:", concat!("ab", "'cd"), "@db", Plain);
     // one right after another
     finds("x://a://me:", "hunter2", "@b.example", Plain);
+    // no address goes on over quotes or a query, so what stands between one and a later @ is looked at
+    finds(r#"{"url":"http://a.example:80","X-Auth-Key":""#, "abc", r#"","mail":"me@b.example"}"#, Plain);
+    finds("http://a.example:80?authorization:", "hunter2", " me@b.example", Plain);
     // (its name is none of a value: where it leads to stays)
     finds("git clone https://x-access-token:", concat!("abc123", "def456"), "@code.example/a/b.git x", Plain);
     let user = concat!("opaque", "Example7");

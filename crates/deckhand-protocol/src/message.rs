@@ -138,10 +138,17 @@ args! {
     pub struct EventsUnsubscribe {}
 
     /// The size of every pane on this client's screen, when it attaches and whenever one changes: by the
-    /// layout, the font or the screen's scale. All of them each time. It is a hint, never a permission.
-    pub struct Panes { panes: Vec<PaneSize> }
+    /// layout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they
+    /// share, on a client that lays panes out.
+    pub struct Panes { panes: Vec<PaneSize> ; room: PaneRoom }
     #[derive(Copy, Eq)]
     pub struct PaneSize { pane: PaneId, grid: Grid }
+    /// The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in
+    /// pixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.
+    /// `cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its
+    /// terminal, like its tabs.
+    #[derive(Copy)]
+    pub struct PaneRoom { width: u32, height: u32, cell_w: f64, cell_h: f64, around_w: f64, around_h: f64 }
     /// What only this client knows of itself, whenever it changes. A hint, too.
     pub struct Facts { focused: bool, hidden: bool ; usage_visible: bool, light: bool, scale: f64, fps: u32 }
 

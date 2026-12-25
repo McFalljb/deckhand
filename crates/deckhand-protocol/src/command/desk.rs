@@ -190,7 +190,8 @@ args! {
 one_of! {
     /// What the new pane begins with.
     pub enum PaneContent {
-        /// A tab that is there. Not the only one of its pane.
+        /// A tab that is there. If it is the only one of its pane, that pane goes, and the new one has its room, too. But a pane's
+        /// only tab can't split that very pane.
         Move(TabId) = "move",
         Shell(NewShell) = "shell",
     }

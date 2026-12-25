@@ -86,9 +86,13 @@ limits! {
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
+    /// Entries of the bell.
+    NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
     UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
 
+    /// Between two notices of the same plugin or the same agent, and between any two of scripts.
+    NOTICE_POSTS_EVERY: Duration = Duration::from_secs(5), Wait Refuse;
     /// From the first byte of a link to its hello.
     HELLO_WAIT: Duration = Duration::from_secs(5), Wait DropLink;
     /// For an answer of a client that the core asked. What takes a time of its own has that, and this beside it.

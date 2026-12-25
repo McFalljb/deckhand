@@ -127,6 +127,10 @@ impl Domain for Probe {
                 cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
             }
             AnyNews::Launches(news) => launched(cx, news),
+            AnyNews::Activity(activity::News::Rang { notice, again, .. }) if cx.model.probe.row("listens").is_some() => {
+                let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
+            }
             _ => {}
         }
     }

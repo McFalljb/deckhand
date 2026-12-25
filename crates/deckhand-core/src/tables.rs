@@ -187,7 +187,7 @@ commands! {
     ledger: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList
         GrantPause GrantResume GrantRevoke GrantNarrow;
     docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
-    activity: NoticeList NoticeMarkRead NoticeClear NoticePost AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
+    activity: NoticeClear AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
     usage: UsageRefresh UsageSetSources;
     memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
         MemoryLinkProjects ConversationSearch;
@@ -223,7 +223,7 @@ commands! {
     updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
     machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
         SessionMarkAllRead ConversationResumeCopy;
-    toolset: StateGet Help AtlasOverview;
+    toolset: StateGet Help NoticeList NoticeMarkRead NoticePost AtlasOverview;
 }
 
 /// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at

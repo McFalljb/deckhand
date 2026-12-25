@@ -11,7 +11,7 @@ use deckhand_protocol::{
     catalogue::{given::Named, help},
     command::{
         Command, CommandArgs, CommandName,
-        desk::{Help, HelpReply, PolicySet, StateGet, StateGetReply, StateSelect},
+        desk::{Help, HelpReply, NoticeKind, NoticeList, NoticeMarkRead, PolicySet, StateGet, StateGetReply, StateSelect},
     },
     error::ErrorCode,
     hello::{Client as Kind, PluginHello},
@@ -23,12 +23,13 @@ use deckhand_protocol::{
     text::{Line, Sha256},
     version::OrNew,
     view::{ViewName, Views},
-    which,
+    which::{self, NoticesOf, OrAll},
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use crate::{
+    activity::{self, Notice},
     engine::{
         Handle,
         command::Answer,
@@ -37,6 +38,7 @@ use crate::{
         tokens::{self, Gets, Good, Token},
     },
     policy::{self, Origin, StartedBy},
+    views::See,
 };
 
 /// What the views have from now on, in place of what the domains make.
@@ -359,6 +361,101 @@ fn a_row_that_is_too_long_for_any_answer_ends_early() {
     assert_eq!((tasks.len(), tasks[1].title.as_str(), row.last_message.as_ref().map(Line::as_str)), (2, "runs", Some("Done.")));
     let row = asks(&mut desk, &mut window, json!({ "kind": "agent", "agent": "agt_2" })).agents.remove(0);
     assert!((20..900).contains(&row.tasks.unwrap().len()));
+}
+
+// ---- the bell
+
+/// Of everything that isn't theirs, `notice.list` tells a program no more than `state.get`, and counts nothing else as unread.
+#[test]
+fn an_agent_is_told_what_rang_where_it_reaches() {
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
+    let of = |session: u64| Notice { session: Some(SessionId::here(session)), ..Notice::new(NoticeKind::Finished, &session.to_string()) };
+    desk.does(|cx| {
+        (1..6).for_each(|n| activity::ring(cx, of(n)));
+        activity::ring(cx, Notice { project: Some(ProjectId::here(2)), ..Notice::new(NoticeKind::Error, "prj_2") });
+        activity::ring(cx, Notice::new(NoticeKind::Error, "nowhere"));
+    });
+    for (reach, wanted) in
+        [(Reach::OwnSession, &["1"][..]), (Reach::SameProject, &["2", "1"]), (Reach::LinkedProjects, &["prj_2", "3", "2", "1"]), (Reach::AllLocal, &["nowhere", "prj_2", "5", "4", "3", "2", "1"])]
+    {
+        let mut agent = agent_in(&mut desk, 1, reach);
+        desk.asks(&mut agent, NoticeList { limit: None, after: None });
+        let (reply, _) = answer::<NoticeList>(&mut desk, &mut agent);
+        assert_eq!(reply.notices.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), wanted, "{reach:?}");
+        assert_eq!(reply.unread, (wanted.len() as u32).into(), "{reach:?}");
+    }
+}
+
+/// `agt_1` goes on with a conversation that was in another session, and that rang there.
+#[test]
+fn a_session_that_is_read_is_read_with_what_its_conversation_said_elsewhere() {
+    let mut desk = Desk::new();
+    let mut all = three_projects();
+    all["agents"]["agt_1"]["conversation"] = "conv_one".into();
+    shows(&mut desk, &all);
+    let mut window = desk.window();
+    let of =
+        |conversation: &str, session: u64| Notice { conversation: Some(conversation.parse().unwrap()), session: Some(SessionId::here(session)), ..Notice::new(NoticeKind::Finished, conversation) };
+    desk.does(|cx| [of("conv_one", 8), of("conv_two", 9), of("conv_two", 1)].into_iter().for_each(|it| activity::ring(cx, it)));
+    desk.asks(&mut window, NoticeMarkRead { which: OrAll::This(NoticesOf::Session(SessionId::here(1))) });
+    desk.hears(&mut window);
+    desk.asks(&mut window, NoticeList { limit: None, after: None });
+    assert_eq!(answer::<NoticeList>(&mut desk, &mut window).0.notices.iter().map(|row| row.read).collect::<Vec<_>>(), [true, false, true]);
+}
+
+/// Something rings, with so much text, and maybe in a session that rang a moment ago; or some of it is read.
+#[derive(Debug, Clone)]
+enum Bell {
+    Rings(usize, u64),
+    IsRead(u64),
+}
+fn bells() -> impl Strategy<Value = Bell> {
+    prop_oneof![4 => (prop_oneof![0..30_usize, 150..260_usize], 0..60_u64).prop_map(|(text, session)| Bell::Rings(text, session)), 1 => (1..80_u64).prop_map(Bell::IsRead)]
+}
+fn does(desk: &mut Desk, bell: &Bell) {
+    desk.does(|cx| match bell {
+        Bell::Rings(text, session) => {
+            let notice = Notice::new(NoticeKind::Finished, &"\"".repeat(*text));
+            // (what is of no session takes nobody's place)
+            activity::ring(cx, Notice { summary: Some(notice.title.clone()), session: Some(*session).filter(|it| *it < 20).map(|it| SessionId::here(it + 1)), ..notice });
+        }
+        Bell::IsRead(one) => _ = activity::mark_read(cx, |id, _| id.local.get() == *one),
+    });
+}
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    /// Newest first, so what comes meanwhile isn't told, and what stays is told exactly once.
+    #[test]
+    fn whoever_follows_the_cursors_is_told_every_notice_that_stayed(first in proptest::collection::vec(bells(), 0..60), then in proptest::collection::vec(bells(), 0..40), limit in proptest::option::of(0..30_u32)) {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        first.iter().for_each(|bell| does(&mut desk, bell));
+        let there = |desk: &mut Desk| -> Vec<_> {
+            let mut all = None;
+            desk.does(|cx| all = Some(activity::bell(&See { who: &Caller::UserHere {}, ..cx.see() }).rows));
+            all.unwrap().into_iter().map(|row| row.notice).collect()
+        };
+        let at_first = there(&mut desk);
+        let (mut all, mut after, mut then) = (vec![], None, then.iter());
+        loop {
+            desk.asks(&mut window, NoticeList { limit, after });
+            let (reply, bytes) = answer::<NoticeList>(&mut desk, &mut window);
+            prop_assert!(bytes <= 8 << 10, "{bytes} bytes");
+            prop_assert!(reply.notices.len() <= limit.filter(|it| *it > 0).unwrap_or(20) as usize);
+            prop_assert!(!reply.notices.is_empty() || reply.after.is_none());
+            all.extend(reply.notices.iter().map(|row| row.notice));
+            after = reply.after;
+            if after.is_none() {
+                break;
+            }
+            then.by_ref().take(4).for_each(|bell| does(&mut desk, bell));
+        }
+        prop_assert!(all.windows(2).all(|two| two[0] > two[1]), "{all:?}");
+        let last = there(&mut desk);
+        prop_assert!(all.iter().all(|it| at_first.contains(it)));
+        prop_assert!(at_first.iter().filter(|it| last.contains(it)).all(|it| all.contains(it)), "{all:?} of {at_first:?}");
+    }
 }
 
 // ---- help

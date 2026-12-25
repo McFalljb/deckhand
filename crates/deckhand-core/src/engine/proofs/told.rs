@@ -42,11 +42,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     assert!(said.len() == 2 && said.iter().all(|it| format!("{it:?}").contains("c.md is locked")), "{said:?}");
     desk.watch(&mut browser, &[ViewName::Notifications]);
     desk.says(&browser, &ClientMessage::EventsSubscribe(listens()));
-    let posted = NoticePosted { kind: NoticeKind::Finished, title: Line::new("/tmp/d.md is done").unwrap(), summary: None, session: None, tab: None };
-    desk.does(|cx| {
-        crate::activity::post(cx, NoticeKind::Finished, "/tmp/d.md is done", None);
-        cx.happened(Happened::NoticePosted(posted));
-    });
+    desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, "/tmp/d.md is done", None));
     let [CoreMessage::Event(ref event)] = desk.hears(&mut browser)[..] else { panic!() };
     let Happened::NoticePosted(it) = &event.what else { panic!() };
     let bell = &browser.views.views().notifications.as_ref().unwrap().rows[0];

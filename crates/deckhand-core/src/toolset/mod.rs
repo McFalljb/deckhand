@@ -1,6 +1,7 @@
 //! The commands and native tools of each caller, with their budgets and pages.
 
 mod help;
+mod notices;
 mod pages;
 #[cfg(test)]
 mod proofs;

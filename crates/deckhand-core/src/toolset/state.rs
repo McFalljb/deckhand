@@ -84,7 +84,7 @@ fn go_on(after: &Line, select: Option<&StateSelect>) -> Result<At, Refusal> {
 
 /// Whoever asks, and how far everything is from them.
 pub(super) struct Near<'a> {
-    see: See<'a>,
+    pub see: See<'a>,
     /// Where they are themselves.
     own: Option<SessionId>,
     projects: Table<ProjectId, ProjectRow>,
@@ -126,14 +126,14 @@ impl<'a> Near<'a> {
         decide(self.see.who.asker(&Given(self.see.model)), CommandName::StateGet, &target(at)) == Verdict::Allow
     }
 }
-fn target(at: Reach) -> Target {
+pub(super) fn target(at: Reach) -> Target {
     Target::new(at, Is::Thing { started: false, taken_over: false })
 }
-fn none(what: impl fmt::Display) -> Refusal {
+pub(super) fn none(what: impl fmt::Display) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no {what}."))
 }
 /// These views, as far as they are for such a caller at all.
-fn build(see: &See<'_>, which: &[ViewName]) -> Views {
+pub(super) fn build(see: &See<'_>, which: &[ViewName]) -> Views {
     let mut all = Views::default();
     which.iter().filter(|view| views::is_for(see.who, **view)).for_each(|view| tables::build(*view, see, &mut all));
     all

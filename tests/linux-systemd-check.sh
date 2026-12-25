@@ -6,14 +6,12 @@
 #
 # Part 2, --real (GitHub's machine only: it uses the real home, and sudo to have this user's programs go on without a login,
 # which Deckhand itself never does): `install` writes the unit, `launch` starts the holder in a scope of its own and the core as
-# the unit. The unit restarts, comes back after a crash, also when no holder helps, and stops, and the holder goes on through all
-# of it. A core that finds another one, or was started wrongly, isn't started again. A service of the first version with the same
-# folders is there from the beginning, and stays as it is.
+# the unit. The unit restarts, comes back after a crash, also when no holder helps, and also when it is launched while the last core
+# is still at its end; it stops, and the holder goes on through all of it. A core that finds another one, or was started wrongly,
+# isn't started again. A service of the first version with the same folders is there from the beginning, and stays as it is.
 #
 # Usage: tests/linux-systemd-check.sh [--real] [CORE]
 #   CORE  the core's program: target/debug/deckhand-core-serve. The others are taken from target/debug.
-#         Until that one can serve, part 2 needs the program that plays it, which is the lifecycle test itself:
-#         cargo test -p deckhand-serve --test lifecycle --no-run
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -156,6 +154,23 @@ kill -CONT "$holder"
 answers "$last"
 is_core
 ok "it comes back after a crash without the holder's help"
+
+# Deckhand is closed, and opened again at once. The last core may still be at its end then, and for systemd the unit runs: starting
+# it does nothing, and has to be done again
+again() {
+	last=$(pid_of)
+	systemctl --user reset-failed $unit 2>/dev/null || true # (so many starts in a minute are its limit)
+	kill -TERM "$last"
+	for _ in $(seq 1000); do [ -S "$run/v2/core.sock" ] || break; sleep 0.01; done
+	"$serve" launch --run "$run" --data "$data" > "$work/said" 2>&1 || fail "it isn't opened again: $(cat "$work/said")"
+	[ "$(pid_of)" != "$last" ] || fail "launch took the last core for a new one: $(cat "$work/said")"
+	is_core
+}
+kill -STOP "$holder" # so that nobody answers the goodbye, and the end takes a while
+(sleep 2; kill -CONT "$holder") &
+again
+for _ in $(seq 20); do again; done
+ok "it is opened again while the last one ends, always one"
 
 systemctl --user stop $unit
 [ "$(systemctl --user show -p Result --value $unit)" = success ] || fail "it didn't stop cleanly"

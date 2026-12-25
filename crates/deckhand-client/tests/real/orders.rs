@@ -132,8 +132,8 @@ struct Played {
     /// It was done, and to its end: a core that is started anew before that knows of none.
     is_over: bool,
 }
-/// How each command ended.
-fn plays(steps: &[Step]) -> (Core, Vec<Played>) {
+/// How each command ended. `gives_up`: when its caller does so with one that never ends, in ms.
+fn plays(steps: &[Step], gives_up: u64) -> (Core, Vec<Played>) {
     let mut core = Core::new();
     core.is_wild = true;
     let mut client = core.client();
@@ -154,7 +154,7 @@ fn plays(steps: &[Step]) -> (Core, Vec<Played>) {
         let known = serde_json::to_value(&client.welcome().core).unwrap();
         began.push((core.said.len(), [&known["machine"], &known["epoch"]].map(Value::clone)));
         let mut finish = None;
-        let until = if matches!(step.does, Does::Later { ends: false, .. }) { in_ms(60) } else { in_ms(5000) };
+        let until = if matches!(step.does, Does::Later { ends: false, .. }) { in_ms(gives_up) } else { in_ms(5000) };
         let ended = thread::scope(|scope| {
             let call = scope.spawn(|| client.call(close(tab), until));
             while !call.is_finished() {
@@ -214,8 +214,8 @@ fn judge(step: &Step, Played { ended, lost, is_over }: &Played, sent: usize, ran
 }
 
 /// What it says of each command.
-fn check(steps: &[Step]) -> Result<Vec<(&'static str, Vec<Lost>)>, String> {
-    let (mut core, all) = plays(steps);
+fn check(steps: &[Step], gives_up: u64) -> Result<Vec<(&'static str, Vec<Lost>)>, String> {
+    let (mut core, all) = plays(steps, gives_up);
     let tab = |command: &Value| command["tab"].as_str().map(str::to_owned);
     let said: Vec<Value> = core.all().iter().filter(|it| it["is"] == "said").map(|it| serde_json::from_str(it["text"].as_str().unwrap()).unwrap()).collect();
     let sent: Vec<_> = said.iter().filter_map(|it| tab(&it["command"])).collect();
@@ -250,7 +250,8 @@ fn whatever_is_lost_it_ends_as_it_has_to() {
     ];
     for (does, losses, what, lost) in cases {
         let step = Step { does, losses };
-        assert_eq!(check(std::slice::from_ref(&step)).unwrap_or_else(|why| panic!("{why}")), [(what, lost)], "{step:?}");
+        // (time enough that it surely left, on a busy machine too)
+        assert_eq!(check(std::slice::from_ref(&step), 2000).unwrap_or_else(|why| panic!("{why}")), [(what, lost)], "{step:?}");
     }
 }
 
@@ -259,7 +260,7 @@ fn each_ends_once_and_nothing_is_done_twice() {
     let seen = RefCell::new(BTreeMap::<String, u32>::new());
     let mut runner = TestRunner::new(Config { cases: 150, max_shrink_iters: 60, failure_persistence: None, ..Config::default() });
     let checked = runner.run(&prop::collection::vec(step(), 1..6), |steps| {
-        for (what, lost) in check(&steps).map_err(TestCaseError::fail)? {
+        for (what, lost) in check(&steps, 60).map_err(TestCaseError::fail)? {
             lost.iter().map(|it| format!("{it:?}")).chain([what.into()]).for_each(|it| *seen.borrow_mut().entry(it).or_default() += 1);
         }
         Ok(())

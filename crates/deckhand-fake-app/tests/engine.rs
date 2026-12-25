@@ -900,7 +900,9 @@ fn output_that_nobody_reads_holds_nothing_up() {
         match way {
             TheCoreGoes => link = None,
             ItQuits => _ = link.as_mut().unwrap().call("tab.quit", ""),
-            ItsTimeIsOver | ItCrashes => {}
+            // (the core reads: that it doesn't is another end)
+            ItCrashes => while link.as_mut().unwrap().next().is_some() {},
+            ItsTimeIsOver => {}
         }
         let status = soon(&format!("its end: {way:?}"), || engine.child.try_wait().unwrap());
         assert_eq!((status.code(), status.signal()), if way == ItCrashes { (None, Some(libc::SIGABRT)) } else { (Some(i32::from(way == ItsTimeIsOver)), None) }, "{way:?}");

@@ -7,7 +7,7 @@ use deckhand_protocol::{
     agent::Confinement,
     caller::AgentRole,
     command::desk::{NoticeClear, NoticeList, NoticeListReply, NoticeMarkRead, NoticePost, PostedKind},
-    id::{AskId, TaskId},
+    id::{AgentId, AskId, TaskId},
     message::{ClientMessage, CoreMessage, EventPlace, EventsSubscribe, Happened},
     number::Positive,
     plugin::PluginCapability,
@@ -184,7 +184,7 @@ fn a_session(session: SessionId) -> deckhand_protocol::view::Views {
 }
 
 /// Under their own name, whatever they say. Other programs neither see what a plugin posted nor hear of it, and don't count it; what
-/// a job found is for the user, too.
+/// a job found is for the user, too. A plugin is told no summary: it can be what somebody said in a conversation.
 #[test]
 fn a_program_is_told_of_less_than_the_user() {
     let mut desk = Desk::new();
@@ -200,8 +200,8 @@ fn a_program_is_told_of_less_than_the_user() {
         let posted = all.into_iter().map(|it| if let CoreMessage::Event(it) = it { it.what } else { panic!("{it:?}") });
         posted.map(|it| if let Happened::NoticePosted(it) = it { it.summary.map(|it| it.to_string()) } else { panic!("{it:?}") }).collect()
     };
-    for it in [&mut window, &mut notes, &mut agent, &mut script] {
-        assert_eq!(summaries(desk.hears(it)), [None, Some("why".into())]);
+    for (it, why) in [(&mut window, Some("why")), (&mut notes, None), (&mut agent, Some("why")), (&mut script, Some("why"))] {
+        assert_eq!(summaries(desk.hears(it)), [None, why.map(String::from)]);
     }
     desk.asks(&mut clock, NoticePost { summary: Some(Line::new("all of it").unwrap()), kind: Some(PostedKind::Waiting), ..posts("from Deckhand") });
     assert_eq!(desk.answer(&mut clock), Heard::Done);
@@ -214,8 +214,8 @@ fn a_program_is_told_of_less_than_the_user() {
     let row = |title: &str, summary: Option<&str>, by: Option<Caller>| (title.to_string(), summary.map(String::from), by);
     let by_clock = Some(clock.welcome.caller.clone());
     assert_eq!(told(list(&mut desk, &mut window)), (3, vec![row("from Deckhand", Some("all of it"), by_clock), row("failed", Some("why"), None), row("nightly", Some("3 keys"), None)]));
-    for it in [&mut notes, &mut clock, &mut agent, &mut script] {
-        assert_eq!(told(list(&mut desk, it)), (2, vec![row("failed", Some("why"), None), row("nightly", None, None)]), "{:?}", it.welcome.caller);
+    for (it, why) in [(&mut notes, None), (&mut clock, None), (&mut agent, Some("why")), (&mut script, Some("why"))] {
+        assert_eq!(told(list(&mut desk, it)), (2, vec![row("failed", why, None), row("nightly", None, None)]), "{:?}", it.welcome.caller);
     }
 
     desk.later(NOTICE_POSTS_EVERY);
@@ -275,7 +275,7 @@ fn everybody_is_told_and_counts_what_is_for_them() {
         let heard = live.iter().rev().map(|it| if let Happened::NoticePosted(it) = &it.what { it.title.to_string() } else { panic!("{it:?}") });
         assert_eq!(heard.collect::<Vec<_>>(), titles(&list(&mut desk, it), &|row| row.by.is_none()), "{:?}", it.welcome.caller);
     }
-    reads(&mut desk, &mut all, &[&everything, &everything[4..], &everything[4..], &everything[4..], &everything[1..6]]);
+    reads(&mut desk, &mut all, &[&everything, &everything[4..], &everything[4..], &everything[4..], &everything[..6]]);
     desk.does(|cx| (1..3).for_each(|n| policy::forgotten(cx, &AgentId::here(n))));
     reads(&mut desk, &mut all, &[&everything, &everything[4..6], &everything[4..6]]);
     desk.restart(Ends::Killed);
@@ -383,7 +383,7 @@ fn an_agent_rings_for_what_the_user_has_to_know() {
         "shell" => S::WaitingOnBackground(WaitingOnBackground { what: NonEmpty::new(vec![TaskId::here(1)]).unwrap() }),
         "asks" => S::NeedsUser(NeedsUser { ask: AskId::here(1), waits_for: None }),
         "parked" => S::Parked(Parked { why: Quota { harness: "pi".parse().unwrap(), account: None }, until: None }),
-        "idle" => S::Idle(Idle {}),
+        "idle" => S::Idle(Idle { after: None }),
         "lost" => S::Unknown(Unknown { since: Wall::at(0) }),
         "over" => S::Exited(Exited { outcome: Ending::Lost(Lost {}) }),
         other => panic!("{other}"),

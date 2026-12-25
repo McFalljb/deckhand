@@ -137,6 +137,10 @@ impl Launches {
     }
 }
 
+/// Which program got this token.
+pub fn whose(model: &Model, token: &Sha256) -> Option<ChildKey> {
+    model.launch.starts.iter().find(|(_, start)| start.token.as_ref() == Some(token)).map(|(child, _)| *child)
+}
 /// The user's own environment, from now on: what this core was started with, and later what the login shell says.
 pub fn users_environment(cx: &mut Cx<'_>, users: UsersOwn) {
     cx.model.launch.users.insert((), Arc::new(users));

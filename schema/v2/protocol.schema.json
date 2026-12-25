@@ -1658,7 +1658,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its\nbeginning (`activity`).",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link doesn't say it, since it is sent notices.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.\n   A list of what runs in the background alone (`SubagentStop`) says `background`.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
       "properties": {
         "began": {
           "anyOf": [
@@ -1670,11 +1670,27 @@
             }
           ]
         },
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationFact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "facts": {
           "items": {
             "$ref": "#/$defs/Fact"
           },
           "type": "array"
+        },
+        "takes_news": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -10745,11 +10761,27 @@
                 }
               ]
             },
+            "conversation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ConversationFact"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "facts": {
               "items": {
                 "$ref": "#/$defs/Fact"
               },
               "type": "array"
+            },
+            "takes_news": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "type": {
               "const": "agent.report",
@@ -19739,6 +19771,55 @@
       ],
       "type": "string"
     },
+    "ConversationFact": {
+      "additionalProperties": false,
+      "description": "Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there\nbefore. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.",
+      "properties": {
+        "conversation": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resumed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "conversation"
+      ],
+      "type": "object"
+    },
     "ConversationId": {
       "pattern": "^conv_[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(@[0-9a-f]{16})?$",
       "type": "string"
@@ -23087,60 +23168,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "Which conversation runs in it now.",
-          "properties": {
-            "conversation": {
-              "$ref": "#/$defs/ConversationId"
-            },
-            "fact": {
-              "const": "conversation",
-              "type": "string"
-            },
-            "file": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/HostPath"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "folder": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/HostPath"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "permission_mode": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Line"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "resumed": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "fact",
-            "conversation"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
           "properties": {
             "fact": {
               "const": "model",
@@ -23201,14 +23228,21 @@
         },
         {
           "additionalProperties": false,
-          "description": "`result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever\nhappens to its program afterwards.",
+          "description": "`result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever\nhappens to its program afterwards. Without `how` it says that no turn runs, and nobody knows how the last one ended.",
           "properties": {
             "fact": {
               "const": "turn_ended",
               "type": "string"
             },
             "how": {
-              "$ref": "#/$defs/TurnEnd"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "message": {
               "anyOf": [
@@ -23232,8 +23266,7 @@
             }
           },
           "required": [
-            "fact",
-            "how"
+            "fact"
           ],
           "type": "object"
         },
@@ -23397,7 +23430,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own\nagent did.",
+          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own\nagent did. `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.",
           "properties": {
             "exit": {
               "anyOf": [
@@ -23433,6 +23466,16 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
                 },
                 {
                   "type": "null"
@@ -23476,8 +23519,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "Every task that runs now, for a harness that tells only the sum. What isn't there has ended.",
+          "description": "Every task that runs now, for a harness that tells only the sum. What isn't there has ended.\n`background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still\nrun in front of the turn.",
           "properties": {
+            "background": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "fact": {
               "const": "tasks",
               "type": "string"
@@ -26046,6 +26095,19 @@
       "type": "string"
     },
     "Idle": {
+      "description": "`after`: how its last turn ended, if somebody said so. With a question or an error the user has to look, though nothing\nwaits for them.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "ImageData": {
@@ -42318,8 +42380,27 @@
       "type": "object"
     },
     "ReportReply": {
-      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for.",
+      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook\nhas printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told\nwhen its conversation begins or goes on and after each compaction, in the answer to the report that says so.",
       "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "news": {
+          "items": {
+            "$ref": "#/$defs/News"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "status_line": {
           "anyOf": [
             {
@@ -46465,14 +46546,19 @@
       "type": "string"
     },
     "Stopped": {
+      "description": "Without `by` it was somebody whom the caller may not see.",
       "properties": {
         "by": {
-          "$ref": "#/$defs/Caller"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
-      "required": [
-        "by"
-      ],
       "type": "object"
     },
     "StoreEpoch": {
@@ -47570,7 +47656,18 @@
       "type": "object"
     },
     "TaskRow": {
+      "description": "`agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.",
       "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "ended": {
           "anyOf": [
             {
@@ -48536,6 +48633,7 @@
       "type": "string"
     },
     "TurnFinished": {
+      "description": "Without `how` nobody knows how.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentId"
@@ -48544,7 +48642,14 @@
           "$ref": "#/$defs/HarnessId"
         },
         "how": {
-          "$ref": "#/$defs/TurnEnd"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "message": {
           "anyOf": [
@@ -48579,8 +48684,7 @@
       },
       "required": [
         "agent",
-        "harness",
-        "how"
+        "harness"
       ],
       "type": "object"
     },
@@ -50658,7 +50762,7 @@
       "type": "integer"
     },
     "WatchNews": {
-      "description": "Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow\nthat any more. A new run of the core goes on with every watch, or says this of it.",
+      "description": "Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow\nthat any more. A new run of the core goes on with every watch, or says this of it.\n\nOf an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.",
       "properties": {
         "happened": {
           "anyOf": [
@@ -50681,15 +50785,21 @@
           ]
         },
         "title": {
-          "$ref": "#/$defs/Line"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "what": {
           "$ref": "#/$defs/Watched"
         }
       },
       "required": [
-        "what",
-        "title"
+        "what"
       ],
       "type": "object"
     },

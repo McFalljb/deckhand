@@ -24,7 +24,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::desk::NoticeKind,
     error::{ErrorCode, Refusal},
-    id::{AgentId, ConversationId, JobId, NoticeId, PluginId, ProjectId, ServiceId, SessionId, TabId},
+    id::{ConversationId, JobId, NoticeId, PluginId, ProjectId, ServiceId, SessionId, TabId},
     text::{HarnessId, Line, Wall},
     view::{JobEnd, NoticeRow},
 };
@@ -204,18 +204,13 @@ fn short(words: &Words) -> Words {
     }
     Words::new(&format!("{}…", text[..text.floor_char_boundary(TEXT_MAX - '…'.len_utf8())].trim_end()))
 }
-/// What a job found is the user's to read.
-fn told_to_programs(notice: &Notice) -> Option<&Words> {
-    notice.summary.as_ref().filter(|_| notice.job.is_none())
+/// What a job found is the user's to read. And a plugin is told nothing of what is said in a conversation.
+fn is_told_summary(see: &See<'_>, notice: &Notice) -> bool {
+    see.who.is_user() || notice.job.is_none() && !matches!(see.who, Caller::Plugin { .. })
 }
 
-/// Whether whoever looks is told of an agent. **It stands in for `shown::is_shown`** (part 1), which also knows who reaches how far:
-/// until then no agent hears of another one.
-pub fn is_agent_shown(see: &See<'_>, agent: AgentId) -> bool {
-    !matches!(see.who, Caller::Agent { agent: own, .. } if *own != agent)
-}
 fn row(see: &See<'_>, id: NoticeId, it: &Notice) -> NoticeRow {
-    let summary = if see.who.is_user() { it.summary.as_ref() } else { told_to_programs(it) };
+    let summary = it.summary.as_ref().filter(|_| is_told_summary(see, it));
     NoticeRow {
         notice: id,
         kind: it.kind,

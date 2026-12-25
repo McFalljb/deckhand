@@ -147,6 +147,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::EVENTS_KEPT_BYTES_MAX => events::tests::many_large_ones_push_each_other_out,
         W::CLIENTS_KEPT_MAX => of_too_many_clients_the_store_forgets_the_old_ones_and_says_so,
         W::CLIENTS_AWAY_MAX => ends::of_too_many_that_are_away_the_first_goes,
+        W::DOCS_LEFT_BYTES_MAX => crate::docs::proofs::of_the_documents_left_the_first_goes,
         W::UNITS_PER_TURN_MAX => waits::what_never_ends_lets_the_others_go_on,
         W::HELLO_WAIT => links::before_its_hello_a_link_is_nobody,
         W::CALL_WAIT | W::PAGE_WAIT | W::PERSON_WAIT | W::ASKED_WAIT_MAX => waits::a_call_has_as_long_as_what_it_does_takes,

@@ -421,8 +421,10 @@ struct Worker {
     cancelled: bool,
 }
 impl Outside for Worker {
-    fn read(&mut self, _: &Place, _: usize) -> Result<Vec<u8>, Refusal> {
-        Ok(vec![])
+    fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal> {
+        let world = self.there.0.borrow();
+        let file = world.files.get(from.path().to_str().expect("a place is text")).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such file."))?;
+        if file.len() > most { Err(Refusal::new(ErrorCode::TooLarge, "It is too large.")) } else { Ok(file.clone()) }
     }
     fn save(&mut self, save: &Save) -> Saved {
         let mut world = self.there.0.borrow_mut();
@@ -460,6 +462,10 @@ impl Someone {
     /// Who is at the other end, and what they say of themselves.
     pub fn end(&self) -> (Peer, Kind) {
         (self.peer.clone(), self.kind.clone())
+    }
+    /// Its next request.
+    pub fn request(&mut self, command: impl Into<Command>) -> Request {
+        Request { id: self.next_id(), command: command.into() }
     }
 }
 
@@ -716,6 +722,10 @@ impl Desk {
         is_done
     }
 
+    pub fn is_at_work(&self, job: &str) -> bool {
+        self.there.0.borrow().jobs.values().any(|it| format!("{it:?}").contains(job))
+    }
+
     // ---- the session holder
     /// The core gets a link to it, and hears what it has.
     pub fn attaches(&mut self) {
@@ -897,8 +907,9 @@ impl Desk {
         self.says(client, &ClientMessage::ViewSubscribe(ViewSubscribe { views }));
     }
     pub fn asks(&mut self, client: &mut Someone, command: impl Into<Command>) -> RequestId {
-        let id = client.next_id();
-        self.says(client, &ClientMessage::Command(Request { id, command: command.into() }));
+        let request = client.request(command);
+        let id = request.id;
+        self.says(client, &ClientMessage::Command(request));
         id
     }
     /// The same, and the core hasn't looked at it.
@@ -978,7 +989,8 @@ impl Desk {
         let next = || if let Next::Send(Sending::Message(line)) = links.take() { Some(serde_json::from_slice(&line).unwrap()) } else { None };
         std::iter::from_fn(next).collect()
     }
-    fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
+    /// What was too large for a message, which comes right after it.
+    pub fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
         let next = self.there.0.borrow_mut().link(link).take();
         let Next::Send(Sending::Stream(channel, bytes)) = next else { panic!("they come beside it: {next:?}") };
         let mut incoming = Incoming::new(of.clone(), u64::MAX >> 11).unwrap();
@@ -992,17 +1004,24 @@ impl Desk {
     pub fn hears(&mut self, client: &mut Someone) -> Vec<CoreMessage> {
         self.hears_until(client, |_| false)
     }
-    /// The same, and it reads no further than this message, whatever that is.
+    /// The same, and it reads no further than this message.
+    pub fn hears_until(&mut self, client: &mut Someone, last: impl Fn(&CoreMessage) -> bool) -> Vec<CoreMessage> {
+        self.takes_in(client, |new| new.iter().any(&last))
+    }
+    /// The same, and it reads a single message, whatever that is.
+    pub fn hears_one(&mut self, client: &mut Someone) -> Vec<CoreMessage> {
+        self.takes_in(client, |_| true)
+    }
+    /// Until `enough` says so, of each message that came: what it gave the client to hear.
     ///
     /// Each view is newer than the one before, and no answer speaks of an older one than the last: for every client, over all
     /// its links, for as long as it is the same core.
-    pub fn hears_until(&mut self, client: &mut Someone, last: impl Fn(&CoreMessage) -> bool) -> Vec<CoreMessage> {
+    fn takes_in(&mut self, client: &mut Someone, enough: impl Fn(&[CoreMessage]) -> bool) -> Vec<CoreMessage> {
         let mut others = vec![];
         let link = client.link;
         let is_over = |world: &World| world.is_dead || world.dropped.contains(&link);
         while let Some(message) = self.next(link) {
-            let is_last = last(&message);
-            let views = client.has_views;
+            let (new, views) = (others.len(), client.has_views);
             match message {
                 CoreMessage::ViewDelta(delta) => {
                     self.is_newer(client, delta.at);
@@ -1034,7 +1053,7 @@ impl Desk {
             let is_first = client.has_views && !views;
             let views = &client.views;
             others.extend(client.held.extract_if(.., |(needs, _)| is_first || views.covers(*needs)).map(|(_, message)| message));
-            if is_last {
+            if enough(&others[new..]) {
                 return others;
             }
         }

@@ -677,7 +677,7 @@ impl Run {
         let person = &mut self.people[who];
         let said = match person.reads {
             Reads::All => self.desk.hears(&mut person.it),
-            Reads::One => self.desk.hears_until(&mut person.it, |_| true),
+            Reads::One => self.desk.hears_one(&mut person.it),
             Reads::Nothing => vec![],
         };
         said.into_iter().for_each(|message| self.heard(who, message));

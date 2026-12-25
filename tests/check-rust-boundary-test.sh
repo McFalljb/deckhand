@@ -186,7 +186,7 @@ sed -i.bak '/^pub mod jobs;$/d; s/^pub mod ledger;$/#[path = "other.inc"]\n&/' c
 echo 'use crate::toolset;' >> crates/deckhand-core/src/settings/mod.rs
 echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc
 FORK='fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }'
-echo "$FORK" >> crates/deckhand-serve/src/pty/mod.rs
+echo "$FORK" >> crates/deckhand-serve/src/login_agent/mod.rs
 echo "$FORK" >> window/src/os.rs
 echo "$FORK" >> window/crates/deckhand-core-client/src/launch.rs # which has one already
 : > window/crates/deckhand-app-tab/src/process.rs                # which had one
@@ -206,7 +206,7 @@ sim: crates/deckhand-serve/Cargo.toml asks for it
 gpui: Cargo.lock has gpui-fast@99.0.0
 engines: Cargo.lock has quickjs-jit@99.0.0
 engines: window/Cargo.lock has deckhand-plugin-host quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-stdlib quickjs-jit-sys rquickjs-sys
-pre_exec: in the sources, but not listed: 1 crates/deckhand-serve/src/pty/mod.rs
+pre_exec: in the sources, but not listed: 1 crates/deckhand-serve/src/login_agent/mod.rs
 pre_exec: in the sources, but not listed: 1 window/src/os.rs
 pre_exec: in the sources, but not listed: 2 window/crates/deckhand-core-client/src/launch.rs
 pre_exec: listed in this script, but not so any more: 1 window/crates/deckhand-core-client/src/launch.rs

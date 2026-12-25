@@ -50,7 +50,7 @@ use deckhand_protocol::{
     version::PROTOCOL,
 };
 
-pub use run::{Around, End, Parts, live, serve};
+pub use run::{Around, End, Instead, Parts, live, part, serve};
 pub use stream::ByteStream;
 use who::Opener;
 use wire::{Reading, Writing};
@@ -61,7 +61,8 @@ const HELD_MOST: usize = LINKS_MAX + 64;
 /// From the end of a link for the core until it is closed: for its last words to be sent and read. As in v1. It is a courtesy:
 /// whoever is slower than that asks again on their next link, and hears there how things stand.
 ///
-/// It is all the time that the end of a core takes, too, and the next one waits for it no longer than that.
+/// It is all the time that the end of a core takes, too, unless the session holder stands still: and the next one waits for it
+/// no longer than that. (Then the next one ends, and whoever launched it starts another.)
 const LAST_WORDS: Duration = Duration::from_secs(2);
 const _: () = assert!(LAST_WORDS.as_millis() < lock::OTHER_ENDS.as_millis());
 /// (nor does a program that a worker had begun, which is asked to end and then killed)
@@ -273,10 +274,11 @@ pub struct Links(Rc<RefCell<All>>);
 
 struct All {
     links: BTreeMap<LinkId, Link>,
+    /// What the last sleep has found, until it is taken in.
+    ready: Vec<poll::Ready<Ready>>,
     last: u64,
     inbox: Inbox,
-    /// Whose next message still belongs to this round. If all of them do ([`Links::hear_all`]), they begin anew until there is
-    /// none.
+    /// Whose next message still belongs to this round. If all of them do ([`Links::hear`]), they begin anew until there is none.
     round: VecDeque<LinkId>,
     hears_all: bool,
     /// The core hears of them before it hears from them.
@@ -309,6 +311,7 @@ impl Links {
         let this = process::born(me).map(|started| ProcessId { pid: me.as_raw_nonzero().get() as u32, started });
         Ok(Self(Rc::new(RefCell::new(All {
             links: BTreeMap::new(),
+            ready: vec![],
             last: 0,
             inbox: Inbox::default(),
             round: VecDeque::new(),
@@ -342,44 +345,45 @@ impl Links {
         self.0.borrow_mut().listening = listening;
     }
 
-    /// Sends what waits, and sleeps until something happens, but no longer than this. What the core is told of it, [`Self::next`]
-    /// says, until it says `None`: that is one round.
-    pub fn wait(&self, most: Option<Duration>) -> io::Result<()> {
+    /// Sends what waits, and sleeps until something happens, but no longer than this. After that [`Self::hear`]: here nothing is
+    /// read from anybody, so whoever wants to know when nothing was there asks the clock right after it. `beside`: what else is
+    /// waited for, and what comes back is what that is ready for.
+    pub fn wait(&self, most: Option<Duration>, beside: Option<Want<'_, ()>>) -> io::Result<Option<poll::Ready<()>>> {
         let mut all = self.0.borrow_mut();
         all.go_on();
-        let ready = all.sleep(most)?;
-        all.take_in(&ready);
-        Ok(())
+        all.ready = all.sleep(most, beside)?;
+        if all.ready.iter().any(|it| matches!(it.name, Ready::Wakes)) {
+            all.wakes.clear(); // (before anybody looks for the news: whoever wakes it later has some that nobody has seen)
+        }
+        let beside = all.ready.iter().find(|it| matches!(it.name, Ready::Beside));
+        Ok(beside.map(|it| poll::Ready { name: (), read: it.read, write: it.write }))
     }
-    /// Everything that was read belongs to this round, and nothing is read before the next. For a deadline: no answer comes too
-    /// late that was here before it, and whoever says more and more doesn't put it off.
-    pub fn hear_all(&self) {
-        self.0.borrow_mut().hears_all = true;
+    /// Takes in what has come: one round's share, or, with `all`, everything that was read. That is for a deadline: no answer comes
+    /// too late that was here before it, and whoever says more and more doesn't put it off. [`Self::next`] says what the core is told
+    /// of it, until it says `None`: that is one round.
+    pub fn hear(&self, all: bool) {
+        let mut links = self.0.borrow_mut();
+        links.take_in();
+        links.hears_all = all;
     }
     /// Not while somebody still works on the event before it.
     pub fn next(&self) -> Option<Event> {
         self.0.borrow_mut().next()
     }
-    /// The core has ended. What was on its way is still sent, and then everybody is let go, whoever reads nothing soon after.
-    fn part(&self) -> io::Result<()> {
-        {
-            let all = &mut *self.0.borrow_mut();
-            all.is_over = true;
-            for (id, link) in all.links.iter_mut().filter(|(_, link)| link.until.is_none()) {
-                link.ends(*id, &mut all.inbox);
-            }
+    /// The core has ended, and hears nobody any more. What was on its way is still sent.
+    fn part(&self) {
+        let all = &mut *self.0.borrow_mut();
+        all.is_over = true;
+        for (id, link) in all.links.iter_mut().filter(|(_, link)| link.until.is_none()) {
+            link.ends(*id, &mut all.inbox);
         }
-        loop {
-            let mut all = self.0.borrow_mut();
-            all.go_on();
-            all.links.retain(|_, link| !link.has_said_all && !link.is_deaf);
-            if all.links.is_empty() {
-                return Ok(());
-            }
-            drop(all);
-            self.wait(None)?;
-            while self.next().is_some() {}
-        }
+    }
+    /// After [`Self::part`], after each round: whether everybody was let go. Whoever reads nothing is, soon.
+    fn have_parted(&self) -> bool {
+        let mut all = self.0.borrow_mut();
+        all.go_on();
+        all.links.retain(|_, link| !link.has_said_all && !link.is_deaf);
+        all.links.is_empty()
     }
     /// For the core's log.
     pub fn notes(&self) -> Vec<String> {
@@ -400,6 +404,7 @@ impl Links {
 
 #[derive(Clone, Copy)]
 enum Ready {
+    Beside,
     Wakes,
     Listener,
     Reads(LinkId),
@@ -420,7 +425,7 @@ impl All {
     fn has_place(&self) -> bool {
         self.links.len() + self.looked_at < HELD_MOST && self.looked_at < AT_THE_DOOR
     }
-    fn sleep(&mut self, most: Option<Duration>) -> io::Result<Vec<Ready>> {
+    fn sleep(&mut self, most: Option<Duration>, beside: Option<Want<'_, ()>>) -> io::Result<Vec<poll::Ready<Ready>>> {
         let now = Instant::now();
         let before = self.links.len();
         self.links.retain(|_, link| !link.is_gone(now));
@@ -431,6 +436,7 @@ impl All {
         let most = if is_busy { Some(Duration::ZERO) } else { ends.chain(most).min() };
 
         let mut wants = vec![Want { name: Ready::Wakes, fd: self.wakes.as_fd(), read: true, write: false }];
+        wants.extend(beside.map(|Want { name: (), fd, read, write }| Want { name: Ready::Beside, fd, read, write }));
         let lets_in = self.has_place() && self.let_in_again.is_none();
         wants.extend(self.listening.iter().filter(|_| lets_in).map(|it| Want { name: Ready::Listener, fd: it.as_fd(), read: true, write: false }));
         for (id, link) in &self.links {
@@ -438,13 +444,13 @@ impl All {
             let writes = link.stream.writes().filter(|_| link.is_stuck && !link.is_deaf);
             wants.extend(writes.map(|fd| Want { name: Ready::Writes(*id), fd, read: false, write: true }));
         }
-        Ok(poll::wait(&wants, most)?.into_iter().map(|it| it.name).collect())
+        poll::wait(&wants, most)
     }
 
-    fn take_in(&mut self, ready: &[Ready]) {
-        for name in ready {
-            match name {
-                Ready::Wakes => self.wakes.clear(),
+    fn take_in(&mut self) {
+        for it in std::mem::take(&mut self.ready) {
+            match &it.name {
+                Ready::Beside | Ready::Wakes => {}
                 Ready::Listener => self.let_in(),
                 Ready::Reads(id) => self.links.get_mut(id).expect("it was just asked for").read(*id, &mut self.space, &mut self.inbox),
                 Ready::Writes(id) => self.links.get_mut(id).expect("it was just asked for").is_stuck = false,
@@ -461,7 +467,7 @@ impl All {
             self.looked_at -= usize::from(arrival.was_looked_at.is_some());
             self.comes_in(arrival);
         }
-        (self.round, self.hears_all) = (self.inbox.links().collect(), false);
+        self.round = self.inbox.links().collect();
     }
 
     fn next(&mut self) -> Option<Event> {

@@ -18,17 +18,19 @@ use super::{
 };
 use crate::tables;
 
-/// What the user is asked about. They agree to both by their value: if either is another by now, it is another question.
+/// What the user is asked about. They agree to all of it by its value: if anything is another by now, it is another question.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Seen {
     pub about: Target,
+    /// What they read: `Handle::asks`. (`about` is only how far something is and of which kind, and so are many others.)
+    pub words: String,
     /// What would be lost: `Warning`. Nothing: it only has to be agreed to.
     pub lost: Vec<String>,
 }
 impl Seen {
     /// Whether somebody who agreed to this agreed to that. Less may be lost by now, and nothing else.
     pub fn covers(&self, now: &Self) -> bool {
-        self.about == now.about && now.lost.iter().all(|it| self.lost.contains(it))
+        self.about == now.about && self.words == now.words && now.lost.iter().all(|it| self.lost.contains(it))
     }
 }
 
@@ -87,13 +89,17 @@ impl<'a> Cx<'a> {
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
-        let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()).unwrap_or_default() };
         // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)
-        if warning.is_none() && !asks || task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {
+        if warning.is_none() && !asks {
             return Ok(None);
         }
-        let words = warning.map_or(String::new(), |warning| format!(" {}", warning.words));
-        Ok(Some((seen, command.asks(self) + &words)))
+        let (lost, loses) = warning.map_or_else(Default::default, |warning| (warning.what, format!(" {}", warning.words)));
+        let seen = Seen { about, words: command.asks(self), lost };
+        if task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {
+            return Ok(None);
+        }
+        let words = format!("{}{loses}", seen.words);
+        Ok(Some((seen, words)))
     }
     /// Whether whoever sent it still wants it. Without that nothing of it begins.
     pub(super) fn wanted(&self) -> Result<(), Refusal> {

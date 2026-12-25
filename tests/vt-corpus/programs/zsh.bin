@@ -1,0 +1,447 @@
+ls --color=always
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7[0m[27m[24m[J]133;A[32m~[39m [1m%[0m ]133;B[K[72C[90m[0][39m[75D[?2004hlls --color=always[?2004l
+]133;C]2;ls --color=always code.rs  [0m[01;34m'some folder'[0m   [01;34msources[0m   vimrc
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7[0m[27m[24m[J]133;A[32m~[39m [1m%[0m ]133;B[K[72C[90m[0][39m[75D[?2004hccat code.rs[1m [0m[0m [?2004l
+]133;C]2;cat code.rs/// Says how far row 0 is.
+fn row_0(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 0 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0000);
+    if far > 0 { Some(far) } else { None }
+}
+
+/// Says how far row 1 is.
+fn row_1(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 37 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0001);
+    if far > 1 { Some(far) } else { None }
+}
+
+/// Says how far row 2 is.
+fn row_2(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 74 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0002);
+    if far > 2 { Some(far) } else { None }
+}
+
+/// Says how far row 3 is.
+fn row_3(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 10 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0003);
+    if far > 3 { Some(far) } else { None }
+}
+
+/// Says how far row 4 is.
+fn row_4(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 47 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0004);
+    if far > 4 { Some(far) } else { None }
+}
+
+/// Says how far row 5 is.
+fn row_5(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 84 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0005);
+    if far > 5 { Some(far) } else { None }
+}
+
+/// Says how far row 6 is.
+fn row_6(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 20 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0006);
+    if far > 6 { Some(far) } else { None }
+}
+
+/// Says how far row 7 is.
+fn row_7(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 57 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0007);
+    if far > 7 { Some(far) } else { None }
+}
+
+/// Says how far row 8 is.
+fn row_8(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 94 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0008);
+    if far > 8 { Some(far) } else { None }
+}
+
+/// Says how far row 9 is.
+fn row_9(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 30 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0009);
+    if far > 9 { Some(far) } else { None }
+}
+
+/// Says how far row 10 is.
+fn row_10(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 67 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x000a);
+    if far > 10 { Some(far) } else { None }
+}
+
+/// Says how far row 11 is.
+fn row_11(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 3 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x000b);
+    if far > 11 { Some(far) } else { None }
+}
+
+/// Says how far row 12 is.
+fn row_12(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 40 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x000c);
+    if far > 12 { Some(far) } else { None }
+}
+
+/// Says how far row 13 is.
+fn row_13(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 77 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x000d);
+    if far > 13 { Some(far) } else { None }
+}
+
+/// Says how far row 14 is.
+fn row_14(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 13 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x000e);
+    if far > 14 { Some(far) } else { None }
+}
+
+/// Says how far row 15 is.
+fn row_15(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 50 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x000f);
+    if far > 15 { Some(far) } else { None }
+}
+
+/// Says how far row 16 is.
+fn row_16(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 87 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0010);
+    if far > 16 { Some(far) } else { None }
+}
+
+/// Says how far row 17 is.
+fn row_17(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 23 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0011);
+    if far > 17 { Some(far) } else { None }
+}
+
+/// Says how far row 18 is.
+fn row_18(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 60 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0012);
+    if far > 18 { Some(far) } else { None }
+}
+
+/// Says how far row 19 is.
+fn row_19(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 97 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0013);
+    if far > 19 { Some(far) } else { None }
+}
+
+/// Says how far row 20 is.
+fn row_20(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 33 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0014);
+    if far > 20 { Some(far) } else { None }
+}
+
+/// Says how far row 21 is.
+fn row_21(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 70 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0015);
+    if far > 21 { Some(far) } else { None }
+}
+
+/// Says how far row 22 is.
+fn row_22(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 6 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0016);
+    if far > 22 { Some(far) } else { None }
+}
+
+/// Says how far row 23 is.
+fn row_23(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 43 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0017);
+    if far > 23 { Some(far) } else { None }
+}
+
+/// Says how far row 24 is.
+fn row_24(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 80 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0018);
+    if far > 24 { Some(far) } else { None }
+}
+
+/// Says how far row 25 is.
+fn row_25(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 16 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0019);
+    if far > 25 { Some(far) } else { None }
+}
+
+/// Says how far row 26 is.
+fn row_26(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 53 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x001a);
+    if far > 26 { Some(far) } else { None }
+}
+
+/// Says how far row 27 is.
+fn row_27(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 90 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x001b);
+    if far > 27 { Some(far) } else { None }
+}
+
+/// Says how far row 28 is.
+fn row_28(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 26 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x001c);
+    if far > 28 { Some(far) } else { None }
+}
+
+/// Says how far row 29 is.
+fn row_29(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 63 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x001d);
+    if far > 29 { Some(far) } else { None }
+}
+
+/// Says how far row 30 is.
+fn row_30(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 100 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x001e);
+    if far > 30 { Some(far) } else { None }
+}
+
+/// Says how far row 31 is.
+fn row_31(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 36 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x001f);
+    if far > 31 { Some(far) } else { None }
+}
+
+/// Says how far row 32 is.
+fn row_32(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 73 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0020);
+    if far > 32 { Some(far) } else { None }
+}
+
+/// Says how far row 33 is.
+fn row_33(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 9 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0021);
+    if far > 33 { Some(far) } else { None }
+}
+
+/// Says how far row 34 is.
+fn row_34(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 46 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0022);
+    if far > 34 { Some(far) } else { None }
+}
+
+/// Says how far row 35 is.
+fn row_35(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 83 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0023);
+    if far > 35 { Some(far) } else { None }
+}
+
+/// Says how far row 36 is.
+fn row_36(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 19 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0024);
+    if far > 36 { Some(far) } else { None }
+}
+
+/// Says how far row 37 is.
+fn row_37(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 56 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0025);
+    if far > 37 { Some(far) } else { None }
+}
+
+/// Says how far row 38 is.
+fn row_38(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 93 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0026);
+    if far > 38 { Some(far) } else { None }
+}
+
+/// Says how far row 39 is.
+fn row_39(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 29 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0027);
+    if far > 39 { Some(far) } else { None }
+}
+
+/// Says how far row 40 is.
+fn row_40(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 66 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0028);
+    if far > 40 { Some(far) } else { None }
+}
+
+/// Says how far row 41 is.
+fn row_41(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 2 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0029);
+    if far > 41 { Some(far) } else { None }
+}
+
+/// Says how far row 42 is.
+fn row_42(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 39 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x002a);
+    if far > 42 { Some(far) } else { None }
+}
+
+/// Says how far row 43 is.
+fn row_43(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 76 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x002b);
+    if far > 43 { Some(far) } else { None }
+}
+
+/// Says how far row 44 is.
+fn row_44(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 12 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x002c);
+    if far > 44 { Some(far) } else { None }
+}
+
+/// Says how far row 45 is.
+fn row_45(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 49 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x002d);
+    if far > 45 { Some(far) } else { None }
+}
+
+/// Says how far row 46 is.
+fn row_46(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 86 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x002e);
+    if far > 46 { Some(far) } else { None }
+}
+
+/// Says how far row 47 is.
+fn row_47(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 22 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x002f);
+    if far > 47 { Some(far) } else { None }
+}
+
+/// Says how far row 48 is.
+fn row_48(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 59 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0030);
+    if far > 48 { Some(far) } else { None }
+}
+
+/// Says how far row 49 is.
+fn row_49(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 96 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0031);
+    if far > 49 { Some(far) } else { None }
+}
+
+/// Says how far row 50 is.
+fn row_50(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 32 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0032);
+    if far > 50 { Some(far) } else { None }
+}
+
+/// Says how far row 51 is.
+fn row_51(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 69 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0033);
+    if far > 51 { Some(far) } else { None }
+}
+
+/// Says how far row 52 is.
+fn row_52(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 5 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0034);
+    if far > 52 { Some(far) } else { None }
+}
+
+/// Says how far row 53 is.
+fn row_53(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 42 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0035);
+    if far > 53 { Some(far) } else { None }
+}
+
+/// Says how far row 54 is.
+fn row_54(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 79 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0036);
+    if far > 54 { Some(far) } else { None }
+}
+
+/// Says how far row 55 is.
+fn row_55(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 15 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0037);
+    if far > 55 { Some(far) } else { None }
+}
+
+/// Says how far row 56 is.
+fn row_56(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 52 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0038);
+    if far > 56 { Some(far) } else { None }
+}
+
+/// Says how far row 57 is.
+fn row_57(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 89 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x0039);
+    if far > 57 { Some(far) } else { None }
+}
+
+/// Says how far row 58 is.
+fn row_58(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 25 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x003a);
+    if far > 58 { Some(far) } else { None }
+}
+
+/// Says how far row 59 is.
+fn row_59(seen: &mut Vec<u32>, name: &str) -> Option<usize> {
+    let far = 62 + name.len(); // tab	here, 日本語, 👩‍👧, é
+    seen.push(0x003b);
+    if far > 59 { Some(far) } else { None }
+}
+
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7[0m[27m[24m[J]133;A[32m~[39m [1m%[0m ]133;B[K[72C[90m[0][39m[75D[?2004heecho one twoaone twonone twodone two one two[7C three[?2004l
+]133;C]2;echo and one two threeand one two three
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7[0m[27m[24m[J]133;A[32m~[39m [1m%[0m ]133;B[K[72C[90m[0][39m[75D[?2004h
+bck-i-search: _[K[A[11Decho and one two thre[4me[24m[1B[12De_[A[9C[21D[4me[4mc[24m[19C[24me[1B[11Dc_[A[13D[24me[24mc[1B[K[A[4C[?2004l[1B]133;C]2;echo and one two threeand one two three
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7[0m[27m[24m[J]133;A[32m~[39m [1m%[0m ]133;B[K[72C[90m[0][39m[75D[?2004hffor n in 1 2 3; do[?2004l
+[0m[27m[24m[Jfor> [K[?2004heecho $n[?2004l
+[0m[27m[24m[Jfor> [K[?2004hddone[?2004l
+]133;C]2;for n in 1 2 3; do
+echo $n
+done1
+2
+3
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7[0m[27m[24m[J]133;A[32m~[39m [1m%[0m ]133;B[K[72C[90m[0][39m[75D[?2004hccd so
+[J[1;34msome\ folder[0m/  [J[1;34msources[0m/     [J[A[0m[27m[24m[0m[39m[4Ccd so[K[67C[90m[0][39m[0m[39m[70Dme\ folder[1m/[0m
+[J[7msome\ folder/[0m  [J[1;34msources[0m/     [J[A[0m[27m[24m[0m[39m[4Ccd some\ folder[1m/[0m[K[56C[90m[0][39m[0m[39m[59D
+[7msome\ folder/[0m  [7msome\ folder/[0m  [A[0m[27m[24m[0m[39m[4Ccd some\ folder[1m/[0m[K[56C[90m[0][39m[0m[39m[59D[11Durces[1m/[0m    [0m 
+[15C[7msources/     [0m[1;34msome\ folder[0m/  [A[0m[27m[24m[0m[39m[4Ccd sources[1m/[0m[K[61C[90m[0][39m[0m[39m[64D
+[J[A[15C[0m [?2004l
+[J]133;C]2;cd sources[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7/sources[0m[27m[24m[J]133;A[32m~/sources[39m [1m%[0m ]133;B[K[64C[90m[0][39m[67D[?2004hffalse[?2004l
+]133;C]2;false[1m[7m%[27m[1m[0m                                                                                ]133;D;1]7;file://localhost/tmp/vt-8lla04r7/sources[0m[27m[24m[J]133;A[32m~/sources[39m [1m%[0m ]133;B[K[64C[90m[1][39m[67D[?2004hfalsecd sources[10D          [10Dpprint -P '%F{red}red%f'[H[2J[0m[27m[24m[J]133;A[32m~/sources[39m [1m%[0m ]133;Bprint -P '%F{red}red%f'[K[41C[90m[1][39m[44D[?2004l
+]133;C]2;print -P '%F{red}red%f'[31mred[39m
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]7;file://localhost/tmp/vt-8lla04r7/sources[0m[27m[24m[J]133;A[32m~/sources[39m [1m%[0m ]133;B[K[64C[90m[0][39m[67D[?2004heexit[?2004l
+]133;C]2;exit

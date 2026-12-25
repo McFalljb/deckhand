@@ -29,6 +29,39 @@ fn the_same_bytes_every_time() {
     assert_eq!(make().unwrap(), make().unwrap());
 }
 
+/// The core reads only the line of the one command that somebody asks about.
+#[test]
+fn a_commands_schemas_stand_in_one_line_and_need_no_other() {
+    use serde_json::Value;
+    fn named<'a>(schema: &'a Value, into: &mut std::collections::BTreeSet<&'a str>) {
+        match schema {
+            Value::Object(fields) => {
+                into.extend(fields.get("$ref").and_then(Value::as_str).map(|to| to.strip_prefix("#/$defs/").unwrap()));
+                fields.values().for_each(|it| named(it, into));
+            }
+            Value::Array(all) => all.iter().for_each(|it| named(it, into)),
+            _ => {}
+        }
+    }
+    let files = files();
+    let whole: Value = serde_json::from_str(&files["protocol.schema.json"]).unwrap();
+    let text = &files["commands.schema.json"];
+    let alone: Value = serde_json::from_str(text).unwrap();
+    let names = |all: &Value| all.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(names(&alone), names(&whole["commands"]));
+    for (name, piece) in alone.as_object().unwrap() {
+        assert_eq!(text.lines().filter(|line| line.starts_with(&format!("\"{name}\": {{")) && line.trim_end_matches(',').ends_with('}')).count(), 1, "{name}");
+        for part in ["arguments", "reply"] {
+            let defs = piece[part]["$defs"].as_object().unwrap();
+            assert_eq!(piece[part]["$ref"], whole["commands"][name][part]["$ref"]);
+            assert!(defs.iter().all(|(of, it)| *it == whole["$defs"][of]), "{name}");
+            let mut needed = Default::default();
+            named(&piece[part], &mut needed);
+            assert!(needed.into_iter().eq(defs.keys().map(String::as_str)), "{name}: {part}");
+        }
+    }
+}
+
 /// In the folders of the folder, too, which is where the agents' files are.
 #[test]
 fn a_hand_edit_a_missing_file_and_a_strange_one_are_found() {

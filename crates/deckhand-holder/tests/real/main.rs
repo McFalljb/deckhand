@@ -8,6 +8,7 @@
 mod agent;
 mod children;
 mod core;
+mod guard;
 mod kills;
 mod life;
 mod links;
@@ -43,6 +44,8 @@ fn main() {
         ["window", socket, wish] => stand_in::window(socket, wish),
         #[cfg(target_os = "macos")]
         ["successor", socket, claims] => relaunches::successor(socket, claims),
+        ["guard"] => return guard::main(guard::end_all),
+        ["is-killed"] => life::is_killed(),
         ["launch", ..] => stand_in::core(&words),
         ["hold", ..] => stand_in::holder(&words),
         _ => {}

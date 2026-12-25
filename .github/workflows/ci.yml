@@ -234,14 +234,12 @@ jobs:
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - name: Format, Clippy, tests, the CLI's own build, and what the programs load
         run: scripts/check-rust.sh fmt clippy test cli links
-      # Installed by itself, and then started by the runner's own systemd. Until the core serves (W2-D, part 2), the program that
-      # plays it is installed there, which is one of the tests that were built above
+      # Installed by itself, and then started by the runner's own systemd: the program that was built above
       - name: The core as a systemd user unit
         if: runner.os == 'Linux'
         run: |
           tests/linux-systemd-check.sh
-          core=$(cargo test --locked --workspace --all-features --test lifecycle --no-run --message-format json | jq -r 'select(.target.name == "lifecycle") | .executable')
-          tests/linux-systemd-check.sh --real "$core"
+          tests/linux-systemd-check.sh --real
       # which tests passed where, for scripts/check-parity.py --ran
       - uses: actions/upload-artifact@v4
         if: always()

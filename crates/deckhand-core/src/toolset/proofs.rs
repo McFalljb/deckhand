@@ -142,7 +142,7 @@ fn row_ids() -> impl Strategy<Value = (usize, u64)> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// Whatever the rows are and however long, and whatever comes, goes and changes between two answers: each fits its budget as it is
-    /// sent, none is empty but the last, and following the cursors tells everything that stayed exactly once, and nothing twice.
+    /// sent, one goes on only if there is more, and following the cursors tells everything that stayed exactly once, and nothing twice.
     #[test]
     fn whoever_follows_the_cursors_is_told_every_row_that_stayed(
         first in proptest::collection::btree_map(row_ids(), sizes(), 0..50),
@@ -160,22 +160,24 @@ proptest! {
         let mut stayed: BTreeSet<_> = rows.keys().copied().filter(|(kind, n)| is_asked(*kind, *n)).collect();
         let mut then = then.into_iter().filter(|((kind, _), _)| !of_a_project || !matches!(kind, 1 | 2));
 
-        let (mut all, mut after) = (vec![], None);
-        for answers in 1.. {
-            prop_assert!(answers < 400, "it never ends");
+        let (mut all, mut after, mut has_more) = (vec![], None, false);
+        loop {
             shows(&mut desk, &views(&rows));
             desk.asks(&mut window, StateGet { select: select.clone(), after: after.clone() });
             let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
             prop_assert!(bytes <= 8 << 10, "{bytes} bytes");
             let its = told(&reply);
             prop_assert!(its.iter().all(|it| rows.keys().any(|(kind, n)| id(*kind, *n) == *it && is_asked(*kind, *n))), "{its:?}");
-            prop_assert!(!its.is_empty() || reply.after.is_none(), "an answer that brings nothing on");
+            prop_assert!(!its.is_empty() || reply.after.is_none() && !has_more, "an answer that brings nothing on");
+            prop_assert!(!its.iter().any(|it| all.contains(it)), "told twice: {its:?} after {all:?}");
             all.extend(its);
             after = reply.after;
             if after.is_none() {
                 break;
             }
-            for (row, size) in then.by_ref().take(3) {
+            let changes: Vec<_> = then.by_ref().take(3).collect();
+            has_more = changes.is_empty();
+            for (row, size) in changes {
                 match size {
                     Some(size) => _ = rows.insert(row, size),
                     None => {
@@ -185,8 +187,6 @@ proptest! {
                 }
             }
         }
-        let twice: BTreeSet<_> = all.iter().collect();
-        prop_assert_eq!(twice.len(), all.len(), "told twice: {:?}", all);
         for (kind, n) in stayed {
             prop_assert!(all.contains(&id(kind, n)), "{} stayed, and nobody was told", id(kind, n));
         }
@@ -449,21 +449,23 @@ proptest! {
             all.unwrap().into_iter().map(|row| row.notice).collect()
         };
         let at_first = there(&mut desk);
-        let (mut all, mut after, mut then) = (vec![], None, then.iter());
+        let (mut all, mut after, mut then, mut has_more) = (vec![], None, then.iter(), false);
         loop {
             desk.asks(&mut window, NoticeList { limit, after });
             let (reply, bytes) = answer::<NoticeList>(&mut desk, &mut window);
             prop_assert!(bytes <= 8 << 10, "{bytes} bytes");
             prop_assert!(reply.notices.len() <= limit.filter(|it| *it > 0).unwrap_or(20) as usize);
-            prop_assert!(!reply.notices.is_empty() || reply.after.is_none());
+            prop_assert!(!reply.notices.is_empty() || reply.after.is_none() && !has_more, "an answer that brings nothing on");
             all.extend(reply.notices.iter().map(|row| row.notice));
+            prop_assert!(all.windows(2).all(|two| two[0] > two[1]), "{all:?}");
             after = reply.after;
             if after.is_none() {
                 break;
             }
-            then.by_ref().take(4).for_each(|bell| does(&mut desk, bell));
+            let changes: Vec<_> = then.by_ref().take(4).collect();
+            has_more = changes.is_empty();
+            changes.into_iter().for_each(|bell| does(&mut desk, bell));
         }
-        prop_assert!(all.windows(2).all(|two| two[0] > two[1]), "{all:?}");
         let last = there(&mut desk);
         prop_assert!(all.iter().all(|it| at_first.contains(it)));
         prop_assert!(at_first.iter().filter(|it| last.contains(it)).all(|it| all.contains(it)), "{all:?} of {at_first:?}");

@@ -1438,7 +1438,7 @@ export type CoreInfo = { machine: MachineId, name: Line, epoch: Serial, os: Line
 /**
  * What the core sends.
  */
-export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "app.env" } & AppEnv | { "type": "app.said" } & FromApp | { "type": "app.link" } & AppLink | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
+export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "terminal.scroll" } & TerminalScroll | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "app.env" } & AppEnv | { "type": "app.said" } & FromApp | { "type": "app.link" } & AppLink | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
 export type Count = number;
 export type CountReply = { count: Count, };
 /**
@@ -3313,6 +3313,11 @@ export type TerminalGone = { tab: TabId, refusal: Refusal, };
  * `outside`: in the default browser instead of a tab.
  */
 export type TerminalOpenLink = { tab: TabId, url: Line, outside?: boolean, };
+/**
+ * Deckhand itself has typed or pasted there: whoever has scrolled back goes down to where it shows. What a viewer types
+ * scrolls only that viewer, by itself.
+ */
+export type TerminalScroll = { tab: TabId, };
 /**
  * `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
  * input takes it only while nothing else could be meant by it.

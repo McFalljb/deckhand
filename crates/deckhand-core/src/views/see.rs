@@ -84,7 +84,7 @@ impl See<'_> {
             M::Event(it) => it.what = self.event(&it.what),
             M::Toast(it) => it.text = Line::cleaned(&self.text(it.text.as_str())),
             M::Result(_) | M::Welcome(_) | M::Refused(_) | M::ViewFull(_) | M::ViewDelta(_) | M::ViewLarge(_) | M::DocPatch(_) | M::DocAnew(_) | M::DocSyntax(_) => {}
-            M::TerminalAttached(_) | M::Missed(_) | M::News(_) | M::PluginBundles(_) | M::Call(_) | M::Pong(_) => {}
+            M::TerminalAttached(_) | M::TerminalScroll(_) | M::Missed(_) | M::News(_) | M::PluginBundles(_) | M::Call(_) | M::Pong(_) => {}
             // (this machine's window alone gets these: `Core::send`)
             M::AppEnv(_) | M::AppSaid(_) | M::AppLink(_) => {}
         }

@@ -269,6 +269,9 @@ wire! {
     pub struct TerminalAttached { tab: TabId, channel: Channel, run: String, output: Count, input: Count, grid: Grid }
     /// It can't be shown, or not any more.
     pub struct TerminalGone { tab: TabId, refusal: Refusal }
+    /// Deckhand itself has typed or pasted there: whoever has scrolled back goes down to where it shows. What a viewer types
+    /// scrolls only that viewer, by itself.
+    pub struct TerminalScroll { tab: TabId }
 }
 
 // ---- documents
@@ -491,6 +494,7 @@ union! {
         DocSyntax(DocSyntax) = "doc.syntax",
         TerminalAttached(TerminalAttached) = "terminal.attached",
         TerminalGone(TerminalGone) = "terminal.gone",
+        TerminalScroll(TerminalScroll) = "terminal.scroll",
         Event(Event) = "event",
         Missed(Missed) = "missed",
         /// For an agent, through its integration.

@@ -500,7 +500,7 @@ impl StandIn {
             Err(why) => return wrong(why.0),
         }
         let made: CoreMessage = read(message)?;
-        if !matches!(made, M::DocPatch(_) | M::DocAnew(_) | M::DocSyntax(_) | M::TerminalAttached(_) | M::TerminalGone(_) | M::News(_) | M::PluginBundles(_) | M::Toast(_)) {
+        if !matches!(made, M::DocPatch(_) | M::DocAnew(_) | M::DocSyntax(_) | M::TerminalAttached(_) | M::TerminalGone(_) | M::TerminalScroll(_) | M::News(_) | M::PluginBundles(_) | M::Toast(_)) {
             return wrong(format_args!("only the engine says {}", message["type"]));
         }
         self.let_in(link)?;

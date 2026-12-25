@@ -53,7 +53,7 @@ export interface Shown {
 /** What a page tells the core without an answer. It holds for one link: tell it again in `onLive`. */
 export type Told = Extract<ClientMessage, { type: "panes" | "facts" | "terminal.attach" | "terminal.detach" | "events.subscribe" | "events.unsubscribe" }>;
 /** What the core says by itself. */
-export type Heard = Extract<CoreMessage, { type: "doc.patch" | "doc.anew" | "doc.syntax" | "terminal.attached" | "terminal.gone" | "event" | "missed" | "toast" }>;
+export type Heard = Extract<CoreMessage, { type: "doc.patch" | "doc.anew" | "doc.syntax" | "terminal.attached" | "terminal.gone" | "terminal.scroll" | "event" | "missed" | "toast" }>;
 type HeardAs<T extends Heard["type"]> = Extract<Heard, { type: T }>;
 
 /** What `run` takes. A yes and a no are for a row that somebody read: `decide`. */

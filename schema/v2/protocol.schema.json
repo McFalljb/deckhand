@@ -20232,6 +20232,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/TerminalScroll",
+          "properties": {
+            "type": {
+              "const": "terminal.scroll",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/Event",
           "properties": {
             "type": {
@@ -47635,6 +47648,18 @@
       "required": [
         "tab",
         "url"
+      ],
+      "type": "object"
+    },
+    "TerminalScroll": {
+      "description": "Deckhand itself has typed or pasted there: whoever has scrolled back goes down to where it shows. What a viewer types\nscrolls only that viewer, by itself.",
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/TabId"
+        }
+      },
+      "required": [
+        "tab"
       ],
       "type": "object"
     },

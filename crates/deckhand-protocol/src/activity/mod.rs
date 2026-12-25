@@ -296,8 +296,8 @@ pub enum Came {
     Ended { how: Option<TurnEnd>, message: Option<Line>, result: Option<Text> },
 }
 
-/// Why what was reported counts for nothing. (But for `Before`, that somebody spoke still counts.) A single fact that contradicts
-/// what is known changes nothing, and the rest of its report counts. The core's own reports never contradict it.
+/// Why what was reported counts for nothing. (A single fact that contradicts what is known changes nothing, and the rest of its report
+/// counts.) The core's own reports never contradict it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Odd {
     /// It is of a conversation that is over.

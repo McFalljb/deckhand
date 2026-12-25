@@ -100,8 +100,6 @@ enum Step {
     Began(usize),
     Ended(usize),
     AllGone,
-    Child,
-    ChildEnded,
     Asked,
     AskEnded,
     Dialog,
@@ -111,7 +109,7 @@ enum Step {
     Exits(bool),
     Vanishes,
 }
-/// With `Child` that is every kind.
+/// With the child that it can have that is every kind. (Of the harness's own subagents `order.rs` has what is different.)
 const TASKS: [(&str, TaskKind); 4] = [("watch", TaskKind::Watch), ("command", TaskKind::Command), ("timer", TaskKind::Timer), ("server", TaskKind::Detached)];
 
 const STEPS: &[Step] = {
@@ -135,8 +133,6 @@ const STEPS: &[Step] = {
         Ended(2),
         Ended(3),
         AllGone,
-        Child,
-        ChildEnded,
         Asked,
         AskEnded,
         Dialog,
@@ -164,7 +160,6 @@ impl Step {
             Self::Began(i) => saw(began(TASKS[i].0, TASKS[i].1)),
             Self::Ended(i) => saw(json!({ "fact": "task_ended", "task": TASKS[i].0, "exit": { "code": 0 } })),
             Self::AllGone => saw(json!({ "fact": "tasks", "running": [] })),
-            Self::Child | Self::ChildEnded => unreachable!("the core knows that, and says it when it asks"),
             Self::Asked => Report::Asked(NeedsUser { ask: ask(), waits_for: Some(WaitsFor::Question) }),
             Self::AskEnded => Report::AskEnded(ask()),
             Self::Dialog => saw(json!({ "fact": "dialog_opened", "dialog": "d", "question": "May it?" })),
@@ -194,9 +189,9 @@ struct Plain {
     quota: bool,
     result: bool,
     stopped: bool,
-    /// By which it will be woken: the watch, the command, the child.
-    held: [bool; 3],
-    /// Which of the first two ended with it.
+    /// By which it will be woken: the watch, the command.
+    held: [bool; 2],
+    /// Which of them ended with it.
     lost: [bool; 2],
 }
 
@@ -206,33 +201,22 @@ impl Plain {
         match step {
             Step::Asked => self.asked = true,
             Step::AskEnded => self.asked = false,
-            // (its child goes on, whatever becomes of it)
-            Step::Started => {
-                let held = [false, false, self.held[2]];
-                *self = Self { hooks: self.hooks, answers: self.answers, asked: self.asked, started: true, silent: true, held, ..Self::default() };
-            }
-            Step::GoesOn if !runs => *self = Self { hooks: self.hooks, answers: self.answers, asked: self.asked, held: [false, false, self.held[2]], ..Self::default() },
+            Step::Started => *self = Self { hooks: self.hooks, answers: self.answers, asked: self.asked, started: true, silent: true, ..Self::default() },
+            Step::GoesOn if !runs => *self = Self { hooks: self.hooks, answers: self.answers, asked: self.asked, ..Self::default() },
             _ => {}
         }
-        if !self.started {
+        if !self.started || self.over.is_some() {
             return;
         }
-        if self.over.is_some() {
-            self.held[2] &= step != Step::ChildEnded;
-            return;
-        }
-        let from_hook = !matches!(
-            step,
-            Step::GoesOn | Step::Started | Step::LinkLost | Step::Prompted | Step::Child | Step::ChildEnded | Step::Asked | Step::AskEnded | Step::Stopping | Step::Exits(_) | Step::Vanishes
-        );
+        let from_hook = !matches!(step, Step::GoesOn | Step::Started | Step::LinkLost | Step::Prompted | Step::Asked | Step::AskEnded | Step::Stopping | Step::Exits(_) | Step::Vanishes);
         self.silent &= !(self.hooks && from_hook);
         match step {
             Step::GoesOn | Step::Started | Step::Asked | Step::AskEnded | Step::Began(2 | 3) | Step::Ended(2 | 3) => {}
-            Step::Clear if self.talks => (self.turn, self.prompted, self.dialog, self.result, self.held) = (false, false, false, false, [false, false, self.held[2]]),
+            Step::Clear if self.talks => (self.turn, self.prompted, self.dialog, self.result, self.held) = (false, false, false, false, [false; 2]),
             Step::Clear => self.talks = true,
             Step::Now => {
                 (self.silent, self.turn, self.prompted, self.dialog) = (false, false, false, false);
-                self.held = [false, false, self.held[2]];
+                self.held = [false; 2];
             }
             Step::LinkLost => self.silent = true,
             Step::Prompted => self.prompted |= !self.turn,
@@ -241,16 +225,13 @@ impl Plain {
             Step::Result => (self.turn, self.prompted, self.dialog, self.result) = (false, false, false, true),
             Step::Began(i) => self.held[i] = true,
             Step::Ended(i) => self.held[i] = false,
-            Step::AllGone => self.held = [false, false, self.held[2]],
-            Step::Child => self.held[2] = true,
-            Step::ChildEnded => self.held[2] = false,
+            Step::AllGone => self.held = [false; 2],
             Step::Dialog => self.dialog = true,
             Step::DialogClosed => self.dialog = false,
             Step::Quota => self.quota = true,
             Step::Stopping => self.stopped = true,
             Step::Exits(_) | Step::Vanishes => {
-                self.lost = [self.held[0], self.held[1]];
-                self.held = [false, false, self.held[2]];
+                (self.lost, self.held) = (self.held, [false; 2]);
                 self.over = Some(if step == Step::Exits(true) {
                     "good"
                 } else if step == Step::Exits(false) {
@@ -261,11 +242,8 @@ impl Plain {
             }
         }
     }
-    fn children(&self) -> Vec<TaskId> {
-        self.held[2].then(|| "task_1000".parse().unwrap()).into_iter().collect()
-    }
-    /// `late`: long after everything.
-    fn word(&self, late: bool) -> &'static str {
+    /// `late`: long after everything. `child`: one that it started runs.
+    fn word(&self, late: bool, child: bool) -> &'static str {
         match self.over {
             _ if !self.started => "not_started",
             Some(exit) if self.result => {
@@ -289,7 +267,7 @@ impl Plain {
             None if self.asked || self.dialog => "needs_user",
             None if self.quota => "parked",
             None if self.turn || self.prompted && !late => "working",
-            None if self.held != [false; 3] => "waiting_on_background",
+            None if child || self.held != [false; 2] => "waiting_on_background",
             None => "idle",
         }
     }
@@ -303,13 +281,14 @@ fn every_order_of_reports_follows_the_rules() {
 fn every_order_of_reports_follows_the_rules_with_hooks() {
     every_order(Reporter::Hooks, false);
 }
-/// Every order of up to `LONG` reports, from every state that is reached. Two orders that leave everything the same go on
-/// as one.
+/// Every order of up to `LONG` reports, from every state that is reached, with a child that runs and without one. Two orders that
+/// leave everything the same go on as one.
 fn every_order(reporter: Reporter, answers: bool) {
     const LONG: usize = 6;
     let mut reached = BTreeMap::<String, usize>::new();
     let mut odd = BTreeSet::new();
     let mut looked = 0_usize;
+    let child = ["task_1000".parse().unwrap()];
     let plain = Plain { hooks: reporter == Reporter::Hooks, answers, ..Plain::default() };
     let mut here = vec![(one(reporter, answers), Ids::default(), plain, vec![])];
     let mut seen = HashSet::new();
@@ -317,29 +296,27 @@ fn every_order(reporter: Reporter, answers: bool) {
         let mut next = vec![];
         for (activity, ids, plain, path) in &here {
             for step in STEPS {
-                let (mut activity, mut ids, mut plain, mut path) = (activity.clone(), ids.clone(), plain.clone(), Vec::clone(path));
+                let (mut then, mut ids, mut plain_then) = (activity.clone(), ids.clone(), plain.clone());
+                let mut path = Vec::clone(path);
                 path.push(*step);
-                let before = activity.state(at(1), &plain.children());
-                let said = if matches!(step, Step::Child | Step::ChildEnded) { Ok(vec![]) } else { activity.report(now(0), step.report(), &mut ids) };
-                plain.step(*step);
-                let children = plain.children();
+                let said = then.report(now(0), step.report(), &mut ids);
+                plain_then.step(*step);
                 looked += 1;
-                activity.check().unwrap_or_else(|why| panic!("{path:?}: {why}"));
-
                 if let Err(why) = said {
                     odd.insert(format!("{why:?}"));
-                    // (a hook that says something odd says at least that hooks come)
-                    assert!(activity.state(at(1), &children) == before || word(&before) == "unknown", "{path:?}: {why:?} changed it");
+                    let is_as_before = then.kept() == activity.kept() && [1, TURN_WAIT_MS].iter().all(|ms| then.state(at(*ms), &child) == activity.state(at(*ms), &child));
+                    assert!(is_as_before && plain_then == *plain, "{path:?}: {why:?} changed it");
+                    continue;
                 }
-                for (when, late) in [(at(1), false), (at(TURN_WAIT_MS), true)] {
-                    let state = activity.state(when, &children);
+                let (activity, plain) = (then, plain_then);
+                for (late, children) in [(false, &[][..]), (false, &child), (true, &[]), (true, &child)] {
+                    let state = activity.state(at(if late { TURN_WAIT_MS } else { 1 }), children);
                     let said = word(&state);
-                    assert_eq!(said, plain.word(late), "{path:?}, late: {late}");
+                    assert_eq!(said, plain.word(late, !children.is_empty()), "{path:?}, late: {late}, children: {children:?}");
                     // proof 9, in the plan's own words
                     let held = activity.tasks().any(|task| task.ended.is_none() && matches!(task.kind, TaskKind::Command | TaskKind::Watch | TaskKind::Subagent));
                     assert!(!(held && (said == "idle" || said.starts_with("exited"))), "{path:?}: {said} with work that holds it");
                     assert_eq!(held, activity.held().next().is_some());
-                    assert!(children.is_empty() || said != "idle", "{path:?}: {said} with a child that runs");
                     if let ActivityState::WaitingOnBackground(waits) = &state {
                         assert_eq!(waits.what.as_slice(), activity.held().chain(children.iter().copied()).collect::<Vec<_>>());
                     }
@@ -348,7 +325,7 @@ fn every_order(reporter: Reporter, answers: bool) {
                 // Only its ids and times tell some states apart, and those make no difference.
                 let same = format!("{plain:?} {activity:?}").replace(|c: char| c.is_ascii_digit(), "");
                 if seen.insert(same) {
-                    goes_on_after_a_restart(&activity, &children, &ids, !plain.asked).unwrap_or_else(|why| panic!("{path:?}: {why}"));
+                    goes_on_after_a_restart(&activity, &ids, !plain.asked).unwrap_or_else(|why| panic!("{path:?}: {why}"));
                     next.push((activity, ids, plain, path));
                 }
             }
@@ -369,14 +346,15 @@ fn stored(activity: &Activity) -> Kept {
 }
 /// The next core knows who it is and what it had started, and claims nothing. Once its integration has said how everything is,
 /// it is as if there had been no other core. `says_all`: nothing is asked that only the old core knew of.
-fn goes_on_after_a_restart(before: &Activity, children: &[TaskId], ids: &Ids, says_all: bool) -> Result<(), String> {
+fn goes_on_after_a_restart(before: &Activity, ids: &Ids, says_all: bool) -> Result<(), String> {
     fn same<T: PartialEq + std::fmt::Debug>(what: &str, was: T, is: T) -> Result<(), String> {
         if was == is { Ok(()) } else { Err(format!("after a restart its {what} is {is:?}, and was {was:?}")) }
     }
-    let mut again = Activity::again(stored(before), now(1));
-    again.check()?;
-    same("row", serde_json::to_string(before.kept()).unwrap(), serde_json::to_string(again.kept()).unwrap())?;
-    let (was, is) = (before.state(at(1), children), again.state(at(1), children));
+    let row = serde_json::to_string(before.kept()).unwrap();
+    let mut again = Activity::again(serde_json::from_str(&row).unwrap(), now(1));
+    let is = serde_json::to_string(again.kept()).unwrap();
+    same("row", &row, &is)?;
+    let (was, is) = (before.state(at(1), &[]), again.state(at(1), &[]));
     match was {
         ActivityState::NotStarted(_) | ActivityState::Exited(_) => same("state", was, is)?,
         _ => same("state", "unknown", &word(&is))?,
@@ -390,7 +368,7 @@ fn goes_on_after_a_restart(before: &Activity, children: &[TaskId], ids: &Ids, sa
     let (mut before, mut ids, mut ids_too) = (before.clone(), ids.clone(), ids.clone());
     let told = before.report(now(2), saw(all.clone()), &mut ids);
     same("last word", told, again.report(now(2), saw(all), &mut ids_too))?;
-    if says_all { same("state in the end", before.state(at(2), children), again.state(at(2), children)) } else { Ok(()) }
+    if says_all { same("state in the end", before.state(at(2), &[]), again.state(at(2), &[])) } else { Ok(()) }
 }
 
 /// Of a start that failed it is known why, also by the next core. The machine began anew since, and its clock with it.

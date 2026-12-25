@@ -344,8 +344,8 @@ fn commands() -> BTreeMap<CommandName, Sent> {
         fn reader(&self) -> Reader<'_> {
             Reader::Line
         }
-        fn whole(&self, path: &str) -> String {
-            path.into()
+        fn whole(&self, path: &str) -> Result<String, String> {
+            Ok(path.into())
         }
         fn input(&self) -> Result<String, String> {
             Ok("a text".into())
@@ -354,7 +354,7 @@ fn commands() -> BTreeMap<CommandName, Sent> {
             serde_json::from_value(json!({ "mime": "image/png", "data": "iVBORw0KGgo=" })).map_err(|why| why.to_string())
         }
         fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
-            Ok([(path.into(), String::new())].into())
+            Ok([("plugin.toml".into(), format!("from {path}"))].into())
         }
     }
     let example = |name: &CommandName| {

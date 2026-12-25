@@ -262,7 +262,7 @@ fn a_command_is_told_of_without_its_texts_whatever_they_look_like() {
     for (command, told) in [
         (r#"{"type":"browser.type","tab":"tab_1","text":"tab_42","clear":true}"#, r#"{"clear":true,"tab":"tab_1"}"#),
         (r#"{"type":"app.call","tab":"tab_1@3f9a0c11d2e4b5a6","method":"tab_2","params":{"tab_3":4,"pin":1234,"on":true},"timeout_ms":9}"#, r#"{"tab":"tab_1@3f9a0c11d2e4b5a6","timeout_ms":9}"#),
-        (r#"{"type":"app.input","tab":"tab_1","events":[{"key":1},{"doc_1":true}]}"#, r#"{"tab":"tab_1"}"#),
+        (r#"{"type":"app.input","tab":"tab_1","events":[{"event":"tab_3","key":1},{"event":"key","doc_1":true}]}"#, r#"{"tab":"tab_1"}"#),
         (r#"{"type":"tab.close","tab":"tab_1","unsaved":[{"doc":"doc_1","rev":3,"then":"save"}]}"#, r#"{"tab":"tab_1","unsaved":[{"doc":"doc_1"}]}"#),
         (r#"{"type":"plugin.store","set":{"note_91":7}}"#, "null"),
         (r#"{"type":"job.run","job":"tests"}"#, r#"{"job":"tests"}"#),

@@ -11,6 +11,7 @@ use std::{
 use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
+    activity::NonEmpty,
     authority::{Is, Target},
     caller::{Caller, Placement},
     command::{
@@ -23,9 +24,10 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, ServiceId, SessionId, TabId},
     message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
+    number::Positive,
     policy::Reach,
     table::Table,
-    text::{Line, Secret, Text, Wall},
+    text::{FileArg, Line, Secret, SomeLine, Text, Wall, WebAddress},
     view::{AskRow, Asked, AskedInTerminal, ViewName, Views},
 };
 
@@ -209,7 +211,7 @@ pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusa
 }
 /// The same for a page that the window opens outside.
 pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refusal> {
-    cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(url).unwrap() })), Rest(then.into(), PhantomData))
+    cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(url).unwrap() })), Rest(then.into(), PhantomData))
 }
 fn a_new_file(to: &str, text: &str) -> Save {
     Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
@@ -376,11 +378,11 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 cx.begin(on::word::<String>(Duration::from_secs(30)), Rest::<String>("round".into(), PhantomData))?;
             }
             "page" => {
-                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok() };
+                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok().and_then(Positive::new) };
                 return go_on(cx, on::window(TabId::here(1), wait), rest);
             }
             "upload" => {
-                let upload = BrowserUpload { tab: TabId::here(1), selector: Line::new("input").unwrap(), paths: vec![] };
+                let upload = BrowserUpload { tab: TabId::here(1), selector: SomeLine::new("input").unwrap(), paths: NonEmpty::new(vec![FileArg::new("a.txt").unwrap()]).unwrap() };
                 return go_on(cx, on::window(TabId::here(1), upload), rest);
             }
             "forgets" => drop(go_on(cx, on::work(Looks(with.into())), "")?),
@@ -402,7 +404,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let what = CallWhat::CopySecret(CopySecret { secret: Secret::new("s3"), clear_ms: 1.into() });
                 return go_on(cx, on::call(with.parse().map(LinkId).ok(), what), rest);
             }
-            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(with).unwrap() })), rest),
+            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(with).unwrap() })), rest),
             "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),

@@ -53,8 +53,9 @@ pub fn bell(see: &See<'_>) -> NotificationsView {
 impl Handle for NoticeList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoticeListReply> {
         let after = newest_first(cx.see()).skip_while(|row| self.after.is_some_and(|after| row.notice >= after));
-        let mut notices: Vec<_> = after.take(self.limit.unwrap_or(50) as usize + 1).collect();
-        let next = (notices.len() > self.limit.unwrap_or(50) as usize).then(|| notices.pop()).and(notices.last()).map(|row| row.notice);
+        let most = self.limit.map_or(50, |limit| limit.get() as usize);
+        let mut notices: Vec<_> = after.take(most + 1).collect();
+        let next = (notices.len() > most).then(|| notices.pop()).and(notices.last()).map(|row| row.notice);
         Ok(NoticeListReply { unread: cx.model.activity.unread(), notices, next }.into())
     }
 }
@@ -76,6 +77,7 @@ impl Handle for NoticeMarkRead {
 mod tests {
     use super::*;
     use crate::engine::testing::{Desk, Heard};
+    use deckhand_protocol::number::Positive;
 
     #[test]
     fn notices_are_marked_as_read() {
@@ -97,7 +99,7 @@ mod tests {
         desk.does(|cx| (0..5).for_each(|_| post(cx, NoticeKind::Finished, "Done", None)));
         let (mut after, mut all) = (None, vec![]);
         loop {
-            desk.asks(&mut agent, NoticeList { limit: Some(2), after });
+            desk.asks(&mut agent, NoticeList { limit: Positive::new(2), after });
             let reply = desk.reply::<NoticeList>(&mut agent);
             all.extend(reply.notices.iter().map(|row| row.notice.local.get()));
             after = reply.next;

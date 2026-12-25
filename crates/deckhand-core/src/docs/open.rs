@@ -10,19 +10,25 @@
 use std::{borrow::Cow, time::Duration};
 
 use deckhand_protocol::{
-    authority::Target,
+    authority::{Is, Target},
     caller::Caller,
     command::files::{DiskHas, DocClose, DocCloseReply, DocOpen, DocOpenReply, DocTarget, LineEnd, OnDisk},
     error::{ErrorCode, Refusal},
     id::{DocId, TabId},
     limits::DOC_BYTES_MAX,
     number::Count,
+    policy::Reach,
     text::Sha256,
     which::OrAll,
 };
 use sha2::Digest as _;
 
-use super::{Doc, SAVE_WAIT, View, about, about_place, change::Author, discard, text::Text};
+use super::{
+    Doc, SAVE_WAIT, View, about, about_place,
+    change::{Author, may_write},
+    discard, may_lose,
+    text::Text,
+};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step,
@@ -81,39 +87,32 @@ fn line_end(text: &str) -> LineEnd {
 /// This client has a view of it from now on, in this tab if there is one. What it had in the tab before goes: a tab shows one
 /// document. What others have there stays.
 fn attach(cx: &mut Cx<'_>, id: DocId, link: LinkId, tab: Option<TabId>, interactive: bool) {
-    if let Some(tab) = tab {
-        let others = cx.model.docs.open.iter().filter(|(other, doc)| **other != id && doc.tabs.contains(&tab));
-        for other in others.map(|(other, _)| *other).collect::<Vec<_>>() {
-            forget(cx, other, |of, at| of == link && at == Some(tab));
-            leave(cx, other, tab);
-            close_if_done(cx, other);
-        }
+    let others = cx.model.docs.views.iter().filter(|((other, of, at), _)| *other != id && *of == link && tab.is_some() && *at == tab);
+    for other in others.map(|((other, ..), _)| *other).collect::<Vec<_>>() {
+        forget(cx, other, |of, at| of == link && at == tab);
+        close_if_done(cx, other);
     }
     let docs = &mut cx.model.docs;
     if interactive {
         docs.views.change_each(|(doc, of, _), view| view.interactive &= !(*doc == id && *of == link));
     }
     docs.views.insert((id, link, tab), View { interactive });
-    if let Some(tab) = tab {
-        let doc = docs.open.change(&id).expect("it is open");
-        if !doc.tabs.contains(&tab) {
-            doc.tabs.push(tab);
+    seen(cx, id);
+}
+/// Takes these views of a document away.
+pub fn forget(cx: &mut Cx<'_>, id: DocId, which: impl Fn(LinkId, Option<TabId>) -> bool) {
+    cx.model.docs.views.remove_each(|(doc, link, tab), _| *doc == id && which(*link, *tab));
+    seen(cx, id);
+}
+/// This tab shows this file from now on, and no other. Who has the one before open there still has it.
+pub fn shows(cx: &mut Cx<'_>, tab: TabId, file: Place) {
+    let before = cx.model.docs.shown.insert(tab, file.clone());
+    for place in before.into_iter().chain([file]) {
+        if let Some(id) = cx.model.docs.at(&place) {
+            seen(cx, id);
+            close_if_done(cx, id);
         }
     }
-}
-/// Takes these views of a document away, and the tabs in which nobody shows it any more.
-pub fn forget(cx: &mut Cx<'_>, id: DocId, which: impl Fn(LinkId, Option<TabId>) -> bool) {
-    let gone = cx.model.docs.views.remove_each(|(doc, link, tab), _| *doc == id && which(*link, *tab));
-    gone.into_iter().filter_map(|(.., tab)| tab).for_each(|tab| leave(cx, id, tab));
-    seen(cx, id);
-}
-/// The tab doesn't show it any more, unless somebody still has it open there.
-fn leave(cx: &mut Cx<'_>, id: DocId, tab: TabId) {
-    let docs = &mut cx.model.docs;
-    if !docs.views.iter().any(|((doc, _, at), _)| *doc == id && *at == Some(tab)) {
-        docs.open.change(&id).expect("it is open").tabs.retain(|it| *it != tab);
-    }
-    seen(cx, id);
 }
 /// Notes whether anybody has it open, and if not, since when. After every change of either.
 pub fn seen(cx: &mut Cx<'_>, id: DocId) {
@@ -143,9 +142,7 @@ pub fn went(cx: &mut Cx<'_>, link: LinkId) {
     let views = cx.model.docs.views.iter();
     let docs: std::collections::BTreeSet<_> = views.filter(|((_, of, _), _)| *of == link).map(|((doc, ..), _)| *doc).collect();
     for doc in docs {
-        // (its tabs are still there)
-        cx.model.docs.views.remove_each(|(of, at, _), _| *of == doc && *at == link);
-        seen(cx, doc);
+        forget(cx, doc, |of, _| of == link);
     }
     sweep(cx);
 }
@@ -235,7 +232,6 @@ fn opened(cx: &mut Cx<'_>, id: DocId, ask: &DocOpen) -> DocOpenReply {
     if let Some(link) = link.filter(|_| ask.attach == Some(true)) {
         let tab = if let DocTarget::Tab(it) = &ask.target { Some(it.tab) } else { None };
         attach(cx, id, link, tab, ask.interactive == Some(true));
-        seen(cx, id);
     }
     let docs = &cx.model.docs;
     let doc = docs.open.get(&id).expect("it is open");
@@ -247,33 +243,38 @@ fn opened(cx: &mut Cx<'_>, id: DocId, ask: &DocOpen) -> DocOpenReply {
 
 impl Handle for DocClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        if cx.model.docs.doc(self.doc).is_err() {
+            // (this is asked again after a wait, and it may have gone by itself. Of one that never was, `run` says it)
+            return Ok(Target { harmless: true, ..Target::new(Reach::OwnSession, Is::Thing { started: true, taken_over: false }) });
+        }
         about(cx, self.doc, For::Read)
     }
+    /// It takes only the caller's own views away. A tab shows its file until whoever closes the tab says so: `let_go`.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocCloseReply> {
-        cx.model.docs.doc(self.doc)?;
+        let (docs, link) = (&cx.model.docs, cx.link());
+        let doc = docs.doc(self.doc)?;
         let only = if let OrAll::This(it) = &self.which { Some(it.tab) } else { None };
-        if let Some(link) = cx.link() {
-            forget(cx, self.doc, |of, tab| of == link && (only.is_none() || tab == only));
-        }
-        if let Some(tab) = only {
-            // (its view can have gone with a link)
-            leave(cx, self.doc, tab);
-        }
-        let doc = cx.model.docs.doc(self.doc)?;
-        if doc.left.is_none() || doc.is_unsaved() && self.losing.is_none() {
-            return Ok(DocCloseReply { closed: false }.into());
-        }
-        if doc.is_unsaved() {
-            if self.losing != Some(doc.rev) {
+        let goes = |of: LinkId, tab: Option<TabId>| Some(of) == link && (only.is_none() || tab == only);
+        let stays = docs.who_has(self.doc).any(|(of, tab)| !of.is_some_and(|of| goes(of, tab)));
+        let losing = self.losing.filter(|_| doc.is_unsaved());
+        if let Some(losing) = losing {
+            may_write(cx, self.doc)?;
+            may_lose(cx, self.doc)?;
+            if !stays && losing != doc.rev {
                 return Err(Refusal::new(ErrorCode::UnsavedChanges, format!("{} has been changed since.", cx.see().named(&doc.place))));
             }
-            if discard(cx, self.doc) {
-                // Its file is being written. What becomes of that belongs to it, so it stays until then.
-                return cx.wait(on::word(SAVE_WAIT), Closing(self));
-            }
         }
-        close(cx, self.doc);
-        Ok(DocCloseReply { closed: true }.into())
+        let closed = !stays && (losing.is_some() || !doc.is_unsaved());
+        if closed && losing.is_some() && discard(cx, self.doc) {
+            // Its file is being written. What becomes of that belongs to it, so all stays as it is until then.
+            return cx.wait(on::word(SAVE_WAIT), Closing(self));
+        }
+        // Nothing refuses it from here on.
+        forget(cx, self.doc, goes);
+        if closed {
+            close(cx, self.doc);
+        }
+        Ok(DocCloseReply { closed }.into())
     }
 }
 /// Its text is written, or isn't.
@@ -284,7 +285,8 @@ impl Step for Closing {
     type Reply = DocCloseReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<DocCloseReply> {
         came?;
-        self.0.run(cx)
+        // (saved, and with nobody who has it open, it can have gone)
+        if cx.model.docs.doc(self.0.doc).is_err() { Ok(DocCloseReply { closed: true }.into()) } else { self.0.run(cx) }
     }
 }
 /// A save of it has ended.
@@ -296,11 +298,10 @@ pub fn written(cx: &mut Cx<'_>, id: DocId) {
 /// A tab is gone, and with it every document that only it showed. Whoever closed it has decided about unsaved text.
 pub fn let_go(cx: &mut Cx<'_>, tab: TabId) {
     let docs = &mut cx.model.docs;
+    let had: Vec<_> = docs.open.iter().map(|(id, _)| *id).filter(|id| docs.who_has(*id).any(|(_, at)| at == Some(tab))).collect();
     docs.shown.remove(&tab);
     docs.views.remove_each(|(.., at), _| *at == Some(tab));
-    let had: Vec<_> = docs.open.iter().filter(|(_, doc)| doc.tabs.contains(&tab)).map(|(id, _)| *id).collect();
     for id in had {
-        cx.model.docs.open.change(&id).expect("just seen").tabs.retain(|it| *it != tab);
         if cx.model.docs.is_had(id) { seen(cx, id) } else { close(cx, id) }
     }
 }

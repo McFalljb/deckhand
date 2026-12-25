@@ -48,7 +48,7 @@ use crate::{
     views::See,
     workspace::{self, For},
 };
-use change::{HISTORY_BYTES_MAX, HISTORY_MAX};
+use change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX};
 use text::Text;
 use undo::{Batch, GROUPS_MAX, Stack};
 
@@ -103,10 +103,9 @@ pub struct Doc {
     disk: OnDisk,
     /// Which revision is being saved, or waits for its place.
     saving: Option<Count>,
-    tabs: Vec<TabId>,
     undo: Stack,
     redo: Stack,
-    /// Since when nobody has it open, neither a client nor a tab.
+    /// Since when nobody has it open: `Docs::who_has`.
     left: Option<Moment>,
 }
 /// Somebody's view of a document.
@@ -120,7 +119,7 @@ impl Doc {
     /// As it is in its file.
     fn new(place: Place, text: Text, rev: Count, line_end: LineEnd, disk: OnDisk) -> Self {
         let (undo, redo) = Default::default();
-        Self { rev, oldest: rev, history_bytes: 0, place, text, line_end, lossy: false, saved: Some(rev), disk, saving: None, tabs: vec![], undo, redo, left: None }
+        Self { rev, oldest: rev, history_bytes: 0, place, text, line_end, lossy: false, saved: Some(rev), disk, saving: None, undo, redo, left: None }
     }
     fn is_unsaved(&self) -> bool {
         unsaved(self.rev, self.saved)
@@ -130,11 +129,11 @@ impl Docs {
     /// Those that nobody has open any more once this tab is closed, if their text isn't saved. (For a moment there can be two:
     /// the tab shows another file, and somebody still has the one before.)
     pub fn lost_with(&self, tab: TabId) -> Vec<DocId> {
-        let only_there = |id: DocId| !self.views.iter().any(|((of, _, at), _)| *of == id && *at != Some(tab));
-        self.open.iter().filter(|(id, doc)| doc.tabs == [tab] && doc.is_unsaved() && only_there(**id)).map(|(id, _)| *id).collect()
+        let only_there = |id: DocId| self.is_had(id) && self.who_has(id).all(|(_, at)| at == Some(tab));
+        self.open.iter().filter(|(id, doc)| doc.is_unsaved() && only_there(**id)).map(|(id, _)| *id).collect()
     }
     pub fn is_shown_in(&self, tab: TabId) -> bool {
-        self.open.iter().any(|(_, doc)| doc.tabs.contains(&tab))
+        self.open.iter().any(|(id, _)| self.who_has(*id).any(|(_, at)| at == Some(tab)))
     }
 
     fn doc(&self, id: DocId) -> Result<&Doc, Refusal> {
@@ -143,9 +142,18 @@ impl Docs {
     fn at(&self, place: &Place) -> Option<DocId> {
         self.open.iter().find(|(_, doc)| doc.place == *place).map(|(id, _)| *id)
     }
-    /// Whether anybody has it open.
+    /// Who has it open: every view that a client has of it, and every tab that shows its file, whether a client is there or not.
+    fn who_has(&self, id: DocId) -> impl Iterator<Item = (Option<LinkId>, Option<TabId>)> {
+        let views = self.views.iter().filter(move |((of, ..), _)| *of == id).map(|((_, link, tab), _)| (Some(*link), *tab));
+        views.chain(self.tabs(id).map(|tab| (None, Some(tab))))
+    }
     fn is_had(&self, id: DocId) -> bool {
-        !self.open.get(&id).is_none_or(|doc| doc.tabs.is_empty()) || self.views.iter().any(|((of, ..), _)| *of == id)
+        self.who_has(id).next().is_some()
+    }
+    /// The tabs that show its file.
+    fn tabs(&self, id: DocId) -> impl Iterator<Item = TabId> {
+        let place = self.open.get(&id).map(|doc| &doc.place);
+        self.shown.iter().filter(move |(_, file)| Some(*file) == place).map(|(tab, _)| *tab)
     }
     /// Every batch after this revision, which isn't older than `oldest`.
     fn since(&self, id: DocId, rev: Count) -> Vec<(u64, &Batch)> {
@@ -181,7 +189,7 @@ impl Docs {
         assert!(left <= DOCS_LEFT_BYTES_MAX, "documents that nobody has open take {left} bytes");
         let mut typed_in = BTreeMap::new();
         for ((id, link, tab), view) in self.views.iter() {
-            assert!(self.open.get(id).is_some_and(|doc| tab.is_none_or(|tab| doc.tabs.contains(&tab))), "a view of {id} that it doesn't know");
+            assert!(self.open.get(id).is_some(), "a view of {id}, which isn't open");
             assert!(!view.interactive || typed_in.insert((id, link), tab).is_none(), "{link:?} types in two views of {id}");
         }
     }
@@ -189,14 +197,15 @@ impl Docs {
     #[cfg(test)]
     pub(crate) fn put(&mut self, id: DocId, place: Place, text: &str, rev: u32, disk: OnDisk, tab: TabId) {
         let saving = self.open.get(&id).and_then(|doc| doc.saving);
+        self.shown.insert(tab, place.clone());
         let doc = Doc::new(place, Text::new(text), rev.into(), LineEnd::Lf, disk);
-        self.open.insert(id, Doc { saved: None, saving, tabs: vec![tab], ..doc });
+        self.open.insert(id, Doc { saved: None, saving, ..doc });
     }
 }
 
 /// Which file a tab shows, as whoever makes the tab knows. `doc.open` finds it by that.
 pub fn shows(cx: &mut Cx<'_>, tab: TabId, file: Place) {
-    cx.model.docs.shown.insert(tab, file);
+    open::shows(cx, tab, file);
 }
 
 /// What a command about a file is about, if this caller may get at it.
@@ -210,11 +219,25 @@ fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
     doc.lossy || workspace::reach(see.model, see.who, &doc.place, For::Write).map_or(true, |it| it.readonly)
 }
 
-/// What the user decided about a document's unsaved text. Only for the very text they saw.
+/// What was decided about a document's unsaved text. Only for the very text they saw, and only by whoever may lose it.
 pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate, Refusal> {
     let doc = cx.model.docs.open.get(&id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "This document isn't open."))?;
     let decision = by.iter().find(|it| it.doc == id && it.rev == doc.rev);
-    decision.map(|it| it.then).ok_or_else(|| Refusal::new(ErrorCode::UnsavedChanges, format!("{} has changes that aren't saved.", cx.see().named(&doc.place))))
+    let then = decision.map(|it| it.then).ok_or_else(|| Refusal::new(ErrorCode::UnsavedChanges, format!("{} has changes that aren't saved.", cx.see().named(&doc.place))))?;
+    if then == UnsavedFate::Discard {
+        may_lose(cx, id)?;
+    }
+    Ok(then)
+}
+/// Whether the caller may throw away what isn't saved: the user may, and whoever wrote all of it.
+fn may_lose(cx: &Cx<'_>, id: DocId) -> Result<(), Refusal> {
+    let doc = cx.model.docs.doc(id)?;
+    let by = Author::of(cx).by;
+    let is_theirs = |saved: Count| saved >= doc.oldest && cx.model.docs.since(id, saved).iter().all(|(_, batch)| batch.by == by);
+    if cx.caller.is_user() || doc.saved.is_some_and(is_theirs) {
+        return Ok(());
+    }
+    Err(Refusal::new(ErrorCode::NoAccess, format!("{} has changes of somebody else that aren't saved. Only the user can give them up.", cx.see().named(&doc.place))))
 }
 
 /// How long somebody waits for `News::Saved`. It always comes: a save that takes too long is given up before that.
@@ -306,7 +329,7 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
             disk: DiskState::Same,
             line_end: doc.line_end,
             readonly,
-            tabs: doc.tabs.clone(),
+            tabs: see.model.docs.tabs(*id).collect(),
             // (there is no crash journal yet, so nothing is kept)
             recovery: if readonly { Recovery::ReadOnly } else { Recovery::NoRoom },
             saved: doc.saved,

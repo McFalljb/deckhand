@@ -110,7 +110,7 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
     Ok(rev)
 }
 
-fn may_write(cx: &Cx<'_>, id: DocId) -> Result<(), Refusal> {
+pub fn may_write(cx: &Cx<'_>, id: DocId) -> Result<(), Refusal> {
     let Doc { place, lossy, .. } = cx.model.docs.doc(id)?;
     if workspace::reach(cx.model, cx.caller, place, For::Write)?.readonly || *lossy {
         return Err(Refusal::new(ErrorCode::NoAccess, format!("{} can only be read here.", cx.see().named(place))));

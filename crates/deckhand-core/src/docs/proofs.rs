@@ -1140,7 +1140,7 @@ fn a_tab_that_shows_another_file_takes_only_that_clients_view_along() {
     let mut window = Page::of(&mut desk, window, by_tab(1));
     let mut page = Page::of(&mut desk, browser, by_tab(1));
     let a = window.doc;
-    assert!(page.doc == a && desk.model().docs.doc(a).unwrap().tabs == [TabId::here(1)]);
+    assert!(page.doc == a && desk.model().docs.tabs(a).eq([TabId::here(1)]));
     desk.does(|cx| shows(cx, TabId::here(1), place("b.md")));
     let (reply, copy) = asks_to_open(&mut desk, &mut window.who, by_tab(1), true);
     assert_eq!(copy, "b");
@@ -1150,7 +1150,7 @@ fn a_tab_that_shows_another_file_takes_only_that_clients_view_along() {
     let (again, _) = asks_to_open(&mut desk, &mut page.who, by_tab(1), true);
     assert_eq!(again.doc, reply.doc);
     let left = desk.model().docs.doc(a).unwrap();
-    assert!(left.tabs.is_empty() && left.is_unsaved(), "what was typed is there without a tab");
+    assert!(desk.model().docs.tabs(a).next().is_none() && left.is_unsaved(), "what was typed is there without a tab");
     // Another tab closes. That is nothing to it.
     desk.does(|cx| super::let_go(cx, TabId::here(1)));
     assert!(is_open(&desk, a) && !is_open(&desk, reply.doc));
@@ -1161,17 +1161,20 @@ fn a_tab_that_shows_another_file_takes_only_that_clients_view_along() {
 fn what_would_be_lost_with_a_tab() {
     let mut desk = desk_with("a.md", "a");
     let tabs = [1, 2].map(TabId::here);
-    desk.does(|cx| tabs.iter().for_each(|tab| shows(cx, *tab, place("a.md"))));
+    desk.does(|cx| shows(cx, tabs[0], place("a.md")));
     let mut window = desk.window();
     let (reply, _) = asks_to_open(&mut desk, &mut window, by_tab(1), true);
     let lost = |desk: &Desk| tabs.map(|tab| desk.model().docs.lost_with(tab).len());
     assert_eq!(lost(&desk), [0, 0]);
     writes(&mut desk, reply.doc, 9, 1, |_| one(0, 0, "x"));
     assert_eq!(lost(&desk), [1, 0]);
+    desk.does(|cx| shows(cx, tabs[1], place("a.md")));
+    assert_eq!(lost(&desk), [0, 0], "the other tab still has it, whoever opens it there");
     asks_to_open(&mut desk, &mut window, by_tab(2), true);
-    assert_eq!(lost(&desk), [0, 0], "the other tab still has it");
     desk.asks(&mut window, DocClose { doc: reply.doc, which: OrAll::This(OneTab { tab: tabs[1] }), losing: None });
     desk.hears(&mut window);
+    assert_eq!(lost(&desk), [0, 0], "nor does the tab go with the window's view: whoever closes it says so");
+    desk.does(|cx| super::let_go(cx, tabs[1]));
     assert_eq!(lost(&desk), [1, 0]);
     let page = Page::browser(&mut desk, "a.md");
     assert_eq!(lost(&desk), [0, 0], "the browser has it, in no tab");
@@ -1195,6 +1198,111 @@ fn a_client_types_in_one_view_of_a_document() {
         let typed_in: Vec<_> = desk.model().docs.views.iter().filter(|(_, view)| view.interactive).map(|((_, link, tab), _)| (*link, tab.unwrap())).collect();
         assert_eq!(typed_in, [(window.link, TabId::here(tab)), (page.link, tabs[0])], "nobody else's is changed");
     }
+}
+
+/// Whose text it is, and whose tab: nobody else throws either away.
+#[test]
+fn nobody_loses_the_users_text_for_them() {
+    let mut desk = desk_with("a.md", "text");
+    let tab = TabId::here(1);
+    desk.does(|cx| shows(cx, tab, place("a.md")));
+    let window = desk.window();
+    let mut window = Page::of(&mut desk, window, by_tab(1));
+    let (doc, in_tab) = (window.doc, OrAll::This(OneTab { tab }));
+    window.types(&mut desk, one(0, 0, "x"), None);
+    desk.leaves(&window.who);
+    let state = |desk: &Desk| (desk.model().docs.doc(doc).cloned().unwrap(), desk.model().docs.tabs(doc).collect::<Vec<_>>());
+    let before = state(&desk);
+    let asks = |desk: &mut Desk, who: &mut Someone, which: OrAll<OneTab>, losing: Option<u32>| {
+        desk.asks(who, DocClose { doc, which, losing: losing.map(Count::from) });
+        desk.answer(who)
+    };
+    // The window's link is gone, and the tab is still there. An agent and a browser that may only read ask for it.
+    let (mut agent, mut browser) = (agent(&mut desk, 1), desk.browser());
+    assert_eq!(asks(&mut desk, &mut browser, in_tab.clone(), None), Heard::Done);
+    assert_eq!(state(&desk), before);
+    assert_eq!(is_refused(asks(&mut desk, &mut agent, in_tab.clone(), Some(1))), ErrorCode::NoAccess);
+    desk.does(|cx| cx.model.workspace.allow(place(""), true, true));
+    assert_eq!(is_refused(asks(&mut desk, &mut browser, in_tab.clone(), Some(1))), ErrorCode::NoAccess);
+    assert_eq!(state(&desk), before);
+    // Nor when it is in no tab any more, and nobody has it open.
+    desk.does(|cx| shows(cx, tab, place("b.md")));
+    assert_eq!(is_refused(asks(&mut desk, &mut browser, OrAll::ALL, Some(1))), ErrorCode::NoAccess);
+    desk.does(|cx| cx.model.workspace.allow(place(""), true, false));
+    assert_eq!(is_refused(asks(&mut desk, &mut agent, OrAll::ALL, Some(1))), ErrorCode::NoAccess);
+    // What the agent wrote on top of it is its own, and the rest isn't.
+    desk.asks(&mut agent, DocEdit { doc, base_rev: count(1), changes: change(0, 0, "y"), group: None });
+    assert_eq!(desk.answer(&mut agent), Heard::Done);
+    assert_eq!(is_refused(asks(&mut desk, &mut agent, OrAll::ALL, Some(2))), ErrorCode::NoAccess);
+    // Once that is saved, all that isn't is the agent's.
+    is_saved(&mut desk, doc);
+    let mut agent = Page::at(&mut desk, agent, "a.md");
+    agent.types(&mut desk, one(0, 0, "z"), None);
+    agent.types(&mut desk, one(0, 0, "z"), None);
+    assert!(is_closed(agent.closes(&mut desk, OrAll::ALL, Some(count(4)))) && !is_open(&desk, agent.doc));
+    // And the user may, wherever they are.
+    let mut page = Page::browser(&mut desk, "a.md");
+    writes(&mut desk, page.doc, 9, 1, |_| one(0, 0, "x"));
+    page.reads(&mut desk);
+    assert!(is_closed(page.closes(&mut desk, OrAll::ALL, Some(count(1)))));
+}
+/// Of a text whose history doesn't reach back to its file, nobody can tell whose it is.
+#[test]
+fn an_agent_loses_no_text_whose_writer_isnt_known_any_more() {
+    let mut desk = desk_with("a.md", "text");
+    let who = agent(&mut desk, 1);
+    let mut agent = Page::at(&mut desk, who, "a.md");
+    let author = agent.serial;
+    desk.does(|cx| {
+        for _ in 0..=HISTORY_MAX {
+            let whose = Whose { caller: Caller::Script {}, tab: None };
+            take(cx, agent.doc, Author { whose, by: author }, one(0, 0, "x"), How::Edit(None)).unwrap();
+        }
+    });
+    agent.reads(&mut desk);
+    let now = agent.rev;
+    assert!(matches!(agent.closes(&mut desk, OrAll::ALL, Some(now)), Final::Refused(it) if it.refusal.code() == ErrorCode::NoAccess));
+}
+
+/// While its file is being written, whoever closes it still has it: it is judged when that is over.
+#[test]
+fn a_close_that_is_refused_changes_nothing() {
+    let mut desk = desk_with("a.md", "text");
+    let mut window = Page::window(&mut desk, "a.md");
+    window.types(&mut desk, one(0, 0, "x"), None);
+    let views = desk.model().docs.views.len();
+    // Another revision than the one they saw.
+    assert!(matches!(window.closes(&mut desk, OrAll::ALL, Some(count(0))), Final::Refused(it) if it.refusal.code() == ErrorCode::UnsavedChanges));
+    assert_eq!(desk.model().docs.views.len(), views);
+    // The same, but somebody types while it waits.
+    desk.does(|cx| save(cx, window.doc).unwrap());
+    desk.asks(&mut window.who, DocClose { doc: window.doc, which: OrAll::ALL, losing: Some(count(1)) });
+    assert_eq!((desk.answer(&mut window.who), desk.model().docs.views.len()), (Heard::Pending, views));
+    writes(&mut desk, window.doc, 9, 1, |_| one(0, 0, "y"));
+    desk.works("Save");
+    let said = window.reads(&mut desk);
+    assert!(matches!(&said[..], [CoreMessage::Finished(it)] if matches!(&it.answer, Final::Refused(it) if it.refusal.code() == ErrorCode::UnsavedChanges)), "{said:?}");
+    assert_eq!((window.copy.as_str(), window.rev), ("yxtext", count(2)), "it was told of the edit in between");
+}
+/// Nobody has it open, it is saved in the end, and it takes more than all such documents together may: it goes before whoever
+/// closes it is asked again. That is what they wanted.
+#[test]
+fn a_document_that_goes_by_itself_is_closed() {
+    let mut desk = desk_with("a.md", &"text".repeat(18 << 18));
+    let mut page = Page::browser(&mut desk, "a.md");
+    page.types(&mut desk, one(0, 4, ""), None);
+    assert!(!is_closed(page.closes(&mut desk, OrAll::ALL, None)));
+    const SOME: usize = 8 << 20;
+    writes(&mut desk, page.doc, 9, 7, |n| if n % 2 == 0 { one(0, SOME, "") } else { one(0, 0, &"x".repeat(SOME)) });
+    assert!(desk.model().docs.bytes(page.doc) > DOCS_LEFT_BYTES_MAX);
+    let now = desk.model().docs.doc(page.doc).unwrap().rev;
+    desk.does(|cx| save(cx, page.doc).unwrap());
+    desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: Some(now) });
+    assert_eq!(desk.answer(&mut page.who), Heard::Pending);
+    desk.works("Save");
+    let said = page.reads(&mut desk);
+    let [CoreMessage::Finished(it)] = &said[..] else { panic!("{said:?}") };
+    assert!(is_closed(it.answer.clone()) && !is_open(&desk, page.doc));
 }
 
 /// The user gives up the text while it is being written. What becomes of the file is known first.

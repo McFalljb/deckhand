@@ -163,7 +163,7 @@ mod tests {
     use crate::{
         comments,
         engine::{
-            testing::{Desk, Heard::*, Someone, finished, on_disk},
+            testing::{Desk, Heard::*, Someone, finished, may, on_disk},
             tokens::{Gets, Good, Token},
         },
         model::place::Place,
@@ -295,6 +295,32 @@ mod tests {
             assert_eq!(said, [if runs { Refused(ErrorCode::UserOnly) } else { Done }], "{what}");
             assert_eq!((desk.question(&mut window).is_some(), is_open(&desk).0), (false, runs), "{what}");
         }
+    }
+
+    /// Nor does whoever may close any tab: they can say that the text is to go, and it isn't theirs.
+    #[test]
+    fn an_agent_gives_up_no_text_of_the_user() {
+        let mut desk = Desk::new();
+        desk.does(|cx| {
+            may(cx, 1, Level::Free, Some(Reach::AllLocal));
+            cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None });
+        });
+        types(&mut desk, "typed", 3);
+        let caller = Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent };
+        let mut agent = desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+        let mut window = desk.window();
+        desk.watch(&mut window, &[ViewName::Confirmations]);
+        let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 3_u32.into(), then: UnsavedFate::Discard }]);
+        desk.asks(&mut agent, TabClose { tab: TabId::here(TAB), comments: None, unsaved });
+        // (the user says yes to a tab that closes. Of the text nobody told them)
+        let (ask, _, token) = desk.question(&mut window).unwrap();
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        let said = desk.heard(&mut window);
+        let [Done, Called(call)] = said[..] else { panic!("{said:?}") };
+        answers(&mut desk, &window, call);
+        let said = desk.heard(&mut agent);
+        assert_eq!((said.last(), is_open(&desk).0), (Some(&finished(Refused(ErrorCode::NoAccess))), true), "{said:?}");
+        assert_eq!(desk.model().docs.lost_with(TabId::here(TAB)), [DocId::here(1)]);
     }
 
     fn closes_with(desk: &mut Desk, who: &mut Someone, comments: Option<CommentsFate>) -> Vec<crate::engine::testing::Heard> {

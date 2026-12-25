@@ -220,7 +220,8 @@ jobs:
         os: [ubuntu-latest, macos-15]
     name: rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # 13 to 20 minutes today and growing with each lane; a test that hangs is ended by nextest long before
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"

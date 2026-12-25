@@ -967,21 +967,26 @@ fn undo_is_the_same_whoever_does_something_elsewhere(seeds: std::ops::Range<u64>
     seen
 }
 /// Two type and delete the same letters. After an undo of a redo all of a group is gone, also what the redo didn't have to bring.
-/// Each of these left something there, or took the wrong letter: as the undo was, by `{redo, and what that brings back}` alone, and
-/// if two that undo each other were always passed over.
+/// Each of these left something there, or took the wrong letter: as the undo was, by `{redo, and what that brings back}` alone, if
+/// two that undo each other were always passed over, and if a letter that a redo put in counted as one that it gave back.
 #[test]
 fn a_redo_stands_for_what_was_done_at_first() {
     let (types, deletes) = (Does::Types { at: 0, delete: 0, letters: 2, group: 0 }, Does::Types { at: 0, delete: 1, letters: 0, group: 0 });
-    let orders: [(&[_], &[&str]); 2] = [
+    let instead = |at, delete, letters| Does::Types { at, delete, letters, group: 0 };
+    let orders: [(&[_], &[&str]); 3] = [
         (&[(1, types), (2, deletes), (1, Does::Undo), (1, Does::Redo), (2, Does::Undo), (1, Does::Undo)], &["xymn", "ymn", "mn", "ymn", "xymn", "mn"]),
         (&[(1, types), (2, deletes), (1, Does::Undo), (2, Does::Undo), (1, Does::Redo), (1, Does::Undo), (2, Does::Redo), (1, Does::Redo)], &["xymn", "ymn", "mn", "xmn", "xymn", "mn", "mn", "xymn"]),
+        (
+            &[(2, instead(0, 1, 1)), (2, Does::Undo), (1, instead(2, 0, 1)), (2, Does::Redo), (3, instead(0, 9, 1)), (2, Does::Undo), (3, Does::Undo), (2, Does::Redo)],
+            &["xn", "mn", "mny", "xny", "z", "mz", "mxny", "xny"],
+        ),
     ];
     desk_with("a.md", "").does(|cx| {
         for (steps, want) in orders {
             for between in 0..=steps.len() {
                 let far: Vec<_> = (0..steps.len()).map(|n| if n == between { vec![(9, types)] } else { vec![] }).collect();
                 let texts = each_text(cx, steps, &far, &mut [0; 5]);
-                assert_eq!(texts.iter().map(|it| it.replace('\u{100}', "x").replace('\u{101}', "y")).collect::<Vec<_>>(), want, "something elsewhere after {between}");
+                assert_eq!(texts.iter().map(|it| it.replace('\u{100}', "x").replace('\u{101}', "y").replace('\u{102}', "z")).collect::<Vec<_>>(), want, "something elsewhere after {between}");
             }
         }
     });

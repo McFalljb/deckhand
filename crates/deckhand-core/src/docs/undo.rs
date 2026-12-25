@@ -150,6 +150,7 @@ impl<'a> Piece<'a> {
         if which.is_some_and(|which| which.has(self.put)) {
             self.put = rev;
         } else if let Some(which) = which {
+            // (none of them would change anything: whoever shows it again is named like it. But the list would only grow)
             self.given.retain(|rev| !which.has(*rev));
         }
         self.hid = Some(rev);

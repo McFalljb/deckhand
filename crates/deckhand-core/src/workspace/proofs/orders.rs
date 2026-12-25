@@ -194,7 +194,7 @@ fn how_long_a_list_of_many_takes() {
     assert_eq!(ids.len(), 1_000);
     let mut times = vec![];
     for (n, project) in ids.iter().enumerate().take(500) {
-        let command = ProjectRename { project: *project, name: Line::new(&format!("n{n}")).unwrap() };
+        let command = ProjectRename { project: *project, name: Line::new(format!("n{n}")).unwrap() };
         let (link, bytes) = (window.link, write(&ClientMessage::Command(window.request(command))));
         let began = Instant::now();
         desk.core.turn(Event::Said { link, bytes }).unwrap();
@@ -204,9 +204,13 @@ fn how_long_a_list_of_many_takes() {
         assert_eq!(seen.name.as_str(), format!("n{n}"), "it came with the change");
     }
     times.sort_unstable();
-    let (half, most) = (times[times.len() / 2], times[times.len() * 99 / 100]);
-    let began = Instant::now();
-    (0..100).for_each(|_| assert_eq!(rows(&desk).len(), 1_000));
-    println!("1,000 projects: a change and the view after it {half} \u{b5}s (99 of 100 within {most} \u{b5}s), the view alone {} \u{b5}s", began.elapsed().as_micros() / 100);
+    let (fastest, half, most) = (times[0], times[times.len() / 2], times[times.len() * 99 / 100]);
+    let view = || {
+        let began = Instant::now();
+        assert_eq!(rows(&desk).len(), 1_000);
+        began.elapsed().as_micros()
+    };
+    let view = (0..200).map(|_| view()).min().unwrap();
+    println!("1,000 projects: a change and the view after it {half} \u{b5}s (the fastest {fastest}, 99 of 100 within {most}), the view alone at best {view} \u{b5}s");
     assert!(half < 2_000);
 }

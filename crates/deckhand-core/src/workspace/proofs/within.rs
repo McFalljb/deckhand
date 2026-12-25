@@ -320,7 +320,8 @@ fn another_checkout_is_read_only_from_the_top_of_its_repository() {
 /// v1's `wt_crafted_git_file_is_not_a_checkout`, and more of its kind: whoever can write a `.git` file can name any repository in it.
 #[test]
 fn a_git_file_that_lies_gives_nothing() {
-    let lies: [(&str, fn(&Disk)); 7] = [
+    type Lie = fn(&Disk);
+    let lies: [(&str, Lie); 7] = [
         ("it names another checkout's folder", |disk| disk.put("/w/fake/.git", "gitdir: /w/site/.git/worktrees/fix\n")),
         ("it names the repository itself", |disk| disk.put("/w/fake/.git", "gitdir: /w/site/.git\n")),
         ("it is a link to the repository", |disk| disk.link("/w/fake/.git", "/w/site/.git")),

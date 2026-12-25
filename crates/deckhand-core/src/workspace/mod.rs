@@ -196,8 +196,11 @@ pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: Option<OpenIn>) {
         }
     }
 }
+/// Of one that has gone meanwhile it is nothing.
 pub fn uses(cx: &mut Cx<'_>, project: ProjectId, used: Used) {
-    cx.model.workspace.used.insert(project, used);
+    if cx.model.workspace.projects.get(&project).is_some() {
+        cx.model.workspace.used.insert(project, used);
+    }
 }
 /// All of them, in place of those before.
 pub fn holds(cx: &mut Cx<'_>, all: impl IntoIterator<Item = (Held, Place)>) {

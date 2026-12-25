@@ -323,8 +323,11 @@ fn one_scan_runs_at_a_time() {
     // Coming back looks again only after a while. (v1: `RESCAN_ON_ACTIVE`)
     desk.does(super::glance);
     assert!(!desk.is_at_work("Looks {"));
+    desk.does(|cx| may(cx, 1, Level::Free, None));
     desk.later(Duration::from_secs(181));
-    desk.does(super::glance);
+    desk.program(for_agent(1));
+    assert!(!desk.is_at_work("Looks {"), "an agent isn't somebody who comes to look");
+    desk.browser();
     assert!(desk.is_at_work("Looks {"));
 }
 /// Two look at one folder, and the first to be sent comes back last.
@@ -357,6 +360,7 @@ fn only_what_is_gone_and_wanted_by_nobody_is_forgotten() {
     desk.does(|cx| {
         super::uses(cx, pinned, Used { pinned: Some(0), waits: false });
         super::uses(cx, waits, Used { pinned: None, waits: true });
+        super::uses(cx, ProjectId::here(99), Used { pinned: Some(1), waits: true });
     });
     works(&mut desk, 1, "/w/open", Some(open));
     folders[..4].iter().for_each(|folder| disk.delete(folder));

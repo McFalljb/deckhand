@@ -1078,7 +1078,7 @@ fn a_cut_packed_chat_is_not_a_complete_new_chat() {
     builds(&mut desk);
     assert!(names(&desk, &Sees::everything()).is_empty());
     // nor is one that takes many steps, before anybody has seen its end
-    let long = packed(Written::more(9, &[0, 1], 40, true).as_bytes());
+    let long = packed((Written::more(9, &[0, 1], 0, true) + &Written::more(9, &[], 40, false)).as_bytes());
     disk(&desk).put(FILES[9], long[..long.len() - 8].to_vec());
     desk.does(has_more);
     desk.later(APART);
@@ -1206,7 +1206,51 @@ fn what_was_seen_of_one_file_says_nothing_of_the_next_one() {
     }
     disk(&desk).put_anew(FILES[0], text("gamma", &[claude("omega")]));
     builds(&mut desk);
-    builds_more(&mut desk);
     let found = |word| finds(&desk, &Sees::everything(), word).len();
     assert_eq!(["alpha", "gamma", "delta", "omega"].map(found), [0, 1, 1, 1]);
+}
+
+/// Another text comes in the place of a chat, and is gone before anybody could read it.
+#[test]
+fn what_nobody_has_read_changes_nothing_of_what_was_read() {
+    let mut desk = a_world();
+    disk(&desk).put(FILES[8], Written::more(8, &[0], 0, true));
+    builds(&mut desk);
+    disk(&desk).put_anew(FILES[8], "no chat");
+    desk.does(|cx| looks(cx, false));
+    let is_behind = |desk: &Desk| look(desk, |index| index.next().unwrap().is_some());
+    while !is_behind(&desk) {
+        assert_eq!(steps(&mut desk, 1), 1);
+    }
+    disk(&desk).delete(FILES[8]);
+    // it can't be read, and what is there is what was read: the same chat, in the same file
+    while is_behind(&desk) {
+        assert_eq!(steps(&mut desk, 1), 1);
+        look(&desk, |index| index.check().unwrap());
+    }
+    let named = ChatRef::Named { harness: Harness::Codex, conversation: "x1".into() };
+    let files = |desk: &Desk| look(desk, |index| index.files_of(&Sees::everything(), &named).unwrap().len());
+    assert_eq!((names(&desk, &Sees::everything()), files(&desk)), (vec!["x1".to_owned()], 1));
+    builds_more(&mut desk);
+    assert_eq!(files(&desk), 0);
+}
+
+/// A chat that calls itself something else than its file, and then one in its place that has no name of its own.
+#[test]
+fn a_text_does_not_take_the_name_of_the_one_before_it() {
+    for anew in [false, true] {
+        let mut desk = a_world();
+        disk(&desk).put(FILES[11], Written::more(11, &[0], 0, true));
+        builds(&mut desk);
+        assert_eq!(names(&desk, &Sees::everything()), ["p1"]);
+        let nameless = Written::more(11, &[1], 0, false);
+        if anew {
+            disk(&desk).put_anew(FILES[11], nameless)
+        } else {
+            disk(&desk).put(FILES[11], nameless)
+        }
+        builds_more(&mut desk);
+        assert_eq!(all_in(&desk), all_anew(&desk));
+        assert_ne!(names(&desk, &Sees::everything()), ["p1"]);
+    }
 }

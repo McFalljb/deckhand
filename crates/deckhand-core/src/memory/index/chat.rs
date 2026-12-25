@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use deckhand_files::{
     sqlite::memory::{Behind, Chat, File, Midst, Owner, SoFar, Stamp, Step, Unpacked, Unpacks, Within},
-    transcript::{Before, Harness, Helper, Indexer, LinesError, Piece, copilot},
+    transcript::{Before, Harness, Indexer, LinesError, Named, Piece, copilot},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
@@ -235,7 +235,7 @@ impl Part {
     fn read(chat: &mut Open<'_>, behind: &Behind, from: Option<Known>) -> Result<Option<Self>, Refusal> {
         let begins = from.is_none();
         let Known { stamp, before, mut indexer } = from.unwrap_or_else(|| {
-            let indexer = Indexer::new(behind.file.sign_in.harness, chat.is.written / SECOND, helper(&behind.file).as_ref());
+            let indexer = Indexer::new(behind.file.sign_in.harness, chat.is.written / SECOND, named(&behind.file).and_then(|it| it.helper).as_ref());
             Known { stamp: chat.is, before: Before::nothing(), indexer }
         });
         let rest = (before.at() - before.from()) as usize;
@@ -280,8 +280,10 @@ impl Part {
         let Self { begins, stamp, before, state, is_all, knows, pieces } = self;
         let (reader, written) = (knows.reader(), stamp.written / SECOND);
         let about = reader.about();
+        // (the name that is known can be of another text, which was there before this one)
+        let place = named(&behind.file).filter(|_| begins && !behind.is_found).map(|it| it.conversation);
         let chat = Chat {
-            conversation: about.conversation.clone().unwrap_or_else(|| behind.file.is.conversation.clone()),
+            conversation: about.conversation.clone().or(place).unwrap_or_else(|| behind.file.is.conversation.clone()),
             owner,
             title: reader.title().cloned(),
             model: about.model.clone().unwrap_or_default(),
@@ -297,10 +299,10 @@ impl Part {
     }
 }
 
-/// What its place says of a helper's chat.
-fn helper(file: &File) -> Option<Helper> {
+/// What its place says of a chat.
+fn named(file: &File) -> Option<Named> {
     let way = file.is.path.strip_prefix(&*file.folder)?.strip_prefix('/')?;
-    file.sign_in.harness.chat_at(way)?.helper
+    file.sign_in.harness.chat_at(way)
 }
 /// What Copilot has said of a chat beside it.
 fn beside(files: &mut dyn Files, file: &File) -> Option<String> {

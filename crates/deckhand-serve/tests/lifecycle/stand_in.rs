@@ -47,7 +47,7 @@ pub fn play(words: &[&str]) -> ! {
             ExitCode::SUCCESS
         }
         ["guard"] => {
-            crate::rig::guard();
+            crate::guard::main(crate::rig::end_all);
             ExitCode::SUCCESS
         }
         ["is-killed"] => crate::core::is_killed(),

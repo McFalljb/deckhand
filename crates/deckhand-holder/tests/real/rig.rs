@@ -1,6 +1,6 @@
-//! A real holder in a folder of its own, and the guard that ends everything it started, whatever becomes of the test. If
-//! the test's program itself is killed, all of it ends by itself: the holder has an alarm set that goes along through its
-//! upgrades, each child has one too, and a keeper that went on ends with the children.
+//! A real holder in a folder of its own, and everything it started ends with the test. If the test's program itself is killed, the
+//! place's guard sees to that (`tests/guard`). Besides, the holder has an alarm set that goes along through its upgrades, a child
+//! that is this program again has one too, and a keeper that went on ends with the children.
 
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
@@ -14,6 +14,8 @@ use deckhand_os::process::{self, Life};
 use deckhand_os::{lock, sock};
 use rustix::process::Pid;
 
+use crate::guard::Guard;
+
 /// Longer than any test may take (`.config/nextest.toml`).
 pub const ALARM: u32 = 90;
 pub const SOON: Duration = Duration::from_secs(20);
@@ -24,6 +26,7 @@ pub struct Rig {
     pub programs: Programs,
     /// Processes that aren't ours to reap, with their births: a holder's children, a keeper.
     known: Vec<(Pid, u64)>,
+    _guard: Guard,
 }
 
 /// The program under test, as Deckhand's own: on macOS that takes a signature.
@@ -65,6 +68,7 @@ impl Rig {
     /// `how`: what is different about its start.
     pub fn with(how: impl FnOnce(&mut Command)) -> Self {
         let folder = folder();
+        let guard = Guard::of(folder.path());
         let programs = programs(folder.path());
         let mut command = Command::new(&programs.holder);
         command.arg("hold").arg("--run").arg(folder.path().join("run")).arg("--data").arg(folder.path().join("data")).stdin(Stdio::null());
@@ -74,7 +78,7 @@ impl Rig {
             Ok(())
         });
         how(&mut command);
-        let mut rig = Self { holder: command.spawn().unwrap(), programs, folder, known: vec![] };
+        let mut rig = Self { holder: command.spawn().unwrap(), programs, folder, known: vec![], _guard: guard };
         rig.wait_until("it listens", |rig| rig.socket().is_some());
         if cfg!(target_os = "macos") {
             let own = format!("process {} is responsible for what its children ask", rig.pid());

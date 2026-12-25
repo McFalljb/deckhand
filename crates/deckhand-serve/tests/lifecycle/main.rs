@@ -10,6 +10,8 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 mod core;
+#[path = "../../../deckhand-holder/tests/guard/mod.rs"]
+mod guard;
 mod installs;
 #[cfg(target_os = "macos")]
 mod jobs;

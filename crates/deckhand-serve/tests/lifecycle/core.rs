@@ -8,13 +8,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{BufRead, BufReader, ErrorKind},
+    io::ErrorKind,
     os::{
         fd::{AsFd, AsRawFd},
-        unix::{fs::FileExt, process::CommandExt},
+        unix::fs::FileExt,
     },
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ExitStatus},
     time::{Duration, Instant},
 };
 
@@ -36,7 +36,8 @@ use rustix::process::Pid;
 use serde_json::{Value, json};
 
 use crate::{
-    rig::{Rig, SOON, processes},
+    guard,
+    rig::{Rig, SOON},
     stand_in,
 };
 
@@ -283,33 +284,16 @@ fn all_is_well(rig: &Rig, children: &[u64]) {
 
 // ---- the tests themselves
 
-/// `is-killed`: a test in the middle of its work, and where. It plays the core itself, so nobody else has the holder start one
-/// again, and that never ends by itself: it has a program, whose record it keeps until a core lets go of it.
+/// It plays the core itself, so nobody has the holder start one again, and that never ends by itself: it has a program, whose
+/// record it keeps until a core lets go of it.
 pub fn is_killed() -> ! {
     let rig = with_a_holder();
     let mut core = Played::new(&rig);
     core.begins(1, LONG);
-    println!("{}", rig.root.path().display());
-    loop {
-        std::thread::sleep(SOON);
-    }
+    guard::is_killed(rig.root.path())
 }
-/// With all of its group, as `nextest` does it when a test's time is over, and `timeout`.
 fn a_test_that_is_killed_leaves_nothing() {
-    let mut test = Command::new(std::env::current_exe().unwrap()).arg("is-killed").stdin(Stdio::null()).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
-    let mut place = String::new();
-    BufReader::new(test.stdout.take().unwrap()).read_line(&mut place).unwrap();
-    let place = Path::new(place.trim_end());
-    let has = processes(place).len();
-    process::signal_group(Pid::from_child(&test), libc::SIGKILL).unwrap();
-    test.wait().unwrap();
-    let begin = Instant::now();
-    while begin.elapsed() < SOON && (!processes(place).is_empty() || place.exists()) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let left = processes(place);
-    left.iter().for_each(|(pid, _)| drop(process::signal(*pid, libc::SIGKILL)));
-    assert!(has == 2 && left.is_empty() && !place.exists(), "{has} programs, and these are left: {left:?}");
+    guard::a_test_that_is_killed_leaves_nothing(2);
 }
 
 // ---- (a) a store that was put back

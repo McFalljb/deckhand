@@ -332,8 +332,10 @@ fn no_program_of_a_workers_outlives_the_core() {
     let none = Launch { argv: vec!["/nowhere/none".into()], ..(*launch).clone() };
     for (runs, wanted) in [(looks as Runs, Err(ErrorCode::Cancelled)), (changes, Ok(End::Stopped))] {
         // (one that was begun would say that it isn't there)
-        let cancelled = Worker::new(workers(home.path()).0.0, Arc::new(AtomicBool::new(true)));
-        assert_eq!(runs(&cancelled, &none), Err(ErrorCode::Cancelled));
+        let ((workers, wakes), none) = (workers(home.path()), none.clone());
+        let shared = workers.0.clone();
+        let begun = does(&workers, &wakes, move |_| runs(&Worker::new(shared, Arc::new(AtomicBool::new(true))), &none));
+        assert_eq!(begun, Err(ErrorCode::Cancelled));
         outlives_nobody(home.path(), &file, &launch, runs, wanted);
     }
 }

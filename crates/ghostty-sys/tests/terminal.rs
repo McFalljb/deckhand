@@ -217,6 +217,83 @@ fn bad_snapshots_are_refused() {
 }
 
 /// A terminal carries its unfinished history and its tracked cells to the thread that drops it.
+fn into(write: impl FnOnce(&mut Vec<u8>) -> Result<bool, Error>) -> Option<Vec<u8>> {
+    let mut out = b"before".to_vec();
+    let fits = write(&mut out).unwrap();
+    assert!(out.starts_with(b"before") && (fits || out.len() == 6));
+    fits.then(|| out.split_off(6))
+}
+/// Only as much as there is room for: the last byte that fits, and one less, after which nothing was added.
+#[test]
+fn a_picture_within_a_limit() {
+    let lines: String = (0..500).map(|n| format!("line {n} \x1b[3{}mred\x1b[0m\r\n", n % 8)).collect();
+    let t = term(40, 10, &lines);
+    let exactly = |most| into(|out| t.snapshot_into(out, most));
+    let drawn = |most| into(|out| t.vt_replay_into(usize::MAX, out, most));
+    let exact = t.snapshot().unwrap();
+    let all = drawn(usize::MAX).unwrap();
+    assert_eq!((exactly(exact.len()), exactly(exact.len() - 1)), (Some(exact.clone()), None));
+    assert_eq!((drawn(all.len()), drawn(all.len() - 1)), (Some(all.clone()), None));
+}
+
+/// Drawn again elsewhere, it looks the same, with as many of the rows above as were asked for.
+#[test]
+fn drawn_again_from_a_row_on() {
+    let lines: String = (0..300).map(|n| format!("line {n}, {}\r\n", "long ".repeat(n % 20))).collect();
+    let texts = [
+        "",
+        "one\r\ntwo",
+        "\x1b[5;8Hthere\x1b[2;3H",
+        "a\r\n\r\n\r\nb\r\n\r\n",
+        "\x1b[3;6r\x1b[?6h\x1b[2;2H\x1b[1;4mbold",
+        "\x1b[?1049h\x1b[2;3Hvim\x1b[7m",
+        "\x1b[44m\x1b[2J\x1b[H\x1b[0m\x1b[?2004h",
+        // lines longer than the screen is wide, whose rest was erased: under the last row above, and in the middle
+        "a long line that goes on in the next row\x1b[44m\x1b[2J\x1b[H\x1b[0m",
+        "\x1b[2;1Ha long line that goes on in the next row\x1b[3;1H\x1b[J\x1b[5;1Hbelow",
+        "\x1b[2;1Ha long line that goes on in the next row\x1b[3;1H\x1b[41m\x1b[2K\x1b[5;1Hbelow",
+        "\x1b[2;1Ha long line that goes on in the next row\x1b[3;1H\x1b[41m\x1b[2X\x1b[5;1Hbelow",
+    ];
+    for text in texts {
+        for before in ["", &lines] {
+            let t = term(30, 8, &format!("{before}{text}"));
+            for rows_back in [0, 1, 20, usize::MAX] {
+                let mut out = vec![];
+                assert_eq!(t.vt_replay_into(rows_back, &mut out, usize::MAX), Ok(true));
+                let again = term(30, 8, std::str::from_utf8(&out).unwrap());
+                let rows = |t: &Terminal, back: usize| {
+                    let cell = |x, y| t.cell(PointSpace::Screen, Point { x, y }).map(|cell| (cell.codepoint().filter(|c| *c != ' '), cell.style()));
+                    let skip = t.scrollback_rows().saturating_sub(back) as u32;
+                    (skip..t.total_rows() as u32).map(|y| (0..30).map(|x| cell(x, y)).collect::<Vec<_>>()).collect::<Vec<_>>()
+                };
+                let what = format!("{text:?} with {rows_back} rows above, {} lines before", before.lines().count());
+                assert_eq!((again.cursor(), again.active_screen(), again.pen()), (t.cursor(), t.active_screen(), t.pen()), "{what}");
+                assert_eq!(again.scrollback_rows(), rows_back.min(t.scrollback_rows()), "{what}");
+                assert_eq!(rows(&again, usize::MAX), rows(&t, rows_back), "{what}");
+                if text.is_empty() && rows_back == usize::MAX {
+                    assert_eq!(again.unwrapped_text(), t.unwrapped_text(), "what was one line still is");
+                }
+                assert_eq!([4, 6, 2004].map(|mode| again.dec_mode(mode)), [4, 6, 2004].map(|mode| t.dec_mode(mode)), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_programs_own_colours_are_its_own() {
+    let [red, blue, grey] = [Rgb::new(255, 0, 0), Rgb::new(0, 0, 255), Rgb::new(9, 9, 9)];
+    let mut t = term(20, 5, "");
+    t.set_default_colors(grey, blue, grey, &[grey; 256]);
+    assert_eq!(t.own_colors(), OwnColors::default());
+    t.write(b"\x1b]4;7;rgb:ff/00/00\x07\x1b]10;#ff0000\x07\x1b]12;#0000ff\x07");
+    let own = OwnColors { foreground: Some(red), background: None, cursor: Some(blue), palette: vec![(7, red)] };
+    assert_eq!(t.own_colors(), own);
+    t.set_default_colors(blue, red, grey, &[blue; 256]);
+    assert_eq!(t.own_colors(), own, "whatever the others are");
+    t.write(b"\x1b]104\x07\x1b]110\x07\x1b]112\x07");
+    assert_eq!(t.own_colors(), OwnColors::default());
+}
+
 #[test]
 fn moves_between_threads() {
     let mut a = Terminal::new(20, 5).unwrap();

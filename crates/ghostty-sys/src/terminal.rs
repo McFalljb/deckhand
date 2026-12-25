@@ -353,6 +353,16 @@ impl GridCell<'_> {
     }
 }
 
+/// The colours that a program has set itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnColors {
+    pub foreground: Option<Rgb>,
+    pub background: Option<Rgb>,
+    pub cursor: Option<Rgb>,
+    /// By number, in its order.
+    pub palette: Vec<(u8, Rgb)>,
+}
+
 /// A cell the terminal keeps on its text through scrolling and trims ([`Terminal::track`]).
 #[derive(Debug, PartialEq, Eq)]
 pub struct TrackedCell(u64);
@@ -576,6 +586,21 @@ impl Terminal {
         p.map(Rgb::from)
     }
 
+    /// The colours that differ from the default ones: the program has set them itself (OSC 4, 10, 11 and 12), and no new
+    /// default changes them. (One that it set to just the default isn't among them.)
+    pub fn own_colors(&self) -> OwnColors {
+        let differs = |key, default| self.color(key).filter(|color| self.color(default) != Some(*color));
+        let mut default = [GhosttyColorRgb::default(); 256];
+        let _ = self.get_into(GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, &mut default);
+        let both = self.palette().into_iter().zip(default.map(Rgb::from));
+        OwnColors {
+            foreground: differs(GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT),
+            background: differs(GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT),
+            cursor: differs(GHOSTTY_TERMINAL_DATA_COLOR_CURSOR, GHOSTTY_TERMINAL_DATA_COLOR_CURSOR_DEFAULT),
+            palette: both.enumerate().filter(|(_, (own, default))| own != default).map(|(n, (own, _))| (n as u8, own)).collect(),
+        }
+    }
+
     /// Whether the parser is between sequences (and between UTF-8 characters).
     pub fn at_ground(&self) -> bool {
         self.get(GHOSTTY_TERMINAL_DATA_VT_GROUND)
@@ -772,12 +797,35 @@ impl Terminal {
     /// The terminal as escape sequences: the grid, the pen, modes, margins, tab stops, colours.
     /// Not exact (a snapshot is): docs/plans/background-core.md §5.5.
     pub fn vt_replay(&self) -> Result<Vec<u8>, Error> {
-        let mut o = GhosttyFormatterTerminalOptions { emit: GHOSTTY_FORMATTER_FORMAT_VT, unwrap: true, ..formatter_options() };
-        let e = &mut o.extra;
-        (e.palette, e.modes, e.scrolling_region, e.tabstops, e.pwd, e.keyboard) = (true, true, true, true, true, true);
-        let s = &mut o.extra.screen;
-        (s.cursor, s.style, s.hyperlink, s.protection, s.kitty_keyboard, s.charsets) = (true, true, true, true, true, true);
-        self.format(o)
+        self.format(replay_options())
+    }
+
+    /// The same from `rows_back` rows above the active area on, added to `out`, and without the colours ([`Self::own_colors`]).
+    /// False: it takes more than `most` bytes, and nothing was added.
+    ///
+    /// A row that wrapped, and whose rest was erased since, is written as if the rest were still behind it: then everything
+    /// below stood one row too high. So if there is one in the active area, no row is joined with the next, and that they were
+    /// one line is lost. (Further up only that empty row is missing.)
+    pub fn vt_replay_into(&self, rows_back: usize, out: &mut Vec<u8>, most: usize) -> Result<bool, Error> {
+        let first = Point { x: 0, y: self.scrollback_rows().saturating_sub(rows_back) as u32 };
+        let last = Point { x: self.cols() - 1, y: self.total_rows() as u32 - 1 };
+        let [start, end] = [first, last].map(|point| self.grid_ref(PointSpace::Screen, point));
+        let selection = GhosttySelection { size: size_of::<GhosttySelection>(), start: start.ok_or(Error::InvalidValue)?, end: end.ok_or(Error::InvalidValue)?, rectangle: false };
+        let mut options = replay_options();
+        options.extra.palette = false;
+        let has_broken = |y| {
+            let above = self.cell(PointSpace::Screen, Point { x: 0, y: y - 1 });
+            above.is_some_and(|above| above.row_wraps()) && self.cell(PointSpace::Screen, Point { x: 0, y }).is_some_and(|first| first.codepoint().is_none())
+        };
+        options.unwrap = !(self.scrollback_rows().max(1) as u32..=last.y).any(has_broken);
+        options.selection = &raw const selection;
+        // SAFETY: the formatter is made, used and freed while the terminal is borrowed, and `selection` outlives it.
+        unsafe {
+            let f = create(|p| ghostty_formatter_terminal_new(ptr::null(), p, self.raw.as_ptr(), options))?;
+            let done = write_into(out, most, |writer| ghostty_formatter_format(f.as_ptr(), writer));
+            ghostty_formatter_free(f.as_ptr());
+            done
+        }
     }
 
     fn format(&self, options: GhosttyFormatterTerminalOptions) -> Result<Vec<u8>, Error> {
@@ -803,6 +851,12 @@ impl Terminal {
     pub fn snapshot(&self) -> Result<Vec<u8>, Error> {
         // SAFETY: as in continuation.
         unsafe { take_buffer(|p, n| ghostty_snapshot_encode_alloc(self.raw.as_ptr(), ptr::null(), p, n)) }
+    }
+
+    /// The same, added to `out`. False: it takes more than `most` bytes, and nothing was added.
+    pub fn snapshot_into(&self, out: &mut Vec<u8>, most: usize) -> Result<bool, Error> {
+        // SAFETY: a live terminal, borrowed for the call.
+        write_into(out, most, |writer| unsafe { ghostty_snapshot_encode(self.raw.as_ptr(), writer) })
     }
 
     /// Rebuilds a terminal from GHOSTSNP bytes up to its READY point: the screen, the modes and the
@@ -885,6 +939,45 @@ fn formatter_options() -> GhosttyFormatterTerminalOptions {
         },
         ..Default::default()
     }
+}
+
+/// Everything of a terminal that text can say.
+fn replay_options() -> GhosttyFormatterTerminalOptions {
+    let mut o = GhosttyFormatterTerminalOptions { emit: GHOSTTY_FORMATTER_FORMAT_VT, unwrap: true, ..formatter_options() };
+    let e = &mut o.extra;
+    (e.palette, e.modes, e.scrolling_region, e.tabstops, e.pwd, e.keyboard) = (true, true, true, true, true, true);
+    let s = &mut o.extra.screen;
+    (s.cursor, s.style, s.hyperlink, s.protection, s.kitty_keyboard, s.charsets) = (true, true, true, true, true, true);
+    o
+}
+
+/// Runs a function that writes, and adds at most `most` bytes to `out`. It is stopped at the first byte too many: then nothing
+/// is added, and the answer is false.
+fn write_into(out: &mut Vec<u8>, most: usize, write: impl FnOnce(GhosttyWriter) -> GhosttyResult) -> Result<bool, Error> {
+    struct Room<'a> {
+        out: &'a mut Vec<u8>,
+        left: usize,
+        is_full: bool,
+    }
+    unsafe extern "C" fn take(room: *mut c_void, data: *const u8, len: usize) -> bool {
+        // SAFETY: what is given with this function below, for as long as `write` runs.
+        let room = unsafe { &mut *room.cast::<Room<'_>>() };
+        room.is_full |= len > room.left;
+        if !room.is_full && len > 0 {
+            // SAFETY: the library lends these bytes for the call.
+            room.out.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+            room.left -= len;
+        }
+        !room.is_full
+    }
+    let begin = out.len();
+    let mut room = Room { out, left: most, is_full: false };
+    let result = write(GhosttyWriter { write: Some(take), userdata: (&raw mut room).cast() });
+    let is_full = room.is_full;
+    if is_full || result != GHOSTTY_SUCCESS {
+        out.truncate(begin);
+    }
+    if is_full { Ok(false) } else { check(result).map(|()| true) }
 }
 
 /// Runs an `*_alloc` function with the default allocator, and takes its buffer as a Vec.

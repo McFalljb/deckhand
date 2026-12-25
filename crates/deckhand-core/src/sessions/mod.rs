@@ -27,7 +27,8 @@ use crate::{
 state! {
     pub struct Sessions {
         tabs: Kept<TabId, Tab> = "tabs",
-        exits: Live<TabId, Exit>,
+        /// Without an `Exit` nobody knows how.
+        exits: Live<TabId, Option<Exit>>,
     }
 }
 #[derive(Debug, Clone)]
@@ -80,9 +81,9 @@ pub fn project_of(_: &Model, _: SessionId) -> Option<ProjectId> {
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     let sessions = &see.model.sessions;
     let row = |id: TabId, tab: &Tab| {
-        let exit = sessions.exits.get(&id).cloned();
+        let exit = sessions.exits.get(&id).copied();
         let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };
-        let shows = TabShows::Shell(ShellTab { state, folder: None, program: None, exit });
+        let shows = TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
         TabRow {
             tab: id,
             session: tab.session,

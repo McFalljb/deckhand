@@ -1,0 +1,11 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/not_allowed/a_worker_with_any_program.rs:6:19
+  |
+6 |     outside.look(&Look(launch)).unwrap();
+  |                   ^^^^
+  |
+note: constructor is not visible here due to private fields
+ --> src/launch/plan.rs
+  |
+  | pub struct Look(pub(super) Launch);
+  |                 ^^^^^^^^^^^^^^^^^ private field

@@ -1,5 +1,13 @@
 //! Who is there.
 
+use deckhand_protocol::{
+    caller::AgentRole,
+    command::desk::PolicySet,
+    id::ProjectId,
+    policy::{Control, PolicyChange, PolicyControl},
+    which,
+};
+
 use super::*;
 
 #[test]
@@ -138,7 +146,9 @@ fn a_token_ends_with_its_program_and_so_does_its_link() {
     };
     assert!(opens(&mut desk, &of_running, &[7]).is_err(), "for nobody yet");
     desk.there.0.borrow_mut().runs.insert(program(7));
-    desk.does(|cx| tokens::bind(cx, &caller, program(7)));
+    for token in [&of_running, &of_inside] {
+        desk.does(|cx| tokens::bind(cx, &tokens::hash(token), program(7)));
+    }
     assert!(opens(&mut desk, &of_running, &[30]).is_ok() && opens(&mut desk, &of_inside, &[30]).is_err() && opens(&mut desk, &of_inside, &[31, 7, 1]).is_ok());
 
     let mut it = opens(&mut desk, &of_running, &[7]).unwrap();
@@ -149,11 +159,28 @@ fn a_token_ends_with_its_program_and_so_does_its_link() {
     assert!(desk.there.0.borrow().dropped.contains(&it.link) && row(&desk, "a").is_none());
     assert!(opens(&mut desk, &of_running, &[7]).is_err());
 
-    let left = give(&mut desk, tokens::Good::While(vec![program(8)]));
-    desk.there.0.borrow_mut().runs.insert(program(8));
-    assert!(opens(&mut desk, &left, &[8]).is_ok());
+    // Whoever finds out that the program has ended: the token goes, with all its links. A program that runs and isn't the one is
+    // refused, and nothing else.
+    for good in [tokens::Good::While as fn(_) -> _, tokens::Good::Inside] {
+        for found_by_another in [false, true] {
+            desk.there.0.borrow_mut().runs.extend([program(8), program(9)]);
+            let left = give(&mut desk, good(vec![program(8)]));
+            let is_there = |desk: &Desk| tokens::get(desk.model(), &tokens::hash(&left)).is_some();
+            let its_own = opens(&mut desk, &left, &[8]).unwrap();
+            let is_dropped = |desk: &Desk| desk.there.0.borrow().dropped.contains(&its_own.link);
+            let inside = matches!(good(vec![]), tokens::Good::Inside(_));
+            assert_eq!(opens(&mut desk, &left, &[9]).is_err(), inside);
+            assert_eq!((is_there(&desk), is_dropped(&desk)), (true, false), "that wasn't the one");
+            desk.there.0.borrow_mut().runs.remove(&program(8));
+            assert!(opens(&mut desk, &left, &[if found_by_another { 9 } else { 8 }]).is_err(), "its program has ended");
+            assert_eq!((is_there(&desk), is_dropped(&desk)), (false, true), "and all that it had goes with it");
+        }
+    }
+    // One that no program was ever told of waits for that.
+    let unbound = give(&mut desk, tokens::Good::Inside(vec![]));
+    assert!(opens(&mut desk, &unbound, &[9]).is_err() && tokens::get(desk.model(), &tokens::hash(&unbound)).is_some());
+    desk.does(|cx| tokens::bind(cx, &tokens::hash(&unbound), program(9)));
     desk.there.0.borrow_mut().runs.clear();
-    assert!(opens(&mut desk, &left, &[8]).is_err(), "its program has ended");
     desk.restart(Ends::Killed);
     assert!(desk.core.model.engine.tokens.is_empty());
 }
@@ -163,9 +190,8 @@ fn a_change_of_rights_counts_at_once() {
     let mut desk = Desk::new();
     let mut agent = desk.agent(1, Level::Free);
     desk.runs(&mut agent, "look x; set a 1");
-    let none = deckhand_protocol::policy::Policies::new(deckhand_protocol::policy::Policy::preset(Level::Free));
-    let less = none.rights(None, deckhand_protocol::caller::AgentRole::TabAgent, deckhand_protocol::agent::Confinement::None, true).unwrap();
-    desk.does(|cx| tokens::change_rights(cx, &"agt_1".parse().unwrap(), &less));
+    let less = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::OwnWork });
+    desk.does(|cx| drop(PolicySet { change: less, place: which::Place::Project(ProjectId::here(1)) }.run(cx).unwrap()));
     desk.works("x");
     assert_eq!((desk.heard(&mut agent), row(&desk, "a")), (vec![Pending, finished(Refused(ErrorCode::NotPermitted))], None));
 }

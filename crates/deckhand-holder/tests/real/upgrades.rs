@@ -10,6 +10,7 @@ use deckhand_os::process::{self, Life};
 use rustix::process::Pid;
 
 use crate::agent::check_numbers;
+use crate::children::is_gone;
 use crate::core::{Core, key};
 use crate::rig::{Rig, SIZE, agent, copy_signed, service, shell};
 
@@ -21,6 +22,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_new_program_that_hangs_is_ended_by_the_keeper", a_new_program_that_hangs_is_ended_by_the_keeper),
     ("a_new_program_that_never_comes_is_ended_too", a_new_program_that_never_comes_is_ended_too),
     ("a_copy_that_went_on_ends_with_its_children", a_copy_that_went_on_ends_with_its_children),
+    ("what_an_adopted_child_leaves_ends_with_it_too", what_an_adopted_child_leaves_ends_with_it_too),
     ("a_keeper_leaves_no_trace", a_keeper_leaves_no_trace),
 ];
 
@@ -315,6 +317,20 @@ fn a_copy_that_went_on_ends_with_its_children() {
     let start = Instant::now();
     rig.wait_until("it ends by itself", |_| process::life(keeper, 0) == Life::Ended);
     assert!(start.elapsed() > Duration::from_secs(9), "{:?}", start.elapsed());
+}
+
+/// Somebody else reaps it. But its number stays its group's as long as one is in there, and that is asked first.
+fn what_an_adopted_child_leaves_ends_with_it_too() {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    let pid = core.start(&mut rig, 1, shell(Role::Stdio, "sleep 300 & echo $!; read x; exit 3"));
+    core.until_text(1, "\n");
+    let program = stand_in(&rig, "real ends");
+    assert_eq!(core.upgrade(&program), None);
+    is_adopted(&mut rig, &mut core, &[(1, pid)]);
+    core.input(1, b"\n");
+    core.until_exit(1);
+    is_gone(&mut rig, &core, 1);
 }
 
 fn a_keeper_leaves_no_trace() {

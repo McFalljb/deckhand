@@ -34,6 +34,7 @@ use crate::{
     text::{Line, Text},
     version::PROTOCOL,
     view::{ViewDelta, Views},
+    which::Place,
 };
 
 struct Schema {
@@ -425,7 +426,11 @@ fn the_largest_message_can_be_passed_on() {
         areas.chain(acts).for_each(|change| policies.change(Some(project), change).unwrap());
     }
     let of = |project, role| policies.rights(Some(project), role, Confinement::None, true).unwrap();
-    let of_each = projects.iter().flat_map(|project| AgentRole::ALL.iter().flat_map(move |role| of(project, *role).set)).flat_map(|it| [it.clone(), RoleRights { over_link: true, ..it }]);
+    let of_each = projects
+        .iter()
+        .flat_map(|project| AgentRole::ALL.iter().flat_map(move |role| of(project, *role).set))
+        .map(|it| RoleRights { unread: Some(Place::Project(projects[0])), ..it })
+        .flat_map(|it| [it.clone(), RoleRights { over_link: true, ..it }]);
     let rights = AgentRights { set: of_each.collect(), ..of(&projects[0], AgentRole::TabAgent) };
     let relayed = write(&ClientMessage::AgentCommand(AgentRequest { id, agent: sample_of(5), rights, command }));
     assert!(relayed.len() <= FRAME_BYTES_MAX as usize && read_passed_on(&relayed).is_ok(), "{} bytes", relayed.len());

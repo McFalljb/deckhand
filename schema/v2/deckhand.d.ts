@@ -340,7 +340,11 @@ declare module "deckhand" {
   export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
   export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
   export type HostPath = string;
-  export type Idle = Record<symbol, never>;
+  /**
+   * `after`: how its last turn ended, if somebody said so. With a question or an error the user has to look, though nothing
+   * waits for them.
+   */
+  export type Idle = { after?: TurnEnd, };
   export type Inherited = "inherit" | "on" | "off";
   /**
    * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
@@ -824,7 +828,10 @@ declare module "deckhand" {
    */
   export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
   export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
-  export type Stopped = { by: Caller, };
+  /**
+   * Without `by` it was somebody whom the caller may not see.
+   */
+  export type Stopped = { by?: Caller, };
   /**
    * A value in a plugin's store: any JSON but `null`, which is how one is taken out.
    */
@@ -868,7 +875,10 @@ declare module "deckhand" {
   export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & AgentTab | { "kind": "doc" } & DocTab | { "kind": "changes" } & ChangesTab | { "kind": "browser" } & BrowserTab | { "kind": "app" } & AppTab | { "kind": "atlas" } & AtlasTab;
   export type TaskId = `task_${number}` | `task_${number}@${string}`;
   export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
-  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
+  /**
+   * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+   */
+  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
   /**
    * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
    */
@@ -924,7 +934,10 @@ declare module "deckhand" {
    */
   export type ToolsView = { place: ToolPlace, harnesses: Array<HarnessRow>, tools: Array<ToolRow>, managed_only: ManagedOnly, instruction_files: Array<InstructionFile>, templates: Array<TemplateRow>, links: Array<TemplateLink>, problem?: Line, templates_problem?: Line, };
   export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
-  export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
+  /**
+   * Without `how` nobody knows how.
+   */
+  export type TurnFinished = { agent: AgentId, harness: HarnessId, how?: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
   export type Typed = unknown;
   /**
    * Who reports for it is gone or silent, so nothing is claimed.

@@ -7,7 +7,12 @@ pub use close::{Closes, InTabs};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::Exit,
+    authority::Target,
     caller::Placement,
+    command::{
+        CommandArgs,
+        agents::{AgentStart, AgentStarted},
+    },
     error::{ErrorCode, Refusal},
     id::{ConversationId, ProjectId, SessionId, TabId},
     table::Table,
@@ -17,8 +22,11 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    docs,
-    engine::{Cx, command::stubs},
+    activity, docs,
+    engine::{
+        Cx, Handle, Outcome,
+        command::{not_built, stubs},
+    },
     model::{self, Domain, Model, rows::state},
     terminal,
     views::See,
@@ -124,6 +132,17 @@ pub fn navigation(_: &See<'_>) -> Option<NavigationView> {
 /// How its sessions are, and whether it is pinned or hidden.
 pub fn in_projects(_: &See<'_>, _: &mut Table<ProjectId, ProjectRow>) {}
 
+/// (It isn't built yet. What it is about begins with this: an agent hears at once that the flags aren't its to give.)
+impl Handle for AgentStart {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        activity::flags_are_the_users(self, cx.caller)?;
+        Err(not_built(Self::NAME))
+    }
+    fn run(self, _: &mut Cx<'_>) -> Outcome<AgentStarted> {
+        Err(not_built(Self::NAME))
+    }
+}
+
 stubs! {
     desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
         ConversationRename ConversationReceiveCopy ShellOpen TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom ViewFocus
@@ -132,6 +151,6 @@ stubs! {
     // (`AgentReload` and `AgentRestart` say in what they are about whether it is several: `Changed` and `All`. `authority` asks
     // about that. They `warn` only of what would be lost: a turn that runs, or what an agent still has in the background. That is
     // for everybody, the user too)
-    agents: AgentStart AgentResume AgentStop AgentRestart AgentReload;
+    agents: AgentResume AgentStop AgentRestart AgentReload;
     files: DockCreate;
 }

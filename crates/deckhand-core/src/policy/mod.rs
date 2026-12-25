@@ -192,6 +192,10 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
 pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> {
     model.policy.rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
 }
+/// Where an agent works and what confines it, as whoever started it said. `None`: nobody knows it.
+pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
+    model.policy.origins.get(agent)
+}
 /// **This comes first, whoever starts an agent:** it writes down where its rights come from, in the unit that makes the agent and
 /// before `launch::start`. Without it the agent may nothing. Refused if whoever starts it may not start one there: it says which
 /// setting it takes, if one helps.

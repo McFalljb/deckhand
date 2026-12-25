@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use super::{Own, command::only_looks, links::Link, requests::Asked};
 use crate::{
+    activity,
     limits::{EVENTS_KEPT_BYTES_MAX, EVENTS_KEPT_MAX},
     model::Model,
     sessions, toolset,
@@ -127,8 +128,9 @@ impl About {
         let what = Happened::NoticePosted(NoticePosted { kind: it.kind, title: it.title.clone(), summary: it.summary.clone(), session: it.session, tab: it.tab });
         (Self { notice: Some(Box::new(it)), ..Self::of(model, &what) }, what)
     }
-    /// A tab is of its session, and a session of its project.
+    /// An agent is in its tab, a tab is of its session, and a session of its project.
     fn with_whose(mut self, model: &Model) -> Self {
+        self.agents.extend(self.tabs.iter().filter_map(|tab| activity::in_tab(model, *tab)));
         self.sessions.extend(self.tabs.iter().filter_map(|tab| Some(model.sessions.tab(*tab).ok()?.session)));
         self.projects.extend(self.sessions.iter().filter_map(|session| sessions::project_of(model, *session)));
         self
@@ -159,8 +161,8 @@ pub(super) fn hears<'a>(model: &'a Model, link: &'a Link) -> impl Fn(&Kept) -> b
     move |kept| shows.as_ref().is_some_and(|shows| kept.is_for(model, link, shows))
 }
 impl Kept {
-    /// It is what they asked for, they may look at it, and it isn't about themselves. An agent that heard of its own doings would react
-    /// to them, and so on for ever.
+    /// It is what they asked for, they may look at it, no agent has to do with it that they may not see, and it isn't about themselves.
+    /// An agent that heard of its own doings would react to them, and so on for ever.
     ///
     /// Of the bell they hear what `shows` them there. All else is for those who may look everywhere: that is this machine, and for what is
     /// on another one they have to reach there, too.
@@ -186,7 +188,8 @@ impl Kept {
         let about_them = tab.is_some_and(|tab| about.tabs.contains(&tab))
             || session.is_some_and(|session| about.sessions.contains(&session))
             || matches!(who, Caller::Agent { agent, .. } if about.agents.contains(agent));
-        let may_hear = about.notice.as_ref().map_or_else(|| reaches && may_look_everywhere(&see), |it| shows(it));
+        let is_shown = || reaches && may_look_everywhere(&see) && about.agents.iter().all(|agent| activity::is_shown(&see, *agent));
+        let may_hear = about.notice.as_ref().map_or_else(is_shown, |it| shows(it));
         wanted && !theirs && !about_them && may_hear
     }
 }
@@ -210,7 +213,8 @@ pub(super) fn of_command(asked: &Asked, answer: &Final) -> (About, Happened) {
         Final::Ok(_) => None,
         Final::Refused(WithRefusal { refusal }) => Some(refusal.code()),
     };
-    let Named { about, arguments } = (*asked.named).clone();
+    let Named { mut about, arguments } = (*asked.named).clone();
+    about.agents.extend(if let Caller::Agent { agent, .. } = asked.caller { Some(agent) } else { None });
     (about, Happened::Command(CommandEvent { command: OrNew::Known(asked.command.name()), by: asked.caller.clone(), ok: code.is_none(), arguments, code }))
 }
 /// What everybody may know of a command: every id in it, and the numbers and the yes and no of its own fields. Never a text,

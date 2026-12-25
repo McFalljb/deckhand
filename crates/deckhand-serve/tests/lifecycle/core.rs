@@ -233,6 +233,13 @@ impl<'a> Played<'a> {
         self.says(&ToHolder::Ping { ask: 1 });
         self.until(|said| matches!(said, ToCore::Pong { .. }).then_some(()));
     }
+    /// It goes without a goodbye, right after its last words. (On macOS those count only once the holder has read them, for the
+    /// system names nobody there who is gone: the plan, 3.4.)
+    fn goes_at_once(mut self) {
+        if cfg!(target_os = "macos") {
+            self.is_heard();
+        }
+    }
 }
 fn key(child: u64) -> ChildKey {
     ChildKey::new(child).unwrap()
@@ -619,10 +626,10 @@ fn with_nothing_to_be_kept_no_program_outlives_its_core() {
     core.begins(1, LONG);
     core.says(&ToHolder::Keep { sessions: false });
     core.says(&ToHolder::Keep { sessions: true });
-    drop(core);
+    core.goes_at_once();
     let mut core = Played::new(&rig);
     core.says(&ToHolder::Keep { sessions: false });
-    drop(core);
+    core.goes_at_once();
     all_children(&rig, &[]);
 
     let mut core = Played::new(&rig);

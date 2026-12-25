@@ -11,6 +11,9 @@ use deckhand_trust::secframework::{NotForked, check_peer};
 use deckhand_trust::{AuditToken, CORE_IDS, Decision, own_uid, peer_allowed, peer_read_token};
 use rustix::process::Pid;
 
+/// So long somebody is asked who listens and can't be seen.
+const KNOCKS: Duration = Duration::from_secs(2);
+
 /// A program of Deckhand's at the other end of a socket.
 #[derive(Debug)]
 pub(super) struct Found {
@@ -32,19 +35,19 @@ enum Knock {
 fn knock(proof: &NotForked, path: &Path) -> Result<Knock, String> {
     let begin = Instant::now();
     loop {
-        // (whoever has ended refuses the next one, and whoever is there is seen soon)
-        let socket = match sock::connect(path) {
-            Ok(socket) => socket,
+        // (whoever has ended refuses the next one, whoever is there is seen soon, and whoever is only busy lets somebody in soon)
+        let why = match sock::connect(path) {
+            Ok(socket) => match who_is(proof, path, socket) {
+                Some(who) => return Ok(who),
+                None => "hangs up at once, so nobody can say who it is",
+            },
             // (macOS says the same of one that has too much to do. Then another one is started, and finds it)
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(Knock::Nobody),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(format!("whoever listens on {} lets nobody in any more: it hangs", path.display())),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => "lets nobody in any more: it hangs",
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        if let Some(who) = who_is(proof, path, socket) {
-            return Ok(who);
-        }
-        if begin.elapsed() > Duration::from_secs(1) {
-            return Err(format!("whoever listens on {} hangs up at once, so nobody can say who it is", path.display()));
+        if begin.elapsed() > KNOCKS {
+            return Err(format!("whoever listens on {} {why}", path.display()));
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -153,6 +156,26 @@ mod tests {
         assert!(!matches!(who_is(&proof, &path, socket), Some(Knock::Nobody)));
         drop(listener);
         assert!(matches!(knock(&proof, &path), Ok(Knock::Nobody)), "and nobody is there when nobody listens");
+    }
+
+    /// So many wait that Linux lets nobody else wait (macOS refuses them, as if nobody was there). Only if it stays so it hangs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn whoever_is_only_busy_for_a_moment_doesnt_hang() {
+        let only_ours = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        let folder = tempfile::Builder::new().prefix("dh").permissions(only_ours).tempdir_in("/tmp").unwrap();
+        let path = folder.path().join("a.sock");
+        let listener = sock::listen(&path).unwrap();
+        let proof = NotForked::proof().unwrap();
+        let waiting: Vec<_> = std::iter::from_fn(|| sock::connect(&path).ok()).collect();
+        assert!(waiting.len() < 100 && matches!(knock(&proof, &path), Err(why) if why.contains("it hangs")));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(sock::accept(&listener).unwrap());
+            });
+            assert!(!matches!(knock(&proof, &path), Err(_) | Ok(Knock::Nobody)));
+        });
     }
 
     /// No descriptor is left to ask the kernel with, so nobody can tell whose number it is.

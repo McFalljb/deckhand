@@ -227,7 +227,15 @@ impl Rig {
         // (`00010000`: it listens)
         let is_one = |line: &str| line.contains(" 00010000 ") && line.contains(holders.to_str().unwrap());
         let is_over = AtomicBool::new(false);
+        // (also if `what` fails: a scope waits for all that it began)
+        struct Over<'a>(&'a AtomicBool);
+        impl Drop for Over<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
         std::thread::scope(|scope| {
+            let over = Over(&is_over);
             let looks = scope.spawn(|| {
                 let (mut most, mut looks) = (0, 0);
                 while !is_over.load(Ordering::Relaxed) {
@@ -238,7 +246,7 @@ impl Rig {
                 (most, looks)
             });
             let done = what();
-            is_over.store(true, Ordering::Relaxed);
+            drop(over);
             let (most, looks) = looks.join().unwrap();
             assert!(most == 1 && looks > 10, "{most} holders at once, in {looks} looks");
             done

@@ -410,7 +410,8 @@ fn facts(about: About) -> Vec<(usize, Is)> {
 /// One command for each way a row can be, but for what it says of users and plugins.
 fn kinds() -> Vec<CommandName> {
     let mut seen = BTreeSet::new();
-    let of_others = |row: Row| Row { users: row(CommandName::StateGet).users, plugins: Plugins::Never, ..row };
+    let users = row(CommandName::StateGet).users;
+    let of_others = |row: Row| Row { users, plugins: Plugins::Never, ..row };
     CommandName::ALL.iter().copied().filter(|command| seen.insert(format!("{:?}", of_others(row(*command))))).collect()
 }
 

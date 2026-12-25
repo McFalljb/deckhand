@@ -26,6 +26,7 @@ use deckhand_protocol::{
     json::Typed,
     limits::FRAME_BYTES_MAX,
     message::{ClientMessage, CoreMessage, Event, EventPlace, EventsSubscribe, Final, Finally, Happened, ResultMessage, Said, write},
+    number::Positive,
     plugin::PluginCapability,
     policy::{Capability, Control, Decision, Level, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     text::Line,
@@ -616,7 +617,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
     /// Newest first, so what comes meanwhile isn't told, and what stays is told exactly once.
     #[test]
-    fn whoever_follows_the_cursors_is_told_every_notice_that_stayed(first in proptest::collection::vec(bells(), 0..60), then in proptest::collection::vec(bells(), 0..40), limit in proptest::option::of(0..30_u32)) {
+    fn whoever_follows_the_cursors_is_told_every_notice_that_stayed(first in proptest::collection::vec(bells(), 0..60), then in proptest::collection::vec(bells(), 0..40), limit in proptest::option::of(1..30_u32)) {
         let mut desk = Desk::new();
         let mut window = desk.window();
         first.iter().for_each(|bell| does(&mut desk, bell));
@@ -628,10 +629,10 @@ proptest! {
         let at_first = there(&mut desk);
         let (mut all, mut after, mut then, mut has_more) = (vec![], None, then.iter(), false);
         loop {
-            desk.asks(&mut window, NoticeList { limit, after });
+            desk.asks(&mut window, NoticeList { limit: limit.and_then(Positive::new), after });
             let (reply, bytes) = answer::<NoticeList>(&mut desk, &mut window);
             prop_assert!(bytes <= 8 << 10, "{bytes} bytes");
-            prop_assert!(reply.notices.len() <= limit.filter(|it| *it > 0).unwrap_or(20) as usize);
+            prop_assert!(reply.notices.len() <= limit.unwrap_or(20) as usize);
             prop_assert!(!reply.notices.is_empty() || reply.after.is_none() && !has_more, "an answer that brings nothing on");
             all.extend(reply.notices.iter().map(|row| row.notice));
             prop_assert!(all.windows(2).all(|two| two[0] > two[1]), "{all:?}");

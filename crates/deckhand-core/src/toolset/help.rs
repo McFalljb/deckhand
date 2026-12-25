@@ -43,7 +43,7 @@ impl Handle for Help {
         let theirs = |named: &Named| if let Named::Command(command) = named { Some(*command).filter(|it| offers(asker, *it)) } else { None };
         let typed: Vec<_> = self.command.iter().flat_map(|words| words.as_str().split_whitespace()).map(String::from).collect();
         let text = help::help(&typed, |named| theirs(&named).is_some())?;
-        let (about, is_alone) = match help::find(&typed)? {
+        let (about, is_alone) = match help::find(&typed, |named| theirs(&named).is_some())? {
             Topic::All => (Named::all().collect(), false),
             Topic::Group(_, within) => (within, false),
             Topic::One(named) => (vec![named], true),

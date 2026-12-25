@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// As many as are told if nobody says how many.
-const AT_ONCE: u32 = 20;
+const AT_ONCE: usize = 20;
 
 /// Whether somebody is shown an entry. **Nothing else says whose one is.** They are told of no more than `state.get` would tell them, but
 /// for what the command is about, which the gate has let through: `about` is how far that is. `own`: the session that they are in.
@@ -78,8 +78,8 @@ impl Handle for NoticeList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoticeListReply> {
         let NotificationsView { unread, rows } = theirs(cx, Reach::OwnSession);
         let mut reply = NoticeListReply { unread, notices: vec![], after: None };
-        let limit = self.limit.filter(|limit| *limit > 0).unwrap_or(AT_ONCE);
-        let mut page = Page::new(Self::NAME, &reply, self.after.map(Reverse), limit as usize, false);
+        let limit = self.limit.map_or(AT_ONCE, |limit| limit.get() as usize);
+        let mut page = Page::new(Self::NAME, &reply, self.after.map(Reverse), limit, false);
         reply.notices = page.rows(rows.into_iter().map(|row| (Reverse(row.notice), row)))?;
         reply.after = page.after().map(|Reverse(last)| last);
         Ok(reply.into())

@@ -1,0 +1,324 @@
+[?1049h[22;0;0t[?1h=      1 /// Says how far row 0 is.[m
+      2 fn row_0(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+      3     let far = 0 + name.len(); // tab    here, 日本語, 👩‍👧, é[m
+      4     seen.push(0x0000);[m
+      5     if far > 0 { Some(far) } else { None }[m
+      6 }[m
+      7 [m
+      8 /// Says how far row 1 is.[m
+      9 fn row_1(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     10     let far = 37 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     11     seen.push(0x0001);[m
+     12     if far > 1 { Some(far) } else { None }[m
+     13 }[m
+     14 [m
+     15 /// Says how far row 2 is.[m
+     16 fn row_2(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     17     let far = 74 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     18     seen.push(0x0002);[m
+     19     if far > 2 { Some(far) } else { None }[m
+     20 }[m
+     21 [m
+     22 /// Says how far row 3 is.[m
+     23 fn row_3(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[7mcode.rs[27m[K[K     24     let far = 10 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     25     seen.push(0x0003);[m
+     26     if far > 3 { Some(far) } else { None }[m
+     27 }[m
+     28 [m
+     29 /// Says how far row 4 is.[m
+     30 fn row_4(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     31     let far = 47 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     32     seen.push(0x0004);[m
+     33     if far > 4 { Some(far) } else { None }[m
+     34 }[m
+     35 [m
+     36 /// Says how far row 5 is.[m
+     37 fn row_5(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     38     let far = 84 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     39     seen.push(0x0005);[m
+     40     if far > 5 { Some(far) } else { None }[m
+     41 }[m
+     42 [m
+     43 /// Says how far row 6 is.[m
+     44 fn row_6(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     45     let far = 20 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     46     seen.push(0x0006);[m
+:[K[K     47     if far > 6 { Some(far) } else { None }[m
+     48 }[m
+     49 [m
+     50 /// Says how far row 7 is.[m
+     51 fn row_7(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     52     let far = 57 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     53     seen.push(0x0007);[m
+     54     if far > 7 { Some(far) } else { None }[m
+     55 }[m
+     56 [m
+     57 /// Says how far row 8 is.[m
+     58 fn row_8(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     59     let far = 94 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     60     seen.push(0x0008);[m
+     61     if far > 8 { Some(far) } else { None }[m
+     62 }[m
+     63 [m
+     64 /// Says how far row 9 is.[m
+     65 fn row_9(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     66     let far = 30 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     67     seen.push(0x0009);[m
+     68     if far > 9 { Some(far) } else { None }[m
+     69 }[m
+:[K[K[HM     46     seen.push(0x0006);[m
+[HM     45     let far = 20 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[HM     44 fn row_6(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM     43 /// Says how far row 6 is.[m
+[HM     42 [m
+[HM     41 }[m
+[HM     40     if far > 5 { Some(far) } else { None }[m
+[HM     39     seen.push(0x0005);[m
+[HM     38     let far = 84 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[HM     37 fn row_5(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM     36 /// Says how far row 5 is.[m
+[HM     35 [m
+[HM     34 }[m
+[HM     33     if far > 4 { Some(far) } else { None }[m
+[HM     32     seen.push(0x0004);[m
+[HM     31     let far = 47 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[HM     30 fn row_4(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM     29 /// Says how far row 4 is.[m
+[HM     28 [m
+[HM     27 }[m
+[HM     26     if far > 3 { Some(far) } else { None }[m
+[HM     25     seen.push(0x0003);[m
+[HM     24     let far = 10 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[24;1H[K:[K[K/[KSS[Koo[Kmm[Kee[K[1;1H     24     let far = 10 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[2;1H     25     seen.push(0x0003);[m
+[3;1H     26     if far > 3 { Some(far) } else { None }[m
+[4;1H     27 }[m
+[5;1H     28 [m
+[6;1H     29 /// Says how far row 4 is.[m
+[7;1H     30 fn row_4(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[8;1H     31     let far = 47 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[9;1H     32     seen.push(0x0004);[m
+[10;1H     33     if far > 4 { Some(far) } else { None }[m
+[11;1H     34 }[m
+[12;1H     35 [m
+[13;1H     36 /// Says how far row 5 is.[m
+[14;1H     37 fn row_5(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[15;1H     38     let far = 84 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[16;1H     39     seen.push(0x0005);[m
+[17;1H     40     if far > 5 { Some(far) } else { None }[m
+[18;1H     41 }[m
+[19;1H     42 [m
+[20;1H     43 /// Says how far row 6 is.[m
+[21;1H     44 fn row_6(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[22;1H     45     let far = 20 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[23;1H     46     seen.push(0x0006);[m
+[24;1H[1;1H     24     let far = 10 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[2;1H     25     seen.push(0x0003);[m
+[3;1H     26     if far > 3 { [7mSome[27m(far) } else { None }[m
+[4;1H     27 }[m
+[5;1H     28 [m
+[6;1H     29 /// Says how far row 4 is.[m
+[7;1H     30 fn row_4(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[8;1H     31     let far = 47 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[9;1H     32     seen.push(0x0004);[m
+[10;1H     33     if far > 4 { [7mSome[27m(far) } else { None }[m
+[11;1H     34 }[m
+[12;1H     35 [m
+[13;1H     36 /// Says how far row 5 is.[m
+[14;1H     37 fn row_5(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[15;1H     38     let far = 84 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[16;1H     39     seen.push(0x0005);[m
+[17;1H     40     if far > 5 { [7mSome[27m(far) } else { None }[m
+[18;1H     41 }[m
+[19;1H     42 [m
+[20;1H     43 /// Says how far row 6 is.[m
+[21;1H     44 fn row_6(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[22;1H     45     let far = 20 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[23;1H     46     seen.push(0x0006);[m
+[24;1H     47     if far > 6 { [7mSome[27m(far) } else { None }[m
+     48 }[m
+:[K[K/[K     49 [m
+     50 /// Says how far row 7 is.[m
+     51 fn row_7(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     52     let far = 57 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     53     seen.push(0x0007);[m
+     54     if far > 7 { [7mSome[27m(far) } else { None }[m
+     55 }[m
+:[K[K?[K[HM     32     seen.push(0x0004);[m
+[HM     31     let far = 47 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[HM     30 fn row_4(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM     29 /// Says how far row 4 is.[m
+[HM     28 [m
+[HM     27 }[m
+[HM     26     if far > 3 { [7mSome[27m(far) } else { None }[m
+[24;1H[K:[K[K...skipping...
+    398 }[m
+    399 [m
+    400 /// Says how far row 57 is.[m
+    401 fn row_57(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    402     let far = 89 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    403     seen.push(0x0039);[m
+    404     if far > 57 { [7mSome[27m(far) } else { None }[m
+    405 }[m
+    406 [m
+    407 /// Says how far row 58 is.[m
+    408 fn row_58(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    409     let far = 25 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    410     seen.push(0x003a);[m
+    411     if far > 58 { [7mSome[27m(far) } else { None }[m
+    412 }[m
+    413 [m
+    414 /// Says how far row 59 is.[m
+    415 fn row_59(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    416     let far = 62 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    417     seen.push(0x003b);[m
+    418     if far > 59 { [7mSome[27m(far) } else { None }[m
+    419 }[m
+    420 [m
+[7m(END)[27m[K[K[H[2J[HM     23 fn row_3(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM     22 /// Says how far row 3 is.[m
+[HM     21 [m
+[HM     20 }[m
+[HM     19     if far > 2 { [7mSome[27m(far) } else { None }[m
+[HM     18     seen.push(0x0002);[m
+[HM     17     let far = 74 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[HM     16 fn row_2(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM     15 /// Says how far row 2 is.[m
+[HM     14 [m
+[HM     13 }[m
+[HM     12     if far > 1 { [7mSome[27m(far) } else { None }[m
+[HM     11     seen.push(0x0001);[m
+[HM     10     let far = 37 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+[HM      9 fn row_1(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM      8 /// Says how far row 1 is.[m
+[HM      7 [m
+[HM      6 }[m
+[HM      5     if far > 0 { [7mSome[27m(far) } else { None }[m
+[HM      4     seen.push(0x0000);[m
+[HM      3     let far = 0 + name.len(); // tab    here, 日本語, 👩‍👧, é[m
+[HM      2 fn row_0(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[HM      1 /// Says how far row 0 is.[m
+[24;1H[K:[K[K     24     let far = 10 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+:[K[K     25     seen.push(0x0003);[m
+:[K[K[HM      2 fn row_0(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+[24;1H[K:[K[K-[K[7mChop long lines  (press RETURN)[27m[24;1H[K[H[2J[H      2 fn row_0(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+      3     let far = 0 + name.len(); // tab    here, 日本語, 👩‍👧, é[m
+      4     seen.push(0x0000);[m
+      5     if far > 0 { [7mSome[27m(far) } else { None }[m
+      6 }[m
+      7 [m
+      8 /// Says how far row 1 is.[m
+      9 fn row_1(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     10     let far = 37 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     11     seen.push(0x0001);[m
+     12     if far > 1 { [7mSome[27m(far) } else { None }[m
+     13 }[m
+     14 [m
+     15 /// Says how far row 2 is.[m
+     16 fn row_2(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     17     let far = 74 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+     18     seen.push(0x0002);[m
+     19     if far > 2 { [7mSome[27m(far) } else { None }[m
+     20 }[m
+     21 [m
+     22 /// Says how far row 3 is.[m
+     23 fn row_3(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+     24     let far = 10 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+:[K[K...skipping...
+    398 }[m
+    399 [m
+    400 /// Says how far row 57 is.[m
+    401 fn row_57(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    402     let far = 89 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    403     seen.push(0x0039);[m
+    404     if far > 57 { [7mSome[27m(far) } else { None }[m
+    405 }[m
+    406 [m
+    407 /// Says how far row 58 is.[m
+    408 fn row_58(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    409     let far = 25 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    410     seen.push(0x003a);[m
+    411     if far > 58 { [7mSome[27m(far) } else { None }[m
+    412 }[m
+    413 [m
+    414 /// Says how far row 59 is.[m
+    415 fn row_59(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    416     let far = 62 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    417     seen.push(0x003b);[m
+    418     if far > 59 { [7mSome[27m(far) } else { None }[m
+    419 }[m
+    420 [m
+[K[7mWaiting for data... (interrupt to abort)[27m[K[K[7mWaiting for data... (interrupt to abort)[27m[K[H[2J[H    398 }[m
+    399 [m
+    400 /// Says how far row 57 is.[m
+    401 fn row_57(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    402     let far = 89 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    403     seen.push(0x0039);[m
+    404     if far > 57 { [7mSome[27m(far) } else { None }[m
+    405 }[m
+    406 [m
+    407 /// Says how far row 58 is.[m
+    408 fn row_58(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    409     let far = 25 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    410     seen.push(0x003a);[m
+    411     if far > 58 { [7mSome[27m(far) } else { None }[m
+    412 }[m
+    413 [m
+    414 /// Says how far row 59 is.[m
+    415 fn row_59(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    416     let far = 62 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    417     seen.push(0x003b);[m
+    418     if far > 59 { [7mSome[27m(far) } else { None }[m
+    419 }[m
+    420 [m
+[7m(END)[27m[K[K...skipping...
+      1 [m
+      2                    [1mSUMMARY[0m [1mOF[0m [1mLESS[0m [1mCOMMANDS[0m[m
+      3 [m
+      4       Commands marked with * may be preceded by a number, [4mN[24m.[m
+      5       Notes in parentheses indicate the behavior if [4mN[24m is given.[m
+      6       A key preceded by a caret indicates the Ctrl key; thus ^K is ctrl[m[7m>[27m
+      7 [m
+      8   h  H                 Display this help.[m
+      9   q  :q  Q  :Q  ZZ     Exit.[m
+     10  ----------------------------------------------------------------------[m[7m>[27m
+     11 [m
+     12                            [1mMOVING[0m[m
+     13 [m
+     14   e  ^E  j  ^N  CR  *  Forward  one line   (or [4mN[24m lines).[m
+     15   y  ^Y  k  ^K  ^P  *  Backward one line   (or [4mN[24m lines).[m
+     16   f  ^F  ^V  SPACE  *  Forward  one window (or [4mN[24m lines).[m
+     17   b  ^B  ESC-v      *  Backward one window (or [4mN[24m lines).[m
+     18   z                 *  Forward  one window (and set window to [4mN[24m).[m
+     19   w                 *  Backward one window (and set window to [4mN[24m).[m
+     20   ESC-SPACE         *  Forward  one window, but don't stop at end-of-fi[m[7m>[27m
+     21   d  ^D             *  Forward  one half-window (and set half-window to[m[7m>[27m
+     22   u  ^U             *  Backward one half-window (and set half-window to[m[7m>[27m
+     23   ESC-)  RightArrow *  Right one half screen width (or [4mN[24m positions).[m
+[7mHELP -- Press RETURN for more, or q when done[27m[K[K     24   ESC-(  LeftArrow  *  Left  one half screen width (or [4mN[24m positions).[m
+[7mHELP -- Press RETURN for more, or q when done[27m[K...skipping...
+    398 }[m
+    399 [m
+    400 /// Says how far row 57 is.[m
+    401 fn row_57(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    402     let far = 89 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    403     seen.push(0x0039);[m
+    404     if far > 57 { [7mSome[27m(far) } else { None }[m
+    405 }[m
+    406 [m
+    407 /// Says how far row 58 is.[m
+    408 fn row_58(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    409     let far = 25 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    410     seen.push(0x003a);[m
+    411     if far > 58 { [7mSome[27m(far) } else { None }[m
+    412 }[m
+    413 [m
+    414 /// Says how far row 59 is.[m
+    415 fn row_59(seen: &mut Vec<u32>, name: &str) -> Option<usize> {[m
+    416     let far = 62 + name.len(); // tab   here, 日本語, 👩‍👧, é[m
+    417     seen.push(0x003b);[m
+    418     if far > 59 { [7mSome[27m(far) } else { None }[m
+    419 }[m
+    420 [m
+[7mcode.rs (END)[27m[K[K[?1l>[?1049l[23;0;0t

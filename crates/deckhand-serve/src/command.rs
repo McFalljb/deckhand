@@ -22,19 +22,34 @@ use crate::versions::{self, Installed, VERSION};
 
 pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR           install this core and make it the current one
        deckhand-core-serve use-previous --data DIR      make the core before this one the current one; again, and it is this one
-       deckhand-core-serve launch --run DIR --data DIR  have a session holder and a core run
+       deckhand-core-serve launch --run DIR --data DIR  have a core run, which has its session holder.
+                                                        With --again: nobody asked for it, the last one crashed
        deckhand-core-serve serve --run DIR --data DIR   be the core. If there is one already, it ends with 3
        deckhand-core-serve check                        what this core is, as JSON
        deckhand-core-serve linger [--enable]            whether programs go on after a logout (Linux)";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wish {
-    Install { data: PathBuf },
-    UsePrevious { data: PathBuf },
-    Launch { run: PathBuf, data: PathBuf },
-    Serve { run: PathBuf, data: PathBuf },
+    Install {
+        data: PathBuf,
+    },
+    UsePrevious {
+        data: PathBuf,
+    },
+    /// `again`: the session holder does it by itself, since the last one crashed.
+    Launch {
+        again: bool,
+        run: PathBuf,
+        data: PathBuf,
+    },
+    Serve {
+        run: PathBuf,
+        data: PathBuf,
+    },
     Check,
-    Linger { enable: bool },
+    Linger {
+        enable: bool,
+    },
 }
 
 impl Wish {
@@ -44,7 +59,8 @@ impl Wish {
         match (what.to_str()?, rest) {
             ("install", _) => folders(rest, ["--data"]).map(|[data]| Self::Install { data }),
             ("use-previous", _) => folders(rest, ["--data"]).map(|[data]| Self::UsePrevious { data }),
-            ("launch", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { run, data }),
+            ("launch", [rest @ .., again]) if again == "--again" => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { again: true, run, data }),
+            ("launch", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { again: false, run, data }),
             ("serve", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Serve { run, data }),
             ("check", []) => Some(Self::Check),
             ("linger", []) => Some(Self::Linger { enable: false }),
@@ -69,14 +85,14 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
     let done = match wish {
         Wish::Install { data } => install(system, data).map(|installed| tell("install", &installed)),
         Wish::UsePrevious { data } => versions::use_previous(data).map(|installed| tell("use-previous", &installed)),
-        Wish::Launch { run, data } => {
+        Wish::Launch { again, run, data } => {
             process::reset_signals();
             process::ignore_broken_pipes(); // one of the system's programs may have ended before it was told anything
             let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
             // A launch that hangs where nothing can wait for it, such as in a file system that has gone, ends all the same
             // SAFETY: a system call without conditions. Nobody inherits it.
             unsafe { libc::alarm(2 * system.limit.as_secs().max(1) as u32) };
-            launch::launch(system, run, data, Instant::now() + system.limit, &mut |line| {
+            launch::launch(system, run, data, *again, Instant::now() + system.limit, &mut |line| {
                 let _ = writeln!(std::io::stdout(), "{line}"); // (it goes on if nobody listens any more)
             })
         }
@@ -162,9 +178,10 @@ mod tests {
         assert_eq!(read("install --data /d/"), Some(Wish::Install { data: "/d".into() }));
         for words in ["launch --run /r --data /d", "launch --data /d//. --run /r/"] {
             // (as text: a path with a slash at its end is equal to one without)
-            let Some(Wish::Launch { run, data }) = read(words) else { panic!("{words}") };
+            let Some(Wish::Launch { again: false, run, data }) = read(words) else { panic!("{words}") };
             assert_eq!((run.to_str(), data.to_str()), (Some("/r"), Some("/d")));
         }
+        assert_eq!(read("launch --run /r --data /d --again"), Some(Wish::Launch { again: true, run: "/r".into(), data: "/d".into() }));
         assert_eq!(read("serve --run /r --data /d"), Some(Wish::Serve { run: "/r".into(), data: "/d".into() }));
         assert_eq!(read("use-previous --data /d"), Some(Wish::UsePrevious { data: "/d".into() }));
         assert_eq!((read("check"), read("linger"), read("linger --enable")), (Some(Wish::Check), Some(Wish::Linger { enable: false }), Some(Wish::Linger { enable: true })));
@@ -180,6 +197,8 @@ mod tests {
             "launch --run /r --run /r",
             "launch --run /r --data /d --ready x",
             "launch --run /r --data /d /e",
+            "launch --again",
+            "serve --run /r --data /d --again",
             "check x",
             "linger --disable",
             "serve --data /d",

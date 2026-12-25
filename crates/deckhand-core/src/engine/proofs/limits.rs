@@ -155,6 +155,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::QUEUE_WAIT => waits::whoever_gets_no_place_is_told_so,
         W::CANCEL_WAIT => waits::a_job_is_cancelled_and_its_place_is_its_own_until_it_ends,
         W::CLIENT_WAIT => ends::nothing_is_kept_of_a_client_that_doesnt_come_back,
+        W::REST => rests::a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break,
         W::WRITE_AGAIN => waits::work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it_spin,
     }
 };

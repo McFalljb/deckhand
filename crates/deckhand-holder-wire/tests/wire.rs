@@ -130,6 +130,8 @@ impl Parts {
             ToHolder::Goodbye(Leave::Successor),
             ToHolder::Goodbye(Leave::EndAll),
             ToHolder::KeepLock,
+            ToHolder::Keep { sessions: true },
+            ToHolder::Keep { sessions: false },
         ]
     }
     fn to_core(&self) -> Vec<ToCore<'_>> {
@@ -137,8 +139,8 @@ impl Parts {
         let (wire, piece) = (self.number as u32 | 1, Piece { offset, bytes: &self.bytes });
         let mut said = vec![
             ToCore::Welcome { wire, instance: Instance([7; 16]), mark: &self.bytes },
-            ToCore::Holder(HolderRecord { pid: 9, revision: wire, after: After::Crash, upgrade_failed: Some(self.path.clone()) }),
-            ToCore::Holder(HolderRecord { pid: 9, revision: wire, after: After::Nothing, upgrade_failed: None }),
+            ToCore::Holder(HolderRecord { pid: 9, revision: wire, after: After::Crash, upgrade_failed: Some(self.path.clone()), keeps_sessions: false }),
+            ToCore::Holder(HolderRecord { pid: 9, revision: wire, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }),
             ToCore::Listed,
             ToCore::Output { key, piece },
             ToCore::Errors { key, piece },

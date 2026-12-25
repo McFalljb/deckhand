@@ -134,6 +134,8 @@ pub struct World {
     pub on_drive: Table,
     /// Since the last power cut nothing was stored.
     pub may_lack: bool,
+    /// What the holder says of the store when a core begins.
+    pub marked_before: Marked,
     pub unreadable: bool,
     pub revision: u64,
     /// The last commit that the holder was told of.
@@ -235,7 +237,7 @@ impl Storage for There {
             return Err("it isn't a store".into());
         }
         let row = |((table, key), row): (&(String, String), &String)| Stored { table: table.clone(), key: key.clone(), row: row.clone() };
-        Ok(Found { rows: world.store.iter().map(row).collect(), may_lack: world.may_lack })
+        Ok(Found { rows: world.store.iter().map(row).collect(), revision: world.revision, may_lack: world.may_lack, marked: world.marked_before })
     }
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
         let mut world = self.0.borrow_mut();
@@ -665,12 +667,14 @@ impl Desk {
             .unwrap();
         assert!(is_through, "what the test does or claims in here is wrong");
         self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
         self.check();
     }
     /// Something that the world did, whatever the disk says: it can't be undone.
     pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
         self.core.news(None, what).unwrap();
         self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
         self.check();
     }
     /// The time goes on, and whatever is due then is done.
@@ -690,6 +694,11 @@ impl Desk {
             self.turn(Event::Deadline);
         }
         panic!("something is due again and again: {:?}", self.core.next_deadline());
+    }
+
+    /// Something needs this core from now on, also with nobody there. Else it ends after `REST`, and hears nobody any more.
+    pub fn is_needed(&mut self) {
+        self.does(|cx| cx.model.probe.set("awake", "a schedule"));
     }
 
     // ---- workers

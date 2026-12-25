@@ -9,6 +9,7 @@ use deckhand_protocol::{
     command::desk::{NoticeClear, NoticeList, NoticeListReply, NoticeMarkRead, NoticePost, PostedKind},
     id::{AskId, TaskId},
     message::{ClientMessage, CoreMessage, EventPlace, EventsSubscribe, Happened},
+    number::Positive,
     plugin::PluginCapability,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
     view::ViewName,
@@ -38,7 +39,7 @@ fn titles(desk: &mut Desk, who: &mut Someone) -> Vec<String> {
     who.views.views().notifications.as_ref().unwrap().rows.iter().map(|row| format!("{}{}", row.title, if row.read { "" } else { "*" })).collect()
 }
 fn list(desk: &mut Desk, who: &mut Someone) -> NoticeListReply {
-    desk.asks(who, NoticeList { limit: Some(200), after: None });
+    desk.asks(who, NoticeList { limit: Positive::new(200), after: None });
     let reply = desk.reply::<NoticeList>(who);
     if let Some(view) = &who.views.views().notifications {
         assert_eq!((&view.rows, view.unread), (&reply.notices, reply.unread), "two answers for {:?}", who.welcome.caller);

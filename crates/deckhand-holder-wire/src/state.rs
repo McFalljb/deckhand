@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::launch::{Kind, Size, is_path};
 use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, MARK_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINAL_LAST_MAX, TERMINALS_MAX, end_of};
-use crate::record::{ChildRecord, Input, InputState, Process, Program};
+use crate::record::{ChildRecord, Input, InputState, Process, Program, is_yes, yes};
 use crate::secret::Secret;
 use crate::{ChildKey, Instance, Moment};
 
@@ -29,6 +29,8 @@ pub struct Refused(pub &'static str);
 pub struct State {
     pub instance: Instance,
     pub mark: Vec<u8>,
+    /// Whether the children go on without a core.
+    pub keeps_sessions: bool,
     pub run_dir: String,
     pub data_dir: String,
     /// The path the listener is bound to.
@@ -100,6 +102,8 @@ pub enum Owner {
 struct Head {
     instance: String,
     mark: String,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    keeps_sessions: bool,
     run_dir: String,
     data_dir: String,
     socket: String,
@@ -151,6 +155,7 @@ impl State {
         let head = Head {
             instance: hex(&self.instance.0),
             mark: hex(&self.mark),
+            keeps_sessions: self.keeps_sessions,
             run_dir: self.run_dir.clone(),
             data_dir: self.data_dir.clone(),
             socket: self.socket.clone(),
@@ -210,7 +215,17 @@ impl State {
         }
         let instance = unhex(&head.instance).and_then(|i| i.try_into().ok()).ok_or(Refused("no name of the holder"))?;
         let mark = unhex(&head.mark).ok_or(Refused("a mark that can't be read"))?;
-        let state = Self { instance: Instance(instance), mark, run_dir: head.run_dir, data_dir: head.data_dir, socket: head.socket, successor, watch: head.watch, children };
+        let state = Self {
+            instance: Instance(instance),
+            mark,
+            keeps_sessions: head.keeps_sessions,
+            run_dir: head.run_dir,
+            data_dir: head.data_dir,
+            socket: head.socket,
+            successor,
+            watch: head.watch,
+            children,
+        };
         state.check(&owners)?;
         Ok((state, owners))
     }

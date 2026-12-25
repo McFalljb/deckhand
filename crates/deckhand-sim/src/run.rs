@@ -617,10 +617,21 @@ impl Run {
                 self.reached("a slow reader was shown everything anew");
             }
         }
+        if self.desk.core.ending().is_some() && !self.is_dead() {
+            self.rests();
+        }
         if self.is_dead() {
             self.restart();
         }
         self.sees();
+    }
+    /// Nobody has needed the core for a while, so it has ended by itself. Whoever comes next has one started.
+    fn rests(&mut self) {
+        let here: Vec<_> = (0..self.people.len()).filter(|who| self.is_here(*who)).collect();
+        assert!(here.is_empty(), "the core ended although somebody was there: {here:?}");
+        assert!(self.desk.owes_nothing(), "the core ended by itself, and something isn't stored");
+        self.reached("the core ended, since nobody needed it, and another one was started");
+        self.dies_now(Ends::Killed, true);
     }
     pub fn begins_step(&mut self) {
         self.just_left.clear();

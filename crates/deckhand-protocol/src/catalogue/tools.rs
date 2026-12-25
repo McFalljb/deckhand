@@ -24,7 +24,6 @@ use crate::{
     authority::{Effect, row},
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
-    json,
     policy::{Act, Capability},
     text::HarnessId,
 };
@@ -384,7 +383,7 @@ pub fn call(tool: Tool, given: Given, edge: &impl Edge) -> Result<Command, Refus
 pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Result<Command, Refusal> {
     let typed = given::split(line)?;
     let Some((named, rest)) = given::find(&typed) else {
-        return Err(Refusal::new(ErrorCode::UnknownCommand, format!("There is no command “{}”.", json::short(line))));
+        return Err(given::no_command(&typed, |named| edge.reader().says(Names::Named(named), &[]).is_some()));
     };
     let refuse = |code, why: &str| Err(Refusal::new(code, format!("`{}` {why}", names::line(named, ""))));
     let Named::Command(command) = named else {
@@ -412,7 +411,7 @@ impl<E: Edge> Edge for WithInput<'_, E> {
     fn reader(&self) -> Reader<'_> {
         Reader::Line
     }
-    fn whole(&self, path: &str) -> String {
+    fn whole(&self, path: &str) -> Result<String, String> {
         self.edge.whole(path)
     }
     fn input(&self) -> Result<String, String> {
@@ -423,5 +422,8 @@ impl<E: Edge> Edge for WithInput<'_, E> {
     }
     fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
         self.edge.folder(path)
+    }
+    fn may_say(&self, json: &str) -> Result<(), String> {
+        self.edge.may_say(json)
     }
 }

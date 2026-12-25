@@ -121,7 +121,7 @@ fn without(call: &Args, name: &str) -> Args {
 }
 
 /// The numbers at which a type can end, and one that isn't whole.
-const NUMBERS: [&str; 11] = ["-1", "0", "1", "1.0", "0.5", "255", "256", "4294967295", "4294967296", "9007199254740991", "9007199254740992"];
+const NUMBERS: [&str; 12] = ["-1", "0", "1", "1.0", "0.5", "1.5", "255", "256", "4294967295", "4294967296", "9007199254740991", "9007199254740992"];
 
 /// Texts at which some type ends: one line and the longest there is, and what looks like something else.
 fn texts() -> Vec<(&'static str, Value)> {

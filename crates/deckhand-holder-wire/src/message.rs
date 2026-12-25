@@ -229,6 +229,12 @@ pub enum ToHolder<'a> {
     /// The descriptor that comes with this frame's first byte is to be held, through upgrades too, and given to the
     /// next core. No child gets it.
     KeepLock,
+    /// Whether the children go on when the core is gone: a holder takes it that they do until it is told, and an upgrade doesn't
+    /// change what it was told. If not, every child ends as soon as no core is attached, unless a successor was named or the
+    /// holder has just replaced itself: then they wait for that core, for a while.
+    Keep {
+        sessions: bool,
+    },
 }
 
 /// From the holder.
@@ -332,6 +338,7 @@ impl<'a> ToHolder<'a> {
             }
             Self::Goodbye(leave) => put(out, Type::Goodbye, 0, *leave as u64, none),
             Self::KeepLock => put(out, Type::KeepLock, 0, 0, none),
+            Self::Keep { sessions } => put(out, Type::Keep, 0, u64::from(*sessions), none),
         }
         Ok(())
     }
@@ -399,6 +406,8 @@ impl<'a> ToHolder<'a> {
                 })
             }
             Type::KeepLock => empty().and(the_lock(frame)).and(Ok(Self::KeepLock))?,
+            Type::Keep if number <= 1 => empty().and(Ok(Self::Keep { sessions: number == 1 }))?,
+            Type::Keep => return Err(message("neither yes nor no")),
             _ => return Err(message("a message that only a holder sends")),
         })
     }

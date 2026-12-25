@@ -323,6 +323,7 @@ fn a_thousand_clients_that_go_together_cost_one_commit() {
     let mut d = Desk::new();
     let clients = limits::UNITS_PER_TURN_MAX as u64 + 1;
     had_answers(&mut d, (1..=clients).map(|client| (client, 1)));
+    d.is_needed();
     assert_eq!(d.core.clients.0.len(), clients as usize);
     d.there.0.borrow_mut().trail.clear();
     d.there.0.borrow_mut().now += limits::CLIENT_WAIT.as_millis() as u64;

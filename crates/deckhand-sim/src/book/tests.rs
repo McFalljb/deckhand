@@ -95,7 +95,7 @@ fn an_older_store_can_know_what_nobody_knew() {
     let done = || Says::End(super::End::Done(Some(json!({}))));
     let row = || vec![Does::row("probe", &"k", json!("1"))];
     assert!(asked(row(), &let_go).may(&done(), &store).is_err(), "it was said that nobody knows");
-    assert_eq!(asked(row(), &[&let_go[..], &[lacks.clone()]].concat()).may(&done(), &store), Ok(()));
+    assert_eq!(asked(row(), &[&let_go[..], std::slice::from_ref(&lacks)].concat()).may(&done(), &store), Ok(()));
     let said_no = [sent.clone(), Written, declined, Has, Written, sent, interrupted];
     let no = || Says::End(refused(ErrorCode::Declined));
     assert!(asked(row(), &said_no).may(&no(), &Store::default()).is_err());

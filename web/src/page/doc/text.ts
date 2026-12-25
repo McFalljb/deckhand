@@ -1,0 +1,91 @@
+// A document's text as the page has it, and the two other ways to count in it.
+//
+// The core counts bytes of UTF-8, and its text has the line ends of the file. A text field counts UTF-16, and has `\n` for
+// every line end. So that nobody has to count between those two, the page writes `\r\n` as one unit, CRLF. Then every place
+// in the page's text is the same place in the field, no edit can come between the two, and the core's colours, which count a
+// line end as one, fit too. CRLF is half of a surrogate pair by itself: no text that came as UTF-8 can have one.
+
+import type { DocChange, LineEnd } from "../../net/protocol.ts";
+import type { Edit, Edits } from "./edits.ts";
+
+export const CRLF = "\udc0d";
+export const lineEnd = (of: LineEnd): string => (of === "crlf" ? CRLF : "\n");
+
+/** The core's text, as the page has it. */
+export const taken = (text: string): string => text.replaceAll("\r\n", CRLF);
+/** And back. (`u`: the same half inside a pair, as in a snake, is a letter's.) */
+export const given = (text: string): string => text.replace(/\udc0d/gu, "\r\n");
+/** As a text field shows it. Each place is the same. */
+export const shown = (text: string): string => text.replace(/[\r\udc0d]/gu, "\n");
+/** What a field gave us, for a file with these line ends. (Half a letter can't be sent.) */
+export const typed = (text: string, end: LineEnd): string => text.replace(/[\ud800-\udfff]/gu, "\ufffd").replace(/\r\n?|\n/g, lineEnd(end));
+
+/** How many bytes of UTF-8 the letter that begins here takes. It has two units if those are four. */
+function bytesOf(text: string, at: number): number {
+  const unit = text.charCodeAt(at);
+  if (unit < 0x80) return 1;
+  if (unit < 0x800 || unit === 0xdc0d) return 2;
+  return unit >= 0xd800 && unit < 0xdc00 ? 4 : 3;
+}
+/** Goes through a text once, for places that only go up. */
+class Walk {
+  at = 0;
+  bytes = 0;
+  private readonly text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+  toPlace(at: number): number {
+    while (this.at < at) this.step();
+    return this.bytes;
+  }
+  /** `null`: it is after the text, or inside a letter or a line end. */
+  toByte(byte: number): number | null {
+    while (this.bytes < byte && this.at < this.text.length) this.step();
+    return this.bytes === byte ? this.at : null;
+  }
+  /** As far as so many bytes go, and to no place inside a letter. */
+  within(bytes: number): number {
+    while (this.at < this.text.length && this.bytes + bytesOf(this.text, this.at) <= bytes) this.step();
+    return this.at;
+  }
+  private step(): void {
+    const bytes = bytesOf(this.text, this.at);
+    this.bytes += bytes;
+    this.at += bytes === 4 ? 2 : 1;
+  }
+}
+export const bytesIn = (text: string): number => new Walk(text).toPlace(text.length);
+export const fitting = (text: string, bytes: number): number => new Walk(text).within(bytes);
+
+/** A batch of this text, as the core counts. */
+export function told(edits: Edits, text: string): DocChange[] {
+  const walk = new Walk(text);
+  return edits.map((edit) => {
+    const at = walk.toPlace(edit.at);
+    return { at, delete: walk.toPlace(edit.at + edit.delete) - at, insert: given(edit.insert) };
+  });
+}
+/** A batch of this text from the core. `null`: it can't be one of this text. */
+export function heard(changes: readonly DocChange[], text: string): Edit[] | null {
+  const walk = new Walk(text), out: Edit[] = [];
+  let before = 0;
+  for (const change of changes) {
+    if (change.at < before) return null;
+    before = change.at + change.delete;
+    const at = walk.toByte(change.at), end = at === null ? null : walk.toByte(before);
+    if (at === null || end === null) return null;
+    out.push({ at, delete: end - at, insert: taken(change.insert) });
+  }
+  return out;
+}
+
+/** What makes one letter with what stands before it: an accent, a skin tone, what joins two pictures into one. */
+const JOINS = /^[\p{M}\u200d\u{1f3fb}-\u{1f3ff}]/u;
+/** Whether an edit of ours may begin or end here, and not inside a letter. */
+export function isBorder(text: string, at: number): boolean {
+  if (at <= 0 || at >= text.length) return true;
+  const letter = text.codePointAt(at)!, before = text.charCodeAt(at - 1);
+  if (before >= 0xd800 && before < 0xdc00) return false;
+  return before !== 0x200d && (letter < 0x300 || !JOINS.test(String.fromCodePoint(letter)));
+}

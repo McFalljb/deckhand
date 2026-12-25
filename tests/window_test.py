@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -161,6 +162,19 @@ class Window(unittest.TestCase):
             for app_said, passed in [(hashlib.sha256(b"an app").hexdigest(), True), (hashlib.sha256(b"yesterday's").hexdigest(), False)]:
                 self.assertIs(window.run("tests", ["echo", f"the fake app: sha256 {app_said}"], "/", app=app.name)[2], passed)
         self.assertIn("it doesn't say that it started", printed.getvalue())
+
+    def test_another_app_than_this_checkouts_is_an_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            built, same, other = (Path(folder, name) for name in ["built", "same", "other"])
+            for path, what in [(built, "an app"), (same, "an app"), (other, "yesterday's")]:
+                path.write_text(what)
+            cargo = ["echo", json.dumps({"executable": str(built)})]
+            with unittest.mock.patch.object(window.window_cargo, "toolchain", return_value=(cargo, None)):
+                for said in [None, str(same)]:
+                    self.assertEqual(window.fake_app(said), str(built))
+                for said in [str(other), f"{folder}/nowhere"]:
+                    with self.assertRaisesRegex(SystemExit, "isn't this checkout's"):
+                        window.fake_app(said)
 
     def test_what_a_program_leaves_running_is_not_waited_for(self):
         done = self.run_with({"one": "sleep 30 & echo $!"})

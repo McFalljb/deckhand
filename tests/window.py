@@ -9,7 +9,8 @@ Cargo runs one test program after another, once all are linked. Most of them dra
 at a time, or wait for a clock or another program: here each starts as soon as it is linked, and N
 (--programs) run side by side. All run whatever fails, then the doc tests. A program's threads are cargo's
 (RUST_TEST_THREADS). App tabs' start an app: crates/deckhand-fake-app is built for them, and
-DECKHAND_FAKE_APP says where it is (another one, if it says so already).
+DECKHAND_FAKE_APP says where it is. (Set it yourself to run one test by hand, without this. Another
+app than this checkout's fails here.)
 
 --changed goes by the files changed since BASE (default: main's merge base), committed or not: a crate
 that has one of them or names it in its sources, and every crate that uses such a crate. A file of
@@ -152,14 +153,21 @@ def program(message):
     return (name if set(target["kind"]) & {"lib", "bin"} else f"{name} {target['name']}", message["executable"], folder)
 
 
-def fake_app():
-    """Builds the app that app tabs' tests start. Its path."""
+def sha256(path):
+    return hashlib.sha256((WINDOW.parent / path).read_bytes()).hexdigest()
+
+
+def fake_app(said=None):
+    """Builds the app that app tabs' tests start. Its path.
+    said: the one that somebody wants instead. It has to be the same, or nobody would know what was tested."""
     argv, env = window_cargo.toolchain("build", ["--locked", "--message-format=json-render-diagnostics", "-p", "deckhand-fake-app"], manifest="Cargo.toml")
-    said = subprocess.run(argv, env=env, cwd=WINDOW, stdout=subprocess.PIPE, text=True, encoding="utf-8")
-    built = [json.loads(line).get("executable") for line in said.stdout.splitlines() if line.startswith("{")]
-    if said.returncode != 0 or not any(built):
+    build = subprocess.run(argv, env=env, cwd=WINDOW, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    built = next(filter(None, (json.loads(line).get("executable") for line in build.stdout.splitlines() if line.startswith("{"))), None)
+    if build.returncode != 0 or not built:
         raise SystemExit("window.py: the fake app did not build")
-    return next(filter(None, built))
+    if said and not ((WINDOW.parent / said).is_file() and sha256(said) == sha256(built)):
+        raise SystemExit(f"window.py: DECKHAND_FAKE_APP is {said}, which isn't this checkout's {built}: unset it")
+    return built
 
 
 def run(name, args, folder, env=None, app=None):
@@ -178,7 +186,7 @@ def run(name, args, folder, env=None, app=None):
         took = time.monotonic() - start
         out.seek(0)
         said = out.read().decode(errors="replace")
-    if app and code == 0 and f"sha256 {hashlib.sha256((WINDOW.parent / app).read_bytes()).hexdigest()}" not in said:
+    if app and code == 0 and f"sha256 {sha256(app)}" not in said:
         code, late = 1, f": it doesn't say that it started {app}"
     with printing:
         print(f"\n=== {name}: {'ok' if code == 0 else f'FAILED (exit {code}{late})'} in {took:.1f} s\n{said.strip()}", flush=True)
@@ -212,8 +220,8 @@ def main():
     window_cargo.restore()
     before = window_cargo.look()
     env = dict(os.environ)
-    if "deckhand-app-tab" in wanted and sys.platform == "darwin" and "DECKHAND_FAKE_APP" not in env:
-        env["DECKHAND_FAKE_APP"] = fake_app()
+    if "deckhand-app-tab" in wanted and sys.platform == "darwin":
+        env["DECKHAND_FAKE_APP"] = fake_app(env.get("DECKHAND_FAKE_APP"))
     with concurrent.futures.ThreadPoolExecutor(args.programs) as pool:
         build = subprocess.Popen(**cargo("--no-run", "--message-format=json-render-diagnostics", *chosen), cwd=WINDOW, stdout=subprocess.PIPE, text=True, encoding="utf-8")
         started, tests, said = set(), [], []

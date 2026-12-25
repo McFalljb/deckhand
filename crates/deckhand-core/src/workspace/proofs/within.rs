@@ -408,3 +408,60 @@ fn a_project_counts_as_long_as_its_folder_is_there() {
     looks(&mut desk);
     assert!(!gets(&desk));
 }
+
+// ---- review B
+
+#[test]
+fn atlas_can_list_a_sibling_without_switching_the_tree() {
+    let desk = a_world();
+    let at = place("/w/fix/a.txt");
+    let atlas = Caller::Agent { agent: AgentId::here(2), role: AgentRole::Atlas };
+    let tab = Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent };
+    assert_eq!(looked(&desk, &atlas, &at, For::List), Ok(at.clone()));
+    assert!(looked(&desk, &atlas, &at, For::Read).is_err());
+    assert!(looked(&desk, &atlas, &at, For::Change).is_err());
+    assert!(looked(&desk, &tab, &at, For::List).is_err());
+}
+
+#[test]
+fn private_names_in_a_listed_checkout_are_names_not_text() {
+    let desk = a_world();
+    files(&desk).put("/w/fix/.env", "K=V");
+    let at = place("/w/fix/.env");
+    for who in [everybody().remove(1), Caller::Script {}] {
+        assert_eq!(looked(&desk, &who, &at, For::List), Ok(at.clone()));
+        assert!(looked(&desk, &who, &at, For::Read).is_err());
+        assert!(looked(&desk, &who, &at, For::Journal).is_err());
+    }
+}
+
+#[test]
+fn the_users_own_prompt_can_be_recovered_after_a_crash() {
+    let desk = Desk::new();
+    let prompt = format!("{HOME}/.pi/agent/prompts/review.md");
+    let key = format!("{HOME}/.pi/agent/auth.json");
+    files(&desk).put(&prompt, "Review the changes");
+    files(&desk).put(&key, "{}");
+    let here = Caller::UserHere {};
+    let at = place(&prompt);
+    assert_eq!(looked(&desk, &here, &at, For::Read), Ok(at.clone()));
+    assert_eq!(looked(&desk, &here, &at, For::Journal), Ok(at.clone()));
+    assert!(looked(&desk, &here, &place(&key), For::Journal).is_err());
+    assert!(looked(&desk, &Caller::Script {}, &at, For::Read).is_err());
+}
+
+#[test]
+fn settings_can_manage_prompts_without_making_the_agent_folder_a_project() {
+    let mut desk = Desk::new();
+    let agent = format!("{HOME}/.pi/agent");
+    let prompts = format!("{agent}/prompts");
+    let file = format!("{prompts}/review.md");
+    files(&desk).put(&file, "Review");
+    desk.does(|cx| super::super::holds(cx, [(Held::Account, place(&agent))]));
+    let here = Caller::UserHere {};
+    assert_eq!(looked(&desk, &here, &place(&file), For::Change), Ok(place(&file)));
+    assert_eq!(looked(&desk, &here, &place(&prompts), For::Reveal), Ok(place(&prompts)));
+    assert!(looked(&desk, &here, &place(&prompts), For::Change).is_err());
+    assert!(looked(&desk, &here, &place(&format!("{agent}/auth.json")), For::Change).is_err());
+    assert!(looked(&desk, &Caller::Script {}, &place(&file), For::Change).is_err());
+}

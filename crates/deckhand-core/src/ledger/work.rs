@@ -381,7 +381,9 @@ impl From<Refusal> for Broke {
 }
 impl Broke {
     fn of(at: &Place, not: &NotDone) -> Self {
-        Self { why: refused(at, not), is_theirs: not.left.is_none() && matches!(not.why, Hitch::Changed | Hitch::Missing | Hitch::Taken) }
+        // (it wasn't so when everything was looked at)
+        let is_theirs = not.left.is_none() && matches!(not.why, Hitch::Changed | Hitch::Missing | Hitch::Taken);
+        Self { why: if is_theirs { changed(at) } else { refused(at, not) }, is_theirs }
     }
     /// (a save says it only of what it hasn't touched)
     fn of_save(why: Refusal) -> Self {
@@ -426,7 +428,7 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
         }
         (Todo::Move { .. }, Piece::Moved { to, .. }) => {
             let item = item.expect("it was looked at");
-            folders_above(files, to).1.and_then(|()| moved(files, item, to)).map(drop).map_err(|not| Broke::of(&item.at, &not))
+            folders_above(files, to).1.and_then(|()| moved(files, item, to)).map(drop).map_err(|not| Broke::of(if not.why == Hitch::Taken { to } else { &item.at }, &not))
         }
         _ => unreachable!("each piece is of its part"),
     }

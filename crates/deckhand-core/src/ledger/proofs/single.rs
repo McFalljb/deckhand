@@ -118,8 +118,7 @@ fn what_somebody_else_changed_stays_and_is_named() {
         }
         let there = tree(&desk);
         rests(&mut desk);
-        let told = answered(&mut desk, &mut user).unwrap().map(drop).unwrap_err();
-        assert!(matches!(told, ErrorCode::Stale | ErrorCode::AlreadyExists), "{part}, {at}: {told:?}");
+        assert_eq!(answered(&mut desk, &mut user).unwrap().map(drop), Err(ErrorCode::Stale), "{part}, {at}");
         assert_eq!((tree(&desk), changes(&desk).len()), (there, 0), "{part}, {at}");
         is_at_rest(&desk);
         assert!(!is_open(desk.model(), &Place::new(at).unwrap()), "{part}, {at}");

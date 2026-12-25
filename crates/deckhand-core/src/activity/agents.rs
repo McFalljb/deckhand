@@ -263,7 +263,7 @@ pub fn again(cx: &mut Cx<'_>, agent: AgentId, known: Known) {
     reads_no_more(cx, agent);
     self::known(cx, agent, |its| *its = known);
     if !cx.model.activity.runs(agent) {
-        hears(cx, agent, [Report::GoesOn]);
+        happens(cx, agent, Report::GoesOn);
     }
 }
 /// This child is its program from now on: in the unit of `launch::start`. If it takes the place of one that runs, in the unit in
@@ -276,7 +276,7 @@ pub fn began(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
     let its = &mut cx.model.activity;
     its.change(agent, |row| (row.program, row.owes) = (Some(Program::Runs(child)), false));
     its.change_doing(agent, |doing| (doing.link, doing.asked, doing.was_read) = (None, None, false));
-    hears(cx, agent, [Report::Started]);
+    happens(cx, agent, Report::Started);
     // (what it started before, and what still runs for it, holds it up as before)
     has_its_own(cx, agent);
     if let Some(parent) = cx.model.activity.parent(agent) {
@@ -286,7 +286,7 @@ pub fn began(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
 /// Somebody ends it. How that went, `launch` says.
 pub fn stops(cx: &mut Cx<'_>, agent: AgentId, by: Caller) {
     if let Some(Program::Runs(_)) = cx.model.activity.program(agent) {
-        hears(cx, agent, [Report::Stopping { by }]);
+        happens(cx, agent, Report::Stopping { by });
     }
 }
 /// Its program was let go of (`launch::let_go`), so nobody will hear how it ended, nor will a result come that was on its way.
@@ -312,23 +312,23 @@ pub fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
 /// The user is asked something for it: its `ask_user`, or whether one of its commands may be done. Whoever keeps a question for
 /// longer than a core lives says so again when the next one starts.
 pub fn asked(cx: &mut Cx<'_>, agent: AgentId, what: NeedsUser) {
-    hears(cx, agent, [Report::Asked(what)]);
+    happens(cx, agent, Report::Asked(what));
 }
 /// They aren't any more: they answered, or it was taken back.
 pub fn answered(cx: &mut Cx<'_>, agent: AgentId, ask: AskId) {
-    hears(cx, agent, [Report::AskEnded(ask)]);
+    happens(cx, agent, Report::AskEnded(ask));
 }
 /// Deckhand gave it a prompt that begins a turn. (One whose program is over has none any more.)
 pub fn prompted(cx: &mut Cx<'_>, agent: AgentId) {
     if let Some(Program::Runs(_)) = cx.model.activity.program(agent) {
-        hears(cx, agent, [Report::Prompted]);
+        happens(cx, agent, Report::Prompted);
     }
 }
 /// It has to do without something, like a tool that isn't there. That can be known before it starts.
 pub fn warned(cx: &mut Cx<'_>, agent: AgentId, of: Line) {
     let is_over = |doing: &Doing| matches!(doing.state(), ActivityState::Exited(_));
     if !cx.model.activity.doing.get(&agent).is_some_and(is_over) {
-        hears(cx, agent, [Report::Warned(of)]);
+        happens(cx, agent, Report::Warned(of));
     }
 }
 /// Whoever reads what this child prints is at its end: nothing more comes.
@@ -375,23 +375,20 @@ pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result
     }
     Ok(())
 }
-/// All of `reports`, and then what follows from them. What came of each: only what an integration says can contradict what is
-/// known, and then it changes nothing and says nothing to anybody.
-pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, reports: impl IntoIterator<Item = Report>) -> Vec<Result<(), Odd>> {
-    let Some(mut doing) = cx.model.activity.doing.get(&agent).cloned() else { return vec![] };
+/// All of `reports`, and then what follows from them. Whether what an integration says counts: Deckhand's own reports always do.
+pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, reports: impl IntoIterator<Item = Report>) -> Result<(), Odd> {
+    let Some(mut doing) = cx.model.activity.doing.get(&agent).cloned() else { return Ok(()) };
     let (now, from, ran) = (cx.now(), doing.state(), doing.is_in_turn());
-    let (mut said, mut turns, mut tasks) = (vec![], vec![], vec![]);
+    let (mut turns, mut tasks) = (vec![], vec![]);
     let (mut is_another, mut was_given, mut gives) = (false, false, None);
     for report in reports {
         let is_own = !matches!(report, Report::Saw { .. });
         was_given |= matches!(report, Report::Prompted);
         let came = doing.activity.report(both_clocks(now), report, &mut Ids(cx));
         assert!(!is_own || came.is_ok(), "Deckhand itself says of {agent} what can't be: {came:?}");
-        said.push(came.as_ref().map(|_| ()).map_err(|odd| *odd));
-        for came in came.unwrap_or_default() {
+        for came in came? {
             match came {
-                // (what the one before wasn't told isn't for this one)
-                Came::Anew => (is_another, was_given, gives, tasks) = (true, false, None, vec![]),
+                Came::Anew { .. } => is_another = true,
                 // (of those that it started as agents it hears as agents)
                 Came::Task(task) if doing.activity.tasks_and_agents().any(|(it, agent)| it.task == task.task && agent.is_some()) => {}
                 Came::Task(task) => tasks.push(task),
@@ -454,7 +451,11 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, reports: impl IntoIterator<
         // (whatever else it printed)
         reads_no_more(cx, agent);
     }
-    said
+    Ok(())
+}
+/// The same for what Deckhand itself says.
+fn happens(cx: &mut Cx<'_>, agent: AgentId, report: Report) {
+    hears(cx, agent, [report]).expect("it can't be odd");
 }
 /// Whoever started it hears what they have to know, while it runs.
 fn tells_home(cx: &mut Cx<'_>, agent: AgentId, from: &ActivityState, to: &ActivityState) {
@@ -507,13 +508,13 @@ fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
     let last = siblings.iter().filter_map(|child| its.agents.get(child)).map(|row| row.ended).max();
     its.change(agent, |row| (row.program, row.ended) = (None, last.unwrap_or_default() + 1));
     its.change_doing(agent, |doing| (doing.link, doing.until) = (None, None));
-    hears(cx, agent, [over]);
+    happens(cx, agent, over);
     cx.model.activity.change(agent, |row| row.owes = false);
     let Some(parent) = parent else { return is_left(cx, agent) };
     let its = &cx.model.activity;
     let Some(ActivityState::Exited(it)) = its.doing.get(&agent).map(Doing::state) else { return };
     if its.doing.get(&parent).is_some_and(|doing| doing.children().any(|child| child == agent)) {
-        hears(cx, parent, [Report::ChildEnded { agent, outcome: it.outcome }]);
+        happens(cx, parent, Report::ChildEnded { agent, outcome: it.outcome });
     }
     tells_of(cx, parent, agent);
     let its = &cx.model.activity;
@@ -541,7 +542,7 @@ fn has_its_own(cx: &mut Cx<'_>, agent: AgentId) {
     let gone = has.iter().filter(|child| !holds.contains(child)).map(|child| Report::ChildEnded { agent: *child, outcome: Ending::Lost(Lost {}) });
     let new = holds.iter().filter(|child| !has.contains(child)).map(|child| Report::ChildRuns { agent: *child, title: its.title(*child) });
     let reports: Vec<_> = gone.chain(new).collect();
-    hears(cx, agent, reports);
+    hears(cx, agent, reports).expect("it can't be odd");
 }
 /// Another conversation runs in it now.
 fn begins_anew(cx: &mut Cx<'_>, agent: AgentId) {
@@ -597,7 +598,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
             let gone: Vec<_> = its.doing.iter().filter(|(_, doing)| doing.link == Some(*link)).map(|(agent, _)| *agent).collect();
             for agent in gone {
                 cx.model.activity.change_doing(agent, |doing| doing.link = None);
-                hears(cx, agent, [Report::LinkLost]);
+                happens(cx, agent, Report::LinkLost);
             }
         }
         model::News::Launches(launch::News::Over { child, owner, exit }) => {
@@ -629,7 +630,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     let its = &cx.model.activity;
     let changed: Vec<_> = its.doing.iter().filter(|(_, doing)| doing.changes_at().is_some_and(|at| at <= now.wall)).map(|(agent, _)| *agent).collect();
     let late: Vec<_> = its.doing.iter().filter(|(_, doing)| doing.until.is_some_and(|until| until <= now.mono)).map(|(agent, _)| *agent).collect();
-    changed.into_iter().for_each(|agent| drop(hears(cx, agent, [])));
+    changed.into_iter().for_each(|agent| hears(cx, agent, []).expect("nothing is said"));
     late.into_iter().for_each(|agent| reads_no_more(cx, agent));
 }
 pub(super) fn check(model: &Model) {

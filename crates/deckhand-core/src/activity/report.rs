@@ -2,13 +2,12 @@
 
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
-    activity::{Odd, Report},
+    activity::{Odd, Report, Seen},
     agent::Fact,
     caller::Caller,
     command::agents::{AgentReport, AgentStart, ReportReply},
     error::{ErrorCode, Refusal},
     id::AgentId,
-    number::Serial,
     text::Text,
 };
 
@@ -22,38 +21,38 @@ use crate::{
 
 impl Handle for AgentReport {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ReportReply> {
-        let Self { facts, began, takes_news } = self;
+        let Self { facts, conversation, began, takes_news } = self;
         let who = if let Caller::Agent { agent, .. } = cx.caller { cx.model.activity.agents.get(agent).map(|row| (*agent, row.child())) } else { None };
         // (its token says which program speaks. If another one took its place, it isn't the agent any more)
         let who = who.filter(|(_, child)| cx.child().is_none_or(|speaks| Some(speaks) == *child));
         let (agent, child) = who.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know this agent any more."))?;
         agents::may_speak(cx, agent, matches!(facts.first(), Some(Fact::Now(_))))?;
-        let context = child.and_then(|child| saw(cx, agent, child, facts, began));
+        let said = child.map_or(Ok(None), |child| saw(cx, agent, child, Seen { began, conversation, facts }));
+        if said == Err(Odd::Before) {
+            // (whoever speaks is of a conversation that is over: what there is to say is for the one that runs)
+            return Ok(ReportReply { title: None, status_line: None, news: None, context: None }.into());
+        }
+        let context = said.unwrap_or_default();
         let title = cx.model.activity.agents.get(&agent).and_then(|row| row.title_for_its_harness());
         let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent)).filter(|news| !news.is_empty());
         Ok(ReportReply { title, status_line: None, news, context }.into())
     }
 }
 /// What whoever speaks with its harness saw: an integration, or a domain above that reads what a program without a terminal
-/// prints. `child`: the program whose words these are. If that isn't its own any more, they count for nothing. `began`: when a
-/// hook that saw it was started. **What comes back the agent is to be told now,** for its conversation begins or goes on, or was
-/// compacted.
+/// prints. `child`: the program whose words these are. If that isn't its own any more, they count for nothing. **What comes back the
+/// agent is to be told now,** for its conversation begins or goes on, or was compacted.
 ///
 /// All of it is one unit: first everything that was seen, then what follows from it. So nobody is told of the end of a turn in
 /// whose last report three tasks end, too, before those are there.
-pub fn saw(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, facts: Vec<Fact>, began: Option<Serial>) -> Option<Text> {
+pub fn saw(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<Option<Text>, Odd> {
     if cx.model.activity.agents.get(&agent).and_then(|row| row.child()) != Some(child) {
-        return None;
+        return Err(Odd::Over);
     }
-    let reports: Vec<_> = facts.iter().cloned().map(|fact| Report::Saw { fact: as_it_is_kept(fact), began }).collect();
-    let counts = agents::hears(cx, agent, reports);
-    let mut begins = false;
-    // (what was so before its conversation began isn't so any more, for nobody)
-    for (fact, _) in facts.into_iter().zip(counts).filter(|(_, counts)| *counts != Err(Odd::Before)) {
-        begins |= matches!(&fact, Fact::Conversation(it) if it.resumed.is_some()) || matches!(fact, Fact::Compacted(_));
-        cx.tell(News::Saw { agent, fact });
-    }
-    if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None }
+    let kept = Seen { facts: seen.facts.iter().cloned().map(as_it_is_kept).collect(), ..seen.clone() };
+    agents::hears(cx, agent, [Report::Saw(kept)])?;
+    let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
+    cx.tell(News::Saw { agent, seen });
+    Ok(if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None })
 }
 
 /// So much of what a task gave is kept. It is in memory for each of an agent's last tasks.

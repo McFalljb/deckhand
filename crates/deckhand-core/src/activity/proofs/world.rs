@@ -17,9 +17,8 @@ use deckhand_protocol::message::{ResultMessage, Said as Answered};
 use super::*;
 
 /// What doesn't hold yet, so the world leaves it out. Each line goes with the change that makes it hold:
-/// a conversation that begins while nobody hears it; the title for one that is over; a dialog twice in a snapshot; several facts of
-/// one report; 512 tasks at once; a hook that says late that a conversation began; a task's name that is used again.
-const NOT_YET: &[&str] = &["away", "title", "twice", "order", "many", "late", "again"];
+/// a dialog twice in a snapshot; 512 tasks at once; a hook that says late that a conversation began; a task's name that is used again.
+const NOT_YET: &[&str] = &["twice", "many", "late", "again"];
 fn is_on(what: &str) -> bool {
     !NOT_YET.contains(&what)
 }
@@ -414,13 +413,11 @@ impl World {
             self.spent = words.map(|(i, fact)| (said.at, i, fact["fact"] == "quota_exhausted")).fold(self.spent, Ord::max);
         }
         let mut facts = said.facts.clone();
-        let mut names = said.conversation.clone();
-        names["fact"] = "conversation".into();
-        facts.insert(usize::from(facts.first().is_some_and(|fact| fact["fact"] == "now")), names);
+        facts.push(said.conversation.clone());
         self.team.says(1, self.hooks.then_some(said.at), &facts);
         let reply = self.team.desk.reply::<AgentReport>(self.team.links.get_mut(&1).unwrap());
         if said.stretch < self.known.0 {
-            assert_eq!((reply.context, reply.title.filter(|_| is_on("title"))), (None, None), "it is told something that is for a newer conversation: {said:?}");
+            assert_eq!((reply.context, reply.title), (None, None), "it is told something that is for a newer conversation: {said:?}");
         } else {
             assert_eq!(reply.context.is_some(), said.begins_one(), "what it is told at its start: {said:?}");
         }
@@ -458,7 +455,7 @@ impl World {
                 let facts = self.things(&things);
                 self.reports(facts, way);
             }
-            Step::Clears { same, things, way } if self.key.is_some() && (is_on("away") || !self.is_away) => {
+            Step::Clears { same, things, way } if self.key.is_some() => {
                 let way = if is_on("late") { way } else { (0, None) };
                 self.begins_anew(same, false);
                 let facts = self.things(&things);
@@ -523,7 +520,7 @@ impl World {
     fn things(&mut self, things: &[Thing]) -> Vec<Value> {
         // (of an account without room nobody says anything in a snapshot)
         let can_be = |thing: &&Thing| !(self.is_away && matches!(thing, Thing::Spends | Thing::TurnBegins) && (self.spent.2 || matches!(thing, Thing::Spends)));
-        let things: Vec<_> = things.iter().filter(can_be).take(if is_on("order") { 4 } else { 1 }).collect();
+        let things: Vec<_> = things.iter().filter(can_be).collect();
         let mut says: Vec<_> = things.into_iter().flat_map(|thing| self.truth.does(thing)).collect();
         // (a list of the background only is a hook's: who has a link knows all that runs)
         says.retain(|fact| self.hooks || fact["background"] != true);
@@ -589,6 +586,10 @@ impl World {
 
     // ---- those that it started
     fn starts(&mut self, tab: bool, elsewhere: bool) {
+        // (over the link of its integration, which says first in which conversation it is)
+        if self.is_away && self.known.0 < self.truth.stretch {
+            self.returns();
+        }
         self.last_key += 1;
         self.last_child += 1;
         let (n, key) = (self.last_child, self.last_key);

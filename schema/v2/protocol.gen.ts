@@ -900,8 +900,19 @@ export type AgentReply = { mail: MailId, text: Text, };
  * another link is refused with `not_now`, and nothing of it counts.
  * **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
  * end. What isn't answered by then is gone with the program.
+ *
+ * **For whoever writes an integration:**
+ *
+ * 1. One hook is one report, and what it saw stands in it in the order in which it happened.
+ * 2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is
+ *    left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.
+ * 3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.
+ *    Its agent starts nobody in it before that.
+ * 4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.
+ *    A list of what runs in the background alone (`SubagentStop`) says `background`.
+ * 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
  */
-export type AgentReport = { facts: Array<Fact>, began?: Serial, takes_news?: boolean, };
+export type AgentReport = { facts: Array<Fact>, conversation?: ConversationFact, began?: Serial, takes_news?: boolean, };
 /**
  * An agent's command on its way to another machine: as the agent's, never as the user's. A message of
  * its own, so that nobody who overlooks a field takes it for the user's. `rights`: as the agent's own
@@ -1404,8 +1415,8 @@ export type ContextUse = { used: Count, window: Count, estimated: boolean, at: W
  */
 export type Control = "own_work" | "workspace" | "deckhand";
 /**
- * `resumed`: said when one begins or goes on, and whether it had been there before. **Then it is another stretch for its
- * agent, also with the id it had:** a `/clear` can keep that. Left out, it only says once more which one it is.
+ * Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there
+ * before. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.
  */
 export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
@@ -1679,7 +1690,7 @@ export type ExtensionRow = { harness: HarnessId, extension: Line, on: boolean, }
 /**
  * What happened, as an integration saw it. Never a state: that is worked out in the core.
  */
-export type Fact = { "fact": "now" } & NowFact | { "fact": "conversation" } & ConversationFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "subagent_asked" } & SubagentAskedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "todo" } & TodoFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
+export type Fact = { "fact": "now" } & NowFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "subagent_asked" } & SubagentAskedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "todo" } & TodoFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
 /**
  * What only this client knows of itself, whenever it changes. A hint, too.
  */
@@ -3368,10 +3379,13 @@ export type TurnBeganFact = { prompt?: Line, };
 export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
 /**
  * `result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever
- * happens to its program afterwards.
+ * happens to its program afterwards. Without `how` it says that no turn runs, and nobody knows how the last one ended.
  */
-export type TurnEndedFact = { how: TurnEnd, message?: Line, result?: Text, };
-export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
+export type TurnEndedFact = { how?: TurnEnd, message?: Line, result?: Text, };
+/**
+ * Without `how` nobody knows how.
+ */
+export type TurnFinished = { agent: AgentId, harness: HarnessId, how?: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
 export type TurnRow = { turn: number, speaker: Speaker, first_line: string, };
 export type TypeReply = { page: PageAfter, chars: Count, submitted: boolean, };
 export type Typed = unknown;

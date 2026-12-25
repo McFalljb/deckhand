@@ -48,6 +48,25 @@ fn a_start_that_is_said_twice_is_one_start() {
     }
 }
 
+/// (What it would be told is for the one that runs now.)
+#[test]
+fn the_previous_start_that_arrives_second_gets_no_context() {
+    use crate::engine::Handle;
+    let mut team = Team::new();
+    team.starts(1, hooks(1));
+    team.desk.does(|cx| {
+        drop(StandingApprovalAdd { project: ProjectId::here(1_u64), text: Line::new("The current project's instructions.").unwrap(), which: OrAll::ALL }.run(cx).unwrap());
+    });
+    team.waits(1_000);
+    team.says(1, Some(300), &[talks(OTHER, Some(false))]);
+    let current = team.desk.reply::<AgentReport>(team.links.get_mut(&1).unwrap());
+    assert!(current.context.is_some());
+    team.says(1, Some(100), &[talks(ONE, Some(false))]);
+    let old = team.desk.reply::<AgentReport>(team.links.get_mut(&1).unwrap());
+    assert_eq!(old.context, None);
+    assert_eq!(team.row(1).conversation, Some(OTHER.parse().unwrap()));
+}
+
 #[test]
 fn what_an_earlier_run_gave_isnt_the_next_ones() {
     let mut team = Team::new();

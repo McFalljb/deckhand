@@ -12,7 +12,7 @@ use std::{
 };
 
 use deckhand_protocol::{
-    activity::{Activity, Came, NewIds, Now, Odd, Report, Reporter},
+    activity::{Activity, Came, NewIds, Now, Odd, Report, Reporter, Seen},
     agent::TaskRow,
     caller::AgentRole,
     id::{AskId, TaskId},
@@ -44,8 +44,11 @@ struct Said {
     /// The conversation that this hook names beside.
     of: Option<Value>,
 }
+fn seen(facts: &[Value]) -> Seen {
+    Seen { began: None, conversation: None, facts: facts.iter().map(|fact| serde_json::from_value(fact.clone()).unwrap()).collect() }
+}
 fn hook(fact: Value) -> Said {
-    Said { report: Report::Saw { fact: serde_json::from_value(fact.clone()).unwrap(), began: None }, fact, by_hook: true, of: None }
+    Said { report: Report::Saw(seen(std::slice::from_ref(&fact))), fact, by_hook: true, of: None }
 }
 fn core(report: Report) -> Said {
     Said { fact: json!(format!("{report:?}")), by_hook: false, report, of: None }
@@ -88,12 +91,10 @@ struct Listener {
 impl Listener {
     /// `said` at `ms`, and `late` it comes later than that.
     fn hears(&mut self, activity: &mut Activity, ms: u64, late: u64, said: &Said) -> Result<usize, Odd> {
-        if let Some(id) = &said.of {
-            self.hears(activity, ms, late, &hook(json!({ "fact": "conversation", "conversation": id })))?;
-        }
         let mut report = said.report.clone();
-        if let Report::Saw { began, .. } = &mut report {
-            *began = Some(now(ms).clock);
+        if let Report::Saw(seen) = &mut report {
+            seen.began = Some(now(ms).clock);
+            seen.conversation = seen.conversation.take().or_else(|| said.of.as_ref().map(|id| serde_json::from_value(json!({ "conversation": id })).unwrap()));
         }
         let came = activity.report(now(ms + late), report, &mut self.ids);
         activity.check().unwrap();
@@ -106,7 +107,7 @@ impl Listener {
                 }
                 Came::Began { .. } => self.began += 1,
                 Came::Ended { how, message, result } => self.ended.push(format!("{how:?} {message:?} {result:?}")),
-                Came::Anew => self.runs.clear(),
+                Came::Anew { .. } => self.runs.clear(),
             }
         }
         for row in activity.tasks() {
@@ -199,7 +200,6 @@ fn of_everything() -> Vec<Said> {
         explores("f"),
         child(2, true),
         child(2, false),
-        core(Report::Ended { exit: None }),
     ]);
     all
 }
@@ -231,7 +231,7 @@ const WEAK: [Weak; 8] = [
 fn has(said: &[&Said], what: &str) -> usize {
     said.iter().filter(|said| said.fact.to_string().contains(what)).count()
 }
-/// Of each task what is said of it: `B`egins, `E`nds, `L`isted, and `-` for a list without it, or that all is over.
+/// Of each task what is said of it: `B`egins, `E`nds, `L`isted, and `-` for a list without it.
 fn each_task(said: &[&Said], look: fn(&str) -> bool) -> bool {
     ["t", "u", "s", "server", "timer", "e", "f"].into_iter().any(|name| {
         let is_subagent = !["t", "u", "server", "timer"].contains(&name);
@@ -245,7 +245,6 @@ fn each_task(said: &[&Said], look: fn(&str) -> bool) -> bool {
             }
             // (a list of the background says nothing of a subagent that no list had)
             Some("tasks") => (said.fact["background"] != true || !is_subagent || was_listed).then_some('-'),
-            None if matches!(said.report, Report::Ended { .. }) => Some('-'),
             _ => None,
         };
         look(&said.iter().filter_map(&mut says).collect::<String>())
@@ -339,7 +338,9 @@ fn a_repeat_changes_nothing() {
 }
 
 fn talks(id: &str, resumed: Option<bool>) -> Said {
-    hook(json!({ "fact": "conversation", "conversation": id, "resumed": resumed }))
+    let names = json!({ "conversation": id, "resumed": resumed });
+    let report = Report::Saw(Seen { conversation: serde_json::from_value(names.clone()).unwrap(), ..seen(&[]) });
+    Said { report, fact: json!({ "fact": "conversation", "conversation": id, "resumed": resumed }), by_hook: true, of: None }
 }
 fn of_conversations() -> Vec<Said> {
     vec![
@@ -357,19 +358,20 @@ fn of_conversations() -> Vec<Said> {
     ]
 }
 /// **Of what was seen before another conversation began nothing is left, in whichever order it comes,** but for what is the
-/// program's. The same start said twice is one start. (Each hook names the conversation that it is of, as Claude's do. What one
-/// saw that doesn't, belongs to the conversation that is known by then.)
+/// program's. The same start said twice is one start. (Each hook names the conversation that it is of, as Claude's do.)
 #[test]
 fn another_conversation_begins_with_nothing() {
     let unlike = Mutex::new(BTreeMap::new());
     each_story(&of_conversations(), 4, |said| {
-        // Said by hand: the first conversation is the agent's own. Another id is another one, and so is the same that begins again.
-        let (mut id, mut since) = (None, 0);
+        // Said by hand: what comes before the first that is named is of that one, too. Another id is another one, and so is the same that
+        // begins again.
+        let first = said.iter().find(|said| said.fact["fact"] == "conversation").map(|said| said.fact["conversation"].clone());
+        let (mut id, mut since) = (first, 0);
         let mut said: Vec<Said> = said.iter().copied().cloned().collect();
         for (i, said) in said.iter_mut().enumerate() {
             if said.fact["fact"] == "conversation" {
                 let its = Some(said.fact["conversation"].clone());
-                if id.is_some() && (id != its || said.fact["resumed"].is_boolean()) {
+                if id != its || said.fact["resumed"].is_boolean() {
                     since = i;
                 }
                 id = its;
@@ -410,21 +412,26 @@ fn another_conversation_begins_with_nothing() {
     assert_eq!(unlike.len(), 0, "stories in which something is left, or missing");
 }
 
-/// All that one hook reports is of one moment, and counts in the order in which it says it.
+/// All that one hook reports counts in the order in which it says it, also if it comes again.
 #[test]
 fn what_one_hook_says_counts_in_its_order() {
     let state = |facts: &[Value]| {
         let (mut activity, mut l) = (one(), Listener::default());
-        facts.iter().for_each(|fact| _ = l.hears(&mut activity, 5, 0, &hook(fact.clone())));
+        let all = Said { report: Report::Saw(seen(facts)), ..hook(facts[0].clone()) };
+        [0, 7].into_iter().for_each(|late| _ = l.hears(&mut activity, 5, late, &all).unwrap());
         serde_json::to_value(activity.state(Wall::at(10))).unwrap()["state"].as_str().unwrap().to_string()
     };
+    let task_begins = begins("t", "command").fact;
     let turn = |what: &str| if what == "began" { json!({ "fact": "turn_began" }) } else { json!({ "fact": "turn_ended", "how": "finished" }) };
     let dialog = |what: &str| if what == "opened" { json!({ "fact": "dialog_opened", "dialog": "d", "question": "?" }) } else { json!({ "fact": "dialog_closed", "dialog": "d" }) };
-    let (begins, ends) = (begins("t", "command").fact, json!({ "fact": "task_ended", "task": "t" }));
+    let ends = json!({ "fact": "task_ended", "task": "t" });
     let lists = json!({ "fact": "tasks", "running": [task("t", "command")] });
-    assert_eq!([state(&[turn("began"), turn("ended")]), state(&[turn("ended"), turn("began")])], ["idle", "working"]);
+    assert_eq!([state(&[turn("began"), turn("ended")]), state(&[turn("ended"), turn("began"), turn("ended"), turn("began")])], ["idle", "working"]);
+    let (spent, nothing_runs) = (json!({ "fact": "quota_exhausted" }), json!({ "fact": "now", "turn": false, "running": [], "dialogs": [] }));
+    assert_eq!([state(&[spent.clone(), turn("began")]), state(&[turn("began"), spent])], ["working", "parked"]);
+    assert_eq!(state(&[nothing_runs, task_begins.clone()]), "waiting_on_background");
     assert_eq!([state(&[turn("began"), dialog("opened")]), state(&[turn("began"), dialog("opened"), dialog("closed")])], ["needs_user", "working"]);
-    assert_eq!([state(&[begins.clone(), lists.clone()]), state(&[begins, ends, lists])], ["waiting_on_background", "idle"]);
+    assert_eq!([state(&[task_begins.clone(), lists.clone()]), state(&[task_begins, ends, lists])], ["waiting_on_background", "idle"]);
 }
 
 /// A hook whose clock is ahead counts as of the moment when it came. Otherwise nothing that is said after it would count.
@@ -432,7 +439,7 @@ fn what_one_hook_says_counts_in_its_order() {
 fn no_hook_speaks_from_the_future() {
     let (mut activity, mut ids) = (one(), Ids::default());
     let mut says = |ms: u64, began: u64, fact: Value| {
-        let report = Report::Saw { fact: serde_json::from_value(fact).unwrap(), began: Some(now(began).clock) };
+        let report = Report::Saw(Seen { began: Some(now(began).clock), ..seen(&[fact]) });
         activity.report(now(ms), report, &mut ids).unwrap();
         serde_json::to_value(activity.state(Wall::at(ms as i64))).unwrap()["state"].clone()
     };

@@ -123,14 +123,14 @@ args! {
     /// Deckhand counts on (`Integration::fit`).
     pub struct Integration { harness: HarnessId, version: Line, tools: Vec<Line>, abilities: Vec<IntegrationAbility> ; failed: Vec<Line> }
 
-    /// `resumed`: said when one begins or goes on, and whether it had been there before. **Then it is another stretch for its
-    /// agent, also with the id it had:** a `/clear` can keep that. Left out, it only says once more which one it is.
+    /// Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there
+    /// before. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.
     pub struct ConversationFact { conversation: ConversationId ; file: HostPath, folder: HostPath, resumed: bool, permission_mode: Line }
     pub struct ModelFact { model: Line ; provider: Line, thinking: Line }
     pub struct TurnBeganFact { ; prompt: Line }
     /// `result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever
-    /// happens to its program afterwards.
-    pub struct TurnEndedFact { how: TurnEnd ; message: Line, result: Text }
+    /// happens to its program afterwards. Without `how` it says that no turn runs, and nobody knows how the last one ended.
+    pub struct TurnEndedFact { ; how: TurnEnd, message: Line, result: Text }
     /// The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
     /// `elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.
     pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: Count, schedule: Line, recurring: bool, elsewhere: bool }
@@ -171,8 +171,6 @@ union! {
     /// What happened, as an integration saw it. Never a state: that is worked out in the core.
     pub enum Fact {
         Now(NowFact) = "now",
-        /// Which conversation runs in it now.
-        Conversation(ConversationFact) = "conversation",
         Model(ModelFact) = "model",
         TurnBegan(TurnBeganFact) = "turn_began",
         TurnEnded(TurnEndedFact) = "turn_ended",

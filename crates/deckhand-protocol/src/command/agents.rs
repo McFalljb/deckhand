@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::{desk::StartSize, library::Speaker};
 use crate::{
     activity::{Exit, NonEmpty},
-    agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
+    agent::{AgentRef, AgentRow, ConversationFact, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
     caller::Placement,
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, RuleId, SessionId, TabId},
     json::Json,
@@ -257,7 +257,18 @@ args! {
     /// another link is refused with `not_now`, and nothing of it counts.
     /// **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
     /// end. What isn't answered by then is gone with the program.
-    pub struct AgentReport { facts: Vec<Fact> ; began: Serial, takes_news: bool }
+    ///
+    /// **For whoever writes an integration:**
+    ///
+    /// 1. One hook is one report, and what it saw stands in it in the order in which it happened.
+    /// 2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is
+    ///    left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.
+    /// 3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.
+    ///    Its agent starts nobody in it before that.
+    /// 4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.
+    ///    A list of what runs in the background alone (`SubagentStop`) says `background`.
+    /// 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
+    pub struct AgentReport { facts: Vec<Fact> ; conversation: ConversationFact, began: Serial, takes_news: bool }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }
     /// `row` and `action`: by the ids the panel gave them.

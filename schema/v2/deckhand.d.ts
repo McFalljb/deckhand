@@ -922,7 +922,10 @@ declare module "deckhand" {
    */
   export type ToolsView = { place: ToolPlace, harnesses: Array<HarnessRow>, tools: Array<ToolRow>, managed_only: ManagedOnly, instruction_files: Array<InstructionFile>, templates: Array<TemplateRow>, links: Array<TemplateLink>, problem?: Line, templates_problem?: Line, };
   export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
-  export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
+  /**
+   * Without `how` nobody knows how.
+   */
+  export type TurnFinished = { agent: AgentId, harness: HarnessId, how?: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
   export type Typed = unknown;
   /**
    * Who reports for it is gone or silent, so nothing is claimed.

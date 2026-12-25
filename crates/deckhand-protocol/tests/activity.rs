@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use deckhand_protocol::{
-    activity::{Activity, ActivityState, Came, ENDED_MAX, Exit, HOOK_MAX_MS, NeedsUser, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, TURN_WAIT_MS},
+    activity::{Activity, ActivityState, Came, ENDED_MAX, Exit, HOOK_MAX_MS, NeedsUser, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, Seen, TURN_WAIT_MS},
     agent::{Fact, Fit, Integration, TaskKind, WaitsFor},
     caller::{AgentRole, Caller},
     error::ErrorCode,
@@ -35,7 +35,12 @@ fn fact(fact: Value) -> Fact {
     serde_json::from_value(fact).unwrap()
 }
 fn saw(what: Value) -> Report {
-    Report::Saw { fact: fact(what), began: None }
+    Report::Saw(Seen { began: None, conversation: None, facts: vec![fact(what)] })
+}
+/// It names the conversation that is in it.
+fn talks(resumed: Option<bool>) -> Report {
+    let names = json!({ "conversation": "conv_a", "resumed": resumed });
+    Report::Saw(Seen { began: None, conversation: serde_json::from_value(names).unwrap(), facts: vec![] })
 }
 fn task(name: &str, kind: TaskKind) -> Value {
     json!({ "task": name, "kind": kind, "title": name })
@@ -149,7 +154,7 @@ impl Step {
         match self {
             Self::GoesOn => Report::GoesOn,
             Self::Started => Report::Started,
-            Self::Clear => saw(json!({ "fact": "conversation", "conversation": "conv_a", "resumed": false })),
+            Self::Clear => talks(Some(false)),
             Self::Now => saw(json!({ "fact": "now", "turn": false, "running": [], "dialogs": [] })),
             Self::LinkLost => Report::LinkLost,
             Self::Prompted => Report::Prompted,
@@ -214,8 +219,7 @@ impl Plain {
             return;
         }
         if self.over.is_some() {
-            self.result |= step == Step::Result;
-            self.lost = [self.lost[0] && step != Step::Ended(0), self.lost[1] && step != Step::Ended(1), self.lost[2] && step != Step::ChildEnded];
+            self.lost[2] &= step != Step::ChildEnded;
             return;
         }
         let from_hook = !matches!(
@@ -447,9 +451,8 @@ fn only_a_beginning_and_an_end_are_stored() {
         json!({ "fact": "context", "used": 1, "window": 2 }),
         json!({ "fact": "tasks", "running": [task("command", TaskKind::Command)] }),
         json!({ "fact": "todos", "todos": [] }),
-        json!({ "fact": "conversation", "conversation": "conv_a" }),
     ];
-    assert_eq!(kept(quiet.map(saw).into()), kept(vec![]));
+    assert_eq!(kept(quiet.map(saw).into_iter().chain([talks(None)]).collect()), kept(vec![]));
     for lasts in [Step::TurnEnded, Step::Began(0), Step::Ended(1), Step::Child, Step::Prompted, Step::Dialog, Step::Clear, Step::Quota, Step::Exits(true)] {
         assert_ne!(kept(vec![lasts.report()]), kept(vec![]), "{lasts:?}");
     }
@@ -510,7 +513,7 @@ fn who_needs_the_user_says_for_what() {
 #[test]
 fn a_silent_hook_claims_nothing() {
     let state = |reports: Vec<Report>, now: i64| word(&after(Reporter::Hooks, false, reports).0.state(at(now)));
-    let first = || saw(json!({ "fact": "conversation", "conversation": "conv_a" }));
+    let first = || talks(None);
     assert_eq!(state(vec![Report::Started], 1_000_000), "unknown", "no hook ever came");
     assert_eq!(state(vec![Report::Started, first()], 1_000_000), "idle");
 
@@ -546,9 +549,6 @@ fn whoever_gave_a_result_is_done() {
     // What a command printed is no result.
     assert!(matches!(end(json!({ "exit": { "code": 1 }, "output": "3 tests failed" })), Outcome::Failed(_)));
 
-    // The result can still be on its way when the program has ended.
-    let (activity, said) = after(Reporter::Link, true, [Step::Started, Step::Now, Step::Exits(false), Step::Result, Step::TurnBegan].map(Step::report));
-    assert_eq!((word(&activity.state(at(0))), said[4]), ("exited done with warnings".into(), Err(Odd::Over)));
     // An account without room isn't a failure of the program.
     let (activity, _) = after(Reporter::Link, true, [Step::Started, Step::Now, Step::Quota, Step::Exits(false)].map(Step::report));
     assert!(matches!(activity.state(at(0)), ActivityState::Exited(over) if matches!(&over.outcome, Outcome::Failed(why) if why.code == ErrorCode::QuotaExhausted)));
@@ -603,7 +603,9 @@ fn it_stays_small_and_forgets_nothing_that_runs() {
     for i in 0..RUNNING_MAX {
         assert_eq!(say(saw(began(&format!("t{i}"), TaskKind::Command))), Ok(0));
     }
-    assert_eq!(say(saw(began("one more", TaskKind::Command))), Err(Odd::TooMany));
+    assert_eq!(say(saw(began("one more", TaskKind::Command))), Ok(0));
+    assert_eq!(activity.held().count(), RUNNING_MAX);
+    let mut say = |report| activity.report(now(0), report, &mut ids).map(ended);
     // (an agent that it starts besides is no matter of its harness)
     assert_eq!([say(Step::Child.report()), say(Step::ChildEnded.report())], [Ok(0), Ok(1)]);
     // All that a list ends is there to be read, and gone when no hook can speak of it any more.

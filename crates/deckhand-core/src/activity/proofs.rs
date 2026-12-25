@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
-    activity::{ActivityState, Exit, NeedsUser, Outcome as Ending, Reporter},
+    activity::{ActivityState, Exit, NeedsUser, Outcome as Ending, Reporter, Seen},
     agent::{AgentRef, AgentRow, Confinement, NewsItem},
     caller::{AgentRole, Caller, Placement},
     command::{
@@ -100,9 +100,9 @@ impl Team {
         self.desk.answer(self.links.get_mut(&n).unwrap())
     }
     fn says(&mut self, n: u64, began_ms: Option<u64>, facts: &[Value]) {
-        let facts = facts.iter().map(|fact| serde_json::from_value(fact.clone()).unwrap()).collect();
+        let Seen { conversation, facts, .. } = seen(facts);
         let began = began_ms.map(|ms| Serial::new(ms * 1_000_000).unwrap());
-        self.desk.asks(self.links.get_mut(&n).unwrap(), AgentReport { facts, began, takes_news: None });
+        self.desk.asks(self.links.get_mut(&n).unwrap(), AgentReport { facts, conversation, began, takes_news: None });
     }
     /// Its integration says so over its link: one message after the other.
     fn reports(&mut self, n: u64, facts: &[Value]) -> ReportReply {
@@ -138,8 +138,7 @@ impl Team {
     }
     /// Whoever reads what `child` prints says what it saw there.
     fn reads(&mut self, n: u64, child: u64, facts: &[Value]) {
-        let facts = facts.iter().map(|fact| serde_json::from_value(fact.clone()).unwrap()).collect();
-        self.desk.does(|cx| drop(saw(cx, agent(n), ChildKey::new(child).unwrap(), facts, None)));
+        self.desk.does(|cx| drop(saw(cx, agent(n), ChildKey::new(child).unwrap(), seen(facts))));
     }
     /// A script that hears all events.
     fn listens(&mut self) -> Someone {
@@ -246,8 +245,14 @@ fn ends(name: &str) -> Value {
 fn dialog(open: bool) -> Value {
     if open { json!({ "fact": "dialog_opened", "dialog": "d", "question": "May it?", "waits_for": "permission" }) } else { json!({ "fact": "dialog_closed", "dialog": "d" }) }
 }
+/// The conversation that a report is of. (It stands among the facts here, and `seen` puts it in its place.)
 fn talks(id: &str, resumed: Option<bool>) -> Value {
-    json!({ "fact": "conversation", "conversation": id, "resumed": resumed })
+    json!({ "conversation": id, "resumed": resumed })
+}
+fn seen(facts: &[Value]) -> Seen {
+    let (names, facts): (Vec<_>, Vec<_>) = facts.iter().cloned().partition(|fact| fact.get("fact").is_none());
+    let read = |fact| serde_json::from_value(fact).unwrap();
+    Seen { began: None, conversation: names.into_iter().next().map(|it| serde_json::from_value(it).unwrap()), facts: facts.into_iter().map(read).collect() }
 }
 const ONE: &str = "conv_one";
 const OTHER: &str = "conv_other";
@@ -1072,12 +1077,11 @@ proptest! {
             team.starts(1, new(1));
             team.starts(2, New { reporter: Reporter::Hooks, ..child_of(1, 2, false) });
             team.waits(1_000);
-            // (what one hook says is of one moment, and so is what several say that began together)
             let mut from = 0;
             for to in 1..=facts.len() {
                 if to == facts.len() || cuts(to) {
                     for _ in 0..1 + usize::from(twice(to)) {
-                        team.hook(2, 500, &facts[from..to]);
+                        team.hook(2, 500 + from as u64, &facts[from..to]);
                         let row = team.row(2);
                         let runs = row.tasks.unwrap().iter().any(|task| task.ended.is_none());
                         assert!(!runs || !matches!(row.activity, ActivityState::Idle(_) | ActivityState::Exited(_)), "{:?} with a command that runs", row.activity);

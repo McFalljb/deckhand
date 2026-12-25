@@ -28,8 +28,7 @@ mod shown;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    activity::ActivityState,
-    agent::Fact,
+    activity::{ActivityState, Seen},
     id::{AgentId, AskId, NoticeId},
     news::Queue,
     table::Table,
@@ -63,8 +62,8 @@ state! {
 }
 #[derive(Debug)]
 pub enum News {
-    /// What its integration saw. What the agent does by it is known here already: this is for whoever needs more of it.
-    Saw { agent: AgentId, fact: Fact },
+    /// What its integration saw, all of one report. What the agent does by it is known here already: this is for whoever needs more of it.
+    Saw { agent: AgentId, seen: Seen },
     /// It does something else than before.
     Changed { agent: AgentId, from: ActivityState, to: ActivityState },
     /// Another conversation runs in it now. What was for the one before isn't for this one.

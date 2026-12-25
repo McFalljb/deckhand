@@ -21,15 +21,15 @@
 //! | the first of two that say a task ended: a list without it, another one, or its end | when it ended by the other |
 //! | the start of a task, after its output | that it has been quiet for a moment longer |
 //! | the first of two turns' beginnings, or of their ends, after the second | nothing: only the newer one is told |
-//! | what was seen before another conversation began, after that | nothing |
+//! | what was seen before another conversation began, or before its program ended, after that | nothing |
 //! | that an agent went to another conversation and at once back, if only a hook's name for it says so | the other one, until the next hook |
 //!
 //! **A list ends what it doesn't have** (`Fact::Tasks`). One that has only what runs in the background says so (`background`), as
 //! Claude's does when a subagent stops: a subagent that no list had goes on in front of the turn.
 //!
-//! **A stretch of its life is one run of its program, and one conversation in that.** What an older hook says after another one
-//! began counts for nothing ([`Odd::Before`]). What comes of a report, [`Came`] says, each thing once: nobody else has to
-//! compare moments.
+//! **A stretch of its life is one run of its program, and one conversation in that.** Of which one a report is, is decided once, for all
+//! of it: what an older hook says after another one began counts for nothing ([`Odd::Before`]). What comes of a report, [`Came`]
+//! says, each thing once: nobody else has to compare moments.
 
 mod kept;
 mod tasks;
@@ -238,11 +238,8 @@ pub enum Report {
     Started,
     /// It was to be started, and it is certain that it never ran.
     NeverRan(Failed),
-    /// Its integration saw something. `began`: when the hook that saw it was started, as in `agent.report`.
-    Saw {
-        fact: Fact,
-        began: Option<Serial>,
-    },
+    /// Its integration saw something: `agent.report`. **All of it counts, or nothing.** What stands in it later happened later.
+    Saw(Seen),
     /// The link to its integration is gone. A new one begins with `Fact::Now`.
     LinkLost,
     /// Deckhand gave it a prompt that begins a turn.
@@ -274,24 +271,35 @@ pub enum Report {
     },
 }
 
+/// What one hook saw, or what one message over a link says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// When the hook was started, as in `agent.report`.
+    pub began: Option<Serial>,
+    /// The one that all of it is of. A harness waits for the hook that says that one begins before it goes on in it.
+    pub conversation: Option<ConversationFact>,
+    pub facts: Vec<Fact>,
+}
+
 /// What came of a report, for whoever has to be told: each thing once, however often and in whichever order it is said.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Came {
-    /// Another conversation runs in it now. What was the one before's is gone, its tasks and the agents it started, too.
-    Anew,
+    /// Another conversation runs in it since then. What was the one before's is gone, its tasks and the agents it started, too.
+    /// This comes first.
+    Anew { since: u64 },
     /// A task ended, as it is to be told: also one of which it only now became known how.
     Task(TaskRow),
     /// A turn began. (It can have ended by now, if its end came first.)
     Began { prompt: Option<Line> },
     /// A turn ended, or gave its result. (Its beginning may still come.)
-    Ended { how: TurnEnd, message: Option<Line>, result: Option<Text> },
+    Ended { how: Option<TurnEnd>, message: Option<Line>, result: Option<Text> },
 }
 
-/// Why what was reported counts for nothing: it contradicts what is known. (But for `Before`, that somebody spoke still counts.)
-/// Only what an integration or a hook says can be: whoever says the rest knows how it stands.
+/// Why what was reported counts for nothing. (But for `Before`, that somebody spoke still counts.) A single fact that contradicts
+/// what is known changes nothing, and the rest of its report counts. The core's own reports never contradict it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Odd {
-    /// The hook began before this stretch of its life did.
+    /// It is of a conversation that is over.
     Before,
     /// Its program never ran.
     NotStarted,
@@ -338,14 +346,7 @@ pub struct Activity {
     run: Run,
     /// The newest moment that anything was said of.
     clock: u64,
-    /// When this stretch of its life began, and when its program did.
-    since: u64,
-    runs_since: u64,
-    /// Which conversation runs in it, or did when it was last said.
-    conversation: Option<ConversationId>,
-    /// The first moment of which this program has spoken of one, and the last at which one began or went on.
-    talks: Option<u64>,
-    starts: Option<u64>,
+    stretch: Stretch,
     folder: Newest<Option<HostPath>>,
     /// Nobody has said anything that counts since then.
     silent: Option<Wall>,
@@ -377,6 +378,40 @@ struct Who {
     reporter: Reporter,
     /// It was started to give a result, and without one it failed.
     answers: bool,
+}
+
+/// Which conversation runs in it, and since when.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+struct Stretch {
+    /// Until its program names one, the one of before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation: Option<ConversationId>,
+    /// The first moment of which this program has named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<u64>,
+    /// That was its beginning. Without it, that can have been earlier.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    said: bool,
+}
+impl Stretch {
+    /// What is reported of that moment. Whether another one began by it, or that it is of one that is over.
+    fn hears(&mut self, at: u64, names: Option<&ConversationFact>) -> Result<bool, Odd> {
+        let is_before = |first: u64| at < first;
+        let Some(names) = names else { return if self.said && self.first.is_some_and(is_before) { Err(Odd::Before) } else { Ok(false) } };
+        let is_same = self.conversation.as_ref() == Some(&names.conversation);
+        if self.first.is_some_and(is_before) && (self.said || !is_same) {
+            return Err(Odd::Before);
+        }
+        // (the first that a program names is the one it was started with. After that one can begin under the same id, too)
+        let is_another = if is_same { names.resumed.is_some() && self.first.is_some_and(|first| at > first) } else { self.conversation.is_some() };
+        if is_another || !is_same {
+            *self = Self { conversation: Some(names.conversation.clone()), first: Some(at), said: names.resumed.is_some() };
+        } else {
+            self.first = Some(self.first.map_or(at, |first| first.min(at)));
+            self.said |= names.resumed.is_some();
+        }
+        Ok(is_another)
+    }
 }
 
 /// What was said last of something, and what moment that is of.
@@ -452,11 +487,7 @@ impl Activity {
             who,
             run: Run::NotYet,
             clock: 0,
-            since: 0,
-            runs_since: 0,
-            conversation: None,
-            talks: None,
-            starts: None,
+            stretch: Stretch::default(),
             folder: Newest::default(),
             silent: None,
             turn: Turn::default(),
@@ -502,7 +533,7 @@ impl Activity {
         self.turn.runs.is
     }
     pub fn conversation(&self) -> Option<&ConversationId> {
-        self.conversation.as_ref()
+        self.stretch.conversation.as_ref()
     }
     /// The folder that its conversation is in, as far as this program has said.
     pub fn folder(&self) -> Option<&HostPath> {
@@ -616,18 +647,15 @@ impl Activity {
     /// Takes in what is reported, and gives back what came of it. Nothing that anybody reports, in whatever order, makes it
     /// panic, and what contradicts itself changes nothing.
     pub fn report(&mut self, now: Now, report: Report, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
-        let began = if let Report::Saw { began, .. } = &report { *began } else { None };
+        let began = if let Report::Saw(seen) = &report { seen.began } else { None };
         let clock = began.map_or(now.clock.get().max(self.clock + 1), |began| began.get().min(now.clock.get()));
-        if clock < self.since {
-            if !self.was_there(clock, &report) {
-                return Err(Odd::Before);
-            }
-            self.since = clock;
-        }
-        self.clock = self.clock.max(clock);
         let ago = (now.clock.get().saturating_sub(clock) / 1_000_000) as i64;
         let at = At { clock, wall: Wall::at(now.wall.ms().saturating_sub(ago)), hook: began.is_some() };
-        let mut came = self.take(at, report, ids);
+        let mut came = match report {
+            Report::Saw(seen) => self.saw(at, seen, ids),
+            report => self.take(at, report, ids),
+        };
+        self.clock = self.clock.max(clock);
         if let (Run::Over(_, over), Ok(came)) = (self.run, &mut came) {
             came.extend(self.tasks.lose(over).into_iter().map(Came::Task));
         }
@@ -660,13 +688,14 @@ impl Activity {
             (Report::GoesOn, Run::Now) => return Err(Odd::Started),
             (Report::GoesOn | Report::Started | Report::Asked(_) | Report::AskEnded(_), _) | (Report::Warned(_), Run::NotYet) | (_, Run::Now) => {}
             (_, Run::NotYet) => return Err(Odd::NotStarted),
-            (_, Run::Over(_, over)) if at.clock < over.clock || report.may_come_after() => {}
+            // (one that it started goes on, and ends later)
+            (Report::ChildEnded { .. }, Run::Over(..)) => {}
             (_, Run::Over(..)) => return Err(Odd::Over),
         }
         match report {
             Report::GoesOn => return Ok(self.another_run(at, Run::NotYet)),
             Report::Started => return Ok(self.another_run(at, Run::Now)),
-            Report::Saw { fact, .. } => return self.saw(at, fact, ids),
+            Report::Saw(_) => unreachable!("`report` takes it apart"),
             Report::LinkLost => _ = self.silent.get_or_insert(at.wall),
             Report::Prompted => self.prompted = Some(at),
             Report::Asked(ask) => {
@@ -697,22 +726,20 @@ impl Activity {
     /// Everything begins anew, but for its conversation, what it has to do without in the run that is to come, and the agents that go
     /// on running for it.
     fn another_run(&mut self, at: At, run: Run) -> Vec<Came> {
-        let replaces = self.run == Run::Now;
         let warnings = if matches!(self.run, Run::Over(..)) { vec![] } else { std::mem::take(&mut self.warnings) };
         let mut tasks = std::mem::take(&mut self.tasks);
         let lost = tasks.another_run(at);
-        let (since, runs_since) = if replaces { (self.since, self.runs_since) } else { (at.clock, at.clock) };
+        let stretch = Stretch { conversation: self.stretch.conversation.take(), ..Stretch::default() };
         let silent = (run == Run::Now).then_some(at.wall);
         // (what the user is asked for it, they are asked until its requests end)
         self.asks.retain(|ask| ask.dialog.is_none());
         let asks = std::mem::take(&mut self.asks);
-        *self = Self { run, clock: self.clock, since, runs_since, conversation: self.conversation.take(), silent, asks, warnings, tasks, ..Self::of(self.who.clone()) };
+        *self = Self { run, clock: self.clock, stretch, silent, asks, warnings, tasks, ..Self::of(self.who.clone()) };
         told(lost)
     }
     /// Another conversation runs in it since then. What is of an earlier moment was the one before's, but for what is the program's:
     /// its model, its quota, what it has to do without, and what Deckhand itself asks the user for it.
     fn anew(&mut self, since: u64) {
-        self.since = since;
         self.turn.runs.anew(since);
         self.turn.began = self.turn.began.filter(|began| *began >= since);
         self.turn.ended = self.turn.ended.filter(|ended| *ended >= since);
@@ -723,50 +750,36 @@ impl Activity {
         self.result = self.result.filter(|result| *result >= since);
         self.tasks.anew(since);
     }
-    /// Whether a hook names the conversation that is known, and nobody has said yet when that began: then it was there by then.
-    fn was_there(&self, clock: u64, report: &Report) -> bool {
-        let is_it = matches!(report, Report::Saw { fact: Fact::Conversation(it), .. } if self.conversation.as_ref() == Some(&it.conversation));
-        is_it && self.starts < Some(self.since) && clock >= self.runs_since
-    }
-    /// Which conversation runs in it. Whether that is another one than before.
-    ///
-    /// The first that a program speaks of is the one it was started with. After that one can begin or go on under the same id: a
-    /// `/clear` can keep that.
-    fn talks(&mut self, at: u64, it: ConversationFact) -> bool {
-        let is_same = self.conversation.as_ref().is_none_or(|there| *there == it.conversation);
-        let first = self.talks.replace(self.talks.map_or(at, |first| first.min(at)));
-        if it.resumed.is_some() {
-            self.starts = self.starts.max(Some(at));
+    /// All that one report says, each thing of a moment of its own: so what stands in it later is newer, also if it comes again.
+    fn saw(&mut self, at: At, seen: Seen, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
+        match self.run {
+            Run::NotYet => return Err(Odd::NotStarted),
+            Run::Over(..) => return Err(Odd::Over),
+            Run::Now => {}
         }
-        let since = if is_same {
-            self.starts.filter(|start| *start > self.since && self.talks < Some(*start))
-        } else {
-            // (one that was there before the one that is known: then that is another one, since it was first spoken of)
-            Some(first.filter(|first| at < *first).unwrap_or(at))
-        };
-        if is_same || since == Some(at) {
-            self.conversation = Some(it.conversation);
-            if it.folder.is_some() {
-                self.folder.hears(at, it.folder);
-            }
+        let mut came = vec![];
+        if self.stretch.hears(at.clock, seen.conversation.as_ref())? {
+            self.anew(at.clock);
+            came.push(Came::Anew { since: at.clock });
         }
-        if let Some(since) = since {
-            self.anew(since);
+        if let Some(folder) = seen.conversation.and_then(|it| it.folder) {
+            self.folder.hears(at.clock, Some(folder));
         }
-        since.is_some()
-    }
-
-    fn saw(&mut self, at: At, fact: Fact, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
         // A hook that comes at all says that the hooks work. A link is good again once it said how everything is.
-        if self.who.reporter == Reporter::Hooks || matches!(fact, Fact::Now(_)) {
+        if self.who.reporter == Reporter::Hooks || seen.facts.iter().any(|fact| matches!(fact, Fact::Now(_))) {
             self.silent = None;
         }
+        for (i, fact) in (0..).zip(seen.facts) {
+            let at = At { clock: at.clock + i, ..at };
+            self.clock = self.clock.max(at.clock);
+            // (one that contradicts what is known changes nothing)
+            came.extend(self.learns(at, fact, ids).unwrap_or_default());
+        }
+        Ok(came)
+    }
+    fn learns(&mut self, at: At, fact: Fact, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
         match fact {
             Fact::Now(now) => return Ok(self.is_so(at, &now, ids)),
-            Fact::Conversation(it) => {
-                let is_another = self.talks(at.clock, it);
-                return Ok(is_another.then_some(Came::Anew).into_iter().collect());
-            }
             Fact::TurnBegan(turn) => {
                 if self.turn.began < Some(at.clock) {
                     self.room = self.room.max(at.clock);
@@ -808,10 +821,7 @@ impl Activity {
     fn is_so(&mut self, at: At, now: &NowFact, ids: &mut impl NewIds) -> Vec<Came> {
         let begins = now.turn && !self.turn.runs.is && self.turn.runs.at < at.clock;
         let before = self.asks.clone();
-        // (what a hook says of a turn itself, beside this, counts more)
-        if ![self.turn.began, self.turn.ended].contains(&Some(at.clock)) {
-            self.turns(at, now.turn);
-        }
+        self.turns(at, now.turn);
         if begins {
             self.turn.began = Some(at.clock);
         }
@@ -829,16 +839,16 @@ impl Activity {
         if is_newer {
             self.turn.ended = Some(at.clock);
             self.turns(at, false);
-            if !self.turn.runs.is && self.turn.began <= Some(at.clock) {
-                self.last = Some((turn.how, turn.message.clone()));
+            if let Some(how) = turn.how.filter(|_| !self.turn.runs.is && self.turn.began <= Some(at.clock)) {
+                self.last = Some((how, turn.message.clone()));
             }
         }
         let result = turn.result.filter(|_| self.result < Some(at.clock));
         if result.is_some() {
             self.result = Some(at.clock);
         }
-        // (Over a link everything comes in its order. So there one that didn't begin is none.)
-        (is_newer && (ran || at.hook) || result.is_some()).then_some(Came::Ended { how: turn.how, message: turn.message, result })
+        // (Over a link everything comes in its order. So there one that didn't begin is none. Nor is one of which nobody knows more.)
+        (is_newer && (ran || at.hook && turn.how.is_some()) || result.is_some()).then_some(Came::Ended { how: turn.how, message: turn.message, result })
     }
     /// The last word on whether a turn runs. Either way it doesn't stand at a question of its harness any more.
     fn turns(&mut self, at: At, runs: bool) {
@@ -909,15 +919,5 @@ impl Who {
 impl Ask {
     fn is(&self, ask: AskId) -> bool {
         self.open.as_ref().is_some_and(|open| open.ask == ask)
-    }
-}
-impl Report {
-    /// A result, and how something ended, can be on its way when the program ends.
-    fn may_come_after(&self) -> bool {
-        match self {
-            Self::Saw { fact: Fact::TurnEnded(turn), .. } => turn.result.is_some(),
-            Self::Saw { fact: Fact::TaskEnded(_), .. } | Self::ChildEnded { .. } => true,
-            _ => false,
-        }
     }
 }

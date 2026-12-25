@@ -2,11 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Activity, Ask, At, Failed, Model, Newest, Now, Parked, Run, Turn, Who, tasks::Tasks};
+use super::{Activity, Ask, At, Failed, Model, Newest, Now, Parked, Run, Stretch, Turn, Who, tasks::Tasks};
 use crate::{
     agent::TurnEnd,
     caller::Caller,
-    id::ConversationId,
     text::{HostPath, Line},
 };
 
@@ -23,15 +22,7 @@ pub struct Kept {
     who: Who,
     run: Run,
     #[serde(default)]
-    since: u64,
-    #[serde(default)]
-    runs_since: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    conversation: Option<ConversationId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    talks: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    starts: Option<u64>,
+    stretch: Stretch,
     /// (This and the model without when they were said: some harnesses say them with each line they draw, and nothing of that
     /// is stored.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,11 +59,7 @@ impl Activity {
         Kept {
             who: self.who.clone(),
             run: self.run,
-            since: self.since,
-            runs_since: self.runs_since,
-            conversation: self.conversation.clone(),
-            talks: self.talks,
-            starts: self.starts,
+            stretch: self.stretch.clone(),
             folder: self.folder.is.clone(),
             model: self.model.is.clone(),
             turn: self.turn.clone(),
@@ -102,11 +89,7 @@ impl Activity {
         let mut again = Self {
             run,
             clock,
-            since: no_later(kept.since),
-            runs_since: no_later(kept.runs_since),
-            conversation: kept.conversation,
-            talks: kept.talks.map(no_later),
-            starts: kept.starts.map(no_later),
+            stretch: Stretch { first: kept.stretch.first.map(no_later), ..kept.stretch },
             folder: Newest { is: kept.folder, at: 0 },
             silent: (run == Run::Now).then_some(now.wall),
             turn: Turn { runs: kept.turn.runs.no_later_than(clock), began: kept.turn.began.map(no_later), ended: kept.turn.ended.map(no_later) },

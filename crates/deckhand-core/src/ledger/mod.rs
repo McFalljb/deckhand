@@ -14,15 +14,18 @@
 //! | after the last one | the change as *done* | |
 //!
 //! **The row says how far a change is, and nothing else does** ([`Came`]). Whatever ends it in the middle, `work::back` puts back what the
-//! change wrote, and the core does that by itself when it starts. What
-//! somebody else changed meanwhile stays: then the change stays open and says so, until the user undoes it once more or says that it is
-//! right as it is (`ledger.record`). **As long as a change is open its places are nobody else's:** [`is_open`].
+//! change wrote, and the core does that by itself when it starts. What somebody else changed meanwhile stays: then the change stays open and
+//! says so, until the user undoes it once more or says that it is right as it is (`ledger.record`).
+//!
+//! **Whoever changes something, or judges it, holds it:** a change by `change::holds`, and a place by being the only one that is open there
+//! ([`is_open`]). A look without that, as `ledger.check` begins with, only says where to look again.
 //!
 //! **If somebody changes a file later, past Deckhand, that is a change like any other** once a look has found it: a row of its own, by nobody
 //! that is known. It lies over ours in that one place, so it is undone first, by its own number, and nothing of theirs is lost by it. The
 //! same thing seen again is the same row, something new takes its place, and if ours is there again the row is gone.
 //!
-//! **Each part says which later change lies over it** (`Row::over`). So an undo knows what has to go first, and a look knows what should be there.
+//! **Each part says which later change lies over it** (`Row::over`). So an undo knows what has to go first, and a look knows what should be
+//! there.
 //!
 //! What is kept is in `<data>/v2/ledger/<change>-<number>/`, and goes with the change's row. Nothing there is ever the only copy of
 //! something that a user may still look for elsewhere: what was taken away can be undone as long as the row says so.

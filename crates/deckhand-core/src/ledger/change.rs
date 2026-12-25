@@ -108,6 +108,13 @@ impl Begun {
 
 /// Begins a change. `C` of the `On` is the same number once it is done, and it is the last thing of its unit that is stored: news says it in
 /// that very unit. A refusal instead: nothing was changed, or it says what is left. Whoever stops waiting for it doesn't have it.
+///
+/// What a caller keeps to. **It panics** before anything is changed if a program is wrong, and refuses what only the disk can show:
+/// - **It panics** without a part, or if one is in the place of another, or in it. Two lines of one file aren't.
+/// - **It panics** if a line is empty, has a line end, or comes from nothing to nothing.
+/// - One thing that the user could take back by itself is one change. Many of those are a group: a change has at most 64 parts (`too_large`).
+/// - `was` is what [`look`](super::look) told, or a hash that somebody was shown: if it isn't so any more, it is `stale`.
+/// - A [`Move`](Part::Move) stays on its disk, and goes to where nothing is.
 pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> {
     let Change { kind, action, summary, why, parts, is_kept } = change;
     let row = Row { summary, why, ..Row::new(cx, kind, action.as_str()) };
@@ -205,7 +212,8 @@ pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<Chang
     Ok((change, on::end_of(&change, CHANGE_WAIT)))
 }
 /// Something was chosen that is only in the store, like a setting for agents: in this very unit. `what`: which one, the same each time.
-/// `back`: the command that sets it as it was before. An undo has that done by the rights of whoever wants it, and then this is that undo.
+/// `back`: the command that sets it as it was before. An undo has that done by the rights of whoever wants it, and then this is that undo: so
+/// that command calls this, too, in the unit in which it sets it. (If it waits before that, and somebody chooses anew, it is refused.)
 pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back: impl Into<Command>) -> ChangeId {
     let change = cx.new_id();
     let parts = vec![Piece::Choice { what, back: Box::new(back.into()) }];
@@ -218,7 +226,9 @@ pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back:
     cx.tell(News::Changed(change));
     change
 }
-/// Whether a change is at this place now, or at something in it or above it: nobody else changes it meanwhile, or hands it out.
+/// Whether a change is at this place now, or at something in it or above it: nobody else changes it meanwhile, or hands it out. `place` is a
+/// real one, as `Files::at` or [`look`](super::look) tells it: nobody asks the disk here, so a link on the way isn't seen, nor a second name of
+/// a file.
 pub fn is_open(model: &Model, place: &Place) -> bool {
     is_free(model, &[], [place], &UNSEEN).is_err()
 }

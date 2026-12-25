@@ -370,12 +370,14 @@ fn a_history(rig: &Rig, seed: u64) -> Sometimes {
                 let core = Core::settled(rig);
                 if which == 9 {
                     core.killed();
-                    // (it says goodbye for the one that was killed, so none is started again)
-                    Played::new(rig).leaves(Leave::Stay);
-                    rig.wait_until("nobody else begins", || rig.running("launch").is_empty() && rig.running("serve").is_empty());
                 } else {
                     assert!(core.told_to_end().success(), "{at}");
                 }
+                // (it says goodbye for one that was killed, so none is started again)
+                let next = Played::new(rig);
+                let has: BTreeSet<_> = next.its.children.iter().map(|(child, ..)| child.get()).collect();
+                next.leaves(Leave::Stay);
+                rig.wait_until("nobody else begins", || rig.running("launch").is_empty() && rig.running("serve").is_empty());
                 let after = seen(rig);
                 let is_new = after.mark.epoch != before.mark.epoch;
                 assert!(is_touched || !is_new, "{at}: nothing was touched, and it is another store: {told:?}, {:?}", before.mark);
@@ -396,13 +398,18 @@ fn a_history(rig: &Rig, seed: u64) -> Sometimes {
                         seen_so_far.never_arrived += 1;
                     }
                 }
-                // (nobody wants what isn't in the store)
+                // Nobody wants what isn't in the store. (A core that was killed before the holder heard that leaves it to the next one,
+                // which finds it on the list.)
                 let unknown: Vec<_> = held.iter().copied().filter(|child| !before.starts.contains_key(child)).collect();
                 for child in unknown {
-                    held.remove(&child);
-                    rig.wait_until("the holder lets go of it", || !running(rig).contains(&child));
-                    seen_so_far.let_go_of += 1;
+                    assert!(which == 9 || !has.contains(&child), "{at}: the holder still has {child}");
+                    if !has.contains(&child) {
+                        held.remove(&child);
+                        rig.wait_until("it ends", || !running(rig).contains(&child));
+                        seen_so_far.let_go_of += 1;
+                    }
                 }
+                assert_eq!(has, held, "{at}: what the holder has");
                 is_touched = false;
             }
         }

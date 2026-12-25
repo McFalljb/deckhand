@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use super::*;
 
@@ -52,7 +52,7 @@ fn one_part_that_isnt_as_it_was_said_to_be_stops_all() {
     desk.works("Prepare");
     assert_eq!((tree(&desk), changes(&desk).len(), kept(&desk).len()), (before, 1, 1));
     assert!(desk.is_at_work("Act") && desk.there.0.borrow().store == desk.there.0.borrow().on_drive);
-    assert!(desk.there.0.borrow().files.unsynced(format!("{HOME}/{KEEPING}/{}", changes(&desk)[0].1.kept.as_ref().unwrap())).is_empty());
+    assert!(desk.there.0.borrow().files.unsynced(format!("{HOME}/{KEEPING}")).is_empty());
     rests(&mut desk);
     assert_eq!((text(&desk, "/w/a"), text(&desk, "/w/n")), ("b".into(), "1\ntwo\ntwo\n".into()));
 }
@@ -86,10 +86,701 @@ fn what_somebody_else_changed_stays_and_is_named() {
     assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["a", "theirs"]);
 }
 
-pub fn of_too_many_changes_the_oldest_goes_with_what_was_kept() {}
-pub fn what_is_too_large_to_be_kept_isnt_changed() {}
-pub fn the_list_comes_in_parts() {}
-pub fn whoever_waits_too_long_doesnt_have_it() {}
+/// They write in every moment there is: while a change is made, while it goes back, and while it is undone. What they wrote is there
+/// afterwards, in its place or in the Trash, whatever became of the change.
+#[test]
+fn what_somebody_writes_meanwhile_is_never_lost() {
+    /// The change, where they write, and what.
+    const CHANGES: [(&str, &str, &str); 6] = [
+        ("/w/a:a>A", "/w/a", "theirs"),
+        ("/w/a:a>-", "/w/a", "theirs"),
+        ("/w/s:{x=x,t/y=y}>-", "/w/s/x", "theirs"),
+        ("/w/s:{x=x,t/y=y}>-", "/w/s/more", "theirs"),
+        ("/w/n~two>2", "/w/n", "one\ntwo\ntheirs\n"),
+        ("/w/f/new:->{x=x,t/y=y}", "/w/f/new/x", "theirs"),
+    ];
+    let ways = [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, false, true), (false, true, true)];
+    let all: Vec<_> = CHANGES.iter().flat_map(|it| ways.map(|way| (it, way))).collect();
+    let moments = whole::each(&all, |((change, at, theirs), (breaks, undone, on_another_disk))| {
+        let (breaks, undone, on_another_disk) = (*breaks, *undone, *on_another_disk);
+        for call in 0.. {
+            let mut desk = Desk::new();
+            let mut user = desk.window();
+            let files = desk.there.0.borrow().files.clone();
+            if on_another_disk {
+                files.mount("/w");
+            }
+            for (path, text) in [("/w/a", "a"), ("/w/b", "b"), ("/w/n", "one\ntwo\n"), ("/w/s/x", "x"), ("/w/s/t/y", "y")] {
+                puts(&desk, path, text);
+            }
+            let has_come = Rc::new(Cell::new(false));
+            let writes = |after: usize| {
+                let has_come = has_come.clone();
+                files.at_call(after, move |disk| {
+                    has_come.set(true);
+                    disk.put(at, *theirs);
+                });
+            };
+            if undone {
+                runs(&mut desk, &mut user, &format!("change {change}")).unwrap();
+                desk.asks(&mut user, LedgerUndo { what: one(last(&desk)) });
+                writes(call);
+            } else {
+                // (the last part finds something else, so all before it goes back)
+                desk.runs(&mut user, &format!("change {change}{}", if breaks { " & /w/b:b>B" } else { "" }));
+                desk.works("Prepare");
+                writes(call);
+                if breaks {
+                    puts(&desk, "/w/b", "other");
+                }
+            }
+            rests(&mut desk);
+            if !has_come.get() {
+                return call;
+            }
+            let is_theirs = |line: &String| line.contains("theirs");
+            let trash = format!("{HOME}/.local/share/Trash");
+            let is_there = tree(&desk).iter().any(is_theirs) || files.real(&trash).is_some() && files.tree(&trash).iter().any(is_theirs);
+            let rows: Vec<_> = changes(&desk).into_iter().map(|(id, row)| (id, row.stands)).collect();
+            assert!(is_there, "{change}, breaks: {breaks}, undone: {undone}, another disk: {on_another_disk}, call {call}: {:?}\n{rows:?}\n{:?}", tree(&desk), files.tree(HOME));
+        }
+        unreachable!("it ends")
+    });
+    assert!(moments > 1000, "{moments}");
+}
+
+// ---- one place, one change
+
+/// A folder counts with all in it, a name in any case, and a link as what it leads to. Another place is free all the while.
+#[test]
+fn a_place_is_one_changes_at_a_time() {
+    let place = |path: &str| Place::new(path).unwrap();
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/s/a", "a");
+    puts(&desk, "/w/b", "b");
+    desk.there.0.borrow().files.link("/w/link", "/w/s");
+    // (until everything was looked at, nobody knows where a link leads: then it is refused before anything is written)
+    desk.runs(&mut user, "change /w/link/a:a>2");
+    desk.runs(&mut user, "change /w/s/a:a>3");
+    desk.works("Prepare(chg_1)");
+    assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Busy)));
+    rests(&mut desk);
+    assert!(answered(&mut desk, &mut user).unwrap().is_ok());
+    assert_eq!(text(&desk, "/w/s/a"), "3");
+
+    desk.runs(&mut user, "change /w/s/a:3>4");
+    for (step, is_left) in [("Prepare", true), ("Act", true), ("", false)] {
+        for (path, is) in [("/w/s/a", true), ("/w/s", true), ("/w", true), ("/w/S/A", true), ("/w/s/a/b", true), ("/w/s/ab", false), ("/w/b", false)] {
+            assert_eq!(is_open(desk.model(), &place(path)), is && is_left, "{step} {path}");
+        }
+        if is_left {
+            for other in ["/w/s/a:3>5", "/w/s:->{a=5}", "/w/S/A:->5", "/w/s/a~3>5", "/w=>/v"] {
+                desk.runs(&mut user, &format!("change {other}"));
+                if other.contains("=>") {
+                    desk.works("Sees");
+                }
+                assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Busy)), "{step} {other}");
+            }
+            // (somewhere else a worker of its own is at work in the same moment)
+            assert_eq!(runs_beside(&mut desk, &mut user, step), Ok(()));
+            desk.works(step);
+        }
+    }
+    assert!(answered(&mut desk, &mut user).unwrap().is_ok());
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+/// Another change begins and ends, while that one waits at this step.
+fn runs_beside(desk: &mut Desk, user: &mut Someone, step: &str) -> Result<(), ErrorCode> {
+    let was = text(desk, "/w/b");
+    desk.runs(user, &format!("change /w/b:{was}>{was}b"));
+    let id = desk.model().ledger.begun.iter().next_back().map(|(id, _)| *id).unwrap();
+    desk.works(&format!("Prepare({id})"));
+    desk.works(&format!("Act({id},"));
+    assert!(desk.is_at_work(step));
+    answered(desk, user).unwrap().map(drop)
+}
+
+// ---- what broke off, and somebody else was there in the meantime
+
+/// The core is killed in the middle, and somebody edits a file that it had written. That one stays, and is named. Everything else goes
+/// back, and is free. Then only the user can say what is right.
+fn broken(desk: &mut Desk) -> Someone {
+    for (path, text) in [("/w/a", "a"), ("/w/b", "b"), ("/w/m/z", "z")] {
+        puts(desk, path, text);
+    }
+    let mut user = desk.window();
+    desk.runs(&mut user, "change /w/a:a>A & /w/b:b>B & /w/m=>/w/k");
+    desk.works("Sees");
+    desk.works("Prepare");
+    desk.there.0.borrow().files.dies(2);
+    desk.works("Act");
+    assert_eq!([text(desk, "/w/a"), text(desk, "/w/b"), text(desk, "/w/m/z")], ["A", "B", "z"]);
+    puts(desk, "/w/a", "theirs");
+    let files = desk.there.0.borrow().files.clone();
+    files.is_well();
+    // Before anybody reads or changes these places: they are the change's, from the very start of the next core.
+    for path in ["/w/a", "/w/b", "/w/m", "/w/k"] {
+        assert!(is_open(desk.model(), &Place::new(path).unwrap()), "{path}");
+    }
+    rests(desk);
+    assert_eq!([text(desk, "/w/a"), text(desk, "/w/b"), text(desk, "/w/m/z")], ["theirs", "b", "z"]);
+    desk.window()
+}
+#[test]
+fn what_broke_off_and_cant_go_back_says_so_and_waits_for_the_user() {
+    let mut desk = Desk::new();
+    let mut user = broken(&mut desk);
+    let id = last(&desk);
+    let listed = row(&mut desk, &mut user, id);
+    assert_eq!((listed.state, listed.undoable), (LedgerState::Pending, true));
+    let said = listed.summary.unwrap().to_string();
+    assert!(said.contains("Somebody has changed a since") && said.contains("record"), "{said}");
+    let open = |desk: &Desk, path: &str| is_open(desk.model(), &Place::new(path).unwrap());
+    assert_eq!(["/w/a", "/w/b", "/w/m", "/w/k"].map(|path| open(&desk, path)), [true, false, false, false]);
+    assert_eq!(runs(&mut desk, &mut user, "change /w/a:theirs>x"), Err(ErrorCode::Busy));
+    runs(&mut desk, &mut user, "change /w/b:b>c").unwrap();
+    // It isn't tried again and again: nobody but the user can change anything about it.
+    desk.later(Duration::from_secs(3600));
+    assert!(desk.there.0.borrow().jobs.is_empty());
+    // An undo tries, and it is still theirs. (And what is free since isn't touched any more.)
+    assert!(undoes(&mut desk, &mut user, one(id)).is_err());
+    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["theirs", "c"]);
+
+    // They put back what the change had written: then it can go back.
+    puts(&desk, "/w/a", "A");
+    assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
+    assert_eq!(([text(&desk, "/w/a"), text(&desk, "/w/b")], open(&desk, "/w/a")), (["a".into(), "c".into()], false));
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+#[test]
+fn the_user_says_that_what_is_there_is_right() {
+    let mut desk = Desk::new();
+    let mut user = broken(&mut desk);
+    let id = last(&desk);
+    let recorded = records(&mut desk, &mut user, "/w/a").unwrap();
+    assert!(recorded > id && changes(&desk).iter().all(|(other, _)| *other != id), "nothing is left of the change");
+    let listed = row(&mut desk, &mut user, recorded);
+    assert_eq!((listed.state, listed.undoable, text(&desk, "/w/a")), (LedgerState::Active, false, "theirs".into()));
+    runs(&mut desk, &mut user, "change /w/a:theirs>x").unwrap();
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+fn records(desk: &mut Desk, who: &mut Someone, path: &str) -> Result<ChangeId, ErrorCode> {
+    desk.asks(who, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new(path).unwrap(), why: None, summary: None });
+    rests(desk);
+    answered(desk, who).unwrap().map(|answer| answer.read::<LedgerRecord>().unwrap().change)
+}
+
+/// A folder that nobody can write to for a while: it is tried again by itself, not all the time, and then it goes back.
+#[test]
 pub fn what_cant_go_back_is_tried_again() {
-    let _ = Duration::ZERO;
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    puts(&desk, "/w/s/b", "b");
+    desk.runs(&mut user, "change /w/s/b:b>- & /w/a:a>A");
+    desk.works("Prepare");
+    let files = desk.there.0.borrow().files.clone();
+    files.dies(1);
+    desk.works("Act");
+    files.is_well();
+    files.mode("/w/s", 0o500);
+    rests(&mut desk);
+    let mut user = desk.window();
+    assert_eq!((text(&desk, "/w/s/b"), text(&desk, "/w/a")), ("-".into(), "a".into()));
+    let id = last(&desk);
+    assert_eq!(row(&mut desk, &mut user, id).state, LedgerState::Pending);
+    let tries = |desk: &mut Desk, seconds: u64| {
+        let mut tries = 0;
+        for _ in 0..seconds {
+            desk.later(Duration::from_secs(1));
+            tries += u32::from(desk.is_at_work("Back"));
+            rests(desk);
+        }
+        tries
+    };
+    assert_eq!(tries(&mut desk, 59), 0);
+    assert_eq!(tries(&mut desk, 121), 3);
+    files.mode("/w/s", 0o755);
+    assert_eq!(tries(&mut desk, 121), 1);
+    assert_eq!((text(&desk, "/w/s/b"), changes(&desk).len()), ("b".into(), 0));
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+
+/// A disk that hangs. Whoever waits hears in the end that nobody can tell, and doesn't have it: once the worker is through, all goes back.
+#[test]
+pub fn whoever_waits_too_long_doesnt_have_it() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    desk.runs(&mut user, "change /w/a:a>A");
+    desk.works("Prepare");
+    let slot = *desk.there.0.borrow().jobs.keys().next().unwrap();
+    desk.later(crate::limits::CHANGE_WAIT - Duration::from_secs(1));
+    assert_eq!(answered(&mut desk, &mut user), None);
+    desk.later(Duration::from_secs(1));
+    assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Interrupted)));
+    assert!(!desk.is_at_work("Back"), "nobody else is at these places while that worker is");
+    // (it had done all of it before it heard that it should end)
+    desk.works_in(slot, true);
+    assert_eq!(text(&desk, "/w/a"), "A");
+    desk.later(crate::limits::WRITE_AGAIN);
+    rests(&mut desk);
+    assert_eq!((text(&desk, "/w/a"), changes(&desk).len()), ("a".into(), 0));
+    is_at_rest(&desk);
+}
+
+/// Their rights end while everything is looked at. Then nothing is written: neither for them nor for anybody.
+#[test]
+fn whoever_may_not_have_it_any_more_gets_nothing() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    puts(&desk, "/w/a", "a");
+    desk.runs(&mut agent, "change /w/a:a>A");
+    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.works("Prepare");
+    assert!(!desk.is_at_work("Act"));
+    rests(&mut desk);
+    assert_eq!((answered(&mut desk, &mut agent), text(&desk, "/w/a"), changes(&desk).len()), (Some(Err(ErrorCode::NotFound)), "a".into(), 0));
+    is_at_rest(&desk);
+}
+
+// ---- undo
+
+fn now(desk: &Desk) -> Wall {
+    use crate::engine::io::Clock;
+    desk.there.now().wall
+}
+/// Newest first, back to how it was then: each change that is in effect once, and what was undone since then stays undone.
+#[test]
+fn all_since_a_moment_is_undone() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "0");
+    puts(&desk, "/w/c", "c");
+    let mut at = vec![];
+    for script in ["change /w/a:0>1", "change /w/a:1>2 & /w/b:->b", "change /w/a:2>3", "undo", "change /w/a:2>4", "set kind settings; change /w/c:c>d", "unset kind; change /w/a:4>5"] {
+        desk.later(Duration::from_secs(1));
+        at.push(now(&desk));
+        if script == "undo" {
+            let id = last(&desk);
+            undoes(&mut desk, &mut user, one(id)).unwrap();
+        } else {
+            runs(&mut desk, &mut user, script).unwrap();
+        }
+    }
+    desk.later(Duration::from_secs(1));
+    // The moment itself counts, too.
+    let done = undoes(&mut desk, &mut user, since(at[4])).unwrap();
+    assert_eq!((done.undone.len(), done.skipped.len(), text(&desk, "/w/a"), text(&desk, "/w/c")), (2, 1, "2".into(), "d".into()));
+    // (this one goes over a change, its undo and what was undone just now)
+    let done = undoes(&mut desk, &mut user, since(at[1])).unwrap();
+    assert_eq!((done.undone.len(), text(&desk, "/w/a"), text(&desk, "/w/b")), (1, "1".into(), "-".into()), "{done:?}");
+    desk.later(Duration::from_secs(1));
+    let at = now(&desk);
+    assert!(undoes(&mut desk, &mut user, since(at)).unwrap().undone.is_empty());
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+
+/// What somebody else has changed is passed over, with what lies under it. Another failure ends it, for nobody knows what else would
+/// fail. What was undone by then stays so, and is said.
+#[test]
+fn many_undos_say_what_came_of_each() {
+    let begun = || {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        for name in ["a", "b", "c"] {
+            puts(&desk, &format!("/w/{name}/x"), "0");
+            runs(&mut desk, &mut user, &format!("change /w/{name}/x:0>1")).unwrap();
+            runs(&mut desk, &mut user, &format!("change /w/{name}/x:1>2")).unwrap();
+        }
+        puts(&desk, "/w/b/x", "theirs");
+        let ids: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).collect();
+        (desk, user, ids)
+    };
+    let texts = |desk: &Desk| ["/w/a/x", "/w/b/x", "/w/c/x"].map(|path| text(desk, path));
+    let all = || since(Wall::at(0));
+
+    let (mut desk, mut user, ids) = begun();
+    let done = undoes(&mut desk, &mut user, all()).unwrap();
+    assert_eq!((done.undone, done.skipped.len(), texts(&desk)), (vec![ids[5], ids[4], ids[1], ids[0]], 2, ["0".into(), "theirs".into(), "0".into()]));
+
+    let (mut desk, mut user, ids) = begun();
+    desk.asks(&mut user, LedgerUndo { what: all() });
+    desk.works("Prepare");
+    desk.works("Act");
+    let files = desk.there.0.borrow().files.clone();
+    files.mode("/w/c", 0o500);
+    rests(&mut desk);
+    let done = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerUndo>().unwrap();
+    assert_eq!((done.undone, done.skipped.len(), texts(&desk)), (vec![ids[5]], 5, ["2".into(), "theirs".into(), "1".into()]));
+    assert!(done.skipped[0].as_str().contains("x can't be written") && done.skipped[1].as_str().contains("wasn't tried"), "{:?}", done.skipped);
+
+    // With a full disk not even the answer can be stored: then it is only said that a part of it was done.
+    let (mut desk, mut user, _) = begun();
+    desk.asks(&mut user, LedgerUndo { what: all() });
+    desk.works("Prepare");
+    desk.works("Act");
+    desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+    rests(&mut desk);
+    desk.there.0.borrow_mut().trouble = None;
+    desk.later(crate::limits::WRITE_AGAIN);
+    rests(&mut desk);
+    assert_eq!((answered(&mut desk, &mut user), texts(&desk)), (Some(Err(ErrorCode::Interrupted)), ["2".into(), "theirs".into(), "1".into()]));
+    is_at_rest(&desk);
+}
+
+/// One undo that finds somebody else's text says what is there, and changes nothing.
+#[test]
+fn an_undo_over_somebody_elses_text_says_so() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    puts(&desk, "/w/b", "b");
+    runs(&mut desk, &mut user, "change /w/a:a>A & /w/b:b>-").unwrap();
+    let id = last(&desk);
+    // (something is where it was taken away on purpose)
+    puts(&desk, "/w/b", "new");
+    let conflict = undoes(&mut desk, &mut user, one(id)).unwrap().conflict.unwrap();
+    let hash = |text: &str| Image::of_text(text.as_bytes()).hash();
+    assert_eq!((conflict.target.as_str(), conflict.before, conflict.by_agent, conflict.now), ("/w/b", hash("b"), Image::Nothing.hash(), hash("new")));
+    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["A", "new"]);
+    let listed = row(&mut desk, &mut user, id);
+    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, false));
+    // Once that is gone, the whole change goes back, with the very text that was there.
+    desk.there.0.borrow().files.delete("/w/b");
+    assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
+    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["a", "b"]);
+}
+
+/// One change the user undoes from anywhere. Many at once, and what a harness asks its user, only at this machine. An agent asks, and
+/// the user reads what it is about.
+#[test]
+fn who_may_undo_what() {
+    let mut desk = Desk::new();
+    let (mut user, mut browser, mut agent) = (desk.window(), desk.browser(), desk.agent(1, Level::Free));
+    desk.watch(&mut browser, &[ViewName::Confirmations]);
+    let all = [PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::AllLocal })];
+    desk.does(|cx| is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, all));
+    let asks = |desk: &mut Desk, who: &mut Someone, what: UndoWhat| {
+        desk.asks(who, LedgerUndo { what });
+        rests(desk);
+        let said = desk.heard(who);
+        match said.last().unwrap() {
+            Heard::Done => "done".into(),
+            Heard::Finished(how) if **how == Heard::Done => "done".into(),
+            Heard::Asks(_, words, _) => format!("asks: {words}"),
+            Heard::Refused(why) => format!("no: {}", why.as_str()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let asked = "asks: Undo a change: a and 1 more was saved.";
+    for (kind, said) in [("skill", ["done", "done", asked]), ("settings", ["done", "no: user_only", asked])] {
+        for (n, said) in said.into_iter().enumerate() {
+            puts(&desk, "/w/a", "a");
+            puts(&desk, "/w/b", "b");
+            runs(&mut desk, &mut user, &format!("set kind {kind}; change /w/a:a>1 & /w/b:b>2")).unwrap();
+            let what = one(last(&desk));
+            let who = [&mut user, &mut browser, &mut agent].into_iter().nth(n).unwrap();
+            assert_eq!((asks(&mut desk, who, what), text(&desk, "/w/a")), (said.into(), if said == "done" { "a".into() } else { "1".into() }), "{kind} {n}");
+        }
+        // (whoever may not undo it can't say yes to it either)
+        desk.hears(&mut browser);
+        let Asked::Confirm(it) = &browser.views.views().confirmations.as_ref().unwrap().0.last_key_value().unwrap().1.asked else { panic!("a question of the engine's") };
+        assert_eq!(it.token.is_some(), kind == "skill", "{kind}");
+    }
+    let count = changes(&desk).len();
+    assert_eq!(asks(&mut desk, &mut browser, since(Wall::at(0))), "no: user_only");
+    let words = asks(&mut desk, &mut agent, since(Wall::at(0)));
+    assert!(words.starts_with("asks: Undo the last changes, ") && count > 0, "{words}");
+
+    // What the agent wants is done once the user says yes, and they said it at this machine.
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "unset kind; change /w/a:a>1").unwrap();
+    let id = last(&desk);
+    desk.asks(&mut agent, LedgerUndo { what: one(id) });
+    let Some(Heard::Asks(ask, ..)) = desk.heard(&mut agent).pop() else { panic!("the user is asked") };
+    desk.hears(&mut user);
+    let Asked::Confirm(it) = &user.views.views().confirmations.as_ref().unwrap().0[&ask].asked else { panic!("a question of the engine's") };
+    let accept = ConfirmAccept { ask, token: it.token.clone().unwrap() };
+    desk.asks(&mut user, accept);
+    rests(&mut desk);
+    let (_, row) = changes(&desk).pop().unwrap();
+    assert_eq!((text(&desk, "/w/a"), row.undoes, row.by == desk.caller(&agent).unwrap()), ("a".into(), Some(id), true));
+}
+
+/// Something in the store goes back by the command that sets it, and that writes a change of its own.
+#[test]
+fn a_choice_is_undone_by_its_command() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    runs(&mut desk, &mut user, "choose x 1").unwrap();
+    runs(&mut desk, &mut user, "choose y 9; choose x 2").unwrap();
+    let value = |desk: &Desk| desk.model().probe.row("x").map(String::from);
+    let ids: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(undoes(&mut desk, &mut user, one(ids[0])).unwrap_err(), ErrorCode::Stale, "the same was chosen again since");
+    assert_eq!(undoes(&mut desk, &mut user, one(ids[2])).unwrap().undone, [ids[2]]);
+    assert_eq!(value(&desk).as_deref(), Some("1"));
+    // (now the first one is in effect again)
+    assert_eq!(undoes(&mut desk, &mut user, one(ids[0])).unwrap().undone, [ids[0]]);
+    assert_eq!(value(&desk).as_deref(), Some("-"));
+    let by = last(&desk);
+    assert_eq!(undoes(&mut desk, &mut user, one(by)).unwrap().undone, [by]);
+    assert_eq!(value(&desk).as_deref(), Some("1"));
+}
+
+/// Nothing of what was there stays in the ledger, not from the changes before it either. The row says that it can't be undone.
+#[test]
+fn what_is_purged_is_kept_nowhere() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/n", "one\n");
+    runs(&mut desk, &mut user, "change /w/n~->hidden").unwrap();
+    runs(&mut desk, &mut user, "change /w/n~hidden>hidden2").unwrap();
+    runs(&mut desk, &mut user, "change /w/n~one>1").unwrap();
+    runs(&mut desk, &mut user, "purge /w/n~hidden2>-").unwrap();
+    rests(&mut desk);
+    let all = desk.there.0.borrow().files.all();
+    assert!(!all.iter().any(|(_, _, text)| String::from_utf8_lossy(text).contains("hidden")), "{all:?}");
+    let purged = last(&desk);
+    let listed = row(&mut desk, &mut user, purged);
+    assert_eq!((listed.state, listed.undoable), (LedgerState::Active, false));
+    assert_eq!(undoes(&mut desk, &mut user, one(purged)).unwrap_err(), ErrorCode::Gone);
+    // (another line of that file is another thing)
+    let other = changes(&desk)[2].0;
+    assert_eq!(undoes(&mut desk, &mut user, one(other)).unwrap().undone, [other]);
+    assert_eq!(text(&desk, "/w/n"), "one\n");
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+
+/// From another disk only a copy gets into the ledger, and only a copy comes back. What was copied is in the Trash, and nobody needs it.
+#[test]
+fn a_folder_on_another_disk_goes_and_comes_back() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.mount("/w/disk");
+    puts(&desk, "/w/disk/s/x", "x");
+    puts(&desk, "/w/disk/s/t/y", "y");
+    let there = |desk: &Desk| tree(desk).into_iter().filter(|line| !line.contains("Trash")).collect::<Vec<_>>();
+    let before = there(&desk);
+    runs(&mut desk, &mut user, "change /w/disk/s:{x=x,t/y=y}>-").unwrap();
+    assert_eq!(there(&desk), ["disk/ 755"]);
+    for expected in [&before, &vec!["disk/ 755".to_string()], &before] {
+        // (the only one there is by now is on the drive. That another is gone needn't be, there or in the ledger's own)
+        let is_there = files.thing("/w/disk/s").is_some();
+        let not_yet: Vec<_> =
+            [format!("{HOME}/.local"), "/w/disk".into()].iter().flat_map(|at| files.unsynced(at)).filter(|at| !(at.ends_with("v2/ledger") || !is_there && at.ends_with("w/disk"))).collect();
+        assert!(not_yet.is_empty(), "{not_yet:?}");
+        let id = last(&desk);
+        assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
+        assert_eq!(&there(&desk), expected);
+    }
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+
+// ---- the check
+
+fn checks(desk: &mut Desk, who: &mut Someone, path: Option<&str>) -> LedgerCheckReply {
+    desk.asks(who, LedgerCheck { kind: None, path: path.map(|path| FileArg::new(path).unwrap()) });
+    rests(desk);
+    answered(desk, who).unwrap().unwrap().read::<LedgerCheck>().unwrap()
+}
+#[test]
+fn the_check_says_what_others_changed_and_writes_only_that() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    for (path, text) in [("/w/a", "a"), ("/w/b", "b"), ("/w/n", "one\n"), ("/w/s/x", "x"), ("/w/locked", "l")] {
+        puts(&desk, path, text);
+    }
+    runs(&mut desk, &mut user, "change /w/a:a>A & /w/b:b>- & /w/n~one>1 & /w/s:{x=x}>{x=X} & /w/locked:l>L").unwrap();
+    let id = last(&desk);
+    let stored = |desk: &Desk| desk.there.0.borrow().store.iter().filter(|((table, _), _)| table == "changes").map(|(_, row)| row.clone()).collect::<Vec<_>>();
+    let clean = stored(&desk);
+    let checked = checks(&mut desk, &mut user, None);
+    assert_eq!((checked.checked.get(), checked.changed_outside.len(), stored(&desk) == clean), (5, 0, true));
+
+    // What can't be read isn't gone, and nobody says anything of it.
+    let files = desk.there.0.borrow().files.clone();
+    files.mode("/w/locked", 0);
+    puts(&desk, "/w/n", "0\n1\n");
+    let checked = checks(&mut desk, &mut user, None);
+    assert_eq!((checked.checked.get(), checked.changed_outside.len(), stored(&desk) == clean), (4, 0, true), "somebody else's line is no change of this one");
+
+    puts(&desk, "/w/b", "new");
+    puts(&desk, "/w/s/more", "m");
+    files.delete("/w/a");
+    let checked = checks(&mut desk, &mut user, None);
+    let outside: Vec<_> = checked.changed_outside.iter().map(|it| (it.path.as_str(), it.now.is_some())).collect();
+    assert_eq!(outside, [("/w/a", false), ("/w/b", true), ("/w/s", true)]);
+    let listed = row(&mut desk, &mut user, id);
+    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, false));
+    // The same again is nothing new.
+    let once = stored(&desk);
+    assert_eq!(checks(&mut desk, &mut user, None).changed_outside.len(), 3);
+    assert_eq!((checks(&mut desk, &mut user, Some("/w/s/more")).checked.get(), stored(&desk) == once), (1, true));
+
+    // All is as it should be again, and one place the user says is right as it is.
+    puts(&desk, "/w/a", "A");
+    files.delete("/w/s/more");
+    let recorded = records(&mut desk, &mut user, "/w/b").unwrap();
+    let checked = checks(&mut desk, &mut user, None);
+    assert_eq!(checked.changed_outside.len(), 0, "{checked:?}");
+    assert_eq!(records(&mut desk, &mut user, "/w/b").unwrap(), recorded, "it is written down once");
+    assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap_err(), ErrorCode::Stale, "that covers what the change did there");
+}
+/// A worker looks, and meanwhile a change is made, or goes back. What it saw says nothing of what is there now.
+#[test]
+fn a_check_never_takes_the_middle_of_a_change_for_somebody_elses() {
+    for goes_back in [false, true] {
+        let mut desk = Desk::new();
+        let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
+        puts(&desk, "/w/a", "a");
+        runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+        desk.asks(&mut user, LedgerCheck { kind: None, path: None });
+        let request = desk.runs(&mut other, "change /w/a:A>B");
+        desk.works("Prepare");
+        if goes_back {
+            desk.asks(&mut other, RequestCancel { request });
+        }
+        let act = *desk.there.0.borrow().jobs.iter().find(|(_, job)| format!("{job:?}").starts_with("Act")).unwrap().0;
+        desk.works_in(act, true);
+        assert_eq!((text(&desk, "/w/a"), desk.is_at_work("Back")), ("B".into(), goes_back));
+        desk.works("Compare");
+        rests(&mut desk);
+        let checked = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerCheck>().unwrap();
+        assert!(checked.changed_outside.is_empty(), "{goes_back} {checked:?}");
+        assert!(changes(&desk).iter().all(|(_, row)| row.outside.is_empty()));
+        assert_eq!(text(&desk, "/w/a"), if goes_back { "A" } else { "B" });
+    }
+}
+
+// ---- the list
+#[test]
+pub fn the_list_comes_in_parts() {
+    let mut desk = Desk::new();
+    let (mut user, mut browser) = (desk.window(), desk.browser());
+    desk.does(|cx| (0..crate::limits::CHANGES_LISTED_MAX).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
+    let asks = |desk: &mut Desk, who: &mut Someone, limit: Option<u32>, after: Option<ChangeId>| {
+        desk.asks(who, LedgerList { kind: None, limit, after });
+        answered(desk, who).unwrap().unwrap().read::<LedgerList>().unwrap().changes
+    };
+    assert_eq!(asks(&mut desk, &mut user, None, None).len(), 50);
+    assert_eq!(asks(&mut desk, &mut user, Some(u32::MAX), None).len(), crate::limits::CHANGES_LISTED_MAX);
+    let first = asks(&mut desk, &mut user, Some(3), None);
+    let next = asks(&mut desk, &mut user, Some(3), Some(first[2].change));
+    let ids: Vec<_> = first.iter().chain(&next).map(|row| row.change).collect();
+    assert!(ids.is_sorted_by(|a, b| a > b) && ids[0] == last(&desk) && ids.len() == 6, "{ids:?}");
+
+    // Somebody in a browser gets names and no folders, and nothing of what was there before.
+    puts(&desk, "/home/ada/site/a", "a");
+    runs(&mut desk, &mut user, "change /home/ada/site/a:a>b & /w/b:->b").unwrap();
+    let (here, there) = (asks(&mut desk, &mut user, Some(1), None).remove(0), asks(&mut desk, &mut browser, Some(1), None).remove(0));
+    assert_eq!((here.path.as_str(), here.before.is_some(), here.hash.is_some()), ("/home/ada/site/a and 1 more", true, true));
+    assert_eq!((there.path.as_str(), there.before, there.hash.is_some()), ("a and 1 more", None, true));
+    assert!(!there.summary.unwrap().to_string().contains("/home/ada"));
+}
+
+/// The rows of a newer Deckhand stay, and whoever looks is told. What it kept for them stays, too.
+#[test]
+fn what_cant_be_read_is_said_and_left() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    let folders = kept(&desk);
+    let key = ("changes".to_string(), format!("\"{}\"", last(&desk)));
+    desk.there.0.borrow_mut().store.insert(key.clone(), "{\"kind\":\"of_later\"}".into());
+    desk.restart(Ends::Killed);
+    let mut user = desk.window();
+    runs(&mut desk, &mut user, "change /w/b:->b").unwrap();
+    let listed = list(&mut desk, &mut user);
+    assert!(listed.unreadable.is_some() && listed.changes.len() == 1);
+    assert!(folders.is_subset(&kept(&desk)) && desk.there.0.borrow().store.contains_key(&key));
+}
+
+// ---- how much
+#[test]
+pub fn of_too_many_changes_the_oldest_goes_with_what_was_kept() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    puts(&desk, "/w/b", "b");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    let first = last(&desk);
+    // One that isn't over stays, however old it is, and so does the one that it undoes.
+    desk.asks(&mut user, LedgerUndo { what: one(first) });
+    desk.does(|cx| (0..=crate::limits::CHANGES_KEPT_MAX).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
+    assert_eq!(changes(&desk)[0].0, first);
+    rests(&mut desk);
+    assert_eq!(answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerUndo>().unwrap().undone, [first]);
+    assert_eq!((changes(&desk).len(), text(&desk, "/w/a")), (crate::limits::CHANGES_KEPT_MAX, "a".into()));
+    desk.does(|cx| (0..2).for_each(|n| probe::does(cx, &format!("choose y{n} 1"))));
+    rests(&mut desk);
+    assert_eq!((changes(&desk).len(), kept(&desk).len()), (crate::limits::CHANGES_KEPT_MAX, 0));
+    is_at_rest(&desk);
+}
+/// Each limit, and right under it.
+#[test]
+pub fn what_is_too_large_to_be_kept_isnt_changed() {
+    use crate::limits::*;
+    let mut desk = Desk::new();
+    let files = desk.there.0.borrow().files.clone();
+    puts(&desk, "/w/a", "a");
+    let whole = |path: &str, was: Image, to: Option<New>| Part::Whole { at: Place::new(path).unwrap(), was, to };
+    let new = |text: &[u8]| Some(New::File(NewFile { text: text.into(), mode: 0o644 }));
+    let mut tries = |part: Part| {
+        let parts = vec![whole("/w/a", Image::of_text(b"a"), new(b"b")), part];
+        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary: None, why: None, parts, is_kept: true };
+        let mut begun = Ok(());
+        desk.does(|cx| begun = probe::begin_to_change(cx, change, "live came done or live came WHY"));
+        rests(&mut desk);
+        let came = begun.map_or_else(|why| why.code().as_str().to_string(), |()| desk.model().probe.live("came").unwrap().to_string());
+        assert_eq!(text(&desk, "/w/a"), if came == "done" { "b" } else { "a" });
+        puts(&desk, "/w/a", "a");
+        came
+    };
+    let fits = |bytes: usize| vec![b'x'; bytes];
+    for (bytes, came) in [(KEPT_TEXT_BYTES_MAX, "done"), (KEPT_TEXT_BYTES_MAX + 1, "too_large")] {
+        files.put("/w/t", fits(bytes));
+        assert_eq!(tries(whole("/w/t", Image::of_text(&fits(bytes)), new(b"t"))), came, "{bytes}");
+    }
+    files.delete("/w/t");
+    for (bytes, came) in [(HASHED_FILE_BYTES_MAX, "done"), (HASHED_FILE_BYTES_MAX + 1, "too_large")] {
+        assert_eq!(tries(whole("/w/t", Image::Nothing, new(&fits(bytes)))), came);
+        files.put("/w/t", fits(bytes));
+        assert_eq!(tries(whole("/w/t", Image::of_text(&fits(bytes)), None)), came, "{bytes}");
+    }
+    // A folder: too much in all, too many, and too deep.
+    let several = |bytes: usize| (0..4).map(|n| (n.to_string(), fits(bytes / 4))).collect::<Vec<_>>();
+    let many = |count: usize| (0..count).map(|n| (n.to_string(), fits(1))).collect();
+    let deep = |depth: usize| vec![(format!("{}x", "d/".repeat(depth)), fits(1))];
+    for (n, (all, came)) in [
+        (several(FOLDER_BYTES_MAX), "done"),
+        (several(FOLDER_BYTES_MAX + 4), "too_large"),
+        (many(FOLDER_ENTRIES_MAX), "done"),
+        (many(FOLDER_ENTRIES_MAX + 1), "too_large"),
+        (deep(FOLDER_DEPTH_MAX), "done"),
+        (deep(FOLDER_DEPTH_MAX + 1), "too_large"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        all.iter().for_each(|(way, text)| files.put(format!("/w/f{n}/{way}"), text.clone()));
+        let of = |(way, text): (String, Vec<u8>)| (Way::new(way).unwrap(), NewFile { text: text.into(), mode: 0o644 });
+        let image = Image::of_new(&New::Folder(NewFolder { mode: 0o755, files: all.into_iter().map(of).collect() }));
+        assert_eq!(tries(whole(&format!("/w/f{n}"), image, None)), came, "{n}");
+    }
+    // And one change with too many parts.
+    let mut user = desk.window();
+    let parts: Vec<_> = (0..=PARTS_MAX).map(|n| format!("/w/p{n}:->x")).collect();
+    assert_eq!(runs(&mut desk, &mut user, &format!("change {}", parts.join(" & "))), Err(ErrorCode::TooLarge));
+    runs(&mut desk, &mut user, &format!("change {}", parts[1..].join(" & "))).unwrap();
 }

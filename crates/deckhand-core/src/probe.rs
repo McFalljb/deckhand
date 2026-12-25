@@ -42,8 +42,8 @@ use crate::{
         links::News::Came,
         on,
     },
-    ledger,
     launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
+    ledger,
     model::{
         Domain, News as AnyNews,
         place::{Place, Way, Words},
@@ -212,6 +212,11 @@ pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
 /// The same for a new file.
 pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
     cx.begin(on::work(a_new_file(to, text)), Rest::<Saved>(String::new(), PhantomData))
+}
+/// The same for a change of files that a script can't say.
+pub fn begin_to_change(cx: &mut Cx<'_>, change: ledger::Change, then: &str) -> Result<(), Refusal> {
+    let on = ledger::change(cx, change)?;
+    cx.begin(on, Rest(then.into(), PhantomData))
 }
 /// The same for a page that the window opens outside.
 pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refusal> {

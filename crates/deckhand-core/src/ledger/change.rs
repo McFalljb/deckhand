@@ -62,9 +62,17 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Begun {
     /// A worker looks at everything. It isn't stored yet, and has no parts.
-    Draft { order: Arc<Order>, row: Arc<Row>, is_kept: bool },
-    Acts { is_kept: bool },
-    GoesBack { why: Refusal },
+    Draft {
+        order: Arc<Order>,
+        row: Arc<Row>,
+        is_kept: bool,
+    },
+    Acts {
+        is_kept: bool,
+    },
+    GoesBack {
+        why: Refusal,
+    },
 }
 
 /// Begins a change. `C` of the `On` is the same number once it is done, and it is the last thing of its unit that is stored: news says it in
@@ -284,7 +292,8 @@ pub(super) fn forget_kept(cx: &mut Cx<'_>, id: ChangeId) {
 fn drop_oldest(cx: &mut Cx<'_>) {
     let ledger = &cx.model.ledger;
     let more = ledger.changes.len().saturating_sub(CHANGES_KEPT_MAX);
-    let undone: BTreeSet<_> = ledger.changes.iter().filter(|(_, row)| row.is_under_way()).filter_map(|(_, row)| row.undoes).chain(ledger.begun.iter().filter_map(|(_, it)| it.draft()?.undoes)).collect();
+    let undone: BTreeSet<_> =
+        ledger.changes.iter().filter(|(_, row)| row.is_under_way()).filter_map(|(_, row)| row.undoes).chain(ledger.begun.iter().filter_map(|(_, it)| it.draft()?.undoes)).collect();
     let gone: Vec<_> = ledger.changes.iter().filter(|(id, row)| !row.is_under_way() && !undone.contains(id)).map(|(id, _)| *id).take(more).collect();
     for id in gone {
         forget_kept(cx, id);

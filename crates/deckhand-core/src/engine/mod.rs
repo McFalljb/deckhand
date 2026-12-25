@@ -554,7 +554,17 @@ impl Core {
             // (one of them is enough. A request is asked as if it left by itself)
             let mut may = Err(not_wanted());
             for (wait, of) in self.life.waits_for_end(&what) {
-                may = may.or_else(|_| self.look(of, |cx| if cx.asked.is_some() { cx.still() } else if cx.life.wait(wait).step.still(cx) { Ok(()) } else { Err(not_wanted()) }));
+                may = may.or_else(|_| {
+                    self.look(of, |cx| {
+                        if cx.asked.is_some() {
+                            cx.still()
+                        } else if cx.life.wait(wait).step.still(cx) {
+                            Ok(())
+                        } else {
+                            Err(not_wanted())
+                        }
+                    })
+                });
             }
             may?;
         }

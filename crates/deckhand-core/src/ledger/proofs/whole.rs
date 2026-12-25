@@ -9,8 +9,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
-use crate::engine::testing::Ends;
-use deckhand_protocol::error::Refusal;
 
 const THREADS: usize = 6;
 
@@ -94,6 +92,8 @@ enum Breaks {
     Core(u64, Ends),
     /// The core is killed after so many changes of the disk.
     Disk(usize),
+    /// The same on this machine's disk.
+    Here(usize),
     /// After so many calls of the disk so many fail.
     Fails(usize, usize),
     /// Nothing can be stored or written once so many jobs have ended, until all is quiet.
@@ -117,7 +117,12 @@ impl Made {
             if before == after { now.clone() } else { before.clone() }
         }
         let (Self { before, after, .. }, now) = (self, now);
-        State { a: of(&now.a, &before.a, &after.a), line: of(&now.line, &before.line, &after.line), has_folder: of(&now.has_folder, &before.has_folder, &after.has_folder), is_moved: of(&now.is_moved, &before.is_moved, &after.is_moved) }
+        State {
+            a: of(&now.a, &before.a, &after.a),
+            line: of(&now.line, &before.line, &after.line),
+            has_folder: of(&now.has_folder, &before.has_folder, &after.has_folder),
+            is_moved: of(&now.is_moved, &before.is_moved, &after.is_moved),
+        }
     }
 }
 
@@ -129,7 +134,9 @@ struct Run {
 }
 impl Run {
     fn new() -> Self {
-        let mut desk = Desk::new();
+        Self::on(Desk::new())
+    }
+    fn on(mut desk: Desk) -> Self {
         let user = desk.window();
         for (path, text) in [("/w/a", "a"), ("/w/n", "one\ntwo\n"), ("/w/m/z", "z")] {
             puts(&desk, path, text);
@@ -159,21 +166,31 @@ impl Run {
         match breaks {
             Breaks::Core(after, _) => there.0.borrow_mut().lives = Some(after),
             Breaks::Disk(after) => files.dies(after),
+            Breaks::Here(after) => there.0.borrow().machine.as_ref().expect("its files are real").1.dies_in_all(after),
             Breaks::Fails(after, times) => files.fails(after, times),
             Breaks::Nothing | Breaks::Full(_) | Breaks::Cancelled(_) => {}
         }
-        let (cores, then) = (self.desk.cores(), match &target {
-            Some(made) => made.undone(&before),
-            None => does.on(&before).unwrap().1,
-        });
+        let (cores, then) = (
+            self.desk.cores(),
+            match &target {
+                Some(made) => made.undone(&before),
+                None => does.on(&before).unwrap().1,
+            },
+        );
         let request = match &target {
             Some(made) => self.desk.asks(&mut self.user, LedgerUndo { what: one(made.id) }),
-            None => self.desk.runs(&mut self.user, &does.on(&before).unwrap().0),
+            None => {
+                let (script, root) = (does.on(&before).unwrap().0, machine(&self.desk).unwrap_or_default());
+                self.desk.runs(&mut self.user, &script.replace("/w/", &format!("{}/w/", root.display())))
+            }
         };
         let mut came = true;
         if let Breaks::Full(jobs) | Breaks::Cancelled(jobs) = breaks {
             for _ in 0..jobs {
-                let Some(slot) = there.0.borrow().jobs.keys().next().copied() else { came = false; break };
+                let Some(slot) = there.0.borrow().jobs.keys().next().copied() else {
+                    came = false;
+                    break;
+                };
                 self.desk.works_in(slot, false);
                 self.desk.later(std::time::Duration::ZERO);
             }
@@ -194,11 +211,11 @@ impl Run {
         }
         let was_killed = self.desk.cores() > cores;
         came &= match breaks {
-            Breaks::Disk(_) => was_killed,
+            Breaks::Disk(_) | Breaks::Here(_) => was_killed,
             Breaks::Fails(..) => !files.is_well(),
             _ => true,
         };
-        files.is_well();
+        is_well(&self.desk);
         there.0.borrow_mut().trouble = None;
         // (a killed core's client comes back. What it was told before that it may have missed)
         let told = if was_killed {
@@ -233,7 +250,7 @@ impl Run {
             assert!(is(if is_told { &then } else { before }), "whoever asked was told something else: {}", context());
         }
         // Nothing is open, since nobody else did anything in the middle.
-        assert!(!changes(&self.desk).iter().any(|(_, row)| is_open(row)), "{}", context());
+        assert!(!changes(&self.desk).iter().any(|(_, row)| row.is_under_way()), "{}", context());
         if !ledger(&self.desk).unneeded.is_empty() {
             // (what couldn't be cleared is the next core's)
             assert!(matches!(breaks, Breaks::Fails(..) | Breaks::Full(_)), "{}", context());
@@ -260,7 +277,10 @@ impl Run {
 /// Whether each place that it changed is still like that.
 fn it_is_as_it_left_it(made: &Option<Made>, now: &State) -> bool {
     let Some(Made { before, after, .. }) = made else { return true };
-    (before.a == after.a || now.a == after.a) && (before.line == after.line || now.line == after.line) && (before.has_folder == after.has_folder || now.has_folder == after.has_folder) && (before.is_moved == after.is_moved || now.is_moved == after.is_moved)
+    (before.a == after.a || now.a == after.a)
+        && (before.line == after.line || now.line == after.line)
+        && (before.has_folder == after.has_folder || now.has_folder == after.has_folder)
+        && (before.is_moved == after.is_moved || now.is_moved == after.is_moved)
 }
 
 /// Every run of up to so many steps.
@@ -278,7 +298,7 @@ fn all_runs(steps: usize) -> Vec<Vec<Does>> {
     all
 }
 /// Does each on some threads. How many there were.
-fn each<T: Sync>(all: &[T], does: impl Fn(&T) -> usize + Sync) -> usize {
+pub(super) fn each<T: Sync>(all: &[T], does: impl Fn(&T) -> usize + Sync) -> usize {
     let (next, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|scope| {
         for _ in 0..THREADS {
@@ -343,4 +363,27 @@ fn breaks_everywhere(steps: usize) -> usize {
         }
         count
     })
+}
+
+/// The same on this machine's disk: the core is killed before each change of it that an act makes. (A file that takes another's place is
+/// one such change. What a kill in the middle of that does, `deckhand_files::save` shows.)
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "on a RAM disk: before a report")]
+fn a_killed_core_leaves_whole_changes_on_this_machines_disk() {
+    let all: Vec<_> = all_runs(2).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
+    let count = each(&all, |run| {
+        let (last, before) = run.split_last().unwrap();
+        let mut count = 0;
+        loop {
+            let folder = tempfile::tempdir().unwrap();
+            let mut it = Run::on(Desk::on_this_machine(&folder.path().canonicalize().unwrap()));
+            before.iter().for_each(|does| _ = it.step(*does, Breaks::Nothing));
+            if !it.step(*last, Breaks::Here(count)) {
+                return count;
+            }
+            count += 1;
+        }
+    });
+    println!("killed {count} times");
+    assert!(count > 200, "{count}");
 }

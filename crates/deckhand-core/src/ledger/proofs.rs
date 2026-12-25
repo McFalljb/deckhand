@@ -9,20 +9,38 @@ mod whole;
 
 pub use single::*;
 
-use std::collections::BTreeSet;
-
-use deckhand_protocol::{
-    command::library::{LedgerList, LedgerReply, LedgerRow, LedgerUndo, UndoChange, UndoReply, UndoSince, UndoWhat},
-    error::ErrorCode,
-    id::ChangeId,
-    message::{CoreMessage, Final, Finished, ResultMessage, Said},
-    text::Wall,
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
 };
 
-use super::{Ledger, Row, Stands};
-use crate::engine::{
-    io::Slot,
-    testing::{Desk, HOME, Heard, Someone},
+use deckhand_protocol::{
+    caller::AgentRole,
+    command::{
+        desk::{ConfirmAccept, RequestCancel},
+        library::{LedgerCheck, LedgerCheckReply, LedgerKind, LedgerList, LedgerRecord, LedgerReply, LedgerRow, LedgerState, LedgerUndo, UndoChange, UndoReply, UndoSince, UndoWhat},
+    },
+    error::{ErrorCode, Refusal},
+    id::{AgentId, ChangeId, ProjectId},
+    message::{CoreMessage, Final, Finished, ResultMessage, Said},
+    policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
+    text::{FileArg, Line, Wall},
+    view::{Asked, ViewName},
+};
+
+use super::{Change, Image, Ledger, Part, Row, is_open};
+use crate::{
+    engine::{
+        io::{
+            Slot,
+            files::{New, NewFile, NewFolder},
+        },
+        testing::{Desk, Ends, HOME, Heard, Someone, is_on},
+    },
+    model::place::{Place, Way},
+    probe,
 };
 
 /// Where the ledger keeps what it needs.
@@ -38,8 +56,7 @@ fn rests(desk: &mut Desk) {
                 desk.works_in(slot, false);
                 // (it is killed once, and the next core finds a disk that works)
                 if desk.cores() > cores {
-                    let files = desk.there.0.borrow().files.clone();
-                    files.is_well();
+                    is_well(desk);
                 }
             }
             _ => {
@@ -78,8 +95,8 @@ fn undoes(desk: &mut Desk, who: &mut Someone, what: UndoWhat) -> Result<UndoRepl
 fn one(change: ChangeId) -> UndoWhat {
     UndoWhat::Change(UndoChange { change })
 }
-fn since(at: i64) -> UndoWhat {
-    UndoWhat::Since(UndoSince { since: Wall::at(at) })
+fn since(since: Wall) -> UndoWhat {
+    UndoWhat::Since(UndoSince { since })
 }
 fn list(desk: &mut Desk, who: &mut Someone) -> LedgerReply {
     desk.asks(who, LedgerList { kind: None, limit: None, after: None });
@@ -97,24 +114,59 @@ fn changes(desk: &Desk) -> Vec<(ChangeId, Row)> {
 fn last(desk: &Desk) -> ChangeId {
     changes(desk).pop().expect("there is one").0
 }
+/// The folder for the files, if they are this machine's.
+fn machine(desk: &Desk) -> Option<PathBuf> {
+    desk.there.0.borrow().machine.as_ref().map(|(root, _)| root.clone())
+}
+/// Nothing goes wrong any more. Whether all went well.
+fn is_well(desk: &Desk) -> bool {
+    let world = desk.there.0.borrow();
+    world.machine.iter().for_each(|(_, steps)| steps.forget());
+    world.files.is_well()
+}
 fn puts(desk: &Desk, path: &str, text: &str) {
-    desk.there.0.borrow().files.put(path, text);
+    let Some(root) = machine(desk) else { return desk.there.0.borrow().files.put(path, text) };
+    let at = root.join(&path[1..]);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(at, text).unwrap();
 }
 /// The text of a file, or `-`.
 fn text(desk: &Desk, path: &str) -> String {
     desk.there.0.borrow().files.get(path).map_or("-".into(), |text| String::from_utf8(text).unwrap())
 }
 fn tree(desk: &Desk) -> Vec<String> {
-    desk.there.0.borrow().files.tree("/w")
+    lines(desk, "/w")
+}
+/// As `Disk::tree` has it.
+fn lines(desk: &Desk, path: &str) -> Vec<String> {
+    fn all_in(root: &Path, folder: &Path, into: &mut Vec<String>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let (at, is) = entry.map(|entry| (entry.path(), entry.metadata().unwrap())).unwrap();
+            // (what others may is the mask's of whoever runs this)
+            let (way, owner) = (at.strip_prefix(root).unwrap().display(), is.permissions().mode() & 0o700);
+            let mode = owner | (owner >> 3 | owner >> 6) & 0o055;
+            if is.is_dir() {
+                into.push(format!("{way}/ {mode:o}"));
+                all_in(root, &at, into);
+            } else {
+                into.push(format!("{way} {mode:o}: {}", fs::read_to_string(&at).unwrap()));
+            }
+        }
+    }
+    let Some(root) = machine(desk).map(|root| root.join(&path[1..])) else { return desk.there.0.borrow().files.tree(path) };
+    let mut all = vec![];
+    all_in(&root, &root, &mut all);
+    all.sort();
+    all
 }
 /// The folders that the ledger has on the disk.
 fn kept(desk: &Desk) -> BTreeSet<String> {
-    let files = &desk.there.0.borrow().files;
     let folder = format!("{HOME}/{KEEPING}");
-    if files.real(&folder).is_none() {
+    let is_there = machine(desk).map_or_else(|| desk.there.0.borrow().files.real(&folder).is_some(), |root| root.join(&folder[1..]).exists());
+    if !is_there {
         return BTreeSet::new();
     }
-    let all = files.tree(&folder);
+    let all = lines(desk, &folder);
     let folders: BTreeSet<_> = all.iter().filter_map(|line| line.split_once("/ ")).map(|(way, _)| way).filter(|way| !way.contains('/')).map(String::from).collect();
     // (a core that is killed in the very moment in which it makes one leaves an empty one without a name)
     let is_nothing = |way: &String| way.starts_with(".tmp-") && !all.iter().any(|line| line.starts_with(&format!("{way}/")) && !line.starts_with(&format!("{way}/ ")));
@@ -127,7 +179,3 @@ fn is_at_rest(desk: &Desk) {
     let needed: BTreeSet<_> = ledger.changes.iter().filter_map(|(_, row)| row.kept.clone()).collect();
     assert_eq!(kept(desk), needed);
 }
-fn is_open(row: &Row) -> bool {
-    matches!(row.stands, Stands::UnderWay { .. })
-}
-const _: fn() -> Heard = || Heard::Done;

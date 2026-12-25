@@ -16,6 +16,7 @@ use super::{
     Ledger, News, Piece, Row, Stands,
     change::{again, begin, forget_kept},
     image::Image,
+    list::subject,
     work::{Moves, Text, To, Todo, kept_at},
 };
 use crate::{
@@ -24,31 +25,34 @@ use crate::{
     views::See,
 };
 
-/// The changes that nothing later covers, so that what they left is what should be there now. An undo takes away what it undid, and
-/// whatever that had covered shows again.
-pub(super) fn in_effect(model: &Model) -> BTreeSet<ChangeId> {
+/// Which part of which change.
+pub(super) type Part = (ChangeId, u32);
+/// The parts that nothing later covers, so that what they left is what should be there now. An undo takes away what it undid, and whatever
+/// that had covered shows again.
+pub(super) fn in_effect(model: &Model) -> BTreeSet<Part> {
     let changes = &model.ledger.changes;
     let (mut top, mut covered) = (BTreeSet::new(), BTreeMap::<_, Vec<_>>::new());
     for (id, row) in changes.iter().filter(|(_, row)| !row.is_under_way()) {
-        let is_covered = |other: &ChangeId| changes.get(other).is_some_and(|other| row.parts.iter().any(|part| other.parts.iter().any(|its| part.covers(its))));
+        let is_covered = |(id, n): &Part| changes.get(id).is_some_and(|other| row.parts.iter().any(|part| part.covers(&other.parts[*n as usize])));
         let under: Vec<_> = top.extract_if(.., |other| is_covered(other)).collect();
         if let Some(of) = &row.undoes {
             top.extend(covered.remove(of).unwrap_or_default());
         }
         covered.insert(*id, under);
-        top.insert(*id);
+        top.extend((0..row.parts.len() as u32).map(|n| (*id, n)));
     }
-    top.retain(|id| matches!(changes.get(id), Some(Row { stands: Stands::Done, .. })));
+    top.retain(|(id, _)| matches!(changes.get(id), Some(Row { stands: Stands::Done, .. })));
     top
 }
 /// Why this change can't be undone. What is on the disk only a worker can tell.
-pub(super) fn why_not(model: &Model, id: ChangeId, in_effect: &BTreeSet<ChangeId>) -> Option<Refusal> {
+pub(super) fn why_not(model: &Model, id: ChangeId, in_effect: &BTreeSet<Part>) -> Option<Refusal> {
     let Some(row) = model.ledger.changes.get(&id) else { return Some(unknown(id)) };
+    let is_covered = || (0..row.parts.len() as u32).any(|n| !in_effect.contains(&(id, n)));
     let is_choice = matches!(row.parts[..], [Piece::Choice { .. }]);
     let (code, why) = match &row.stands {
         Stands::UnderWay { .. } => return None,
         Stands::Undone { .. } => (ErrorCode::AlreadyDone, "It is undone already."),
-        Stands::Done if !in_effect.contains(&id) => (ErrorCode::Stale, "The same was changed again since. Undo that first."),
+        Stands::Done if is_covered() => (ErrorCode::Stale, "The same was changed again since. Undo that first."),
         Stands::Done if row.kept.is_none() && !is_choice => (ErrorCode::Gone, "What was there before isn't kept."),
         Stands::Done => return None,
     };
@@ -129,9 +133,24 @@ impl Handle for LedgerUndo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let wide = match &self.what {
             UndoWhat::Since(_) => true,
-            UndoWhat::Change(UndoChange { change }) => is_only_here(cx.model.ledger.changes.get(change).ok_or_else(|| unknown(*change))?),
+            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change) {
+                Some(row) => is_only_here(row),
+                // (it has gone back, or it was the oldest: nothing more is done with it but to say so)
+                None if cx.has_begun() => false,
+                None => return Err(unknown(*change)),
+            },
         };
         Ok(Target::new(Reach::AllLocal, Is::Extent { wide }))
+    }
+    /// (Without a folder: the question is shown in a browser, too.)
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        match &self.what {
+            UndoWhat::Since(UndoSince { since: at }) => format!("Undo the last changes, {} in all.", since(cx.model, *at).len()),
+            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change) {
+                Some(row) => format!("Undo a change: {} was {}.", subject(row, |at| at.name().into()), row.action),
+                None => "Undo a change that isn't there any more.".into(),
+            },
+        }
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<UndoReply> {
         match self.what {

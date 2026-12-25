@@ -5,7 +5,6 @@ use std::time::Duration;
 use deckhand_protocol::{
     command::library::{ChangeReply, ChangedOutside, LedgerCheck, LedgerCheckReply, LedgerKind, LedgerRecord},
     error::{ErrorCode, Refusal},
-    id::ChangeId,
     text::{Line, Sha256},
 };
 
@@ -13,7 +12,8 @@ use super::{
     Image, Ledger, News, Piece, Row, Stands,
     change::{is_open, settle},
     image::{hash, look, read},
-    is_within, undo,
+    is_within,
+    undo::{self, Part},
 };
 use crate::{
     engine::{
@@ -72,9 +72,6 @@ fn compare(files: &mut dyn Files, at: &Place, is: Is) -> Differs {
     Ok((stands != has).then(|| text.map_or(Image::Nothing, |text| Image::of_text(&text))))
 }
 
-/// Which part of which change says what is to be there. If that changes meanwhile, whatever a worker saw says nothing of it.
-type Part = (ChangeId, u32);
-
 impl Handle for LedgerCheck {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerCheckReply> {
         let only = self.path.as_ref().map(|path| cx.place(path, None)).transpose()?;
@@ -85,6 +82,7 @@ impl Handle for LedgerCheck {
 struct Checks {
     kind: Option<LedgerKind>,
     only: Option<Place>,
+    /// Which say what is to be there. If that changes meanwhile, whatever a worker saw says nothing of it.
     parts: Vec<Part>,
     /// `Ledger::worked` when it began.
     worked: u64,
@@ -108,16 +106,15 @@ impl Checks {
         let changes = &cx.model.ledger.changes;
         let is_asked = |row: &Row, at: &Place| self.kind.is_none_or(|kind| kind == row.kind) && self.only.as_ref().is_none_or(|only| is_within(only, at) || is_within(at, only));
         let mut all: Vec<(Part, (Place, Is))> = vec![];
-        for id in undo::in_effect(cx.model).into_iter().rev() {
+        for (id, part) in undo::in_effect(cx.model).into_iter().rev() {
             let row = changes.get(&id).expect("it is in effect");
-            for part in 0..row.parts.len() as u32 {
-                let Some((at, is)) = expected(row, part) else { continue };
-                // (an undo and what shows under it again say the same)
-                if is_asked(row, &at) && !is_open(cx.model, &at) && !all.iter().any(|(_, other)| *other == (at.clone(), is)) {
-                    all.push(((id, part), (at, is)));
-                }
+            let Some((at, is)) = expected(row, part) else { continue };
+            // (an undo and what shows under it again say the same)
+            if is_asked(row, &at) && !is_open(cx.model, &at) && !all.iter().any(|(_, other)| *other == (at.clone(), is)) {
+                all.push(((id, part), (at, is)));
             }
         }
+        all.sort_by_key(|(part, _)| *part);
         all
     }
     fn goes_on(mut self, cx: &mut Cx<'_>) -> Outcome<LedgerCheckReply> {
@@ -139,7 +136,7 @@ impl Step for Checks {
         let (mut checked, mut changed_outside) = (0u32, vec![]);
         for ((id, part), differs) in self.parts.into_iter().zip(came) {
             // (what can't be read isn't gone)
-            let (true, Ok(now)) = (in_effect.contains(&id), differs) else { continue };
+            let (true, Ok(now)) = (in_effect.contains(&(id, part)), differs) else { continue };
             checked += 1;
             let row = cx.model.ledger.changes.get(&id).expect("it is in effect");
             let mut outside: Vec<_> = row.outside.iter().filter(|(n, _)| *n != part).copied().collect();
@@ -195,21 +192,26 @@ impl Step for Records {
         if is_open(cx.model, &at) {
             return Err(Refusal::new(ErrorCode::Busy, format!("Another change of {} isn't over yet.", at.name())));
         }
-        let last = undo::in_effect(cx.model).into_iter().rev().find_map(|id| {
-            let row = cx.model.ledger.changes.get(&id)?;
-            row.parts.iter().find_map(|part| if let Piece::Whole { at: its, is, .. } = part { (*its == at).then_some((id, *is, row.parts.len())) } else { None })
+        // (nobody asks what it was before any more)
+        let is_its = |row: &Row, n: u32| row.parts[n as usize].places().any(|its| *its == at);
+        let asks: Vec<_> = cx.model.ledger.changes.iter().filter(|(_, row)| row.outside.iter().any(|(n, _)| is_its(row, *n))).map(|(id, _)| *id).collect();
+        for id in asks {
+            let row = cx.model.ledger.changes.change(&id).expect("just looked");
+            let outside = std::mem::take(&mut row.outside);
+            row.outside = outside.into_iter().filter(|(n, _)| !is_its(row, *n)).collect();
+        }
+        let last = undo::in_effect(cx.model).into_iter().rev().find_map(|(id, n)| match &cx.model.ledger.changes.get(&id)?.parts[n as usize] {
+            Piece::Whole { at: its, is, .. } if *its == at => Some((id, *is)),
+            _ => None,
         });
-        if let Some((change, was, parts)) = last
+        if let Some((change, was)) = last
             && was == is
             && !closed
         {
             // (it is as the last change left it, so there is nothing to write down)
-            if parts == 1 && cx.model.ledger.changes.get(&change).is_some_and(|row| !row.outside.is_empty()) {
-                cx.model.ledger.changes.change(&change).expect("just looked").outside = vec![];
-            }
             return Ok(ChangeReply { change }.into());
         }
-        let was = last.map_or(Image::Nothing, |(_, was, _)| was);
+        let was = last.map_or(Image::Nothing, |(_, was)| was);
         if was == is && is == Image::Nothing && !closed {
             return Err(Refusal::new(ErrorCode::NotFound, format!("There is nothing at {}.", at.name())));
         }

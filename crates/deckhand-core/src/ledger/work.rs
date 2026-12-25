@@ -124,7 +124,10 @@ pub(super) struct Left {
 pub(super) enum Did {
     All,
     /// It broke off, and went back but for what is left.
-    Broke { why: Refusal, left: Vec<Left> },
+    Broke {
+        why: Refusal,
+        left: Vec<Left>,
+    },
 }
 
 // ---- the jobs
@@ -251,11 +254,19 @@ fn prepare(files: &mut dyn Files, order: &Order) -> Result<Ready, NotReady> {
     }
     // (its own folder first: so whatever is left of this if the core is killed is in there, and goes with it)
     let folder = real(files, &order.folder)?;
-    folders_above(files, &folder).1.map_err(|not| refused(&folder, &not))?;
-    let mut make = |at: &Place, keeps| files.make(at, &New::Folder(NewFolder { mode: 0o700, files: keeps }));
     let texts = folder.inside(TEXTS).expect("a short name");
-    let made = make(&folder, vec![]).and_then(|_| if keeps.is_empty() { Ok(()) } else { make(&texts, keeps).map(drop) });
-    made.map_err(|not| refused(&folder, &not))?;
+    let mut made = || {
+        let (mut new, done) = folders_above(files, &folder);
+        done?;
+        new.push(files.make(&folder, &New::Folder(NewFolder { mode: 0o700, files: vec![] }))?);
+        // (the drive has a folder only once it has its name, too)
+        new.into_iter().try_for_each(|new| files.keep(&Listed::only(new)))?;
+        if !keeps.is_empty() {
+            files.make(&texts, &New::Folder(NewFolder { mode: 0o700, files: std::mem::take(&mut keeps) }))?;
+        }
+        Ok(())
+    };
+    made().map_err(|not| refused(&folder, &not))?;
     Ok(ready)
 }
 impl Text {
@@ -412,15 +423,14 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece) -> Result<(), No
             if now.image != *is && now.image != Image::Nothing {
                 return theirs(at);
             }
-            let kept = real(files, kept)?;
-            if *was != Image::Nothing && look(files, &kept, Last::Itself)?.image != *was {
+            // (whatever was in that place goes back there, also if somebody changed it in the very last moment)
+            if *was != Image::Nothing && files.at(kept, Last::Itself)?.is.is_none() {
                 return Err(NotBack { why: not_kept(at), theirs: true });
             }
             if let Some(ours) = now.is {
-                let aside = kept.folder().and_then(|folder| folder.inside(&format!("{}-new", kept.name()))).expect("a short name");
-                put_off(files, &Item { at: now.at, is: ours }, from.as_ref(), &aside).map_err(|not| refused(at, &not))?;
+                put_off(files, &Item { at: now.at, is: ours }, *is, from.as_ref())?;
             }
-            if *was == Image::Nothing { Ok(()) } else { Ok(bring(files, &kept, at)?) }
+            if *was == Image::Nothing { Ok(()) } else { Ok(bring(files, kept, at)?) }
         }
         Piece::Line { at, was, is, stood, .. } => {
             let text = text_at(files, at)?;
@@ -451,7 +461,11 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece) -> Result<(), No
 /// To a place where nothing is. If somebody moved its folder in the last moment, it says where it is now.
 fn moved(files: &mut dyn Files, item: &Item, to: &Place) -> Result<Item, NotDone> {
     let not = match files.move_to(item, to) {
-        Ok(now) => return Ok(now),
+        Ok(now) => {
+            // (the change is done soon, and that is on the drive)
+            let _ = files.keep(&Listed::only(now.clone()));
+            return Ok(now);
+        }
         Err(not) => not,
     };
     match not.left.as_ref().map(|at| files.at(at, Last::Itself)) {
@@ -466,22 +480,27 @@ fn listed(files: &mut dyn Files, item: &Item) -> Result<Listed, Hitch> {
     let list = files.list(&item.at, &Reach { entries: FOLDER_ENTRIES_MAX, depth: FOLDER_DEPTH_MAX, enters: &|_| true }).map_err(|_| Hitch::NoAccess)?;
     if list.item.is.id == item.is.id { Ok(list) } else { Err(Hitch::Changed) }
 }
-/// All of it, or nothing.
-fn copied(files: &mut dyn Files, item: &Item, to: &Place) -> Result<(), NotDone> {
+/// All of it, or nothing. What was copied: whoever lets go of that can, for the drive has the copy.
+fn copied(files: &mut dyn Files, item: &Item, to: &Place) -> Result<Listed, NotDone> {
     let list = listed(files, item)?;
     let Copied { is, missing, stopped, .. } = files.copy(&list, to)?;
-    let Some(why) = stopped.or(missing.first().map(|(_, why)| *why)) else { return Ok(()) };
-    if let Ok(half) = listed(files, &is) {
-        let _ = files.remove(&half);
+    let copy = listed(files, &is)?;
+    let done = stopped.or(missing.first().map(|(_, why)| *why)).map_or(Ok(()), |why| Err(why.into()));
+    match done.and_then(|()| files.keep(&copy)) {
+        Ok(()) => Ok(list),
+        Err(not) => {
+            let _ = files.remove(&copy);
+            Err(not)
+        }
     }
-    Err(why.into())
 }
-/// Into the ledger's keeping. From another disk only a copy gets there. What was copied goes into the Trash, and an undo doesn't need it.
+/// Into the ledger's keeping. From another disk only a copy gets there, and then exactly what was copied goes. (The Trash of a Linux desktop
+/// takes nothing from there.)
 fn away(files: &mut dyn Files, item: &Item, kept: &Place) -> Result<(), NotDone> {
     match moved(files, item, kept) {
         Err(NotDone { why: Hitch::OtherDisk, left: None }) if !item.is.is_mount => {
-            copied(files, item, kept)?;
-            files.trash(item).map(drop)
+            let list = copied(files, item, kept)?;
+            files.remove(&list)
         }
         done => done.map(drop),
     }
@@ -491,21 +510,27 @@ fn bring(files: &mut dyn Files, kept: &Place, to: &Place) -> Result<(), Refusal>
     let Found { real, is: Some(is) } = files.at(kept, Last::Itself)? else { return Err(not_kept(to)) };
     let item = Item { at: real, is };
     let done = folders_above(files, to).1.and_then(|()| match moved(files, &item, to) {
-        Err(NotDone { why: Hitch::OtherDisk, left: None }) => copied(files, &item, to),
+        Err(NotDone { why: Hitch::OtherDisk, left: None }) => copied(files, &item, to).map(drop),
         done => done.map(drop),
     });
     done.map_err(|not| refused(to, &not))
 }
-/// What the change itself has put somewhere, to where it came `from`, or aside.
-fn put_off(files: &mut dyn Files, ours: &Item, from: Option<&Place>, aside: &Place) -> Result<(), NotDone> {
-    for to in from.into_iter().chain([aside]) {
-        let Ok(to) = real(files, to) else { continue };
-        match moved(files, ours, &to) {
+/// What the change itself has put somewhere goes back to where it came `from`. Something new goes for good, and so does a copy.
+fn put_off(files: &mut dyn Files, ours: &Item, is: Image, from: Option<&Place>) -> Result<(), NotBack> {
+    let not = |not: NotDone| NotBack::from(refused(&ours.at, &not));
+    if let Some(from) = from {
+        let from = real(files, from)?;
+        match moved(files, ours, &from) {
             Err(NotDone { why: Hitch::Taken | Hitch::OtherDisk | Hitch::NoFolder, left: None }) => {}
-            done => return done.map(drop),
+            done => return done.map(drop).map_err(not),
         }
     }
-    files.trash(ours).map(drop)
+    // (the list first: what somebody changes before the look shows there, and what they change after it when it is removed)
+    let list = listed(files, ours).map_err(|why| not(why.into()))?;
+    if look(files, &ours.at, Last::Itself)?.image != is {
+        return Err(NotBack { why: changed(&ours.at), theirs: true });
+    }
+    files.remove(&list).map_err(not)
 }
 /// Folders that were made for something that is gone again, from the innermost on. One with anything in it stays.
 fn tidy(files: &mut dyn Files, folders: &[Place]) {

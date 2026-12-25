@@ -11,7 +11,7 @@ use super::{Piece, Row, Stands, change::is_at_work, undo};
 use crate::{
     engine::{Cx, Handle, Outcome},
     limits::CHANGES_LISTED_MAX,
-    model::place::Words,
+    model::place::{Place, Words},
     views::See,
 };
 
@@ -48,7 +48,7 @@ fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerR
         kind: row.kind,
         action: row.action.clone(),
         state,
-        path: path(see, row),
+        path: subject(row, |at| see.named(at)),
         by: row.by.clone(),
         at: row.at,
         undoable,
@@ -66,12 +66,14 @@ fn open(row: &Row) -> Option<Words> {
     let Stands::UnderWay { left } = &row.stands else { return None };
     let first = left.first()?;
     let more = if left.len() > 1 { format!(" So are {} more.", left.len() - 1) } else { String::new() };
-    let then = if left.iter().all(|it| it.theirs) { "Undo it once it is as this change left it, or record what is there as right." } else { "Deckhand tries again by itself, and undoing it tries at once." };
+    let then =
+        if left.iter().all(|it| it.theirs) { "Undo it once it is as this change left it, or record what is there as right." } else { "Deckhand tries again by itself, and undoing it tries at once." };
     Some(Words::new(&format!("It broke off, and one part isn't back: {}{more} {then}", first.why.told())))
 }
-fn path(see: &See<'_>, row: &Row) -> Line {
+/// What was changed, in a few words.
+pub(super) fn subject(row: &Row, named: impl Fn(&Place) -> String) -> Line {
     let one = match &row.parts[0] {
-        Piece::Whole { at, .. } | Piece::Line { at, .. } | Piece::Moved { to: at, .. } => see.named(at),
+        Piece::Whole { at, .. } | Piece::Line { at, .. } | Piece::Moved { to: at, .. } => named(at),
         Piece::Choice { what, .. } => what.as_str().into(),
     };
     let more = row.parts.len() - 1;

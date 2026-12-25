@@ -267,7 +267,8 @@ fn a_command_has_as_much_time_as_its_run() {
     assert_eq!(core.asked("plugin.report").len(), 1, "the core took too long, and not the script");
 }
 
-/// Its time runs out while a command is on its way, for it does nothing else. That is its own doing all the same.
+/// Its time runs out while a command is on its way, for it does nothing else. That is its own doing all the same. (But for the rare
+/// run whose time is over just before a command is sent: so there are more runs here than have to count)
 #[test]
 fn a_loop_over_commands_is_the_scripts_fault() {
     let mut core = Core::new(&[]);
@@ -275,8 +276,8 @@ fn a_loop_over_commands_is_the_scripts_fault() {
     let source = "deck.action('a', async () => { for (;;) await deck.store.get() })";
     let _host = Host::start(&core, &[worker(source, within(200, actions(&["a"])))]);
     core.lets_in();
+    (0..10).for_each(|_| core.action("a"));
     for _ in 0..3 {
-        core.action("a");
         assert!(failed(&core.report(), "handler").starts_with("execution deadline exceeded"));
     }
 }

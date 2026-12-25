@@ -26,12 +26,10 @@ pub fn version() -> Option<Line> {
 /// **A command without an answer isn't the script's doing.** The link was lost, or the core took too long. The script hears of it as
 /// an error, and may let that end its run. So whoever judges a run looks here first ([`Asked::unanswered`]). A refusal is an answer.
 ///
-/// The core took too long only if it had some time: a command that is sent in the last half of a run's time, and runs out of that,
-/// is the script's doing. Otherwise a loop without an end would be nobody's fault, as long as it goes over commands.
+/// A loop without an end that goes over commands is the script's doing all the same: a core that isn't slow still answers the last of
+/// them after the run's time, for the client takes that one back and waits for its end.
 #[derive(Default)]
 pub struct Asked {
-    /// What the core has at least, before it took too long.
-    fair: Duration,
     unanswered: Option<(Fate, StayedAway)>,
 }
 /// An answer that stayed away, and what is known of its command.
@@ -42,11 +40,6 @@ pub struct StayedAway {
 }
 
 impl Asked {
-    /// For runs that have so much time each, and are judged.
-    pub fn in_runs_of(time: Duration) -> Self {
-        Self { fair: time / 2, unanswered: None }
-    }
-
     /// Sends it, and waits for its end. Gives its reply's JSON. What the user is asked about first has none yet, and nobody waits
     /// for it here: the question stays with them, and what they agree to is done.
     pub fn ask(&mut self, core: Result<&mut Client, Why>, command: Command, until: Instant) -> Result<String, NoReply> {
@@ -55,7 +48,6 @@ impl Asked {
             Command::PluginPrompt(it) => Instant::now() + it.timeout_ms.map_or(PROMPT, |ms| Duration::from_millis(ms.into()).min(PROMPT_MAX)) + PROMPT_MORE,
             _ => until,
         };
-        let had = until.saturating_duration_since(Instant::now());
         let (fate, no_reply) = match core.map_err(|why| Unanswered { fate: Fate::NotRun, why }).and_then(|core| core.call_any(command, until)) {
             Ok(Answer::Refused(refusal)) => return Err(refusal.into()),
             Ok(Answer::Asks(question)) => return Err(NoReply { code: "needs_confirmation", message: format!("The user is asked first: {}", question.summary) }),
@@ -63,7 +55,6 @@ impl Asked {
                 Some(reply) => return Ok(reply.text().into()),
                 None => (Fate::Done, NoReply { code: ErrorCode::Interrupted.as_str(), message: "It was done, but its text is lost. Ask for it again.".into() }),
             },
-            Err(unanswered) if unanswered.why == Why::Late && had < self.fair => return Err(unanswered.into()),
             Err(unanswered) => (unanswered.fate, unanswered.into()),
         };
         // (of several, one that may have done something is worth more to know)

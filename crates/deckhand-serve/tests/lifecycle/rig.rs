@@ -91,6 +91,12 @@ impl Rig {
         package(&folder, mark, &core, &holder)
     }
 
+    /// The same with a session holder that is played, too: `holder` in the orders says how.
+    pub fn package_with_no_holder(&self) -> PathBuf {
+        let core = self.slim(&std::env::current_exe().unwrap(), "slim core");
+        package(&self.root.path().join("package played"), "played", &core, &core)
+    }
+
     /// A program without what only a debugger reads: each launch reads all of it.
     fn slim(&self, program: &Path, name: &str) -> PathBuf {
         let slim = self.root.path().join(name);

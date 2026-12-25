@@ -36,6 +36,10 @@ use system::{Manager, System};
 pub const LIMIT: Duration = Duration::from_secs(15);
 /// How long `systemd-run` may take to become the program that it is to start.
 const SCOPE_WAIT: Duration = Duration::from_secs(3);
+/// A launch waits so long for a holder that it has started. The core can do without: it goes on looking, and says so.
+const HOLDER_WAIT: Duration = Duration::from_secs(6);
+// (what is left is more than a core waits for its holder before it serves)
+const _: () = assert!(HOLDER_WAIT.as_secs() + crate::holder::FIRST.as_secs() < LIMIT.as_secs());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
@@ -92,7 +96,7 @@ pub struct Reached {
 /// For a core: the holder of this folder, if there is one. An error: one is there, or may be, and can't be used now.
 pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Reached>, String> {
     let mut strangers = vec![];
-    let found = answers::listens(&proof()?, run, &mut strangers);
+    let found = answers::holder(&proof()?, run, &mut strangers);
     strangers.into_iter().for_each(say);
     Ok(found?.map(|Found { pid, born, socket, .. }| Reached { link: socket, pid, born }))
 }
@@ -126,25 +130,33 @@ impl Launch<'_> {
         }
         // The core first: it says goodbye to its holder
         let core = self.of_this_login(Part::Core)?;
-        let holder = self.of_this_login(Part::Holder)?;
-        if let (Some(_), Some(core)) = (&holder, &core) {
+        if let Err(why) = self.has_a_holder() {
+            (self.say)(format!("{why}. The core goes on without it, and looks for it again"));
+        }
+        if let Some(core) = core {
             (self.say)(format!("the core runs already (process {})", core.pid));
             return Ok(());
         }
-        if holder.is_none() {
-            self.start(Part::Holder)?;
-        }
-        if core.is_none() {
-            self.start(Part::Core)?;
+        self.start(Part::Core).map(drop)
+    }
+
+    /// An error doesn't keep a core from being started: that one can serve without a holder.
+    fn has_a_holder(&mut self) -> Result<(), String> {
+        if self.of_this_login(Part::Holder)?.is_none() {
+            let until = self.until;
+            self.until = until.min(Instant::now() + HOLDER_WAIT);
+            let started = self.start(Part::Holder);
+            self.until = until;
+            started?;
         }
         Ok(())
     }
 
-    /// The one that answers. `strangers`: whoever else listens there.
+    /// The one that listens. `strangers`: whoever else listens there.
     fn look(&self, part: Part, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
         match part {
             Part::Core => answers::core(&self.proof, &self.place),
-            Part::Holder => answers::holder(&self.proof, self.run, self.until, strangers),
+            Part::Holder => answers::holder(&self.proof, self.run, strangers),
         }
     }
 
@@ -185,6 +197,9 @@ impl Launch<'_> {
                     (Now::Runs(pid), Some(found)) => there_is_one = found.pid.as_raw_nonzero().get() != pid,
                     (Now::Ended { .. }, Some(_)) => there_is_one = true,
                     (Now::Ended { code, .. }, None) if code == Some(lock::THERE_IS_ONE.into()) => there_is_one = true,
+                    // To systemd the core before this one still ran when it was asked to start it: then it did nothing, and says so
+                    // to nobody
+                    (Now::Ended { code: Some(0), .. }, None) if matches!(started, Started::Unit) && !is_over => there_is_one = true,
                     (Now::Ended { how, .. }, None) => return Err(format!("{name} was started ({}), but it ended at once ({how}). {}", self.by(&started), self.said(&started, &log, begins))),
                     _ => {}
                 }

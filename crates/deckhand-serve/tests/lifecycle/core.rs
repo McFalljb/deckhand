@@ -44,6 +44,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_core_that_stood_still_finds_its_holder_again", a_core_that_stood_still_finds_its_holder_again),
     ("with_nothing_to_be_kept_no_program_outlives_its_core", with_nothing_to_be_kept_no_program_outlives_its_core),
     ("a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing", a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing),
+    ("a_core_that_is_told_to_end_before_it_began_leaves_as_any_other", a_core_that_is_told_to_end_before_it_began_leaves_as_any_other),
+    ("in_any_order_the_core_that_was_launched_last_is_the_one", in_any_order_the_core_that_was_launched_last_is_the_one),
+    ("whatever_the_holder_does_a_core_serves_in_time", whatever_the_holder_does_a_core_serves_in_time),
+    #[cfg(target_os = "linux")]
+    ("nothing_of_a_core_outlives_its_lock", nothing_of_a_core_outlives_its_lock),
     ("a_core_that_isnt_awaited_gives_way", a_core_that_isnt_awaited_gives_way),
     ("programs_may_open_as_many_files_as_before", programs_may_open_as_many_files_as_before),
     #[cfg(target_os = "linux")]
@@ -55,6 +60,9 @@ pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[("killed_at_any_step_beside_a
 /// How many holders a test takes that does the same again and again. Fewer on macOS: there each commit that has to survive a power
 /// cut flushes the whole drive, for every program, and nothing in these tests is another there.
 const HOLDERS: u64 = if cfg!(target_os = "macos") { 2 } else { 10 };
+
+/// So many orders each of them goes through: thirty on Linux. With ten each it takes a minute and a half.
+const HISTORIES: u64 = 3;
 
 // ---- the core
 
@@ -215,6 +223,11 @@ impl<'a> Played<'a> {
         let launch = Launch { argv, env: vec!["PATH=/usr/bin:/bin".into()], cwd: "/".into(), label: String::new(), role: Role::Stdio, confinement: Confinement };
         self.says(&ToHolder::Spawn { key: key(child), launch });
         self.until(|said| matches!(said, ToCore::Child { key: its, record, .. } if its == key(child) && record.process != Process::Starting).then_some(()));
+    }
+    /// As the user has set it, for this core and those after it.
+    fn keeps(&mut self, sessions: bool) {
+        self.stores(&[("settings", json!("keep_sessions"), Some(json!({ "name": "keep_sessions", "value": sessions })))]);
+        self.says(&ToHolder::Keep { sessions });
     }
     fn begins(&mut self, child: u64, script: &str) {
         self.writes_down(child);
@@ -595,6 +608,269 @@ fn all_children(rig: &Rig, wanted: &[u64]) {
     rig.wait_until("those that are to be kept run, and no other", || running(rig).iter().eq(wanted));
 }
 
+// ---- the end of a core, and the next one
+
+/// What a core says when nobody heard its goodbye.
+const NOT_HEARD: &str = "the session holder didn't answer the goodbye";
+
+/// Stands between a core and its holder. (Only on Linux: on macOS it would be a stranger, who isn't signed as a holder is.)
+#[cfg(target_os = "linux")]
+struct Between {
+    path: PathBuf,
+    holds_back: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    links: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+}
+#[cfg(target_os = "linux")]
+impl Between {
+    /// Whoever looks for the holder finds this one first.
+    fn new(rig: &Rig) -> Self {
+        use std::{
+            io::{Read, Write},
+            net::Shutdown,
+            os::unix::net::{UnixListener, UnixStream},
+            sync::atomic::Ordering::SeqCst,
+            thread,
+        };
+        let [real] = &places::holder_sockets(&rig.run).unwrap()[..] else { panic!("one holder") };
+        let (real, path) = (real.clone(), places::run_v2(&rig.run).join("holder-00000000.sock"));
+        let its = Self { path: path.clone(), holds_back: Default::default(), links: Default::default() };
+        let (listener, holds_back, links) = (UnixListener::bind(&path).unwrap(), its.holds_back.clone(), its.links.clone());
+        thread::spawn(move || {
+            for core in listener.incoming().map_while(Result::ok) {
+                let holder = UnixStream::connect(&real).unwrap();
+                links.lock().unwrap().extend([core.try_clone().unwrap(), holder.try_clone().unwrap()]);
+                let ways = [(core.try_clone().unwrap(), holder.try_clone().unwrap(), false), (holder, core, true)];
+                for (mut from, mut to, is_the_holders) in ways {
+                    let holds_back = holds_back.clone();
+                    thread::spawn(move || {
+                        let mut bytes = [0; 4096];
+                        while let Ok(count @ 1..) = from.read(&mut bytes) {
+                            while is_the_holders && holds_back.load(SeqCst) {
+                                thread::sleep(Duration::from_millis(2));
+                            }
+                            if to.write_all(&bytes[..count]).is_err() {
+                                break;
+                            }
+                        }
+                        let _ = to.shutdown(Shutdown::Both);
+                    });
+                }
+            }
+        });
+        its
+    }
+    /// Nothing that the holder says from now on arrives, and nobody finds this one any more.
+    fn holds_back(&self) {
+        fs::remove_file(&self.path).unwrap();
+        self.holds_back.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn cuts(&self) {
+        self.links.lock().unwrap().iter().for_each(|link| drop(link.shutdown(std::net::Shutdown::Both)));
+    }
+}
+
+/// A core whose goodbye isn't answered, and that loses its link then. While it has its lock it may look for its holder again, for
+/// the goodbye alone. Whoever comes next has the lock, and from then on nothing is heard of the older one: it doesn't take the
+/// holder away from the next one, nor say of its programs that they aren't to be kept, nor put the holder's mark back.
+#[cfg(target_os = "linux")]
+fn nothing_of_a_core_outlives_its_lock() {
+    for loses_it_before in [true, false] {
+        let rig = with_a_holder();
+        let mut core = Played::new(&rig);
+        core.keeps(false);
+        core.leaves(Leave::Stay);
+        let between = Between::new(&rig);
+        let older = Core::settled(&rig);
+        between.holds_back();
+        process::signal(older.pid(), libc::SIGTERM).unwrap();
+        rig.wait_until("the holder has the goodbye", || rig.log("holder.log").contains("the core said goodbye (Stay, 0 children)"));
+        if loses_it_before {
+            between.cuts();
+        }
+        let begin = Instant::now();
+        let _lock = lock::take(&places::data_v2(&rig.data), begin + SOON).unwrap().expect("the older one ends");
+        let waited = begin.elapsed();
+        let mut next = Played::new(&rig);
+        next.keeps(true);
+        next.begins(42, LONG);
+        between.cuts();
+        assert!(older.told_to_end().success());
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(running(&rig), BTreeSet::from([42]), "{}", rig.log("holder.log"));
+        next.is_heard();
+        let mark = seen(&rig).mark;
+        next.leaves(Leave::Stay);
+        assert_eq!(Marked::read(&Played::new(&rig).its.mark), Marked::Last(mark));
+        // (it was heard after all, over another link: or not, and says so)
+        assert_eq!(rig.log("core.log").contains(NOT_HEARD), !loses_it_before, "after {waited:?}");
+        assert!(waited < Duration::from_secs(if loses_it_before { 4 } else { 8 }), "{waited:?}");
+    }
+}
+
+/// The holder stands still, the core that it watches over is killed, and the next one is told to end while it waits for its list.
+/// If the holder goes on in time, it hears the goodbye, and starts none. Else that core says what comes of it.
+fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
+    for goes_on_in_time in [true, false] {
+        let rig = with_a_holder();
+        let holder = rig.holder();
+        let watched = Core::settled(&rig);
+        process::signal(holder, libc::SIGSTOP).unwrap();
+        watched.killed();
+        let core = Core::new(&rig);
+        let is_free = || lock::take(&places::data_v2(&rig.data), Instant::now()).unwrap().is_some();
+        rig.wait_until("it begins", || !is_free());
+        std::thread::sleep(Duration::from_millis(500));
+        let begin = Instant::now();
+        process::signal(core.pid(), libc::SIGTERM).unwrap();
+        if goes_on_in_time {
+            std::thread::sleep(Duration::from_millis(3000));
+            process::signal(holder, libc::SIGCONT).unwrap();
+        }
+        assert!(core.told_to_end().success());
+        let took = begin.elapsed();
+        assert!(!answers(&rig) && took < Duration::from_secs(7), "{took:?}");
+        assert_eq!(rig.log("core.log").contains(NOT_HEARD), !goes_on_in_time, "after {took:?}: {}", rig.log("core.log"));
+        process::signal(holder, libc::SIGCONT).unwrap();
+        if goes_on_in_time {
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!((rig.starts().len(), rig.running("serve")), (3, vec![]), "{}", rig.log("holder.log"));
+        }
+    }
+}
+
+/// Cores that are launched, told to end and killed in any order, while their holder stands still and goes on: and then the user
+/// opens Deckhand once more. That one is the core at the end, there is no other one, and its program runs, although every older
+/// core said that nothing is to be kept. Its program is started in its place by a core that the test plays, with its lock. Then it
+/// is closed and opened at once: the next one is another core, and the program runs on.
+fn in_any_order_the_core_that_was_launched_last_is_the_one() {
+    let mut rigs = vec![];
+    for n in 0..HOLDERS {
+        #[cfg(target_os = "linux")]
+        let rig = if n % 2 == 0 { crate::units::with_tools(Rig::at_home()) } else { Rig::new() };
+        #[cfg(target_os = "macos")]
+        let rig = Rig::new();
+        rig.play(json!({ "core": "serves", "unit": "notices late" }));
+        rig.install(&rig.package("one"));
+        rigs.push((n, rig));
+    }
+    std::thread::scope(|scope| {
+        let all: Vec<_> = rigs.into_iter().map(|(n, rig)| scope.spawn(move || orders(&rig, n + 1))).collect();
+        all.into_iter().for_each(|one| one.join().unwrap());
+    });
+}
+fn orders(rig: &Rig, seed: u64) {
+    let mut chance = Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let tell = |word, signal| rig.running(word).into_iter().for_each(|it| drop(process::signal(it, signal)));
+    // (nobody else has the store then)
+    let instead = || loop {
+        tell("serve", libc::SIGTERM);
+        if let Some(lock) = lock::take(&places::data_v2(&rig.data), Instant::now() + Duration::from_millis(100)).unwrap() {
+            return lock;
+        }
+    };
+    for n in 1..=HISTORIES {
+        // every older core says that nothing is to be kept
+        rig.launch().unwrap();
+        let lock = instead();
+        let mut core = Played::new(rig);
+        core.keeps(false);
+        core.leaves(Leave::Stay);
+        drop(lock);
+        all_children(rig, &[]);
+
+        let (mut done, mut launches) = (vec![], vec![]);
+        for _ in 0..3 + chance.below(5) {
+            let act = chance.below(6);
+            done.push(["launch", "launch", "quit", "kill", "stop", "go on"][act as usize]);
+            match act {
+                0 | 1 => launches
+                    .push(rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap()),
+                2 => tell("serve", libc::SIGTERM),
+                3 => tell("serve", libc::SIGKILL),
+                4 => tell("hold", libc::SIGSTOP),
+                _ => tell("hold", libc::SIGCONT),
+            }
+            std::thread::sleep(Duration::from_millis([0, 20, 200, 1500][chance.below(4) as usize]));
+        }
+        tell("hold", libc::SIGCONT);
+        if rig.running("hold").is_empty() {
+            rig.launch().unwrap(); // (it goes if it has nothing for ten seconds)
+        }
+        let at = format!("order {seed}.{n}: {done:?}");
+
+        let lock = instead();
+        let mut last = Played::new(rig);
+        last.keeps(true);
+        last.begins(n, LONG);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(running(rig).contains(&n), "{at}: an older core has ended it. {}", rig.log("holder.log"));
+        last.is_heard();
+        last.leaves(Leave::Stay);
+        drop(lock);
+        let said = rig.launch().unwrap_or_else(|why| panic!("{at}: {why}"));
+        for mut launch in launches {
+            launch.wait().unwrap();
+        }
+        all_is_well(rig, &[n]);
+        assert!(said.contains(&format!("(process {}", rig.core())), "{at}: {said}");
+
+        let before = rig.core();
+        tell("serve", libc::SIGTERM);
+        rig.wait_until("nobody can come in any more", || !places::run_v2(&rig.run).join(places::CORE_SOCKET).exists());
+        let said = rig.launch().unwrap_or_else(|why| panic!("{at}, and once more: {why}"));
+        all_is_well(rig, &[n]);
+        assert!(rig.core() != before && said.contains(&format!("(process {}", rig.core())), "{at}, and once more: {said}");
+    }
+}
+
+// ---- how long a core waits for its holder
+
+/// Each holder is played, and does as much as it is named after. Whatever that is: the core serves soon, without one if need be,
+/// and whoever launches it has a core.
+fn whatever_the_holder_does_a_core_serves_in_time() {
+    const ALL: [&str; 9] = ["says nothing", "reads nothing", "welcomes and lists nothing", "welcomes after 6 s", "hangs up after 5 s", "never listens", "ends", "takes a link and ends", "isn't there"];
+    let mut rigs = vec![];
+    for how in ALL {
+        // (a version that lacks a program isn't launched at all: `a_version_that_was_changed_is_not_started`)
+        for launches in [false, true].into_iter().take(if how == "isn't there" { 1 } else { 2 }) {
+            let rig = Rig::new();
+            rig.play(json!({ "core": "serves", "holder": how }));
+            rig.install(&rig.package_with_no_holder());
+            if how == "isn't there" {
+                let holder = rig.cores().program(places::CURRENT, places::HOLDER).canonicalize().unwrap();
+                fs::set_permissions(holder.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+                fs::remove_file(holder).unwrap();
+            }
+            places::prepare_run(&rig.run).unwrap();
+            rigs.push((how, launches, rig));
+        }
+    }
+    let took: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = rigs.iter().map(|(how, launches, rig)| (how, launches, scope.spawn(move || comes_in_time(rig, *launches)))).collect();
+        all.into_iter().map(|(how, launches, one)| (how, launches, one.join().unwrap())).collect()
+    });
+    for (how, launches, took) in &took {
+        println!("{:>7}  {how:<28}{took:>8.2?}", if **launches { "launch" } else { "serve" });
+    }
+    for (how, launches, took) in took {
+        assert!(took < Duration::from_millis(if *launches { 15_000 } else { 8_500 }), "{how}: {took:?}");
+    }
+}
+fn comes_in_time(rig: &Rig, launches: bool) -> Duration {
+    let begin = Instant::now();
+    if launches {
+        let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap_or_else(|why| panic!("{why}\n{}", rig.log("core.log")));
+        let took = begin.elapsed();
+        assert!(answers(rig) && said.contains(&format!("(process {}", rig.core())), "{said}");
+        return took;
+    }
+    let core = Core::new(rig);
+    rig.wait_until("it serves", || answers(rig));
+    let took = begin.elapsed();
+    drop(core);
+    took
+}
+
 // ---- (f) with nothing to be kept
 
 fn with_nothing_to_be_kept_no_program_outlives_its_core() {
@@ -638,13 +914,27 @@ fn with_nothing_to_be_kept_no_program_outlives_its_core() {
     let secret = core.leaves(Leave::Successor).unwrap();
     std::thread::sleep(Duration::from_secs(3));
     let core = Played::with(&rig, Some(&secret));
-    assert_eq!(core.its.children.len(), 1);
+    let stand: Vec<_> = core.its.children.iter().map(|(child, _, record)| (child.get(), record.process == Process::Running)).collect();
+    assert_eq!(stand, [(1, false), (2, true)], "nobody has let go of the first one yet");
     all_children(&rig, &[2]);
     // and one that never comes
     let begin = Instant::now();
     core.leaves(Leave::Successor).unwrap();
     all_children(&rig, &[]);
     assert!(begin.elapsed() > Duration::from_secs(15), "they waited for it: {:?}", begin.elapsed());
+
+    // It ran, and no core has stored that. The next one says so, and how it ended: it doesn't say that it never came to it
+    let rig = with_a_holder();
+    let mut core = Played::new(&rig);
+    core.says(&ToHolder::Keep { sessions: false });
+    core.begins(1, LONG);
+    rig.wait_until("it runs", || ran(&rig) == [1]);
+    assert_eq!(seen(&rig).starts[&1]["how"], "Sent");
+    core.goes_at_once();
+    all_children(&rig, &[]);
+    let core = Core::settled(&rig);
+    assert_eq!(seen(&rig).starts[&1]["how"], json!({ "Over": { "signal": libc::SIGTERM } }));
+    assert!(core.told_to_end().success());
 }
 
 /// The core had no link when the setting changed, and none since.

@@ -36,7 +36,7 @@ use crate::{
         system::{Manager, System},
         systemd::{self, Linger},
     },
-    link::{Around, End, Instead, Parts, part},
+    link::{Around, End, Instead, Parts},
     versions::VERSION,
 };
 
@@ -45,8 +45,6 @@ const LINGER_WAIT: Duration = Duration::from_secs(1);
 
 /// So many files a core may have open, if the system lets it: launchd begins with 256. As in v1.
 const FILES: u64 = 10_240;
-/// So long a core that was told to end before it began waits for the holder to hear that.
-const GOODBYE_WAIT: Duration = Duration::from_secs(2);
 
 /// One life of a core, in this process.
 ///
@@ -65,13 +63,12 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
         let found = store.load()?;
         let program = std::env::current_exe().ok().and_then(|program| program.into_os_string().into_string().ok());
         let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), files), links, program);
-        let marked = match holder.first(links, was_told_to_end).map_err(|e| format!("nothing can be waited for: {e}"))? {
+        let marked = match holder.first(links, holder::FIRST, was_told_to_end).map_err(|e| format!("nothing can be waited for: {e}"))? {
             First::Goes(marked) => marked,
-            First::Reserved => return instead(&holder, End::ThereIsOne),
+            First::Reserved => return Err(Instead::Leaves(holder)),
             First::ToldToEnd => {
                 holder.leave(Leave::Stay, None);
-                part(links, Some(&holder), Instant::now() + GOODBYE_WAIT)?;
-                return instead(&holder, End::Over);
+                return Err(Instead::Leaves(holder));
             }
         };
         let home = system.account.as_ref().map(|account| account.home.clone());
@@ -88,11 +85,6 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
         })
     })
 }
-/// There is no core that could write down what happened on the way.
-fn instead(holder: &holder::Link, end: End) -> Result<Parts, Instead> {
-    holder.notes().iter().for_each(|line| logs::say(line));
-    Err(Instead::Ends(end))
-}
 
 static IS_TOLD_TO_END: AtomicBool = AtomicBool::new(false);
 static WAKER: AtomicPtr<Waker> = AtomicPtr::new(ptr::null_mut());
@@ -102,7 +94,7 @@ static WAKER: AtomicPtr<Waker> = AtomicPtr::new(ptr::null_mut());
 fn tell_the_loop_of_signals(waker: Waker) {
     extern "C" fn told(_: libc::c_int) {
         IS_TOLD_TO_END.store(true, Ordering::SeqCst);
-        // SAFETY: it points to a waker that is never freed, or to nothing. `wake` is one system call, which may be made here.
+        // SAFETY: it points to a waker that is never freed, or to nothing. `wake` may be called here.
         if let Some(waker) = unsafe { WAKER.load(Ordering::SeqCst).as_ref() } {
             waker.wake();
         }

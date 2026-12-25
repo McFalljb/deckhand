@@ -9,11 +9,11 @@ use std::process::{ExitCode, exit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use deckhand_holder_wire::Moment;
 use deckhand_holder_wire::attach::{Attached, Attaching};
 use deckhand_holder_wire::frame::{Broken, Frame, measure};
 use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES, WIRE};
 use deckhand_holder_wire::message::{Leave, Supervise, ToCore, ToHolder};
+use deckhand_holder_wire::{Instance, Moment};
 use deckhand_os::framed::{Framed, Unreadable};
 use deckhand_os::places::{self, Account, Cores};
 use deckhand_os::process::{self, Life};
@@ -34,9 +34,13 @@ pub fn play(words: &[&str]) -> ! {
     let after = |name: &str| words.iter().position(|word| *word == name).and_then(|at| words.get(at + 1)).map(PathBuf::from);
     let end = match words {
         ["serve", ..] => match (after("--run"), after("--data")) {
-            (Some(run), Some(data)) => serve(&run, &data),
+            (Some(run), Some(data)) => {
+                let end = serve(&run, &data);
+                ends(&data, code(end))
+            }
             _ => exit(2), // as for every wrong use
         },
+        ["hold", ..] => hold(&after("--run").unwrap(), &after("--data").unwrap()),
         ["tool", tool, data, rest @ ..] => crate::stand_in::tool(tool, Path::new(data), rest),
         // `remove --data DIR`: the versions that aren't chosen, as if nothing ran
         ["remove", ..] => {
@@ -71,20 +75,24 @@ pub fn play(words: &[&str]) -> ! {
         }
         _ => command(words, after("--data")),
     };
-    let codes = [0, 1, lock::THERE_IS_ONE];
-    exit(codes.into_iter().find(|code| end == ExitCode::from(*code)).expect("it ends with one of these").into())
+    exit(code(end))
+}
+fn code(end: ExitCode) -> i32 {
+    [0, 1, lock::THERE_IS_ONE].into_iter().find(|code| end == ExitCode::from(*code)).expect("it ends with one of these").into()
+}
+/// The end of a core, written down for whoever plays systemd: only a parent hears it from the system.
+fn ends(data: &Path, code: i32) -> ! {
+    #[cfg(target_os = "linux")]
+    crate::units::has_ended(data, code);
+    exit(code)
 }
 
-/// The real commands, on a system that the test has made. Without a test, only in GitHub's own machine, on the real one
-/// (`tests/linux-systemd-check.sh --real`).
+/// The real commands, on a system that the test has made.
 fn command(words: &[&str], data: Option<PathBuf>) -> ExitCode {
     // (some take no folder. The test gives one all the same, to say whose it is)
     let asked = if ["linger", "check"].contains(&words[0]) { words.split(|word| *word == "--data").next().unwrap() } else { words };
     let wish = Wish::read(&asked.iter().map(OsString::from).collect::<Vec<_>>()).expect("a command that there is");
-    let Some(data) = data.filter(|data| data.join("stand-in.json").is_file()) else {
-        assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "this would ask the user's own system");
-        return obey(&wish, &System::here());
-    };
+    let data = data.expect("without a test's orders this would ask the user's own system");
     // (also when the test is gone: the holder asks for a core then, and that one ends everything)
     obey(&wish, &system(&data))
 }
@@ -137,22 +145,20 @@ extern "C" fn told_to_end(_: libc::c_int) {
 /// Notes down how it was started, listens, attaches to the holder and has it watch over this program. Once the test is gone it
 /// has the holder end, and itself: so a core that is started then ends what is left.
 fn serve(run: &Path, data: &Path) -> ExitCode {
-    // (on GitHub's machine nobody gives orders, and there is no test that could be gone)
-    let has_orders = || data.join("stand-in.json").is_file();
-    let is_alone = || has_orders() && !is_wanted(&orders(data));
+    let is_alone = || !is_wanted(&orders(data));
     note_down(run, data);
-    let how = if has_orders() && !is_alone() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
+    let how = if is_alone() { "runs".into() } else { orders(data)["core"].as_str().unwrap().to_owned() };
     if how.starts_with("serves") {
         return serve_really(run, data);
     }
     // as every core does, before anything that takes long
     Cores::of(data).make().unwrap();
-    let Some(_lock) = lock::be_the_one(&places::data_v2(data)).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
+    let Some(_lock) = lock::be_the_one(&places::data_v2(data)).unwrap() else { ends(data, lock::THERE_IS_ONE.into()) };
     match how.as_str() {
         "runs" => {}
         "ends" => {
             eprintln!("the core's store is broken\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace");
-            exit(7)
+            ends(data, 7)
         }
         "hangs" => {
             while !is_alone() {
@@ -189,7 +195,7 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
             if is_alone {
                 crate::jobs::take_out_all(orders(data)["family"].as_str().unwrap());
             }
-            exit(0) // the holder has said its last word, or was killed
+            ends(data, 0) // the holder has said its last word, or was killed
         }
         if (is_alone || TOLD_TO_END.load(Ordering::Relaxed)) && !leaves {
             leaves = true;
@@ -227,6 +233,49 @@ fn serve_really(run: &Path, data: &Path) -> ExitCode {
         }
     });
     obey(&Wish::Serve { run: run.into(), data: data.into() }, &system(data))
+}
+
+/// A session holder that does no more than a test says. (Without the real one, only so can a core be left in the middle of
+/// everything that it waits for.)
+fn hold(run: &Path, data: &Path) -> ! {
+    let how = orders(data)["holder"].as_str().unwrap().to_owned();
+    if how == "ends" {
+        exit(7)
+    }
+    let place = places::run_v2(run);
+    let Some(_lock) = lock::be_the_one(&place).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
+    let listener = (how != "never listens").then(|| sock::listen(&place.join(format!("holder-{:08x}.sock", std::process::id()))).unwrap());
+    // each link, when it said its hello, and whether it was let in
+    let mut links: Vec<(Framed, Option<Instant>, bool)> = vec![];
+    let mut has_hung_up = false;
+    while is_wanted(&orders(data)) {
+        std::thread::sleep(Duration::from_millis(10));
+        let Some(listener) = listener.as_ref().filter(|_| how != "reads nothing") else { continue };
+        while let Ok(socket) = sock::accept(listener) {
+            if how == "takes a link and ends" {
+                exit(0)
+            }
+            links.push((Framed::new(socket, HEADER_BYTES, HEADER_BYTES + DATA_MAX, 1 << 20).unwrap(), None, false));
+        }
+        links.retain_mut(|(link, hello, is_in)| {
+            let Some(frames) = next(link) else { return false };
+            if !frames.is_empty() {
+                hello.get_or_insert_with(Instant::now);
+            }
+            let after = |seconds| hello.is_some_and(|at| at.elapsed() >= Duration::from_secs(seconds));
+            if !*is_in && (how == "welcomes and lists nothing" && after(0) || how == "welcomes after 6 s" && after(6)) {
+                *is_in = true;
+                let mut frame = vec![];
+                ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }.put(&mut frame).unwrap();
+                assert!(link.outgoing.add(&frame));
+                let _ = link.flush();
+            }
+            let hangs_up = how == "hangs up after 5 s" && !has_hung_up && after(5);
+            has_hung_up |= hangs_up;
+            !hangs_up
+        });
+    }
+    exit(0)
 }
 
 fn note_down(run: &Path, data: &Path) {

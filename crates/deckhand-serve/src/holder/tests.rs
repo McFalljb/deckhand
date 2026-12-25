@@ -4,9 +4,12 @@
 use std::{
     fs::File,
     io::{Read, Write},
-    sync::Mutex,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Instant,
 };
 
+use deckhand_core::engine::io::ProcessId;
 use deckhand_holder_wire::{
     ChildKey, Instance,
     message::Piece,
@@ -17,6 +20,7 @@ use deckhand_protocol::id::StoreEpoch;
 use proptest::prelude::*;
 
 use super::*;
+use std::os::fd::OwnedFd;
 
 const NOBODY: ProcessId = ProcessId { pid: 1, started: 1 };
 
@@ -30,20 +34,22 @@ struct Desk {
     now: Moment,
     finds: Arc<Mutex<VecDeque<Finds>>>,
     /// How often somebody was sent to look, and whether they were to start one.
-    looks: Arc<Mutex<Vec<bool>>>,
+    looked: Arc<Mutex<Vec<bool>>>,
+    /// So long a round waits for whoever looks.
+    waits: Duration,
     heard: Vec<FromHolder>,
 }
 impl Desk {
     fn new() -> Self {
-        let (finds, looks) = (Arc::new(Mutex::new(VecDeque::<Finds>::new())), Arc::new(Mutex::new(vec![])));
-        let (all, looked) = (finds.clone(), looks.clone());
+        let (finds, looked) = (Arc::new(Mutex::new(VecDeque::<Finds>::new())), Arc::new(Mutex::new(vec![])));
+        let (all, begun) = (finds.clone(), looked.clone());
         let look: Looks = Arc::new(move |starts, _| {
-            looked.lock().unwrap().push(starts);
+            begun.lock().unwrap().push(starts);
             let found = all.lock().unwrap().pop_front().unwrap_or_else(|| Err(Not::IsNone("nobody is there now".into())));
             Ok(found?.map(|link| There { link: link.into(), who: NOBODY, child: None }))
         });
         let clients = Links::new().unwrap();
-        Self { link: Link::new(look, &clients, Some("/x/deckhand-core-serve".into())), clients, now: now(), finds, looks, heard: vec![] }
+        Self { link: Link::new(look, &clients, Some("/x/deckhand-core-serve".into())), clients, now: now(), finds, looked, waits: Duration::from_secs(20), heard: vec![] }
     }
     /// Somebody can be found from now on.
     fn holder(&self) -> Played {
@@ -53,16 +59,23 @@ impl Desk {
     }
     /// One round, in which nobody waits longer than for whoever looks.
     fn round(&mut self) {
+        self.looks();
+        self.hears();
+    }
+    /// What waits is sent, and then whoever is at the other end is looked at.
+    fn looks(&mut self) {
         let mut all = self.link.0.borrow_mut();
         all.go_on(self.now);
-        let is_looking = matches!(all.state, State::Looking(_));
+        let is_looking = matches!(all.state, State::Looking { .. });
         let ready = all.state.link().map(|link| poll::wait(&[Want { name: (), fd: link.as_fd(), read: true, write: false }], Some(Duration::ZERO)).unwrap());
-        all.is_ready = ready.is_some_and(|ready| !ready.is_empty());
+        (all.looked, all.is_ready) = (self.now, ready.is_some_and(|ready| !ready.is_empty()));
         drop(all);
         if is_looking {
-            self.clients.wait(Some(Duration::from_secs(20)), None).unwrap();
+            self.clients.wait(Some(self.waits), None).unwrap();
         }
-        self.link.0.borrow_mut().hear(false, self.now);
+    }
+    fn hears(&mut self) {
+        self.link.hear(false);
         while let Some(event) = self.link.next() {
             self.heard.push(event);
         }
@@ -337,6 +350,93 @@ fn whoever_says_nothing_any_more_is_looked_for_again() {
     desk.attached();
 }
 
+/// The socket was empty, and then a client's turn took long. What came meanwhile is heard in the next round, and it is no matter
+/// how late it is by then.
+#[test]
+fn somebody_elses_long_turn_makes_nobody_silent() {
+    let mut desk = Desk::new();
+    let mut holder = desk.attached();
+    let begin = desk.now;
+    while desk.now < begin.after(SILENCE_MAX - Duration::from_secs(2)) {
+        desk.later(PING_EVERY.min(Duration::from_secs(4)));
+        desk.round();
+    }
+    desk.looks();
+    holder.says(&ToCore::Pong { ask: 1 });
+    desk.later(Duration::from_secs(9));
+    desk.hears();
+    desk.round();
+    assert!(desk.heard.is_empty(), "{}", desk.notes());
+    desk.tells(1, 5);
+    desk.round();
+    assert_eq!(holder.takes().last().unwrap(), "said 1");
+}
+
+/// It has closed the half that it reads from, and goes on talking. All that it said is heard, and what is said to it is lost: so
+/// the core hears that the link is gone.
+#[test]
+fn whoever_takes_nothing_any_more_is_heard_out_and_gone() {
+    for frames in [1, 3 * FRAMES_AT_ONCE] {
+        let mut desk = Desk::new();
+        let mut holder = desk.attached();
+        rustix::net::shutdown(&holder.socket, rustix::net::Shutdown::Read).unwrap();
+        for n in 0..frames {
+            holder.says(&ToCore::Output { key: ChildKey::new(9).unwrap(), piece: Piece { offset: n as u64, bytes: b"x" } });
+        }
+        desk.tells(1, 5);
+        desk.link.stored(mark(2));
+        desk.round();
+        let (gone, said) = desk.heard.split_last().unwrap();
+        assert!(matches!(gone, FromHolder::Gone) && said.len() == frames && said.iter().all(|it| matches!(it, FromHolder::Said(_))), "{frames}: {}", desk.heard.len());
+        assert!(!desk.link.has_room() && desk.notes().contains("it takes nothing any more"));
+        // and it goes as if the other end had closed it
+        desk.heard.clear();
+        let mut holder = desk.holder();
+        desk.rounds(&mut holder);
+        assert_eq!(holder.takes(), ["hello"]);
+        holder.lets_in(b"");
+        desk.rounds(&mut holder);
+        assert_eq!(holder.takes(), ["stored 2"]);
+    }
+}
+
+/// The system doesn't answer whoever looks: a folder on a dead network, say. The core begins without a holder, nobody else is
+/// sent, and the log names it once. Whoever is found in the end is the holder all the same.
+#[test]
+fn a_look_that_hangs_hinders_nobody() {
+    let (found, waits) = mpsc::channel::<OwnedFd>();
+    let (waits, looks) = (Mutex::new(waits), Arc::new(Mutex::new(0)));
+    let count = looks.clone();
+    let hangs: Looks = Arc::new(move |_, _| {
+        *count.lock().unwrap() += 1;
+        let link = waits.lock().unwrap().recv().map_err(|_| Not::IsAway("the test is over".into()))?;
+        Ok(Some(There { link, who: NOBODY, child: None }))
+    });
+    let mut desk = Desk { waits: Duration::ZERO, ..Desk::new() };
+    desk.link.0.borrow_mut().looks = hangs;
+    let begin = Instant::now();
+    assert_eq!(desk.link.first(&desk.clients, Duration::from_millis(200), || false).unwrap(), First::Goes(Marked::Unknown));
+    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
+    desk.now = now();
+    assert!(desk.next_due().unwrap() <= LOOK_MOST);
+    let mut notes = vec![];
+    for _ in 0..100 {
+        desk.later(Duration::from_secs(1));
+        desk.round();
+        notes.extend(desk.link.notes());
+    }
+    assert_eq!((*looks.lock().unwrap(), notes.len(), desk.next_due()), (1, 1, None), "{notes:?}");
+    assert!(notes[0].contains("isn't back after 8 s"));
+    let (here, there) = sock::pair().unwrap();
+    found.send(here).unwrap();
+    let mut holder = Played { socket: there.into(), bytes: vec![], heard: vec![], is_closed: false };
+    desk.waits = Duration::from_secs(20);
+    desk.rounds(&mut holder);
+    holder.lets_in(b"");
+    desk.rounds(&mut holder);
+    assert!(matches!(desk.heard[..], [FromHolder::Attached(_)]));
+}
+
 /// The first one that hangs up is only missed for a moment. Whoever doesn't last is asked less and less often, and one that lasted
 /// is asked at once again. Every one of them may be started, since nobody was there.
 #[test]
@@ -357,18 +457,18 @@ fn the_pauses_grow_until_a_link_lasts() {
     drop(lasts);
     desk.round();
     assert_eq!(desk.next_due(), Some(Duration::ZERO));
-    assert!(desk.looks.lock().unwrap().iter().all(|starts| *starts));
+    assert!(desk.looked.lock().unwrap().iter().all(|starts| *starts));
 }
 
 /// Nobody can be started, or one is there that can't be used: the core goes on without one, and doesn't ask all the time.
 #[test]
 fn nobody_who_answers_isnt_nobody() {
     let mut desk = Desk::new();
-    assert_eq!(desk.link.first(&desk.clients, || false).unwrap(), First::Goes(Marked::Nothing));
+    assert_eq!(desk.link.first(&desk.clients, FIRST, || false).unwrap(), First::Goes(Marked::Nothing));
     assert!(desk.notes().contains("nobody is there now") && desk.next_due().unwrap() > Duration::from_millis(500));
     let hangs = Desk::new();
     hangs.finds.lock().unwrap().push_back(Err(Not::IsAway("it hangs".into())));
-    assert_eq!(hangs.link.first(&hangs.clients, || false).unwrap(), First::Goes(Marked::Unknown));
+    assert_eq!(hangs.link.first(&hangs.clients, FIRST, || false).unwrap(), First::Goes(Marked::Unknown));
     desk.later(PAUSE_MOST);
     // this one takes the link, and says nothing
     let mut hangs = desk.holder();
@@ -396,7 +496,7 @@ fn a_core_that_isnt_the_one_who_is_awaited_goes() {
     let desk = Desk::new();
     let mut holder = desk.holder();
     holder.says(&ToCore::Refused { key: None, code: Code::Reserved, wire: 1, text: "the holder waits for the Deckhand that is updating" });
-    assert_eq!(desk.link.first(&desk.clients, || false).unwrap(), First::Reserved);
+    assert_eq!(desk.link.first(&desk.clients, FIRST, || false).unwrap(), First::Reserved);
     assert!(desk.link.is_reserved() && desk.link.has_left());
 }
 
@@ -406,12 +506,12 @@ fn what_the_holder_was_told_of_the_store_is_known_before_the_core_begins() {
         let desk = Desk::new();
         let mut holder = desk.holder();
         holder.lets_in(said);
-        assert_eq!(desk.link.first(&desk.clients, || false).unwrap(), First::Goes(wanted));
+        assert_eq!(desk.link.first(&desk.clients, FIRST, || false).unwrap(), First::Goes(wanted));
     }
     let desk = Desk::new();
     let _hangs = desk.holder();
     desk.clients.waker().wake();
-    assert_eq!(desk.link.first(&desk.clients, || true).unwrap(), First::ToldToEnd);
+    assert_eq!(desk.link.first(&desk.clients, FIRST, || true).unwrap(), First::ToldToEnd);
 }
 
 /// Whatever there is of a link when the core leaves: the holder hears of it, after all that was said before, and whether programs go
@@ -453,7 +553,7 @@ fn a_goodbye_is_heard() {
     desk.rounds(&mut holder);
     holder.lets_in(b"");
     assert_eq!(leaves(&mut desk, &mut holder), ["hello", "keep false", "goodbye Stay"]);
-    assert_eq!(*desk.looks.lock().unwrap(), [true, false]);
+    assert_eq!(*desk.looked.lock().unwrap(), [true, false]);
     // when it goes with the goodbye on its way, and nobody is there any more
     let mut desk = Desk::new();
     let holder = desk.attached();
@@ -485,7 +585,7 @@ fn a_round_has_an_end() {
         while full < 10 {
             assert!(begin.elapsed() < Duration::from_secs(20), "it is never full");
             desk.link.0.borrow_mut().is_ready = true;
-            desk.link.0.borrow_mut().hear(all, desk.now);
+            desk.link.hear(all);
             let count = std::iter::from_fn(|| desk.link.next()).count();
             assert!(count <= most, "{count} in a round, and not {most}");
             // (what a socket holds is up to the system: but more than a round's few frames)

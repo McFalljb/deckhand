@@ -1,22 +1,15 @@
-//! Who answers on a socket: whether it is Deckhand's, and whether it does anything. A holder is asked something that every
-//! holder refuses, so the core that is attached to it doesn't notice.
+//! Who listens on a socket, and whether that is Deckhand's. Nothing is said to them: whether a holder does anything, the core finds
+//! out that says `HELLO` to it, and it can serve without one.
 
 use std::io::ErrorKind;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use deckhand_holder_wire::frame::{Broken, Frame, measure};
-use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES};
-use deckhand_holder_wire::message::{ToCore, ToHolder};
-use deckhand_os::framed::{Framed, Unreadable};
-use deckhand_os::{places, poll, process, sock};
+use deckhand_os::{places, process, sock};
 use deckhand_trust::secframework::{NotForked, check_peer};
 use deckhand_trust::{AuditToken, CORE_IDS, Decision, own_uid, peer_allowed, peer_read_token};
 use rustix::process::Pid;
-
-/// How long a holder may take for its answer. It answers at once, but for the time that it is being replaced by a newer one.
-const HOLDER_WAIT: Duration = Duration::from_secs(6);
 
 /// A program of Deckhand's at the other end of a socket.
 #[derive(Debug)]
@@ -82,29 +75,10 @@ pub(super) fn core(proof: &NotForked, place: &Path) -> Result<Option<Found>, Str
     }
 }
 
-/// The holder of this runtime folder, if one is there. `strangers`: whoever else has a holder's name there; that is told and
-/// passed over, since a new holder has a name of its own.
-pub(super) fn holder(proof: &NotForked, run: &Path, until: Instant, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
-    let sockets = places::holder_sockets(run).map_err(|e| format!("{} can't be read: {e}", run.display()))?;
-    for path in sockets {
-        match knock(proof, &path)? {
-            Knock::Nobody => {}
-            Knock::Stranger(who) => strangers.extend((!strangers.contains(&who)).then_some(who)),
-            Knock::Found(found) => match says_something(&found, until.min(Instant::now() + HOLDER_WAIT)) {
-                Ok(true) => return Ok(Some(found)),
-                Ok(false) => {} // it was about to end
-                Err(what) => {
-                    return Err(format!("the session holder (process {}) {what}. Its sessions are still in it. Try again; if it stays so, end that process, and its sessions with it", found.pid));
-                }
-            },
-        }
-    }
-    Ok(None)
-}
-
-/// The same without asking it anything: whoever says `HELLO` to it hears whether it answers. `None`: nobody listens there, also
-/// not when asked again. (macOS says the same of one that has too much to do.)
-pub(super) fn listens(proof: &NotForked, run: &Path, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
+/// The holder that listens for this runtime folder, if there is one: whoever says `HELLO` to it hears whether it answers. `None`:
+/// nobody listens there, also not when asked again. (macOS says the same of one that has too much to do.) `strangers`: whoever
+/// else has a holder's name there. That is told and passed over, since a new holder has a name of its own.
+pub(super) fn holder(proof: &NotForked, run: &Path, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
     const ASKED: u32 = if cfg!(target_os = "macos") { 5 } else { 2 };
     for n in 1..=ASKED {
         let sockets = places::holder_sockets(run).map_err(|e| format!("{} can't be read: {e}", run.display()))?;
@@ -121,39 +95,6 @@ pub(super) fn listens(proof: &NotForked, run: &Path, strangers: &mut Vec<String>
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(None)
-}
-
-/// Whether the holder answers. `false`: it closed the link without a word. An error: what it does instead.
-fn says_something(holder: &Found, until: Instant) -> Result<bool, String> {
-    let mut ask = vec![];
-    // no link begins with this, so it is refused, and nothing changes for anybody
-    ToHolder::Ping { ask: 0 }.put(&mut ask).expect("a ping fits in a frame");
-    if sock::send(&holder.socket, &ask, &[]).is_err() {
-        return Ok(false);
-    }
-    let socket = holder.socket.try_clone().map_err(|e| e.to_string())?;
-    let mut link = Framed::new(socket, HEADER_BYTES, HEADER_BYTES + DATA_MAX, 0).map_err(|e| e.to_string())?;
-    loop {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("doesn't answer: it hangs".into());
-        }
-        let want = [poll::Want { name: (), fd: holder.socket.as_fd(), read: true, write: false }];
-        poll::wait(&want, Some(left)).map_err(|e| e.to_string())?;
-        match link.fill() {
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => continue,
-            Err(_) => return Ok(false),
-            Ok(count) => {
-                let is_known = |bytes: &[u8]| Frame::parse(bytes, false).is_ok_and(|frame| ToCore::read(&frame).is_ok());
-                match link.next(|header| measure(header).map_err(|Broken| Unreadable::TooLong)) {
-                    Ok(Some(message)) if is_known(message.bytes) => return Ok(true),
-                    Ok(None) if count == 0 => return Ok(false),
-                    Ok(None) => {}
-                    _ => return Err("answers in a way that no session holder does".into()),
-                }
-            }
-        }
-    }
 }
 
 /// Ends a process that is of no use to anybody, first by asking.

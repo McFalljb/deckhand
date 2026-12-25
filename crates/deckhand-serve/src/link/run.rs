@@ -6,7 +6,7 @@ use std::{
 };
 
 use deckhand_core::engine::{Broken, Core, Event, Io, Setup, ends::Ending, tokens};
-use deckhand_holder_wire::{Moment, limits::WELCOME_WAIT};
+use deckhand_holder_wire::Moment;
 use deckhand_os::{
     lock,
     places::{self, Cores},
@@ -19,6 +19,10 @@ use crate::{holder, io::logs};
 
 /// So many ends of jobs are told in one round.
 const JOBS_A_ROUND: usize = 32;
+/// So long the end of a core waits for the session holder in all. That can stand still for twice two seconds itself, while it
+/// starts a core and while it asks the system who a window is; and on macOS a goodbye counts for nothing that nobody has read
+/// when the process is gone.
+const GOODBYE: Duration = Duration::from_secs(5);
 
 /// What the loop looks at besides the links.
 pub struct Around {
@@ -94,7 +98,8 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
     }
 }
 
-/// For a core that hears nobody any more: what was said last goes on its way, until then, or until everybody has it.
+/// For a core that hears nobody any more: what was said last goes on its way, until then, or until everybody has it. (No link has
+/// more than [`super::LAST_WORDS`] for it.)
 pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Result<(), String> {
     links.part();
     // (in this order: both are asked each time)
@@ -110,6 +115,21 @@ pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Res
         }
     }
     Ok(())
+}
+
+/// The end of every core that ends as it should, also of one that never began. It began then, and once this is over nothing more
+/// is said to anybody. Whoever knows of a holder has said how it leaves ([`holder::Link::leave`]).
+fn leaves(links: &Links, holder: Option<&holder::Link>, began: Instant) -> Result<End, String> {
+    part(links, holder, began + GOODBYE).map_err(|e| format!("not everybody heard the end: {e}"))?;
+    let Some(holder) = holder else { return Ok(End::Over) };
+    holder.notes().iter().for_each(|line| logs::say(line));
+    if holder.is_reserved() {
+        return Ok(End::ThereIsOne);
+    }
+    if !holder.has_left() {
+        logs::say("the session holder didn't answer the goodbye, so it can take this end for a crash, and start a core again");
+    }
+    Ok(End::Over)
 }
 
 /// What a core is made of, but for its links.
@@ -134,9 +154,9 @@ pub enum End {
     Over,
 }
 /// Why no core begins.
-#[derive(Debug, PartialEq, Eq)]
 pub enum Instead {
-    Ends(End),
+    /// It was told to end before that, and has told this link how it leaves; or the holder doesn't want it.
+    Leaves(holder::Link),
     Fails(String),
 }
 impl From<String> for Instead {
@@ -148,12 +168,14 @@ impl From<String> for Instead {
 /// A core's life. `core.sock` is there only while it answers, and with it the token that lets its window in.
 ///
 /// **How it ends:** nobody comes in any more · its last turn, which stores what is owed ([`Core::end`]) · everybody reads their
-/// last words, workers finish what they are in the middle of, and the session holder hears the goodbye, all in the same
-/// [`LAST_WORDS`] · its lock goes, so the next one can begin · it still waits for the holder's answer, if that takes longer.
-/// Whoever goes on an error says no goodbye: that is a crash, and the holder starts the next one.
+/// last words and workers finish what they are in the middle of, both in the same [`LAST_WORDS`], and the session holder hears the
+/// goodbye, in [`GOODBYE`] · its lock goes, last of all. **So nothing of a core outlives its lock:** whoever has it knows that
+/// nobody else says anything as the core. Whoever goes on an error says no goodbye: that is a crash, and the holder starts the
+/// next one.
 pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts, Instead>) -> Result<End, String> {
     process::ignore_broken_pipes();
     Cores::of(data).make()?;
+    // (whatever comes after this goes before it)
     let Some(lock) = lock::be_the_one(&places::data_v2(data))? else { return Ok(End::ThereIsOne) };
     let place = places::prepare_run(run)?;
     // Another core can have this runtime folder, too. From here until this one listens nobody else begins in it.
@@ -162,7 +184,7 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
     let links = Links::new().map_err(|e| format!("there are no descriptors left: {e}"))?;
     let Parts { mut io, setup, mut around, last } = match make(&links) {
         Ok(parts) => parts,
-        Err(Instead::Ends(end)) => return Ok(end),
+        Err(Instead::Leaves(holder)) => return leaves(&links, Some(&holder), Instant::now()),
         Err(Instead::Fails(why)) => return Err(why),
     };
     let holder = around.holder.clone();
@@ -193,25 +215,11 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
     };
     let lived = lives(starts, ours);
     // The next core waits for this one: who still reads, and who still writes, have the same time.
-    let until = Instant::now() + LAST_WORDS;
+    let began = Instant::now();
     last(Duration::ZERO);
-    let waits_for = holder.as_ref().filter(|_| lived.is_ok());
-    let parted = part(&links, waits_for, until).map_err(|e| format!("not everybody heard the end: {e}"));
-    if !last(until.saturating_duration_since(Instant::now())) {
-        std::mem::forget(lock);
-    } else {
-        drop(lock);
+    let ended = leaves(&links, holder.as_ref().filter(|_| lived.is_ok()), began);
+    if !last(LAST_WORDS.saturating_sub(began.elapsed())) {
+        std::mem::forget(lock); // (somebody still writes, so it goes with this process)
     }
-    lived?;
-    parted?;
-    let Some(holder) = holder else { return Ok(End::Over) };
-    if holder.is_reserved() {
-        return Ok(End::ThereIsOne);
-    }
-    part(&links, Some(&holder), until + WELCOME_WAIT)?;
-    holder.notes().iter().for_each(|line| logs::say(line));
-    if !holder.has_left() {
-        logs::say("the session holder didn't answer the goodbye, so it can take this end for a crash, and start a core again");
-    }
-    Ok(End::Over)
+    lived.and(ended)
 }

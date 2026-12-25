@@ -99,7 +99,8 @@ pub(super) fn now(system: &System, systemctl: &Path, until: Instant) -> Now {
     let number = |name: &str| value(name).and_then(|value| value.parse().ok()).filter(|number| *number != 0);
     match (value("ActiveState"), number("MainPID")) {
         (_, Some(pid)) => Now::Runs(pid),
-        (Some(state @ ("failed" | "inactive")), None) => Now::Ended { code: number("ExecMainStatus"), how: format!("the unit is {state}") },
+        // (it is inactive after a clean end, and before the first start)
+        (Some(state @ ("failed" | "inactive")), None) => Now::Ended { code: number("ExecMainStatus").or((state == "inactive").then_some(0)), how: format!("the unit is {state}") },
         _ => Now::Unknown, // it is about to be started, for the first time or again
     }
 }

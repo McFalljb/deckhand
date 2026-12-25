@@ -4,10 +4,10 @@
 //! follows from a commit comes there before that commit's mark. Without a link it is lost, and the holder's next list says what
 //! became of it.
 //!
-//! **There is always one, or it is looked for.** Whoever looks does so on a thread, since the system is asked who somebody is, and
-//! a holder may have to be started: by the launcher's own code. Only if nobody listens is one started. One that doesn't answer
-//! has its programs still: then the core goes on without it, and asks again.
+//! **There is always one, or it is looked for** ([`look`]). Only if nobody listens is one started. One that doesn't answer has its
+//! programs still: then the core goes on without it, and asks again.
 
+mod look;
 #[cfg(test)]
 mod tests;
 
@@ -16,40 +16,37 @@ use std::{
     collections::VecDeque,
     io::{self, ErrorKind},
     mem,
-    os::fd::{AsFd, OwnedFd},
-    path::PathBuf,
+    os::fd::AsFd,
     rc::Rc,
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, TryRecvError},
-    },
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use deckhand_core::engine::io::{FromHolder, Holder, Mark, Marked, ProcessId};
+use deckhand_core::engine::io::{FromHolder, Holder, Mark, Marked};
 use deckhand_holder_wire::{
     Moment,
-    attach::{AttachError, Attached, Attaching, HolderStart, holder_start},
+    attach::{AttachError, Attached, Attaching},
     frame::{Broken, Frame, measure},
     limits::{DATA_MAX, HEADER_BYTES, PING_EVERY, SILENCE_MAX, WIRE},
     message::{Code, Leave, Supervise, ToCore, ToHolder},
 };
 use deckhand_os::{
     framed::{Framed, Unreadable},
-    lock, machine, places,
+    machine,
     poll::{Ready, Want},
     process, sock,
     wake::Waker,
 };
 use rustix::process::Pid;
 
-use crate::{
-    io::HolderLink,
-    launch::{self, Reached, system::System},
-    link::Links,
-};
+use crate::{io::HolderLink, link::Links};
+use look::{Looked, Looking};
+pub use look::{Looks, Not, There, looks};
 
+/// A core that begins waits so long for its holder in all, however often it has to look for one: then it serves without. It is
+/// less than a launch waits for the core, and what is under way by then goes on beside it.
+pub const FIRST: Duration = Duration::from_secs(8);
+/// A look that takes longer is named in the log.
+const LOOK_MOST: Duration = FIRST;
 /// So much is read and written in one round. No socket holds more, so what is there when a round begins is heard in it.
 const AT_ONCE: usize = 256 << 10;
 /// And no more than so many frames, unless something is due: each is a turn of the core, and the clients want theirs.
@@ -62,44 +59,6 @@ const WAITS_MOST: usize = 64 << 20;
 /// up to the most.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const PAUSE_MOST: Duration = Duration::from_secs(30);
-
-/// Somebody who listens as a holder and is Deckhand's.
-#[derive(Debug)]
-pub struct There {
-    /// Nothing was said on it yet.
-    pub link: OwnedFd,
-    pub who: ProcessId,
-    /// It was started just now, and is this process's child: whoever starts it reaps it.
-    pub child: Option<Pid>,
-}
-/// Why there is no holder for this core just now.
-#[derive(Debug)]
-pub enum Not {
-    /// One is there, or may be, and can't be used.
-    IsAway(String),
-    /// Nobody is there, and none can be started.
-    IsNone(String),
-}
-/// Looks for the holder, and says on the way what a log should have. With `true` one is started if nobody is there.
-pub type Looks = Arc<dyn Fn(bool, &mut dyn FnMut(String)) -> Result<Option<There>, Not> + Send + Sync>;
-
-/// As a launch does it. `files`: see [`launch::start_holder`].
-pub fn looks(system: System, run: PathBuf, data: PathBuf, files: Option<u64>) -> Looks {
-    Arc::new(move |starts, say| {
-        let there = |it: Reached, child| There { link: it.link, who: ProcessId { pid: it.pid.as_raw_nonzero().get().unsigned_abs(), started: it.born }, child };
-        let found = launch::reach_holder(&run, say);
-        if holder_start(!matches!(found, Ok(None))) == HolderStart::Away || !starts {
-            return found.map(|found| found.map(|it| there(it, None))).map_err(Not::IsAway);
-        }
-        let child = launch::start_holder(&system, &run, &data, files, Instant::now() + system.limit, say).map_err(|why| {
-            // (a holder has this lock for as long as it lives)
-            let is_none = matches!(lock::take(&places::run_v2(&run), Instant::now()), Ok(Some(_)));
-            if is_none { Not::IsNone(why) } else { Not::IsAway(why) }
-        })?;
-        let found = launch::reach_holder(&run, say).and_then(|found| found.ok_or_else(|| "the session holder was started, and is gone again".into()));
-        found.map(|found| Some(there(found, child))).map_err(Not::IsAway)
-    })
-}
 
 /// How the first look for a holder went.
 #[derive(Debug, PartialEq, Eq)]
@@ -138,8 +97,12 @@ struct All {
     is_told: bool,
     /// The core was told that there is no room, and waits for some.
     wants_room: bool,
-    /// The system says that there is something to read.
+    /// When it was asked last whether there is something to read, and whether there was. What comes later, while somebody else has
+    /// their turn, nobody has looked for yet: so nobody is late, or silent, by any other clock.
+    looked: Moment,
     is_ready: bool,
+    /// Nothing can be written there any more, for good. What it still says is read out, and then the link has ended.
+    is_deaf: bool,
     events: VecDeque<FromHolder>,
     /// A holder that this process has started.
     child: Option<Pid>,
@@ -154,7 +117,11 @@ enum State {
     Apart {
         until: Moment,
     },
-    Looking(Receiver<Looked>),
+    /// `named_at`: when it is named in the log for taking so long, unless it was.
+    Looking {
+        it: Looking,
+        named_at: Option<Moment>,
+    },
     /// `HELLO` was said, and the holder's list isn't whole.
     Greeting {
         link: Framed,
@@ -174,15 +141,11 @@ struct Talk {
     asked: Moment,
     asks: u64,
 }
-struct Looked {
-    found: Result<Option<There>, Not>,
-    notes: Vec<String>,
-}
 impl State {
     fn link(&mut self) -> Option<&mut Framed> {
         match self {
             Self::Greeting { link, .. } | Self::Attached(Talk { link, .. }) => Some(link),
-            Self::Apart { .. } | Self::Looking(_) | Self::Over { .. } => None,
+            Self::Apart { .. } | Self::Looking { .. } | Self::Over { .. } => None,
         }
     }
 }
@@ -206,7 +169,9 @@ impl Link {
             pause: Duration::ZERO,
             is_told: false,
             wants_room: false,
+            looked: Moment(0),
             is_ready: false,
+            is_deaf: false,
             events: VecDeque::new(),
             child: None,
             is_away: false,
@@ -214,10 +179,12 @@ impl Link {
         })))
     }
 
-    /// Before the core begins: waits until there is a link, or until it is clear that there is none for now.
-    pub fn first(&self, clients: &Links, is_told_to_end: impl Fn() -> bool) -> io::Result<First> {
+    /// Before the core begins: waits until there is a link, or until it is clear that there is none for now, but no longer than
+    /// `most` ([`FIRST`]).
+    pub fn first(&self, clients: &Links, most: Duration, is_told_to_end: impl Fn() -> bool) -> io::Result<First> {
+        let late = now().after(most);
         loop {
-            self.wait(None, |most, want| clients.wait(most, want))?;
+            self.wait(Some(late.since(now())), |most, want| clients.wait(most, want))?;
             self.hear(true);
             let all = self.0.borrow();
             match &all.state {
@@ -228,7 +195,8 @@ impl Link {
                 }
                 State::Over { .. } => return Ok(First::Reserved),
                 State::Apart { until } if *until > now() => return Ok(First::Goes(if all.is_away { Marked::Unknown } else { Marked::Nothing })),
-                State::Apart { .. } | State::Looking(_) | State::Greeting { .. } => {}
+                State::Apart { .. } | State::Looking { .. } | State::Greeting { .. } if late > now() => {}
+                _ => return Ok(First::Goes(Marked::Unknown)),
             }
         }
     }
@@ -252,13 +220,13 @@ impl Link {
             _ => None,
         };
         let ready = sleeps(most, want)?;
-        all.is_ready = ready.is_some_and(|it| it.read);
+        (all.looked, all.is_ready) = (self::now(), ready.is_some_and(|it| it.read));
         Ok(())
     }
     /// Takes in what has come: one round's share, or, with `all`, everything that was there when the round began. [`Self::next`]
     /// says what the core is told of it.
     pub fn hear(&self, all: bool) {
-        self.0.borrow_mut().hear(all, now());
+        self.0.borrow_mut().hear(all);
     }
     /// Until it says `None`: that is one round.
     pub fn next(&self) -> Option<FromHolder> {
@@ -279,12 +247,12 @@ impl Link {
     pub fn leave(&self, how: Leave, keeps: Option<bool>) {
         let all = &mut *self.0.borrow_mut();
         assert!(all.leaves.replace((how, keeps)).is_none(), "a core leaves once");
-        (all.is_told, all.wants_room) = (false, false);
+        (all.is_told, all.wants_room, all.pause) = (false, false, Duration::ZERO);
         all.events.clear();
         match &mut all.state {
             State::Attached(_) => all.says_goodbye(),
             State::Apart { until } => *until = Moment(0),
-            State::Looking(_) | State::Greeting { .. } | State::Over { .. } => {}
+            State::Looking { .. } | State::Greeting { .. } | State::Over { .. } => {}
         }
     }
     /// The goodbye was heard, or there is nobody who could hear it.
@@ -375,8 +343,10 @@ impl All {
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                // (it has gone. What it said before that still counts, and after it comes the end)
-                Err(_) => link.outgoing.went(link.outgoing.waiting().len()),
+                Err(_) => {
+                    link.outgoing.went(link.outgoing.waiting().len());
+                    self.is_deaf = true;
+                }
             }
         }
         if self.wants_room && link.outgoing.waiting().len() < ROOM {
@@ -403,33 +373,20 @@ impl All {
     fn next_due(&self, now: Moment) -> Option<Moment> {
         match &self.state {
             _ if !self.events.is_empty() => Some(now),
+            State::Greeting { .. } | State::Attached(_) if self.is_deaf => Some(now),
             State::Apart { until } => Some(*until),
             State::Greeting { it, .. } => Some(it.deadline()),
             State::Attached(it) => Some(it.asked.after(PING_EVERY).min(it.heard.after(SILENCE_MAX))),
-            State::Looking(_) | State::Over { .. } => None,
+            State::Looking { named_at, .. } => *named_at,
+            State::Over { .. } => None,
         }
     }
 
     // ---- a link begins
     fn look(&mut self, now: Moment) {
         self.reap();
-        /// (also if whoever looks breaks off)
-        struct WakesAtTheEnd(Waker);
-        impl Drop for WakesAtTheEnd {
-            fn drop(&mut self) {
-                self.0.wake();
-            }
-        }
-        let (looks, wakes, starts) = (self.looks.clone(), WakesAtTheEnd(self.waker.clone()), self.leaves.is_none());
-        let (to, from) = mpsc::channel();
-        let begun = thread::Builder::new().name("the session holder".into()).spawn(move || {
-            let (_wakes, to) = (wakes, to);
-            let mut notes = vec![];
-            let found = looks(starts, &mut |line| notes.push(line));
-            let _ = to.send(Looked { found, notes }); // (an error: this core has ended)
-        });
-        match begun {
-            Ok(_) => self.state = State::Looking(from),
+        match Looking::begin(self.looks.clone(), self.leaves.is_none(), self.waker.clone()) {
+            Ok(it) => self.state = State::Looking { it, named_at: Some(now.after(LOOK_MOST)) },
             Err(e) => {
                 self.is_away = true;
                 self.ends(&format!("nobody can look for it: {e}"), None, now);
@@ -437,11 +394,12 @@ impl All {
         }
     }
     fn was_looked_for(&mut self, now: Moment) {
-        let State::Looking(from) = &self.state else { return };
-        let Looked { found, notes } = match from.try_recv() {
-            Ok(looked) => looked,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Looked { found: Err(Not::IsAway("whoever looked for it broke off".into())), notes: vec![] },
+        let State::Looking { it, named_at } = &mut self.state else { return };
+        let Some(Looked { found, notes }) = it.end() else {
+            if named_at.take_if(|at| *at <= now).is_some() {
+                self.notes.push(format!("whoever looks for the session holder, or starts one, isn't back after {} s. The core goes on without one", LOOK_MOST.as_secs()));
+            }
+            return;
         };
         self.notes.extend(notes);
         self.is_away = !matches!(found, Err(Not::IsNone(_)));
@@ -478,8 +436,11 @@ impl All {
     }
 
     // ---- what comes
-    fn hear(&mut self, all: bool, now: Moment) {
+    fn hear(&mut self, all: bool) {
+        let now = self.looked;
         self.was_looked_for(now);
+        let all = all || self.is_deaf;
+        self.is_ready |= self.is_deaf;
         let (mut bytes, mut frames) = (0, 0);
         while mem::take(&mut self.is_ready) && bytes < AT_ONCE && (all || frames < FRAMES_AT_ONCE) {
             let Some(link) = self.state.link() else { return };
@@ -495,19 +456,21 @@ impl All {
             }
             self.is_ready = true;
             let next = link.next(|header| measure(header).map_err(|Broken| Unreadable::TooLong));
-            let frame = match next.map(|message| message.map(|message| (message.bytes.to_vec(), message.descriptor.is_some()))) {
+            let next = next.map(|message| message.map(|message| (message.bytes.to_vec(), message.descriptor.is_some())));
+            if let State::Attached(it) = &mut self.state {
+                it.heard = now;
+            }
+            let frame = match next {
                 Ok(Some(frame)) => frame,
                 Ok(None) => continue,
                 Err(_) => return self.ends("what it says is no message", None, now),
             };
             frames += 1;
-            if let State::Attached(it) = &mut self.state {
-                it.heard = now;
-            }
             self.said(frame, now);
         }
         // (whoever waits for a link is told that there is none before anybody sleeps again)
         match &self.state {
+            State::Greeting { .. } | State::Attached(_) if self.is_deaf => self.ends("it takes nothing any more", Some(Duration::ZERO), now),
             State::Greeting { it, .. } if it.wait(now).is_err() => self.is_late(now),
             State::Attached(it) if it.heard.after(SILENCE_MAX) <= now => self.ends("it doesn't answer any more", None, now),
             _ => {}
@@ -557,7 +520,7 @@ impl All {
         let pause = self.pause.max(pause.unwrap_or(FIRST_PAUSE));
         self.pause = (pause * 2).clamp(FIRST_PAUSE, PAUSE_MOST);
         self.state = State::Apart { until: now.after(pause) };
-        (self.wants_room, self.is_ready) = (false, false);
+        (self.wants_room, self.is_ready, self.is_deaf) = (false, false, false);
         if mem::take(&mut self.is_told) {
             self.events.push_back(FromHolder::Gone);
         } else {

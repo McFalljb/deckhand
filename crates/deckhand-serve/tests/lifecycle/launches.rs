@@ -18,7 +18,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("from_nothing_a_holder_and_a_core_run", from_nothing_a_holder_and_a_core_run),
     ("a_core_that_crashed_is_started_again_with_what_it_had", a_core_that_crashed_is_started_again_with_what_it_had),
     ("launches_at_once_start_one_of_each", launches_at_once_start_one_of_each),
-    ("a_holder_that_hangs_is_named_and_left", a_holder_that_hangs_is_named_and_left),
+    ("a_holder_that_hangs_is_left_and_keeps_no_core_away", a_holder_that_hangs_is_left_and_keeps_no_core_away),
     ("a_socket_that_is_not_deckhands_is_named", a_socket_that_is_not_deckhands_is_named),
     ("a_dead_holders_socket_is_in_nobodys_way", a_dead_holders_socket_is_in_nobodys_way),
     ("a_version_that_was_changed_is_not_started", a_version_that_was_changed_is_not_started),
@@ -126,17 +126,22 @@ fn launches_at_once_start_one_of_each() {
     }
 }
 
-fn a_holder_that_hangs_is_named_and_left() {
+/// Whether it answers is no question of the launcher's: the core asks, and can serve without one. (What the real core does then:
+/// `whatever_the_holder_does_a_core_serves_in_time`.)
+fn a_holder_that_hangs_is_left_and_keeps_no_core_away() {
     let rig = Rig::new();
     rig.install(&rig.package("one"));
     rig.launch().unwrap();
     let (holder, core) = (rig.holder(), rig.core());
     process::signal(holder, libc::SIGSTOP).unwrap();
-    let why = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap_err();
-    assert!(why.contains(&format!("the session holder (process {holder}) doesn't answer")) && why.contains("sessions"), "{why}");
+    assert_eq!(rig.launch().unwrap().trim_end(), format!("the core runs already (process {core})"));
     assert_eq!((rig.holder(), rig.core()), (holder, core), "nobody was ended or started");
+    rig.kill(core);
+    let said = rig.launch().unwrap();
+    assert!(said.contains(&format!("(process {}", rig.core())) && !said.contains("the session holder"), "{said}");
+    assert_eq!(rig.holder(), holder);
     process::signal(holder, libc::SIGCONT).unwrap();
-    assert!(rig.launch().unwrap().contains("runs already"));
+    rig.wait_until("they find each other", || rig.log("holder.log").matches("a core attached").count() == 2);
     rig.check_one_of_each();
 }
 
@@ -144,9 +149,8 @@ fn a_socket_that_is_not_deckhands_is_named() {
     let rig = Rig::new();
     rig.install(&rig.package("one"));
     let place = places::prepare_run(&rig.run).unwrap();
-    // This test's program listens. On Linux it is taken for Deckhand's, as every process of this user is. A holder shows by its
-    // answer that it is none; a core isn't asked for one yet, so there this test says nothing of the core's socket (the hello
-    // will: plan §7, W2-D part 2)
+    // This test's program listens. On Linux it is taken for Deckhand's, as every process of this user is, until somebody says hello
+    // to it. The core does, and says so (`holder::tests::nobody_who_answers_isnt_nobody`)
     let (holders, cores) = (place.join("holder-0000abcd.sock"), place.join(places::CORE_SOCKET));
     let answers = |path: &std::path::Path, with: &'static [u8]| {
         let listener = UnixListener::bind(path).unwrap();
@@ -161,11 +165,8 @@ fn a_socket_that_is_not_deckhands_is_named() {
     answers(&holders, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
     let done = rig.launch();
     if cfg!(target_os = "linux") {
-        let why = done.unwrap_err();
-        assert!(why.contains(&format!("process {}) answers in a way that no session holder does", std::process::id())), "{why}");
-        assert_eq!(rig.processes(), []);
-        fs::remove_file(&holders).unwrap();
-        rig.launch().unwrap();
+        let said = done.unwrap();
+        assert!(said.contains(&format!("(process {}", rig.core())) && rig.running("hold").is_empty(), "{said}");
         return;
     }
     let said = done.unwrap();
@@ -259,11 +260,12 @@ fn whoever_had_the_lock_can_be_gone_by_now() {
         rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
         fs::remove_file(rig.data.join("started")).unwrap();
     }
-    // it stays: then nobody is named, since nobody can know who that is
+    // it stays: then nobody is named, since nobody can know who that is, and the core goes on without a holder
     let _held = lock::be_the_one(&place).unwrap().unwrap();
-    let why = rig.launch_within(Duration::from_secs(5)).unwrap_err();
-    assert!(why.contains(&format!("the session holder is there already, by its lock on {}, but it doesn't answer", place.display())), "{why}");
-    assert!(why.contains("log out and in again, or restart") && !why.contains(&std::process::id().to_string()), "{why}");
+    let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap();
+    assert!(said.contains(&format!("the session holder is there already, by its lock on {}, but it doesn't answer", place.display())), "{said}");
+    assert!(said.contains("log out and in again, or restart") && !said.contains(&std::process::id().to_string()), "{said}");
+    assert!(said.contains("The core goes on without it") && said.contains(&format!("(process {}", rig.core())), "{said}");
 }
 
 /// Two things that a person does something else about.

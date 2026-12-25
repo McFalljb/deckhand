@@ -372,23 +372,26 @@ fn somebody_elses_long_turn_makes_nobody_silent() {
     assert_eq!(holder.takes().last().unwrap(), "said 1");
 }
 
-/// It has closed the half that it reads from, and goes on talking. All that it said is heard, and what is said to it is lost: so
-/// the core hears that the link is gone.
+/// It has gone, or has closed only the half that it reads from. All that it said is heard, and what is said to it is lost: so the
+/// core hears that the link is gone. (macOS takes what is sent to such a half, and says nothing. There its silence tells.)
 #[test]
 fn whoever_takes_nothing_any_more_is_heard_out_and_gone() {
-    for frames in [1, 3 * FRAMES_AT_ONCE] {
+    let ways = [(1, true), (3 * FRAMES_AT_ONCE, true), (1, false), (3 * FRAMES_AT_ONCE, false)];
+    for (frames, is_all) in ways.into_iter().filter(|(_, is_all)| *is_all || cfg!(target_os = "linux")) {
         let mut desk = Desk::new();
         let mut holder = desk.attached();
-        rustix::net::shutdown(&holder.socket, rustix::net::Shutdown::Read).unwrap();
         for n in 0..frames {
             holder.says(&ToCore::Output { key: ChildKey::new(9).unwrap(), piece: Piece { offset: n as u64, bytes: b"x" } });
         }
+        rustix::net::shutdown(&holder.socket, rustix::net::Shutdown::Read).unwrap();
+        let holder = (!is_all).then_some(holder);
         desk.tells(1, 5);
         desk.link.stored(mark(2));
         desk.round();
         let (gone, said) = desk.heard.split_last().unwrap();
         assert!(matches!(gone, FromHolder::Gone) && said.len() == frames && said.iter().all(|it| matches!(it, FromHolder::Said(_))), "{frames}: {}", desk.heard.len());
-        assert!(!desk.link.has_room() && desk.notes().contains("it takes nothing any more"));
+        assert!(!desk.link.has_room() && desk.notes().contains(if is_all { "no link to the session holder" } else { "it takes nothing any more" }));
+        drop(holder);
         // and it goes as if the other end had closed it
         desk.heard.clear();
         let mut holder = desk.holder();

@@ -1,11 +1,6 @@
 //! What the other two don't show: how a domain uses the acts, and single cases.
 
-use std::{
-    ffi::OsStr,
-    fs,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    time::Duration,
-};
+use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, time::Duration};
 
 use deckhand_files::acts::{Id, Sync};
 
@@ -160,6 +155,7 @@ fn another_disk_is_another_disk() {
 #[test]
 #[cfg(target_os = "linux")]
 fn another_disk_is_another_disk_here_too() {
+    use std::os::unix::fs::MetadataExt;
     let (folder, other) = (Root::new(), tempfile::tempdir_in("/dev/shm").unwrap());
     let mut files = real(&folder.1.join("home/ada"), &Steps::default());
     let at = |path: &Path| Place::new(path.to_str().unwrap()).unwrap();

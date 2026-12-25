@@ -154,6 +154,10 @@ impl Drive for Disk {
             return Err(Errno::EXIST); // (a system would replace it)
         }
         tree.may(within.node, WRITE)?;
+        // (every Mac asks this, also one that gives such a folder another name)
+        if tree.nodes[&node].about.kind == Kind::Folder {
+            tree.may(node, WRITE)?;
+        }
         if tree.respells {
             tree.names_of(within.node).remove(&name);
             tree.names_of(within.node).insert(new.into(), node);

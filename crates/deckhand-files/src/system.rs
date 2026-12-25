@@ -208,6 +208,8 @@ impl Drive for System {
         Folder::new(open_folder_as(within.fd.as_fd(), one(name)?, SEARCH)?, within.path.join(name))
     }
     fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno> {
+        // (a Mac's `realpath` goes on from `file/..`, where nothing else does)
+        rustix::fs::stat(path)?;
         let real = path.canonicalize().map_err(errno)?;
         let above = real.parent().map(|above| Ok(stat(CWD, above.as_os_str(), AtFlags::empty())?.id.dev)).transpose()?;
         let mut is = self.thing_at(CWD, real.as_os_str(), &real, above)?;

@@ -333,8 +333,8 @@ pub(crate) type Name<'a> = (BorrowedFd<'a>, &'a OsStr);
 /// [`rename_new`]: in one step, if the disk can do that.
 pub(crate) fn rename_new_at(from: Name, to: Name) -> rustix::io::Result<()> {
     match rustix::fs::renameat_with(from.0, from.1, to.0, to.1, RenameFlags::NOREPLACE) {
-        // (it can't, like many network disks. Or it can, and says no to this one again)
-        Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => take_and_rename(from, to),
+        // (it can't, like many network disks. `INVAL` is a folder into itself, too: on a Mac that alone)
+        Err(why @ (Errno::INVAL | Errno::NOTSUP | Errno::NOSYS)) if why != Errno::INVAL || cfg!(target_os = "linux") => take_and_rename(from, to),
         done => done,
     }
 }

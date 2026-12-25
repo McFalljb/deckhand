@@ -20,7 +20,7 @@ use super::vt::{CONTINUATION_MAX, SCROLLBACK_MAX, Vt};
 
 /// With less than this above the screen, images go before more of it does.
 const ROWS_BEFORE_IMAGES: usize = 64 << 10;
-/// Rows above the screen that a picture in text has at first. Then it is twice as many, for as long as they fit.
+/// Rows above the screen that a picture in text has at first. How large they are says how many will fit.
 const FIRST_ROWS: usize = 64;
 
 /// So many rows above the screen are seen again if it gets larger, or wider: then its lines take fewer rows.
@@ -100,14 +100,21 @@ fn text(vt: &mut Vt, out: &mut Vec<u8>, most: usize, room: usize) -> Result<(), 
         out.truncate(before);
         return Err(Error::OutOfSpace);
     }
-    let (mut rows, mut longer) = (0, Vec::new());
-    while rows < all {
-        rows = if rows == 0 { FIRST_ROWS } else { 2 * rows };
-        if !it.vt_replay_into(rows, &mut longer, most.saturating_sub(ours))? {
+    // (to write it takes ms, so that happens about once: nearly as many rows as fit, if the older ones are like those so far.
+    // If they are larger there is one more attempt, with fewer)
+    let (most, mut longer) = (most.saturating_sub(ours), Vec::new());
+    let (mut rows, mut next, mut were_too_many) = (0, FIRST_ROWS, false);
+    while rows < all && next > rows + rows / 8 {
+        if it.vt_replay_into(next, &mut longer, most)? {
+            rows = next;
+            next = if were_too_many { rows } else { (rows * most / longer.len().max(1) * 7 / 8).min(8 * rows) };
+            out.truncate(begin);
+            out.append(&mut longer);
+        } else if were_too_many {
             break;
+        } else {
+            (next, were_too_many) = ((rows * next).isqrt(), true);
         }
-        out.truncate(begin);
-        out.append(&mut longer);
     }
     out.extend_from_slice(&end);
     Ok(())

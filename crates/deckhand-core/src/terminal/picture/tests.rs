@@ -65,6 +65,13 @@ pub(crate) fn a_picture_has_its_limit() {
         rows.push(it.terminal().scrollback_rows());
     }
     assert!(rows[0] > 100 && rows[1] > 4 * rows[0] && rows[3] > 2 * rows[2], "{rows:?}");
+    // Rows that are larger further up: there are fewer of them than it looked like, and still many.
+    let mut vt = new(SIZE);
+    feed(&mut vt, &text.as_bytes()[..4 << 20]);
+    feed(&mut vt, "one\r\n".repeat(700).as_bytes());
+    let picture = taken(&mut vt, SnapshotFormat::Vt, PICTURE_FOR_BROWSER_MAX);
+    let count = drawn(&vt, SnapshotFormat::Vt, &picture).terminal().scrollback_rows();
+    assert!(picture.len() <= PICTURE_FOR_BROWSER_MAX && count > 700, "{count}");
     // All of them, if there are only a few.
     for count in [1, 40, 70, 200] {
         let mut vt = new(SIZE);

@@ -366,6 +366,40 @@ fn a_copy_says_all_that_isnt_in_it() {
     assert_eq!((copied.reached, copied.stopped, disk.tree("/w/to")), (all.len(), None, vec!["a 644: a".into()]));
 }
 
+/// macOS 15 gives a folder that its owner can't write to no other name, and a cache of modules is such a one. This disk does so, too.
+#[test]
+fn a_locked_folder_is_opened_only_to_be_removed() {
+    let disk = Disk::default();
+    disk.put("/w/cache/a/b", "text");
+    ["/w/cache/a", "/w/cache"].iter().for_each(|at| disk.mode(at, 0o500));
+    let (cache, all, was) = (item(&disk, "/w/cache"), holds(&disk, "/w/cache"), disk.tree("/w"));
+    let mut files = disk.files();
+    let not = [files.move_to(&cache, &place("/w/b")).map(drop), files.trash(&cache).map(drop)];
+    assert_eq!((not, disk.tree("/w")), ([(); 2].map(|()| Err(Hitch::NoAccess.into())), was.clone()));
+    // if it stays, it is locked again
+    assert_eq!((files.remove(&cache, &all[..1]), disk.tree("/w")), (Err(Hitch::Changed.into()), was.clone()));
+    disk.steps().stops(1);
+    assert_eq!((files.remove(&cache, &all), disk.tree("/w")), (Err(Hitch::Stopped.into()), was));
+    disk.steps().is_cancelled(false);
+    assert_eq!((files.remove(&cache, &all), disk.tree("/w")), (Ok(()), vec![]));
+}
+
+/// Somebody else made the folder first, which is as good. But if what was to be it can't be taken away again, that is said.
+#[test]
+fn what_is_left_of_a_folder_that_somebody_else_made_first_is_said() {
+    let mut were_left = 0;
+    for after in 0..30 {
+        let disk = Disk::default();
+        disk.meanwhile(0, |disk| disk.folder("/w/new"));
+        disk.fails(after, 1);
+        let (_, done) = folders_above(&mut disk.files(), &place("/w/new/a"));
+        let is_left = disk.tree("/w").iter().any(|line| line.starts_with(".tmp-"));
+        assert_eq!(done.is_err_and(|not| not.left.is_some()), is_left, "call {after} fails");
+        were_left += usize::from(is_left);
+    }
+    assert!(were_left > 0, "it never was");
+}
+
 /// However many there are, a list has the first ones, and says that there are more.
 #[test]
 fn a_folder_with_very_many_names_is_listed_as_far_as_was_asked() {

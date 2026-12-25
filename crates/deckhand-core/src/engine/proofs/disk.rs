@@ -310,8 +310,8 @@ struct Side<'a> {
     /// What was seen, and what was in it.
     seen: Vec<(Item, Vec<Entry>)>,
     trashed: Vec<Trashed>,
-    /// In the order in which they came.
-    ids: Vec<Id>,
+    /// In the order in which they came, each with the times at which it was written, as far as somebody saw them.
+    things: Vec<(Id, Vec<i64>)>,
 }
 /// What an act answered.
 #[derive(Default)]
@@ -336,19 +336,24 @@ impl Said {
 }
 impl<'a> Side<'a> {
     fn new(root: &Path, files: &'a dyn Fn() -> Box<dyn Files>) -> Self {
-        Self { root: root.into(), files, seen: vec![], trashed: vec![], ids: vec![] }
+        Self { root: root.into(), files, seen: vec![], trashed: vec![], things: vec![] }
     }
     /// A path as both say it.
     fn path(&self, path: &Path) -> String {
         format!("{:?}", masked(&Path::new("/").join(path.strip_prefix(&self.root).unwrap_or(path))))
     }
     fn thing(&mut self, is: &Thing) -> String {
-        let n = self.ids.iter().position(|id| *id == is.id).unwrap_or_else(|| {
-            self.ids.push(is.id);
-            self.ids.len() - 1
+        let n = self.things.iter().position(|(id, _)| *id == is.id).unwrap_or_else(|| {
+            self.things.push((is.id, vec![]));
+            self.things.len() - 1
+        });
+        let times = &mut self.things[n].1;
+        let written = times.iter().position(|time| *time == is.written).unwrap_or_else(|| {
+            times.push(is.written);
+            times.len() - 1
         });
         let link = is.link.as_ref().map(|to| if to.as_bytes().starts_with(b"/") { self.path(Path::new(to)) } else { format!("{to:?}") });
-        format!("{:?} {n}: {} bytes, {:o}, {} names, {link:?}, {}, {:?}", is.kind, is.size, is.mode, is.names, is.is_mount, is.sign_in)
+        format!("{:?} {n}: {} bytes, written {written}, {:o}, {} names, {link:?}, {}, {:?}", is.kind, is.size, is.mode, is.names, is.is_mount, is.sign_in)
     }
     fn item(&mut self, it: &Item) -> String {
         format!("{} {}", self.path(it.at.path()), self.thing(&it.is))

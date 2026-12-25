@@ -6,6 +6,7 @@
 //! - What the act didn't name is where it was, or where others put it, with its bytes and its permissions.
 //! - What it named is in one place, and that is the one that the answer says.
 //! - It takes away only what was named, as it was when somebody saw it.
+//! - If nothing happened in the middle, it is done or all is as it was: then nothing is `left`.
 //! - Nothing is new but what the answer names. A copy is a copy, and what was made is what was asked for.
 //! - If the core is killed, nobody hears an answer. Then all is still there, under a name that nobody hides, and what isn't whole
 //!   doesn't look as if it were.
@@ -110,6 +111,8 @@ struct Case<'a> {
     broke: bool,
     /// Nothing happened to it but that.
     only_killed: bool,
+    /// Nothing happened to it at all.
+    is_alone: bool,
 }
 type Checked = Result<(), String>;
 macro_rules! ensure {
@@ -127,6 +130,7 @@ impl Case<'_> {
         }
         self.nothing_is_new(&wanted, reached)?;
         let Some(said) = &self.said else { return Ok(()) };
+        ensure!(!self.is_alone || said.left.is_none(), "nobody was in its way, and something is left");
         for (path, n) in &said.there {
             // (or it was, and then others took it away)
             let is_spelled = |world: &World| world.all[n].at.iter().any(|(_, name)| Some(&**name) == path.file_name());
@@ -394,16 +398,8 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
             note(reached, format!("{} {}", name(&act), if said.is_done { "done" } else { "not" }));
             said.whys.iter().for_each(|why| note(reached, name(why)));
         }
-        let case = Case {
-            act: &act,
-            named,
-            said,
-            was,
-            others: others.take(),
-            now: world(&disk),
-            broke,
-            only_killed: meanwhile.iter().all(|(_, what)| matches!(what, Meanwhile::Dies | Meanwhile::DiesAnywhere)),
-        };
+        let only_killed = meanwhile.iter().all(|(_, what)| matches!(what, Meanwhile::Dies | Meanwhile::DiesAnywhere));
+        let case = Case { act: &act, named, said, was, others: others.take(), now: world(&disk), broke, only_killed, is_alone: meanwhile.is_empty() };
         case.check(reached).map_err(|why| TestCaseError::fail(format!("{why}\nafter {act:?}, which says {:?}", case.said.as_ref().map(|said| &said.text))))?;
         super::same::sweep(&disk);
     }

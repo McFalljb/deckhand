@@ -2,7 +2,8 @@
 //! same tree. In between, others work on it, the job is cancelled, or the core is killed: on both at the same place.
 //!
 //! **What differs, and stays so:**
-//! - The numbers of things, and all times. (Here each number of one side has to be the same one of the other, always.)
+//! - The numbers of things, and all times. (Here each number of one side has to be the same one of the other, always, and a thing has
+//!   another time on both or on none.)
 //! - Linux gives a new thing the number of one that is gone. If that is so in one tick of its clock (up to 4 ms), a folder or a
 //!   link is taken for the one before it. The made-up disk gives each number once.
 //! - A Mac lets whoever has a folder open go on in it when it is locked meanwhile. Linux and the made-up disk ask each time.

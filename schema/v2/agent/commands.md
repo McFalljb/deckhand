@@ -369,7 +369,7 @@ Example:
 ```text
 deckhand agent rule list
 
-List the rules for harnesses: the user's own, and those of plugins.
+List the rules for harnesses, and whose each is.
 
 Example:
   deckhand agent rule list
@@ -1754,11 +1754,11 @@ deckhand do <file> [<script_args>…] [FLAGS]
 
 Run a JavaScript file that uses Deckhand, for many steps in one go.
 
-  <file>                  The JavaScript file. Needed.
-  --cap TEXT,TEXT         What it may do: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network`. Without it: it may only compute.
-  --timeout-ms NUMBER     How long to wait at most, in milliseconds. Without it: it ends after 5 seconds.
-  --max-memory-mb NUMBER  How many megabytes it may take. Without it: 16.
-  --max-steps NUMBER      How many steps of its program it may take. Without it: 100 million.
+  <file>                  The JavaScript file, the body of an async function: `deck.call` runs a command, and `return` gives the result. Needed.
+  --cap TEXT,TEXT         What it may do, of what you may yourself: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network` or `harness_rules`. Without it: the first three.
+  --timeout-ms NUMBER     How long it may run, in milliseconds: 100 to 600000. Without it: 5 seconds.
+  --max-memory-mb NUMBER  How many megabytes it may take: 1 to 256. Without it: 16.
+  --max-steps NUMBER      How many steps of its program it may take: 1000 to 1000000000. Without it: 100 million.
   <script_args>…          What the script gets as `deck.args`. Without it: it gets none.
 
 Example:

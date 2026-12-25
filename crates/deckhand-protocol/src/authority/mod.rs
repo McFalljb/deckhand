@@ -108,6 +108,17 @@ pub enum Plugins {
     With(PluginCapability),
 }
 
+impl Plugins {
+    /// Whether one with these capabilities may.
+    pub fn lets(self, has: &[PluginCapability]) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Itself => true,
+            Self::With(capability) => has.contains(&capability),
+        }
+    }
+}
+
 /// What a command does outside Deckhand, so that no agent gets past what confines it by asking the core.
 ///
 /// `Programs` is for a command whose caller chooses the program, its arguments or what is typed into it. What only
@@ -147,8 +158,8 @@ pub struct Row {
     pub effect: Effect,
     pub asks: Asks,
     pub scripts: bool,
-    /// Agents and scripts do it on their own machine alone, where nothing else in the row says so. See `local_only`.
-    pub here_only: bool,
+    /// What agents and scripts got from v1's `deckhand do`: on their own machine alone, and never the agent of a job.
+    pub as_in_do: bool,
     pub plugins: Plugins,
 }
 
@@ -170,7 +181,7 @@ impl Row {
     pub const fn local_only(&self) -> bool {
         matches!(self.agents, Agents::Itself | Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
             || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
-            || self.here_only
+            || self.as_in_do
     }
 
     /// Whether it changes something that is still there when the agent is gone. Nobody who may only read does, but for what
@@ -505,6 +516,9 @@ fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
 /// The rules that no setting loosens, for agents.
 fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(), Refusal> {
     if rights.role == AgentRole::Job {
+        if row.as_in_do {
+            return Err(users_only("A job's agent can't do this."));
+        }
         if matches!(row.about, About::Job | About::JobText) {
             return Err(users_only("A job can't create, change, start or stop jobs."));
         }
@@ -780,12 +794,7 @@ fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {
 }
 
 fn plugin(capabilities: &[PluginCapability], row: &Row, target: &Target) -> Outcome {
-    let may = match row.plugins {
-        Plugins::Never => false,
-        Plugins::Itself => true,
-        Plugins::With(capability) => capabilities.contains(&capability),
-    };
-    if !may {
+    if !row.plugins.lets(capabilities) {
         return Err(users_only("This plugin wasn't approved for that."));
     }
     if target.at == Reach::PairedMachines {

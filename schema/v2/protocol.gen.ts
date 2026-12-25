@@ -283,15 +283,15 @@ export interface Commands {
   "agent.extension": { arguments: AgentExtension; reply: Done };
   /** Show what each harness can do. */
   "agent.capabilities": { arguments: AgentCapabilities; reply: AgentCapabilitiesReply };
-  /** List the rules for harnesses: the user's own, and those of plugins. */
+  /** List the rules for harnesses, and whose each is. */
   "agent.rule.list": { arguments: AgentRuleList; reply: AgentRuleListReply };
-  /** Save one more rule for a harness. A plugin's waits for the user's approval. */
+  /** Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs. */
   "agent.rule.set": { arguments: AgentRuleSet; reply: AgentRuleReply };
-  /** Approve a rule that a plugin proposes. */
+  /** Approve a rule that a plugin, an agent or a script proposes. */
   "agent.rule.approve": { arguments: AgentRuleApprove; reply: Done };
-  /** Turn down a rule that a plugin proposes. */
+  /** Turn down a rule that a plugin, an agent or a script proposes. */
   "agent.rule.reject": { arguments: AgentRuleReject; reply: Done };
-  /** Remove a rule for a harness. Others for the same part stay. */
+  /** Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs. */
   "agent.rule.remove": { arguments: AgentRuleRemove; reply: Done };
   /** Tell Deckhand what happened in this agent. For integrations. */
   "agent.report": { arguments: AgentReport; reply: ReportReply };
@@ -932,10 +932,10 @@ export type AgentRuleRemove = { rule: RuleId, };
  */
 export type AgentRuleReply = { rule: RuleId, pending: boolean, };
 /**
- * `row`: what it is for. `plugin`: whose it is, if it isn't the user's own. `runs_install`, `runs_update`: the
+ * `row`: what it is for. `by`: whose it is. It outlasts an agent. All scripts together count as one. `runs_install`, `runs_update`: the
  * commands with everything filled in, as they would run.
  */
-export type AgentRuleRow = { rule: RuleId, harness: HarnessId, row: Line, pending: boolean, status: Array<StatusRule>, plugin?: PluginId, min_version?: Line, install?: Line, update?: Line, runs_install?: Line, runs_update?: Line, why?: Line, created?: Wall, };
+export type AgentRuleRow = { rule: RuleId, harness: HarnessId, row: Line, pending: boolean, status: Array<StatusRule>, by: Caller, min_version?: Line, install?: Line, update?: Line, runs_install?: Line, runs_update?: Line, why?: Line, created?: Wall, };
 /**
  * One more rule, also if there is one for this row already. `row`: which part of the harness's setup it changes, like
  * `pi-subagents`.

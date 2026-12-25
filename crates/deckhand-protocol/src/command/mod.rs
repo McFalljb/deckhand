@@ -467,15 +467,15 @@ commands! {
     "agent.extension" AgentExtension -> Done;
     #[doc = "Show what each harness can do."]
     "agent.capabilities" AgentCapabilities -> AgentCapabilitiesReply;
-    #[doc = "List the rules for harnesses: the user's own, and those of plugins."]
+    #[doc = "List the rules for harnesses, and whose each is."]
     "agent.rule.list" AgentRuleList -> AgentRuleListReply;
-    #[doc = "Save one more rule for a harness. A plugin's waits for the user's approval."]
+    #[doc = "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs."]
     "agent.rule.set" AgentRuleSet -> AgentRuleReply;
-    #[doc = "Approve a rule that a plugin proposes."]
+    #[doc = "Approve a rule that a plugin, an agent or a script proposes."]
     "agent.rule.approve" AgentRuleApprove -> Done;
-    #[doc = "Turn down a rule that a plugin proposes."]
+    #[doc = "Turn down a rule that a plugin, an agent or a script proposes."]
     "agent.rule.reject" AgentRuleReject -> Done;
-    #[doc = "Remove a rule for a harness. Others for the same part stay."]
+    #[doc = "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs."]
     "agent.rule.remove" AgentRuleRemove -> Done;
 
     #[doc = "Tell Deckhand what happened in this agent. For integrations."]

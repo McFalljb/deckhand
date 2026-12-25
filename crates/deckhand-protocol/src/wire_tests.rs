@@ -624,7 +624,7 @@ fn who_follows_a_setup_is_said() {
 /// Two rules for one part of a harness's setup are two, and one of them can be removed.
 #[test]
 fn a_rule_is_not_the_row_it_is_for() {
-    let rule = |rule: &str| json!({ "rule": rule, "harness": "pi", "row": "pi-subagents", "pending": false, "status": [] });
+    let rule = |rule: &str| json!({ "rule": rule, "harness": "pi", "row": "pi-subagents", "pending": false, "status": [], "by": { "kind": "user_here" } });
     assert_eq!(comes_back_as::<AgentRuleListReply>(&json!({ "rules": [rule("rule_1"), rule("rule_2")] })), Ok(()));
     let set = json!({ "type": "agent.rule.set", "harness": "pi", "row": "pi-subagents", "min_version": "1.2" });
     assert_eq!(taken(set), Ok(()));

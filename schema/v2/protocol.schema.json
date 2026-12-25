@@ -2025,8 +2025,11 @@
       "type": "object"
     },
     "AgentRuleRow": {
-      "description": "`row`: what it is for. `plugin`: whose it is, if it isn't the user's own. `runs_install`, `runs_update`: the\ncommands with everything filled in, as they would run.",
+      "description": "`row`: what it is for. `by`: whose it is. It outlasts an agent. All scripts together count as one. `runs_install`, `runs_update`: the\ncommands with everything filled in, as they would run.",
       "properties": {
+        "by": {
+          "$ref": "#/$defs/Caller"
+        },
         "created": {
           "anyOf": [
             {
@@ -2062,16 +2065,6 @@
         },
         "pending": {
           "type": "boolean"
-        },
-        "plugin": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "row": {
           "$ref": "#/$defs/Line"
@@ -2131,7 +2124,8 @@
         "harness",
         "row",
         "pending",
-        "status"
+        "status",
+        "by"
       ],
       "type": "object"
     },
@@ -10551,7 +10545,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "List the rules for harnesses: the user's own, and those of plugins.",
+          "description": "List the rules for harnesses, and whose each is.",
           "properties": {
             "type": {
               "const": "agent.rule.list",
@@ -10565,7 +10559,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Save one more rule for a harness. A plugin's waits for the user's approval.",
+          "description": "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs.",
           "properties": {
             "harness": {
               "$ref": "#/$defs/HarnessId"
@@ -10636,7 +10630,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Approve a rule that a plugin proposes.",
+          "description": "Approve a rule that a plugin, an agent or a script proposes.",
           "properties": {
             "rule": {
               "$ref": "#/$defs/RuleId"
@@ -10654,7 +10648,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Turn down a rule that a plugin proposes.",
+          "description": "Turn down a rule that a plugin, an agent or a script proposes.",
           "properties": {
             "rule": {
               "$ref": "#/$defs/RuleId"
@@ -10672,7 +10666,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Remove a rule for a harness. Others for the same part stay.",
+          "description": "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs.",
           "properties": {
             "rule": {
               "$ref": "#/$defs/RuleId"
@@ -17888,27 +17882,27 @@
         },
         {
           "const": "agent.rule.list",
-          "description": "List the rules for harnesses: the user's own, and those of plugins.",
+          "description": "List the rules for harnesses, and whose each is.",
           "type": "string"
         },
         {
           "const": "agent.rule.set",
-          "description": "Save one more rule for a harness. A plugin's waits for the user's approval.",
+          "description": "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs.",
           "type": "string"
         },
         {
           "const": "agent.rule.approve",
-          "description": "Approve a rule that a plugin proposes.",
+          "description": "Approve a rule that a plugin, an agent or a script proposes.",
           "type": "string"
         },
         {
           "const": "agent.rule.reject",
-          "description": "Turn down a rule that a plugin proposes.",
+          "description": "Turn down a rule that a plugin, an agent or a script proposes.",
           "type": "string"
         },
         {
           "const": "agent.rule.remove",
-          "description": "Remove a rule for a harness. Others for the same part stay.",
+          "description": "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs.",
           "type": "string"
         },
         {
@@ -51346,7 +51340,7 @@
       }
     },
     "agent.rule.approve": {
-      "about": "Approve a rule that a plugin proposes.",
+      "about": "Approve a rule that a plugin, an agent or a script proposes.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleApprove"
       },
@@ -51355,7 +51349,7 @@
       }
     },
     "agent.rule.list": {
-      "about": "List the rules for harnesses: the user's own, and those of plugins.",
+      "about": "List the rules for harnesses, and whose each is.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleList"
       },
@@ -51364,7 +51358,7 @@
       }
     },
     "agent.rule.reject": {
-      "about": "Turn down a rule that a plugin proposes.",
+      "about": "Turn down a rule that a plugin, an agent or a script proposes.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleReject"
       },
@@ -51373,7 +51367,7 @@
       }
     },
     "agent.rule.remove": {
-      "about": "Remove a rule for a harness. Others for the same part stay.",
+      "about": "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleRemove"
       },
@@ -51382,7 +51376,7 @@
       }
     },
     "agent.rule.set": {
-      "about": "Save one more rule for a harness. A plugin's waits for the user's approval.",
+      "about": "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleSet"
       },

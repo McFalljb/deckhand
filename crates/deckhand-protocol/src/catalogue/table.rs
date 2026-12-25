@@ -176,11 +176,11 @@ const PLUGIN_PACKAGE: Arg = must("package", Text, "the hash of the plugin's pack
 pub(super) const fn own(own: Own) -> Entry {
     match own {
         Own::Do => entry!(Changes [
-            must("file", Path, "the JavaScript file"),
-            some("cap", "what it may do: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network`").may("it may only compute"),
-            TIMEOUT.may("it ends after 5 seconds"),
-            may("max_memory_mb", Number, "how many megabytes it may take", "16"),
-            may("max_steps", Number, "how many steps of its program it may take", "100 million"),
+            must("file", Path, "the JavaScript file, the body of an async function: `deck.call` runs a command, and `return` gives the result"),
+            some("cap", "what it may do, of what you may yourself: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network` or `harness_rules`").may("the first three"),
+            TIMEOUT.about("how long it may run, in milliseconds: 100 to 600000").may("5 seconds"),
+            may("max_memory_mb", Number, "how many megabytes it may take: 1 to 256", "16"),
+            may("max_steps", Number, "how many steps of its program it may take: 1000 to 1000000000", "100 million"),
             must("script_args", Text, "what the script gets as `deck.args`").many(Again).may("it gets none").placed(),
         ] "steps.js --cap read_state"),
         Own::Shot => entry!(Changes [
@@ -460,6 +460,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentCapabilities => gets!(Reads [HARNESS.may("every harness").placed()] "codex"),
         AgentRuleList => gets!(Reads [] ""),
         AgentReport | PanelSet | PanelRemove | CommentTake | SkillRecordUse => Offer::Integration,
+        // (as in v1, `deckhand do` is the way)
+        AgentRuleSet | AgentRuleRemove => Offer::Integration,
         ActionItemSet => gets!(Changes [
             ITEM.about("your own name for the question, like `database`. The same name again changes it, all of it"),
             must("question", Line, "the question, in one line"),
@@ -941,7 +943,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         WebSetAccess | WebSetListen | WebPair | WebDevices | WebRevoke => Offer::Never,
         MachineSetEnabled | MachineSetReachable | MachinePair | MachineUpdate | MachineRepair | MachineRemove | MachineRename | MachineConnect | MachineOpenPage => Offer::Never,
         AgentReloadLater | AgentDismissBanner | AgentMailApprove | AgentMailDrop | AgentMute | AgentHeld | AgentInstall | AgentConfigureReset | AgentExtension => Offer::Never,
-        AgentAccountAdd | AgentAccountRemove | AgentAccountRename | AgentAccountSetDefault | AgentRuleSet | AgentRuleApprove | AgentRuleReject | AgentRuleRemove => Offer::Never,
+        AgentAccountAdd | AgentAccountRemove | AgentAccountRename | AgentAccountSetDefault | AgentRuleApprove | AgentRuleReject => Offer::Never,
         PanelAction | ActionItemAnswer | CommentAdd | CommentKeep | FileSearch | FileTreeHideIgnored | FileTreePage | DocRecover | DocImage => Offer::Never,
         ChangesSelect | ChangesStage | ChangesUnstage | ChangesDiscard | ChangesCommit => Offer::Never,
         BrowserZoom | BrowserFind | BrowserFindClose | BrowserEdit | BrowserDevtools | BrowserOpenOutside | BrowserDownload | BrowserStopAgent | BrowserTakeOver => Offer::Never,

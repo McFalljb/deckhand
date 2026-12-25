@@ -698,6 +698,8 @@ fn nobody_gets_past_what_confines_them() {
         AtlasSetName,
         SettingSet,
         AgentConfigure,
+        AgentRuleSet,
+        AgentRuleRemove,
         MemoryNote,
         MemoryForget,
         MemoryPin,

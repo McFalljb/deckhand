@@ -10,7 +10,8 @@ export const CHUNK_BYTES_MAX = 65536;
 export const VIEWS_BYTES_MAX = 268435456;
 export const DOC_BYTES_MAX = 20971520;
 export const IMAGE_BYTES_MAX = 20971520;
-export const GRID_MAX = 4096;
+export const COLUMNS_MAX = 2000;
+export const ROWS_MAX = 1000;
 export const DOC_EDIT_BYTES_MAX = 1048576;
 export const DOC_OPS_MAX = 1000;
 
@@ -1805,9 +1806,10 @@ export type GrantUndoGroup = { group: ChangeId, };
  */
 export type GrantsReply = { grants: Array<GrantRow>, groups: Array<GrantGroupRow>, propose_only?: Line, problem?: Line, };
 /**
- * A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.
+ * A terminal's size: columns and rows, 1 to `COLUMNS_MAX` and `ROWS_MAX`, and the pixels of the screen that all of
+ * them together take: a cell needn't be whole pixels. 0 pixels: nobody knows.
  */
-export type Grid = { cols: number, rows: number, cell_w: number, cell_h: number, };
+export type Grid = { cols: number, rows: number, width: number, height: number, };
 /**
  * One item handed to a session of its own. `key`: the job's own name for it.
  */

@@ -14,7 +14,7 @@
 //! A kind's number is never changed or used again. A reader skips a kind it doesn't know.
 
 use crate::{
-    limits::{CHUNK_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX},
+    limits::{CHUNK_BYTES_MAX, COLUMNS_MAX, FRAME_BYTES_MAX, ROWS_MAX},
     macros::checked,
 };
 
@@ -24,33 +24,33 @@ pub const HEADER_BYTES: usize = 9;
 pub type Channel = std::num::NonZeroU32;
 
 checked! {
-    /// A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.
+    /// A terminal's size: columns and rows, 1 to `COLUMNS_MAX` and `ROWS_MAX`, and the pixels of the screen that all of
+    /// them together take: a cell needn't be whole pixels. 0 pixels: nobody knows.
     #[derive(Copy, Eq)]
     pub struct Grid {
-        #[cfg_attr(feature = "export", schemars(range(min = 1, max = GRID_MAX)))] cols: u16,
-        #[cfg_attr(feature = "export", schemars(range(min = 1, max = GRID_MAX)))] rows: u16,
-        #[cfg_attr(feature = "export", schemars(range(min = 1)))] cell_w: u16,
-        #[cfg_attr(feature = "export", schemars(range(min = 1)))] cell_h: u16
+        #[cfg_attr(feature = "export", schemars(range(min = 1, max = COLUMNS_MAX)))] cols: u16,
+        #[cfg_attr(feature = "export", schemars(range(min = 1, max = ROWS_MAX)))] rows: u16,
+        width: u16,
+        height: u16
     }
 }
 
 impl Grid {
     /// Whether a terminal can have this size. No message or frame with another is read.
     pub fn check(&self) -> Result<(), &'static str> {
-        let side = 1..=GRID_MAX;
-        let fits = side.contains(&self.cols) && side.contains(&self.rows) && self.cell_w > 0 && self.cell_h > 0;
-        if fits { Ok(()) } else { Err("a terminal has 1 to 4096 columns and rows, and cells of some size") }
+        let fits = (1..=COLUMNS_MAX).contains(&self.cols) && (1..=ROWS_MAX).contains(&self.rows);
+        if fits { Ok(()) } else { Err("a terminal has 1 to 2000 columns and 1 to 1000 rows") }
     }
     fn bytes(self) -> [u8; 8] {
         let mut out = [0; 8];
-        for (to, side) in out.chunks_mut(2).zip([self.cols, self.rows, self.cell_w, self.cell_h]) {
+        for (to, side) in out.chunks_mut(2).zip([self.cols, self.rows, self.width, self.height]) {
             to.copy_from_slice(&side.to_le_bytes());
         }
         out
     }
     fn read(from: [u8; 8]) -> Option<Self> {
         let at = |i: usize| u16::from_le_bytes([from[i], from[i + 1]]);
-        let grid = Self { cols: at(0), rows: at(2), cell_w: at(4), cell_h: at(6) };
+        let grid = Self { cols: at(0), rows: at(2), width: at(4), height: at(6) };
         grid.check().is_ok().then_some(grid)
     }
 }
@@ -226,7 +226,7 @@ mod tests {
     fn channel(n: u32) -> Channel {
         Channel::new(n).unwrap()
     }
-    const GRID: Grid = Grid { cols: 80, rows: 24, cell_w: 9, cell_h: 18 };
+    const GRID: Grid = Grid { cols: 80, rows: 24, width: 720, height: 444 };
 
     fn written(frame: Frame<'_>) -> Vec<u8> {
         let mut out = vec![];
@@ -240,8 +240,8 @@ mod tests {
         let cases: [(Frame<'_>, &[u8]); 8] = [
             (Frame::Message(b"{}"), b"\0\0\0\0\x07\x02\0\0\0{}"),
             (Frame::Data { channel: channel(1), offset: 258, bytes: b"ls" }, b"\x01\0\0\0\x01\x0a\0\0\0\x02\x01\0\0\0\0\0\0ls"),
-            (Frame::Snapshot { channel: channel(1), offset: 3, grid: GRID, format: SnapshotFormat::Vt, bytes: b"$" }, b"\x01\0\0\0\x02\x12\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\x09\0\x12\0\x01$"),
-            (Frame::Resize { channel: channel(2), offset: 3, grid: GRID }, b"\x02\0\0\0\x03\x10\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\x09\0\x12\0"),
+            (Frame::Snapshot { channel: channel(1), offset: 3, grid: GRID, format: SnapshotFormat::Vt, bytes: b"$" }, b"\x01\0\0\0\x02\x12\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\xd0\x02\xbc\x01\x01$"),
+            (Frame::Resize { channel: channel(2), offset: 3, grid: GRID }, b"\x02\0\0\0\x03\x10\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\xd0\x02\xbc\x01"),
             (Frame::Credit { channel: channel(256), bytes: 65536 }, b"\0\x01\0\0\x04\x04\0\0\0\0\0\x01\0"),
             (Frame::Close { channel: channel(1) }, b"\x01\0\0\0\x05\0\0\0\0"),
             (Frame::Focus { channel: channel(1), gained: true }, b"\x01\0\0\0\x06\x01\0\0\0\x01"),
@@ -264,7 +264,14 @@ mod tests {
         for (kind, payload) in [(DATA, &[0; 7][..]), (SNAPSHOT, &[0; 16]), (RESIZE, &[1; 15]), (RESIZE, &[1; 17]), (CREDIT, &[0; 3]), (CREDIT, &[0; 5]), (CLOSE, &[0]), (FOCUS, &[]), (FOCUS, &[2])] {
             assert_eq!(read(&head(1, kind, payload)), Err(BadFrame::Malformed), "kind {kind} {payload:?}");
         }
-        assert_eq!(read(&head(1, RESIZE, &[0; 16])), Err(BadFrame::Malformed), "a terminal of no columns");
+        // (the largest and one more: with a larger one the session holder refuses the terminal, and the emulator ends the core)
+        for (cols, rows, is_read) in [(0, 24, false), (80, 0, false), (1, 1, true), (2000, 1000, true), (2001, 1000, false), (2000, 1001, false)] {
+            let grid = Grid { cols, rows, width: 0, height: u16::MAX }.bytes();
+            for (kind, rest) in [(RESIZE, &[][..]), (SNAPSHOT, &[1])] {
+                let expected = if is_read { Ok(()) } else { Err(BadFrame::Malformed) };
+                assert_eq!(read(&head(1, kind, &[&[0; 8][..], &grid, rest].concat())), expected, "{cols} x {rows}");
+            }
+        }
         assert_eq!(read(&head(1, SNAPSHOT, &[&[0; 8][..], &GRID.bytes(), &[3]].concat())), Err(BadFrame::Malformed));
         assert!(read(&head(7, 200, b"later")).is_ok(), "a kind of a later build is skipped");
     }
@@ -306,7 +313,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn frames_come_back_as_they_were(kind in 0u8..7, n in 1u32.., offset in any::<u64>(), bytes in proptest::collection::vec(any::<u8>(), 0..64), cols in 1u16..=GRID_MAX, gained in any::<bool>(), cut in any::<prop::sample::Index>()) {
+        fn frames_come_back_as_they_were(kind in 0u8..7, n in 1u32.., offset in any::<u64>(), bytes in proptest::collection::vec(any::<u8>(), 0..64), cols in 1u16..=COLUMNS_MAX, gained in any::<bool>(), cut in any::<prop::sample::Index>()) {
             let (channel, grid) = (channel(n), Grid { cols, ..GRID });
             let frame = match kind {
                 0 => Frame::Message(&bytes),

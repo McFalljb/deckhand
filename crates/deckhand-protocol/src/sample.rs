@@ -14,7 +14,7 @@ use crate::{
     frame::Grid,
     id::{ClientId, Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
     json::{Json, Typed},
-    limits::GRID_MAX,
+    limits::{COLUMNS_MAX, ROWS_MAX},
     number::{Count, Serial},
     plugin::{ServiceSpec, StyledKind},
     settings::{CloseConfirm, TabKind},
@@ -36,7 +36,7 @@ impl<T> Mend for T {}
 
 impl Grid {
     pub fn mended(self) -> Self {
-        Self { cols: self.cols.clamp(1, GRID_MAX), rows: self.rows.clamp(1, GRID_MAX), cell_w: self.cell_w.max(1), cell_h: self.cell_h.max(1) }
+        Self { cols: self.cols.clamp(1, COLUMNS_MAX), rows: self.rows.clamp(1, ROWS_MAX), ..self }
     }
 }
 impl DocImage {

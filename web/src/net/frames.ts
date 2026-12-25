@@ -1,7 +1,7 @@
 // How messages and the bytes of streams share the WebSocket: `frame.rs` in the protocol crate. One binary message is
 // exactly one frame: [channel u32][kind u8][length u32][payload], numbers little-endian.
 
-import { CHUNK_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX, HEADER_BYTES, type Grid, type PictureFormat } from "./protocol.ts";
+import { CHUNK_BYTES_MAX, CLIENT_BYTES_MAX, COLUMNS_MAX, FRAME_BYTES_MAX, HEADER_BYTES, ROWS_MAX, type Grid, type PictureFormat } from "./protocol.ts";
 
 /** A frame of a stream: a terminal, or something large. `offset`: where in the stream it stands. */
 export type StreamFrame =
@@ -48,8 +48,8 @@ export function readFrame(message: Uint8Array): Frame | null {
 }
 
 function readGrid(from: DataView, at: number): Grid | null {
-  const [cols, rows, cell_w, cell_h] = [0, 2, 4, 6].map((side) => from.getUint16(at + side, true));
-  return cols && rows && cell_w && cell_h && cols <= GRID_MAX && rows <= GRID_MAX ? { cols, rows, cell_w, cell_h } : null;
+  const [cols, rows, width, height] = [0, 2, 4, 6].map((side) => from.getUint16(at + side, true));
+  return cols && rows && cols <= COLUMNS_MAX && rows <= ROWS_MAX ? { cols, rows, width, height } : null;
 }
 
 /** The frame as one WebSocket message. Whoever makes frames cuts them first: one that is too large is their mistake. */
@@ -69,7 +69,7 @@ export function writeFrame(frame: Exclude<Frame, { kind: "unknown" }>): Uint8Arr
     head.setUint32(HEADER_BYTES, frame.offset % 2 ** 32, true);
     head.setUint32(HEADER_BYTES + 4, Math.floor(frame.offset / 2 ** 32), true);
   }
-  if ("grid" in frame) [frame.grid.cols, frame.grid.rows, frame.grid.cell_w, frame.grid.cell_h].forEach((side, i) => head.setUint16(HEADER_BYTES + 8 + 2 * i, side, true));
+  if ("grid" in frame) [frame.grid.cols, frame.grid.rows, frame.grid.width, frame.grid.height].forEach((side, i) => head.setUint16(HEADER_BYTES + 8 + 2 * i, side, true));
   if (frame.kind === "snapshot") out[HEADER_BYTES + 16] = 1 + FORMATS.indexOf(frame.format);
   return out;
 }

@@ -75,7 +75,8 @@ pub fn whole() -> Value {
             "views_bytes": limits::VIEWS_BYTES_MAX,
             "app_params_bytes": limits::APP_PARAMS_BYTES_MAX,
             "app_line_bytes": limits::APP_LINE_BYTES_MAX,
-            "grid": limits::GRID_MAX,
+            "columns": limits::COLUMNS_MAX,
+            "rows": limits::ROWS_MAX,
         },
         "$defs": types.take_definitions(true),
     })

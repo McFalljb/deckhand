@@ -25030,38 +25030,38 @@
     },
     "Grid": {
       "additionalProperties": false,
-      "description": "A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.",
+      "description": "A terminal's size: columns and rows, 1 to `COLUMNS_MAX` and `ROWS_MAX`, and the pixels of the screen that all of\nthem together take: a cell needn't be whole pixels. 0 pixels: nobody knows.",
       "properties": {
-        "cell_h": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "cell_w": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
-        },
         "cols": {
           "format": "uint16",
-          "maximum": 4096,
+          "maximum": 2000,
           "minimum": 1,
+          "type": "integer"
+        },
+        "height": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "rows": {
           "format": "uint16",
-          "maximum": 4096,
+          "maximum": 1000,
           "minimum": 1,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
         "cols",
         "rows",
-        "cell_w",
-        "cell_h"
+        "width",
+        "height"
       ],
       "type": "object"
     },
@@ -54792,11 +54792,11 @@
     "app_line_bytes": 1052672,
     "app_params_bytes": 262144,
     "chunk_bytes": 65536,
+    "columns": 2000,
     "doc_bytes": 20971520,
     "doc_edit_bytes": 1048576,
     "doc_edit_ops": 1000,
     "frame_bytes": 16777216,
-    "grid": 4096,
     "hello_bytes": 16384,
     "image_bytes": 20971520,
     "image_source_bytes": 4096,
@@ -54807,6 +54807,7 @@
     "message_bytes": 16711680,
     "message_depth": 80,
     "message_keys": 65536,
+    "rows": 1000,
     "text_bytes": 8388608,
     "views_bytes": 268435456
   },

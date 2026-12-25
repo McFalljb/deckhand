@@ -21,7 +21,7 @@ use crate::{
     id::{DocId, HasIds, MachineId, StoreEpoch, TabId, addressed_to, told_by},
     json::{self, Json, Typed},
     limits::{
-        APP_LINE_BYTES_MAX, APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, HOST_SETTINGS_BYTES_MAX,
+        APP_LINE_BYTES_MAX, APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, HELLO_BYTES_MAX, HOST_SETTINGS_BYTES_MAX,
         IMAGE_SOURCE_BYTES_MAX,
     },
     message::{AppEnv, ClientMessage, CoreMessage, Event, Final, FromCore, Waits, WithReply, read_client, read_command, read_core, write},
@@ -330,11 +330,10 @@ fn a_command_is_within_its_limits() {
         assert_eq!(call(bad, "{}"), refused, "{bad:?}");
     }
 
-    for (side, fits) in [(0, false), (1, true), (GRID_MAX, true), (GRID_MAX + 1, false)] {
-        for grid in [[side, 24, 9, 18], [80, side, 9, 18]] {
-            let grid = json!({ "cols": grid[0], "rows": grid[1], "cell_w": grid[2], "cell_h": grid[3] });
-            assert_eq!(read_client(&write(&json!({ "type": "panes", "panes": [{ "pane": "pane_1", "grid": grid }] }))).is_ok(), fits, "{grid}");
-        }
+    let panes = |grid: serde_json::Value| read_client(&write(&json!({ "type": "panes", "panes": [{ "pane": "pane_1", "grid": grid }] }))).is_ok();
+    // (the largest and one more: with a larger one the session holder refuses the terminal, and the emulator ends the core)
+    for (cols, rows, fits) in [(0, 24, false), (80, 0, false), (1, 1, true), (2000, 1000, true), (2001, 1000, false), (2000, 1001, false)] {
+        assert_eq!(panes(json!({ "cols": cols, "rows": rows, "width": 720, "height": 444 })), fits, "{cols} x {rows}");
     }
 }
 

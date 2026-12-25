@@ -23,11 +23,12 @@ use std::{
 use deckhand_protocol::{
     caller::AgentRole,
     command::{
+        Command,
         desk::{ConfirmAccept, RequestCancel},
         library::{LedgerCheck, LedgerCheckReply, LedgerKind, LedgerList, LedgerRecord, LedgerReply, LedgerRow, LedgerState, LedgerUndo, UndoChange, UndoReply, UndoSince, UndoWhat},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, ChangeId, ProjectId},
+    id::{AgentId, ChangeId, ProjectId, RequestId},
     limits::LINE_CHARS_MAX,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     number::Positive,
@@ -36,7 +37,7 @@ use deckhand_protocol::{
     view::{Asked, ViewName},
 };
 
-use super::{Change, Image, Ledger, Part, Row, is_open};
+use super::{Change, Image, Ledger, Part, Row, chosen, is_open};
 use crate::{
     engine::{
         io::{

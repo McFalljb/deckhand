@@ -19,7 +19,7 @@ use jiff::Timestamp;
 use super::{
     How, Ledger, News, Piece, Row, Stands,
     change::{Start, again, begin, forget_kept, isnt_over},
-    check::note,
+    check::{looked, note},
     image::Image,
     work::{Moves, Ours, Text, To, Todo, kept_at, left_at},
 };
@@ -279,8 +279,8 @@ struct Unless(Undoes, ChangeId);
 impl Step for Unless {
     type Came = ChangeId;
     type Reply = UndoReply;
-    // (a look is never done: it ends with what it found)
-    fn go_on(self, cx: &mut Cx<'_>, _: Result<ChangeId, Refusal>) -> Outcome<UndoReply> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<UndoReply> {
+        looked(came)?;
         self.0.unless(cx, Some(self.1))
     }
 }
@@ -351,7 +351,7 @@ impl Undoes {
             }
             Err(why) if !is_begun => self.skipped.push((id, why.message().into())),
             Err(why) => {
-                if self.undone.is_empty() && self.skipped.is_empty() {
+                if self.undone.is_empty() && (self.skipped.is_empty() || why.code() == ErrorCode::Cancelled) {
                     return Err(why);
                 }
                 self.skipped.push((id, why.message().into()));
@@ -380,8 +380,8 @@ impl Step for ByCommand {
         if came.is_ok() && cx.model.ledger.changes.get(&id).is_some_and(|row| row.stands == Stands::Done) {
             is_undone(cx, id, None);
         }
-        // (whoever did some of it says so)
-        let is_begun = came.as_ref().is_err_and(|why| why.code() == ErrorCode::Interrupted);
+        // (whoever did some of it says so, and after a cancel nothing more begins)
+        let is_begun = came.as_ref().is_err_and(|why| matches!(why.code(), ErrorCode::Interrupted | ErrorCode::Cancelled));
         self.0.came(cx, came.map(drop), is_begun)
     }
 }

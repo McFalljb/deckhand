@@ -1332,6 +1332,60 @@ fn the_check_says_what_others_changed_and_writes_only_that() {
     assert_eq!(records(&mut desk, &mut user, "/w/b").unwrap(), recorded, "it is written down once");
     assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap_err(), ErrorCode::Stale, "that covers what the change did there");
 }
+/// Whoever cancels hears that it was cancelled, also if nothing more had to be done than to look, or all so far was passed over.
+#[test]
+fn what_is_cancelled_has_no_answer() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    let first = last(&desk);
+    puts(&desk, "/w/a", "theirs");
+    assert!(undoes(&mut desk, &mut user, one(first)).unwrap().conflict.is_some());
+    runs(&mut desk, &mut user, "change /w/b:->B; set kind settings; change /w/c:->C").unwrap();
+
+    let what = [one(first), since(changes(&desk)[2].1.at)].map(|what| Command::from(LedgerUndo { what }));
+    for command in what.into_iter().chain([LedgerCheck { kind: None, path: None }.into()]) {
+        if matches!(command, Command::LedgerCheck(_)) {
+            puts(&desk, "/w/a", "something else");
+        }
+        // (what a look saw by then is noted all the same)
+        let state = |desk: &Desk| (changes(desk).into_iter().filter(|(_, row)| !row.is_theirs()).collect::<Vec<_>>(), desk.there.0.borrow().files.tree("/w"));
+        let before = state(&desk);
+        let context = format!("{command:?}");
+        let request = desk.asks(&mut user, command);
+        if desk.is_at_work("Compare") {
+            desk.works("Compare");
+        }
+        assert!(desk.is_at_work("Prepare"), "{context}");
+        desk.asks(&mut user, RequestCancel { request });
+        rests(&mut desk);
+        let Final::Refused(why) = finished(&mut desk, &mut user, request) else { panic!("{context}: it was cancelled") };
+        assert_eq!(why.refusal.code(), ErrorCode::Cancelled, "{context}");
+        assert_eq!(state(&desk), before, "{context}");
+    }
+}
+fn finished(desk: &mut Desk, who: &mut Someone, request: RequestId) -> Final {
+    let answer = |message| if let CoreMessage::Finished(Finished { id, answer, .. }) = message { (id == request).then_some(answer) } else { None };
+    desk.hears(who).into_iter().find_map(answer).expect("it is over")
+}
+/// But if some of many are undone by then, they hear of which: also if a command was to undo the next one.
+#[test]
+fn whoever_cancels_an_undo_of_many_hears_what_is_undone() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    runs(&mut desk, &mut user, "change /w/a:->A").unwrap();
+    desk.does(|cx| _ = chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("wait; set x -")));
+    runs(&mut desk, &mut user, "change /w/b:->B").unwrap();
+    let ids: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).collect();
+    let request = desk.asks(&mut user, LedgerUndo { what: since(Wall::at(0)) });
+    rests(&mut desk);
+    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["A", "-"]);
+    desk.asks(&mut user, RequestCancel { request });
+    rests(&mut desk);
+    let said = finished(&mut desk, &mut user, request).read::<LedgerUndo>().expect("what became of it");
+    assert_eq!((said.undone, said.skipped.len(), text(&desk, "/w/a")), (vec![ids[2]], 2, "A".into()));
+}
 /// A worker looks, and meanwhile a change is made, or goes back. What it saw says nothing of what is there now.
 #[test]
 fn a_check_never_takes_the_middle_of_a_change_for_somebody_elses() {

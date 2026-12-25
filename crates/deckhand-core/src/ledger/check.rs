@@ -183,11 +183,15 @@ pub(super) fn note(cx: &mut Cx<'_>, part: Part) -> Option<(ChangeId, On<ChangeId
     let start = Start { takes_from: vec![part.0], instead_of: theirs, ..Start::new(Row::new(cx, kind, "changed"), vec![Todo::Look { at, ours }]) };
     begin(cx, start).ok()
 }
+/// A look is never done: it ends with what it found. An error: whoever wanted it doesn't any more.
+pub(super) fn looked(came: Result<ChangeId, Refusal>) -> Result<(), Refusal> {
+    came.map(drop).or_else(|why| if why.code() == ErrorCode::Cancelled { Err(why) } else { Ok(()) })
+}
 impl Step for Notes {
     type Came = ChangeId;
     type Reply = LedgerCheckReply;
-    // (a look is never done: it ends with what it found)
-    fn go_on(mut self, cx: &mut Cx<'_>, _: Result<ChangeId, Refusal>) -> Outcome<LedgerCheckReply> {
+    fn go_on(mut self, cx: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<LedgerCheckReply> {
+        looked(came)?;
         let (id, told) = self.now.take().expect("it waited for this one");
         self.told.push(ChangedOutside { change: Some(id).filter(|id| cx.model.ledger.changes.get(id).is_some()), ..told });
         self.goes_on(cx)

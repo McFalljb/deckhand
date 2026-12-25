@@ -80,6 +80,8 @@ pub struct Left {
     pub is_on_drive: bool,
     /// The requests that the store said were running.
     pub running: BTreeSet<RequestId>,
+    /// Whose the core says it is, if it does more than look. That is only good for two requests that want the very same.
+    pub of: Option<RequestId>,
 }
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant, reason = "one at a time")]
@@ -159,7 +161,7 @@ pub struct World {
     /// The same whole, if somebody wants it.
     pub seen: Option<Seen>,
     /// Of what leaves next.
-    effect: Option<Effect>,
+    effect: Option<(Effect, Option<RequestId>)>,
     /// The core is killed once so many more things have left it, in the middle of a turn or between two. What it does after
     /// that nobody sees, and `is_dead` says so.
     pub lives: Option<u64>,
@@ -197,13 +199,13 @@ impl World {
         self.seen.iter_mut().for_each(|seen| seen.add(what, bytes));
     }
     fn leaves(&mut self, what: impl FnOnce() -> What, at: At) {
-        let effect = self.effect.take().unwrap_or(Effect::Looks);
+        let (effect, of) = self.effect.take().unwrap_or((Effect::Looks, None));
         if self.seen.is_none() {
             return;
         }
         let requests = self.store.iter().filter(|((table, _), row)| table == "requests" && row.contains(r#""end":"Running""#));
         let running = requests.map(|((_, key), _)| serde_json::from_str(key).expect("a request's id")).collect();
-        let left = Left { what: what(), at, when: self.now, effect, is_on_drive: self.store == self.on_drive, running };
+        let left = Left { what: what(), at, when: self.now, effect, is_on_drive: self.store == self.on_drive, running, of };
         self.seen.as_mut().expect("just looked").saw.push(Saw::Left(Box::new(left)));
     }
     fn link(&mut self, link: LinkId) -> &mut Outbox {
@@ -409,7 +411,7 @@ impl Log for There {
             assert!(world.knows(id), "{id} does something, and the store doesn't know of it");
             world.did.insert(id);
         }
-        world.effect = Some(effect);
+        world.effect = Some((effect, of));
     }
 }
 struct Worker {

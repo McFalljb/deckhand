@@ -9,6 +9,7 @@ use deckhand_core::{
     probe::{self, a_script},
 };
 use deckhand_protocol::{
+    caller::Caller,
     error::ErrorCode,
     message::{CallWhat, ClientMessage, CopyText, CoreMessage, Event, EventName, EventPlace, EventsSubscribe, Happened, OpenOutside},
     text::{Line, Text},
@@ -60,8 +61,9 @@ pub struct Scripts {
     asked: BTreeMap<usize, String>,
     /// Of two that asked the user the same: the first, and the one that took its place.
     pairs: Vec<(usize, usize)>,
-    /// The last event that somebody heard of.
+    /// The last event that somebody heard of, and after how many starts of the core.
     events: BTreeMap<usize, EventPlace>,
+    starts: u64,
     /// What they are all about isn't there any more: now, and before this step.
     is_gone: (bool, bool),
 }
@@ -95,8 +97,13 @@ impl Lane for Scripts {
         for (who, message) in &run.heard {
             let CoreMessage::Event(Event { place, what: Happened::Command(it), .. }) = message else { continue };
             let last = self.events.insert(*who, *place);
-            assert!(last.is_none_or(|last| last.epoch != place.epoch || last < *place), "{who} hears of {place:?} after {last:?}");
-            assert_ne!(Some(&it.by), run.desk.caller(&run.people[*who].it).as_ref(), "{who} hears of what they did themselves");
+            assert!(last.is_none_or(|last| last < *place), "{who} hears of {place:?} after {last:?}");
+            // (all scripts are one caller, and one that has ended isn't the one that came after it)
+            let is_theirs = it.by != Caller::Script {} && Some(&it.by) == run.desk.caller(&run.people[*who].it).as_ref();
+            assert!(!is_theirs, "{who} hears of what they did themselves");
+        }
+        if run.starts != self.starts {
+            (self.starts, self.events) = (run.starts, BTreeMap::new());
         }
         if !run.heard.is_empty() {
             run.reached("somebody heard of what another did");
@@ -162,7 +169,7 @@ impl Scripts {
     }
     /// Once more, with an id of its own, while the user hasn't answered the first.
     fn asks_the_same(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let older = *dice.one_of(self.asked.keys().filter(|n| run.book[**n].may_ask() && run.is_here(run.book[**n].who)))?;
+        let older = *dice.one_of(self.asked.keys().filter(|n| run.may_ask(**n) && run.is_here(run.book[**n].who)))?;
         let script = self.asked[&older].clone();
         // (if both are done after all, the second finds the rows as they should be)
         let does = does(&script).into_iter().map(Does::with_others).collect();

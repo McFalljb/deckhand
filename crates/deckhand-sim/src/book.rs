@@ -29,6 +29,9 @@ use serde_json::Value;
 
 use crate::lane::{Does, What};
 
+#[cfg(test)]
+mod tests;
+
 /// Rows by their table and their key, as they are in the store.
 pub type Store = BTreeMap<(String, String), String>;
 
@@ -246,9 +249,17 @@ impl Asked {
     pub fn surely_lives(&self) -> bool {
         self.lives() && !self.is_alone && !self.now().contains(&Was::LetGo)
     }
-    /// It can have a question to the user open, for it has something to lose and nobody has agreed yet.
-    pub fn may_ask(&self) -> bool {
-        self.lives() && !self.now().iter().any(|it| matches!(it, Was::Agreed(_))) && self.does.iter().any(|does| does.loses.is_some())
+    /// It can have a question to the user open, for it has something to lose and nobody has agreed to that yet.
+    pub fn may_ask(&self, store: &Store) -> bool {
+        let is_agreed = || self.now().iter().any(|it| matches!(it, Was::Agreed(_)));
+        self.lives() && self.does.iter().find(|does| does.loses.is_some()).is_some_and(|does| !is_agreed() || !self.may_lose(does, store))
+    }
+    /// Nothing is lost by it, or the user has agreed to what is.
+    fn may_lose(&self, does: &Does, store: &Store) -> bool {
+        let Some(lost) = does.loses.as_ref().and_then(|(table, key)| store.get(&(table.to_string(), key.clone()))) else { return true };
+        let lost: Value = serde_json::from_str(lost).expect("a row is JSON");
+        let lost = lost.as_str().map_or(lost.to_string(), String::from);
+        self.now().iter().any(|it| matches!(it, Was::Agreed(words) if words.contains(&lost)))
     }
     fn acts(&self, nth: usize) -> bool {
         matches!(self.does[nth].what, What::Acts(_) | What::Runs(_) | What::File { .. })
@@ -284,6 +295,11 @@ impl Asked {
     /// A commit had something of it, so it can be let go of.
     pub fn has_a_record(&self) -> bool {
         self.record.iter().any(|it| matches!(it, Was::Written | Was::NotWritten))
+    }
+    /// The store has something of it, or this core has it and couldn't store it yet.
+    fn is_kept(&self) -> bool {
+        let this_core = self.record.iter().rev().take_while(|it| !matches!(it, Was::CoreEnded { .. }));
+        self.record.contains(&Was::Written) || this_core.into_iter().any(|it| *it == Was::NotWritten)
     }
     /// The first of the things that it does which had still to come by then.
     fn next(&self, now: &[Was]) -> Option<usize> {
@@ -343,12 +359,7 @@ impl Asked {
                 return no("one thing is done after the other");
             }
         }
-        let Some((table, key)) = &does.loses else { return Ok(()) };
-        let Some(lost) = store.get(&(table.to_string(), key.clone())) else { return Ok(()) };
-        let lost: Value = serde_json::from_str(lost).expect("a row is JSON");
-        let lost = lost.as_str().map_or(lost.to_string(), String::from);
-        let is_agreed = self.now().iter().any(|it| matches!(it, Was::Agreed(words) if words.contains(&lost)));
-        if is_agreed { Ok(()) } else { no("whatever is lost by it, the user has agreed to") }
+        if self.may_lose(does, store) { Ok(()) } else { no("whatever is lost by it, the user has agreed to") }
     }
 
     // ---- what is said of it
@@ -385,8 +396,8 @@ impl Asked {
             Some(before) if before == end => Ok(()),
             Some(_) if is_unknown(end) => self.nobody_knows().map(drop).ok_or(KNOWN),
             Some(_) => Err("its end is always the same, whole"),
-            // (it was refused so before, and nothing was done. That can have been written down.)
-            None if had(&self.record) && self.record.contains(&Was::Written) => Ok(()),
+            // (it was refused so before, and nothing was done. That can have been written down, or this core still owes it.)
+            None if had(&self.record) && self.is_kept() && !is_unknown(end) => Ok(()),
             None => match end {
                 End::Done(None) => Err("its answer is there, and nothing says why it isn't kept"),
                 End::Done(Some(_)) if !self.is_made(store) => Err("what is said to be done is done"),
@@ -433,7 +444,7 @@ impl Asked {
             if let Some(reason) = self.is_lost(now) {
                 return Some(reason);
             }
-            if now.len() > 1 {
+            if now.iter().any(|it| matches!(it, Was::Left(_) | Was::Came(..) | Was::Written | Was::NotWritten | Was::NeverRan) || matches!(it, Was::End(end) if !is_unknown(end))) {
                 break;
             }
             record = &record[..from];

@@ -13,7 +13,7 @@ use deckhand_core::{
         testing::{self, At, Desk, Ends, Left, Saw, Seen, Someone, What as Leaves, for_agent, for_script, holder::Scripted},
         tokens,
     },
-    limits::{ASKS_PER_CALLER_MAX, CALL_WAIT, CLIENT_WAIT, PENDING_PER_CLIENT_MAX, workers},
+    limits::{ANSWERS_KEPT_MAX, ASKS_PER_CALLER_MAX, CALL_WAIT, CLIENT_WAIT, PENDING_PER_CLIENT_MAX, workers},
     model::rows::Change,
     probe::a_script,
 };
@@ -107,7 +107,7 @@ pub struct Run {
     out: BTreeMap<At, Out>,
     /// How many things have left, or come back.
     moves: u64,
-    /// Every answer of this core, by its client and its number.
+    /// The answers of this core that their clients haven't said they have, by its client and its number.
     told: BTreeMap<(u64, Count), CoreMessage>,
     /// The runs of clients that have no link, and since when.
     away: BTreeMap<u64, u64>,
@@ -126,6 +126,8 @@ pub struct Run {
     pub heard: Vec<(usize, CoreMessage)>,
     dies: Option<Dies>,
     windows: u64,
+    /// How often the core was started after the first time.
+    pub starts: u64,
     /// It says all that happens.
     pub is_loud: bool,
     pub reached: BTreeMap<String, u64>,
@@ -155,8 +157,8 @@ impl Run {
             desk.watch(&mut people[who].it, &[ViewName::Notifications]);
         }
         let (book, ids, rows, out, moves, told, away, owed, expected, troubles) = Default::default();
-        let (calls, old_calls, just_left, heard, dies, windows, reached) = Default::default();
-        let mut run = Self { desk, people, book, ids, rows, store, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, is_loud, reached };
+        let (calls, old_calls, just_left, heard, dies, windows, starts, reached) = Default::default();
+        let mut run = Self { desk, people, book, ids, rows, store, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, starts, is_loud, reached };
         run.sees();
         run
     }
@@ -229,7 +231,7 @@ impl Run {
         asked.is_sent(&self.troubles, since);
         // (the same twice is one question, for the one that comes to it later)
         let command = asked.command.clone();
-        let same: Vec<_> = (0..self.book.len()).filter(|n| self.book[*n].who == who && self.book[*n].may_ask() && self.book[*n].command == command).collect();
+        let same: Vec<_> = (0..self.book.len()).filter(|n| self.book[*n].who == who && self.may_ask(*n) && self.book[*n].command == command).collect();
         if same.len() > 1 {
             same.into_iter().for_each(|n| self.book[n].reaches(ErrorCode::Cancelled));
         }
@@ -274,6 +276,10 @@ impl Run {
     }
     fn live(&mut self, which: impl Fn(&Asked) -> bool) -> impl Iterator<Item = &mut Asked> {
         self.book.iter_mut().filter(move |asked| asked.lives() && which(asked))
+    }
+    /// The user can still be asked about it.
+    pub fn may_ask(&self, n: usize) -> bool {
+        self.book[n].may_ask(&self.store)
     }
     /// Whoever has this view, and what they see.
     pub fn who_see(&self, view: ViewName) -> Vec<(usize, &Views)> {
@@ -325,6 +331,7 @@ impl Run {
         self.has_ended(how);
         // (the next one needs a moment to start)
         self.desk.there.0.borrow_mut().now += 1;
+        self.starts += 1;
         self.desk.restart(how);
         self.trouble(ErrorCode::NoWindow);
     }
@@ -685,6 +692,27 @@ impl Run {
     /// A client really said that it has the answers up to this one: those that are the end of their request.
     fn has(&mut self, run: u64, received: Count) {
         self.lets_go(run, &Was::Has, |asked| asked.end().is_some() && asked.serial.is_some_and(|serial| serial <= received));
+        self.told.retain(|(client, serial), _| *client != run || *serial > received);
+    }
+    /// So many answers are kept for a client, and no more. The oldest go: what the store had from the core before (first of all
+    /// that of which nobody can tell), and then by their number.
+    fn keeps_no_more(&mut self, run: u64) {
+        let many = self.told.range((run, Count::default())..=(run, Count::MAX)).count();
+        if many + self.book.len() <= ANSWERS_KEPT_MAX {
+            return;
+        }
+        let row = |asked: &Asked| self.store.get(&("requests".to_string(), json(&asked.id)));
+        let before = self.book.iter().filter(|asked| asked.id.client == run && asked.serial.is_none());
+        let mut before: Vec<_> = before.filter_map(|asked| Some((!row(asked)?.contains(r#""interrupted""#), asked.id))).collect();
+        before.sort();
+        let over = (many + before.len()).saturating_sub(ANSWERS_KEPT_MAX);
+        let last = self.told.range((run, Count::default())..).take(over.saturating_sub(before.len())).last().map(|((_, serial), _)| *serial);
+        before.truncate(over);
+        if over > 0 {
+            self.reached("a client had too many answers kept");
+            self.lets_go(run, &Was::LetGo, |asked| before.iter().any(|(_, id)| *id == asked.id) || asked.end().is_some() && asked.serial.is_some_and(|serial| Some(serial) <= last));
+            self.told.retain(|(client, serial), _| *client != run || Some(*serial) > last);
+        }
     }
 
     // ---- the judge
@@ -728,7 +756,7 @@ impl Run {
     /// Whatever does something is wanted by a request that hasn't had it yet, or by a lane that said so. It leaves only from a
     /// store that the drive has, and that says that its request runs.
     fn left(&mut self, left: Left) {
-        let Left { what, at, when, effect, is_on_drive, running } = left;
+        let Left { what, at, when, effect, is_on_drive, running, of } = left;
         if self.is_loud {
             println!("    {what:?} leaves ({effect:?})");
         }
@@ -738,8 +766,8 @@ impl Run {
             Leaves::Start(_) => "start",
             Leaves::Job(_) => "job",
         };
-        // (of two that want the same it is one that is known to run, and that has waited longer)
-        let wants = self.book.iter().enumerate().filter_map(|(n, asked)| Some(((!running.contains(&asked.id), asked.since.1), n, asked.wants(&what)?)));
+        // (of two that want the same it is one that is known to run, and then the one that the core says, or that has waited longer)
+        let wants = self.book.iter().enumerate().filter_map(|(n, asked)| Some(((!running.contains(&asked.id), of != Some(asked.id), asked.since.1), n, asked.wants(&what)?)));
         let whose = wants.min().map(|(_, n, nth)| (n, nth));
         if effect == Effect::Acts && !is_on_drive {
             breaks("whatever acts leaves once the drive has what led to it", kind, format!("{what:?} leaves before that"));
@@ -865,11 +893,13 @@ impl Run {
         if let Some(answer) = answer {
             self.is_over(n, &answer);
         }
+        self.keeps_no_more(id.client);
     }
     /// Somebody says how a request ended, and what that means for another one.
     fn is_over(&mut self, n: usize, answer: &Final) {
         let end = End::from(answer);
-        if end.code() == Some(ErrorCode::QueueFull)
+        // (if something of it was done before that, that is said instead)
+        if matches!(end.code(), Some(ErrorCode::QueueFull | ErrorCode::Interrupted))
             && let Some(what) = self.has_too_many(n)
         {
             self.reached(what);
@@ -923,7 +953,7 @@ impl Run {
         let others = |which: &dyn Fn(&Asked) -> bool| self.book.iter().filter(|asked| asked.id != *id && which(asked)).count();
         let is_user = matches!(self.people[*who].kind, Kind::Window | Kind::Browser);
         match () {
-            () if !is_user && others(&|asked| asked.who == *who && asked.may_ask()) >= ASKS_PER_CALLER_MAX => Some("somebody had too many questions open"),
+            () if !is_user && others(&|asked| asked.who == *who && asked.may_ask(&self.store)) >= ASKS_PER_CALLER_MAX => Some("somebody had too many questions open"),
             () if others(&|asked| asked.id.client == id.client && asked.lives()) >= PENDING_PER_CLIENT_MAX => Some("a client had too many requests open"),
             () => None,
         }
@@ -957,10 +987,12 @@ impl Run {
         match message {
             CoreMessage::Result(ResultMessage { id, result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { id, answer, .. }) => {
                 let n = self.ids[&id];
-                self.book[n].is_heard = true;
+                // (unless they have sent it again since, and that has still to end)
+                self.book[n].is_heard = !self.book[n].lives();
                 if let (Some(About::Became(other)), Final::Ok(_)) = (&self.book[n].about, &answer) {
                     let other = *other;
-                    self.book[other].is_heard |= !matches!(answer.read::<RequestOutcome>().expect("an outcome"), RequestOutcomeReply::Running(_));
+                    let is_over = !matches!(answer.read::<RequestOutcome>().expect("an outcome"), RequestOutcomeReply::Running(_));
+                    self.book[other].is_heard |= is_over && !self.book[other].lives();
                 }
             }
             CoreMessage::Result(_) => {}

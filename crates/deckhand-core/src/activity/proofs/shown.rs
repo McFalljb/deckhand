@@ -162,3 +162,19 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
         }
     }
 }
+
+/// Of an agent on another machine nothing is known here until that machine says it. Those hear who may look there, and it itself.
+#[test]
+fn an_agent_on_another_machine_is_shown_to_whoever_reaches_there() {
+    let mut desk = Desk::new();
+    let away: AgentId = "agt_9@0707070707070707".parse().unwrap();
+    for (n, reach) in [(1, Reach::AllLocal), (2, Reach::PairedMachines)] {
+        desk.does(|cx| {
+            testing::may(cx, n, Level::Free, Some(reach));
+            comes(cx, agent(n), new(n));
+        });
+    }
+    let an_agent = |agent| Caller::Agent { agent, role: AgentRole::TabAgent };
+    let whom = [Caller::UserHere {}, an_agent(agent(1)), an_agent(agent(2)), an_agent(away)];
+    assert_eq!(whom.each_ref().map(|who| is_shown(&See { model: desk.model(), who }, away)), [true, false, true, true]);
+}

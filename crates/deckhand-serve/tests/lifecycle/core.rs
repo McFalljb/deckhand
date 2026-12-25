@@ -943,7 +943,8 @@ enum By {
     #[cfg(target_os = "linux")]
     ALaunchWithout(&'static str),
 }
-/// Within 8.5 s from its own beginning, or, if it is launched, before the launcher gives up.
+/// A core that waits its 8 s for a holder serves then, and what a busy machine adds to that is no fault of its own. A core whose
+/// waits add up (5 s and then 8 more) is late on any machine. Whoever launches it has a core before the launcher gives up.
 fn comes_in_time(how: &str, by: By) -> bool {
     let rig = match by {
         By::Itself | By::ALaunch => Rig::new(),
@@ -975,7 +976,7 @@ fn comes_in_time(how: &str, by: By) -> bool {
     rig.wait_until("it serves", || answers(&rig));
     let took = begin.elapsed();
     println!("{by:?}  {how:<28}{took:>8.2?}");
-    took < Duration::from_millis(8_500)
+    took < Duration::from_secs(12)
 }
 
 /// It was told to end, and stands still. Whoever launches looks for a holder that has begun in a login that is over, and that takes

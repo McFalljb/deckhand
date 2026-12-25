@@ -16,7 +16,7 @@ FAKE_HOME="$W/home"
 PROJ="$FAKE_HOME/proj"
 mkdir -p "$PROJ" "$W/data"
 if [ ! -x build/Deckhand.app/Contents/MacOS/Deckhand ]; then echo "comments scene: no CEF build (run ./build.sh)"; exit 1; fi
-[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh test"; exit 1; }
+[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh fake-app"; exit 1; }
 if [ -n "${DECKHAND_RUNTIME_DIR:-}" ]; then
   RUN="$DECKHAND_RUNTIME_DIR"
 else

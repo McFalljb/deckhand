@@ -83,6 +83,8 @@ limits! {
     CLIENTS_KEPT_MAX: usize = 20_000, Wire DropOldest;
     /// Clients without a link that can still come back.
     CLIENTS_AWAY_MAX: usize = 4_096, Wire DropOldest;
+    /// Agents that ended and have no tab, for each agent that started some: it can go on with those.
+    ENDED_AGENTS_KEPT_MAX: usize = 32, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
     UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
 
@@ -101,6 +103,8 @@ limits! {
     /// For the end of a cancelled job, or the answer to a cancelled call that acts, before whoever waits is told that nobody
     /// knows.
     CANCEL_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
+    /// For a result that was still being read when its agent ended, before that counts as failed.
+    RESULT_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a client whose link was lost: its questions and answers are kept so long.
     CLIENT_WAIT: Duration = Duration::from_secs(60 * 60), Wait GiveUp;
     /// After a write that failed, before the core does something by itself again.

@@ -7,6 +7,8 @@
 //! the request itself ends it.
 
 use deckhand_protocol::{
+    activity::NeedsUser,
+    agent::WaitsFor,
     authority::{AcceptToken, may_answer, offers},
     caller::Caller,
     command::{
@@ -36,6 +38,7 @@ use super::{
     tokens::{self, Given},
 };
 use crate::{
+    activity,
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
     model::{Model, place::Words},
     views::See,
@@ -306,6 +309,7 @@ impl Cx<'_> {
     /// The question goes, and what it was about isn't done.
     pub(super) fn turn_down(&mut self, ask: AskId, why: Refusal) {
         let question = self.model.engine.asks.remove(&ask).expect("just seen");
+        self.waits_no_more(&question.asked.caller, ask);
         self.turn.decided.push(Decided::Over(question.asked.id, why));
     }
     /// Puts it to the user, before anything of it is done.
@@ -324,7 +328,16 @@ impl Cx<'_> {
         self.model.engine.may_ask(asked)?;
         let (ask, at, token) = (self.new_id(), self.now().wall, self.random_secret());
         self.model.engine.asks.insert(ask, Question { asked: asked.clone(), seen, words: Words::new(&words), at, token });
+        if let Caller::Agent { agent, .. } = &asked.caller {
+            activity::asked(self, *agent, NeedsUser { ask, waits_for: Some(WaitsFor::Permission) });
+        }
         Ok(Told::Asks(ask))
+    }
+    /// Whoever asked for this isn't held up by the question any more.
+    fn waits_no_more(&mut self, who: &Caller, ask: AskId) {
+        if let Caller::Agent { agent, .. } = who {
+            activity::answered(self, *agent, ask);
+        }
     }
 }
 impl Question {
@@ -376,6 +389,7 @@ impl Handle for ConfirmAccept {
         if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
         }
+        cx.waits_no_more(&asked.caller, self.ask);
         cx.turn.decided.push(Decided::Agreed(asked.id, seen));
         Ok(Done {}.into())
     }

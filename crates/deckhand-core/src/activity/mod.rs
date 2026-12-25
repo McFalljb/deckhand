@@ -1,43 +1,95 @@
 //! What each agent is doing, and whom to tell: one record per agent, its news with `wait`, and notices. What a domain above has
 //! to tell an agent, it puts among those news.
+//!
+//! **The door for the domains above:**
+//!
+//! | Who | When | Says |
+//! |---|---|---|
+//! | whoever makes an agent | in that unit, after `policy::begins` | `comes`, and with its program `began` |
+//! | whoever has its tab | its program was let go of; it goes for good; it moves, is renamed, or the user types there | `ended`, `forgotten`, `known`, `taken_over` |
+//! | whoever reads what one without a terminal prints | as it comes | `saw`, as an integration says it with `agent.report` |
+//! | whoever gives it a prompt, or ends it | in that unit | `prompted`, `stops` |
+//! | whoever has something to tell it | in the unit in which it happened | `tell` |
+//! | whoever asks the user for it | when the question comes, and when it goes | `asked`, `answered` |
+//! | whoever has a command that names one | in its `about` | `find` and `target`; `goes_on` for one that ended |
+//!
+//! That a program ended, `launch` tells this domain itself. What an integration saw, and that an agent does something else, is
+//! `News` for the domains above.
 
+mod agents;
+mod news;
 mod notices;
+#[cfg(test)]
+pub(crate) mod proofs;
+mod report;
 
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    agent::AgentRow,
+    activity::ActivityState,
+    agent::Fact,
     id::{AgentId, AskId, NoticeId},
-    message::NewsSeen,
+    news::Queue,
     table::Table,
     view::AskRow,
 };
 
+pub use agents::{Account, Known, New, Title, agents, answered, asked, began, comes, does, ended, find, forgotten, goes_on, known, mute, prompted, stops, taken_over, target, warned};
+pub use news::{seen as news_seen, tell};
 pub use notices::{Notice, bell, post};
+pub use report::{AtItsStart, flags_are_the_users, saw};
 
 use crate::{
-    engine::{Cx, command::stubs},
-    model::{Domain, rows::state},
+    engine::{Cx, Now, command::stubs},
+    model::{self, Domain, Model, rows::state},
     views::See,
 };
 
 state! {
     pub struct Activity {
+        /// Who each agent is, and what nobody would say again.
+        agents: Kept<AgentId, agents::Agent> = "agents",
+        /// What it does. Each has both.
+        doing: Live<AgentId, agents::Doing>,
+        /// What it was started for, once it is there.
+        results: Kept<AgentId, agents::Said> = "agent_results",
+        /// What it has to be told. (Part 2 puts it into the store.)
+        news: Live<AgentId, Queue>,
         notices: Kept<NoticeId, Notice> = "notices",
     }
 }
 #[derive(Debug)]
-pub enum News {}
-impl Domain for Activity {}
-
-pub fn agents(_: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
-    None
+pub enum News {
+    /// What its integration saw. What the agent does by it is known here already: this is for whoever needs more of it.
+    Saw { agent: AgentId, fact: Fact },
+    /// It does something else than before.
+    Changed { agent: AgentId, from: ActivityState, to: ActivityState },
+    /// Another conversation runs in it now. What was for the one before isn't for this one.
+    Apart(AgentId),
+    /// It is gone for good.
+    Gone(AgentId),
 }
-/// The agent whose link this is was shown its news.
-pub fn news_seen(_: &mut Cx<'_>, _: NewsSeen) {}
+impl Domain for Activity {
+    fn start(cx: &mut Cx<'_>) {
+        agents::start(cx);
+    }
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        agents::hear(cx, news);
+    }
+    fn next(&self, now: Now) -> Option<Moment> {
+        agents::next(self, now)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        agents::due(cx);
+    }
+    fn check(model: &Model) {
+        agents::check(model);
+    }
+}
 
 /// What agents ask: with `ask_user`, and in their own terminals.
 pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
 
 stubs! {
     desk: NoticeClear NoticePost AskAnswer;
-    agents: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskUser Wait;
+    agents: AgentWatch AgentUnwatch AskUser Wait;
 }

@@ -8,7 +8,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    comments,
+    activity, comments,
     engine::{Cx, Now, command::AnyCommand},
     model::{
         Domain,
@@ -85,7 +85,7 @@ domains! {
     workspace: Workspace [Settings Policy];
     ledger: Ledger [Policy Workspace];
     docs: Docs [Workspace];
-    activity: Activity [Settings Terminals];
+    activity: Activity [Settings Policy Terminals Launches];
     usage: Usage [Settings Activity];
     memory: Memory [Settings Workspace Ledger];
     library: Library [Workspace Ledger];
@@ -236,3 +236,7 @@ pub(crate) const fn stays_here(command: CommandName) -> bool {
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
+
+/// Whoever stands above `activity` and has something to tell an agent at its start, in the order in which it is told it: first the
+/// instructions of a harness that reads them from no file (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D).
+pub(crate) const TOLD_AT_START: &[&dyn activity::AtItsStart] = &[];

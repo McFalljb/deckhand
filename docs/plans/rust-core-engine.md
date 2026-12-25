@@ -182,6 +182,14 @@ The list, and the four rules for two that seem to need each other, are in plan �
 9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project. `policy::import(&settings)` gives the rows that a new store gets for v1's settings, before there is a core.
 10. A test gives an agent its rights with `may(cx, n, level, reach)`, or with `Desk::agent(n, level)`, which gives it a token and a link too.
 
+**What an agent does** is in `activity`, and nobody else keeps it. Its `mod.rs` has the whole door. What it takes to use it:
+
+1. **Whoever makes an agent** calls `comes(cx, agent, New { … })` after `policy::begins`, and `began(cx, agent, child)` in the unit of `launch::start`. If the new program takes the place of one that runs, `began` waits for the unit that hears `Runs`. When its tab goes for good, `forgotten`: that keeps the record, so it calls `policy::forgotten` itself. That its program ended, `launch` tells `activity` without you. Only after `launch::let_go` say `ended`.
+2. **Whoever speaks with a harness** says what it saw with `saw(cx, agent, facts, began)`, just as an integration does with `agent.report`, and gives the agent what comes back. An agent's result counts once that was answered. **An integration waits for that answer before it lets its program end:** a token ends with its program, and what is still on the link then is gone. (Of a program without a terminal the last output is still being read, so there a result has 5 s.)
+3. **Whoever goes by what an agent does** asks `does(model, agent)`, which says since when, and asks again right before it acts. `News::Changed` says that it does something else, `Saw` what was reported, `Apart` that another conversation runs in its tab: what was for the one before is to be dropped. `Gone` is for good.
+4. **Whoever has a command that names an agent** calls `find` and then `target` in its `about`, or `goes_on` for one that has ended. All that `authority` has to know is in there: how far it is, who started it, another account, Atlas. A hidden one and one that never was are told in the same words.
+5. **Whoever has something to tell an agent** calls `tell`, and for a question to the user `asked` and `answered`. What it is told when its conversation begins and after each compaction comes from `TOLD_AT_START` in `tables.rs`: implement `AtItsStart`, add a line there, and leave out whole pieces if there isn't room for all.
+
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 
 1. **Name a domain only if it is on your line:** `crate::docs`, `cx.model.docs`, `News::Docs`. One that comes before you in `domains!` you can add to your line, and a review sees it. One that comes after you can't be added: the four rules of plan §3.1 say what to do instead.
@@ -242,10 +250,12 @@ Every one is in `limits.rs`, with its class and what happens when it is full. Wh
 | Questions of one caller to the user | 12, unless it is the user | `queue_full` |
 | Answers kept for a client | 256, 4 MiB; those of an earlier run count among the 256 | the oldest goes, and its outcome is `unknown` |
 | Events kept | 1,024, 4 MiB | the oldest goes, and whoever asks for it is told |
+| Agents that ended and have no tab, for whoever started them | 32 | the oldest goes, with its rights |
 | Units in one turn | 1,000 | the next turn goes on at once |
 | Clients without a link that can come back | 4,096 | the oldest goes, as after its hour |
 | Clients remembered | 20,000 | a new epoch. Whoever can still come back stays |
 | Workers | files 4, git 4, network 4, programs 8, index 1 | 64, 64, 32, 64, 16 more wait; then `queue_full`. The same work that nobody asked for, twice in the queue, is one |
+| A result that was still being read when its agent ended | 5 s | it counts as failed |
 | Waiting for a worker's place | 60 s | `timeout`; it never started |
 
 **A question to the user has no end** while whoever asked is still there: the user may take a day.

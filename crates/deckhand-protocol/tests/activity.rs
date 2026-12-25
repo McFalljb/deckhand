@@ -322,9 +322,7 @@ fn every_order(reporter: Reporter, answers: bool) {
                     }
                     *reached.entry(said).or_default() += 1;
                 }
-                // Only its ids and times tell some states apart, and those make no difference.
-                let same = format!("{plain:?} {activity:?}").replace(|c: char| c.is_ascii_digit(), "");
-                if seen.insert(same) {
+                if seen.insert(all_that_counts(&activity, &plain)) {
                     goes_on_after_a_restart(&activity, &ids, !plain.asked).unwrap_or_else(|why| panic!("{path:?}: {why}"));
                     next.push((activity, ids, plain, path));
                 }
@@ -332,7 +330,7 @@ fn every_order(reporter: Reporter, answers: bool) {
         }
         here = next;
     }
-    println!("{looked} reports: {reached:?}, {odd:?}");
+    println!("{looked} reports, {} states: {reached:?}, {odd:?}", seen.len());
     let all =
         ["exited done", "exited done with warnings", "exited failed", "exited lost", "exited stopped", "idle", "needs_user", "not_started", "parked", "unknown", "waiting_on_background", "working"];
     assert_eq!(reached.keys().map(String::as_str).collect::<Vec<_>>(), all, "every state was there");
@@ -340,6 +338,15 @@ fn every_order(reporter: Reporter, answers: bool) {
     // (`Before` only a hook can be: `order.rs`)
 }
 
+/// What can make a difference to anything that is still to come. Its ids and times don't, nor what is remembered only for a hook that
+/// comes late: here none does.
+fn all_that_counts(activity: &Activity, plain: &Plain) -> String {
+    let mut kept = serde_json::to_value(activity.kept()).unwrap();
+    let mut only = |list: &str, what: &str| kept.pointer_mut(list).and_then(Value::as_array_mut).into_iter().for_each(|all| all.retain(|one| !one[what].is_null()));
+    only("/tasks/all", "row");
+    only("/dialogs", "open");
+    format!("{plain:?} {:?} {kept}", activity.state(at(1), &[])).replace(|c: char| c.is_ascii_digit(), "")
+}
 /// As the next core finds it.
 fn stored(activity: &Activity) -> Kept {
     serde_json::from_str(&serde_json::to_string(activity.kept()).unwrap()).unwrap()

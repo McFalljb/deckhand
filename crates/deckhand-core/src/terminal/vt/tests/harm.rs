@@ -562,6 +562,22 @@ fn a_cell_that_is_written_again_has_nothing_twice() {
     resize(&mut vt, 132, 57);
     comes_back(&vt).check();
 }
+/// The fifth. What came back from a picture kept a blank row at the bottom that the one it was taken of lost, once both got smaller:
+/// whoever looks saw every line one row higher than the core has it.
+#[test]
+fn one_that_came_back_gets_smaller_like_the_other() {
+    let mut vt = Vt::new(Size { columns: 40, rows: 10, ..SIZE }, &Look::of("deckhand", false)).unwrap();
+    let lines: String = (0..20).map(|n| format!("{n} {}\r\n", "text that wraps ".repeat(4))).collect();
+    read(&mut vt, lines.as_bytes(), Read::First);
+    let mut back = Vt::of(vt.terminal().snapshot().unwrap(), vt.size(), vt.marks().clone(), &Look::of("deckhand", false)).unwrap();
+    for (columns, rows, text) in [(40, 11, "\x1b[2J\x1b[H"), (5, 2, ""), (40, 11, "$ ")] {
+        for vt in [&mut vt, &mut back] {
+            drop(vt.resize(Size { columns, rows, ..SIZE }, Read::First).unwrap());
+            read(vt, text.as_bytes(), Read::First);
+        }
+        assert_eq!(screen(back.terminal()), screen(vt.terminal()), "{columns} x {rows}");
+    }
+}
 #[test]
 fn whatever_is_printed_it_holds() {
     let corpus = corpus();

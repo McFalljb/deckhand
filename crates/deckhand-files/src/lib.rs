@@ -1,6 +1,7 @@
 //! Every file Deckhand reads or writes: bounds, atomic writes, credential refusal, parsers, transcripts and stores.
 
 pub mod accounts;
+pub mod acts;
 pub mod credentials;
 pub mod git;
 pub mod json_file;

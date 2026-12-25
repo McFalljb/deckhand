@@ -1,5 +1,7 @@
 //! What the core needs of the world. `deckhand-serve` is the real one; `testing` and the simulator are others.
 
+pub mod files;
+
 use std::{any::Any, fmt::Debug, sync::Arc, time::Duration};
 
 use deckhand_files::save::Saved;

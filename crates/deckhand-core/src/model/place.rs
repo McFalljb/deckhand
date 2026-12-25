@@ -2,7 +2,11 @@
 //! by accident: a `Place` can't be printed, and only `views::See`, which knows who reads, makes a path of the protocol
 //! from it. The same goes for `Words`, in which somebody else can have named one.
 
-use std::{fmt, path::Path, sync::Arc};
+use std::{
+    fmt,
+    path::{Component, Path},
+    sync::Arc,
+};
 
 use deckhand_protocol::text::{BadText, HostPath};
 use serde::{Deserialize, Serialize};
@@ -65,6 +69,34 @@ impl From<Place> for String {
 impl fmt::Debug for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Place(…/{})", self.name())
+    }
+}
+
+/// The way from a folder to something in it, as a disk has it: it may not be text, which every [`Place`] is.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Way(Box<Path>);
+impl Way {
+    /// `None` if it leads out of the folder, or is the folder itself.
+    pub fn new(way: impl AsRef<Path>) -> Option<Self> {
+        let way = way.as_ref();
+        let is_one = way.components().next().is_some() && way.components().all(|part| matches!(part, Component::Normal(_)));
+        is_one.then(|| Self(way.into()))
+    }
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+    pub fn text(&self) -> Option<&str> {
+        self.0.to_str()
+    }
+    /// What it leads to from this folder.
+    pub fn from(&self, folder: &Place) -> Option<Place> {
+        folder.inside(self.text()?)
+    }
+}
+/// (its name alone, as for a `Place`)
+impl fmt::Debug for Way {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Way(…/{})", self.0.file_name().unwrap_or_default().to_string_lossy())
     }
 }
 

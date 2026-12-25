@@ -163,17 +163,18 @@ fn out_of_memory_it_is_loaded_again() {
         let n = 0;
         deck.log("fresh");
         deck.action("count", () => deck.log(++n));
+        deck.action("waits", () => deck.log("told"));
         deck.action("bomb", async () => { await deck.store.get(); const a = []; for (;;) a.push({}) });"#;
     let start = |core: &mut Core| {
         core.plans("plugin.store", later());
-        let mut host = Host::start(core, &[worker(source, actions(&["count", "bomb"]))]);
+        let mut host = Host::start(core, &[worker(source, actions(&["count", "waits", "bomb"]))]);
         host.says("fresh");
         core.action("count");
         host.says("1");
         core.action("bomb");
         let store = core.runs("plugin.store");
-        core.action("count");
-        core.action("count");
+        core.action("waits");
+        core.action("waits");
         (host, store)
     };
     let mut core = Core::new(&[]);
@@ -216,6 +217,7 @@ fn a_right_that_is_taken_away_counts_for_the_next_command() {
     core.may(&[]);
     core.finishes(&store, done(json!({ "values": {} })));
     host.says("user_only");
+    assert_eq!(core.report(), well());
     let links = core.said(|line| line["is"] == "opened").len();
     assert_eq!(links, 2, "its own, and that of the test");
 
@@ -299,6 +301,7 @@ fn it_is_told_that_it_missed_some_and_still_hears_of_its_programs() {
     core.lets_in();
     core.action("a");
     host.says("started");
+    assert_eq!(core.report(), well(), "a report that is lost would be its end");
     core.does(json!({ "do": "restart", "keeps_store": true }));
     host.says("missed");
     host.says("0");

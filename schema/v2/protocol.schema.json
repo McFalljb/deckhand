@@ -3733,6 +3733,22 @@
       ],
       "type": "object"
     },
+    "AsksFirst": {
+      "oneOf": [
+        {
+          "enum": [
+            "never",
+            "always"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "sometimes",
+          "description": "It goes by what it is about, or by a grant of the user's.",
+          "type": "string"
+        }
+      ]
+    },
     "AtlasDraft": {
       "additionalProperties": false,
       "description": "Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.",
@@ -25829,7 +25845,7 @@
       "type": "object"
     },
     "HelpRow": {
-      "description": "`asks_first`: the user is asked each time, unless nothing is lost by it.",
+      "description": "`asks_first`: whether the user is asked before it is done. (Where work would be lost by it they are asked besides.)",
       "properties": {
         "about": {
           "type": "string"
@@ -25845,7 +25861,7 @@
           ]
         },
         "asks_first": {
-          "type": "boolean"
+          "$ref": "#/$defs/AsksFirst"
         },
         "command": {
           "$ref": "#/$defs/OrNew"

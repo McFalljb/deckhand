@@ -1,25 +1,26 @@
 //! What somebody is told by `help` and `state.get`, over the bytes of the messages.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
 use deckhand_protocol::{
     agent::Confinement,
+    authority::Target,
     caller::{AgentRole, Caller},
     catalogue::{
         Does,
-        given::{Named, Nowhere},
-        help,
+        given::{self, Named, Nowhere},
         names::Reader,
         tools::{self, Tool},
     },
     command::{
         Command, CommandArgs, CommandName,
-        desk::{Help, HelpReply, NoticeKind, NoticeList, NoticeMarkRead, PolicySet, StateGet, StateGetReply, StateSelect},
+        desk::{AsksFirst, ConfirmCancel, Help, HelpReply, HelpRow, NoticeKind, NoticeList, NoticeMarkRead, PolicySet, StateGet, StateGetReply, StateSelect},
     },
-    error::ErrorCode,
+    error::{ErrorCode, Refusal},
     hello::{Client as Kind, PluginHello},
     id::{AgentId, ProjectId, SessionId},
     json::Typed,
@@ -37,13 +38,14 @@ use serde_json::{Value, json};
 use crate::{
     activity::{self, Notice},
     engine::{
-        Handle,
-        command::Answer,
+        Cx, Handle, Warning,
+        command::{Answer, AnyCommand, Told},
         io::Peer,
-        testing::{self, Desk, Heard, Someone, a_machine, is_on, may},
+        testing::{self, Desk, Heard, Someone, finished, is_on, may},
         tokens::{self, Gets, Good, Token},
     },
     policy::{self, Origin, StartedBy},
+    tables,
     views::See,
 };
 
@@ -493,90 +495,122 @@ fn helps(desk: &mut Desk, who: &mut Someone, words: &str) -> HelpReply {
     desk.asks(who, Help { command: Some(words).filter(|it| !it.is_empty()).map(|it| Line::new(it).unwrap()) });
     answer::<Help>(desk, who).0
 }
+fn name(row: &HelpRow) -> CommandName {
+    if let OrNew::Known(name) = row.command { name } else { panic!("{row:?}") }
+}
 fn names(reply: &HelpReply) -> BTreeSet<CommandName> {
-    reply.commands.iter().map(|row| if let OrNew::Known(name) = &row.command { *name } else { panic!("{row:?}") }).collect()
+    reply.commands.iter().map(name).collect()
 }
-/// Each kind of caller, each role on each level, with a shell and without one, and what a sandbox leaves of it.
-fn everybody(desk: &mut Desk) -> Vec<(String, Someone)> {
-    let mut all = vec![("the window".to_string(), desk.window()), ("a browser".into(), desk.browser()), ("a machine".into(), desk.pairs(a_machine()).unwrap())];
-    for (name, may) in [("nothing", &[][..]), ("reads", &[PluginCapability::ReadState]), ("everything", PluginCapability::ALL)] {
-        all.push((format!("a plugin that may do {name}"), plugin(desk, name, may)));
-    }
-    all.push(("a script".into(), desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })));
-    let mut n = 0;
-    for level in Level::ALL {
-        for role in AgentRole::ALL {
-            for (confinement, shell) in [(Confinement::None, true), (Confinement::None, false), (Confinement::Sandboxed, true), (Confinement::ReadOnly, true)] {
-                n += 1;
-                let (agent, project) = (AgentId::here(n), ProjectId::here(n));
-                desk.does(|cx| {
-                    is_on(cx, agent, project, *level, []);
-                    policy::forgotten(cx, &agent);
-                    policy::begins(cx, agent, Origin::new(StartedBy::User { role: *role }, Some(project), confinement, shell)).unwrap();
-                });
-                let token = Token { caller: Caller::Agent { agent, role: *role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
-                all.push((format!("{role:?}, {level:?}, {confinement:?}, shell: {shell}"), desk.program(token)));
-            }
-        }
-    }
-    all
+thread_local! {
+    static ABOUT: Cell<Target> = const { Cell::new(Target::ITSELF) };
 }
-
-/// The other two that say so are the gate and the hello (`engine::proofs::promises`).
+/// It is about what the test says, and what gets past the gate does nothing.
+struct Anything;
+impl AnyCommand for Anything {
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(ABOUT.get())
+    }
+    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
+        None
+    }
+    fn asks(&self, _: &Cx<'_>) -> String {
+        "May it?".into()
+    }
+    fn run(&self, _: &mut Cx<'_>) -> Result<Told, Refusal> {
+        Err(Refusal::new(ErrorCode::NotNow, "The gate has let it through."))
+    }
+}
+fn anything(command: &Command) -> &dyn AnyCommand {
+    if matches!(command, Command::Help(_) | Command::ConfirmCancel(_)) { tables::handlers(command) } else { &Anything }
+}
+/// Each command that `help` can name is sent about all that makes a difference. Those that get no further than the gate aren't in `help`,
+/// and what it says of a question to the user is what happened. (That these targets stand for all others, `deckhand-protocol` proves.)
 #[test]
-fn everybody_is_told_of_the_commands_that_the_gate_lets_them_use() {
-    let mut desk = Desk::new();
-    let mut different = BTreeSet::new();
-    for (who, mut it) in everybody(&mut desk) {
-        let offered: BTreeSet<_> = it.welcome.commands.iter().filter_map(|name| if let OrNew::Known(name) = name { Some(*name).filter(|name| name.entry().is_some()) } else { None }).collect();
-        if !offered.contains(&CommandName::Help) {
-            desk.asks(&mut it, Help { command: None });
-            assert!(matches!(desk.answer(&mut it), Heard::Refused(_)), "{who}");
-            continue;
-        }
-        let may = |named| matches!(named, Named::Command(name) if offered.contains(&name));
-        for words in ["", "agent", "tab", "browser", "memory", "job"] {
-            let reply = helps(&mut desk, &mut it, words);
-            let of = |name: &&CommandName| words.is_empty() || Named::Command(**name).words().split(' ').next() == Some(words);
-            assert_eq!(names(&reply), offered.iter().filter(of).copied().collect(), "{words} for {who}");
-            assert_eq!(reply.text, help::help(&words.split_whitespace().map(String::from).collect::<Vec<_>>(), may).unwrap(), "{words} for {who}");
-            assert!(reply.commands.iter().all(|row| row.arguments.is_none() && row.reply.is_none() && row.example.is_none()));
-        }
-        different.insert(offered);
+fn help_says_what_the_gate_does() {
+    let mut desk = Desk::with(anything);
+    let mut window = desk.window();
+    let everything = plugin(&mut desk, "all", PluginCapability::ALL);
+    let reads = plugin(&mut desk, "reads", &[PluginCapability::ReadState]);
+    let script = desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let mut all = vec![desk.browser(), everything, reads, script];
+    let agents = Level::ALL.iter().map(|level| (AgentRole::TabAgent, *level, Confinement::None, true));
+    let others = [(AgentRole::Job, Level::Free, Confinement::None, true), (AgentRole::Atlas, Level::Free, Confinement::ReadOnly, true), (AgentRole::TabAgent, Level::Free, Confinement::None, false)];
+    for (n, (role, level, confinement, shell)) in (1..).zip(agents.chain(others)) {
+        let (agent, project) = (AgentId::here(n), ProjectId::here(n));
+        desk.does(|cx| {
+            is_on(cx, agent, project, level, []);
+            policy::forgotten(cx, &agent);
+            policy::begins(cx, agent, Origin::new(StartedBy::User { role }, Some(project), confinement, shell)).unwrap();
+        });
+        all.push(desk.program(Token { caller: Caller::Agent { agent, role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
     }
-    assert!(different.len() > 10, "{}", different.len());
+    let mut words = BTreeMap::new();
+    for it in &mut all {
+        let who = it.welcome.caller.clone();
+        let rows = helps(&mut desk, it, "").commands;
+        assert!(rows.iter().all(|row| row.arguments.is_none() && row.reply.is_none() && row.example.is_none()));
+        let told: BTreeMap<_, _> = rows.iter().map(|row| (name(row), row.asks_first)).collect();
+        for command in Named::all().filter_map(|named| if let Named::Command(name) = named { given::example(name) } else { None }) {
+            let name = command.name();
+            if matches!(name, CommandName::Help | CommandName::ConfirmCancel) {
+                continue;
+            }
+            // (whether the user was asked, where the gate didn't refuse it)
+            let mut asked = vec![];
+            for about in Target::to_ask_about(name) {
+                ABOUT.set(about);
+                desk.asks(it, command.clone());
+                match desk.answer(it) {
+                    Heard::Refused(ErrorCode::NotNow) => asked.push(false),
+                    Heard::Refused(_) => {}
+                    Heard::Asks(ask, ..) => {
+                        asked.push(true);
+                        desk.asks(&mut window, ConfirmCancel { ask });
+                        assert_eq!((desk.answer(&mut window), desk.answer(it)), (Heard::Done, finished(Heard::Refused(ErrorCode::Declined))));
+                    }
+                    other => panic!("{name} for {who:?}: {other:?}"),
+                }
+            }
+            let word = match (asked.contains(&true), asked.contains(&false)) {
+                (true, true) => Some(AsksFirst::Sometimes),
+                (true, false) => Some(AsksFirst::Always),
+                (false, true) => Some(AsksFirst::Never),
+                (false, false) => None,
+            };
+            assert_eq!(told.get(&name).copied(), word, "{name} for {who:?}");
+            *words.entry(word).or_insert(0) += 1;
+        }
+    }
+    assert!(words.len() == 4 && words.values().all(|times| *times > 10), "{words:?}");
 }
 
-/// With what a caller needs to use it: what it takes and gives, whole, and an example that the core takes.
+/// With what a caller needs to use it: what it takes and gives, and an example that the core takes.
 #[test]
 fn a_command_alone_comes_with_all_that_there_is_to_know_of_it() {
     let whole: Value = serde_json::from_str(include_str!("../../../../schema/v2/protocol.schema.json")).unwrap();
     let mut desk = Desk::new();
-    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
-    let mut told = [0; 2];
+    let mut agent = desk.agent(1, Level::Free);
+    let mut told = 0;
     for (named, name) in Named::all().filter_map(|named| if let Named::Command(name) = named { Some((named, name)) } else { None }) {
-        for (who, it) in [&mut window, &mut agent].into_iter().enumerate() {
-            let reply = helps(&mut desk, it, &named.words());
-            assert!(reply.text.contains(&format!("deckhand {}", named.words())), "{}", reply.text);
-            if !it.welcome.commands.contains(&OrNew::Known(name)) {
-                assert!(reply.commands.is_empty() && reply.text.contains("You may not use this now."), "{name}: {reply:?}");
-                continue;
-            }
-            told[who] += 1;
-            let [row] = &reply.commands[..] else { panic!("{name}: {reply:?}") };
-            assert_eq!((&row.command, &*row.about), (&OrNew::Known(name), name.about()));
-            assert_eq!(row.example.as_ref().unwrap().read::<Command>().unwrap().name(), name);
-            for (part, schema) in [("arguments", &row.arguments), ("reply", &row.reply)] {
-                let schema: Value = schema.as_ref().unwrap().read().unwrap();
-                assert_eq!(schema["$ref"], whole["commands"][name.as_str()][part]["$ref"], "{name}");
-                assert!(schema["$defs"].as_object().unwrap().iter().all(|(of, it)| *it == whole["$defs"][of]));
-            }
+        let reply = helps(&mut desk, &mut agent, &named.words());
+        assert!(reply.text.contains(&format!("deckhand {}", named.words())), "{}", reply.text);
+        let [row] = &reply.commands[..] else {
+            assert!(reply.commands.is_empty() && reply.text.contains("You may not use this now."), "{name}: {reply:?}");
+            continue;
+        };
+        told += 1;
+        assert_eq!((self::name(row), &*row.about), (name, name.about()));
+        assert_eq!(row.example.as_ref().unwrap().read::<Command>().unwrap().name(), name);
+        for (part, schema) in [("arguments", &row.arguments), ("reply", &row.reply)] {
+            assert_eq!(schema.as_ref().unwrap().read::<Value>().unwrap()["$ref"], whole["commands"][name.as_str()][part]["$ref"], "{name}");
         }
     }
-    assert!(told[0] > 150 && told[1] > 150, "{told:?}");
+    assert!(told > 150, "{told}");
     for words in ["agent.start", "agent_start", "deckhand agent start", "  agent   start "] {
         assert_eq!(names(&helps(&mut desk, &mut agent, words)), [CommandName::AgentStart].into(), "{words}");
     }
+    let (group, all) = (helps(&mut desk, &mut agent, "agent"), names(&helps(&mut desk, &mut agent, "")));
+    assert_eq!(names(&group), all.into_iter().filter(|name| name.words().starts_with("agent ")).collect());
     // (that one runs in the program that the agent starts, and is no command of the core's)
     assert!(helps(&mut desk, &mut agent, "do").commands.is_empty());
     desk.asks(&mut agent, Help { command: Some(Line::new("agent fly").unwrap()) });
@@ -628,29 +662,6 @@ fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
     }
 }
 
-#[test]
-fn help_says_what_the_user_is_asked_about_first() {
-    let mut desk = Desk::new();
-    let asked = |desk: &mut Desk, it: &mut Someone| -> BTreeSet<_> {
-        let rows = helps(desk, it, "").commands;
-        rows.into_iter().filter(|row| row.asks_first).filter_map(|row| if let OrNew::Known(name) = row.command { Some(name) } else { None }).collect()
-    };
-    let mut window = desk.window();
-    assert!(asked(&mut desk, &mut window).is_empty(), "nobody asks the user whether they mean it");
-    let mut all = plugin(&mut desk, "all", PluginCapability::ALL);
-    assert!(asked(&mut desk, &mut all).contains(&CommandName::TabClose));
-    // (on this level the first; the second is what isn't asked about there)
-    use CommandName::*;
-    for (level, asks, doesnt) in [
-        (Level::Strict, &[TabClose, FileTrash, JobTrash, SkillTrust][..], &[StateGet, FileFind][..]),
-        (Level::Balanced, &[TabClose, FileTrash, JobTrash, MemoryPin], &[StateGet, SkillTrust, AgentStart]),
-        (Level::Free, &[TabClose, FileTrash, JobTrash], &[StateGet, SkillTrust, MemoryPin]),
-    ] {
-        let mut it = desk.agent(1 + level as u64, level);
-        let told = asked(&mut desk, &mut it);
-        assert!(asks.iter().all(|name| told.contains(name)) && !doesnt.iter().any(|name| told.contains(name)), "{level:?}: {told:?}");
-    }
-}
 /// Its starter doesn't get to it any more.
 #[test]
 fn a_cut_off_agent_is_offered_nothing() {

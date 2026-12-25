@@ -1,7 +1,9 @@
 //! `help`: what whoever asks may do now, by the program that runs. Every word of it is the catalogue's.
 
+use std::{collections::BTreeMap, sync::LazyLock};
+
 use deckhand_protocol::{
-    authority::{Target, Verdict, decide, offers},
+    authority::{asks_first, offers},
     catalogue::{
         given::{self, Named},
         help::{self, Topic},
@@ -17,20 +19,19 @@ use serde::Deserialize;
 
 use crate::engine::{Cx, Handle, Outcome, tokens::Given};
 
-/// Of each command, in a line of its own.
-const SCHEMAS: &str = include_str!("../../../../schema/v2/commands.schema.json");
+/// Of each command the line that `deckhand-gen` made of its schemas. Nothing is made of what stands there but for the one that is
+/// asked for: the core has one loop, and all of them together are a megabyte.
+static LINES: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
+    let lines = include_str!("../../../../schema/v2/commands.schema.json").lines();
+    lines.filter_map(|line| line.strip_prefix('"')?.trim_end_matches(',').split_once("\": ")).collect()
+});
 #[derive(Deserialize)]
 struct Schemas {
     arguments: Typed,
     reply: Typed,
 }
-/// Its line is found and passed on, and nothing is made of what stands there: the core has one loop, and all of them together
-/// are a megabyte.
 fn schemas(command: CommandName) -> Schemas {
-    let name = format!("\n\"{command}\": ");
-    let from = SCHEMAS.find(&name).expect("every command has a line") + name.len();
-    let line = SCHEMAS[from..].lines().next().unwrap_or_default();
-    serde_json::from_str(line.trim_end_matches(',')).expect("made by `deckhand-gen`")
+    serde_json::from_str(LINES[command.as_str()]).expect("made by `deckhand-gen`")
 }
 
 impl Handle for Help {
@@ -48,17 +49,10 @@ impl Handle for Help {
             Topic::One(named) => (vec![named], true),
         };
         let row = |command: CommandName| {
-            let with_loss = Target { harmless: false, ..Target::easiest(command) };
             let alone = is_alone.then(|| schemas(command));
             let (arguments, reply) = alone.map_or((None, None), |its| (Some(its.arguments), Some(its.reply)));
-            HelpRow {
-                command: OrNew::Known(command),
-                about: command.about().into(),
-                asks_first: decide(asker, command, &with_loss) == Verdict::Ask,
-                arguments,
-                reply,
-                example: given::example(command).filter(|_| is_alone).map(|it| Typed::of(&it)),
-            }
+            let example = if is_alone { given::example(command).map(|it| Typed::of(&it)) } else { None };
+            HelpRow { command: OrNew::Known(command), about: command.about().into(), asks_first: asks_first(asker, command), arguments, reply, example }
         };
         Ok(HelpReply { text, commands: about.iter().filter_map(theirs).map(row).collect() }.into())
     }

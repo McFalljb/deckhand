@@ -336,8 +336,17 @@ wire! {
     /// `text`: what `deckhand help` prints. `commands`: those of what was asked for that this caller may use. One command alone
     /// comes with the schemas of its arguments and its reply, and an example.
     pub struct HelpReply { text: String, commands: Vec<HelpRow> }
-    /// `asks_first`: the user is asked each time, unless nothing is lost by it.
-    pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: bool ; arguments: Typed, reply: Typed, example: Typed }
+    /// `asks_first`: whether the user is asked before it is done. (Where work would be lost by it they are asked besides.)
+    pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: AsksFirst ; arguments: Typed, reply: Typed, example: Typed }
+}
+
+choice! {
+    pub enum AsksFirst {
+        Never,
+        /// It goes by what it is about, or by a grant of the user's.
+        Sometimes,
+        Always,
+    }
 }
 
 // ---- settings

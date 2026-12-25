@@ -395,6 +395,11 @@ impl Desk {
     pub fn new() -> Self {
         Self::of(setup(), probe::handlers)
     }
+    /// One whose commands do what the test says.
+    #[cfg(test)]
+    pub(crate) fn with(handlers: fn(&Command) -> &dyn command::AnyCommand) -> Self {
+        Self::of(setup(), handlers)
+    }
     pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
         Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, links: 0, setup }

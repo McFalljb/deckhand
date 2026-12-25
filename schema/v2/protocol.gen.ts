@@ -1095,6 +1095,7 @@ export type AskedInTerminal = { question: Line, };
  * say no. Neither: it is the user's to answer, somewhere else.
  */
 export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, may_cancel: boolean, token?: AcceptToken, detail?: Text, };
+export type AsksFirst = "never" | "sometimes" | "always";
 export type AtSelector = { selector: Line, };
 /**
  * Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.
@@ -1856,9 +1857,9 @@ export type Help = { command?: Line, };
  */
 export type HelpReply = { text: string, commands: Array<HelpRow>, };
 /**
- * `asks_first`: the user is asked each time, unless nothing is lost by it.
+ * `asks_first`: whether the user is asked before it is done. (Where work would be lost by it they are asked besides.)
  */
-export type HelpRow = { command: (CommandName | (string & {})), about: string, asks_first: boolean, arguments?: Typed, reply?: Typed, example?: Typed, };
+export type HelpRow = { command: (CommandName | (string & {})), about: string, asks_first: AsksFirst, arguments?: Typed, reply?: Typed, example?: Typed, };
 /**
  * The holder was lost: find it again, or stop what is left and start a new one.
  */

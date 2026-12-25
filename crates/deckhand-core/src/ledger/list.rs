@@ -27,7 +27,7 @@ impl Handle for LedgerList {
         let line = |(id, row): (&ChangeId, &Row)| {
             let why_not: Option<Refusal> = undo::why_not(cx.model, *id, &in_effect);
             let is_over = !row.is_under_way() || !is_at_work(cx.model, *id);
-            listed(&see, *id, row, why_not.is_none() && row.outside.is_empty() && is_over)
+            listed(&see, *id, row, why_not.is_none() && (row.outside.is_empty() || !undo::others(row).is_empty()) && is_over)
         };
         let listed = changes.iter().rev().filter(is_wanted).take(most).map(line).collect();
         let unreadable = changes.has_unread().then(|| Line::cleaned("A newer Deckhand wrote some changes that this one can't read. They are kept, and can't be undone here."));

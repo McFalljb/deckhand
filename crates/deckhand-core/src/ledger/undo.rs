@@ -14,10 +14,10 @@ use deckhand_protocol::{
 
 use super::{
     Ledger, News, Piece, Row, Stands,
-    change::{again, begin, forget_kept},
+    change::{again, begin, forget_kept, isnt_over},
     image::Image,
     list::subject,
-    work::{Moves, Text, To, Todo, kept_at},
+    work::{Moves, Text, To, Todo, kept_at, left_at},
 };
 use crate::{
     engine::{Cx, Handle, On, Outcome, Step, on},
@@ -34,7 +34,7 @@ pub(super) fn in_effect(model: &Model) -> BTreeSet<Part> {
     let (mut top, mut covered) = (BTreeSet::new(), BTreeMap::<_, Vec<_>>::new());
     for (id, row) in changes.iter().filter(|(_, row)| !row.is_under_way()) {
         let is_covered = |(id, n): &Part| changes.get(id).is_some_and(|other| row.parts.iter().any(|part| part.covers(&other.parts[*n as usize])));
-        let under: Vec<_> = top.extract_if(.., |other| is_covered(other)).collect();
+        let under: Vec<_> = top.extract_if(.., |other: &Part| row.puts_back != Some(other.0) && is_covered(other)).collect();
         if let Some(of) = &row.undoes {
             top.extend(covered.remove(of).unwrap_or_default());
         }
@@ -49,11 +49,12 @@ pub(super) fn why_not(model: &Model, id: ChangeId, in_effect: &BTreeSet<Part>) -
     let Some(row) = model.ledger.changes.get(&id) else { return Some(unknown(id)) };
     let is_covered = || (0..row.parts.len() as u32).any(|n| !in_effect.contains(&(id, n)));
     let is_choice = matches!(row.parts[..], [Piece::Choice { .. }]);
+    let is_known = row.kept.is_some() && !row.parts.iter().all(|part| matches!(part, Piece::Whole { was, is, .. } if was == is));
     let (code, why) = match &row.stands {
         Stands::UnderWay { .. } => return None,
         Stands::Undone { .. } => (ErrorCode::AlreadyDone, "It is undone already."),
         Stands::Done if is_covered() => (ErrorCode::Stale, "The same was changed again since. Undo that first."),
-        Stands::Done if row.kept.is_none() && !is_choice => (ErrorCode::Gone, "What was there before isn't kept."),
+        Stands::Done if !is_known && !is_choice && others(row).is_empty() => (ErrorCode::Gone, "What was there before isn't kept."),
         Stands::Done => return None,
     };
     Some(Refusal::new(code, why))
@@ -69,7 +70,7 @@ pub fn undo(cx: &mut Cx<'_>, id: ChangeId) -> Result<On<ChangeId>, Refusal> {
     }
     let row = cx.model.ledger.changes.get(&id).expect("just looked").clone();
     if row.is_under_way() {
-        return Err(Refusal::new(ErrorCode::Busy, "This change isn't over yet."));
+        return Err(isnt_over());
     }
     let folder = Ledger::folder(cx.model, row.kept.as_ref().ok_or_else(|| Refusal::new(ErrorCode::WrongKind, "This is undone by a command."))?);
     let kept = |n| kept_at(&folder, n, &row.parts[n as usize]);
@@ -93,10 +94,52 @@ pub fn undo(cx: &mut Cx<'_>, id: ChangeId) -> Result<On<ChangeId>, Refusal> {
         parts: vec![],
         kept: None,
         undoes: Some(id),
+        puts_back: None,
         outside: vec![],
         ..row
     };
     begin(cx, undoing, todo, tidies, true).map(|(_, on)| on)
+}
+/// What somebody else did to a file that this change had left there, as the last look saw it, if what it said then is kept.
+pub(super) fn others(row: &Row) -> Vec<(u32, Image)> {
+    let is_ours = |n: u32| row.kept.is_some() && matches!(row.parts[n as usize], Piece::Whole { is: Image::File(_), .. });
+    row.outside.iter().filter(|(n, _)| is_ours(*n)).copied().collect()
+}
+/// Takes that back, and the change stays as it is.
+fn put_back(cx: &mut Cx<'_>, id: ChangeId, row: Row) -> Result<On<ChangeId>, Refusal> {
+    let folder = Ledger::folder(cx.model, row.kept.as_ref().expect("it is kept"));
+    let back = |(n, now): (u32, Image)| {
+        let Piece::Whole { at, is, .. } = row.parts[n as usize].clone() else { unreachable!("it left a file") };
+        Todo::Whole { at, was: now, to: To::Text(left_at(&folder, n), is.hash()) }
+    };
+    let todo = others(&row).into_iter().map(back).collect();
+    let putting = Row {
+        action: Line::new("put back").expect("two words"),
+        why: None,
+        by: cx.caller.clone(),
+        at: cx.now().wall,
+        stands: Stands::Done,
+        parts: vec![],
+        kept: None,
+        undoes: None,
+        puts_back: Some(id),
+        outside: vec![],
+        ..row
+    };
+    begin(cx, putting, todo, vec![], true).map(|(_, on)| on)
+}
+/// In the unit in which a change is done: what others had done in its places is a thing of the past.
+pub(super) fn is_seen_to(model: &mut Model, by: ChangeId, row: &Row) {
+    let changes = &mut model.ledger.changes;
+    let ids: Vec<_> = changes.iter().filter(|(id, other)| **id != by && !other.outside.is_empty()).map(|(id, _)| *id).collect();
+    for id in ids {
+        let Some(mut other) = changes.get(&id).cloned() else { continue };
+        let before = other.outside.len();
+        other.outside.retain(|(n, _)| !row.parts.iter().any(|part| part.covers(&other.parts[*n as usize])));
+        if other.outside.len() != before {
+            changes.insert(id, other);
+        }
+    }
 }
 /// In the unit in which the undo is done.
 pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId, by: Option<ChangeId>) {
@@ -106,10 +149,15 @@ pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId, by: Option<ChangeId>) {
         cx.tell(News::Undone { change: id, by });
     }
 }
-/// An undo found something else in the place of this part of its own.
-pub(super) fn differs(model: &mut Model, of: ChangeId, part: u32, now: Image) {
-    if let Some(row) = model.ledger.changes.change(&of) {
-        row.outside = vec![(row.parts.len() as u32 - 1 - part, now)];
+/// Something else is in the place of this part than an undo was to find there: they changed it, or once more, or it is as it should be again.
+pub(super) fn differs(model: &mut Model, by: &Row, nth: u32, now: Image) {
+    let Some(row) = by.undoes.or(by.puts_back).and_then(|of| model.ledger.changes.change(&of)) else { return };
+    let n = if by.undoes.is_some() { Some(row.parts.len() as u32 - 1 - nth) } else { others(row).get(nth as usize).map(|(n, _)| *n) };
+    let Some(n) = n else { return };
+    row.outside.retain(|(its, _)| *its != n);
+    if !matches!(row.parts[n as usize], Piece::Whole { is, .. } if is == now) {
+        row.outside.push((n, now));
+        row.outside.sort_by_key(|(n, _)| *n);
     }
 }
 
@@ -122,7 +170,9 @@ fn since(model: &Model, since: Wall) -> Vec<ChangeId> {
         let undone = std::iter::successors(Some(*id), |id| changes.get(id)?.undoes.filter(is_since));
         undone.count() % 2 == 1
     };
-    changes.iter().rev().filter(|(id, row)| matches!(row.stands, Stands::Done) && is_since(id) && is_new(id)).map(|(id, _)| *id).collect()
+    // What only put back one of these goes with that one.
+    let is_more = |row: &Row| !row.puts_back.is_some_and(|id| is_since(&id));
+    changes.iter().rev().filter(|(id, row)| matches!(row.stands, Stands::Done) && is_since(id) && is_new(id) && is_more(row)).map(|(id, _)| *id).collect()
 }
 
 /// Settings of a harness can weaken what it asks the user. Whoever undoes a change of those says so of each one, at this machine.
@@ -147,6 +197,7 @@ impl Handle for LedgerUndo {
         match &self.what {
             UndoWhat::Since(UndoSince { since: at }) => format!("Undo the last changes, {} in all.", since(cx.model, *at).len()),
             UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change) {
+                Some(row) if !others(row).is_empty() => format!("Undo what somebody else did, and put back what a change of Deckhand's had left: {}.", subject(row, |at| at.name().into())),
                 Some(row) => format!("Undo a change: {} was {}.", subject(row, |at| at.name().into()), row.action),
                 None => "Undo a change that isn't there any more.".into(),
             },
@@ -195,11 +246,16 @@ impl Undoes {
             let row = cx.model.ledger.changes.get(&id);
             let begun = match (why, row) {
                 (Some(why), _) => Err(why),
-                (None, Some(row)) if row.is_under_way() => Ok(again(cx, id)),
+                (None, Some(row)) if row.is_under_way() => again(cx, id),
                 (None, Some(row)) => match &row.parts[..] {
                     [Piece::Choice { back, .. }] => {
                         let back = (**back).clone();
                         return cx.wait(on::command(back), ByCommand(self));
+                    }
+                    // (the newest goes first. Many at once pass over what others did)
+                    _ if self.is_one && !others(row).is_empty() => {
+                        let row = row.clone();
+                        put_back(cx, id, row)
                     }
                     _ => undo(cx, id),
                 },

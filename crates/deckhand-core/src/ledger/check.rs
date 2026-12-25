@@ -5,15 +5,17 @@ use std::time::Duration;
 use deckhand_protocol::{
     command::library::{ChangeReply, ChangedOutside, LedgerCheck, LedgerCheckReply, LedgerKind, LedgerRecord},
     error::{ErrorCode, Refusal},
+    id::ChangeId,
     text::{Line, Sha256},
 };
 
 use super::{
-    Image, Ledger, News, Piece, Row, Stands,
-    change::{is_open, settle},
+    Image, Ledger, Piece, Row, Stands,
+    change::{begin, is_open, settle},
     image::{hash, look, read},
     is_within,
     undo::{self, Part},
+    work::{Todo, left_at},
 };
 use crate::{
     engine::{
@@ -192,30 +194,25 @@ impl Step for Records {
         if is_open(cx.model, &at) {
             return Err(Refusal::new(ErrorCode::Busy, format!("Another change of {} isn't over yet.", at.name())));
         }
-        // (nobody asks what it was before any more)
-        let is_its = |row: &Row, n: u32| row.parts[n as usize].places().any(|its| *its == at);
-        let asks: Vec<_> = cx.model.ledger.changes.iter().filter(|(_, row)| row.outside.iter().any(|(n, _)| is_its(row, *n))).map(|(id, _)| *id).collect();
-        for id in asks {
-            let row = cx.model.ledger.changes.change(&id).expect("just looked");
-            let outside = std::mem::take(&mut row.outside);
-            row.outside = outside.into_iter().filter(|(n, _)| !is_its(row, *n)).collect();
-        }
         let last = undo::in_effect(cx.model).into_iter().rev().find_map(|(id, n)| match &cx.model.ledger.changes.get(&id)?.parts[n as usize] {
-            Piece::Whole { at: its, is, .. } if *its == at => Some((id, *is)),
+            Piece::Whole { at: its, is, .. } if *its == at => Some(((id, n), *is)),
             _ => None,
         });
-        if let Some((change, was)) = last
+        if let Some(((change, _), was)) = last
             && was == is
             && !closed
         {
             // (it is as the last change left it, so there is nothing to write down)
             return Ok(ChangeReply { change }.into());
         }
-        let was = last.map_or(Image::Nothing, |(_, was)| was);
-        if was == is && is == Image::Nothing && !closed {
+        if last.is_none() && is == Image::Nothing && !closed {
             return Err(Refusal::new(ErrorCode::NotFound, format!("There is nothing at {}.", at.name())));
         }
-        let change = cx.new_id();
+        let was = last.and_then(|((id, n), was)| {
+            let Image::File(hash) = was else { return None };
+            let kept = cx.model.ledger.changes.get(&id)?.kept.as_ref()?;
+            Some((left_at(&Ledger::folder(cx.model, kept), n), hash))
+        });
         let words = |line: Option<Line>| line.map(|line| crate::model::place::Words::new(line.as_str()));
         let row = Row {
             kind: self.what.kind,
@@ -225,13 +222,22 @@ impl Step for Records {
             by: cx.caller.clone(),
             at: cx.now().wall,
             stands: Stands::Done,
-            parts: vec![Piece::Whole { at, was, is, from: None, folders: vec![] }],
+            parts: vec![],
             kept: None,
             undoes: None,
+            puts_back: None,
             outside: vec![],
         };
-        Ledger::add(cx, change, row);
-        cx.tell(News::Changed(change));
-        Ok(ChangeReply { change }.into())
+        let (_, on) = begin(cx, row, vec![Todo::Right { at, was }], vec![], true)?;
+        cx.wait(on, Recorded)
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Recorded;
+impl Step for Recorded {
+    type Came = ChangeId;
+    type Reply = ChangeReply;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<ChangeReply> {
+        Ok(ChangeReply { change: came? }.into())
     }
 }

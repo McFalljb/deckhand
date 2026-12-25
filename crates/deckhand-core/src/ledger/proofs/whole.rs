@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use super::*;
+use super::{super::undo::others, *};
 
 const THREADS: usize = 6;
 
@@ -170,9 +170,13 @@ impl Run {
             Breaks::Fails(after, times) => files.fails(after, times),
             Breaks::Nothing | Breaks::Full(_) | Breaks::Cancelled(_) => {}
         }
+        // (once somebody has seen that others changed it, the first undo takes back theirs)
+        let is_theirs = |made: &Made| changes(&self.desk).iter().any(|(id, row)| *id == made.id && !others(row).is_empty());
+        let puts_back = target.as_ref().is_some_and(is_theirs);
         let (cores, then) = (
             self.desk.cores(),
             match &target {
+                Some(made) if puts_back => State { a: made.after.a, ..before.clone() },
                 Some(made) => made.undone(&before),
                 None => does.on(&before).unwrap().1,
             },
@@ -235,10 +239,10 @@ impl Run {
         }
         rests(&mut self.desk);
         let told = told.or_else(|| answered(&mut self.desk, &mut self.user).filter(|_| !was_killed && !matches!(breaks, Breaks::Cancelled(_))));
-        self.judge(does, breaks, target, told, &before, then);
+        self.judge(does, breaks, target, puts_back, told, &before, then);
         came
     }
-    fn judge(&mut self, does: Does, breaks: Breaks, target: Option<Made>, told: Option<Result<Final, ErrorCode>>, before: &State, then: State) {
+    fn judge(&mut self, does: Does, breaks: Breaks, target: Option<Made>, puts_back: bool, told: Option<Result<Final, ErrorCode>>, before: &State, then: State) {
         let there = State::is_on(&self.desk);
         let is = |state: &State| state.tree() == there;
         let rows = changes(&self.desk).iter().map(|(id, row)| format!("{id} {:?} {:?}", row.stands, row.parts)).collect::<Vec<_>>();
@@ -261,13 +265,13 @@ impl Run {
         is_at_rest(&self.desk);
         let is_quiet = breaks == Breaks::Nothing;
         let is_last = target.as_ref().is_some_and(|it| self.made.iter().rfind(|made| !made.is_undone).is_some_and(|made| made.id == it.id));
-        if is_quiet && (target.is_none() || is_last && it_is_as_it_left_it(&target, before)) {
+        if is_quiet && (target.is_none() || is_last && (puts_back || it_is_as_it_left_it(&target, before))) {
             assert_eq!(is_told, Some(true), "nothing is in the way: {}", context());
         }
         if *before == then || !is(&then) {
             return;
         }
-        if let Some(target) = target {
+        if let Some(target) = target.filter(|_| !puts_back) {
             self.made.iter_mut().find(|made| made.id == target.id).unwrap().is_undone = true;
         }
         self.made.push(Made { id: last(&self.desk), before: before.clone(), after: then.clone(), is_undone: false });
@@ -337,7 +341,9 @@ fn whatever_breaks_a_change_is_whole_or_not_there_for_long() {
 /// How many runs of up to so many steps there were.
 fn breaks_everywhere(steps: usize) -> usize {
     // (what comes before the last step has its own runs. An edit has nothing that could break)
-    let all: Vec<_> = all_runs(steps).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
+    let mut all: Vec<_> = all_runs(steps).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
+    // (the first of the undos only finds that somebody else was there)
+    all.push(vec![Does::A, Does::Edit, Does::UndoLast, Does::UndoLast]);
     each(&all, |run| {
         let (last, before) = run.split_last().unwrap();
         let mut count = 0;

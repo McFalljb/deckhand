@@ -192,6 +192,11 @@ fn a_place_is_one_changes_at_a_time() {
                 }
                 assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Busy)), "{step} {other}");
             }
+            if step == "Act" {
+                let id = changes(&desk).iter().find(|(_, row)| row.is_under_way()).unwrap().0;
+                desk.asks(&mut user, LedgerUndo { what: one(id) });
+                assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Busy)), "nobody takes the end of the change for that of its undo");
+            }
             // (somewhere else a worker of its own is at work in the same moment)
             assert_eq!(runs_beside(&mut desk, &mut user, step), Ok(()));
             desk.works(step);
@@ -283,6 +288,99 @@ fn the_user_says_that_what_is_there_is_right() {
     runs(&mut desk, &mut user, "change /w/a:theirs>x").unwrap();
     rests(&mut desk);
     is_at_rest(&desk);
+}
+/// They change a file that a change had left, and somebody sees that. Then the first undo takes back theirs, as a change of its own, and the
+/// next one the change. Many at once pass over it.
+#[test]
+fn what_others_did_is_undone_first() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    let texts = |desk: &Desk| [text(desk, "/w/a"), text(desk, "/w/b")];
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>A & /w/b:->B").unwrap();
+    let id = last(&desk);
+    puts(&desk, "/w/a", "theirs");
+    files.delete("/w/b");
+    assert!(undoes(&mut desk, &mut user, one(id)).unwrap().conflict.is_some());
+    checks(&mut desk, &mut user, None);
+    let listed = row(&mut desk, &mut user, id);
+    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, true));
+    let done = undoes(&mut desk, &mut user, since(Wall::at(0))).unwrap();
+    assert_eq!((done.undone.len(), done.skipped.len(), texts(&desk)), (0, 1, ["theirs".into(), "-".into()]));
+
+    // They change it once more. That is seen first, and nothing is written over it unseen.
+    puts(&desk, "/w/a", "theirs2");
+    let conflict = undoes(&mut desk, &mut user, one(id)).unwrap().conflict.unwrap();
+    assert_eq!((conflict.now, texts(&desk)), (Image::of_text(b"theirs2").hash(), ["theirs2".into(), "-".into()]));
+    assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, texts(&desk)), (vec![id], ["A".into(), "B".into()]));
+    let put_back = last(&desk);
+    for id in [id, put_back] {
+        let listed = row(&mut desk, &mut user, id);
+        assert_eq!((listed.state, listed.undoable), (LedgerState::Active, true));
+    }
+    assert!(checks(&mut desk, &mut user, None).changed_outside.is_empty());
+    // Theirs isn't lost, and neither is the way back to the first.
+    undoes(&mut desk, &mut user, one(put_back)).unwrap();
+    assert_eq!(texts(&desk), ["theirs2", "-"]);
+    let undo = last(&desk);
+    undoes(&mut desk, &mut user, one(undo)).unwrap();
+    assert_eq!(texts(&desk), ["A", "B"]);
+
+    // (once more, and now all at once: what only put it back goes with the change)
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    let id = last(&desk);
+    puts(&desk, "/w/a", "theirs");
+    checks(&mut desk, &mut user, None);
+    undoes(&mut desk, &mut user, one(id)).unwrap();
+    assert_eq!((undoes(&mut desk, &mut user, since(Wall::at(0))).unwrap().undone, text(&desk, "/w/a")), (vec![id], "a".into()));
+    // They put it right themselves: then there is nothing of theirs to take back.
+    let undo = last(&desk);
+    undoes(&mut desk, &mut user, one(undo)).unwrap();
+    let id = last(&desk);
+    puts(&desk, "/w/a", "theirs");
+    checks(&mut desk, &mut user, None);
+    puts(&desk, "/w/a", "A");
+    assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap_err(), ErrorCode::Stale);
+    assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, text(&desk, "/w/a")), (vec![id], "a".into()));
+    is_at_rest(&desk);
+}
+/// Each text that the user has recorded is kept, and an undo goes from one to the one before. A record never writes the file, whenever it
+/// is broken off.
+#[test]
+fn what_is_recorded_can_be_had_again() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "1");
+    let first = records(&mut desk, &mut user, "/w/a").unwrap();
+    assert!(!row(&mut desk, &mut user, first).undoable, "nobody knows what was there before");
+    assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap_err(), ErrorCode::Gone);
+    puts(&desk, "/w/a", "2");
+    let second = records(&mut desk, &mut user, "/w/a").unwrap();
+    assert!(row(&mut desk, &mut user, second).undoable);
+    assert_eq!((undoes(&mut desk, &mut user, one(second)).unwrap().undone, text(&desk, "/w/a")), (vec![second], "1".into()));
+    // Whatever broke it off, the text stays as the user wrote it.
+    puts(&desk, "/w/a", "3");
+    for after in 0.. {
+        desk.there.0.borrow_mut().lives = Some(after);
+        desk.asks(&mut user, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new("/w/a").unwrap(), why: None, summary: None });
+        rests(&mut desk);
+        let is_dead = desk.there.0.borrow().is_dead;
+        if is_dead {
+            desk.restart(Ends::PowerCut);
+            user = desk.window();
+            rests(&mut desk);
+        }
+        assert!(text(&desk, "/w/a") == "3" && !changes(&desk).iter().any(|(_, row)| row.is_under_way()));
+        is_at_rest(&desk);
+        if !is_dead {
+            assert!(after > 5, "{after}");
+            break;
+        }
+    }
 }
 fn records(desk: &mut Desk, who: &mut Someone, path: &str) -> Result<ChangeId, ErrorCode> {
     desk.asks(who, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new(path).unwrap(), why: None, summary: None });
@@ -526,8 +624,12 @@ fn who_may_undo_what() {
     let accept = ConfirmAccept { ask, token: it.token.clone().unwrap() };
     desk.asks(&mut user, accept);
     rests(&mut desk);
-    let (_, row) = changes(&desk).pop().unwrap();
+    let (undo, row) = changes(&desk).pop().unwrap();
     assert_eq!((text(&desk, "/w/a"), row.undoes, row.by == desk.caller(&agent).unwrap()), ("a".into(), Some(id), true));
+    // Once somebody else has changed it, the question is about that.
+    puts(&desk, "/w/a", "theirs");
+    assert!(undoes(&mut desk, &mut user, one(undo)).unwrap().conflict.is_some());
+    assert_eq!(asks(&mut desk, &mut agent, one(undo)), "asks: Undo what somebody else did, and put back what a change of Deckhand's had left: a.");
 }
 
 /// Something in the store goes back by the command that sets it, and that writes a change of its own.
@@ -591,6 +693,18 @@ fn what_no_change_needs_goes_once_the_store_can_take_it() {
     desk.works("Clear");
     assert_eq!(noted(&desk), 1);
     desk.there.0.borrow_mut().trouble = None;
+    desk.later(crate::limits::BACK_AGAIN);
+    rests(&mut desk);
+    is_at_rest(&desk);
+    // The same if a worker took too long, and stopped.
+    desk.runs(&mut user, "change /w/a:theirs>b & /w/b:->b");
+    desk.works("Prepare");
+    desk.there.0.borrow().files.mode("/w", 0o500);
+    desk.works("Act");
+    desk.later(Duration::ZERO);
+    desk.later(Duration::from_secs(120));
+    desk.works("Clear");
+    assert_eq!((noted(&desk), kept(&desk).len()), (1, 1));
     desk.later(crate::limits::BACK_AGAIN);
     rests(&mut desk);
     is_at_rest(&desk);
@@ -658,7 +772,7 @@ fn the_check_says_what_others_changed_and_writes_only_that() {
     let outside: Vec<_> = checked.changed_outside.iter().map(|it| (it.path.as_str(), it.now.is_some())).collect();
     assert_eq!(outside, [("/w/a", false), ("/w/b", true), ("/w/s", true)]);
     let listed = row(&mut desk, &mut user, id);
-    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, false));
+    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, true), "what it left at a is kept");
     // The same again is nothing new.
     let once = stored(&desk);
     assert_eq!(checks(&mut desk, &mut user, None).changed_outside.len(), 3);

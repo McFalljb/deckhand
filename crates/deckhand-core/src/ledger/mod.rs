@@ -7,7 +7,7 @@
 //! | When | The store | The disk |
 //! |---|---|---|
 //! | [`change`] | the name of its folder, among those that go | |
-//! | everything was looked at | | the folder, with every text that is about to be replaced |
+//! | everything was looked at | | the folder, with every text that is about to be replaced, and each new one |
 //! | then | the change as *under way*, with all its places: on the drive before the work leaves | |
 //! | the work | | one part after the other. What is to go is moved into the folder |
 //! | then | the change as *done* | |
@@ -15,6 +15,9 @@
 //! Whatever ends this in the middle, `work::back` puts back what the change wrote, and the core does that by itself when it starts. What
 //! somebody else changed meanwhile stays: then the change stays open and says so, until the user undoes it once more or says that it is
 //! right as it is (`ledger.record`). **As long as a change is open its places are nobody else's:** [`is_open`].
+//!
+//! If somebody changes a file later, past Deckhand, the row says so once somebody looked, and the first undo then takes back that: it puts
+//! back what the change had left there. That is a change of its own, so theirs isn't lost either.
 //!
 //! What is kept is in `<data>/v2/ledger/<change>-<number>/`, and goes with the change's row. Nothing there is ever the only copy of
 //! something that a user may still look for elsewhere: what was taken away can be undone as long as the row says so.
@@ -101,6 +104,9 @@ struct Row {
     /// The change that this one undid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undoes: Option<ChangeId>,
+    /// The change whose own this one put back, after somebody else had changed it. That one still counts, too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    puts_back: Option<ChangeId>,
     /// Parts in whose place the last look found something else, and what.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     outside: Vec<(u32, Image)>,
@@ -124,7 +130,7 @@ enum Stands {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Piece {
-    /// All of what is at a place.
+    /// All of what is at a place. If it `was` as it `is`, nobody knows what was there before.
     Whole {
         at: Place,
         was: Image,
@@ -183,7 +189,7 @@ impl Piece {
     fn hashes(&self) -> (Option<Sha256>, Sha256) {
         let none = Image::Nothing.hash();
         match self {
-            Self::Whole { was, is, .. } => ((*was != Image::Nothing).then(|| was.hash()), is.hash()),
+            Self::Whole { was, is, .. } => ((*was != Image::Nothing && was != is).then(|| was.hash()), is.hash()),
             Self::Line { was, is, .. } => (*was, is.unwrap_or(none)),
             Self::Moved { .. } | Self::Choice { .. } => (None, none),
         }

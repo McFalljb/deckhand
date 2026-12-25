@@ -79,7 +79,7 @@ pub(super) enum Begun {
 /// that very unit. A refusal instead: nothing was changed, or it says what is left. Whoever stops waiting for it doesn't have it.
 pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> {
     let Change { kind, action, summary, why, parts, is_kept } = change;
-    let row = Row { kind, action, summary, why, by: cx.caller.clone(), at: cx.now().wall, stands: Stands::Done, parts: vec![], kept: None, undoes: None, outside: vec![] };
+    let row = Row { kind, action, summary, why, by: cx.caller.clone(), at: cx.now().wall, stands: Stands::Done, parts: vec![], kept: None, undoes: None, puts_back: None, outside: vec![] };
     let todo = parts.into_iter().map(todo).collect::<Result<_, _>>()?;
     begin(cx, row, todo, vec![], is_kept).map(|(_, on)| on)
 }
@@ -140,7 +140,7 @@ pub(super) fn begin(cx: &mut Cx<'_>, row: Row, todo: Vec<Todo>, tidies: Vec<Plac
 pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back: impl Into<Command>) -> ChangeId {
     let change = cx.new_id();
     let parts = vec![Piece::Choice { what, back: Box::new(back.into()) }];
-    let row = Row { kind, action, summary: None, why: None, by: cx.caller.clone(), at: cx.now().wall, stands: Stands::Done, parts, kept: None, undoes: None, outside: vec![] };
+    let row = Row { kind, action, summary: None, why: None, by: cx.caller.clone(), at: cx.now().wall, stands: Stands::Done, parts, kept: None, undoes: None, puts_back: None, outside: vec![] };
     Ledger::add(cx, change, row);
     cx.tell(News::Changed(change));
     change
@@ -205,8 +205,8 @@ impl Step for Preparing {
         let ready = came.unwrap_or_else(|why| Err(why.into()));
         if let Err(NotReady { why, differs }) = ready.and_then(|ready| Ok(prepared(cx, self.0, ready)?)) {
             let Some(Begun::Draft { row, .. }) = cx.model.ledger.begun.remove(&self.0) else { unreachable!("it is only looked at") };
-            if let (Some((part, now)), Some(of)) = (differs, row.undoes) {
-                undo::differs(cx.model, of, part, now);
+            if let Some((nth, now)) = differs {
+                undo::differs(cx.model, &row, nth, now);
             }
             wakes(cx, Due::Clear, Duration::ZERO);
             cx.end_of::<ChangeId>(&self.0, &Err(why));
@@ -220,12 +220,22 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
     is_free(cx.model, Some(id), ready.pieces.iter().flat_map(Piece::places))?;
     let Some(Begun::Draft { order, row, is_kept }) = cx.model.ledger.begun.get(&id).cloned() else { unreachable!("it is only looked at") };
     let row = Row { stands: Stands::UnderWay { left: vec![] }, parts: ready.pieces.clone(), ..(*row).clone() };
-    cx.begin(on::work(Act(order, Arc::new(ready))), Acting(id))?;
+    // (then it is done with that: nothing of it is ever put back)
+    let is_right = order.todo.iter().all(|todo| matches!(todo, Todo::Right { .. }));
+    if !is_right {
+        cx.begin(on::work(Act(order, Arc::new(ready))), Acting(id))?;
+    } else if !cx.is_awaited(&id) {
+        return Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more."));
+    }
     let ledger = &mut cx.model.ledger;
     ledger.unneeded.remove(row.kept.as_ref().expect("each has a folder"));
     ledger.changes.insert(id, row);
     ledger.begun.insert(id, Begun::Acts { is_kept });
     worked(cx.model);
+    if is_right {
+        is_done(cx, id);
+        cx.end_of(&id, &Ok(id));
+    }
     Ok(())
 }
 impl Unasked for Acting {
@@ -267,6 +277,7 @@ fn is_done(cx: &mut Cx<'_>, id: ChangeId) {
     if let Some(of) = row.undoes {
         undo::is_undone(cx, of, Some(id));
     }
+    undo::is_seen_to(cx.model, id, &row);
     worked(cx.model);
     cx.tell(News::Changed(id));
     drop_oldest(cx);
@@ -355,12 +366,18 @@ fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, left: Vec<Left>) {
     }
     cx.end_of::<ChangeId>(&id, &Err(told));
 }
-/// Tries once more to put back what is left. `C`: the change's number, if nothing is left then.
-pub(super) fn again(cx: &mut Cx<'_>, id: ChangeId) -> On<ChangeId> {
-    if cx.model.ledger.begun.get(&id).is_none() {
-        cx.model.ledger.due.insert(Due::Back(id), Moment(0));
+/// Tries once more to put back what is left. It never ends well: its row is gone, if nothing is left then.
+pub(super) fn again(cx: &mut Cx<'_>, id: ChangeId) -> Result<On<ChangeId>, Refusal> {
+    match cx.model.ledger.begun.get(&id) {
+        // (whoever waits for the end of that would keep it alive, and take it for the end of its undo)
+        Some(Begun::Acts { .. }) => return Err(isnt_over()),
+        Some(_) => {}
+        None => _ = cx.model.ledger.due.insert(Due::Back(id), Moment(0)),
     }
-    on::end_of(&id, CHANGE_WAIT)
+    Ok(on::end_of(&id, CHANGE_WAIT))
+}
+pub(super) fn isnt_over() -> Refusal {
+    Refusal::new(ErrorCode::Busy, "This change isn't over yet.")
 }
 
 /// Whether the core is at it now, or will be by itself.

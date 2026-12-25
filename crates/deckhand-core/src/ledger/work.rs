@@ -54,15 +54,35 @@ impl fmt::Debug for Order {
     }
 }
 pub(super) enum Todo {
-    Whole { at: Place, was: Image, to: To },
-    Line { at: Place, was: Option<Sha256>, to: Option<Text>, stood: Option<Stood> },
-    Move { from: Place, is: Moves, to: Place },
+    Whole {
+        at: Place,
+        was: Image,
+        to: To,
+    },
+    Line {
+        at: Place,
+        was: Option<Sha256>,
+        to: Option<Text>,
+        stood: Option<Stood>,
+    },
+    Move {
+        from: Place,
+        is: Moves,
+        to: Place,
+    },
+    /// Whatever is there is right, so nothing is done with it. `was`: the last text that is known, and where that is kept.
+    Right {
+        at: Place,
+        was: Option<(Place, Sha256)>,
+    },
 }
 pub(super) enum To {
     Nothing,
     New(New),
-    /// What is kept there.
+    /// What is kept there. It goes from there, if that isn't only a text in the place of another.
     Kept(Place, Image),
+    /// The text that is kept there, and stays there.
+    Text(Place, Sha256),
 }
 pub(super) enum Text {
     New(Arc<[u8]>),
@@ -80,13 +100,14 @@ impl To {
             Self::Nothing => Image::Nothing,
             Self::New(new) => Image::of_new(new),
             Self::Kept(_, image) => *image,
+            Self::Text(_, hash) => Image::File(*hash),
         }
     }
 }
 impl Todo {
     pub fn places(&self) -> impl Iterator<Item = &Place> {
         let (one, other) = match self {
-            Self::Whole { at, .. } | Self::Line { at, .. } => (at, None),
+            Self::Whole { at, .. } | Self::Line { at, .. } | Self::Right { at, .. } => (at, None),
             Self::Move { from, to, .. } => (from, Some(to)),
         };
         [one].into_iter().chain(other)
@@ -160,7 +181,17 @@ work!(Act -> Did, Acts, 120, |it, files| act(files, &it.0, &it.1));
 // (twice is as good as once)
 work!(Back -> Vec<Left>, Writes, 120, |it, files| back(files, &it.1, it.2.iter().map(|(n, piece)| (*n, piece))));
 // (it acts: the drive has to know first that nobody needs them)
-work!(Clear -> Vec<bool>, Acts, 120, |it, files| it.0.iter().map(|folder| clear(files, folder)).collect());
+impl Work for Clear {
+    type Made = Vec<bool>;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Acts;
+    const AT_MOST: Duration = Duration::from_secs(120);
+    fn work(self, outside: &mut dyn Outside) -> Result<Vec<bool>, Refusal> {
+        let gone = self.0.iter().map(|folder| clear(outside.files(), folder)).collect();
+        // (one that was only stopped can go)
+        if outside.cancelled() { Err(Refusal::new(ErrorCode::Timeout, "It took too long.")) } else { Ok(gone) }
+    }
+}
 impl fmt::Debug for Back {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Back({})", self.0)
@@ -181,6 +212,13 @@ pub(super) fn kept_at(folder: &Place, part: u32, piece: &Piece) -> Place {
     };
     folder.inside(&if is_text { format!("{TEXTS}/{part}") } else { part.to_string() }).expect("a short name")
 }
+/// The text that a part left in its place.
+pub(super) fn left_at(folder: &Place, part: u32) -> Place {
+    folder.inside(&format!("{TEXTS}/{}", left(part))).expect("a short name")
+}
+fn left(part: u32) -> String {
+    format!("{part}.left")
+}
 const TEXTS: &str = "texts";
 fn real(files: &mut dyn Files, place: &Place) -> Result<Place, Refusal> {
     Ok(files.at(place, Last::Itself)?.real)
@@ -194,22 +232,28 @@ fn prepare(files: &mut dyn Files, order: &Order) -> Result<Ready, NotReady> {
     let mut texts = BTreeMap::new();
     for (n, todo) in order.todo.iter().enumerate() {
         let differs = |now, at: &Place| NotReady { why: changed(at), differs: Some((n as u32, now)) };
-        let (piece, item, keep) = match todo {
+        let (piece, item, keep, leaves) = match todo {
             Todo::Whole { at, was, to } => {
                 let is = to.image();
                 let Seen { at, is: thing, image, text } = look(files, at, if is_saved(*was, is) { Last::Followed } else { Last::Itself })?;
                 if image != *was {
                     return Err(differs(image, &at));
                 }
+                let leaves = match to {
+                    To::Nothing | To::New(New::Folder(_) | New::Link(_)) => None,
+                    To::New(New::File(file)) => Some(file.text.to_vec()),
+                    To::Kept(from, _) | To::Text(from, _) => {
+                        let kept = look(files, from, Last::Itself)?;
+                        if kept.image != is {
+                            return Err(not_kept(&at).into());
+                        }
+                        kept.text
+                    }
+                };
                 let from = if let To::Kept(from, _) = to { Some(from.clone()) } else { None };
-                if let Some(from) = &from
-                    && look(files, from, Last::Itself)?.image != is
-                {
-                    return Err(not_kept(&at).into());
-                }
                 let keep = text.filter(|_| is_saved(*was, is));
                 let folders = missing_above(files, &at)?;
-                (Piece::Whole { at: at.clone(), was: *was, is, from, folders }, thing.map(|is| Item { at, is }), keep)
+                (Piece::Whole { at: at.clone(), was: *was, is, from, folders }, thing.map(|is| Item { at, is }), keep, leaves)
             }
             Todo::Line { at, was, to, stood } => {
                 let at = image::at(files, at, Last::Followed)?.real;
@@ -224,7 +268,7 @@ fn prepare(files: &mut dyn Files, order: &Order) -> Result<Ready, NotReady> {
                 let folders = missing_above(files, &at)?;
                 texts.insert(at.clone(), text);
                 let (keep, stood) = old.unzip();
-                (Piece::Line { at, was: *was, is: new.map(|new| hash(&new)), stood, folders }, None, keep)
+                (Piece::Line { at, was: *was, is: new.map(|new| hash(&new)), stood, folders }, None, keep, None)
             }
             Todo::Move { from, is, to } => {
                 let Found { real: from, is: thing } = image::at(files, from, Last::Itself)?;
@@ -239,15 +283,25 @@ fn prepare(files: &mut dyn Files, order: &Order) -> Result<Ready, NotReady> {
                     return Err(Refusal::new(ErrorCode::AlreadyExists, format!("There is a {} already.", to.name())).into());
                 }
                 let folders = missing_above(files, &to)?;
-                (Piece::Moved { from: from.clone(), to, id: thing.id, kind: thing.kind, folders }, Some(Item { at: from, is: thing }), None)
+                (Piece::Moved { from: from.clone(), to, id: thing.id, kind: thing.kind, folders }, Some(Item { at: from, is: thing }), None, None)
+            }
+            Todo::Right { at, was } => {
+                let Seen { at, image, text, .. } = look(files, at, Last::Itself)?;
+                let old = was.as_ref().filter(|(_, was)| text.is_some() && image != Image::File(*was));
+                let keep = old.and_then(|(kept, was)| Text::Kept(kept.clone(), *was).read(files, &at).ok());
+                let was = keep.as_ref().map_or(image, |text| Image::of_text(text));
+                (Piece::Whole { at, was, is: image, from: None, folders: vec![] }, None, keep, text)
             }
         };
         if let Some(text) = keep {
             if text.len() > KEPT_TEXT_BYTES_MAX {
                 return Err(Refusal::new(ErrorCode::TooLarge, "The file is too large for Deckhand to keep what it says now.").into());
             }
-            let name = Way::new(n.to_string()).expect("a number");
-            keeps.push((name, NewFile { text: text.into(), mode: 0o600 }));
+            keeps.push((n.to_string(), text));
+        }
+        // (without it only what somebody else does there later can't be taken back)
+        if let Some(text) = leaves.filter(|text| text.len() <= KEPT_TEXT_BYTES_MAX) {
+            keeps.push((left(n as u32), text));
         }
         ready.pieces.push(piece);
         ready.items.push(item);
@@ -262,7 +316,8 @@ fn prepare(files: &mut dyn Files, order: &Order) -> Result<Ready, NotReady> {
         // (the drive has a folder only once it has its name, too)
         new.into_iter().try_for_each(|new| files.keep(&Listed::only(new)))?;
         if !keeps.is_empty() {
-            files.make(&texts, &New::Folder(NewFolder { mode: 0o700, files: std::mem::take(&mut keeps) }))?;
+            let file = |(name, text): (String, Vec<u8>)| (Way::new(name).expect("a short name"), NewFile { text: text.into(), mode: 0o600 });
+            files.make(&texts, &New::Folder(NewFolder { mode: 0o700, files: std::mem::take(&mut keeps).into_iter().map(file).collect() }))?;
         }
         Ok(())
     };
@@ -313,6 +368,7 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
             let text = match to {
                 To::New(New::File(file)) => file.text.clone(),
                 To::Kept(from, image) => Text::Kept(from.clone(), image.hash()).read(files, at)?.into(),
+                To::Text(from, hash) => Text::Kept(from.clone(), *hash).read(files, at)?.into(),
                 To::New(_) | To::Nothing => unreachable!("it becomes a file"),
             };
             save(files, at, text, *was)
@@ -328,7 +384,11 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
             }
             match to {
                 To::Nothing => Ok(()),
-                To::New(new) => folders_above(files, at).1.and_then(|()| files.make(at, new)).map(drop).map_err(|not| refused(at, &not)),
+                To::New(new) => makes(files, at, new),
+                To::Text(from, hash) => {
+                    let text = Text::Kept(from.clone(), *hash).read(files, at)?;
+                    makes(files, at, &New::File(NewFile { text: text.into(), mode: 0o644 }))
+                }
                 To::Kept(from, _) => bring(files, from, at),
             }
         }
@@ -342,6 +402,9 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
         }
         _ => unreachable!("each piece is of its part"),
     }
+}
+fn makes(files: &mut dyn Files, at: &Place, new: &New) -> Result<(), Refusal> {
+    folders_above(files, at).1.and_then(|()| files.make(at, new)).map(drop).map_err(|not| refused(at, &not))
 }
 /// Others write that file, too. So what they just wrote is read again.
 fn save_line(files: &mut dyn Files, at: &Place, edit: impl Fn(&[u8]) -> Option<Edited>) -> Result<(), Refusal> {

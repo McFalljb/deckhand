@@ -1,11 +1,13 @@
 //! The memory's index: a chat goes in by steps, and everybody finds in it what they may see, and nothing more.
 
 use deckhand_files::{
-    sqlite::memory::{Behind, Chat, ChatRef, Filter, Index, Keeps, Listed, Own, Owner, Progress, Root, Sees, SignIn, SoFar, Stamp, Step, Those, What},
+    secrets::hidden_with_addresses,
+    sqlite::memory::{Behind, Chat, ChatRef, Filter, Index, Keeps, Listed, MADE_BY, Own, Owner, Progress, Root, Sees, SignIn, SoFar, Stamp, Step, Those, What},
     sqlite::query::QueryLimits,
-    transcript::{Clean, Harness, Piece, Said, Work},
+    transcript::{Clean, Harness, Indexer, Piece, Said, Work, antigravity},
 };
 use proptest::prelude::*;
+use serde_json::json;
 use std::time::Duration;
 
 const DAY: i64 = 86_400;
@@ -687,4 +689,84 @@ fn the_oldest_text_goes_before_the_chunk_ceiling_is_left_exceeded() {
     assert_eq!(index.chats(&all, &Filter::default(), 0, 1000).unwrap().len(), 626);
     assert!(found(&index, &all, &["oldestmarker"], &Filter::default()).is_empty());
     assert!(!found(&index, &all, &["latermarker"], &Filter::default()).is_empty());
+}
+
+/// **An index is as good as the rules that made it.** If one of these changes, whoever has an older index has to get a new one.
+#[test]
+fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
+    /// The number, and what the rules give: it goes with that number alone.
+    const RULES: (usize, &str) = (2, "d0e6d2b7cbd9d205");
+    let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
+    // a chat of each harness, with something of all that is told apart in it
+    let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
+    let texts = ["<command-name>/clear</command-name>".into(), format!("Why does {secret} stop? Ask ada@canary.example"), "It has no table. ".repeat(200)];
+    let calls = [
+        ("sqlite3 app.db .schema", true, "Error: no such table: widgets"),
+        ("psql app -c 'ALTER TABLE a ADD b int'", false, "start\nALTER TABLE\nend"),
+        ("cargo test", false, "running 3 tests\ntest result: ok. 3 passed\nbye"),
+        ("git commit -m 'Fix it'", false, "[main 1a2b3c4] Fix it"),
+        ("cat .env", true, "Error: denied"),
+        ("rg nothing", true, ""),
+        ("ls", false, "a b c"),
+    ];
+    const TIME: &str = "2026-12-01T10:00:00Z";
+    let said = |by_user: bool, text: &str| [by_user.to_string(), text.to_owned()];
+    let turns = [said(true, &texts[0]), said(true, &texts[1]), said(false, &texts[2])];
+    let line = |harness: Harness, turn: &[String; 2]| {
+        let (role, text) = (if turn[0] == "true" { "user" } else { "assistant" }, &turn[1]);
+        match harness {
+            Harness::Claude => {
+                json!({"type": role, "cwd": "/work/app", "timestamp": TIME, "message": {"role": role, "id": text.len().to_string(), "model": "opus-5", "usage": {"input_tokens": 7, "output_tokens": 5}, "content": text}})
+            }
+            Harness::Codex => json!({"type": "response_item", "timestamp": TIME, "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}),
+            Harness::Copilot => json!({"type": format!("{role}.message"), "timestamp": TIME, "data": {"content": text}}),
+            Harness::Pi | Harness::Antigravity => {
+                json!({"type": "message", "timestamp": TIME, "message": {"role": role, "model": "gpt-5", "usage": {"input": 7, "output": 5, "cost": {"total": 0.5}}, "content": text}})
+            }
+        }
+    };
+    let call = |harness: Harness, id: usize, (command, failed, output): (&str, bool, &str)| {
+        let (id, input) = (id.to_string(), json!({"command": command}));
+        match harness {
+            Harness::Claude => vec![
+                json!({"type": "assistant", "timestamp": TIME, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": input}]}}),
+                json!({"type": "user", "timestamp": TIME, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": output}]}}),
+            ],
+            Harness::Codex => vec![
+                json!({"type": "response_item", "timestamp": TIME, "payload": {"type": "function_call", "call_id": id, "name": "shell_command", "arguments": input.to_string()}}),
+                json!({"type": "response_item", "timestamp": TIME, "payload": {"type": "function_call_output", "call_id": id, "output": json!({"exit_code": i32::from(failed), "stderr": output}).to_string()}}),
+            ],
+            Harness::Copilot => vec![
+                json!({"type": "tool.execution_start", "timestamp": TIME, "data": {"toolCallId": id, "toolName": "bash", "arguments": input}}),
+                json!({"type": "tool.execution_complete", "timestamp": TIME, "data": {"toolCallId": id, "success": !failed, "result": {"content": output}}}),
+            ],
+            Harness::Pi | Harness::Antigravity => vec![
+                json!({"type": "message", "timestamp": TIME, "message": {"role": "assistant", "content": [{"type": "toolCall", "id": id, "name": "bash", "arguments": input}]}}),
+                json!({"type": "message", "timestamp": TIME, "message": {"role": "toolResult", "toolCallId": id, "toolName": "bash", "isError": failed, "content": [{"type": "text", "text": output}]}}),
+            ],
+        }
+    };
+    let begins = |harness: Harness| match harness {
+        Harness::Codex => Some(json!({"type": "session_meta", "timestamp": TIME, "payload": {"id": "own", "cwd": "/work/app", "source": "cli"}})),
+        Harness::Copilot => Some(json!({"type": "session.start", "timestamp": TIME, "data": {"sessionId": "own", "context": {"cwd": "/work/app"}}})),
+        Harness::Pi => Some(json!({"type": "session", "id": "own", "cwd": "/work/app", "timestamp": TIME})),
+        Harness::Claude | Harness::Antigravity => None,
+    };
+    for harness in [Harness::Claude, Harness::Codex, Harness::Copilot, Harness::Pi] {
+        let (mut indexer, mut pieces) = (Indexer::new(harness, 5, None), vec![]);
+        let done = calls.iter().enumerate().flat_map(|(n, it)| call(harness, n, *it));
+        let lines = begins(harness).into_iter().chain(turns.iter().map(|turn| line(harness, turn))).chain(done);
+        lines.for_each(|line| indexer.line(line.to_string().as_bytes(), &mut pieces));
+        assert!(pieces.len() > 5 && indexer.reader().is_a_persons() == Some(true), "{harness:?}: {pieces:?}");
+        gives.push(format!("{pieces:?} {:?} {:?} {}", indexer.reader().title(), indexer.reader().about(), indexer.state()));
+    }
+    let list = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/agy-sqlite/summaries.db")).unwrap();
+    gives.push(format!("{:?}", antigravity::chats(list).unwrap()));
+    // each example of a secret, as it stands in their tests: there it is in parts, so that nobody finds one
+    gives.push(hidden_with_addresses(&include_str!("../src/secrets/tests.rs").replace("\", \"", "")).into_owned());
+    assert!(gives.iter().all(|it| !it.contains(secret)));
+
+    let hash = gives.iter().fold(sha2_16(""), |before, it| sha2_16(&format!("{before}{it}")));
+    let is = (MADE_BY, &*hash);
+    assert!(is == RULES, "what goes into the index has changed: count up `MADE_BY`, and put the number and {hash:?} here. (If only an example is new, the number stays: {is:?}, {RULES:?})");
 }

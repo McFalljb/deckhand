@@ -197,7 +197,7 @@ fn the_web_client_is_tested_by_what_this_transform_does() {
     }
 }
 
-fn is_a_place(text: &str, at: usize) -> bool {
+pub fn is_a_place(text: &str, at: usize) -> bool {
     text.is_char_boundary(at) && !(text[..at].ends_with('\r') && text[at..].starts_with('\n'))
 }
 /// The text itself, beside a plain one: its pieces are cut, joined and shared, and nobody sees it.
@@ -220,7 +220,6 @@ fn in_pieces(dice: &mut Dice, units: usize, rounds: usize) {
         let (before, back) = (text.clone(), text.inverse(&edits));
         text = text.after(&edits);
         text.check();
-        assert_eq!(text.len(), edit::len_after(before.len(), &edits));
         assert!(edit::len_before(text.len(), &edits) == before.len() && text.after(&back).bytes() == before.bytes(), "round {round}: back again");
         plain = after(&plain, &edits);
         assert!(text.bytes()[..] == *plain.as_bytes(), "round {round}");

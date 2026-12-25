@@ -6,7 +6,7 @@
 
 use std::{fmt, sync::Arc};
 
-use super::edit::Edit;
+use super::edit::{self, Edit};
 
 /// What a piece has at least, but for the last one, and at most.
 const LEAST: usize = 4 << 10;
@@ -57,16 +57,13 @@ impl Text {
     }
     /// The batch that takes this one back, for the text after it.
     pub fn inverse(&self, edits: &[Edit]) -> Vec<Edit> {
-        let (mut on, mut put, mut gone) = (self.go(), 0, 0);
-        let back = |edit: &Edit| {
-            let mut insert = String::with_capacity(edit.delete);
-            on.parts(edit.at, edit.end(), |_, part| insert.push_str(part));
-            let at = edit.at + put - gone;
-            put += edit.insert.len();
-            gone += edit.delete;
-            Edit { at, delete: edit.insert.len(), insert: insert.into() }
-        };
-        edits.iter().map(back).collect()
+        let mut on = self.go();
+        let deleted = edits.iter().map(|edit| {
+            let mut deleted = String::with_capacity(edit.delete);
+            on.parts(edit.at, edit.end(), |_, part| deleted.push_str(part));
+            deleted
+        });
+        edit::inverse(edits, deleted)
     }
     fn go(&self) -> Going<'_> {
         Going { pieces: &self.pieces, n: 0, before: 0 }

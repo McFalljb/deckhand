@@ -83,6 +83,9 @@ limits! {
     CLIENTS_KEPT_MAX: usize = 20_000, Wire DropOldest;
     /// Clients without a link that can still come back.
     CLIENTS_AWAY_MAX: usize = 4_096, Wire DropOldest;
+    /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
+    /// can still come back. One with text that isn't saved is never touched, and doesn't count.
+    DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
     UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
 

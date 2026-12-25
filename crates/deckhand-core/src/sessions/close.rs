@@ -64,7 +64,7 @@ impl Handle for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         cx.model.sessions.tab(self.tab)?;
         cx.not_itself(Some(self.tab), None)?;
-        let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_none();
+        let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_empty();
         Ok(Target { harmless, ..Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }) })
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
@@ -126,7 +126,7 @@ impl Closing {
     /// As far as it gets now. It looks at everything anew, so what was typed while the program ended isn't lost.
     fn go(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         lost_above(cx, &self.closes)?;
-        if let Some(doc) = cx.model.docs.lost_with(self.tab) {
+        for doc in cx.model.docs.lost_with(self.tab) {
             let then = docs::decided(cx, doc, &self.unsaved)?;
             let waits = match then {
                 UnsavedFate::Save => docs::save(cx, doc).map(|()| true)?,
@@ -419,7 +419,7 @@ mod tests {
         answers(&mut desk, &window, call);
         desk.works("Save");
         assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Refused(ErrorCode::Conflict)), 1));
-        assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), ("theirs", Some(DocId::here(1))), "and neither is the user's");
+        assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), ("theirs", vec![DocId::here(1)]), "and neither is the user's");
         assert!(!desk.model().terminal.is_stopping(child()));
     }
 
@@ -480,7 +480,7 @@ mod tests {
             (0..places).for_each(|n| desk.works(&format!("Looks(\"{n}\")")));
             assert_eq!(desk.there.0.borrow().jobs.len(), 1);
             desk.works("Save");
-            assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), (if more { "mine, too" } else { "mine" }, None));
+            assert_eq!((file(&desk).as_str(), desk.model().docs.lost_with(TabId::here(TAB))), (if more { "mine, too" } else { "mine" }, vec![]));
         }
     }
 
@@ -492,7 +492,7 @@ mod tests {
         let saves = |desk: &mut Desk| {
             desk.does(|cx| docs::save(cx, DocId::here(1)).unwrap());
             desk.works("Save");
-            desk.model().docs.lost_with(TabId::here(TAB)).is_none()
+            desk.model().docs.lost_with(TabId::here(TAB)).is_empty()
         };
         assert!(!saves(&mut desk));
         desk.there.0.borrow_mut().trouble = None;

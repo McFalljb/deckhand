@@ -1,0 +1,191 @@
+//! Changing a document's text: `doc.edit`, `doc.undo` and `doc.redo`. The core puts every batch in one order, and moves it over
+//! what came since the text that its author had.
+
+use std::sync::Arc;
+
+use deckhand_protocol::{
+    authority::Target,
+    caller::Caller,
+    command::files::{DocEdit, DocEditReply, DocRedo, DocRevReply, DocUndo},
+    error::{ErrorCode, Refusal},
+    id::{ClientId, DocId},
+    limits::DOC_BYTES_MAX,
+    number::{Count, Serial},
+};
+
+use super::{
+    about,
+    edit::{self, Edit, transform},
+    open, patch,
+    undo::{self, Batch, Group, Revs, Whose, taken_back},
+};
+use crate::{
+    engine::{Cx, Handle, Outcome},
+    workspace::{self, For},
+};
+
+/// Batches of a document that an edit can still be moved over. Whoever has an older text opens it anew.
+pub const HISTORY_MAX: u64 = 4096;
+
+/// Whoever changes a text.
+pub struct Author {
+    pub whose: Whose,
+    pub by: Serial,
+}
+impl Author {
+    pub fn of(cx: &Cx<'_>) -> Self {
+        Self { whose: Whose { caller: cx.caller.clone(), tab: cx.at().0 }, by: serial(cx.caller, cx.client()) }
+    }
+}
+/// The order of texts that are put in at one place: the lower comes first. So what the user types in the window comes before a
+/// browser's, and that before an agent's. Each run of a client has its own, however often its link is lost. The core's is 0.
+fn serial(who: &Caller, client: Option<ClientId>) -> Serial {
+    let kind = match who {
+        Caller::Core {} => 0,
+        Caller::UserHere {} => 1,
+        Caller::UserInBrowser { .. } => 2,
+        Caller::UserElsewhere { .. } => 3,
+        Caller::Agent { .. } | Caller::Sandboxed { .. } | Caller::Script {} | Caller::Plugin { .. } | Caller::App { .. } | Caller::TabHost { .. } => 4,
+    };
+    let run = client.map_or(0, |client| client.0 & ((1 << 60) - 1));
+    Serial::new(kind << 60 | run).expect("less than 2^63")
+}
+
+/// What a batch is to the undo.
+pub enum How {
+    Edit(Option<Serial>),
+    /// These were done, and are taken back.
+    Undoes(Revs),
+    /// These took something back, and are taken back.
+    Redoes(Revs),
+}
+
+/// Makes the next revision: the whole batch, or nothing of it. `edits` are of the text as it is.
+pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: How) -> Result<Count, Refusal> {
+    let doc = cx.model.docs.doc(id)?;
+    let text = doc.text.after(&edits);
+    if text.len() as u64 > DOC_BYTES_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, "The document would be too large."));
+    }
+    let Author { whose, by } = author;
+    let back = doc.text.inverse(&edits).into();
+    let edits: Arc<[Edit]> = edits.into();
+    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    doc.text = text;
+    doc.rev = Count::new(doc.rev.get() + 1).expect("nobody types so much");
+    let (rev, new) = (doc.rev, Revs::one(doc.rev.get()));
+    let undoes = match how {
+        How::Edit(group) => {
+            if doc.redo.iter().any(|it| it.whose == whose) {
+                Arc::make_mut(&mut doc.redo).retain(|it| it.whose != whose);
+            }
+            if !group.is_some_and(|group| undo::goes_on(&mut doc.undo, &whose, by, group, rev.get())) {
+                undo::push(&mut doc.undo, Group { whose, by, group, revs: new });
+            }
+            None
+        }
+        How::Undoes(revs) => {
+            undo::push(&mut doc.redo, Group { whose, by, group: None, revs: new });
+            Some(revs)
+        }
+        How::Redoes(revs) => {
+            undo::push(&mut doc.undo, Group { whose, by, group: None, revs: new });
+            Some(revs)
+        }
+    };
+    let too_old = (rev.get() - doc.oldest.get() > HISTORY_MAX).then(|| {
+        doc.oldest = Count::new(doc.oldest.get() + 1).expect("not newer than the last");
+        (id, doc.oldest)
+    });
+    // (whoever changes it gets their answer instead, but for what they can't know: what an undo came to)
+    let not_to = if undoes.is_none() { cx.link() } else { None };
+    if let Some(it) = too_old {
+        cx.model.docs.history.remove(&it);
+    }
+    cx.model.docs.history.insert((id, rev), Batch { by, edits: edits.clone(), back, undoes });
+    patch::tell(cx, id, by, &edits, not_to);
+    open::seen(cx, id);
+    Ok(rev)
+}
+
+fn may_write(cx: &Cx<'_>, id: DocId) -> Result<(), Refusal> {
+    let place = &cx.model.docs.doc(id)?.place;
+    if workspace::reach(cx.model, cx.caller, place, For::Write)?.readonly {
+        return Err(Refusal::new(ErrorCode::NoAccess, format!("{} can only be read here.", cx.see().named(place))));
+    }
+    Ok(())
+}
+fn stale() -> Refusal {
+    Refusal::new(ErrorCode::Stale, "The document has changed too much since. Open it again, and make the edit on that text.")
+}
+
+impl Handle for DocEdit {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, self.doc, For::Write)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<DocEditReply> {
+        let bad = |why: &str| Refusal::new(ErrorCode::BadArguments, why);
+        may_write(cx, self.doc)?;
+        let (doc, author) = (cx.model.docs.doc(self.doc)?, Author::of(cx));
+        if self.changes.is_empty() {
+            return Err(bad("An edit has at least one change."));
+        }
+        if self.base_rev > doc.rev {
+            return Err(bad("The document has no such revision."));
+        }
+        if self.base_rev < doc.oldest {
+            return Err(stale());
+        }
+        let since = cx.model.docs.since(self.doc, self.base_rev);
+        let len = since.iter().rev().fold(doc.text.len(), |len, (_, batch)| edit::len_before(len, &batch.edits));
+        let edits = edit::read(self.changes, len).ok_or_else(|| bad("The changes aren't in order, overlap, or are outside of the text."))?;
+        let edits = since.iter().fold(edits, |edits, (_, batch)| transform(&edits, &batch.edits, author.by < batch.by));
+        let rebased = !since.is_empty();
+        if !doc.text.takes(&edits) {
+            // (moved, it can come between a `\r` and a `\n` that weren't one line end before)
+            return Err(if rebased { stale() } else { bad("A change begins or ends inside a letter or a line end.") });
+        }
+        let rev = take(cx, self.doc, author, edits, How::Edit(self.group))?;
+        Ok(DocEditReply { rev, rebased }.into())
+    }
+}
+
+/// Takes back the caller's last group, or what they took back last. All of it or nothing, as one batch.
+fn takes_back(cx: &mut Cx<'_>, id: DocId, redo: bool) -> Outcome<DocRevReply> {
+    let refuse = |why: &str| Refusal::new(ErrorCode::NotNow, why);
+    may_write(cx, id)?;
+    let (doc, author) = (cx.model.docs.doc(id)?, Author::of(cx));
+    let stack = if redo { &doc.redo } else { &doc.undo };
+    let at = stack.iter().rposition(|it| it.whose == author.whose);
+    let at = at.ok_or_else(|| refuse(if redo { "There is nothing to redo." } else { "There is nothing to undo." }))?;
+    let revs = stack[at].revs.clone();
+    let before = Count::new(revs.first() - 1).expect("it was one");
+    if before < doc.oldest {
+        return Err(refuse("Too much was written since for this to be taken back."));
+    }
+    let edits = taken_back(&cx.model.docs.since(id, before), &revs, author.by);
+    if !doc.text.takes(&edits) {
+        return Err(refuse("What was written since stands in the way of taking this back."));
+    }
+    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    Arc::make_mut(if redo { &mut doc.redo } else { &mut doc.undo }).remove(at);
+    // (the others may have deleted all of it by now)
+    let rev = if edits.is_empty() { doc.rev } else { take(cx, id, author, edits, if redo { How::Redoes(revs) } else { How::Undoes(revs) })? };
+    Ok(DocRevReply { rev }.into())
+}
+impl Handle for DocUndo {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, self.doc, For::Write)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<DocRevReply> {
+        takes_back(cx, self.doc, false)
+    }
+}
+impl Handle for DocRedo {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, self.doc, For::Write)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<DocRevReply> {
+        takes_back(cx, self.doc, true)
+    }
+}

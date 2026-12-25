@@ -2,7 +2,7 @@
 //!
 //! Every batch is of one text: its places are bytes of that text, in order, and no two edits overlap.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use deckhand_protocol::{command::files::DocChange, number::Count};
 
@@ -35,11 +35,7 @@ pub fn tell(edits: &[Edit]) -> Vec<DocChange> {
     let count = |n: usize| Count::new(n as u64).expect("a text is shorter");
     edits.iter().map(|edit| DocChange { at: count(edit.at), delete: count(edit.delete), insert: (*edit.insert).into() }).collect()
 }
-/// How many bytes a text has after this batch.
-pub fn len_after(len: usize, edits: &[Edit]) -> usize {
-    edits.iter().map(|edit| edit.insert.len()).sum::<usize>() + len - edits.iter().map(|edit| edit.delete).sum::<usize>()
-}
-/// How many it had before it.
+/// How many bytes a text had before this batch.
 pub fn len_before(len: usize, edits: &[Edit]) -> usize {
     edits.iter().map(|edit| edit.delete).sum::<usize>() + len - edits.iter().map(|edit| edit.insert.len()).sum::<usize>()
 }
@@ -50,10 +46,37 @@ pub fn len_before(len: usize, edits: &[Edit]) -> usize {
 /// Whoever does `theirs` and then this has the same text as whoever does it the other way round, with the other order.
 /// `edit_cases` has examples, which every client's own `transform` is tested by.
 pub fn transform(ours: &[Edit], theirs: &[Edit], ours_first: bool) -> Vec<Edit> {
+    moved(ours, theirs, ours_first, |_, _, _| {})
+}
+/// The same, and its inverse. `back`: the inverse of `ours`.
+pub fn transform_both(ours: &[Edit], back: &[Edit], theirs: &[Edit], ours_first: bool) -> (Vec<Edit>, Vec<Edit>) {
+    let mut deleted: Vec<String> = vec![];
+    let out = moved(ours, theirs, ours_first, |to, of, part| {
+        deleted.resize(to + 1, String::new());
+        deleted[to].push_str(&back[of].insert[part]);
+    });
+    deleted.resize(out.len(), String::new());
+    let back = inverse(&out, deleted.into_iter());
+    (out, back)
+}
+/// The batch that takes `edits` back, by the texts that they delete.
+pub fn inverse(edits: &[Edit], deleted: impl Iterator<Item = String>) -> Vec<Edit> {
+    let (mut put, mut gone) = (0, 0);
+    let back = |(edit, deleted): (&Edit, String)| {
+        let at = edit.at + put - gone;
+        put += edit.insert.len();
+        gone += edit.delete;
+        Edit { at, delete: edit.insert.len(), insert: deleted.into() }
+    };
+    edits.iter().zip(deleted).map(back).collect()
+}
+
+/// `deletes`: that an edit that comes out, by its number, deletes this part of what one of ours did.
+fn moved(ours: &[Edit], theirs: &[Edit], ours_first: bool, mut deletes: impl FnMut(usize, usize, Range<usize>)) -> Vec<Edit> {
     let mut out: Vec<Edit> = vec![];
     // which of theirs are wholly before our edit, and what they put in and took away
     let (mut next, mut put, mut gone) = (0, 0, 0);
-    for our in ours {
+    for (n, our) in ours.iter().enumerate() {
         while let Some(their) = theirs.get(next).filter(|their| their.end() < our.at || their.delete > 0 && their.end() == our.at) {
             put += their.insert.len();
             gone += their.delete;
@@ -85,6 +108,7 @@ pub fn transform(ours: &[Edit], theirs: &[Edit], ours_first: bool) -> Vec<Edit> 
                     Some(last) => last.delete += to - from,
                     None => out.push(Edit { at, delete: to - from, insert: "".into() }),
                 }
+                deletes(out.len() - 1, n, from - our.at..to - our.at);
             }
         };
         for their in theirs.iter().take_while(|their| their.at < our.end()) {

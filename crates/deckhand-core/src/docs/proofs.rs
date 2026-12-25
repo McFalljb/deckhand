@@ -1,0 +1,1240 @@
+//! What a document promises to everybody who has it open.
+
+use std::time::{Duration, Instant};
+
+use deckhand_protocol::{
+    caller::{AgentRole, Caller},
+    command::{
+        Command,
+        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocTarget, DocUndo, LineEnd},
+    },
+    error::ErrorCode,
+    id::{AgentId, DocId, TabId},
+    limits::DOC_BYTES_MAX,
+    message::{ClientMessage, CoreMessage, DocPatch, Final, Finally, Finished, ResultMessage, Said, write},
+    number::{Count, Serial},
+    policy::{Level, Reach},
+    text::FileArg,
+    view::ViewName,
+    which::{OneTab, OrAll},
+};
+
+use super::{
+    change::{Author, HISTORY_MAX, How, take},
+    edit::{self, Edit, transform},
+    edit_cases::{Dice, Marks, Unit, after, in_bytes, is_a_place},
+    save, shows,
+    undo::{GROUPS_MAX, Whose},
+};
+use crate::{
+    engine::{
+        io::Event,
+        testing::{Desk, HOME, Heard, Someone, a_machine, finished, may},
+        tokens::{Gets, Good, Token},
+    },
+    limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX, OUTBOX_BYTES_MAX},
+    model::place::Place,
+    views::See,
+};
+
+/// In the folder of a project.
+fn path(name: &str) -> String {
+    format!("{HOME}/site/{name}")
+}
+fn place(name: &str) -> Place {
+    Place::new(&path(name)).unwrap()
+}
+
+// ---- without a core: a batch is moved over all that came since, and each client's copy goes the same way
+
+/// Edits by the units that they are of.
+type InUnits = Vec<(usize, usize, Vec<Unit>)>;
+/// Every edit of a text with so many units.
+fn every_edit(units: usize, inserts: &[&[Unit]]) -> Vec<InUnits> {
+    let ranges = (0..=units).flat_map(|from| (from..=units).map(move |to| (from, to)));
+    ranges.flat_map(|(from, to)| inserts.iter().filter(move |insert| from < to || !insert.is_empty()).map(move |insert| vec![(from, to, insert.to_vec())])).collect()
+}
+
+/// A client's own copy of a text, as the window and the page have one: it shows at once what is typed in it, sends one batch at
+/// a time, and moves it over those of the others that come in between.
+#[derive(Clone, Debug)]
+struct Copy {
+    by: Serial,
+    text: String,
+    /// The last batch that it has.
+    rev: usize,
+    sent: Option<Vec<Edit>>,
+}
+impl Copy {
+    fn new(by: Serial, text: &str) -> Self {
+        Self { by, text: text.into(), rev: 0, sent: None }
+    }
+    fn types(&mut self, edits: Vec<Edit>) {
+        self.text = after(&self.text, &edits);
+        assert!(self.sent.replace(edits).is_none(), "one at a time");
+    }
+    fn is_told(&mut self, by: Serial, edits: &[Edit]) {
+        self.rev += 1;
+        let Some(sent) = &mut self.sent else {
+            self.text = after(&self.text, edits);
+            return;
+        };
+        let first = self.by < by;
+        self.text = after(&self.text, &transform(edits, sent, !first));
+        *sent = transform(sent, edits, first);
+    }
+    fn has_its_answer(&mut self) {
+        self.rev += 1;
+        self.sent = None;
+    }
+}
+
+/// The text and its batches, as the core has them, and the same by the model.
+#[derive(Clone)]
+struct Both {
+    text: String,
+    batches: Vec<(Serial, Vec<Edit>)>,
+    /// The text after each batch, and what each did.
+    units: Vec<Vec<Unit>>,
+    marks: Vec<Marks>,
+}
+impl Both {
+    fn new(text: &[Unit]) -> Self {
+        Self { text: text.concat(), batches: vec![], units: vec![text.to_vec()], marks: vec![] }
+    }
+    fn takes(&mut self, by: Serial, base: usize, edits: &InUnits) {
+        let mut moved = in_bytes(&self.units[base], edits);
+        let mut marks = Marks::of(self.units[base].len(), edits);
+        for ((other, theirs), their_marks) in self.batches[base..].iter().zip(&self.marks[base..]) {
+            moved = transform(&moved, theirs, by < *other);
+            marks = marks.over(their_marks, by < *other);
+        }
+        self.text = after(&self.text, &moved);
+        self.units.push(marks.after(self.units.last().unwrap()));
+        self.batches.push((by, moved));
+        self.marks.push(marks);
+        assert_eq!(self.text, self.units.last().unwrap().concat(), "{:?}", self.batches);
+    }
+}
+
+/// Every sequence of so many edits, by every client, on every text that it can have by then.
+fn each(both: &Both, copies: &[Copy], steps: usize, inserts: &[&[Unit]], seen: &mut [usize; 3]) {
+    if steps == 0 {
+        seen[0] += 1;
+        for copy in copies {
+            let mut copy = copy.clone();
+            both.batches[copy.rev..].iter().for_each(|(by, edits)| copy.is_told(*by, edits));
+            assert_eq!(copy.text, both.text, "{:?}", both.batches);
+        }
+        return;
+    }
+    for n in 0..copies.len() {
+        for base in copies[n].rev..=both.batches.len() {
+            for edits in every_edit(both.units[base].len(), inserts) {
+                let (mut both, mut copies) = (both.clone(), copies.to_vec());
+                let since = both.batches[copies[n].rev..].to_vec();
+                let (now, later) = since.split_at(base - copies[n].rev);
+                let copy = &mut copies[n];
+                now.iter().for_each(|(by, edits)| copy.is_told(*by, edits));
+                copy.types(in_bytes(&both.units[base], &edits));
+                both.takes(copy.by, base, &edits);
+                later.iter().for_each(|(by, edits)| copy.is_told(*by, edits));
+                copy.has_its_answer();
+                seen[1] += usize::from(!later.is_empty());
+                seen[2] += usize::from(later.len() > 1);
+                each(&both, &copies, steps - 1, inserts, seen);
+            }
+        }
+    }
+}
+
+/// The text is `é` and a line end. Two and three clients, three edits, each a deletion of any part, an `é` put anywhere, or
+/// both: every one of them, on every text that its client can have by then.
+#[test]
+fn every_short_sequence_comes_to_the_same_text_for_everybody() {
+    for (clients, at_least) in [(2, 10_000), (3, 10_000)] {
+        let text: [Unit; 2] = ["é", "\r\n"];
+        let copies: Vec<_> = (1..=clients).map(|by: u32| Copy::new(by.into(), &text.concat())).collect();
+        let mut seen = [0; 3];
+        each(&Both::new(&text), &copies, 3, &[&[], &["é"]], &mut seen);
+        println!("{clients} clients: {seen:?}");
+        assert!(seen[0] > at_least && seen[1] > 0 && seen[2] > 0, "{clients} clients: {seen:?}");
+    }
+}
+
+// ---- on a core
+
+/// Somebody with a document open, and their copy of it.
+struct Page {
+    who: Someone,
+    doc: DocId,
+    copy: String,
+    rev: Count,
+    serial: Serial,
+    saved: Option<Count>,
+    /// The edit that has no answer yet, moved over whatever has come since.
+    sent: Option<Vec<Edit>>,
+}
+/// How this client names a file: its path, or its handle for whoever isn't at this machine.
+fn by_path(desk: &Desk, who: &Someone, file: &Place) -> DocTarget {
+    let see = See { model: desk.model(), who: &desk.caller(who).unwrap() };
+    DocTarget::Path(DocAtPath { path: see.file(file) })
+}
+fn by_tab(tab: u64) -> DocTarget {
+    DocTarget::Tab(DocInTab { tab: TabId::here(tab) })
+}
+fn one(at: usize, delete: usize, insert: &str) -> Vec<Edit> {
+    vec![Edit { at, delete, insert: insert.into() }]
+}
+fn change(at: usize, delete: usize, insert: &str) -> Vec<DocChange> {
+    edit::tell(&one(at, delete, insert))
+}
+fn count(n: usize) -> Count {
+    Count::new(n as u64).unwrap()
+}
+
+/// A file that everybody may read and write.
+fn there_is(desk: &mut Desk, name: &str, text: impl Into<Vec<u8>>) {
+    desk.there.0.borrow_mut().files.insert(path(name), text.into());
+    desk.does(|cx| {
+        cx.model.workspace.allow(place(""), true, false);
+        cx.show_folder(&place(""));
+    });
+}
+fn desk_with(name: &str, text: &str) -> Desk {
+    let mut desk = Desk::new();
+    there_is(&mut desk, name, text);
+    desk
+}
+fn agent(desk: &mut Desk, n: u64) -> Someone {
+    desk.does(|cx| may(cx, n, Level::Free, Some(Reach::AllLocal)));
+    desk.program(Token { caller: Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })
+}
+fn is_final(message: &CoreMessage) -> bool {
+    matches!(message, CoreMessage::Result(ResultMessage { result: Said::Final(_), .. }) | CoreMessage::Finished(_))
+}
+/// The answer to `doc.open`, with its text.
+fn asks_to_open(desk: &mut Desk, who: &mut Someone, target: DocTarget, attach: bool) -> (DocOpenReply, String) {
+    desk.asks(who, DocOpen { target, attach: Some(attach), interactive: Some(attach) });
+    if desk.is_at_work("Reads") {
+        desk.works("Reads");
+    }
+    is_opened(desk, who)
+}
+fn is_opened(desk: &mut Desk, who: &mut Someone) -> (DocOpenReply, String) {
+    let answer = match desk.hears_until(who, is_final).pop().expect("an answer") {
+        CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { answer, .. }) => answer,
+        other => panic!("{other:?}"),
+    };
+    let reply = answer.read::<DocOpen>().unwrap();
+    let text = String::from_utf8(desk.bytes(who.link, &reply.text)).unwrap();
+    (reply, text)
+}
+fn is_refused(answer: Heard) -> ErrorCode {
+    match answer {
+        Heard::Refused(code) => code,
+        Heard::Finished(answer) => is_refused(*answer),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The answer that an open which had to read the file came to.
+fn is_refused_at_last(desk: &mut Desk, who: &mut Someone) -> ErrorCode {
+    is_refused(Heard::of(desk.hears_until(who, is_final).pop().expect("an answer")))
+}
+
+impl Page {
+    fn of(desk: &mut Desk, mut who: Someone, target: DocTarget) -> Self {
+        let (reply, copy) = asks_to_open(desk, &mut who, target, true);
+        Self { who, doc: reply.doc, copy, rev: reply.rev, serial: reply.serial, saved: reply.saved, sent: None }
+    }
+    fn at(desk: &mut Desk, who: Someone, name: &str) -> Self {
+        let target = by_path(desk, &who, &place(name));
+        Self::of(desk, who, target)
+    }
+    fn window(desk: &mut Desk, name: &str) -> Self {
+        let who = desk.window();
+        Self::at(desk, who, name)
+    }
+    fn browser(desk: &mut Desk, name: &str) -> Self {
+        let who = desk.browser();
+        Self::at(desk, who, name)
+    }
+    /// It opens the document anew, and has what is there now.
+    fn opens_again(&mut self, desk: &mut Desk) -> DocOpenReply {
+        let target = by_path(desk, &self.who, &desk.model().docs.doc(self.doc).unwrap().place);
+        let (reply, copy) = asks_to_open(desk, &mut self.who, target, true);
+        (self.copy, self.rev, self.saved, self.sent) = (copy, reply.rev, reply.saved, None);
+        assert_eq!((reply.doc, reply.serial), (self.doc, self.serial), "it is the same document, and the same client");
+        reply
+    }
+
+    fn takes(&mut self, patch: DocPatch) {
+        assert_eq!((patch.doc, patch.rev.get()), (self.doc, self.rev.get() + 1), "one is missing, or came twice");
+        (self.rev, self.saved) = (patch.rev, patch.saved);
+        let theirs = edit::read(patch.changes, usize::MAX).unwrap();
+        let ours = self.sent.take().unwrap_or_default();
+        let first = self.serial < patch.by;
+        self.copy = after(&self.copy, &transform(&theirs, &ours, !first));
+        self.sent = (!ours.is_empty()).then(|| transform(&ours, &theirs, first));
+    }
+    /// The next message on its link. It takes in a patch and the answer to an edit, and gives back any other.
+    fn next(&mut self, desk: &mut Desk) -> Option<Option<CoreMessage>> {
+        let mut said = desk.hears_until(&mut self.who, |_| true);
+        assert!(said.len() < 2, "{said:?}");
+        Some(match said.pop()? {
+            CoreMessage::DocPatch(patch) => {
+                self.takes(patch);
+                None
+            }
+            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) if self.sent.is_some() => {
+                self.rev = answer.read::<DocEdit>().unwrap().rev;
+                self.sent = None;
+                None
+            }
+            other => Some(other),
+        })
+    }
+    /// Everything that has come.
+    fn reads(&mut self, desk: &mut Desk) -> Vec<CoreMessage> {
+        std::iter::from_fn(|| self.next(desk)).flatten().collect()
+    }
+    fn answer(&mut self, desk: &mut Desk) -> Final {
+        let said = self.reads(desk);
+        let [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] = &said[..] else { panic!("{said:?}") };
+        answer.clone()
+    }
+    /// It types in its copy, whatever has come to the core since, and shows it at once.
+    fn sends(&mut self, desk: &mut Desk, edits: Vec<Edit>, group: Option<u32>) {
+        assert!(self.sent.is_none(), "one at a time");
+        desk.asks(&mut self.who, DocEdit { doc: self.doc, base_rev: self.rev, changes: edit::tell(&edits), group: group.map(Serial::from) });
+        self.copy = after(&self.copy, &edits);
+        self.sent = Some(edits);
+    }
+    /// The same, and it waits until it knows how the document is now.
+    fn types(&mut self, desk: &mut Desk, edits: Vec<Edit>, group: Option<u32>) {
+        assert!(self.reads(desk).is_empty());
+        self.sends(desk, edits, group);
+        assert!(self.reads(desk).is_empty());
+        assert_eq!(self.copy, text(desk, self.doc));
+    }
+    /// Whether there was something to take back.
+    fn undoes(&mut self, desk: &mut Desk, redo: bool) -> bool {
+        assert!(self.reads(desk).is_empty());
+        if redo {
+            desk.asks(&mut self.who, DocRedo { doc: self.doc })
+        } else {
+            desk.asks(&mut self.who, DocUndo { doc: self.doc })
+        };
+        let answer = self.answer(desk);
+        if let Final::Ok(_) = &answer {
+            assert_eq!(answer.read::<DocUndo>().unwrap(), DocRevReply { rev: self.rev }, "its patch comes with the answer");
+            assert_eq!(self.copy, text(desk, self.doc));
+            return true;
+        }
+        false
+    }
+    fn closes(&mut self, desk: &mut Desk, which: OrAll<OneTab>, losing: Option<Count>) -> Final {
+        desk.asks(&mut self.who, DocClose { doc: self.doc, which, losing });
+        self.answer(desk)
+    }
+}
+fn is_closed(answer: Final) -> bool {
+    answer.read::<DocClose>().unwrap().closed
+}
+fn text(desk: &Desk, doc: DocId) -> String {
+    String::from_utf8(desk.model().docs.doc(doc).unwrap().text.bytes().to_vec()).unwrap()
+}
+fn is_open(desk: &Desk, doc: DocId) -> bool {
+    desk.model().docs.doc(doc).is_ok()
+}
+/// Somebody else's edits, all in one turn, without a client.
+fn writes(desk: &mut Desk, doc: DocId, by: u32, times: usize, edits: impl Fn(usize) -> Vec<Edit>) {
+    desk.does(|cx| {
+        for n in 0..times {
+            let author = Author { whose: Whose { caller: Caller::Script {}, tab: Some(TabId::here(100 + u64::from(by))) }, by: by.into() };
+            take(cx, doc, author, edits(n), How::Edit(None)).unwrap();
+        }
+    });
+}
+/// Its text gets into its file.
+fn is_saved(desk: &mut Desk, doc: DocId) {
+    desk.does(|cx| save(cx, doc).unwrap());
+    desk.works("Save");
+}
+
+// ---- edits
+
+/// What a refused edit leaves: everything as it was.
+fn is_as_before(desk: &mut Desk, page: &mut Page, other: &mut Page, changes: Vec<DocChange>, base: Count) -> ErrorCode {
+    let doc = page.doc;
+    let state = |desk: &Desk| (desk.model().docs.doc(doc).unwrap().clone(), desk.model().docs.history.len());
+    page.reads(desk);
+    other.reads(desk);
+    let before = state(desk);
+    desk.asks(&mut page.who, DocEdit { doc: page.doc, base_rev: base, changes, group: None });
+    let code = is_refused(desk.answer(&mut page.who));
+    assert_eq!((state(desk), other.reads(desk)), (before, vec![]));
+    code
+}
+#[test]
+fn an_edit_goes_in_whole_or_not_at_all() {
+    let mut desk = desk_with("a.md", "a\u{f1}b\r\nc");
+    let (mut page, mut other) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    let two = |a: Vec<Edit>, b: Vec<Edit>| edit::tell(&[a, b].concat());
+    let bad = |page: &Page| {
+        let end = page.copy.len();
+        let far = DocChange { at: count(5), delete: Count::MAX, insert: "x".into() };
+        let huge = DocChange { at: Count::MAX, delete: Count::MAX, insert: "x".into() };
+        // inside a letter, inside a line end, in no order, one over the other, past the end, and one good one beside a bad one
+        [change(2, 0, "x"), change(5, 0, "x"), change(1, 1, ""), change(4, 1, ""), two(one(3, 1, ""), one(0, 0, "x")), two(one(0, 3, ""), one(1, 2, ""))]
+            .into_iter()
+            .chain([change(end, 1, ""), change(end + 1, 0, "x"), vec![far], vec![huge], vec![], two(one(0, 0, "ok"), one(2, 0, "x"))])
+            .collect::<Vec<_>>()
+    };
+    for changes in bad(&page) {
+        assert_eq!(is_as_before(&mut desk, &mut page, &mut other, changes.clone(), Count::default()), ErrorCode::BadArguments, "{changes:?}");
+    }
+    assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(0, 0, "x"), count(1)), ErrorCode::BadArguments, "a revision that isn't there yet");
+    // The same for a text that isn't the last one. (Whether it was inside a letter then, nobody can tell any more.)
+    other.types(&mut desk, one(7, 0, "!"), None);
+    page.reads(&mut desk);
+    for changes in bad(&page) {
+        let code = is_as_before(&mut desk, &mut page, &mut other, changes.clone(), Count::default());
+        assert!(matches!(code, ErrorCode::BadArguments | ErrorCode::Stale), "{changes:?}: {code:?}");
+    }
+    // A text that nobody changes here.
+    desk.does(|cx| cx.model.workspace.allow(place(""), true, true));
+    let now = page.rev;
+    assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(0, 0, "x"), now), ErrorCode::NoAccess);
+    desk.asks(&mut page.who, DocUndo { doc: page.doc });
+    assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::NoAccess);
+}
+
+/// Moved over the edit that took the `X` out, it would come between the two halves of what is a line end by now.
+#[test]
+fn an_edit_that_ends_up_inside_a_line_end_is_made_again() {
+    let mut desk = desk_with("a.md", "\rX\n");
+    let (mut page, mut other) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    other.types(&mut desk, one(1, 1, ""), None);
+    assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(1, 0, "y"), Count::default()), ErrorCode::Stale);
+    // The undo of the other would, too. It is refused whole, and can still be done.
+    page.reads(&mut desk);
+    let before = desk.model().docs.doc(page.doc).unwrap().clone();
+    assert!(!other.undoes(&mut desk, false));
+    assert_eq!(desk.model().docs.doc(page.doc).unwrap(), &before);
+}
+
+#[test]
+fn only_so_many_edits_are_remembered() {
+    let mut desk = desk_with("a.md", "");
+    let (mut page, mut other) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    writes(&mut desk, page.doc, 9, HISTORY_MAX as usize + 2, |_| one(0, 0, "z"));
+    other.reads(&mut desk);
+    assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(0, 0, "q"), count(1)), ErrorCode::Stale, "one too many since");
+    assert_eq!(desk.model().docs.history.len() as u64, HISTORY_MAX);
+    desk.asks(&mut page.who, DocEdit { doc: page.doc, base_rev: count(2), changes: change(0, 0, "q"), group: None });
+    assert!(page.sent.is_none() && page.reads(&mut desk).len() == 1);
+    assert_eq!(text(&desk, page.doc).len() as u64, HISTORY_MAX + 3);
+}
+
+#[test]
+fn no_document_gets_larger_than_one_can_be() {
+    let mut desk = desk_with("a.md", "");
+    let (mut page, mut other) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    writes(&mut desk, page.doc, 9, 20, |_| one(0, 0, &"x".repeat(DOC_BYTES_MAX as usize / 20)));
+    page.reads(&mut desk);
+    other.reads(&mut desk);
+    let now = page.rev;
+    assert_eq!(is_as_before(&mut desk, &mut page, &mut other, change(0, 0, "x"), now), ErrorCode::TooLarge);
+}
+
+/// At one place what the user types here comes first, then what they type in a browser, then an agent's.
+#[test]
+fn the_users_own_text_comes_first() {
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut desk = desk_with("a.md", "()");
+        let agent = agent(&mut desk, 1);
+        let mut pages = [Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"), Page::at(&mut desk, agent, "a.md")];
+        for n in order {
+            pages[n].sends(&mut desk, one(1, 0, ["w", "b", "a"][n]), None);
+        }
+        for page in &mut pages {
+            page.reads(&mut desk);
+            assert_eq!((page.copy.as_str(), text(&desk, page.doc).as_str()), ("(wba)", "(wba)"), "{order:?}");
+        }
+    }
+}
+
+/// Two of one kind have an order, too, however near their ids are. Each has shown its own text by then.
+#[test]
+fn two_browsers_that_type_at_one_place_see_the_same_text() {
+    for order in [[0, 1], [1, 0]] {
+        let mut desk = desk_with("a.md", "()");
+        let mut pages = [0, 1].map(|_| Page::browser(&mut desk, "a.md"));
+        assert!(pages[0].serial < pages[1].serial);
+        for n in order {
+            pages[n].sends(&mut desk, one(1, 0, ["1", "2"][n]), None);
+        }
+        for page in &mut pages {
+            page.reads(&mut desk);
+            assert_eq!((page.copy.as_str(), text(&desk, page.doc).as_str()), ("(12)", "(12)"), "{order:?}");
+        }
+    }
+}
+
+/// Every two edits on a core, with a third client that only looks. That the core does what `transform` does, and what each is told
+/// of it: the long proof is above.
+#[test]
+fn every_two_edits_come_to_the_same_text_for_everybody() {
+    let text_of: [Unit; 2] = ["\u{e9}", "\r\n"];
+    let mut desk = desk_with("a.md", &text_of.concat());
+    let agent = agent(&mut desk, 1);
+    let mut pages = [Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"), Page::at(&mut desk, agent, "a.md")];
+    let edits = every_edit(2, &[&[], &["\u{e9}"], &["x", "\r\n"]]);
+    let mut cases = 0;
+    for a in &edits {
+        for b in &edits {
+            for (first, second) in [(0, 1), (1, 0)] {
+                let mut both = Both::new(&text_of);
+                for (n, it) in [(first, a), (second, b)] {
+                    let edits = in_bytes(&text_of, it);
+                    pages[n].sends(&mut desk, edits, None);
+                    both.takes(pages[n].serial, 0, it);
+                }
+                for page in &mut pages {
+                    assert!(page.reads(&mut desk).is_empty());
+                    assert_eq!((&page.copy, &text(&desk, page.doc)), (&both.text, &both.text), "{a:?}, {b:?}");
+                }
+                // the text as it was, for the next two
+                let all = one(0, both.text.len(), &text_of.concat());
+                pages[2].types(&mut desk, all, None);
+                pages.iter_mut().for_each(|page| assert!(page.reads(&mut desk).is_empty()));
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 2 * 15 * 15);
+}
+
+// ---- undo
+
+/// By v1's code (`doc_undo_apply` moves each inverse over the whole history) the second undo finds the `a` deleted, does nothing,
+/// and the `a` stays for good.
+#[test]
+fn what_was_typed_deleted_and_brought_back_can_still_be_undone() {
+    let mut desk = desk_with("a.md", "");
+    let mut page = Page::window(&mut desk, "a.md");
+    page.types(&mut desk, one(0, 0, "a"), None);
+    page.types(&mut desk, one(0, 1, ""), None);
+    let mut texts = vec![page.copy.clone()];
+    for redo in [false, false, true, true] {
+        assert!(page.undoes(&mut desk, redo));
+        texts.push(page.copy.clone());
+    }
+    assert_eq!(texts, ["", "a", "", "a", ""]);
+    assert!(!page.undoes(&mut desk, true));
+}
+
+/// Something that somebody could type in this text: near the end of what they typed last, or anywhere.
+fn some_edits(dice: &mut Dice, text: &str, letters: &[Unit]) -> Vec<Edit> {
+    let mut edits: Vec<Edit> = vec![];
+    for _ in 0..=dice.below(2) {
+        let begin = edits.last().map_or(0, Edit::end);
+        let mut place = |from: usize, most: usize| (from + dice.below(most.min(text.len() - from) + 1)..).find(|at| is_a_place(text, *at)).unwrap();
+        let at = place(begin, usize::MAX >> 1);
+        let end = place(at, 4);
+        let some = usize::from(at == end) + dice.below(3);
+        edits.push(Edit { at, delete: end - at, insert: dice.units(letters, some).concat().into() });
+    }
+    edits
+}
+
+/// One client, and a twin that is a pile of texts. Every undo and redo gives back exactly the text that there was, whatever was
+/// done and taken back in between.
+#[test]
+fn undo_and_redo_go_through_the_very_same_texts() {
+    let (mut undone, mut redone) = (0, 0);
+    for seed in 0..12 {
+        let mut dice = Dice(seed);
+        let mut desk = desk_with("a.md", "one\r\ntwo");
+        let mut page = Page::window(&mut desk, "a.md");
+        // each group: what was there before it, and its number
+        let (mut undo, mut redo): (Vec<(String, u32)>, Vec<String>) = (vec![], vec![]);
+        for _ in 0..80 {
+            let before = page.copy.clone();
+            match dice.below(5) {
+                0 | 1 => {
+                    let group = dice.below(3) as u32;
+                    let edits = some_edits(&mut dice, &before, &["a", "\u{e9}", "\r\n", "\u{1d11e}"]);
+                    page.types(&mut desk, edits, Some(group).filter(|group| *group > 0));
+                    if group == 0 || undo.last().is_none_or(|(_, last)| *last != group) {
+                        undo.push((before, group));
+                    }
+                    redo.clear();
+                }
+                2 | 3 => {
+                    assert_eq!(page.undoes(&mut desk, false), !undo.is_empty());
+                    if let Some((text, _)) = undo.pop() {
+                        assert_eq!(page.copy, text, "seed {seed}");
+                        redo.push(before);
+                        undone += 1;
+                    }
+                }
+                _ => {
+                    assert_eq!(page.undoes(&mut desk, true), !redo.is_empty());
+                    if let Some(text) = redo.pop() {
+                        assert_eq!(page.copy, text, "seed {seed}");
+                        // (nothing joins what was redone)
+                        undo.push((before, 0));
+                        redone += 1;
+                    }
+                }
+            }
+        }
+        // All of it, and back.
+        let last = page.copy.clone();
+        let mut texts = vec![last.clone()];
+        while page.undoes(&mut desk, false) {
+            texts.push(page.copy.clone());
+        }
+        assert_eq!(page.copy, undo.first().map_or(last, |(text, _)| text.clone()));
+        for text in texts.iter().rev().skip(1) {
+            assert!(page.undoes(&mut desk, true));
+            assert_eq!(&page.copy, text, "seed {seed}");
+        }
+    }
+    assert!(undone > 100 && redone > 50, "{undone}, {redone}");
+}
+
+/// v1's `doc_undo_keeps_the_other_clients_edits`.
+#[test]
+fn an_undo_takes_back_ones_own_and_leaves_the_others() {
+    let mut desk = desk_with("a.md", "hello world");
+    let (mut a, mut b) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    a.types(&mut desk, one(5, 0, ","), Some(7));
+    b.next(&mut desk);
+    a.types(&mut desk, one(12, 0, "!"), Some(7));
+    b.sends(&mut desk, one(0, 1, "J"), None);
+    b.reads(&mut desk);
+    assert_eq!(b.copy, "Jello, world!");
+    assert!(a.undoes(&mut desk, false));
+    assert_eq!(a.copy, "Jello world", "both of its group");
+    assert!(!a.undoes(&mut desk, false));
+    assert!(a.undoes(&mut desk, true));
+    assert_eq!(a.copy, "Jello, world!");
+    assert!(b.undoes(&mut desk, false));
+    assert_eq!(b.copy, "hello, world!");
+}
+
+/// Groups join only if one follows the other: no edit of somebody else is between them in the pile.
+#[test]
+fn an_edit_joins_only_the_last_group_of_all() {
+    let mut desk = desk_with("a.md", "");
+    let (mut a, mut b) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    a.types(&mut desk, one(0, 0, "a"), Some(1));
+    b.types(&mut desk, one(0, 0, "b"), Some(1));
+    a.types(&mut desk, one(0, 0, "c"), Some(1));
+    assert!(a.undoes(&mut desk, false));
+    assert_eq!(a.copy, "ba", "b's was in between, and its number is its own");
+    // An edit throws away what its own client could have redone, and nobody else's.
+    assert!(b.undoes(&mut desk, false));
+    a.types(&mut desk, one(0, 0, "d"), None);
+    assert!(!a.undoes(&mut desk, true) && b.undoes(&mut desk, true));
+    assert_eq!(b.copy, "dba");
+}
+
+/// A page that is loaded again, or a window that was started again, is another client, and still the same user.
+#[test]
+fn an_undo_is_there_for_whoever_comes_back() {
+    let mut desk = desk_with("a.md", "");
+    let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    page.types(&mut desk, one(0, 0, "b"), None);
+    window.types(&mut desk, one(0, 0, "w"), None);
+    desk.hangs_up(&page.who);
+    let mut page = Page::browser(&mut desk, "a.md");
+    assert!(page.undoes(&mut desk, false));
+    assert_eq!(page.copy, "w");
+    assert!(!page.undoes(&mut desk, false), "the window's isn't the browser's to take back");
+}
+
+/// v1's `doc_redo_regroups_on_a_full_undo_stack` and `doc_redo_on_a_full_undo_stack_evicts_one_group`.
+#[test]
+fn a_redo_on_a_full_pile_pushes_out_one_group() {
+    let mut desk = desk_with("a.md", "abc");
+    let mut page = Page::window(&mut desk, "a.md");
+    for (n, letter) in ["X", "Y", "Z"].into_iter().enumerate() {
+        page.types(&mut desk, one(3 + n, 0, letter), Some(5));
+    }
+    assert!(page.undoes(&mut desk, false));
+    assert_eq!(page.copy, "abc");
+    writes(&mut desk, page.doc, 9, GROUPS_MAX + 5, |_| one(0, 0, "b"));
+    page.reads(&mut desk);
+    let before = page.copy.clone();
+    let doc = page.doc;
+    let pile = |desk: &Desk| desk.model().docs.doc(doc).unwrap().undo.clone();
+    let full = pile(&desk);
+    assert_eq!(full.len(), GROUPS_MAX);
+    assert!(page.undoes(&mut desk, true));
+    assert!(page.copy.ends_with("abcXYZ"));
+    let now = pile(&desk);
+    assert_eq!((now.len(), &now[..GROUPS_MAX - 1]), (GROUPS_MAX, &full[1..]));
+    assert!(page.undoes(&mut desk, false));
+    assert_eq!(page.copy, before, "all three in one step");
+}
+
+/// Three people for a long time: they type in a text that they don't have the newest of, take back, bring back, lose their link,
+/// and close. Each takes away only what is their own. So if all take back all that they did, the first text is there again.
+fn for_long(seed: u64, steps: usize, seen: &mut [usize; 6]) {
+    let mut dice = Dice(seed);
+    let mut desk = desk_with("a.md", "\u{e9}\r\n-");
+    let agent = agent(&mut desk, 1);
+    let own: [&[Unit]; 3] = [&["w", "\u{fc}"], &["b", "\u{df}"], &["a", "\u{e4}"]];
+    let mut pages = [Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"), Page::at(&mut desk, agent, "a.md")];
+    let start = pages[0].copy.clone();
+    for _ in 0..steps {
+        let n = dice.below(3);
+        let page = &mut pages[n];
+        match dice.below(16) {
+            0..5 if page.sent.is_none() => {
+                let copy = &page.copy;
+                let is_own = |at: usize| own[n].iter().any(|letter| copy[at..].starts_with(letter));
+                let at = (dice.below(copy.len() + 1)..).find(|at| is_a_place(copy, *at)).unwrap();
+                let mut end = at;
+                while end < copy.len() && is_own(end) && dice.below(3) > 0 {
+                    end += copy[end..].chars().next().unwrap().len_utf8();
+                }
+                let some = usize::from(at == end) + dice.below(2);
+                let insert = dice.units(own[n], some).concat();
+                let group = dice.below(3) as u32;
+                page.sends(&mut desk, one(at, end - at, &insert), Some(group).filter(|group| *group > 0));
+                seen[0] += 1;
+            }
+            5..8 => _ = page.next(&mut desk),
+            8..12 => {
+                page.reads(&mut desk);
+                seen[1] += usize::from(page.undoes(&mut desk, false));
+            }
+            12..14 => {
+                page.reads(&mut desk);
+                seen[2] += usize::from(page.undoes(&mut desk, true));
+            }
+            14 => {
+                // Its link is lost, and maybe an edit or its answer with it.
+                let sent = page.sent.as_ref().map(|_| page.rev);
+                desk.leaves(&page.who);
+                desk.comes_back(&mut page.who);
+                // (the answers that it didn't get come again)
+                desk.hears(&mut page.who);
+                let reply = page.opens_again(&mut desk);
+                if let Some(base) = sent {
+                    assert!(reply.mine.is_some_and(|mine| mine > base) && reply.oldest_base <= base, "it can tell that its edit was taken");
+                    seen[3] += 1;
+                }
+            }
+            15 => {
+                page.reads(&mut desk);
+                let closed = is_closed(page.closes(&mut desk, OrAll::ALL, None));
+                assert!(!closed);
+                page.opens_again(&mut desk);
+                seen[4] += 1;
+            }
+            _ => {}
+        }
+    }
+    for n in 0..3 {
+        pages[n].reads(&mut desk);
+        let now = pages[n].copy.clone();
+        while pages[n].undoes(&mut desk, false) {
+            seen[5] += 1;
+        }
+        let without = |text: &str, letters: &[Unit]| text.chars().filter(|c| !letters.iter().any(|letter| letter.starts_with(*c))).collect::<String>();
+        assert_eq!(pages[n].copy, without(&now, own[n]), "seed {seed}: all that is theirs is gone, and nothing else");
+    }
+    pages.iter_mut().for_each(|page| assert!(page.reads(&mut desk).is_empty()));
+    assert!(pages.iter().all(|page| page.copy == start), "seed {seed}");
+}
+#[test]
+fn three_people_can_type_for_a_long_time() {
+    let mut seen = [0; 6];
+    (0..12).for_each(|seed| for_long(seed, 150, &mut seen));
+    assert!(seen.iter().all(|seen| *seen > 10), "{seen:?}");
+}
+#[test]
+#[ignore = "the same for long: some minutes"]
+fn three_people_can_type_for_a_very_long_time() {
+    (100..2_000).for_each(|seed| for_long(seed, 400, &mut [0; 6]));
+}
+
+// ---- who is told
+
+/// The batches that somebody was told of: the revision, and whose it was.
+fn told(desk: &mut Desk, who: &mut Someone) -> Vec<(u64, Serial)> {
+    let of = |message| if let CoreMessage::DocPatch(patch) = message { Some((patch.rev.get(), patch.by)) } else { None };
+    desk.hears(who).into_iter().filter_map(of).collect()
+}
+/// v1's `doc_wire_patch_goes_to_attached_non_originators` and `doc_wire_patch_routing_table`.
+#[test]
+fn a_batch_goes_to_everybody_who_has_it_open_and_to_nobody_else() {
+    let mut desk = desk_with("a.md", "text");
+    let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    let doc = window.doc;
+    let mut looks = agent(&mut desk, 1);
+    let target = by_path(&desk, &looks, &place("a.md"));
+    let (reply, copy) = asks_to_open(&mut desk, &mut looks, target, false);
+    assert_eq!((copy.as_str(), reply.doc), ("text", doc));
+    let mut machine = desk.pairs(a_machine()).unwrap();
+    let target = by_path(&desk, &machine, &place("a.md"));
+    desk.asks(&mut machine, DocOpen { target: target.clone(), attach: Some(true), interactive: None });
+    assert_eq!(is_refused(desk.answer(&mut machine)), ErrorCode::Unsupported, "it would wait for what never comes");
+    asks_to_open(&mut desk, &mut machine, target, false);
+
+    let edit = |rev: u32| DocEdit { doc, base_rev: rev.into(), changes: change(0, 0, "x"), group: None };
+    let (w, b) = (window.serial, page.serial);
+    let everybody = |desk: &mut Desk, window: &mut Page, page: &mut Page, looks: &mut Someone, machine: &mut Someone| [&mut window.who, &mut page.who, looks, machine].map(|who| told(desk, who));
+    desk.asks(&mut window.who, edit(0));
+    assert_eq!(everybody(&mut desk, &mut window, &mut page, &mut looks, &mut machine), [vec![], vec![(1, w)], vec![], vec![]], "its answer tells the window");
+    desk.asks(&mut window.who, DocUndo { doc });
+    assert_eq!(everybody(&mut desk, &mut window, &mut page, &mut looks, &mut machine), [vec![(2, w)], vec![(2, w)], vec![], vec![]], "what an undo came to, the answer doesn't");
+    desk.asks(&mut window.who, DocRedo { doc });
+    assert_eq!(everybody(&mut desk, &mut window, &mut page, &mut looks, &mut machine), [vec![(3, w)], vec![(3, w)], vec![], vec![]]);
+    desk.asks(&mut page.who, edit(3));
+    assert_eq!(everybody(&mut desk, &mut window, &mut page, &mut looks, &mut machine), [vec![(4, b)], vec![], vec![], vec![]]);
+    writes(&mut desk, doc, 0, 1, |_| one(0, 0, "x"));
+    assert_eq!(everybody(&mut desk, &mut window, &mut page, &mut looks, &mut machine), [vec![(5, 0.into())], vec![(5, 0.into())], vec![], vec![]], "the core's own");
+    page.closes(&mut desk, OrAll::ALL, None);
+    desk.asks(&mut window.who, edit(5));
+    assert_eq!(everybody(&mut desk, &mut window, &mut page, &mut looks, &mut machine), [vec![], vec![], vec![], vec![]], "whoever closed it hears nothing more");
+}
+
+/// What isn't theirs to read any more, they aren't told, and they know that something is missing.
+#[test]
+fn whoever_may_not_read_it_any_more_is_told_no_text() {
+    let mut desk = desk_with("a.md", "text");
+    let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    window.types(&mut desk, one(0, 0, "secret "), None);
+    let said = page.reads(&mut desk);
+    assert!(matches!(&said[..], [CoreMessage::DocAnew(anew)] if (anew.doc, anew.rev) == (page.doc, count(1))), "{said:?}");
+    window.types(&mut desk, one(0, 0, "x"), None);
+    assert!(page.reads(&mut desk).is_empty());
+    let target = by_path(&desk, &page.who, &place("a.md"));
+    desk.asks(&mut page.who, DocOpen { target, attach: Some(true), interactive: None });
+    assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::OutsideProject);
+}
+
+/// v1's `doc_commands_keep_to_the_callers_scope`: nobody gets at a document through its id who couldn't open its file.
+#[test]
+fn nobody_gets_at_a_document_whose_file_they_may_not_open() {
+    let mut desk = desk_with("a.md", "text");
+    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    let mut window = Page::window(&mut desk, "a.md");
+    let doc = window.doc;
+    window.types(&mut desk, one(0, 0, "my "), None);
+    let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
+    let others = [desk.browser(), desk.pairs(a_machine()).unwrap(), agent(&mut desk, 1), desk.program(script)];
+    for mut other in others {
+        desk.watch(&mut other, &[ViewName::Docs]);
+        let target = by_path(&desk, &other, &place("a.md"));
+        let commands: [Command; 5] = [
+            DocOpen { target, attach: None, interactive: None }.into(),
+            DocEdit { doc, base_rev: count(1), changes: change(0, 0, "x"), group: None }.into(),
+            DocUndo { doc }.into(),
+            DocRedo { doc }.into(),
+            DocClose { doc, which: OrAll::ALL, losing: Some(count(1)) }.into(),
+        ];
+        for command in commands {
+            let name = command.name();
+            desk.asks(&mut other, command);
+            assert_eq!(is_refused(desk.answer(&mut other)), ErrorCode::OutsideProject, "{name}");
+        }
+        assert!(other.views.views().docs.as_ref().is_none_or(|docs| docs.0.is_empty()), "nor do they hear that it is open");
+    }
+    assert_eq!((text(&desk, doc).as_str(), window.reads(&mut desk).len()), ("my text", 0));
+}
+
+/// A link that nobody reads costs a bounded amount, and nothing is missing on it: everything up to its end is there, and its end.
+#[test]
+fn a_client_that_doesnt_read_is_told_that_it_has_to_open_it_again() {
+    let mut desk = desk_with("a.md", "");
+    let mut page = Page::browser(&mut desk, "a.md");
+    let doc = page.doc;
+    const SOME: usize = 1 << 20;
+    let mut sent = 0;
+    while !desk.there.0.borrow().dropped.contains(&page.who.link) {
+        writes(&mut desk, doc, 9, 1, |_| one(0, if sent > 0 { SOME } else { 0 }, &char::from(b'a' + sent % 26).to_string().repeat(SOME)));
+        sent += 1;
+    }
+    assert!(usize::from(sent) <= OUTBOX_BYTES_MAX / SOME + 1, "{sent}");
+    let said = page.reads(&mut desk);
+    assert!(matches!(&said[..], [CoreMessage::Refused(_)]), "its last word: {}", said.len());
+    // (`Page` looks that each follows the one before)
+    assert!(page.rev.get() + 3 > sent.into() && page.rev < count(sent.into()), "{:?} of {sent}", page.rev);
+    desk.leaves(&page.who);
+    writes(&mut desk, doc, 9, 1, |_| one(0, 0, "x"));
+    desk.comes_back(&mut page.who);
+    page.opens_again(&mut desk);
+    assert!(page.copy == text(&desk, doc));
+    writes(&mut desk, doc, 9, 1, |_| one(0, 0, "y"));
+    page.reads(&mut desk);
+    assert!(page.copy == text(&desk, doc));
+}
+
+/// Everything is deleted and brought back: one batch, larger than any message.
+#[test]
+fn a_batch_too_large_for_a_message_says_so() {
+    let large = "0123456789abcde\n".repeat((17 << 20) / 16);
+    let mut desk = desk_with("a.md", &large);
+    let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    window.sends(&mut desk, one(0, large.len(), ""), None);
+    assert!(window.reads(&mut desk).is_empty() && page.reads(&mut desk).is_empty() && page.copy.is_empty());
+    desk.asks(&mut window.who, DocUndo { doc: window.doc });
+    let doc = page.doc;
+    let anew = |said: Vec<CoreMessage>| said.iter().any(|it| matches!(it, CoreMessage::DocAnew(anew) if (anew.doc, anew.rev) == (doc, count(2))));
+    assert!(anew(window.reads(&mut desk)) && anew(page.reads(&mut desk)), "whoever undid it, too");
+    page.opens_again(&mut desk);
+    assert!(page.copy == large);
+    window.opens_again(&mut desk);
+    window.types(&mut desk, one(0, 0, "x"), None);
+    page.reads(&mut desk);
+    assert!(page.copy == window.copy);
+}
+
+/// v1's `doc_patch_from_disk_says_saved`, as far as it is a batch's: each says which revision the file has.
+#[test]
+fn everybody_knows_which_text_is_saved() {
+    let mut desk = desk_with("a.md", "text");
+    let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    assert_eq!(window.saved, Some(count(0)));
+    window.types(&mut desk, one(0, 0, "x"), None);
+    page.reads(&mut desk);
+    assert_eq!((page.rev, page.saved), (count(1), Some(count(0))));
+    is_saved(&mut desk, window.doc);
+    window.types(&mut desk, one(0, 0, "y"), None);
+    page.reads(&mut desk);
+    assert_eq!((page.rev, page.saved), (count(2), Some(count(1))));
+}
+
+// ---- how long it is there
+
+/// The link is lost before the edit gets to the core, or before its answer gets back. The client opens the document again, and
+/// can tell which it was.
+#[test]
+fn a_client_can_tell_whether_its_last_edit_was_taken() {
+    for taken in [false, true] {
+        let mut desk = desk_with("a.md", "text");
+        let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+        page.types(&mut desk, one(0, 0, "1"), None);
+        window.types(&mut desk, one(0, 0, "w"), None);
+        page.reads(&mut desk);
+        let base = page.rev;
+        if taken {
+            page.sends(&mut desk, one(0, 0, "2"), None);
+        }
+        desk.leaves(&page.who);
+        window.reads(&mut desk);
+        window.types(&mut desk, one(0, 0, "v"), None);
+        desk.comes_back(&mut page.who);
+        desk.hears(&mut page.who);
+        let reply = page.opens_again(&mut desk);
+        let mine = reply.mine.expect("it did something here");
+        assert_eq!((mine > base, reply.oldest_base), (taken, count(0)));
+        assert_eq!(page.copy.matches('2').count(), usize::from(taken));
+    }
+}
+
+/// v1's `doc_attachments_share_one_buffer` and its end: the last one that closes it keeps what isn't saved.
+#[test]
+fn a_document_stays_until_nobody_has_it_and_nothing_is_lost() {
+    let mut desk = desk_with("a.md", "text");
+    let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    let doc = window.doc;
+    assert_eq!(page.doc, doc, "one for each file");
+    assert!(!is_closed(page.closes(&mut desk, OrAll::ALL, None)), "the window has it");
+    window.types(&mut desk, one(0, 0, "x"), None);
+    assert!(!is_closed(window.closes(&mut desk, OrAll::ALL, None)) && text(&desk, doc) == "xtext");
+    // It stays for as long as it takes, and whoever opens the file finds it.
+    desk.later(3 * CLIENT_WAIT);
+    let mut page = Page::browser(&mut desk, "a.md");
+    assert_eq!((page.doc, page.copy.as_str(), page.saved), (doc, "xtext", Some(count(0))));
+    // What the user agreed to lose is this revision, and no other.
+    page.types(&mut desk, one(0, 0, "y"), None);
+    let refused = page.closes(&mut desk, OrAll::ALL, Some(count(1)));
+    assert!(matches!(refused, Final::Refused(it) if it.refusal.code() == ErrorCode::UnsavedChanges));
+    window.reads(&mut desk);
+    page.types(&mut desk, one(0, 0, "z"), None);
+    let now = page.rev;
+    assert!(is_closed(page.closes(&mut desk, OrAll::ALL, Some(now))) && !is_open(&desk, doc));
+    // Saved: it goes with the last one.
+    let mut page = Page::browser(&mut desk, "a.md");
+    assert!(page.doc != doc && page.copy == "text");
+    page.types(&mut desk, one(0, 0, "x"), None);
+    is_saved(&mut desk, page.doc);
+    assert!(is_closed(page.closes(&mut desk, OrAll::ALL, None)) && !is_open(&desk, page.doc));
+    assert_eq!((desk.model().docs.history.len(), desk.model().docs.views.len()), (0, 0));
+}
+
+/// A file that was only looked at takes no room here afterwards, whoever looked, and however.
+#[test]
+fn a_document_that_nobody_changed_goes_with_the_last_link() {
+    let mut desk = desk_with("a.md", "text");
+    let mut looks = agent(&mut desk, 1);
+    let target = by_path(&desk, &looks, &place("a.md"));
+    let (reply, copy) = asks_to_open(&mut desk, &mut looks, target, false);
+    assert!(copy == "text" && !is_open(&desk, reply.doc), "nobody has it open");
+    desk.asks(&mut looks, DocEdit { doc: reply.doc, base_rev: count(0), changes: change(0, 0, "x"), group: None });
+    assert_eq!(is_refused(desk.answer(&mut looks)), ErrorCode::NotFound);
+    let page = Page::browser(&mut desk, "a.md");
+    desk.leaves(&page.who);
+    assert!(!is_open(&desk, page.doc));
+}
+/// One that they changed, and that is saved, waits for them. They find their undo.
+#[test]
+fn a_document_waits_for_a_client_that_can_come_back() {
+    let mut desk = desk_with("a.md", "text");
+    let mut page = Page::browser(&mut desk, "a.md");
+    page.types(&mut desk, one(0, 0, "x"), None);
+    is_saved(&mut desk, page.doc);
+    desk.leaves(&page.who);
+    desk.later(CLIENT_WAIT - Duration::from_secs(1));
+    desk.comes_back(&mut page.who);
+    page.opens_again(&mut desk);
+    assert!(page.undoes(&mut desk, false) && page.copy == "text");
+    // (one that isn't saved waits for as long as it takes. When it is, its time is over)
+    desk.leaves(&page.who);
+    desk.later(2 * CLIENT_WAIT);
+    assert!(is_open(&desk, page.doc));
+    is_saved(&mut desk, page.doc);
+    assert!(!is_open(&desk, page.doc));
+
+    let mut page = Page::browser(&mut desk, "a.md");
+    page.types(&mut desk, one(0, 0, "x"), None);
+    is_saved(&mut desk, page.doc);
+    desk.leaves(&page.who);
+    desk.later(CLIENT_WAIT);
+    assert!(!is_open(&desk, page.doc));
+}
+
+/// Whoever comes back to one that had to go opens another, with another id.
+#[test]
+pub fn of_the_documents_left_the_first_goes() {
+    let mut desk = Desk::new();
+    let large = "x".repeat(DOCS_LEFT_BYTES_MAX / 5);
+    let names = ["a.md", "b.md", "c.md", "d.md", "e.md", "f.md"];
+    names.iter().for_each(|name| there_is(&mut desk, name, large.clone()));
+    let mut docs = vec![];
+    for name in names {
+        let mut page = Page::browser(&mut desk, name);
+        page.types(&mut desk, one(0, 0, "x"), None);
+        // (the second isn't saved, and doesn't count)
+        if name != "b.md" {
+            is_saved(&mut desk, page.doc);
+        }
+        desk.leaves(&page.who);
+        desk.later(Duration::from_secs(1));
+        docs.push(page.doc);
+    }
+    let there: Vec<_> = docs.iter().map(|doc| is_open(&desk, *doc)).collect();
+    assert_eq!(there, [false, true, true, true, true, true]);
+    // Its history counts, too: this text is small by now, and what was deleted is not.
+    let mut page = Page::browser(&mut desk, "c.md");
+    let all = one(0, page.copy.len(), "");
+    page.types(&mut desk, all, None);
+    is_saved(&mut desk, page.doc);
+    desk.leaves(&page.who);
+    let there: Vec<_> = docs.iter().map(|doc| is_open(&desk, *doc)).collect();
+    assert_eq!(there, [false, true, true, true, true, true]);
+    is_saved(&mut desk, docs[1]);
+    assert_eq!(desk.model().docs.open.len(), 4, "it is the first that was left, so it goes as soon as it is saved");
+    assert!(!is_open(&desk, docs[1]));
+}
+
+/// Two ask for the same file before either has it.
+#[test]
+fn whoever_opens_a_file_at_the_same_moment_gets_the_same_document() {
+    let mut desk = desk_with("a.md", "text");
+    let (mut window, mut page) = (desk.window(), desk.browser());
+    for who in [&mut window, &mut page] {
+        let target = by_path(&desk, who, &place("a.md"));
+        desk.asks(who, DocOpen { target, attach: Some(true), interactive: Some(true) });
+    }
+    desk.works("Reads");
+    let (first, _) = is_opened(&mut desk, &mut window);
+    // (what the second one reads is older than what is written by now)
+    writes(&mut desk, first.doc, 9, 1, |_| one(0, 0, "my "));
+    desk.works("Reads");
+    let (second, text) = is_opened(&mut desk, &mut page);
+    assert_eq!((second.doc, second.rev, text.as_str()), (first.doc, count(1), "my text"));
+    assert_eq!(desk.model().docs.views.len(), 2);
+}
+
+/// v1's `doc_wire_tab_views_one_document`: the tab shows another file by now, and each client goes over to it by itself.
+#[test]
+fn a_tab_that_shows_another_file_takes_only_that_clients_view_along() {
+    let mut desk = desk_with("a.md", "a");
+    there_is(&mut desk, "b.md", "b");
+    desk.does(|cx| shows(cx, TabId::here(1), place("a.md")));
+    let (window, browser) = (desk.window(), desk.browser());
+    let mut window = Page::of(&mut desk, window, by_tab(1));
+    let mut page = Page::of(&mut desk, browser, by_tab(1));
+    let a = window.doc;
+    assert!(page.doc == a && desk.model().docs.doc(a).unwrap().tabs == [TabId::here(1)]);
+    desk.does(|cx| shows(cx, TabId::here(1), place("b.md")));
+    let (reply, copy) = asks_to_open(&mut desk, &mut window.who, by_tab(1), true);
+    assert_eq!(copy, "b");
+    // The browser still types in the first.
+    page.types(&mut desk, one(0, 0, "x"), None);
+    assert!(window.reads(&mut desk).is_empty(), "the window has let go of it");
+    let (again, _) = asks_to_open(&mut desk, &mut page.who, by_tab(1), true);
+    assert_eq!(again.doc, reply.doc);
+    let left = desk.model().docs.doc(a).unwrap();
+    assert!(left.tabs.is_empty() && left.is_unsaved(), "what was typed is there without a tab");
+    // Another tab closes. That is nothing to it.
+    desk.does(|cx| super::let_go(cx, TabId::here(1)));
+    assert!(is_open(&desk, a) && !is_open(&desk, reply.doc));
+}
+
+/// A tab that closes: what only it showed goes, and what somebody has open elsewhere stays.
+#[test]
+fn what_would_be_lost_with_a_tab() {
+    let mut desk = desk_with("a.md", "a");
+    let tabs = [1, 2].map(TabId::here);
+    desk.does(|cx| tabs.iter().for_each(|tab| shows(cx, *tab, place("a.md"))));
+    let mut window = desk.window();
+    let (reply, _) = asks_to_open(&mut desk, &mut window, by_tab(1), true);
+    let lost = |desk: &Desk| tabs.map(|tab| desk.model().docs.lost_with(tab).len());
+    assert_eq!(lost(&desk), [0, 0]);
+    writes(&mut desk, reply.doc, 9, 1, |_| one(0, 0, "x"));
+    assert_eq!(lost(&desk), [1, 0]);
+    asks_to_open(&mut desk, &mut window, by_tab(2), true);
+    assert_eq!(lost(&desk), [0, 0], "the other tab still has it");
+    desk.asks(&mut window, DocClose { doc: reply.doc, which: OrAll::This(OneTab { tab: tabs[1] }), losing: None });
+    desk.hears(&mut window);
+    assert_eq!(lost(&desk), [1, 0]);
+    let page = Page::browser(&mut desk, "a.md");
+    assert_eq!(lost(&desk), [0, 0], "the browser has it, in no tab");
+    // A lost link takes a view along, and no tab.
+    desk.leaves(&page.who);
+    desk.leaves(&window);
+    assert_eq!(lost(&desk), [1, 0]);
+    desk.does(|cx| super::let_go(cx, tabs[0]));
+    assert!(!is_open(&desk, reply.doc));
+}
+
+#[test]
+fn a_client_types_in_one_view_of_a_document() {
+    let mut desk = desk_with("a.md", "a");
+    let tabs = [1, 2].map(TabId::here);
+    desk.does(|cx| tabs.iter().for_each(|tab| shows(cx, *tab, place("a.md"))));
+    let (mut window, mut page) = (desk.window(), desk.browser());
+    asks_to_open(&mut desk, &mut page, by_tab(1), true);
+    for tab in [1, 2, 1] {
+        asks_to_open(&mut desk, &mut window, by_tab(tab), true);
+        let typed_in: Vec<_> = desk.model().docs.views.iter().filter(|(_, view)| view.interactive).map(|((_, link, tab), _)| (*link, tab.unwrap())).collect();
+        assert_eq!(typed_in, [(window.link, TabId::here(tab)), (page.link, tabs[0])], "nobody else's is changed");
+    }
+}
+
+/// The user gives up the text while it is being written. What becomes of the file is known first.
+#[test]
+fn a_text_that_is_being_written_is_closed_afterwards() {
+    let mut desk = desk_with("a.md", "text");
+    let mut page = Page::window(&mut desk, "a.md");
+    page.types(&mut desk, one(0, 0, "x"), None);
+    desk.does(|cx| save(cx, page.doc).unwrap());
+    desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: Some(count(1)) });
+    assert_eq!((desk.answer(&mut page.who), is_open(&desk, page.doc)), (Heard::Pending, true));
+    desk.works("Save");
+    assert_eq!((desk.answer(&mut page.who), is_open(&desk, page.doc)), (finished(Heard::Done), false));
+}
+
+// ---- what a file is
+
+#[test]
+fn a_document_is_a_text_with_the_line_ends_of_its_file() {
+    let mut desk = desk_with("a.md", "");
+    let mut window = desk.window();
+    let opens = |desk: &mut Desk, window: &mut Someone, text: &[u8]| {
+        desk.there.0.borrow_mut().files.insert(path("a.md"), text.into());
+        let target = by_path(desk, window, &place("a.md"));
+        desk.asks(window, DocOpen { target, attach: None, interactive: None });
+        desk.works("Reads");
+    };
+    for (text, line_end) in [("", LineEnd::Lf), ("one", LineEnd::Lf), ("a\nb\r\n", LineEnd::Lf), ("a\r\nb\n", LineEnd::Crlf), ("\r\n", LineEnd::Crlf), ("\u{feff}a\t\u{1b}[0m", LineEnd::Lf)] {
+        opens(&mut desk, &mut window, text.as_bytes());
+        let (reply, copy) = is_opened(&mut desk, &mut window);
+        assert_eq!((copy.as_str(), reply.line_end), (text, line_end), "{text:?}: not a byte is changed");
+    }
+    for binary in [&b"\x7fELF\0\0\x01"[..], b"a\0b", b"\x01\x02\x03 a", b"caf\xe9"] {
+        opens(&mut desk, &mut window, binary);
+        assert_eq!(is_refused_at_last(&mut desk, &mut window), ErrorCode::NotReadable, "{binary:?}");
+    }
+    opens(&mut desk, &mut window, &vec![b'x'; DOC_BYTES_MAX as usize + 1]);
+    assert_eq!(is_refused_at_last(&mut desk, &mut window), ErrorCode::TooLarge);
+    desk.there.0.borrow_mut().files.clear();
+    let target = by_path(&desk, &window, &place("a.md"));
+    desk.asks(&mut window, DocOpen { target, attach: None, interactive: None });
+    desk.works("Reads");
+    assert_eq!((is_refused_at_last(&mut desk, &mut window), desk.model().docs.open.len()), (ErrorCode::NotFound, 0));
+    desk.asks(&mut window, DocOpen { target: by_tab(1), attach: None, interactive: None });
+    assert_eq!(is_refused(desk.answer(&mut window)), ErrorCode::NotFound, "a tab without a document");
+}
+
+/// Each sees what is so now, with the file as they may know it.
+#[test]
+fn the_view_says_which_documents_are_open() {
+    let mut desk = desk_with("a.rs", "text");
+    desk.does(|cx| shows(cx, TabId::here(1), place("a.rs")));
+    let (window, browser) = (desk.window(), desk.browser());
+    let mut window = Page::of(&mut desk, window, by_tab(1));
+    let mut page = Page::of(&mut desk, browser, by_tab(1));
+    window.types(&mut desk, one(0, 0, "x"), None);
+    page.reads(&mut desk);
+    let at_the_window = window.serial;
+    for it in [&mut window, &mut page] {
+        desk.watch(&mut it.who, &[ViewName::Docs]);
+        let docs = &it.who.views.views().docs.as_ref().unwrap().0;
+        let [(id, row)] = &docs.iter().collect::<Vec<_>>()[..] else { panic!("{docs:?}") };
+        assert_eq!((**id, row.doc, row.rev, row.saved, &row.tabs[..], row.readonly), (it.doc, it.doc, count(1), Some(count(0)), &[TabId::here(1)][..], false));
+        assert_eq!(row.language.as_ref().map(|it| it.as_str()), Some("rust"));
+        assert_eq!(row.path == FileArg::new(path("a.rs")).unwrap(), it.serial == at_the_window, "a browser is told no path: {:?}", row.path);
+    }
+}
+
+// ---- how long it takes
+
+/// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-core how_long_a_key_takes`: from the message to the
+/// core until all has left, with a long history, a full pile, and somebody else who is told of it. Beside it a command that
+/// changes nothing: that much is the engine's, and this test's own world, which reads each message once more.
+#[test]
+#[ignore = "it says something only for an optimized build on a quiet machine"]
+fn how_long_a_key_takes() {
+    for (name, bytes, at_most) in [("20 MB", DOC_BYTES_MAX as usize - 10_000, 1_000), ("100 KB", 100 << 10, 50)] {
+        let mut desk = desk_with("a.md", &"let x = some_call(argument, 42); // \u{e9}\r\n".repeat(bytes / 41));
+        let (mut window, mut page) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+        let doc = window.doc;
+        writes(&mut desk, doc, 9, HISTORY_MAX as usize + 10, |n| one(n, 0, "z"));
+        let mut half_of = |key: bool| {
+            let mut times = vec![];
+            for n in 0..2_000 {
+                desk.hears(&mut window.who);
+                desk.hears(&mut page.who);
+                let base_rev = desk.model().docs.doc(doc).unwrap().rev;
+                let command: Command = if key {
+                    DocEdit { doc, base_rev, changes: change(n * 41, 0, "x"), group: Some((n as u32 / 20 + 1).into()) }.into()
+                } else {
+                    DocClose { doc, which: OrAll::This(OneTab { tab: TabId::here(77) }), losing: None }.into()
+                };
+                let (link, bytes) = (window.who.link, write(&ClientMessage::Command(window.who.request(command))));
+                let began = Instant::now();
+                desk.core.turn(Event::Said { link, bytes }).unwrap();
+                times.push(began.elapsed().as_nanos() as u64 / 1_000);
+            }
+            times.sort_unstable();
+            times[times.len() / 2]
+        };
+        let (nothing, key) = (half_of(false), half_of(true));
+        println!("{name}: a key {key} \u{b5}s, a command that changes nothing {nothing} \u{b5}s");
+        assert!(key.saturating_sub(nothing) < at_most, "{name}");
+    }
+}

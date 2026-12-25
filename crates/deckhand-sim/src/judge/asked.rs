@@ -193,11 +193,17 @@ impl Asked {
         if self.acts(nth) {
             self.left.insert(nth);
         }
-        self.now.since = since;
+        self.waits_since(nth, since);
     }
     pub fn came(&mut self, nth: usize, is_done: bool, since: (u64, u64)) {
         self.now.came.insert(nth, is_done);
-        self.now.since = since;
+        self.waits_since(nth, since);
+    }
+    /// (What it began beside itself has a time of its own.)
+    fn waits_since(&mut self, nth: usize, since: (u64, u64)) {
+        if !self.does[nth].beside {
+            self.now.since = since;
+        }
     }
     /// A commit says that it goes on, or that it is done: so what it does beside itself by then has begun.
     pub fn goes_on(&mut self) {

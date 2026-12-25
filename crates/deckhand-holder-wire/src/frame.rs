@@ -42,10 +42,11 @@ pub enum Type {
     Supervise = 43,
     Goodbye = 44,
     KeepLock = 45,
+    Keep = 46,
 }
 
 /// Every type, with the most bytes of data it may have.
-pub const TYPES: [(Type, usize); 29] = [
+pub const TYPES: [(Type, usize); 30] = [
     (Type::Hello, GREETING_MAX),
     (Type::Welcome, GREETING_MAX),
     (Type::Refused, GREETING_MAX),
@@ -75,6 +76,7 @@ pub const TYPES: [(Type, usize); 29] = [
     (Type::Supervise, GREETING_MAX),
     (Type::Goodbye, 0),
     (Type::KeepLock, 0),
+    (Type::Keep, 0),
 ];
 
 impl Type {

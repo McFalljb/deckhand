@@ -52,7 +52,8 @@ fn each_is_a_job_of_launchds_and_ended_ones_are_taken_out() {
     rig.check_one_of_each();
     let (holder, core) = (rig.holder(), rig.core());
     let number = |pid: rustix::process::Pid| Some(pid.as_raw_nonzero().get());
-    assert!(!said.contains("directly") && said.matches("launchd's job").count() == 2, "{said}");
+    assert!(!said.contains("directly") && said.contains("launchd's job"), "{said}");
+    assert!(rig.log("core.log").contains("launchd's job"), "the core started the holder: {}", rig.log("core.log"));
     assert_eq!(jobs(&holders).iter().map(|(_, pid)| *pid).collect::<Vec<_>>(), [number(holder)], "the job is the holder itself");
     assert_eq!(jobs(&cores).iter().map(|(_, pid)| *pid).collect::<Vec<_>>(), [number(core)]);
     assert_eq!(rig.starts()[0]["parent"], json!(1));
@@ -119,8 +120,10 @@ fn what_launchd_refuses_is_started_directly_but_from_a_login_that_has_ended() {
 
     let calls = refuse_with("5: Input/output error");
     let said = rig.launch().unwrap();
-    assert_eq!(said.matches("is started directly, since the system refused: launchctl failed").count(), 2, "{said}");
     rig.check_one_of_each();
+    for said in [said, rig.log("core.log")] {
+        assert!(said.contains("is started directly, since the system refused: launchctl failed"), "{said}");
+    }
     // one that was refused is taken out, by its own label
     let calls = fs::read_to_string(calls).unwrap();
     let out: Vec<_> = calls.lines().filter_map(|line| line.strip_prefix("bootout ")?.rsplit('/').next()).collect();

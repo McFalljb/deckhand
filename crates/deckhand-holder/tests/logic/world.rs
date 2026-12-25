@@ -98,6 +98,14 @@ pub struct Wire {
 }
 
 impl Wire {
+    /// Where the last whole message ends that a core said.
+    pub fn said_to(&self) -> u64 {
+        self.said.0.back().copied().unwrap_or(0)
+    }
+    /// So far the holder has read. (It reads one message at a time, and does what that says before it reads on.)
+    pub fn heard_to(&self) -> u64 {
+        self.taken.0
+    }
     /// How many whole messages wait that the holder hasn't read to their end.
     pub fn unheard(&self) -> usize {
         self.said.0.iter().filter(|end| **end > self.taken.0).count()
@@ -671,7 +679,8 @@ impl Run {
         };
         let children = (1..=count as u64).map(failed).collect();
         let dir = String::from("/r");
-        let state = State { instance: Instance([1; 16]), mark: vec![], run_dir: dir.clone(), data_dir: dir.clone(), socket: dir, successor: None, watch: Default::default(), children };
+        let state =
+            State { instance: Instance([1; 16]), mark: vec![], keeps_sessions: true, run_dir: dir.clone(), data_dir: dir.clone(), socket: dir, successor: None, watch: Default::default(), children };
         Self::from(World::new(), Origin::Upgraded(state), bounds())
     }
 
@@ -711,7 +720,7 @@ impl Run {
             Some(_) => {
                 self.holder = None;
                 assert!(!self.world.listening);
-                assert!(self.world.kids.values().all(|k| k.stuck), "a child outlives the holder");
+                assert!(self.world.kids.values().all(|k| k.stuck || k.named), "a child outlives the holder");
             }
         }
         for line in &self.world.log.0 {

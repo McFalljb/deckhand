@@ -33,13 +33,13 @@ use super::{
 };
 use crate::{
     engine::{
-        Cx,
+        Cx, ends,
         io::Event,
         outbox::{Next, Sending},
         testing::{Desk, Ends, HOME, Heard, Someone, a_machine, finished, may, on_disk},
         tokens::{Gets, Good, Token},
     },
-    limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX, OUTBOX_BYTES_MAX},
+    limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX, OUTBOX_BYTES_MAX, REST},
     model::place::Place,
     sessions::Tab,
     views::See,
@@ -1462,6 +1462,47 @@ fn a_batch_goes_to_everybody_who_has_it_open_and_to_nobody_else() {
     assert_eq!(everybody(&mut desk, &mut window, &mut page, &mut looks, &mut machine), [vec![], vec![], vec![], vec![]], "whoever closed it hears nothing more");
 }
 
+/// Whoever types while Deckhand ends hears nothing of it, and asks the next core. That it is there would be a lie: the text ends
+/// with this one.
+#[test]
+fn what_is_typed_into_a_core_that_ends_is_never_acknowledged() {
+    let mut desk = desk_with("a.md", "text");
+    let mut window = Page::window(&mut desk, "a.md");
+    window.types(&mut desk, one(0, 0, "a "), None);
+    let doc = window.doc;
+    is_saved(&mut desk, doc);
+    window.reads(&mut desk);
+    desk.does(|cx| {
+        cx.caller = &Caller::UserHere {};
+        ends::quit(cx, &[]).unwrap(); // (it was in the same round)
+    });
+    window.sends(&mut desk, one(0, 0, "b "), None);
+    desk.asks(&mut window.who, DocUndo { doc });
+    assert_eq!((window.reads(&mut desk), window.sent.is_some(), text(&desk, doc).as_str()), (vec![], true, "a text"));
+    assert_eq!(desk.model().docs.unsaved().count(), 0);
+}
+
+/// Nobody is there any more, and nobody saved it: it is there when they come back, however long that takes.
+#[test]
+fn unsaved_text_keeps_its_core_awake() {
+    let mut desk = desk_with("a.md", "text");
+    let mut window = Page::window(&mut desk, "a.md");
+    window.types(&mut desk, one(0, 0, "my "), None);
+    let doc = window.doc;
+    desk.leaves(&window.who);
+    for long in [REST, Duration::from_secs(24 * 60 * 60)] {
+        desk.later(long);
+        assert_eq!((desk.core.ending(), text(&desk, doc).as_str()), (None, "my text"), "after {long:?}");
+    }
+    desk.comes_back(&mut window.who);
+    let target = by_path(&desk, &window.who, &place("a.md"));
+    assert_eq!(asks_to_open(&mut desk, &mut window.who, target, true).1, "my text");
+    is_saved(&mut desk, doc);
+    desk.leaves(&window.who);
+    desk.later(REST);
+    assert_eq!(desk.core.ending(), Some(ends::Ending::Rest), "nothing is lost any more");
+}
+
 /// What isn't theirs to read any more, they aren't told, and they know that something is missing.
 #[test]
 fn whoever_may_not_read_it_any_more_is_told_no_text() {
@@ -1647,6 +1688,7 @@ fn a_document_that_nobody_changed_goes_with_the_last_link() {
 #[test]
 fn a_document_waits_for_a_client_that_can_come_back() {
     let mut desk = desk_with("a.md", "text");
+    desk.is_needed();
     let mut page = Page::browser(&mut desk, "a.md");
     page.types(&mut desk, one(0, 0, "x"), None);
     is_saved(&mut desk, page.doc);

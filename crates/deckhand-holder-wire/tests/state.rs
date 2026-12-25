@@ -39,6 +39,7 @@ fn state(children: Vec<Child>) -> State {
     State {
         instance: Instance([9; 16]),
         mark: b"epoch and revision".to_vec(),
+        keeps_sessions: false,
         run_dir: "/run".into(),
         data_dir: "/data".into(),
         socket: "/run/h.sock".into(),

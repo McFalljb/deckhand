@@ -481,7 +481,8 @@ fn only_so_many_are_let_in() {
     assert_eq!(t.world.door.len(), 34);
     assert!(crowd[..8].iter().all(|l| !t.is_open(*l)) && crowd[8..].iter().all(|l| t.is_open(*l)));
 
-    t.world.door.push_back((t.world.door.back().unwrap().0, Some("another user")));
+    t.connect();
+    t.world.door.back_mut().unwrap().1 = Some("another user");
     t.pass(5 * HELLO_WAIT);
     assert!(t.world.door.is_empty());
 }

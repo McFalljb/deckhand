@@ -9,6 +9,7 @@ mod links;
 mod order;
 mod promises;
 mod questions;
+mod rests;
 mod store;
 mod told;
 mod turn;

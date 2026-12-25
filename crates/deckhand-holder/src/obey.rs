@@ -66,6 +66,10 @@ impl<Io: HolderIo> Holder<Io> {
                 self.goodbye(io, said, leave);
                 Ok(())
             }
+            ToHolder::Keep { sessions } => {
+                self.keeps_sessions = sessions;
+                Ok(())
+            }
             ToHolder::KeepLock => {
                 let kept = io.keep_lock(lock.expect("a message without its lock isn't read"));
                 if kept { Ok(()) } else { Err(Fault(Code::Lock, "what came along is no file, so it can't be a lock")) }

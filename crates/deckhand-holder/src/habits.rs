@@ -54,8 +54,7 @@ pub(crate) const TURN_MAX: usize = 16 << 10;
 pub(crate) const KEPT_EMPTY: usize = 64 << 10;
 /// A program that doesn't run by then is killed, and its start has failed.
 pub(crate) const START_WAIT: Duration = Duration::from_secs(10);
-/// A released terminal that still runs so long after it was hung up is killed. After an upgrade the next holder waits for
-/// all of it once more.
+/// A released terminal that still runs so long after it was hung up is killed.
 pub(crate) const HANG_UP_WAIT: Duration = Duration::from_secs(5);
 
 // ---- the end

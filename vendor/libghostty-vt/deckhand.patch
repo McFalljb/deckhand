@@ -1,0 +1,31 @@
+What Deckhand changes in Ghostty 1.4.0 before scripts/build-ghostty.sh builds libghostty-vt from it.
+
+When a terminal gets wider and its lines aren't wrapped anew, each row is copied into the page before it as long as it
+fits. One that doesn't is taken back, but only by the count of rows: the combined characters, links and styles that its
+first cells already have stay in that page's tables, for cells that no row has any more. The page is then wrong for good.
+Its snapshot is refused when it is read back, and the next row that comes there can end the process.
+
+Held by `a_wider_window_leaves_a_picture_that_comes_back` and `whatever_is_printed_it_holds_for_long`
+(crates/deckhand-core/src/terminal/vt/tests/harm.rs): both fail with the library as it was.
+When a new Ghostty comes: build it without this first. If the two pass, delete this file and what the script does with it.
+
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -3063,6 +3063,8 @@
+             ) catch {
+                 // If an error happens, we undo our row copy and break out
+                 // into creating a new page.
++                // DECKHAND: with the memory that its cells already have
++                prev_page.resetRow(dst_row);
+                 prev_page.size.rows -= 1;
+                 copied -= 1;
+                 break :prev;
+@@ -3137,6 +3139,8 @@
+ 
+                 // We can actually safely handle this though by exiting
+                 // this loop early and cutting our copy short.
++                // DECKHAND: with the memory that its cells already have
++                new_page.resetRow(dst_row);
+                 new_page.size.rows -= 1;
+                 break;
+             }

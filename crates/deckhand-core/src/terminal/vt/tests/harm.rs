@@ -458,10 +458,8 @@ fn comes_back(terminal: &Terminal) -> Result<Terminal, Error> {
     while copy.restore_history()? {}
     Ok(copy)
 }
-/// A fault of the library (Ghostty 1.4.0, PageList.zig, `resizeWithoutReflowGrowCols`): a row that doesn't fit into the page before
-/// it is taken out again, but its combined characters stay in that page's table. The picture then has a wrong count of them.
+/// Ghostty 1.4.0 has a fault here, which ours is without: `vendor/libghostty-vt/deckhand.patch`.
 #[test]
-#[ignore = "the library refuses its own picture, until it is corrected there"]
 fn a_wider_window_leaves_a_picture_that_comes_back() {
     let mut vt = new();
     read(&mut vt, "plain\r\n".repeat(500).as_bytes(), Read::First);

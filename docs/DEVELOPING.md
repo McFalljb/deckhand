@@ -377,6 +377,10 @@ scripts/build-ghostty.sh                # all targets
 scripts/build-ghostty.sh aarch64-macos  # one target
 ```
 
+It works on a copy of `vendor/ghostty` with our change in it (`vendor/libghostty-vt/deckhand.patch`; its head says what
+it does, which tests hold it, and what to do with it when a new Ghostty comes). `ZIG` and `GHOSTTY_SRC` name another Zig
+or another checkout, so it runs on Linux too.
+
 The script builds static libraries for macOS arm64 and x86_64, Linux x86_64 and aarch64 (gnu) and
 Windows x86_64 (gnu), then repacks each one: it strips debug info (12–22 MB down to about 3 MB),
 cuts member names to basenames, and makes Zig's bundled compiler_rt weak so it links next to the
@@ -389,7 +393,7 @@ CI links the window there with `rust-lld`, debug builds only (a release build al
 
 | Dependency | Version |
 |---|---|
-| Ghostty (libghostty-vt) | `v1.4.0`, commit `83fb95624b0439ee660c2679b43b38c8b63769cd` (`vendor/libghostty-vt/VERSION`) |
+| Ghostty (libghostty-vt) | `v1.4.0`, commit `83fb95624b0439ee660c2679b43b38c8b63769cd`, with our change (`vendor/libghostty-vt/VERSION`, `deckhand.patch`) |
 | Zig (to build libghostty-vt only) | 0.17.0 (Ghostty 1.4.0 needs exactly 0.17.x) |
 | Rust | 1.98.1 (`window/rust-toolchain.toml`, `devbox.json`) |
 | gpui-kit, gpui-component, gpui-shell | 1.1.0 (`window/Cargo.toml`, locked in `window/Cargo.lock`); gpui-shell with our changes in `window/crates/deckhand-shell/vendor/` |

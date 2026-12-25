@@ -1,0 +1,143 @@
+//! How a command ends: its exit code, what is said beside it, and whether anything was asked of the core.
+
+use std::{ffi::OsStr, fs::OpenOptions, io::pipe, os::unix::ffi::OsStrExt, process::Stdio};
+
+use serde_json::{Value, json};
+
+use crate::rig::{Core, Desk, Ran, Running, TOKEN};
+
+fn refused(code: &str, message: &str) -> Value {
+    json!({ "how": "refused", "refusal": { "code": code, "message": message } })
+}
+
+/// Every way out: the line, what the core does with `tab.close`, the exit code, and what is said. An empty text: nothing is.
+#[test]
+fn each_end_has_its_exit_code() {
+    let done = || json!({ "how": "done", "reply": {} });
+    let table: [(&str, Value, i32, &[&str], &[&str], usize); 13] = [
+        ("tab close tab_7", done(), 0, &["Done.\n"], &[], 1),
+        ("deckhand tab close --tab tab_7", done(), 0, &["Done.\n"], &[], 1),
+        ("tab close tab_7", refused("not_found", "There is no tab tab_7."), 1, &[], &["deckhand: There is no tab tab_7. (not_found)\n", "See what there is now with `deckhand state`."], 1),
+        ("tab close tab_7 --json", refused("not_found", "No."), 1, &[r#"{"error":{"code":"not_found","message":"No."},"next_step":"It may have been closed"#], &[], 1),
+        ("tab close", done(), 2, &[], &["`<tab>` is missing: a tab's id, like `tab_7`.", "(bad_arguments)", "`deckhand help tab close`"], 0),
+        ("tab close tab_7 --sofly", done(), 2, &[], &["There is no argument `sofly` here."], 0),
+        ("tab clsoe tab_7", done(), 2, &[], &["There is no command “tab clsoe”. Do you mean `deckhand tab close`? (unknown_command)", "`deckhand help tab`"], 0),
+        ("tab", done(), 2, &[], &["`deckhand tab` is a group of commands.", "`deckhand help tab`"], 0),
+        ("frobnicate --json", done(), 2, &[r#"{"error":{"code":"unknown_command","#], &[], 0),
+        ("tab close tab_7 --rest", done(), 2, &[], &["A value is missing after --rest"], 0),
+        ("tab close tab_7 --rest tabs", done(), 2, &[], &["`--rest` is for the next page", "would do it all again"], 0),
+        ("--version", done(), 0, &["deckhand 0."], &[], 0),
+        ("", done(), 2, &["deckhand help browser", "Your work\n"], &[], 0),
+    ];
+    let mut core = Core::new();
+    for (line, then, code, out, err, asked) in table {
+        core.plans("tab.close", then);
+        let ran = core.desk.run(line);
+        assert_eq!(ran.code, Some(code), "{line}: {ran:?}");
+        for (said, parts) in [(&ran.out, out), (&ran.err, err)] {
+            assert!(parts.iter().all(|part| said.contains(part)) && said.is_empty() == parts.is_empty(), "{line}: {parts:?} in {ran:?}");
+        }
+        assert_eq!(core.asked().len(), asked, "{line}");
+    }
+    let mut odd = core.desk.program(crate::rig::cli());
+    let ran = Running::new(odd.args([OsStr::new("tab"), OsStr::from_bytes(b"\xff")])).ends();
+    assert_eq!((ran.code, ran.err.as_str()), (Some(2), "deckhand: an argument isn't text in UTF-8.\n"));
+}
+
+#[test]
+fn without_a_core_it_says_why_and_what_to_do() {
+    let mut desk = Desk::new();
+    let ran = desk.run("tab close tab_7");
+    assert_eq!(ran.code, Some(1));
+    assert!(
+        ran.err.starts_with("deckhand: cannot connect to Deckhand (is it still running?): ") && ran.err.contains("nothing was done") && ran.err.contains("Ask the user whether Deckhand is running"),
+        "{ran:?}"
+    );
+    let ran = desk.run("tab close tab_7 --json");
+    let said: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!((ran.code, &said["error"]["fate"], ran.err.as_str()), (Some(1), &json!("not_run"), ""));
+    desk.token = None;
+    let ran = desk.run("tab close tab_7");
+    assert!(ran.code == Some(1) && ran.err.contains("DECKHAND_TOKEN is not set") && ran.err.contains("only good inside the tab"), "{ran:?}");
+    // A wrong line is wrong without one, too.
+    assert_eq!(desk.run("tab close").code, Some(2));
+}
+
+#[test]
+fn what_nobody_knows_is_said() {
+    let mut core = Core::new();
+    core.plans("tab.close", json!({ "how": "later", "did": true }));
+    let runs = Running::new(&mut core.desk.deckhand("tab close tab_7"));
+    core.next("runs");
+    core.does(json!({ "do": "restart", "keeps_store": true }));
+    let ran = runs.ends();
+    assert!(ran.code == Some(1) && ran.err.contains("nobody can tell whether it was done") && ran.err.contains("It may have been done in part. Look before trying again."), "{ran:?}");
+}
+
+/// A command is waited for as long as it says itself, and a little longer.
+#[test]
+fn what_takes_too_long_is_stopped() {
+    let mut core = Core::new();
+    core.plans("app.call", json!({ "how": "later" }));
+    let ran = core.desk.run("app call tab_9 game.pause --timeout-ms 100");
+    assert!(ran.code == Some(1) && ran.err.contains("in time: it was stopped") && ran.err.contains("Look before trying again"), "{ran:?}");
+    let asked = core.asked();
+    assert_eq!(asked.iter().map(|it| it["type"].as_str().unwrap()).collect::<Vec<_>>(), ["app.call", "request.cancel"]);
+}
+
+#[test]
+fn a_question_to_the_user_is_waited_for() {
+    let mut core = Core::new();
+    core.replies("tab.close", &json!({}));
+    core.does(json!({ "do": "ask_first", "command": "tab.close", "words": "npm \"test\" would\nend." }));
+    for (yes, code) in [(true, 0), (false, 1)] {
+        let runs = Running::new(&mut core.desk.deckhand("tab close tab_7"));
+        let asked = core.question();
+        core.does(json!({ "do": "decide", "ask": asked, "yes": yes }));
+        let ran = runs.ends();
+        assert!(ran.code == Some(code) && ran.err.starts_with("Deckhand asks the user first: \"") && ran.err.contains(r#"npm \"test\" would\nend."#), "{ran:?}");
+        assert_eq!(ran.err.contains("(declined)"), !yes, "{ran:?}");
+    }
+    // Nobody answers within the command's own time. It is still asked, and there is a way to look.
+    core.does(json!({ "do": "ask_first", "command": "app.call", "words": "x" }));
+    let ran = core.desk.run("app call tab_9 game.pause --timeout-ms 100");
+    assert!(ran.code == Some(1) && ran.err.contains("hasn't answered yet") && ran.err.contains("`deckhand request outcome req_") && ran.err.contains("`deckhand confirm cancel ask_"), "{ran:?}");
+    let line = ran.err.split("came of it: `deckhand ").nth(1).unwrap().split('`').next().unwrap();
+    let ran = core.desk.run(line);
+    assert!(ran.code == Some(0) && ran.out.contains("state running"), "{ran:?}");
+}
+
+/// Whoever asked can't know what came of it, so it doesn't end well. It says so, unless somebody had read enough.
+#[test]
+fn an_answer_that_nobody_took_is_no_success() {
+    let mut core = Core::new();
+    core.replies("tab.close", &json!({}));
+    let ends = |out: Stdio| {
+        let ran = core.desk.deckhand("tab close tab_7").stdin(Stdio::null()).stdout(out).output().unwrap();
+        (ran.status.code(), String::from_utf8(ran.stderr).unwrap())
+    };
+    let (reader, nobody_reads) = pipe().unwrap();
+    drop(reader);
+    assert_eq!(ends(nobody_reads.into()), (Some(1), String::new()));
+    if let Ok(full) = OpenOptions::new().write(true).open("/dev/full") {
+        let (code, err) = ends(full.into());
+        assert!(code == Some(1) && err.contains("the answer couldn't be printed") && err.contains("is done all the same"), "{err}");
+    }
+}
+
+/// Wherever it comes from, and in every form: the token is printed nowhere.
+#[test]
+fn the_token_is_never_printed() {
+    let mut core = Core::new();
+    let says = format!("{TOKEN} isn't good. {TOKEN}");
+    core.plans("tab.close", refused("internal", &says));
+    core.replies("browser.read", &json!({ "mode": "text", "url": "u", "title": says, "text": format!("a\n{says}"), "chars": 1, "truncated": false, "frames": 1 }));
+    core.does(json!({ "do": "ask_first", "command": "app.call", "words": says }));
+    core.plans("help", refused("internal", &says));
+    let lines = ["tab close tab_7", "browser read tab_7", "app call tab_9 x --timeout-ms 1", "tab close hunter2", "hunter2", "help hunter2"];
+    for line in lines.iter().flat_map(|line| [line.to_string(), format!("{line} --json")]) {
+        let Ran { out, err, .. } = core.desk.run(&line);
+        assert!(!out.contains(TOKEN) && !err.contains(TOKEN), "{line}: {out}\n{err}");
+        assert!(out.contains("<secret>") || err.contains("<secret>"), "{line}: {out}\n{err}");
+    }
+}

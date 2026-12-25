@@ -10,19 +10,29 @@
 //! | [`save`](Files::save) | the text that it replaces, or that nothing is there | [`Saved`] |
 //! | [`at`](Files::at) | a place | nothing is said |
 //! | [`list`](Files::list) | a folder, how many entries, how deep | of each folder: whether all of it is here |
-//! | [`make`](Files::make) | a place where nothing is | nothing is there; at most what is `left`, and where |
-//! | [`move_to`](Files::move_to) | the item, and a place where nothing is | it is where it was, or that says where |
-//! | [`copy`](Files::copy) | the item, each thing in it, and a place where nothing is | how far it came, and each thing that wasn't copied and why; or nothing is there |
-//! | [`trash`](Files::trash) | the item | it is where it was, or that says where |
-//! | [`bring_back`](Files::bring_back) | the item in the Trash, and where it was | it is in the Trash, or that says where |
-//! | [`remove`](Files::remove) | the item, and each thing in it | it has another name, and that says which |
+//! | [`make`](Files::make) | a place where nothing is | nothing is there, or half of it is `left` |
+//! | [`move_to`](Files::move_to) | the item, and a place where nothing is | it is where it was, or `left` |
+//! | [`copy`](Files::copy) | the item, each thing in it, and a place where nothing is | how far it came, and each thing that wasn't copied and why; or as `make` |
+//! | [`trash`](Files::trash) | the item | it is where it was, or `left`: in the Trash with its note |
+//! | [`bring_back`](Files::bring_back) | the item in the Trash, and where it was | it is in the Trash, or `left` |
+//! | [`remove`](Files::remove) | the item, and each thing in it | it is where it was, or the rest of it is `left` |
 //!
-//! **An act names no place where the thing isn't.** It looks there once it is done, and if a folder on the way has been moved
-//! meanwhile, it undoes that: [`Hitch::Changed`].
+//! **An act names no place where the thing isn't.** It looks there once it is done. If the thing isn't there, somebody else was at
+//! work in the same moment: [`Hitch::Changed`]. It puts nothing back then, as that could undo what they did, and says what is `left`:
+//! [`NotDone::left`] can be the whole thing, or one of theirs. So whoever does anything with it looks first.
 //!
 //! **If the core is killed in the middle,** nothing of the user's is lost, or under a name that nobody is shown. What was there
-//! before is where it was, or where it was to go, or beside that as `Notes.md.removing-…` or `….moving-…`. What an act was making is
-//! under a name like `.tmp-0123456789abcdef` until it is whole, and can be thrown away: `deckhand_files::tree::is_unfinished`.
+//! before is where it was, or where it was to go, or beside that as `Notes.md.removing-…`. What an act was making is under a name like
+//! `.tmp-0123456789abcdef` until it is whole, and can be thrown away: `deckhand_files::tree::is_unfinished`. What a save was about to
+//! put back, or to throw away, is in `deckhand_files::save::left_beside`, and is never thrown away unseen.
+//!
+//! **What none of them can see:**
+//! - That somebody changed a file and then gave it back its size and its time, to the nanosecond.
+//! - That a program still has a file open which is removed, or saved over. What it writes there from then on is lost.
+//! - That one empty folder is there in the place of another, when it is removed.
+//! - That somebody looks for the names that only an act knows, and changes what is there right then.
+//! - On a disk that can't rename without replacing (some network disks): a file that somebody puts where one is about to go, in the
+//!   very moment before it does. It is lost. If the core is killed in that moment, an empty file has the name.
 //!
 //! **Places are real ones** in all acts that change something but `save`: [`Found::real`]. A folder on the way that has become a
 //! link is refused.

@@ -51,6 +51,10 @@ impl Desk {
         let clients = Links::new().unwrap();
         Self { link: Link::new(look, &clients, Some("/x/deckhand-core-serve".into())), clients, now: now(), finds, looked, waits: Duration::from_secs(20), heard: vec![] }
     }
+    /// In real time.
+    fn first(&self, most: Duration, is_told_to_end: bool) -> First {
+        self.link.first(most, || is_told_to_end, |most, want| self.clients.wait(most, want)).unwrap()
+    }
     /// Somebody can be found from now on.
     fn holder(&self) -> Played {
         let (here, there) = sock::pair().unwrap();
@@ -403,6 +407,136 @@ fn whoever_takes_nothing_any_more_is_heard_out_and_gone() {
     }
 }
 
+// ---- by when a core serves
+
+/// What becomes of a look for a holder.
+#[derive(Clone, Copy, Debug)]
+enum Holds {
+    SaysNothing,
+    ReadsNothing,
+    WelcomesAndListsNothing,
+    /// The welcome and the list, so many tenths of a second after the hello.
+    Welcomes(u64),
+    HangsUp(u64),
+    NeverListens,
+    /// It was started, and is gone again.
+    Ends,
+    TakesALinkAndEnds,
+    IsntThere,
+}
+use Holds::*;
+const ALL: [Holds; 14] =
+    [SaysNothing, ReadsNothing, WelcomesAndListsNothing, Welcomes(0), Welcomes(30), Welcomes(60), Welcomes(80), HangsUp(1), HangsUp(50), HangsUp(79), NeverListens, Ends, TakesALinkAndEnds, IsntThere];
+/// How long a look takes, in tenths of a second.
+const LOOKS: [u64; 6] = [0, 1, 29, 50, 79, 80];
+const NEVER: u64 = 1 << 20;
+fn tenths(count: u64) -> Duration {
+    Duration::from_millis(100 * count)
+}
+thread_local! {
+    static CLOCK: std::cell::Cell<Moment> = const { std::cell::Cell::new(Moment(0)) };
+}
+/// What happens next in the made-up world of [`begins`].
+enum Next {
+    LookEnds(Holds),
+    Says(Holds, Played),
+}
+
+/// A core begins, and its clock goes only while it sleeps, to whatever comes next. `order`: how long each look takes, and what comes
+/// of it. `woken`: each sleep is ended after so long, for nothing. How it began, after how long, and with how many looks. `None`: it
+/// looks more often than that.
+fn begins(order: &[(u64, Holds)], woken: Option<Duration>) -> Option<(First, Duration, usize)> {
+    let begin = Moment(1 << 40);
+    CLOCK.set(begin);
+    let desk = Desk::new();
+    let (answers, waits) = mpsc::channel();
+    let waits = Mutex::new(waits);
+    desk.link.0.borrow_mut().clock = || CLOCK.get();
+    desk.link.0.borrow_mut().looks = Arc::new(move |_, _| waits.lock().unwrap().recv().unwrap_or_else(|_| Err(Not::IsAway("the test is over".into()))));
+
+    let (mut looks, mut next, mut there) = (0, None, None);
+    let first = desk.link.first(
+        FIRST,
+        || false,
+        |most, want| {
+            let now = CLOCK.get();
+            if want.is_none() && !matches!(next, Some((_, Next::LookEnds(_)))) {
+                looks += 1;
+                // (one that nobody has thought of never ends)
+                let (takes, holds) = order.get(looks - 1).copied().unwrap_or((NEVER, NeverListens));
+                next = Some((now.after(tenths(if let NeverListens = holds { NEVER } else { takes })), Next::LookEnds(holds)));
+            }
+            let until = now.after(most.into_iter().chain(woken).min().expect("it never sleeps for good"));
+            let what = next.take_if(|(at, _)| *at <= until);
+            CLOCK.set(what.as_ref().map_or(until, |(at, _)| *at));
+            match what {
+                Some((at, Next::LookEnds(holds))) => {
+                    let found = match holds {
+                        Ends => Err(Not::IsAway("it is gone again".into())),
+                        IsntThere => Err(Not::IsNone("there is no such program".into())),
+                        _ => {
+                            let (here, socket) = sock::pair().unwrap();
+                            let (mut here, socket) = (File::from(here), socket.into());
+                            while let (ReadsNothing, Ok(_)) = (holds, here.write(&[0; 512])) {}
+                            let later = match holds {
+                                Welcomes(later) | HangsUp(later) => later,
+                                WelcomesAndListsNothing | TakesALinkAndEnds => 0,
+                                _ => NEVER,
+                            };
+                            next = Some((at.after(tenths(later)), Next::Says(holds, Played { socket, bytes: vec![], heard: vec![], is_closed: false })));
+                            Ok(Some(There { link: here.into(), who: NOBODY, child: None }))
+                        }
+                    };
+                    answers.send(found).unwrap();
+                    desk.clients.wait(Some(Duration::from_secs(20)), None)?; // (whoever looks is a thread, and wakes the loop at its end)
+                }
+                Some((_, Next::Says(holds, mut holder))) => {
+                    match holds {
+                        Welcomes(_) => holder.lets_in(b"0000000000000007 3"),
+                        WelcomesAndListsNothing => holder.says(&ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }),
+                        _ => {}
+                    }
+                    there = matches!(holds, Welcomes(_) | WelcomesAndListsNothing).then_some(holder);
+                }
+                None => {}
+            }
+            Ok(want.and_then(|want| poll::wait(&[want], Some(Duration::ZERO)).unwrap().pop()))
+        },
+    );
+    drop(there);
+    (looks <= order.len()).then(|| (first.unwrap(), CLOCK.get().since(begin), looks))
+}
+
+/// Nine kinds of holders, in every order in which a core meets them, each found at once or late: it serves after eight seconds at
+/// the latest, and not a moment later. Whatever it could know by then, it knows.
+#[test]
+fn no_core_serves_later_than_it_may() {
+    let (mut count, mut seen) = (0, vec![]);
+    for woken in [None, Some(tenths(7))] {
+        let mut orders = vec![vec![]];
+        while let Some(order) = orders.pop() {
+            let Some((first, took, looks)) = begins(&order, woken) else {
+                orders.extend(LOOKS.iter().flat_map(|takes| ALL.map(|holds| [&order[..], &[(*takes, holds)]].concat())));
+                continue;
+            };
+            // (whoever hangs up for the first time is looked for again at once)
+            let before: u64 = order[..looks - 1].iter().map(|(takes, holds)| takes + if let HangsUp(later) = holds { *later } else { 0 }).sum();
+            let (takes, holds) = order[looks - 1];
+            let wanted = match holds {
+                Welcomes(later) if before + takes < 80 && before + takes + later <= 80 => Marked::Last(mark(3)),
+                IsntThere if before + takes <= 80 => Marked::Nothing,
+                _ => Marked::Unknown,
+            };
+            assert!(took <= FIRST && first == First::Goes(wanted), "{first:?} after {took:?} with {order:?}, woken {woken:?}");
+            count += 1;
+            seen.push((looks, first, took == FIRST));
+        }
+    }
+    let has = |looks, marked, is_late| seen.contains(&(looks, First::Goes(marked), is_late));
+    assert!(count > 1000 && seen.iter().all(|it| it.0 <= 2), "{count} orders");
+    assert!([1, 2].into_iter().all(|looks| has(looks, Marked::Last(mark(3)), false) && has(looks, Marked::Unknown, true) && has(looks, Marked::Nothing, false)));
+}
+
 /// The system doesn't answer whoever looks: a folder on a dead network, say. The core begins without a holder, nobody else is
 /// sent, and the log names it once. Whoever is found in the end is the holder all the same.
 #[test]
@@ -418,7 +552,7 @@ fn a_look_that_hangs_hinders_nobody() {
     let mut desk = Desk { waits: Duration::ZERO, ..Desk::new() };
     desk.link.0.borrow_mut().looks = hangs;
     let begin = Instant::now();
-    assert_eq!(desk.link.first(&desk.clients, Duration::from_millis(200), || false).unwrap(), First::Goes(Marked::Unknown));
+    assert_eq!(desk.first(Duration::from_millis(200), false), First::Goes(Marked::Unknown));
     assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
     desk.now = now();
     assert!(desk.next_due().unwrap() <= LOOK_MOST);
@@ -467,11 +601,11 @@ fn the_pauses_grow_until_a_link_lasts() {
 #[test]
 fn nobody_who_answers_isnt_nobody() {
     let mut desk = Desk::new();
-    assert_eq!(desk.link.first(&desk.clients, FIRST, || false).unwrap(), First::Goes(Marked::Nothing));
+    assert_eq!(desk.first(FIRST, false), First::Goes(Marked::Nothing));
     assert!(desk.notes().contains("nobody is there now") && desk.next_due().unwrap() > Duration::from_millis(500));
     let hangs = Desk::new();
     hangs.finds.lock().unwrap().push_back(Err(Not::IsAway("it hangs".into())));
-    assert_eq!(hangs.link.first(&hangs.clients, FIRST, || false).unwrap(), First::Goes(Marked::Unknown));
+    assert_eq!(hangs.first(FIRST, false), First::Goes(Marked::Unknown));
     desk.later(PAUSE_MOST);
     // this one takes the link, and says nothing
     let mut hangs = desk.holder();
@@ -499,7 +633,7 @@ fn a_core_that_isnt_the_one_who_is_awaited_goes() {
     let desk = Desk::new();
     let mut holder = desk.holder();
     holder.says(&ToCore::Refused { key: None, code: Code::Reserved, wire: 1, text: "the holder waits for the Deckhand that is updating" });
-    assert_eq!(desk.link.first(&desk.clients, FIRST, || false).unwrap(), First::Reserved);
+    assert_eq!(desk.first(FIRST, false), First::Reserved);
     assert!(desk.link.is_reserved() && desk.link.has_left());
 }
 
@@ -509,12 +643,12 @@ fn what_the_holder_was_told_of_the_store_is_known_before_the_core_begins() {
         let desk = Desk::new();
         let mut holder = desk.holder();
         holder.lets_in(said);
-        assert_eq!(desk.link.first(&desk.clients, FIRST, || false).unwrap(), First::Goes(wanted));
+        assert_eq!(desk.first(FIRST, false), First::Goes(wanted));
     }
     let desk = Desk::new();
     let _hangs = desk.holder();
     desk.clients.waker().wake();
-    assert_eq!(desk.link.first(&desk.clients, FIRST, || true).unwrap(), First::ToldToEnd);
+    assert_eq!(desk.first(FIRST, true), First::ToldToEnd);
 }
 
 /// Whatever there is of a link when the core leaves: the holder hears of it, after all that was said before, and whether programs go

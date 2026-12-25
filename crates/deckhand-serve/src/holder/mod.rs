@@ -76,6 +76,8 @@ pub enum First {
 pub struct Link(Rc<RefCell<All>>);
 
 struct All {
+    /// How late it is ([`now`]).
+    clock: fn() -> Moment,
     looks: Looks,
     /// Ends the loop's sleep.
     waker: Waker,
@@ -158,6 +160,7 @@ impl Link {
     /// Nobody is looked for before the first [`Self::wait`]. `program`: the core, as the holder can start it again.
     pub fn new(looks: Looks, clients: &Links, program: Option<String>) -> Self {
         Self(Rc::new(RefCell::new(All {
+            clock: now,
             looks,
             waker: clients.waker(),
             clients: clients.clone(),
@@ -180,11 +183,12 @@ impl Link {
     }
 
     /// Before the core begins: waits until there is a link, or until it is clear that there is none for now, but no longer than
-    /// `most` ([`FIRST`]).
-    pub fn first(&self, clients: &Links, most: Duration, is_told_to_end: impl Fn() -> bool) -> io::Result<First> {
+    /// `most` ([`FIRST`]). `sleeps`: as in [`Self::wait`].
+    pub fn first(&self, most: Duration, is_told_to_end: impl Fn() -> bool, mut sleeps: impl FnMut(Option<Duration>, Option<Want<'_, ()>>) -> io::Result<Option<Ready<()>>>) -> io::Result<First> {
+        let now = self.0.borrow().clock;
         let late = now().after(most);
         loop {
-            self.wait(Some(late.since(now())), |most, want| clients.wait(most, want))?;
+            self.wait(Some(late.since(now())), &mut sleeps)?;
             self.hear(true);
             let all = self.0.borrow();
             match &all.state {
@@ -212,7 +216,7 @@ impl Link {
     /// Sends what waits, then `sleeps` until something happens, here or there, but no longer than this. After that [`Self::hear`].
     pub fn wait(&self, most: Option<Duration>, sleeps: impl FnOnce(Option<Duration>, Option<Want<'_, ()>>) -> io::Result<Option<Ready<()>>>) -> io::Result<()> {
         let mut all = self.0.borrow_mut();
-        let now = now();
+        let now = (all.clock)();
         all.go_on(now);
         let most = all.next_due(now).map(|at| at.since(now)).into_iter().chain(most).min();
         let want = match &all.state {
@@ -220,7 +224,7 @@ impl Link {
             _ => None,
         };
         let ready = sleeps(most, want)?;
-        (all.looked, all.is_ready) = (self::now(), ready.is_some_and(|it| it.read));
+        (all.looked, all.is_ready) = ((all.clock)(), ready.is_some_and(|it| it.read));
         Ok(())
     }
     /// Takes in what has come: one round's share, or, with `all`, everything that was there when the round began. [`Self::next`]
@@ -304,7 +308,7 @@ impl All {
     fn add(&mut self, frame: &[u8]) {
         let Some(link) = self.state.link() else { return };
         if !link.outgoing.add(frame) {
-            self.ends("it doesn't read what it is told", Some(PAUSE_MOST), now());
+            self.ends("it doesn't read what it is told", Some(PAUSE_MOST), (self.clock)());
         }
     }
     fn put(&mut self, words: &ToHolder<'_>) {

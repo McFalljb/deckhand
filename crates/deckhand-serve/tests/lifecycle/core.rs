@@ -829,12 +829,15 @@ fn orders(rig: &Rig, seed: u64) {
 
 /// Each holder is played, and does as much as it is named after. Whatever that is: the core serves soon, without one if need be,
 /// and whoever launches it has a core.
+///
+/// This shows that the parts are connected. That no core is ever late, whatever comes in which order, is shown with a clock that is
+/// made up: `holder::tests::no_core_serves_later_than_it_may`.
 fn whatever_the_holder_does_a_core_serves_in_time() {
     const ALL: [&str; 9] = ["says nothing", "reads nothing", "welcomes and lists nothing", "welcomes after 6 s", "hangs up after 5 s", "never listens", "ends", "takes a link and ends", "isn't there"];
     // (a version that lacks a program isn't launched at all: `a_version_that_was_changed_is_not_started`)
     let mut late: Vec<_> = ALL.into_iter().flat_map(|how| [(how, false), (how, true)]).filter(|it| *it != ("isn't there", true)).collect();
-    // A busy machine only ever adds to the time, and a core that waits for too long does so each time
-    for _ in 0..3 {
+    // (a busy machine only ever adds to the time)
+    for n in 1..=3 {
         // (macOS looks at every new program before it runs, one after the other)
         let at_once = if cfg!(target_os = "macos") { 4 } else { ALL.len() * 2 };
         let is_late = |some: &[(&'static str, bool)]| {
@@ -844,6 +847,7 @@ fn whatever_the_holder_does_a_core_serves_in_time() {
             })
         };
         late = late.chunks(at_once).flat_map(is_late).collect();
+        late.iter().for_each(|(how, launches)| println!("LATE in try {n} of 3: {how}{}", if *launches { ", launched" } else { "" }));
     }
     assert!(late.is_empty(), "late each time, launched or not: {late:?}");
 }

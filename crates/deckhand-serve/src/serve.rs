@@ -63,7 +63,7 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
         let found = store.load()?;
         let program = std::env::current_exe().ok().and_then(|program| program.into_os_string().into_string().ok());
         let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), files), links, program);
-        let marked = match holder.first(links, holder::FIRST, was_told_to_end).map_err(|e| format!("nothing can be waited for: {e}"))? {
+        let marked = match holder.first(holder::FIRST, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
             First::Goes(marked) => marked,
             First::Reserved => return Err(Instead::Leaves(holder)),
             First::ToldToEnd => {

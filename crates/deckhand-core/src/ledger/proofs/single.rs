@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use deckhand_files::acts::Sync;
 
 use super::*;
-use crate::ledger::Stands;
+use crate::{engine::Cx, ledger::Stands};
 
 /// Every kind of part, there and back and there again. Whoever undoes an undo has the change again.
 #[test]
@@ -1129,6 +1129,31 @@ fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {
     assert_eq!(changes(&desk).last().unwrap().1.undoes, Some(id));
 }
 
+/// The command that undoes a choice waits, and somebody chooses anew meanwhile. That one stays, and whoever undoes hears which it is: also if
+/// it was one of many.
+#[test]
+fn an_undo_that_waits_writes_over_no_newer_choice() {
+    for is_one in [true, false] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        let choose = |cx: &mut Cx<'_>, value: &str, back: &str| {
+            cx.model.probe.set("x", value);
+            chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script(back))
+        };
+        desk.does(|cx| _ = choose(cx, "1", "wait; choose x -"));
+        let first = last(&desk);
+        desk.asks(&mut user, LedgerUndo { what: if is_one { one(first) } else { since(Wall::at(0)) } });
+        assert_eq!(desk.model().probe.row("x"), Some("1"));
+        desk.does(|cx| _ = choose(cx, "2", "choose x 1"));
+        let newer = last(&desk);
+        desk.runs(&mut user, "end choose");
+        rests(&mut desk);
+        assert_eq!(desk.model().probe.row("x"), Some("2"));
+        assert_eq!(changes(&desk).into_iter().map(|(id, row)| (id, row.stands)).collect::<Vec<_>>(), [(first, Stands::Done), (newer, Stands::Done)]);
+        let told = desk.hears(&mut user).into_iter().find_map(|message| Some(format!("{message:?}")).filter(|it| it.contains(&format!("Undo {newer} first"))));
+        assert!(told.is_some(), "one: {is_one}");
+    }
+}
 /// Nothing of what was there stays in the ledger, not from the changes before it either. The row says that it can't be undone.
 #[test]
 fn what_is_purged_is_kept_nowhere() {
@@ -1515,8 +1540,9 @@ fn what_is_cancelled_has_no_answer() {
         if matches!(command, Command::LedgerCheck(_)) {
             puts(&desk, "/w/a", "something else");
         }
-        // (what a look saw by then is noted all the same)
-        let state = |desk: &Desk| (changes(desk).into_iter().filter(|(_, row)| !row.is_theirs()).collect::<Vec<_>>(), desk.there.0.borrow().files.tree("/w"));
+        // (what a look saw by then is noted all the same, and lies over ours)
+        let ours = |desk: &Desk| changes(desk).into_iter().filter(|(_, row)| !row.is_theirs()).map(|(id, row)| (id, Row { over: BTreeMap::new(), ..row })).collect::<Vec<_>>();
+        let state = |desk: &Desk| (ours(desk), desk.there.0.borrow().files.tree("/w"));
         let before = state(&desk);
         let context = format!("{command:?}");
         let request = desk.asks(&mut user, command);
@@ -1675,10 +1701,11 @@ fn what_cant_be_read_is_said_and_left() {
     assert!(listed.unreadable.is_some() && listed.changes.len() == 1);
     assert!(folders.is_subset(&kept(&desk)) && desk.there.0.borrow().store.contains_key(&key));
 }
-/// It can be undone only where exactly what it wrote is there. So nothing is lost, whatever the one says that can't be read.
+/// That something lies over a change stands in its own row. So it can't be undone, whatever the one says that can't be read, and nothing is
+/// lost by it.
 #[test]
 fn over_what_an_unreadable_successor_wrote_nothing_is_undone() {
-    for (there, then) in [("B", "B"), ("A", "a")] {
+    for there in ["B", "A"] {
         let mut desk = Desk::new();
         let mut user = desk.window();
         puts(&desk, "/w/a", "a");
@@ -1691,8 +1718,7 @@ fn over_what_an_unreadable_successor_wrote_nothing_is_undone() {
         let mut user = desk.window();
         puts(&desk, "/w/a", there);
         assert!(list(&mut desk, &mut user).unreadable.is_some());
-        assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap().undone.is_empty(), there == then);
-        assert_eq!(text(&desk, "/w/a"), then);
+        assert_eq!((undoes(&mut desk, &mut user, one(first)), &*text(&desk, "/w/a")), (Err(ErrorCode::Stale), there));
     }
 }
 
@@ -1748,6 +1774,34 @@ fn the_last_change_of_a_thing_outlives_many_others() {
     for (id, path, is) in [(removed, "/w/a", "a"), (theirs, "/w/b", "B")] {
         assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, &*text(&desk, path)), (vec![id], is));
     }
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+/// A change that is forgotten changes nothing for the others: what it lay over stays under it, and what lay under one that was undone is
+/// still what is there.
+#[test]
+fn what_is_forgotten_changes_nothing_of_the_others() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let mut made = |desk: &mut Desk, script: &str| {
+        runs(desk, &mut user, script).unwrap();
+        last(desk)
+    };
+    let (first, over, again) = (made(&mut desk, "change /w/a:->1 & /w/b:->1"), made(&mut desk, "change /w/a:1>2"), made(&mut desk, "change /w/a:2>3"));
+    let (other, undone) = (made(&mut desk, "change /w/c:->1"), made(&mut desk, "change /w/c:1>2"));
+    assert_eq!(undoes(&mut desk, &mut user, one(undone)).unwrap().undone, [undone]);
+    desk.does(|cx| (0..crate::limits::CHANGES_KEPT_MAX + 2).for_each(|n| probe::does(cx, &format!("choose x {n}"))));
+    rests(&mut desk);
+    let left: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).filter(|id| [first, over, again, other, undone].contains(id)).collect();
+    assert_eq!(left, [first, again, other]);
+
+    assert_eq!(undoes(&mut desk, &mut user, one(again)).unwrap().undone, [again]);
+    // (it says 2, as the forgotten one left it)
+    let checked = checks(&mut desk, &mut user, None);
+    assert!(checked.changed_outside.is_empty(), "{checked:?}");
+    assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap_err(), ErrorCode::Stale);
+    assert_eq!(undoes(&mut desk, &mut user, one(other)).unwrap().undone, [other]);
+    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b"), text(&desk, "/w/c")], ["2", "1", "-"]);
     rests(&mut desk);
     is_at_rest(&desk);
 }

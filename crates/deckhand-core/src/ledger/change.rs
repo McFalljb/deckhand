@@ -165,7 +165,7 @@ impl Row {
     /// Of whoever asks now.
     pub(super) fn new(cx: &Cx<'_>, kind: LedgerKind, action: &str) -> Self {
         let action = Line::cleaned(action);
-        Self { kind, action, summary: None, why: None, by: Some(cx.caller.clone()), at: cx.now().wall, stands: Stands::Done, parts: vec![], kept: None, undoes: None, covered: vec![] }
+        Self { kind, action, summary: None, why: None, by: Some(cx.caller.clone()), at: cx.now().wall, stands: Stands::Done, parts: vec![], kept: None, undoes: None, over: BTreeMap::new() }
     }
 }
 pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<ChangeId>), Refusal> {
@@ -213,9 +213,7 @@ pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back:
     let undoes = undo::undone_by_this(cx).filter(is_same);
     let row = Row { parts, undoes, ..Row::new(cx, kind, action.as_str()) };
     cx.model.ledger.changes.insert(change, row);
-    if let Some(of) = undoes {
-        undo::is_undone(cx, of, Some(change));
-    }
+    undo::takes_effect(cx, change);
     drop_oldest(cx);
     cx.tell(News::Changed(change));
     change
@@ -331,6 +329,7 @@ fn is_theirs(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, piece: Piece, is_kept:
     }
     let row = Row { by: None, summary: None, why: None, undoes: None, parts: vec![piece], kept: is_kept.then_some(draft.name), ..Row::new(cx, draft.row.kind, "changed") };
     cx.model.ledger.changes.insert(id, row);
+    undo::takes_effect(cx, id);
     drop_oldest(cx);
     id
 }
@@ -339,6 +338,7 @@ pub(super) fn retire(cx: &mut Cx<'_>, id: ChangeId) {
     if cx.model.ledger.changes.get(&id).is_some_and(|row| row.is_theirs() && row.stands == Stands::Done) {
         forget_kept(cx, id);
         cx.model.ledger.changes.remove(&id);
+        undo::lifts(cx, id);
     }
 }
 /// It is stored with all its places, and then workers do it, one part after the other.
@@ -389,6 +389,7 @@ fn came_to(cx: &mut Cx<'_>, id: ChangeId, part: u32, now: Option<Came>) {
 fn is_over(cx: &mut Cx<'_>, id: ChangeId) {
     // (else the next core could take back, after a power cut, what somebody was told is done)
     cx.lasts();
+    undo::takes_effect(cx, id);
     cx.tell(News::Changed(id));
     drop_oldest(cx);
     cx.end_of(&id, &Ok(id));
@@ -450,12 +451,8 @@ fn is_done(cx: &mut Cx<'_>, id: ChangeId) {
             *at = put.at;
         }
     }
-    let undoes = row.undoes;
     if !is_kept {
         purge::of(cx.model, id).into_iter().for_each(|id| forget_kept(cx, id));
-    }
-    if let Some(of) = undoes {
-        undo::is_undone(cx, of, Some(id));
     }
     is_over(cx, id);
 }
@@ -467,7 +464,7 @@ pub(super) fn forget_kept(cx: &mut Cx<'_>, id: ChangeId) {
         wakes(cx, Due::Clear, Duration::ZERO);
     }
 }
-/// First those go that say nothing any more of how anything is now: they were undone, or later ones cover all of them. **The last change of
+/// First those go that say nothing any more of how anything is now: they were undone, or later ones lie over all of them. **The last change of
 /// a thing has room of its own,** so a thousand others don't push it out. What a change under way needs, or an undo of many, isn't counted
 /// and doesn't go.
 fn drop_oldest(cx: &mut Cx<'_>) {
@@ -478,20 +475,11 @@ fn drop_oldest(cx: &mut Cx<'_>) {
     let mut needed: BTreeSet<_> = undo::all_to_be_undone(cx).into_iter().chain(undo::undone_by_this(cx)).collect();
     needed.extend(ledger.changes.iter().filter(|(_, row)| row.is_under_way()).flat_map(|(id, row)| [*id].into_iter().chain(row.undoes)));
     needed.extend(ledger.begun.iter().filter_map(|(_, begun)| begun.draft()).flat_map(|draft| draft.takes_from.iter().chain(&draft.instead_of)));
-    let before = undo::in_effect(cx.model);
-    let is_last = |id: ChangeId| before.range((id, 0)..=(id, u32::MAX)).next().is_some();
-    let (last, over): (Vec<_>, Vec<_>) = ledger.changes.iter().map(|(id, _)| *id).filter(|id| !needed.contains(id)).partition(|id| is_last(*id));
-    let too_many = |all: Vec<ChangeId>, most: usize| all[..all.len().saturating_sub(most)].to_vec();
-    let gone = [too_many(over, CHANGES_KEPT_MAX), too_many(last, LAST_CHANGES_MAX)].concat();
-    for id in &gone {
-        forget_kept(cx, *id);
-        cx.model.ledger.changes.remove(id);
-    }
-    if !gone.is_empty() {
-        // (what those had covered doesn't show again: how it is there now nobody says any more)
-        for (id, part) in undo::in_effect(cx.model).difference(&before) {
-            cx.model.ledger.changes.change(id).expect("it is in effect").covered.push(*part);
-        }
+    let (last, over): (Vec<_>, Vec<_>) = ledger.changes.iter().filter(|(id, _)| !needed.contains(id)).partition(|(_, row)| row.in_effect().next().is_some());
+    let too_many = |all: Vec<(&ChangeId, &Row)>, most: usize| all[..all.len().saturating_sub(most)].iter().map(|(id, _)| **id).collect::<Vec<_>>();
+    for id in [too_many(over, CHANGES_KEPT_MAX), too_many(last, LAST_CHANGES_MAX)].concat() {
+        forget_kept(cx, id);
+        cx.model.ledger.changes.remove(&id);
     }
 }
 
@@ -673,6 +661,10 @@ pub(super) fn check(model: &Model) {
         assert!(!row.parts.is_empty(), "{id} changed nothing");
         assert!(row.kept.is_none() || kept.insert(row.kept.clone()) && ledger.unneeded.get(row.kept.as_ref().expect("just looked")).is_none(), "{id} shares its folder, or that goes");
         assert!(!row.is_under_way() || row.kept.is_some(), "{id} couldn't go back");
+        for (n, over) in &row.over {
+            let is_over = |over: &Row| over.stands == Stands::Done && over.parts.iter().any(|part| part.covers(&row.parts[*n as usize]));
+            assert!(row.stands == Stands::Done && ledger.changes.get(over).is_none_or(is_over), "{over} doesn't lie over {id}");
+        }
         assert!(!row.is_theirs() || row.parts.len() == 1 && !row.is_under_way(), "{id} is by nobody, and no single thing that somebody saw");
         let Stands::UnderWay { came, left, .. } = &row.stands else { continue };
         assert!(came.values().filter(|came| **came == Came::Begun).count() <= 1, "{id} doesn't know of two parts how far they are");
@@ -683,6 +675,11 @@ pub(super) fn check(model: &Model) {
     for (id, begun) in ledger.begun.iter() {
         let is_by = |by: &ChangeId| ledger.begun.get(by).and_then(Begun::draft).is_some_and(|draft| draft.settles == Some(*id));
         assert!(!matches!(begun, Begun::Settled(by) if !is_by(by)), "{id} waits for a record that nobody makes");
+    }
+    #[cfg(test)]
+    if ledger.changes.len() < 100 && !ledger.changes.has_unread() {
+        // (that other way takes long for many, and needs all that ever were)
+        assert_eq!(undo::in_effect(model), super::proofs::effect::in_effect(model), "what lies over what isn't what follows from the changes");
     }
     let settled = |id: ChangeId| ledger.begun.get(&id)?.draft()?.settles;
     let own: Vec<_> = open(model).collect();

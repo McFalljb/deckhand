@@ -22,6 +22,8 @@
 //! that is known. It lies over ours in that one place, so it is undone first, by its own number, and nothing of theirs is lost by it. The
 //! same thing seen again is the same row, something new takes its place, and if ours is there again the row is gone.
 //!
+//! **Each part says which later change lies over it** (`Row::over`). So an undo knows what has to go first, and a look knows what should be there.
+//!
 //! What is kept is in `<data>/v2/ledger/<change>-<number>/`, and goes with the change's row. Nothing there is ever the only copy of
 //! something that a user may still look for elsewhere: what was taken away can be undone as long as the row says so.
 
@@ -113,9 +115,10 @@ struct Row {
     /// The change that this one undid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undoes: Option<ChangeId>,
-    /// Parts that a later change covers which is forgotten by now.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    covered: Vec<u32>,
+    /// Which later change lies over which part, so that what is there now is what that one left. It is written once that one is done, and
+    /// taken away once it is undone, or turns out to be no more. If it is forgotten, it still lies there: nobody says any more what it left.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    over: BTreeMap<u32, ChangeId>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -288,6 +291,10 @@ impl Row {
         };
         let parts = (0..).zip(&self.parts).filter(move |(n, _)| is_open(*n)).flat_map(|(_, part)| part.places());
         parts.chain(self.came().filter_map(|(_, came)| came.at()))
+    }
+    /// Its parts that no later change lies over, if it is done.
+    fn in_effect(&self) -> impl Iterator<Item = u32> {
+        (0..self.parts.len() as u32).filter(|n| self.stands == Stands::Done && !self.over.contains_key(n))
     }
     /// Somebody past Deckhand did it.
     fn is_theirs(&self) -> bool {

@@ -35,9 +35,9 @@ impl Handle for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
         let changes = &cx.model.ledger.changes;
         let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind);
-        let (see, in_effect) = (cx.see(), undo::in_effect(cx.model));
+        let see = cx.see();
         let line = |(id, row): (&ChangeId, &Row)| {
-            let why_not: Option<Refusal> = undo::why_not(cx.model, *id, &in_effect);
+            let why_not: Option<Refusal> = undo::why_not(cx.model, *id);
             let is_over = !row.is_under_way() || !is_at_work(cx.model, *id);
             (Reverse(*id), listed(&see, *id, row, why_not.is_none() && is_over))
         };

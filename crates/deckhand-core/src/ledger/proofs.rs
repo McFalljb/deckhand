@@ -5,7 +5,9 @@
 //! - [`meddles`]: somebody else at the places of a change that broke off, in every moment until it is back.
 //! - [`trace`]: an undo of several that is killed again and again.
 //! - [`single`]: what those don't show.
+//! - [`effect`]: what is in effect, worked out in another way, for each of them.
 
+pub(super) mod effect;
 mod meddles;
 mod single;
 mod trace;

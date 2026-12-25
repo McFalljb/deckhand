@@ -1,9 +1,6 @@
 //! What is still in effect, and how it goes back.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    os::unix::ffi::OsStrExt,
-};
+use std::collections::BTreeSet;
 
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -35,81 +32,52 @@ use crate::{
 /// Which part of which change.
 pub(super) type Part = (ChangeId, u32);
 
-/// Those that nothing later covers, by what they are about.
-#[derive(Default)]
-struct Top<'a> {
-    places: BTreeMap<&'a Place, BTreeSet<Part>>,
-    choices: BTreeMap<&'a str, BTreeSet<Part>>,
-}
-impl<'a> Top<'a> {
-    fn add(&mut self, id: Part, part: &'a Piece) {
-        part.places().for_each(|at| _ = self.places.entry(at).or_default().insert(id));
-        if let Piece::Choice { what, .. } = part {
-            self.choices.entry(what.as_str()).or_default().insert(id);
-        }
-    }
-    fn take(&mut self, id: Part, part: &'a Piece) {
-        part.places().for_each(|at| _ = self.places.get_mut(at).map(|its| its.remove(&id)));
-        if let Piece::Choice { what, .. } = part {
-            self.choices.get_mut(what.as_str()).map(|its| its.remove(&id));
-        }
-    }
-    /// All that can be about the same.
-    fn near(&self, part: &Piece) -> BTreeSet<Part> {
-        let mut near = BTreeSet::new();
-        for at in part.places() {
-            let begins = |other: &Place| other.path().as_os_str().as_bytes().starts_with(at.path().as_os_str().as_bytes());
-            let above = std::iter::successors(at.folder(), Place::folder).filter_map(|at| self.places.get(&at));
-            let within = self.places.range::<Place, _>(at..).take_while(|(other, _)| begins(other)).map(|(_, its)| its);
-            near.extend(above.chain(within).flatten());
-        }
-        if let Piece::Choice { what, .. } = part {
-            near.extend(self.choices.get(what.as_str()).into_iter().flatten());
-        }
-        near
-    }
-}
-/// The parts that nothing later covers, so that what they left is what should be there now. An undo takes away what it undid, and whatever
-/// that had covered shows again.
+/// The parts that no later change lies over, so that what they left is what should be there now.
 pub(super) fn in_effect(model: &Model) -> BTreeSet<Part> {
-    let changes = &model.ledger.changes;
-    let its = |(id, n): Part| &changes.get(&id).expect("it is one of them").parts[n as usize];
-    let (mut top, mut covered) = (Top::default(), BTreeMap::<ChangeId, BTreeSet<Part>>::new());
-    for (id, row) in changes.iter().filter(|(_, row)| !row.is_under_way()) {
-        let mut under = BTreeSet::new();
-        for part in &row.parts {
-            under.extend(top.near(part).into_iter().filter(|other| part.covers(its(*other))));
-        }
-        under.iter().for_each(|other| top.take(*other, its(*other)));
-        for other in row.undoes.and_then(|of| covered.remove(&of)).unwrap_or_default() {
-            top.add(other, its(other));
-        }
-        covered.insert(*id, under);
-        (0..).zip(&row.parts).filter(|(n, _)| !row.covered.contains(n)).for_each(|(n, part)| top.add((*id, n), part));
-    }
-    let all = top.places.into_values().chain(top.choices.into_values()).flatten();
-    all.filter(|(id, _)| matches!(changes.get(id), Some(Row { stands: Stands::Done, .. }))).collect()
+    model.ledger.changes.iter().flat_map(|(id, row)| row.in_effect().map(|n| (*id, n))).collect()
 }
-/// The newest change that lies over one of its parts. **One that this core can't read isn't among them, and that is all right:** an undo only
-/// ever goes where exactly what the change wrote is there, so it never writes over what a newer one did.
-fn covering(model: &Model, id: ChangeId, in_effect: &BTreeSet<Part>) -> Option<ChangeId> {
-    let changes = &model.ledger.changes;
-    let covered: Vec<_> = (0..).zip(&changes.get(&id)?.parts).filter(|(n, _)| !in_effect.contains(&(id, *n))).map(|(_, part)| part).collect();
-    let is_over = |(other, n): &&Part| *other > id && covered.iter().any(|part| changes.get(other).is_some_and(|row| row.parts[*n as usize].covers(part)));
-    in_effect.iter().rev().find(is_over).map(|(id, _)| *id)
+/// In the unit in which a change is done: it lies over all that was in effect at its places. If it is an undo, then the other one isn't in
+/// effect any more, and whatever that lay over shows again.
+pub(super) fn takes_effect(cx: &mut Cx<'_>, id: ChangeId) {
+    let changes = &cx.model.ledger.changes;
+    let row = changes.get(&id).expect("it is done");
+    let undoes = row.undoes;
+    let is_under = |(other, n): &Part| ![Some(id), undoes].contains(&Some(*other)) && row.parts.iter().any(|part| part.covers(&changes.get(other).expect("it is in effect").parts[*n as usize]));
+    let under: Vec<_> = in_effect(cx.model).into_iter().filter(is_under).collect();
+    for (other, n) in under {
+        cx.model.ledger.changes.change(&other).expect("it is in effect").over.insert(n, id);
+    }
+    if let Some(of) = undoes {
+        is_undone(cx, of, Some(id));
+    }
+}
+/// It lies over nothing any more.
+pub(super) fn lifts(cx: &mut Cx<'_>, id: ChangeId) {
+    let under: Vec<_> = cx.model.ledger.changes.iter().filter(|(_, row)| row.over.values().any(|over| *over == id)).map(|(id, _)| *id).collect();
+    for other in under {
+        cx.model.ledger.changes.change(&other).expect("just found").over.retain(|_, over| *over != id);
+    }
+}
+/// The change that has to be undone before this one can be: the one on top of what lies over it. `None` also if that is forgotten by now.
+fn covering(model: &Model, id: ChangeId) -> Option<ChangeId> {
+    let over = |id: &ChangeId| Some(model.ledger.changes.get(id)?.over.values().max().copied());
+    let mut top = over(&id)??;
+    while let Some(next) = over(&top)? {
+        top = next;
+    }
+    Some(top)
 }
 /// Why this change can't be undone. What is on the disk only a worker can tell.
-pub(super) fn why_not(model: &Model, id: ChangeId, in_effect: &BTreeSet<Part>) -> Option<Refusal> {
+pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
     let Some(row) = model.ledger.changes.get(&id) else { return Some(unknown(id)) };
-    let is_covered = || (0..row.parts.len() as u32).any(|n| !in_effect.contains(&(id, n)));
     let is_choice = matches!(row.parts[..], [Piece::Choice { .. }]);
     let is_known = row.kept.is_some() && !row.parts.iter().all(|part| matches!(part, Piece::Whole { was, is, .. } if was == is));
     let (code, why) = match &row.stands {
         Stands::UnderWay { .. } => return None,
         Stands::Undone { .. } => (ErrorCode::AlreadyDone, "It is undone already.".into()),
-        Stands::Done if is_covered() => {
-            let first = covering(model, id, in_effect).map_or(String::new(), |by| format!(" Undo {by} first."));
-            (ErrorCode::Stale, format!("The same was changed again since.{first}"))
+        Stands::Done if !row.over.is_empty() => {
+            let first = covering(model, id).map_or("How isn't known here any more.".into(), |by| format!("Undo {by} first."));
+            (ErrorCode::Stale, format!("The same was changed again since. {first}"))
         }
         Stands::Done if !is_known && !is_choice => (ErrorCode::Gone, "What was there before isn't kept.".into()),
         Stands::Done => return None,
@@ -144,7 +112,7 @@ pub fn undo(cx: &mut Cx<'_>, id: ChangeId) -> Result<On<ChangeId>, Refusal> {
     begins(cx, id).map(|(_, on)| on)
 }
 fn begins(cx: &mut Cx<'_>, id: ChangeId) -> Result<(ChangeId, On<ChangeId>), Refusal> {
-    if let Some(why) = why_not(cx.model, id, &in_effect(cx.model)) {
+    if let Some(why) = why_not(cx.model, id) {
         return Err(why);
     }
     let row = cx.model.ledger.changes.get(&id).expect("just looked").clone();
@@ -182,6 +150,7 @@ pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId, by: Option<ChangeId>) {
     if let Some(row) = cx.model.ledger.changes.change(&id) {
         row.stands = Stands::Undone { by };
         forget_kept(cx, id);
+        lifts(cx, id);
         cx.tell(News::Undone { change: id, by });
     }
 }
@@ -211,6 +180,10 @@ fn is_only_here(row: &Row) -> bool {
 }
 impl Handle for LedgerUndo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        // (somebody chose anew while the command waited that is to undo a choice. It would write over that)
+        if let Some(why) = undone_by_this(cx).and_then(|id| why_not(cx.model, id)).filter(|why| why.code() == ErrorCode::Stale) {
+            return Err(why);
+        }
         let wide = match &self.what {
             UndoWhat::Since(_) => true,
             UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change) {
@@ -292,10 +265,10 @@ impl Step for Unless {
 impl Undoes {
     /// The only one that is meant, unless something is over it. `looked`: at whether this one still is, and so are all that are newer.
     fn unless(self, cx: &mut Cx<'_>, looked: Option<ChangeId>) -> Outcome<UndoReply> {
-        let (id, in_effect) = (self.now, in_effect(cx.model));
-        let Some(why) = why_not(cx.model, id, &in_effect) else { return self.goes_on(cx) };
+        let id = self.now;
+        let Some(why) = why_not(cx.model, id) else { return self.goes_on(cx) };
         let is_theirs = |by: &ChangeId| cx.model.ledger.changes.get(by).is_some_and(Row::is_theirs);
-        let Some(theirs) = covering(cx.model, id, &in_effect).filter(|by| why.code() == ErrorCode::Stale && is_theirs(by)) else { return Err(why) };
+        let Some(theirs) = covering(cx.model, id).filter(|by| why.code() == ErrorCode::Stale && is_theirs(by)) else { return Err(why) };
         if looked.is_none_or(|looked| theirs < looked)
             && let Ok((_, on)) = note(cx, (theirs, 0))
         {
@@ -310,7 +283,7 @@ impl Undoes {
             let row = cx.model.ledger.changes.get(&id);
             let begun = match row {
                 Some(row) if row.is_under_way() => again(cx, id).map(|on| (None, on)),
-                Some(Row { stands: Stands::Done, parts, .. }) if matches!(parts[..], [Piece::Choice { .. }]) && why_not(cx.model, id, &in_effect(cx.model)).is_none() => {
+                Some(Row { stands: Stands::Done, parts, .. }) if matches!(parts[..], [Piece::Choice { .. }]) && why_not(cx.model, id).is_none() => {
                     let [Piece::Choice { back, .. }] = &parts[..] else { unreachable!("just looked") };
                     let back = (**back).clone();
                     return cx.wait(on::command(back), ByCommand(Self { by: None, ..self }));
@@ -401,7 +374,7 @@ fn conflict(cx: &Cx<'_>, id: ChangeId, theirs: ChangeId) -> Option<UndoReply> {
     // (nothing, if that was somebody else's, too: there is only one of those at a time)
     let before = changes.get(&id).and_then(|row| row.parts.iter().find(|its| part.covers(its))?.hashes().0);
     let at = part.places().next()?;
-    let then = if why_not(cx.model, theirs, &in_effect(cx.model)).is_none() { format!("Undo that first, it is {theirs}") } else { "Put it back, or record it as right".into() };
+    let then = if why_not(cx.model, theirs).is_none() { format!("Undo that first, it is {theirs}") } else { "Put it back, or record it as right".into() };
     let conflict = UndoConflict {
         target: Line::cleaned(&see.named(at)),
         why: Line::cleaned(&format!("Somebody has changed {} since, and not here. {then}.", at.name())),

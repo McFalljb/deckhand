@@ -178,10 +178,10 @@ fn counts(cx: &mut Cx<'_>) -> bool {
     let it = &cx.model.workspace;
     let (mut talks, mut is_all_sure) = (BTreeMap::<Place, (Talked, bool)>::new(), true);
     for (name, talk) in it.talks.iter() {
-        let is_sure = it.is_sure(name, talk.told);
+        let (folder, is_sure) = it.leads(name, talk.told);
         is_all_sure &= is_sure;
         // (one folder can be written in several ways)
-        talks.entry(it.leads(name)).and_modify(|known| *known = (known.0.and(*talk), known.1 || is_sure)).or_insert((*talk, is_sure));
+        talks.entry(folder).and_modify(|known| *known = (known.0.and(*talk), known.1 || is_sure)).or_insert((*talk, is_sure));
     }
     let known: BTreeSet<&Place> = it.projects.iter().map(|(_, it)| &it.folder).collect();
     // (one that a conversation remembers and nobody else is no project, nor is the one where chats run)

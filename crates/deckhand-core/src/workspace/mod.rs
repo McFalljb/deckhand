@@ -332,15 +332,10 @@ impl Workspace {
         let leads = |(name, it): (&Place, &Leads)| Some((name.path().as_os_str().len(), it.to.inside(name.way_to(place)?)?));
         self.names.iter().filter_map(leads).max_by_key(|(length, _)| *length).map_or_else(|| place.clone(), |(_, real)| real)
     }
-    /// The same for a name that somebody was asked to look at.
-    fn leads(&self, name: &Place) -> Place {
-        let known = self.names.get(name).map(|it| &it.to).or_else(|| self.looked(name).map(|_| name));
-        known.cloned().unwrap_or_else(|| self.real_name(name))
-    }
-    /// Whether that is sure: the last look could tell, and it began after somebody told of this name.
-    fn is_sure(&self, name: &Place, told: Reading) -> bool {
-        let known = self.names.get(name).map(|it| (it.sure, it.at)).or_else(|| self.looked(name).map(|it| (it.sure, it.at)));
-        known.is_some_and(|(sure, at)| sure && Reading(at) >= told)
+    /// The same for a name that somebody told of then, and whether it is sure: the last look could tell, and began after that.
+    fn leads(&self, name: &Place, told: Reading) -> (Place, bool) {
+        let known = self.names.get(name).map(|it| (&it.to, it.sure, it.at)).or_else(|| self.looked(name).map(|it| (name, it.sure, it.at)));
+        known.map_or_else(|| (self.real_name(name), false), |(to, sure, at)| (to.clone(), sure && Reading(at) >= told))
     }
     /// The last look could read what git's files say of this folder.
     fn is_git_sure(&self, folder: &Place) -> bool {
@@ -361,6 +356,7 @@ impl Workspace {
         let mut folders = std::collections::BTreeSet::new();
         for (id, project) in self.projects.iter() {
             assert!(folders.insert(&project.folder), "{id} has the folder of another one");
+            assert!(project.forgotten || self.recent.get(&project.folder).is_none(), "{id} is a recent folder, too");
         }
         // (one whose row this core can't read is still one)
         let is_one = |id: &ProjectId| self.projects.get(id).is_some() || self.projects.has_unread();
@@ -368,9 +364,6 @@ impl Workspace {
         assert!(self.used.iter().all(|(id, _)| is_one(id)) && self.talked.iter().all(|(id, _)| is_one(id)), "something is known of a project that isn't there");
         assert!(self.trees.iter().all(|((_, base), it)| *base != it.folder), "a tree shows its own folder instead of itself");
         assert!(self.recent.len() <= crate::limits::RECENT_FOLDERS_MAX, "too many recent folders");
-        for (recent, _) in self.recent.iter() {
-            assert!(!self.projects.iter().any(|(_, it)| !it.forgotten && it.folder == *recent), "{recent:?} is a project's folder, and a recent one");
-        }
         for (common, known) in self.repositories.iter() {
             assert!(known.checkouts.len() <= crate::limits::CHECKOUTS_MAX, "too many checkouts of {common:?}");
             assert!(known.is.is_some() || known.checkouts.is_empty(), "{common:?} has checkouts, and nobody has read it");

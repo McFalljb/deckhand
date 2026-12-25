@@ -147,8 +147,10 @@ struct World {
     reads: Vec<(usize, Reading, Told)>,
     /// What the user named, and how.
     names: BTreeMap<ProjectId, String>,
-    /// Which very folder each project was.
-    projects: BTreeMap<ProjectId, Option<Id>>,
+    /// Where each project was, and which very folder that is.
+    projects: BTreeMap<ProjectId, (Place, Option<Id>)>,
+    /// When nobody could last see anything in each place.
+    unseen: [usize; N],
     /// How often a worker came too late, a reading was overtaken, somebody came after another who had looked later, and a project went.
     seen_that: [usize; 4],
 }
@@ -167,7 +169,7 @@ impl World {
         let (folders, links, locked) = ([None; N], std::array::from_fn(|n| n), [false; N + 1]);
         let (talks, told, reads, looked, asked) = (BTreeSet::new(), Told::new(), vec![], vec![], vec![]);
         let (names, projects) = (BTreeMap::new(), BTreeMap::new());
-        let mut it = Self { desk, disk, window, looked, asked, now: 0, folders, links, locked, talks, told, whole: None, reads, names, projects, seen_that: [0; 4] };
+        let mut it = Self { desk, disk, window, looked, asked, now: 0, folders, links, locked, talks, told, whole: None, reads, names, projects, unseen: [0; N], seen_that: [0; 4] };
         (0..N - 1).for_each(|n| it.does(Does::Makes(n)));
         it
     }
@@ -253,6 +255,7 @@ impl World {
                 self.window = self.desk.window();
             }
         }
+        (0..N).filter(|n| self.folders[*n].is_none() || self.locked[*n]).for_each(|n| self.unseen[n] = self.now);
         for told in self.reads.iter_mut().map(|(.., told)| told).chain([&mut self.told]) {
             told.iter_mut().for_each(|(name, (_, leads))| *leads = leads.filter(|is| self.folders[name.leads(&self.links)] == Some(*is)));
         }
@@ -294,16 +297,19 @@ impl World {
         for (id, name) in &self.names {
             assert_eq!(projects.get(id).and_then(|it| it.name.as_ref()).map(Line::as_str), Some(&**name), "{id} is lost");
         }
-        for (id, was) in self.projects.iter().filter(|(id, _)| projects.get(id).is_none()) {
+        for (id, (at, was)) in self.projects.iter().filter(|(id, _)| projects.get(id).is_none()) {
             self.seen_that[3] += 1;
             // (it came to the place of another project, which has it now: one of the two goes)
             if projects.iter().any(|(other, it)| self.projects.contains_key(other) && it.is == *was) {
                 continue;
             }
-            let leads: Vec<_> = self.told.iter().filter(|(_, (_, leads))| leads.is_some() && leads == was).map(|(name, _)| name).collect();
+            let n = (0..N).find(|n| *at == place(&site(*n))).expect("one of these");
+            // (it goes along with its folder only if another one was seen in its place)
+            let is_its = |told: usize| self.folders[n] == *was || self.unseen[n] < told;
+            let leads: Vec<_> = self.told.iter().filter(|(_, (told, leads))| leads.is_some() && leads == was && is_its(*told)).map(|(name, _)| name).collect();
             assert!(leads.is_empty(), "{id} is gone, and {leads:?} led to its folder all the time");
         }
-        self.projects = projects.iter().map(|(id, it)| (*id, it.is)).collect();
+        self.projects = projects.iter().map(|(id, it)| (*id, (it.folder.clone(), it.is))).collect();
     }
     /// Until nobody has anything left to do.
     fn rests(&mut self, which: usize) {

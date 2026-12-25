@@ -60,7 +60,7 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // ---- by the command that it is given to
         command("mysql(?:dump|admin)?|mariadb(?:-dump)?|sshpass", r#"[\s"']-p(?:["'],)?\s*"#),
         command("redis-cli", r#"[\s"'](?:-a|--pass)(?:["'],)?\s*"#),
-        command("curl|wget", &format!(r#"[\s"'](?:--(?:proxy-)?(?:user|pass){NEXT}|-[uU](?:["'],)?(?:[ \t=]|\\\r?\n)*|-[A-Za-z]{{1,5}}[uU][ \t]+)"#)),
+        command("curl|wget", &format!(r#"[\s"'](?:(?i:--(?:proxy-)?(?:user|pass)){NEXT}|-[uU](?:["'],)?(?:[ \t=]|\\\r?\n)*|-[A-Za-z]{{1,5}}[uU][ \t]+)"#)),
         command(r"(?:docker|podman)\s+login", r#"[\s"']-p(?:["'],)?[ \t=]*"#),
         command(r"aws\s+configure\s+set", r"aws_(?:secret_access_key|session_token)\s+"),
         command(r"p?npm\s+(?:config\s+)?set", r"_(?:authToken|auth|password)\s+"),

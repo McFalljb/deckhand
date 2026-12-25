@@ -196,6 +196,36 @@ fn each_case_of_v1_is_found_and_nothing_else() {
     assert_eq!(all, ["pass_one", "tok_two", "key_three"]);
 }
 
+/// All of them in one text: none takes anything of the next.
+#[test]
+fn v1s_cases_in_one_text_are_all_hidden() {
+    let all: Vec<_> = [JOBS, MEMORY, COMMANDS, HOOKS, PI].concat();
+    let text = all.iter().map(|(before, secret, after)| format!("{before}{secret}{after}")).collect::<Vec<_>>().join("\n雪 ");
+    let without = all.iter().map(|(before, _, after)| format!("{before}{PLAIN}{after}")).collect::<Vec<_>>().join("\n雪 ");
+    assert_eq!(hidden(&text), without);
+}
+
+/// `is_secret_next_token_flag` of the CLI's hooks: whatever stands after one of these.
+#[test]
+fn each_flag_that_v1s_hooks_knew_is_followed_by_a_secret() {
+    let names = ["password", "passwd", "token", "api-key", "apikey", "api_key", "secret", "auth-token", "access-token", "refresh-token", "bearer"];
+    let flags = names.iter().flat_map(|name| [format!("--{name}"), format!("--{}", name.to_uppercase())]);
+    for flag in flags.chain(["curl --user", "CURL --USER", "curl -u", "/usr/bin/curl -s -u"].map(String::from)) {
+        for value in ["abc", "a", "1234", "me:hunter2", "correct-horse"] {
+            for (before, after) in [("", ""), ("cmd ", " https://a.example")] {
+                finds(&format!("{before}{flag} "), value, after, Plain);
+            }
+        }
+    }
+    for scheme in ["Bearer", "Basic"] {
+        // alone it is a word like others, and what comes has to look like one
+        finds(&format!("Authorization: {scheme} "), "abc", "", Plain);
+        finds(&format!("curl -H 'authorization: {} ", scheme.to_lowercase()), "abc", "' https://a.example", Plain);
+        finds(&format!("x {scheme} "), "abc7", " y", Plain);
+        assert_eq!(found(&format!("x {scheme} idea")), []);
+    }
+}
+
 #[test]
 fn what_is_no_secret_isnt_found() {
     for text in NONE {
@@ -877,6 +907,16 @@ fn a_value_is_read_to_its_end() {
         ("+  password: |\n", concat!("+    first", "\n+\n+    second"), "\n+  user: me"),
     ];
     cases.iter().for_each(|(before, secret, after)| finds(before, secret, after, Plain));
+}
+
+/// A quote that nothing closes for so long is a mistake, and takes only its own line.
+#[test]
+fn quotes_hold_at_most_4_kib_of_lines() {
+    let more = |bytes: usize| format!("first\n{}", "word ".repeat(bytes / 5));
+    finds("TOKEN='", &more(4000), "' x", Plain);
+    finds("TOKEN='", "first", &format!("{}' x", &more(4200)["first".len()..]), Plain);
+    // on one line there is no limit
+    finds("TOKEN='", &"word ".repeat(4000), "' x", Plain);
 }
 
 #[test]

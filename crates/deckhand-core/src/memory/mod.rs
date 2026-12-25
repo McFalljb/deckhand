@@ -10,6 +10,8 @@
 mod access;
 mod joins;
 mod links;
+#[cfg(test)]
+mod proofs;
 
 use std::collections::BTreeSet;
 
@@ -152,7 +154,8 @@ pub fn sees(model: &Model, who: &Caller, route: Route) -> Sees {
     let chosen = memory.chosen.iter().map(|(it, ())| it.clone()).collect();
     Sees::of(&Who { caller: who, asker: who.asker(&Given(model)), route, is_on: memory.is_on(), chosen, place })
 }
-/// Whose the chats and notes are of somebody who works in this real folder.
+/// Whose the chats and notes are of somebody who works in this real folder. It is the same whoever asks, and says nothing of whether they
+/// get in there.
 pub fn owner_of(model: &Model, folder: &Place) -> Owner {
     main_of(model, folder).map_or(Owner::Unknown, Owner::Project)
 }

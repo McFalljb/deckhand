@@ -226,9 +226,10 @@ impl Sees {
     /// Whether this is all that `before` was. If not, whatever was found with that isn't shown.
     pub fn covers(&self, before: &Self) -> bool {
         let owners = [(&self.notes, &before.notes), (&self.skills, &before.skills), (&self.speech, &before.speech), (&self.calls, &before.calls), (&self.changes, &before.changes)];
+        let every_chat = self.calls == Those::All && self.sign_ins == Those::All;
         owners.into_iter().all(|(now, before)| now.covers(before))
             && self.sign_ins.covers(&before.sign_ins)
-            && (before.own.is_none() || self.own == before.own)
+            && (before.own.is_none() || self.own == before.own || every_chat)
             && (self.changes_locked || !before.changes_locked)
     }
 

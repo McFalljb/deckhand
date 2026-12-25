@@ -39,7 +39,8 @@ pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
     world(model).and_then(|it| it.projects.get(&project)).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {project}.")))
 }
 /// The folder in the main checkout that stands for this real one. `None`: it isn't there, or nobody has looked yet.
-/// (`workspace` has all that this takes in `looked` and `repositories`, and offers it to nobody yet.)
+/// (`workspace` has all that this takes in `looked` and `repositories`, and offers it to nobody yet. **Not by way of `roots` or
+/// `others_of`:** those say who gets into another checkout, and whose a folder is doesn't depend on who asks.)
 pub fn main_of(model: &Model, folder: &Place) -> Option<Place> {
     world(model)?.looked.get(folder).map(|it| in_main(folder, it))
 }

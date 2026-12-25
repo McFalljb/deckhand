@@ -131,6 +131,10 @@ impl Domain for Probe {
                 cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
             }
             AnyNews::Launches(news) => launched(cx, news),
+            AnyNews::Memory(news) => {
+                let before = cx.model.probe.live("memory").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.live.insert("memory".into(), format!("{before}{news:?}"));
+            }
             _ => {}
         }
     }

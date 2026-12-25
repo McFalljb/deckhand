@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(events.again(2).unwrap().since, Some(place(1, 1)));
         events.ask(EventsSubscribe { since: Some(place(1, 3)), ..listens() }, 3);
         events.missed(&Missed { since: place(1, 1), to: place(1, 2) });
-        [3, 4].map(|seq| events.came(event(1, seq)));
+        [3, 4].into_iter().for_each(|seq| events.came(event(1, seq)));
         events.pong(2);
         assert_eq!(events.take(), None, "that was for the earlier question");
         events.came(event(1, 4));

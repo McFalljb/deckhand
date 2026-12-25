@@ -454,3 +454,88 @@ fn a_stored_divider_is_never_addressable_in_two_sessions() {
     assert_eq!(drawn(&mut desk, &mut window, first), before);
     assert_ne!(drawn(&mut desk, &mut window, second), second_before);
 }
+
+/// Its pane isn't drawn any more then, and is there for whoever can read it, with what it has now.
+#[test]
+fn joining_a_visible_strip_leaves_an_unreadable_tab_in_its_pane() {
+    use deckhand_protocol::command::desk::PaneClose;
+
+    let (mut desk, session) = two_sessions();
+    let original = pane_of(&desk, 1);
+    let saved = row(&desk, "tabs", "tab_1");
+    let mut newer = saved.clone();
+    newer["kind"] = json!("hologram");
+    puts(&desk, "tabs", "tab_1", &newer);
+    desk.restart(Ends::Killed);
+
+    let mut window = looks(&mut desk);
+    assert_eq!(pane_of(&desk, 2), original);
+    desk.asks(&mut window, PaneClose { pane: original });
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    assert_ne!(pane_of(&desk, 2), original);
+    assert!(desk.model().sessions.tab(tab(1)).is_err());
+    assert!(!desk.model().sessions.layout(session).unwrap().panes().any(|pane| pane == original));
+    writes_nothing(&mut desk, |desk| desk.restart(Ends::Killed));
+
+    puts(&desk, "tabs", "tab_1", &saved);
+    writes_nothing(&mut desk, |desk| desk.restart(Ends::Killed));
+    assert_eq!(pane_of(&desk, 1), original);
+    assert_eq!(desk.model().sessions.sight(session, Viewer::Window).unwrap().shows(original), Some(tab(1)));
+}
+
+#[test]
+fn an_unreadable_tabs_number_is_still_taken() {
+    let (mut desk, _) = two_sessions();
+    let other = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let mut newer = row(&desk, "tabs", "tab_1");
+    newer["kind"] = json!("hologram");
+    puts(&desk, "tabs", "tab_1", &newer);
+    desk.restart(Ends::Killed);
+
+    let pane = pane_of(&desk, 7);
+    let before = store(&desk);
+    let mut rejected = false;
+    desk.does(|cx| {
+        let to = To::Edge { pane, at: Direction::Right };
+        let new = Change::New { tab: tab(1), row: a_tab(other, Kind::Shell, false), to, front: Front::Behind, preview: false };
+        rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| change(cx, other, new))).is_err();
+    });
+    assert!(rejected, "a number that is taken is a caller's mistake");
+    assert_eq!(store(&desk), before);
+}
+
+/// Without the last number that was given out nothing can be put right, and nothing new can be named.
+#[test]
+fn an_unreadable_count_ends_the_start_before_anything_is_written() {
+    let (desk, session) = two_sessions();
+    let key = session.to_string();
+    let mut wrong = row(&desk, "sessions", &key);
+    wrong["layout"]["tabs"][0]["pane"] = json!("pane_99");
+    puts(&desk, "sessions", &key, &wrong);
+    puts(&desk, "ids", "pane_", &json!({"next": 7}));
+
+    let before = desk.there.0.borrow().store.clone();
+    let why = crate::engine::testing::start(&desk.there).err().expect("nobody knows which numbers are free");
+    assert!(why.contains("pane_"), "{why}");
+    assert_eq!(desk.there.0.borrow().store, before);
+}
+
+/// Whoever runs in such a tab is in its session all the same, and closes nothing of it.
+#[test]
+fn a_script_in_an_unreadable_tab_is_still_in_its_session() {
+    use crate::engine::{testing::for_script, tokens::Token};
+    use deckhand_protocol::command::desk::TabClose;
+
+    let (mut desk, session) = two_sessions();
+    let mut newer = row(&desk, "tabs", "tab_1");
+    newer["kind"] = json!("hologram");
+    puts(&desk, "tabs", "tab_1", &newer);
+    desk.restart(Ends::Killed);
+    let mut script = desk.program(Token { tab: Some(tab(1)), ..for_script() });
+    let mut closes = |id| {
+        desk.asks(&mut script, TabClose { tab: tab(id), comments: None, unsaved: None });
+        desk.answer(&mut script)
+    };
+    assert_eq!([closes(2), closes(8)], [Heard::Refused(ErrorCode::UserOnly), Heard::Done]);
+    assert!(desk.model().sessions.layout(session).unwrap().member(tab(2)).is_some());
+}

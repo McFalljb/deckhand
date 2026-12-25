@@ -253,9 +253,9 @@ impl Tree {
         };
         (to != from).then_some(to)
     }
-    /// Of all beyond a line that way, the one whose middle is the nearest. Which those are, the tree says, however small they are.
+    /// The one right behind the next line that way. The tree itself says which that is, however small the panes are: up from this one until
+    /// a split has something on that side, and down again along the line. Of several there it is the one beside this pane's middle.
     fn towards(&self, from: PaneId, step: PaneStep) -> Option<PaneId> {
-        let own = self.place(from)?;
         let (across, is_ahead) = match step {
             PaneStep::Left => (true, false),
             PaneStep::Right => (true, true),
@@ -263,26 +263,35 @@ impl Tree {
             PaneStep::Down => (false, true),
             PaneStep::Next | PaneStep::Previous => return None,
         };
-        // (each node stands right before all that is in it)
-        let long = self.worked_out(|_| 1, |_, one, other| 1 + one + other);
-        let (mut middles, mut there) = (vec![[0.5, 0.5, 1.0, 1.0]; self.0.len()], vec![false; self.0.len()]);
-        for (at, split, one, other) in self.each_split() {
-            let (axis, share, [x, y, w, h]) = (usize::from(!split.side_by_side), f64::from(split.per_mille) / 1000., middles[at]);
-            let mut half = |node: usize, share: f64, begins: f64| {
-                middles[node] = [x, y, w, h];
-                middles[node][axis] += [w, h][axis] * (begins + share / 2. - 0.5);
-                middles[node][axis + 2] *= share;
-            };
-            half(one, share, 0.);
-            half(other, 1. - share, share);
-            let (here, beyond) = if is_ahead { (one, other) } else { (other, one) };
-            if split.side_by_side == across && (here..here + long[here]).contains(&own) {
-                there[beyond..beyond + long[beyond]].fill(true);
+        let splits = self.each_split();
+        // (how far along the line its middle is, of all that is in the node)
+        let (mut at, mut middle) = (self.place(from)?, 0.5);
+        let share = |split: &Split| f64::from(split.per_mille) / 1000.;
+        at = splits.iter().rev().find_map(|(node, split, one, other)| {
+            let is_first = at == *one;
+            if !is_first && at != *other {
+                return None;
             }
+            if split.side_by_side == across && is_first == is_ahead {
+                return Some(if is_first { *other } else { *one });
+            }
+            if split.side_by_side != across {
+                middle = if is_first { middle * share(split) } else { share(split) + middle * (1. - share(split)) };
+            }
+            at = *node;
+            None
+        })?;
+        for (node, split, one, other) in &splits {
+            if *node != at {
+                continue;
+            }
+            let is_first = if split.side_by_side == across { is_ahead } else { middle <= share(split) };
+            if split.side_by_side != across {
+                middle = if is_first { middle / share(split) } else { (middle - share(split)) / (1. - share(split)) };
+            }
+            at = if is_first { *one } else { *other };
         }
-        let far = |at: usize| (middles[at][0] - middles[own][0]).powi(2) + (middles[at][1] - middles[own][1]).powi(2);
-        let panes = self.0.iter().enumerate().filter_map(|(at, node)| if let Node::Pane(leaf) = node { Some((at, leaf.id)) } else { None });
-        panes.filter(|(at, _)| there[*at]).min_by(|(one, _), (other, _)| far(*one).total_cmp(&far(*other))).map(|(_, id)| id)
+        if let Node::Pane(leaf) = &self.0[at] { Some(leaf.id) } else { None }
     }
 
     /// As clients are shown it. `tabs`: those of a pane, and which one it shows.

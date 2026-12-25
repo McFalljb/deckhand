@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Closes, Kind, News, Session, Sessions, Tab,
-    sight::{Covers, Shown, Sight, Viewer},
+    sight::{Covers, Shown, Sight, Viewer, shown},
     tree::Tree,
 };
 use crate::{docs, engine::Cx, model::Model, tables::IN_TABS};
@@ -258,9 +258,14 @@ impl Whole {
         }
         let layout = self.layout.after(tabs, &change, matches!(by, By::User(_)), room, new)?;
         let (now, by_agent) = (layout.as_far_as(tabs), matches!(by, By::Agent(_)));
-        let sights = self.sights.iter().map(|(viewer, sight)| (*viewer, sight.after(&was, &now, &change, *viewer == by.viewer(), by_agent))).collect();
-        let whole = Self { layout, sights };
-        if by_agent { for_an_agent(&change, self, &whole).map(|()| whole) } else { Ok(whole) }
+        let sights: Vec<_> = self.sights.iter().map(|(viewer, sight)| (*viewer, sight.after(&was, &now, &change, *viewer == by.viewer(), by_agent))).collect();
+        let mut each = self.sights.iter().zip(&sights).map(|((_, was), (_, now))| (was, now));
+        match &change {
+            Change::Close(closes) => assert!(each.all(|(was, sight)| was.loses_only(&closes.tabs, sight, &now)), "{closes:?} takes somebody's place\n{self:?}\n{sights:?}"),
+            _ if by_agent => for_an_agent(each)?,
+            _ => {}
+        }
+        Ok(Self { layout, sights })
     }
     pub fn check(&self, tabs: &Tabs) -> Result<(), &'static str> {
         let seen = self.layout.as_far_as(tabs);
@@ -291,17 +296,18 @@ fn as_it_stands(layout: &Layout, sight: &Sight, atlas: bool, to: To, by: By) -> 
     own.or_else(|| sight.last_used(layout, side)).map_or(To::Side(side), |pane| To::Pane { pane, index: None })
 }
 
-/// **An agent never takes anybody's place, focus or keys,** whatever else it may do, and whoever looks. (Whether it may close a tab,
-/// the policy says, and the user.)
-fn for_an_agent(change: &Change, was: &Whole, now: &Whole) -> Result<(), Refusal> {
-    let mut each = was.sights.iter().zip(&now.sights).map(|((_, was), (_, now))| (was, now));
-    let why = match change {
-        Change::Close(_) => return Ok(()),
-        _ if each.clone().any(|(was, now)| was.in_front().is_some() && was.in_front() != now.in_front()) => "Only the user changes which tab has their keyboard.",
-        _ if each.any(|(was, now)| was.covers != now.covers) => "Only the user has a pane cover the others, or no longer.",
-        _ => return Ok(()),
-    };
-    Err(Refusal::new(ErrorCode::UserOnly, why))
+/// **An agent that arranges tabs never takes anybody's place, focus or keys,** whatever else it may do, and whoever looks. (Closing is
+/// a matter of permission, as in v1, and nobody's place goes with what somebody else had: `Sight::loses_only`.)
+fn for_an_agent<'a>(each: impl Iterator<Item = (&'a Sight, &'a Sight)>) -> Result<(), Refusal> {
+    for (was, now) in each {
+        if was.in_front().is_some() && was.in_front() != now.in_front() {
+            return Err(Refusal::new(ErrorCode::UserOnly, "Only the user changes which tab has their keyboard."));
+        }
+        if was.covers != now.covers {
+            return Err(Refusal::new(ErrorCode::UserOnly, "Only the user has a pane cover the others, or no longer."));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn no_such(what: impl std::fmt::Display) -> Refusal {
@@ -392,7 +398,7 @@ impl Layout {
             Change::Join(pane) => {
                 seen.side_of(*pane).ok_or_else(|| no_such(pane))?;
                 let beside = seen.beside(*pane).ok_or_else(|| not_now("It is the last pane there, so it stays."))?;
-                for member in self.tabs.iter().filter(|member| member.pane == *pane) {
+                for member in seen.tabs.iter().filter(|member| member.pane == *pane) {
                     now.put(tabs, Member { pane: beside, ..member.clone() }, None);
                 }
             }
@@ -468,9 +474,11 @@ impl Layout {
             return;
         }
         let strip: Vec<_> = self.strip(member.pane).filter(|tab| tabs.knows(*tab)).collect();
+        // (before those is the same place as right behind them)
+        let index = index.map(|index| index.max(strip.iter().filter(|tab| tabs.stays(**tab)).count()));
         if let Some(at) = strip.iter().position(|tab| *tab == member.tab) {
-            let (stay, last) = (strip.iter().filter(|tab| tabs.stays(**tab)).count(), strip.len() - 1);
-            if index.unwrap_or(last).clamp(stay, last) == at {
+            let last = strip.len() - 1;
+            if index.unwrap_or(last).min(last) == at {
                 return;
             }
         }
@@ -522,7 +530,7 @@ impl Sessions {
         match change {
             Change::New { tab, row, .. } => {
                 assert_eq!(row.session, session, "{tab} is put into a session that isn't its own");
-                assert!(self.tabs.get(tab).is_none(), "{tab} is there already");
+                assert!(self.tabs.find(tab).is_none(), "{tab} is there already");
             }
             Change::Close(closes) => {
                 assert!(closes.session.is_none_or(|it| it == session), "{:?} closes, and not {session}", closes.session);
@@ -559,9 +567,9 @@ impl Sessions {
                     if !is_new && row.layout == layout {
                         continue;
                     }
-                    // (a pane with tabs that this core can't read is there for one that can)
+                    // (a pane with tabs that this core can't read is there for one that can, and shows one of those that it has)
                     let hidden = row.shown.iter().filter(|it| layout.side_of(it.pane).is_some() && !sight.panes.iter().any(|other| other.pane == it.pane));
-                    let shown: Vec<Shown> = hidden.chain(&sight.panes).cloned().collect();
+                    let shown: Vec<_> = hidden.chain(&sight.panes).map(|it| Shown { tab: shown(&row.layout, &layout, it), ..*it }).collect();
                     let row = self.sessions.change(&session).expect("it was just there");
                     (row.layout, row.shown) = (layout.clone(), shown);
                     if sight.covers == Covers::default() {
@@ -577,9 +585,9 @@ impl Sessions {
     pub(super) fn check_layouts(model: &Model) {
         let (this, mut panes, mut splits) = (&model.sessions, BTreeSet::new(), BTreeSet::new());
         for (id, session) in this.sessions.iter() {
-            let (tabs, unread) = (this.tabs_of(*id), this.tabs.unread().collect::<BTreeSet<_>>());
-            assert_eq!(session.layout.check(&tabs), Ok(()), "{id}");
-            let is_its = |member: &Member| tabs.knows(member.tab) || unread.contains(&member.tab);
+            assert_eq!(session.layout.check(&this.tabs_of(*id)), Ok(()), "{id}");
+            assert_eq!(Sight { panes: session.shown.clone(), covers: Covers::default() }.check(&session.layout), Ok(()), "{id} as it is stored");
+            let is_its = |member: &Member| this.tabs.find(&member.tab).is_some_and(|tab| tab.is_ok_and(|tab| tab.session == *id) || tab.is_err());
             assert!(session.layout.tabs.iter().all(is_its), "{id} has a tab that isn't there, or that is another session's");
             for tree in SIDES.into_iter().filter_map(|side| session.layout.tree(side)) {
                 assert!(tree.panes().all(|pane| panes.insert(pane) && model.engine.has_given(pane)), "{id} has a pane of another session, or one that comes later");
@@ -590,7 +598,7 @@ impl Sessions {
         // (a session that this core can't read keeps its tabs)
         for (id, tab) in this.tabs.iter() {
             let has = this.sessions.get(&tab.session).map(|session| session.layout.member(*id).is_some());
-            assert!(has.unwrap_or_else(|| this.sessions.unread().any(|unread| unread == tab.session)), "{id} is in no pane of {}", tab.session);
+            assert!(has.unwrap_or_else(|| this.sessions.find(&tab.session).is_some()), "{id} is in no pane of {}", tab.session);
         }
         for ((id, client), sight) in this.sights.iter() {
             assert_eq!(sight.check(&this.layout(*id).unwrap()), Ok(()), "{id} for {client:?}");

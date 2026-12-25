@@ -118,7 +118,8 @@ pub struct Tab {
     #[serde(default)]
     pub stays: bool,
 }
-/// The kinds of `TabShows`, without what is in them. It says on which side of a session a tab can be.
+/// The kinds of `TabShows`, without what is in them. It says on which side of a session a tab can be. That it agrees with what whoever
+/// has the tab keeps of it (a document, an agent, a page), S2 holds: here it is only believed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {

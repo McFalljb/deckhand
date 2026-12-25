@@ -55,10 +55,11 @@ fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
 fn about_tab(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
     about(cx, cx.model.sessions.tab(tab)?.session)
 }
-/// The one that the caller is in.
+/// The one that the caller is in, also if this core can't read what their tab is.
 pub(super) fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
     let (tab, session) = cx.at();
-    session.or_else(|| Some(cx.model.sessions.tab(tab?).ok()?.session))
+    let with = |tab| cx.model.sessions.sessions.iter().find(|(_, session)| session.layout.member(tab).is_some());
+    session.or_else(|| Some(*with(tab?)?.0))
 }
 /// The session of somebody who names none: the one they are in, or the one that they look at.
 fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> {

@@ -128,15 +128,25 @@ impl Sight {
         }
     }
     /// One that covers the others has the keyboard of its side, and whoever looks gets the others back with whatever they do to them
-    /// themselves. What somebody else does beside it, and an agent, leaves it as it is.
+    /// themselves. What somebody else does beside it, an agent, and whatever closes there, leaves it as it is.
     fn still_covers(&self, before: &Self, (was, now): (&Layout, &Layout), side: Side, change: &Change, is_own: bool, by_agent: bool) -> Option<PaneId> {
+        let gets_them_back = is_own && !by_agent && !matches!(change, Change::Close(_));
         match change {
             Change::Zoom { pane, on } if is_own && now.side_of(*pane) == Some(side) => on.then_some(*pane),
             _ => before.covers[side as usize].filter(|pane| {
                 let is_alone = now.panes_of(side).nth(1).is_none();
-                self.last_used(now, side) == Some(*pane) && !is_alone && (!is_own || by_agent || was.panes_of(side).eq(now.panes_of(side)))
+                self.last_used(now, side) == Some(*pane) && !is_alone && (!gets_them_back || was.panes_of(side).eq(now.panes_of(side)))
             }),
         }
+    }
+    /// **A close changes only what those see who had one of its tabs in front of them, or whose pane goes with it,** whoever closes: each
+    /// pane that is still there shows what it showed, the keyboard is where it was, and what covered the others does so as long as there
+    /// is another.
+    pub(super) fn loses_only(&self, closed: &[TabId], now: &Self, layout: &Layout) -> bool {
+        let is_there = |pane: PaneId| layout.strip(pane).next().is_some();
+        let shows_the_same = |it: &Shown| self.shows(it.pane) == it.tab || self.shows(it.pane).is_some_and(|tab| closed.contains(&tab));
+        let covers = [Side::Main, Side::Files].map(|side| self.covers[side as usize].filter(|pane| is_there(*pane) && layout.panes_of(side).nth(1).is_some()));
+        now.panes.iter().all(shows_the_same) && (now.keyboard() == self.keyboard() || !is_there(self.keyboard())) && now.covers == covers
     }
 
     /// Its invariants, beside the layout that it is of.
@@ -156,7 +166,7 @@ impl Sight {
 }
 
 /// What a pane shows: the tab that it showed, if that is still in it, else the next one that was after it, else the one before it.
-fn shown(was: &Layout, now: &Layout, it: &Shown) -> Option<TabId> {
+pub(super) fn shown(was: &Layout, now: &Layout, it: &Shown) -> Option<TabId> {
     let is_here = |tab: &TabId| now.pane_of(*tab) == Some(it.pane);
     if it.tab.as_ref().is_some_and(is_here) {
         return it.tab;

@@ -96,6 +96,14 @@ impl Nest {
             _ => 1,
         }
     }
+    /// From the left, from above, how wide and how high each pane is.
+    fn places(&self, [x, y, w, h]: [f64; 4]) -> Vec<[f64; 4]> {
+        match self {
+            Pane(_) => vec![[x, y, w, h]],
+            Split(_, true, _, one, other) => [one.places([x, y, w / 2., h]), other.places([x + w / 2., y, w / 2., h])].concat(),
+            Split(_, false, _, one, other) => [one.places([x, y, w, h / 2.]), other.places([x, y + h / 2., w, h / 2.])].concat(),
+        }
+    }
     fn needs(&self, along: bool) -> u32 {
         let least = if along { LEAST.0 } else { LEAST.1 };
         match self {
@@ -231,8 +239,14 @@ fn a_step_goes_to_the_pane_that_is_there() {
             let round: Vec<_> = std::iter::successors(Some(from), next).take(nest.panes().len() + 1).collect();
             assert_eq!((round.iter().collect::<BTreeSet<_>>().len(), round.last()), (nest.panes().len(), Some(&from)), "{nest:?}");
             assert!(round.windows(2).all(|two| tree.step(two[1], Previous).unwrap_or(two[1]) == two[0]));
-            for (there, back) in [(Left, Right), (Up, Down)] {
-                assert!(tree.step(from, there).is_none_or(|to| tree.step(to, back).is_some()), "{nest:?} from {from}");
+            // It goes to the one that begins where this one ends, at its middle: the first, if there is a line. (Halves are exact.)
+            let all = nest.places([0., 0., 1., 1.]);
+            let own = all[from.local.get() as usize - 1];
+            for (step, axis, is_ahead) in [(Left, 0, false), (Right, 0, true), (Up, 1, false), (Down, 1, true)] {
+                let (across, middle) = (1 - axis, own[1 - axis] + own[3 - axis] / 2.);
+                let touches = |it: &[f64; 4]| if is_ahead { own[axis] + own[axis + 2] == it[axis] } else { it[axis] + it[axis + 2] == own[axis] };
+                let there = all.iter().position(|it| touches(it) && it[across] <= middle && middle <= it[across] + it[across + 2]);
+                assert_eq!(tree.step(from, step), there.map(|at| pane(at as u64 + 1)), "{step:?} from {from} in {nest:?}");
             }
         }
     }
@@ -292,4 +306,16 @@ fn the_leftmost_pane_has_nothing_to_its_left_even_in_a_deep_tree() {
     assert_eq!(tree.check(), Ok(()));
     assert_eq!(tree.step(pane(1), PaneStep::Left), None);
     assert_eq!(tree.step(pane(1), PaneStep::Right), Some(pane(10)));
+}
+
+#[test]
+fn the_rightmost_pane_steps_to_its_immediate_left_even_when_centres_round() {
+    let mut tree = Tree::one(pane(1));
+    for n in 1..=18 {
+        tree.split(pane(1), Direction::Left, pane(n + 1), SplitId::here(n));
+        tree.share(SplitId::here(n), 950, None);
+    }
+    assert_eq!(tree.check(), Ok(()));
+    assert_eq!(tree.step(pane(1), PaneStep::Right), None);
+    assert_eq!(tree.step(pane(1), PaneStep::Left), Some(pane(19)));
 }

@@ -757,3 +757,109 @@ fn keeping_a_shell_is_not_keeping_an_editor() {
     let mut hand = Hand::one([1, 2]);
     hand.says(TabKeep { tab: tab(2) }, Refused(ErrorCode::WrongKind), "@[1 2*]");
 }
+
+/// v1: whoever may close a tab closes it, also one that somebody looks at. It changes only what those see who had it in front of them,
+/// or whose pane goes with it. Everybody else keeps their tab, their keyboard and what covers the others.
+#[test]
+fn a_close_changes_only_what_those_see_who_had_it_in_front() {
+    let mut hand = Hand::one([9]);
+    let mut agent = hand.agent(9);
+    let mut other = None;
+    hand.desk.does(|cx| other = Some(opens(cx, [1, 2, 3, 4])));
+    hand.session = other.unwrap();
+    for id in [2, 3] {
+        assert_eq!(hand.hears(splits(None, Direction::Right, id)), Done);
+    }
+    let one = hand.pane(1);
+    let mut browser = hand.browser();
+    let right = hand.pane(2);
+    assert_eq!(hand.does(&mut browser, covers(right, Some(true))), Done);
+    hand.says(covers(one, Some(true)), Done, "across(500 @![1 4*] across(500 [2*] [3*]))");
+    assert_eq!(hand.both(&mut browser).1, "across(500 [1 4*] across(500 @![2*] [3*]))");
+    // the browser had it in front, and gets the one it had before. The window's place is untouched
+    assert_eq!(hand.does(&mut agent, closes(2)), Done);
+    assert_eq!(hand.both(&mut browser), seen("across(500 @![1 4*] [3*])", "across(500 [1 4*] @[3*])"));
+
+    // Whoever closes: also a pane that goes behind the one that covers it, by the user's own hand.
+    let three = hand.pane(3);
+    hand.says(splits(Some(three), Direction::Down, 4), Done, "across(500 [1*] down(500 [3*] @[4*]))");
+    hand.says(covers(one, Some(true)), Done, "across(500 @![1*] down(500 [3*] [4*]))");
+    hand.says(closes(4), Done, "across(500 @![1*] [3*])");
+    // (with nothing left behind it, it covers nothing)
+    hand.says(closes(3), Done, "@[1*]");
+}
+
+/// v1's rule (`commands.odin:1497` and `1771`): "a caller cannot close its own tab", and that is every tab of the session they run in,
+/// but for an app's. It holds in each session, for an agent and for a script.
+#[test]
+fn whoever_runs_in_a_session_closes_only_apps_there() {
+    for (agent, atlas) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut hand = Hand::one([1]);
+        let mut session = None;
+        hand.desk.does(|cx| {
+            let own = begin(cx, atlas);
+            session = Some(own);
+            for (id, kind) in [(11, Kind::Agent), (12, Kind::Shell), (13, Kind::App), (14, Kind::Shell)] {
+                opens_one(cx, own, id, a_tab(own, kind, id == 11), Front::Behind);
+            }
+            // (no further than its own session)
+            may(cx, 1, Level::Free, Some(Reach::OwnSession));
+        });
+        hand.session = session.unwrap();
+        let mut own = hand.in_tab(12, if agent { for_agent(1) } else { for_script() });
+        let now = "@[11* 12 13 14]";
+        hand.by(&mut own, closes(14), USER_ONLY, now);
+        hand.by(&mut own, closes(11), USER_ONLY, now);
+        hand.by(&mut own, closes(12), NOT_NOW, now);
+        hand.by(&mut own, closes(13), Done, "@[11* 12 14]");
+        // Another session's is further away, and there anything can be closed.
+        let mut far = None;
+        hand.desk.does(|cx| far = Some(opens(cx, [21, 22])));
+        if agent {
+            hand.by(&mut own, closes(22), Refused(ErrorCode::OutOfReach), "@[11* 12 14]");
+            hand.desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
+        }
+        hand.by(&mut own, closes(22), Done, "@[11* 12 14]");
+    }
+}
+
+/// (All that it was answered it has, so nothing else is kept for it.)
+#[test]
+fn a_view_alone_keeps_a_client_until_its_hour_is_over() {
+    let mut hand = Hand::two();
+    let mut browser = hand.browser();
+    assert_eq!(hand.does(&mut browser, shows(1)), Done);
+    let own = hand.both(&mut browser).1;
+    hand.desk.has(&browser);
+    hand.desk.is_needed();
+    hand.desk.leaves(&browser);
+    hand.desk.later(crate::limits::CLIENT_WAIT - Duration::from_secs(1));
+    hand.desk.comes_back(&mut browser);
+    assert_eq!(hand.both(&mut browser).1, own);
+
+    hand.desk.leaves(&browser);
+    hand.desk.later(crate::limits::CLIENT_WAIT + Duration::from_secs(1));
+    hand.desk.comes_back(&mut browser);
+    let (window, again) = hand.both(&mut browser);
+    assert_ne!(window, own);
+    assert_eq!(again, window);
+}
+
+#[test]
+fn the_user_can_even_out_atlass_dividers() {
+    let mut hand = Hand::one([1]);
+    let mut atlas = None;
+    hand.desk.does(|cx| {
+        let session = begin(cx, true);
+        atlas = Some(session);
+        for id in [11, 12] {
+            opens_one(cx, session, id, a_tab(session, Kind::Shell, id == 11), Front::Keys);
+        }
+    });
+    hand.session = atlas.unwrap();
+    let pane = hand.pane(11);
+    hand.says(splits(Some(pane), Direction::Right, 12), Done, "across(500 [11*] @[12*])");
+    let split = hand.split(11);
+    hand.says(PaneResize { split, per_mille: 700 }, Done, "across(700 [11*] @[12*])");
+    hand.says(PaneEqualize { session: atlas }, Done, "across(500 [11*] @[12*])");
+}

@@ -18,11 +18,11 @@ pub(super) fn repair(cx: &mut Cx<'_>) {
     let sessions = &cx.model.sessions;
     let mut tabs: BTreeMap<SessionId, Tabs> = sessions.sessions.iter().map(|(id, row)| (*id, Tabs { atlas: row.atlas, ..Tabs::default() })).collect();
     sessions.tabs.iter().for_each(|(id, tab)| _ = tabs.entry(tab.session).or_default().known.insert(*id, tab.what()));
-    // (a newer core wrote those: they keep their tabs, and this one shows none of it)
-    let unread: BTreeSet<_> = sessions.sessions.unread().collect();
     let mut all = All { unread: sessions.tabs.unread().collect(), ..All::default() };
-    for (id, tabs) in tabs.into_iter().filter(|(id, _)| !unread.contains(id)) {
-        let stored = cx.model.sessions.sessions.get(&id).cloned();
+    for (id, tabs) in tabs {
+        // (what a newer core wrote keeps its tabs, and this one shows none of it)
+        let Ok(stored) = cx.model.sessions.sessions.find(&id).transpose() else { continue };
+        let stored = stored.cloned();
         let session = stored.clone().unwrap_or_else(|| Session::empty(false, cx.pane()));
         let right = all.mended(&session, &tabs, cx);
         if stored.as_ref() != Some(&right) {

@@ -64,16 +64,22 @@ impl Handle for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let tab = cx.model.sessions.tab(self.tab)?;
         cx.not_itself(Some(self.tab), None)?;
-        // (as in v1: nobody reaches it from outside, and its own agents close only an app there)
-        let is_own_app = tab.kind == Kind::App && own_session(cx) == Some(tab.session);
-        if cx.model.sessions.session(tab.session)?.is_atlas() && !cx.caller.is_user() && !is_own_app {
-            return Err(Refusal::new(ErrorCode::UserOnly, "Only the user closes Atlas's tabs."));
+        // As in v1: whoever runs in a session, an agent or a script, closes only an app there, and nobody reaches Atlas's from outside.
+        let is_own = own_session(cx) == Some(tab.session);
+        let why = match is_own {
+            true if tab.kind != Kind::App => Some("Whoever runs in a session closes only an app there. The user closes its other tabs."),
+            false if cx.model.sessions.session(tab.session)?.is_atlas() => Some("Only the user closes Atlas's tabs."),
+            _ => None,
+        };
+        if let Some(why) = why.filter(|_| !cx.caller.is_user()) {
+            return Err(Refusal::new(ErrorCode::UserOnly, why));
         }
         if tab.stays {
             return Err(Refusal::new(ErrorCode::NotNow, "This tab goes only with its session."));
         }
         let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_empty();
-        Ok(Target { harmless, ..Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }) })
+        let reach = if is_own { Reach::OwnSession } else { Reach::AllLocal };
+        Ok(Target { harmless, ..Target::new(reach, Is::Thing { started: false, taken_over: false }) })
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         lost(self, cx).ok()?
@@ -262,7 +268,7 @@ mod tests {
                 desk.answer(&mut script)
             };
             assert_eq!(closes(*own), Refused(ErrorCode::NotNow));
-            assert!(closes(tabs[2]) != Refused(ErrorCode::NotNow));
+            assert_eq!(closes(tabs[2]), Refused(ErrorCode::UserOnly), "nor another one of their session");
         }
     }
 

@@ -60,8 +60,9 @@ struct Lists {
     sides: [Vec<Strip>; 2],
     /// The panes, the last used one last.
     recent: Vec<PaneId>,
-    /// The tabs that stay, in their order.
+    /// The tabs that stay, in their order, and behind them all others.
     stay: Vec<TabId>,
+    rest: Vec<TabId>,
     covers: Covers,
 }
 /// What the lists have to know of a step.
@@ -93,8 +94,8 @@ impl Of<'_> {
 impl Lists {
     fn of(layout: &Layout, sight: &Sight, tabs: &Tabs) -> Self {
         let strips = |side| layout.panes_of(side).map(|pane| Strip { pane, tabs: layout.strip(pane).collect(), shows: sight.shows(pane) }).collect();
-        let stay = layout.tabs.iter().map(|member| member.tab).filter(|tab| tabs.known[tab].stays).collect();
-        Self { sides: [strips(Side::Main), strips(Side::Files)], recent: sight.panes.iter().map(|it| it.pane).collect(), stay, covers: sight.covers }
+        let (stay, rest) = layout.tabs.iter().map(|member| member.tab).partition(|tab| tabs.known[tab].stays);
+        Self { sides: [strips(Side::Main), strips(Side::Files)], recent: sight.panes.iter().map(|it| it.pane).collect(), stay, rest, covers: sight.covers }
     }
     fn side_of(&self, pane: PaneId) -> usize {
         self.sides.iter().position(|side| side.iter().any(|strip| strip.pane == pane)).expect("it is there")
@@ -130,14 +131,23 @@ impl Lists {
         }
     }
     fn put(&mut self, tab: TabId, pane: PaneId, index: Option<u32>, front: Front) {
-        let stay = self.stay.clone();
-        let strip = self.strip(pane);
+        let Self { sides, stay, rest, .. } = self;
+        let strip = sides.iter_mut().flatten().find(|strip| strip.pane == pane).expect("it is there");
         let first = strip.tabs.iter().filter(|tab| stay.contains(tab)).count();
         let at = match stay.iter().position(|other| *other == tab) {
             Some(rank) => strip.tabs.iter().filter(|other| stay[..rank].contains(other)).count(),
             None => index.map_or(strip.tabs.len(), |index| index as usize).clamp(first, strip.tabs.len()),
         };
         strip.tabs.insert(at, tab);
+        // Among all others it stands right before the next one of its strip, or right behind the one before it. Alone in its pane it is the
+        // last, and with only such as stay the first.
+        if !stay.contains(&tab) {
+            rest.retain(|other| *other != tab);
+            let place = |at: usize| rest.iter().position(|other| Some(other) == strip.tabs.get(at));
+            let behind = at.checked_sub(1).and_then(place).map(|before| before + 1);
+            let place = place(at + 1).or(behind).unwrap_or(if strip.tabs.len() == 1 { rest.len() } else { 0 });
+            rest.insert(place, tab);
+        }
         if strip.shows.is_none() || front != Front::Behind {
             strip.shows = Some(tab);
         }
@@ -182,8 +192,20 @@ impl Lists {
             _ => self.done(step, of)?,
         };
         let now = Self { covers: now.covers_after(self, step, of), ..now };
-        let keeps_place = (self.in_front().is_none() || now.in_front() == self.in_front()) && now.covers == self.covers;
-        (!of.by_agent() || matches!(step, Change::Close(_)) || keeps_place).then_some(now)
+        let is_right = match step {
+            Change::Close(closes) => self.loses_only(&closes.tabs, &now),
+            _ => !of.by_agent() || (self.in_front().is_none() || now.in_front() == self.in_front()) && now.covers == self.covers,
+        };
+        is_right.then_some(now)
+    }
+    /// Whoever closes something: a strip that is left shows what it showed, unless that is gone. Who had their keyboard in one that is left
+    /// has it there, and one that covered others does, if there is another.
+    fn loses_only(&self, closed: &[TabId], now: &Self) -> bool {
+        let is_left = |pane: &PaneId| now.strips().any(|strip| strip.pane == *pane && !strip.tabs.is_empty());
+        let shows = |strip: &Strip| now.strips().find(|other| other.pane == strip.pane).is_none_or(|other| other.shows == strip.shows || strip.shows.is_some_and(|tab| closed.contains(&tab)));
+        let covers = [0, 1].map(|side| self.covers[side].filter(|pane| is_left(pane) && now.sides[side].len() > 1));
+        let keys = self.recent.last().filter(|pane| is_left(pane));
+        self.strips().all(shows) && keys.is_none_or(|keys| now.recent.last() == Some(keys)) && covers == now.covers
     }
     fn done(&self, step: &Change, of: Of<'_>) -> Option<Self> {
         let mut now = self.clone();
@@ -209,10 +231,14 @@ impl Lists {
                 if pane == from && front == Front::Behind {
                     now.strip(pane).shows = shown;
                 }
+                // (it is where it was)
+                if self.strips().any(|strip| strip.pane == pane && strip.tabs == now.strip(pane).tabs) {
+                    now.rest = self.rest.clone();
+                }
             }
             Change::Close(closes) => {
                 closes.tabs.iter().for_each(|tab| now.take(*tab));
-                now.stay.retain(|tab| !closes.tabs.contains(tab));
+                [&mut now.stay, &mut now.rest].into_iter().for_each(|tabs| tabs.retain(|tab| !closes.tabs.contains(tab)));
             }
             Change::Show { tab, keys } => {
                 let pane = now.with(*tab);
@@ -278,8 +304,8 @@ impl Lists {
             Change::Zoom { pane, on } if of.is_own && self.side_of(*pane) == side => on.then_some(*pane),
             _ => {
                 let covered = was.covers[side].filter(|_| self.sides[side].len() > 1 && self.latest(side) == was.covers[side]);
-                // (whoever changes the panes gets the others back)
-                covered.filter(|_| !of.is_own || of.by_agent() || names(self, side) == names(was, side))
+                // (whoever changes the panes gets the others back. What closes only goes)
+                covered.filter(|_| !of.is_own || of.by_agent() || matches!(step, Change::Close(_)) || names(self, side) == names(was, side))
             }
         })
     }

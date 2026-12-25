@@ -126,10 +126,18 @@ impl<Io: HolderIo> Holder<Io> {
         self.end_unkept(io);
     }
 
+    /// The next moment at which somebody who is awaited is too late: a core that is to be started, or was, the successor, or
+    /// whoever goes on with children that end otherwise.
+    pub(crate) fn awaited_until(&self) -> Option<Moment> {
+        let expected = self.expected.filter(|_| !self.keeps_sessions);
+        [self.watch.next_deadline(), self.successor.as_ref().map(|s| s.1), expected].into_iter().flatten().min()
+    }
+
     /// Starts a core when it is time to, and stops waiting for one that doesn't come.
     pub(crate) fn core_in_time(&mut self, io: &mut Io, now: Moment) {
-        if self.core.is_none() && [self.watch.next_deadline(), self.successor.as_ref().map(|s| s.1)].into_iter().flatten().any(|at| at <= now) {
-            // one that was let in just now may have said HELLO already
+        if self.awaited_until().is_some_and(|at| at <= now) {
+            // whoever is at the door, or was let in just now, may have said HELLO in time
+            self.let_in(io);
             let unknown: Vec<_> = self.links.iter().filter(|(_, l)| l.said.phase != Phase::Attached).map(|(id, _)| *id).collect();
             unknown.into_iter().for_each(|id| self.hear_link(io, id));
         }

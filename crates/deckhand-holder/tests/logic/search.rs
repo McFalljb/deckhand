@@ -220,12 +220,12 @@ fn lives() -> Search {
 fn unkept() -> Search {
     use {Sometimes::*, With::*};
     Search {
-        scope: Scope { cores: 3, kids: &[Kind::Stdio, Kind::Terminal], starts: 2, output: 1, input: 0, waits: 3, upgrades: 1, with: &[Exits, Deaths, Goodbyes, Keep], ..small() },
+        scope: Scope { cores: 3, kids: &[Kind::Stdio, Kind::Terminal], starts: 2, output: 1, input: 0, waits: 3, upgrades: 1, with: &[Exits, Deaths, Goodbyes, Keep, Stubborn, Stalls], ..small() },
         opening: RUNNING,
         quick: 6,
         deep: 10,
         sample: 4,
-        sees: vec![EndedWithTheirCore, FoundUnkept, Successor, SuccessorNeverCame, TwoCoresAtOnce],
+        sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],
     }
 }
 
@@ -271,14 +271,35 @@ fn every_order_with_mistakes() {
 }
 /// The same, further. In a release build, and by itself:
 /// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture deep`
+fn deeply(s: fn() -> Search) {
+    for s in [s(), s().on_macos()] {
+        search(&s, s.deep);
+    }
+}
 #[test]
 #[ignore = "some minutes in a release build"]
-fn deep_search() {
-    for all in [|s| s, Search::on_macos] {
-        for s in [owners(), streams(), lives(), unkept(), rude()].map(all) {
-            search(&s, s.deep);
-        }
-    }
+fn deep_owners() {
+    deeply(owners);
+}
+#[test]
+#[ignore = "some minutes in a release build"]
+fn deep_streams() {
+    deeply(streams);
+}
+#[test]
+#[ignore = "some minutes in a release build"]
+fn deep_lives() {
+    deeply(lives);
+}
+#[test]
+#[ignore = "some minutes in a release build"]
+fn deep_unkept() {
+    deeply(unkept);
+}
+#[test]
+#[ignore = "some minutes in a release build"]
+fn deep_mistakes() {
+    deeply(rude);
 }
 
 // ---- long runs
@@ -298,7 +319,7 @@ fn large(names_the_dead: bool) -> Scope {
         input: 20_000,
         upgrades: 20,
         waits: 200,
-        with: &[Failures, Exits, Foreign, Errors, Deaf, Release, Deaths, Goodbyes, OldTalk, Lock, Keep, Typing, OneByOne, Stalls],
+        with: &[Failures, Exits, Foreign, Errors, Deaf, Release, Deaths, Goodbyes, OldTalk, Lock, Keep, Stubborn, Typing, OneByOne, Stalls],
     }
 }
 

@@ -181,10 +181,8 @@ impl<Io: HolderIo> Holder<Io> {
     /// When it has to be turned at the latest, even if nothing is ready.
     pub fn next_deadline(&self) -> Option<Moment> {
         let core = self.core.as_ref().and_then(|c| c.upgrade.as_ref()).map(|u| u.until);
-        let successor = self.successor.as_ref().map(|s| s.1);
-        let expected = self.expected.filter(|_| !self.keeps_sessions);
         let links = self.links.values().map(|l| l.said.deadline()).min();
-        [self.children.next_deadline(), links, self.door.paused_until, self.watch.next_deadline(), successor, expected, core, self.life.deadline()].into_iter().flatten().min()
+        [self.children.next_deadline(), links, self.door.paused_until, self.awaited_until(), core, self.life.deadline()].into_iter().flatten().min()
     }
 
     /// Does what can be done now, and never waits. What is ready is only a hint, and what is missing in it comes later.
@@ -249,7 +247,7 @@ impl<Io: HolderIo> Holder<Io> {
         }
         assert_eq!(self.watch.is_attached(), self.core.is_some());
         let waits = self.keeps_sessions || self.core.is_some() || self.expected.is_some();
-        assert!(waits || self.children.iter().all(|(_, child)| child.is_released()), "nobody outlives the core that is to be kept by nobody");
+        assert!(waits || self.children.iter().all(|(_, child)| child.ends_in_time()), "nobody outlives the core that is to be kept by nobody");
         assert!(self.links.len() <= habits::OTHER_LINKS_MAX + 1, "more links than are let in");
         assert!(!self.life.is_ending() || (self.core.is_none() && self.door.shut), "nobody can come any more");
     }

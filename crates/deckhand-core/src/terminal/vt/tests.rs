@@ -7,6 +7,8 @@ use proptest::prelude::*;
 
 use super::*;
 
+mod harm;
+
 const SIZE: Size = Size { columns: 80, rows: 24, width: 640, height: 384 };
 fn now() -> Wall {
     Wall::at(1)
@@ -34,16 +36,20 @@ fn back(vt: &Vt) -> Vt {
 
 /// All that can be read of a terminal, a line for each thing, to compare two by. (Pictures of two that show the same may differ.)
 pub(in crate::terminal) fn screen(terminal: &Terminal) -> String {
+    let (all, gone) = (terminal.total_rows(), terminal.scrollback_rows());
+    format!("{all} rows, {gone} of them gone by, {}", newest(terminal, usize::MAX))
+}
+/// The same with so many rows at most, the last ones.
+fn newest(it: &Terminal, count: usize) -> String {
     let mut all = String::new();
-    let it = terminal;
     let modes =
         [1, 3, 4, 5, 6, 7, 8, 9, 12, 25, 40, 45, 47, 66, 67, 69, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 1035, 1036, 1039, 1045, 1047, 1048, 1049, 2004, 2026, 2027, 2031, 2048, 5522];
-    writeln!(all, "{it:?}, {} rows, {} of them gone by, {:?}, {:?}", it.total_rows(), it.scrollback_rows(), it.pixel_size(), it.active_screen()).unwrap();
+    writeln!(all, "{it:?}, {:?}, {:?}", it.pixel_size(), it.active_screen()).unwrap();
     writeln!(all, "cursor {:?}, shown: {}, wraps next: {}, writes {:?}", it.cursor(), it.cursor_visible(), it.cursor_pending_wrap(), it.pen()).unwrap();
     writeln!(all, "modes {:?} {:?}", modes.map(|mode| it.dec_mode(mode)), [2, 4, 12, 20].map(|mode| it.ansi_mode(mode))).unwrap();
     writeln!(all, "keys {}, mouse: {}, title {:?}, folder {:?}, inside {:?}", it.kitty_keyboard_flags(), it.mouse_tracking(), it.title(), it.pwd(), it.continuation()).unwrap();
     writeln!(all, "colours {:?} {:?} {:?} {:?}", it.foreground(), it.background(), it.cursor_color(), it.palette()).unwrap();
-    rows(it, &mut all);
+    rows(it, count, &mut all);
     // two things can be read only of one that may be changed
     let mut copy = copy(it);
     let mut drawn = RenderState::new().unwrap();
@@ -53,17 +59,18 @@ pub(in crate::terminal) fn screen(terminal: &Terminal) -> String {
         copy.write(b"\x18\x1b[?1049l\x1b[?1047l\x1b[?47l");
         assert_eq!(copy.active_screen(), Screen::Primary);
         writeln!(all, "behind it").unwrap();
-        rows(&copy, &mut all);
+        rows(&copy, count, &mut all);
     }
     all
 }
-fn rows(it: &Terminal, all: &mut String) {
-    for y in 0..it.total_rows() as u32 {
+fn rows(it: &Terminal, count: usize, all: &mut String) {
+    for up in (1..=it.total_rows().min(count)).rev() {
+        let y = (it.total_rows() - up) as u32;
         for x in 0..it.cols() {
             let cell = it.cell(PointSpace::Screen, ghostty_sys::Point::new(x, y)).unwrap();
             if x == 0 {
                 // (not `row_continues`: on a new size the library forgets that of some rows, and the row above says it, too)
-                write!(all, "\n{y} {} {}: ", cell.row_wraps(), cell.row_prompt()).unwrap();
+                write!(all, "\n{up} {} {}: ", cell.row_wraps(), cell.row_prompt()).unwrap();
             }
             cell.push_grapheme(all);
             let more = (cell.wide(), cell.style(), cell.hyperlink(), cell.protected(), cell.semantic());
@@ -374,7 +381,8 @@ fn a_size_is_told_where_it_is_known() {
 /// The same size isn't a new one: a program that draws in one go (mode 2026) isn't interrupted, and nothing it has set changes.
 #[test]
 fn the_size_of_before_changes_nothing() {
-    let modes = (0..0x8000).filter(|mode| new().terminal().dec_mode(*mode).is_some());
+    let known = new();
+    let modes = (0..0x8000).filter(|mode| known.terminal().dec_mode(*mode).is_some());
     for (mode, on) in modes.flat_map(|mode| [(mode, 'h'), (mode, 'l')]) {
         let mut vt = new();
         read(&mut vt, format!("\x1b[?69h\x1b[5;60s\x1b[3;9r\x1b[3g\x1b[1;5H\x1bH\x1b[4hx\x1b[?{mode}{on}").as_bytes(), Read::First);

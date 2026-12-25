@@ -304,6 +304,21 @@ fn it_is_told_that_it_missed_some_and_still_hears_of_its_programs() {
     host.says("0");
 }
 
+/// Nobody can say then whether it is stored. So the worker is told that, and it isn't asked for twice.
+#[test]
+fn an_answer_that_is_lost_is_an_error_that_says_so() {
+    let mut core = Core::new(&[]);
+    core.plans("plugin.store", json!({ "how": "later", "did": true }));
+    let source = "deck.action('a', () => deck.store.set({ n: 1 }).then(() => deck.log('stored'), (e) => deck.log(e.code, e.message)))";
+    let mut host = Host::start(&core, &[worker(source, actions(&["a"]))]);
+    core.lets_in();
+    core.action("a");
+    core.runs("plugin.store");
+    core.does(json!({ "do": "restart", "keeps_store": true }));
+    host.says("interrupted\tDeckhand closed the connection: nobody can tell whether it was done.");
+    assert_eq!(core.asked("plugin.store").len(), 1);
+}
+
 #[test]
 fn one_that_hangs_holds_up_no_other() {
     let mut core = Core::new(&[]);

@@ -452,7 +452,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 | v2 | Replaces, for example |
 |---|---|
 | `action_item.{set,withdraw,list,answer}` | `action_items.set`, `action_item_answer`, and the list that Pi's `action_item` tool kept itself |
-| `agent.start`, `agent.resume`, `agent.stop`, `agent.restart`, `agent.reload` | `new_claude_tab`, `pi_tab_open`, `claude_resume`, `pi_restart`, `claude_restart`, `pi_reload` |
+| `agent.start`, `agent.resume`, `agent.stop`, `agent.restart`, `agent.reload` | `new_claude_tab`, `pi_tab_open`, `claude_resume`, `restart_session`, `pi_reload`. `pi_restart` and `claude_restart` took only a tab whose agent had ended and asked nobody: they are `agent.resume` |
 | `agent.send`, `agent.reply`, `agent.status`, `agent.rename`, `agent.held` | `pi_prompt`, `claude_prompt`, `peer_send`, `peer_ask`, `peer_reply`, `pi_rename`, `claude_rename`, `claude_held` |
 | `wait` | `pi_wait_idle`, `claude_wait_idle`, `peer_wait`. Waiting for a page to load stays `browser.wait`, since it isn't work that finishes |
 | `ask_user` | The question tools of Pi packages, which the core saw only as an open dialog |

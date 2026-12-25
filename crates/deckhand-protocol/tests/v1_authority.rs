@@ -82,15 +82,17 @@ fn every_difference_from_v1_is_named() {
                         if now > Decision::Deny { "new" } else { continue }
                     } else if now > most {
                         "more"
+                    } else if now < most {
+                        // (also if another of v1's commands for it was stricter still)
+                        match settings.level {
+                            _ if settings == usual => "less",
+                            Level::Strict if settings == Settings::level(Level::Strict) => "less on Strict",
+                            Level::Free if settings == Settings::level(Level::Free) => "less on Free",
+                            _ => continue,
+                        }
                     } else if now > least {
                         // v1 had several commands for it, and not each was for this caller.
                         "part"
-                    } else if now < most && settings == usual {
-                        "less"
-                    } else if now < most && settings == Settings::level(Level::Strict) {
-                        "less on Strict"
-                    } else if now < most && settings == Settings::level(Level::Free) {
-                        "less on Free"
                     } else {
                         continue;
                     };

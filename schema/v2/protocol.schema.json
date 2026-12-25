@@ -1612,7 +1612,7 @@
     },
     "AgentReload": {
       "additionalProperties": false,
-      "description": "Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is\nenough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a\nharness that can't.",
+      "description": "Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is\nenough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a\nharness that can't. Of one the user is asked as their settings say, and of several each time.",
       "properties": {
         "which": {
           "$ref": "#/$defs/AgentSet"
@@ -1684,15 +1684,9 @@
     },
     "AgentRestart": {
       "additionalProperties": false,
-      "description": "`pick_model`: its model chooser opens once it is up. `losing_work`: it was seen to be at work.",
+      "description": "Ends one that runs, and starts it anew where it was. One that has ended goes on with `agent.resume`.\n`losing_work`: it was seen to be at work.",
       "properties": {
         "losing_work": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "pick_model": {
           "type": [
             "boolean",
             "null"
@@ -1709,7 +1703,7 @@
     },
     "AgentResume": {
       "additionalProperties": false,
-      "description": "`prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had.",
+      "description": "`prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had. `pick_model`: its\nmodel chooser opens once it is up.",
       "properties": {
         "model": {
           "anyOf": [
@@ -1719,6 +1713,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "pick_model": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "prompt": {
@@ -9752,6 +9752,12 @@
                 }
               ]
             },
+            "pick_model": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "prompt": {
               "anyOf": [
                 {
@@ -9809,12 +9815,6 @@
           "description": "Start agents again on the same conversation.",
           "properties": {
             "losing_work": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "pick_model": {
               "type": [
                 "boolean",
                 "null"
@@ -22245,7 +22245,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "It stays what it was: in its place, its parent's child if it was one, on its account, and with the rights it\nhad, never more. One that still runs is refused (`still_running`).",
+          "description": "It stays what it was: in its tab, its parent's child if it was one, on its account, with its flags and its model,\nand with the rights it had, never more. Without a conversation to go on with it begins anew. One that still\nruns is refused (`still_running`).",
           "properties": {
             "agent": {
               "$ref": "#/$defs/AgentRef"

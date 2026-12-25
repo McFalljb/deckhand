@@ -54,8 +54,7 @@ const BY_HAND: &[ByHand] = {
         (&[Balanced], &[Atlas, Tab], "", "memory.pin", Ask, "§3.16 B: asks, except on Free"),
         (&[Balanced], &[Job], "", "memory.pin", Deny, "§3.16 B, and nobody is there to say yes to a job"),
         (&[Strict], &[Atlas, Job, Tab], "", "memory.pin memory.forget", Deny, "§3.13: on Strict agents write no notes"),
-        (&[Free], &[Atlas], "atlas foreign muted started taken_over", "agent.reload", Ask, "it can stop several agents, and only the user can tell what that costs"),
-        (&[Strict], &[Atlas, Script], "foreign", "agent.send", Ask, "§3.7: on Strict each of the three asks"),
+        (&[Strict], &[Atlas, Script], "foreign", "agent.send", Ask, "§3.7: on Strict a message to an agent that it didn't start itself asks"),
         (&[Strict], &[Job], "foreign", "agent.send", Deny, "the same, and nobody is there to say yes to a job"),
         (&[Strict], &[Atlas, Job], "atlas", "agent.send", Deny, "§3.13: on Strict no agent can message Atlas"),
         (&[Strict], &[Script], "atlas", "agent.send", Ask, "a script is no agent"),
@@ -242,4 +241,23 @@ fn a_part_of_something_is_judged_like_what_is_sent() {
     let mut cases = every_pair([what.len(), ENDS.len(), Reach::ALL.len(), settings.len()]);
     cases.retain(|[it, ..]| ![CommandName::Help, CommandName::ProposalApprove].contains(&what[*it].0));
     each("since v1, as a part", How::AsAPart, &settings, cases);
+}
+
+/// v1 asked nobody about an agent that had ended (`pi_restart`, `claude_restart`): that is `agent.resume` now. For one that runs it
+/// asked as the settings say, and for several each time.
+#[test]
+fn who_is_asked_before_an_agent_starts_anew_is_as_it_was() {
+    let (v1, commands) = (v1(), commands::one_of_each());
+    let ended = Target::new(Reach::SameProject, Is::NewAgent { beside: true, started: false, other_account: false });
+    let runs = Target::new(Reach::SameProject, Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false });
+    for settings in presets() {
+        let (mut room, all) = everybody(&settings);
+        for (sender, (who, _)) in all.into_iter().zip(ENDS).filter(|(_, (who, _))| [Who1::Atlas, Who1::Job, Who1::Script, Who1::Plugin].contains(who)) {
+            assert_eq!(["pi_restart", "claude_restart"].map(|old| before(&v1, old, who, &runs, &settings)), [Decision::Allow; 2]);
+            assert_eq!(room.sends(sender, &commands[&CommandName::AgentResume], ended), End::Done, "{who:?} {settings:?}");
+            let several = Play { lost: Some("Two agents start anew."), ..runs.into() };
+            let end = room.sends(sender, &commands[&CommandName::AgentReload], several);
+            assert!(if who == Who1::Job { matches!(end, End::Refused(_)) } else { end == End::Asked }, "{who:?} {settings:?}: {end:?}");
+        }
+    }
 }

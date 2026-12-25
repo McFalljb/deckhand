@@ -91,7 +91,6 @@ holds | others | cancel_confirmation | a caller cancels only its own | commands.
 holds | here browser elsewhere | claude_restart_changed claude_restart_anyway restart_session pi_reload_all remove_antigravity_account changes_discard set_claude_default_flags set_machines_reachable machine_remove set_web_access worktree_cleanup | the user is asked, too: it can't be undone, or opens the machine | dead_tab.odin:412, commands.odin:2377, web.odin:529, agy_accounts.odin:1098 | W2-A
 
 # ---- agents and their settings
-class session_restart | others | pi_restart claude_restart | always | dead_tab.odin:412
 asks | others | claude_restart_changed | always | claude_reload.odin:603
 asks | atlas atlas_away job | pi_reload_all | always | reload.odin:404
 holds | atlas atlas_away job plugin | new_chat new_claude_tab new_claude_session | only the user and scripts choose an agent's flags | commands.odin:1680, claude.odin:988 | W3-C

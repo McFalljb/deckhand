@@ -225,7 +225,7 @@ impl Case {
     }
     /// What the user is asked about each time, whatever they chose.
     fn always_asks(&self) -> bool {
-        self.row().asks == Asks::Always || matches!(self.is, Is::HarnessSetting { weakens: true, .. })
+        matches!(self.is, Is::HarnessSetting { weakens: true, .. })
     }
     /// "A grant only answers an `Ask`", and "`Deny` and `Strict` always win".
     fn is_granted(&self) -> bool {
@@ -291,7 +291,7 @@ const TAKES: &[Rule] = &[
 /// What the user is asked about first.
 const ASKS: &[Asking] = &[
     ("`Ask`, or D19. A saved grant answers it", |it| it.asks() && !it.is_granted()),
-    ("it stops several agents, or a harness asks less from then on", Case::always_asks),
+    ("a harness asks less from then on", Case::always_asks),
     ("something would be lost, whoever asks", |it| it.lost),
 ];
 

@@ -7,7 +7,7 @@ use std::{
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, decide_losing, may_answer, offers, row, v1::Settings},
+    authority::{About, AcceptToken, Agents, Asker, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, decide_losing, may_answer, offers, row, v1::Settings},
     caller::{AgentRole, Caller},
     command::{
         CommandName::{self, *},
@@ -625,19 +625,6 @@ fn a_job_that_can_do_more_than_its_author_asks_except_on_free() {
         assert_eq!([true, false].map(|beyond| decide(Asker::Script(&all_allowed(level)), JobCreate, &job(beyond))), [verdict, Verdict::Allow]);
     }
     assert_eq!([true, false].map(|beyond| decide(Asker::Plugin(PluginCapability::ALL), JobCreate, &job(beyond))), [Verdict::Ask, Verdict::Allow]);
-}
-
-/// What always asks, asks everybody but the user.
-#[test]
-fn what_stops_several_agents_always_asks() {
-    let always: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).asks == Asks::Always).collect();
-    assert_eq!(always, [AgentReload]);
-    let free = all_allowed(Level::Free);
-    for target in targets(AgentReload, &[Reach::OwnSession]).into_iter().filter(|target| !matches!(target.is, Is::Agent { other_account: true, .. })) {
-        for asker in [Asker::Agent(&everything(AgentRole::Atlas, Level::Free)), Asker::Script(&free), Asker::Plugin(PluginCapability::ALL)] {
-            assert_eq!(decide(asker, AgentReload, &target), Verdict::Ask, "{asker:?}");
-        }
-    }
 }
 
 #[test]

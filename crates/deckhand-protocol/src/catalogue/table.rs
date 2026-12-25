@@ -385,6 +385,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             SESSION.about("the session it opens in").into("what.session").may("a session of its own").with(&[("conversation", "")]),
             ACCOUNT.into("what.account").may("the account it was with").with(&[("conversation", "")]),
             MODEL.may("the model it had"),
+            on("pick_model", "open its model chooser once it is up", "it goes on with its model"),
         ] "agt_5 'The tests fail now. Repair what you changed.'").or(RESUMES),
         AgentStop => gets!(Changes [AGENT] "agt_5")
             .native()
@@ -395,7 +396,6 @@ pub(super) const fn of(command: CommandName) -> Offer {
             OF_HARNESS,
             CHANGED_AGENTS,
             ALL_AGENTS,
-            on("pick_model", "open its model chooser once it is up", "it goes on with its model"),
         ] "agt_5").or(&[E::Unsupported, E::NotNow]),
         AgentReload => gets!(Changes [ONE_AGENT, OF_HARNESS, CHANGED_AGENTS, ALL_AGENTS] "--harness claude --changed files").or(&[E::Unsupported]),
         AgentSend => gets!(Changes [

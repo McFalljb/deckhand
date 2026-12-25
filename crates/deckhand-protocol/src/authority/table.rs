@@ -199,8 +199,9 @@ pub const fn of(command: CommandName) -> Row {
         AgentStart => own(Agents, NewAgent).plugin(RunProcess),
         AgentResume => workspace(Agents, NewAgent).plugin(RunProcess).or_what_it_started(),
         AgentStop => workspace(Agents, Agent).act(CloseTab).or_what_it_started(),
-        AgentRestart => workspace(Agents, Agent).act(RestartAgent).plugin(RunProcess),
-        AgentReload => workspace(Agents, Agent).act(RestartAgent).asks(Asks::Always).plugin(RunProcess),
+        // (one that runs: it is ended first. One that has ended goes on with `agent.resume`)
+        AgentRestart => deckhand(OWNER, Agents, Agent).act(RestartAgent),
+        AgentReload => workspace(Agents, Agent).act(RestartAgent).plugin(RunProcess),
         AgentReloadLater | AgentDismissBanner | AgentHeld => user(ALL),
         AgentSend => own(Agents, Agent).act(MessageAgent).plugin(SendText),
         AgentReply | AgentMailCancel => itself(NOBODY),

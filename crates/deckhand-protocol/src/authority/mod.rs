@@ -141,7 +141,7 @@ pub enum Asks {
     ByAct,
     /// Its outcome reaches further than the agent itself does (§3.16 B, D19).
     UnlessFree,
-    /// It stops the work of several agents, and only the user can tell what that costs. Or a harness asks less from then on.
+    /// A harness asks less from then on (`Is::HarnessSetting`). What several agents would lose, the command says by a warning.
     Always,
 }
 

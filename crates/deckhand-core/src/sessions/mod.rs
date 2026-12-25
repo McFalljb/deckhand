@@ -129,6 +129,8 @@ stubs! {
         ConversationRename ConversationReceiveCopy ShellOpen TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom ViewFocus
         ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail ProjectForgetMissing WorktreeRemove
         WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection;
+    // (`AgentReload` of `Changed` and of `All` `warns`: v1 asked about several each time, on Free, too. Only the user's own
+    // click for Pi was enough, unless something was still running there)
     agents: AgentStart AgentResume AgentStop AgentRestart AgentReload;
     files: DockCreate;
 }

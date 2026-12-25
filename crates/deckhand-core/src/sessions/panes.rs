@@ -1,0 +1,241 @@
+//! What somebody does with tabs and panes: their commands, and what clients are shown of it.
+
+use deckhand_protocol::{
+    authority::{Is, Target},
+    caller::Caller,
+    command::{
+        CommandArgs,
+        desk::{Done, PaneClose, PaneContent, PaneEqualize, PaneFocus, PaneReply, PaneResize, PaneSplit, PaneZoom, TabFocus, TabKeep, TabMove},
+    },
+    error::{ErrorCode, Refusal},
+    id::{PaneId, SessionId, SplitId, TabId},
+    policy::Reach,
+    table::Table,
+    view::SessionPanes,
+};
+
+use super::{
+    Change, Front, Layout, Side, To, change,
+    membership::{no_such, not_now},
+    project_of,
+};
+use crate::{
+    engine::{Cx, Handle, Outcome, command::not_built},
+    views::See,
+};
+
+pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
+    let sessions = &see.model.sessions;
+    let told = |id: SessionId, layout: &Layout, side: Side| {
+        let covers = sessions.zoomed.get(&(id, side)).copied();
+        Some(layout.tree(side)?.told(|pane| layout.strip(pane).collect(), layout.last_used(side)?, covers))
+    };
+    let of = |id: SessionId, layout: &Layout| SessionPanes { main: told(id, layout, Side::Main).expect("it is always there"), files: told(id, layout, Side::Files) };
+    Table(sessions.sessions.iter().map(|(id, session)| (*id, of(*id, session.layout()))).collect())
+}
+
+// ---- whose it is, and what is meant
+
+/// Atlas's own tabs only the user arranges.
+fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
+    if cx.model.sessions.session(session)?.is_atlas() && !cx.caller.is_user() {
+        return Err(Refusal::new(ErrorCode::UserOnly, "Only the user arranges Atlas's tabs."));
+    }
+    let own = own_session(cx);
+    let project = |session| project_of(cx.model, session);
+    let at = match own {
+        Some(own) if own == session => Reach::OwnSession,
+        Some(own) if project(own).is_some() && project(own) == project(session) => Reach::SameProject,
+        _ => Reach::AllLocal,
+    };
+    Ok(Target::new(at, Is::Thing { started: false, taken_over: false }))
+}
+fn about_tab(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
+    about(cx, cx.model.sessions.tab(tab)?.session)
+}
+/// The one that the caller is in.
+fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
+    let (tab, session) = cx.at();
+    session.or_else(|| Some(cx.model.sessions.tab(tab?).ok()?.session))
+}
+/// The session of somebody who names none: the one they are in, or the one that they look at.
+fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> {
+    session.or_else(|| own_session(cx)).or_else(|| looks_at(cx)).ok_or_else(|| not_now("You have no session in front of you, so say which one."))
+}
+/// Without a pane: the one that had the keyboard last.
+fn meant_pane(cx: &Cx<'_>, pane: Option<PaneId>) -> Result<(SessionId, PaneId), Refusal> {
+    match pane {
+        Some(pane) => Ok((cx.model.sessions.with_pane(pane)?, pane)),
+        None => meant(cx, None).and_then(|session| Ok((session, layout(cx, session)?.keyboard()))),
+    }
+}
+fn layout<'a>(cx: &'a Cx<'_>, session: SessionId) -> Result<&'a Layout, Refusal> {
+    Ok(cx.model.sessions.session(session)?.layout())
+}
+/// The session that this client shows. **A stand-in:** S4 keeps that for each of them.
+fn looks_at(_: &Cx<'_>) -> Option<SessionId> {
+    None
+}
+/// This client shows that session from now on. **A stand-in** for S4's, too.
+fn looks_there(_: &mut Cx<'_>, _: SessionId) {}
+
+/// How far to the front something comes that is moved. Only the user's own hand, or their script, brings it there: an agent
+/// leaves them where they are, and a plugin that may move a tab may not have the leave to take their keyboard.
+fn front(cx: &Cx<'_>, keys: bool) -> Front {
+    match cx.caller {
+        by if !by.is_user() && !matches!(by, Caller::Script {}) => Front::Behind,
+        _ if keys => Front::Keys,
+        _ => Front::Shown,
+    }
+}
+fn done(cx: &mut Cx<'_>, session: SessionId, what: Change) -> Outcome<Done> {
+    change(cx, session, what)?;
+    Ok(Done {}.into())
+}
+
+// ---- tabs
+
+impl Handle for TabFocus {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about_tab(cx, self.tab)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let session = cx.model.sessions.tab(self.tab)?.session;
+        // (an agent shows a tab only in a pane beside the user's keyboard: `change` sees to that)
+        let keys = !matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. });
+        change(cx, session, Change::Show { tab: self.tab, keys })?;
+        if keys {
+            looks_there(cx, session);
+        }
+        Ok(Done {}.into())
+    }
+}
+impl Handle for TabKeep {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about_tab(cx, self.tab)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let session = cx.model.sessions.tab(self.tab)?.session;
+        done(cx, session, Change::Keep(self.tab))
+    }
+}
+impl Handle for TabMove {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about_tab(cx, self.tab)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let session = cx.model.sessions.tab(self.tab)?.session;
+        let front = front(cx, false);
+        done(cx, session, Change::Move { tab: self.tab, to: To::Pane { pane: self.pane, index: self.index }, front })
+    }
+}
+
+// ---- panes
+
+/// The pane to split. Without one, a tab that is there splits the pane of its own side.
+fn to_split(it: &PaneSplit, cx: &Cx<'_>) -> Result<(SessionId, PaneId), Refusal> {
+    let PaneContent::Move(tab) = &it.content else { return meant_pane(cx, it.pane) };
+    let session = cx.model.sessions.tab(*tab)?.session;
+    let layout = layout(cx, session)?;
+    let own_side = || layout.pane_of(*tab).and_then(|pane| layout.side_of(pane)).and_then(|side| layout.last_used(side));
+    let pane = it.pane.or_else(own_side).ok_or_else(|| no_such(tab))?;
+    Ok((session, pane))
+}
+impl Handle for PaneSplit {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        let harmless = matches!(self.content, PaneContent::Move(_));
+        Ok(Target { harmless, ..about(cx, to_split(self, cx)?.0)? })
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<PaneReply> {
+        let (session, pane) = to_split(&self, cx)?;
+        let front = front(cx, self.focus != Some(false));
+        let to = To::Edge { pane, at: self.direction };
+        let tab = match self.content {
+            PaneContent::Move(tab) => tab,
+            PaneContent::Shell(_) if layout(cx, session)?.side_of(pane) == Some(Side::Files) => {
+                return Err(Refusal::new(ErrorCode::WrongKind, "A shell opens beside the session's agent, and not among its files. Split this pane with one of them."));
+            }
+            // **A stand-in:** S2 opens the shell, with `Change::New` and this very `to`.
+            PaneContent::Shell(_) => return Err(not_built(Self::NAME)),
+        };
+        change(cx, session, Change::Move { tab, to, front })?;
+        if front == Front::Keys {
+            looks_there(cx, session);
+        }
+        let pane = layout(cx, session)?.pane_of(tab).expect("it was just put there");
+        Ok(PaneReply { pane, tab: Some(tab) }.into())
+    }
+}
+impl Handle for PaneClose {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, cx.model.sessions.with_pane(self.pane)?)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let session = cx.model.sessions.with_pane(self.pane)?;
+        done(cx, session, Change::Join(self.pane))
+    }
+}
+impl Handle for PaneFocus {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, meant_pane(cx, self.pane)?.0)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let (session, from) = meant_pane(cx, self.pane)?;
+        let to = match (self.pane, self.step) {
+            (Some(pane), None) => pane,
+            (None, Some(step)) => {
+                let layout = layout(cx, session)?;
+                let tree = layout.side_of(from).and_then(|side| layout.tree(side));
+                tree.and_then(|tree| tree.step(from, step)).ok_or_else(|| not_now("There is no pane that way."))?
+            }
+            _ => return Err(Refusal::new(ErrorCode::BadArguments, "Say either which pane, or which way.")),
+        };
+        change(cx, session, Change::Focus(to))?;
+        looks_there(cx, session);
+        Ok(Done {}.into())
+    }
+}
+fn with_split(cx: &Cx<'_>, split: SplitId) -> Result<SessionId, Refusal> {
+    let has = |layout: &Layout| [Side::Main, Side::Files].iter().any(|side| layout.tree(*side).is_some_and(|tree| tree.has_split(split)));
+    let found = cx.model.sessions.sessions.iter().find(|(_, session)| has(session.layout()));
+    found.map(|(id, _)| *id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {split}.")))
+}
+impl Handle for PaneResize {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, with_split(cx, self.split)?)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        if !(1..1000).contains(&self.per_mille) {
+            return Err(Refusal::new(ErrorCode::BadArguments, "The first side's share is between 0 and 1000 thousandths, and neither of these."));
+        }
+        let session = with_split(cx, self.split)?;
+        done(cx, session, Change::Share { split: self.split, per_mille: self.per_mille })
+    }
+}
+impl Handle for PaneEqualize {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, meant(cx, self.session)?)
+    }
+    /// Those of the side where the keyboard was last.
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let session = meant(cx, self.session)?;
+        let layout = layout(cx, session)?;
+        let side = layout.side_of(layout.keyboard()).expect("its pane is there");
+        done(cx, session, Change::EvenOut(side))
+    }
+}
+impl Handle for PaneZoom {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, meant_pane(cx, self.pane)?.0)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let (session, pane) = meant_pane(cx, self.pane)?;
+        let covers = cx.model.sessions.zoomed.iter().any(|(_, covers)| *covers == pane);
+        let on = self.zoom.unwrap_or(!covers);
+        change(cx, session, Change::Zoom { pane, on })?;
+        if on {
+            looks_there(cx, session);
+        }
+        Ok(Done {}.into())
+    }
+}

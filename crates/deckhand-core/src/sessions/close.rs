@@ -9,12 +9,12 @@ use deckhand_protocol::{
         desk::{CommentsFate, DocDecision, Done, TabClose, UnsavedFate},
         files::{DocInTab, DocState, DocStateReply, DocTarget},
     },
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{DocId, SessionId, TabId},
     policy::Reach,
 };
 
-use super::News;
+use super::{Change, change};
 use crate::{
     docs,
     engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
@@ -62,8 +62,11 @@ fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
 
 impl Handle for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        cx.model.sessions.tab(self.tab)?;
+        let session = cx.model.sessions.tab(self.tab)?.session;
         cx.not_itself(Some(self.tab), None)?;
+        if cx.model.sessions.session(session)?.layout().member(self.tab).is_some_and(|member| member.stays) {
+            return Err(Refusal::new(ErrorCode::NotNow, "This tab goes only with its session."));
+        }
         let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_empty();
         Ok(Target { harmless, ..Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }) })
     }
@@ -141,11 +144,8 @@ impl Closing {
             terminal::stop(cx, child);
             return cx.wait(on::word(STOP_WAIT), Stopped(self));
         }
-        IN_TABS.iter().for_each(|it| it.let_go(cx, &self.closes));
-        docs::let_go(cx, self.tab);
-        cx.model.sessions.tabs.remove(&self.tab);
-        cx.model.sessions.exits.remove(&self.tab);
-        cx.tell(News::TabClosed(self.tab));
+        let session = cx.model.sessions.tab(self.tab)?.session;
+        change(cx, session, Change::Close(self.closes))?;
         Ok(Done {}.into())
     }
 }
@@ -175,7 +175,6 @@ mod tests {
         agent::Confinement,
         caller::{AgentRole, Caller},
         command::desk::{ConfirmAccept, PolicySet},
-        error::ErrorCode,
         id::AgentId,
         message::Final,
         number::Count,

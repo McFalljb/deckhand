@@ -2,7 +2,7 @@
 
 use super::{
     Kind,
-    read::{Reader, address, argument, block, fields, in_quotes, word},
+    read::{Reader, address, argument, block, cookie, fields, in_quotes, word},
 };
 use regex::bytes::{Regex, RegexBuilder};
 use std::sync::LazyLock;
@@ -25,11 +25,15 @@ const NAME: &str = "(?:passw(?:or)?d|passphrase|(?:db|smtp)_pass|mysql_pwd|secre
 /// may begin: what stands in here is passed over.
 const ADDRESS: &str = r#"(://[^\s/:?#"'`<>\\,;&]*:[^\s/?#"'`<>\\,;&]{0,128}@)"#;
 /// The `:` after a name. Two of them are code: `Secret::new`.
-const COLON: &str = r#"\\*["']?[ \t]*(?:(::)|:\s*)"#;
+const COLON: &str = r#"\\*["']?[ \t]*(?:(::)|:)"#;
+/// Between that and the value. In a text in quotes a line's end is written out, with as many `\` as it is deep.
+const GAP: &str = r"(?:\s|\\+[nrt])*";
 /// Between a flag and its value: `=`, the next item of a list, a space or the end of a line.
 const NEXT: &str = r#"(?:[ \t]*=[ \t]*|\\*["'],\s*|(?:\s|\\\r?\n)+)"#;
 /// Where a command stands: at the beginning, after a sign, a prompt or a space. A path before it is a program's, and no folder's.
 const START: &str = r#"(?im)(?:(?:^|[|;&(`$%#>"'\[]|\\[nrt]|\bsudo)[ \t]*(?:[^\s"'`|;&()\]]*/)?|[\s=:](?:[^\s"'`|;&()]*bin/)?)"#;
+/// Between the words of a command: its options, with a value or without one.
+const OPTIONS: &str = r#"(?:(?:[ \t]|\\\r?\n)+-[^\s;|&]*(?:(?:[ \t]|\\\r?\n)+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;|&-][^\s;|&]*))?)*(?:[ \t]|\\\r?\n)+"#;
 /// The rest of a command, up to the next one.
 const COMMAND: &str = r#"(?:\.exe)?\\*["']?(?:[ \t,]|\\\r?\n)(?:[^\n;|&"'\\]|\\\r?\n|\\[^\n]|"[^"\n]*"|'[^'\n]*'|["'\\])*"#;
 
@@ -37,35 +41,38 @@ const COMMAND: &str = r#"(?:\.exe)?\\*["']?(?:[ \t,]|\\\r?\n)(?:[^\n;|&"'\\]|\\\
 pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     // Whatever comes there is the secret, however short it is and whatever it looks like.
     let certain = |before: &str, read: Reader| Rule { within: None, before: regex(before), read: Some(read), kind: Kind::Plain, is_one: |_, _| true };
-    let command = |names: &str, place: &str| Rule { within: Some([regex(&format!("(?i){names}")), regex(&format!("{START}(?:{names}){COMMAND}"))]), is_one: is_no_flag, ..certain(place, argument) };
+    let command = |words: &str, place: &str| {
+        let words = words.replace(' ', OPTIONS);
+        Rule { within: Some([regex(&format!("(?i){words}")), regex(&format!("{START}(?:{words}){COMMAND}"))]), is_one: is_no_flag, ..certain(place, argument) }
+    };
     // A shape begins a word, or follows `_` or the `\n` of a text within quotes.
     let shape = |shape: &str| Rule { read: None, ..certain(&format!(r"(?:\b|_|\\[nrt])({shape})"), word) };
     vec![
         // ---- by what stands before it
-        certain(&format!("(?i)(?:{ADDRESS}|authorization{COLON})"), fields),
+        certain(&format!("(?i)(?:{ADDRESS}|authorization{COLON}{GAP})"), fields),
         // (this says more than that something is a password)
         Rule { kind: Kind::Jwt, ..shape(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)+|eyJ[A-Za-z0-9_-]{20,}\.") },
-        certain(&format!(r"(?i)(?:{ADDRESS}|\bx-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*){COLON})"), word),
-        certain(&format!(r"(?i)\bcookie{COLON}"), fields),
+        certain(&format!(r"(?i)(?:{ADDRESS}|\bx-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*){COLON}{GAP})"), word),
+        certain(&format!(r"(?i)\bcookie{COLON}{GAP}"), cookie),
         Rule { is_one: is_no_flag, ..certain(&format!("(?i)(?:(--(?:no|print|show)-[a-z_-]+)|--(?:[a-z0-9]+[_-])*(?:{NAME}|bearer){NEXT})"), argument) },
         certain(&format!(r"(?i)(?:{NAME}|[?&][\w.%-]*{NAME}[\w.%-]*)=+"), word),
-        certain(&format!(r#"(?i){NAME}\\*["'][ \t]*(?::|=>?)\s*"#), in_quotes),
-        Rule { is_one: |before, _| before.ends_with(['"', '\'']), ..certain(r"(?i)passw(?:or)?d[ \t]*[:=]>?\s*", word) },
-        certain(&format!(r#"(?i){NAME}["']?:[ \t]*[|>][+-]?[0-9]*[ \t]*\r?\n"#), block),
+        Rule { is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(&format!(r#"(?i){NAME}\\*["'][ \t]*(?::|=>?){GAP}"#), in_quotes) },
+        Rule { is_one: |before, value| before.ends_with(['"', '\'']) && !WORDS.is_match(value.as_bytes()), ..certain(r"(?i)passw(?:or)?d[ \t]*[:=]>?\s*", word) },
+        certain(&format!(r#"(?i){NAME}["']?:[ \t]*[|>][0-9+-]*[ \t]*(?:#[^\n]*)?\r?\n"#), block),
         // (`ssh://git@…` and `git+https://git@…` name nobody's token)
         Rule { is_one: |before, value| !before.ends_with("//") || value != "git" && !before.ends_with("ssh://"), ..certain("(?i)(?:ssh)?://", address) },
         Rule {
             is_one: |_, value| USER.is_match(value.as_bytes()),
-            ..certain(&format!(r#"(?m)(?:(\b(?:docker|podman)\s+(?:[a-z]+\s+)?(?:run|exec|create){COMMAND})|(?:^|[\s"'])(?:(?i:--(?:proxy-)?user){NEXT}|-u))"#), word)
+            ..certain(&format!(r#"(?m)(?:(\b(?:docker|podman){OPTIONS}(?:[a-z]+\s+)?(?:run|exec|create){COMMAND})|(?:^|[\s"'])(?:(?i:--(?:proxy-)?user){NEXT}|-u))"#), word)
         },
         // ---- by the command that it is given to
-        command("mysql(?:dump|admin)?|mariadb(?:-dump)?|sshpass", r#"[\s"']-p(?:["'],)?\s*"#),
+        command("mysql(?:dump|admin)?|mariadb(?:-dump)?|sshpass", r#"[\s"']-[ABCEGHLNXbfinqrstv]*p(?:["'],)?\s*"#),
         command("redis-cli", r#"[\s"'](?:-a|--pass)(?:["'],)?\s*"#),
-        command("curl|wget", &format!(r#"[\s"'](?:(?i:--(?:proxy-)?(?:user|pass)){NEXT}|-[uU](?:["'],)?(?:[ \t=]|\\\r?\n)*|-[A-Za-z]{{1,5}}[uU][ \t]+)"#)),
-        command(r"(?:docker|podman)\s+login", r#"[\s"']-p(?:["'],)?[ \t=]*"#),
-        command(r"aws\s+configure\s+set", r"aws_(?:secret_access_key|session_token)\s+"),
-        command(r"p?npm\s+(?:config\s+)?set", r"_(?:authToken|auth|password)\s+"),
-        command(r"(?:kubectl|oc)\s+(?:-[^\n]*\s)?create\s+secret", r#"--from-literal(?:=|\s+)["']?[^\s"'=]+="#),
+        command("curl|wget", &format!(r#"[\s"'](?:(?i:--(?:proxy-)?(?:user|pass)){NEXT}|-[#0-346BGILMNOSVZafgijklnpqsRv]*[uU](?:["'],)?(?:[ \t=]|\\\r?\n)*)"#)),
+        command("(?:docker|podman) login", r#"[\s"']-p(?:["'],)?[ \t=]*"#),
+        command("aws configure set", r"aws_(?:secret_access_key|session_token)\s+"),
+        command("p?npm(?: config)? set", r"_(?:authToken|auth|password)\s+"),
+        command("(?:kubectl|oc) create secret", r#"--from-literal(?:=|\s+)["']?[^\s"'=]+="#),
         // ---- by its shape
         shape(concat!(
             r"AKIA[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_]{40,}|xox[abprs]-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}",
@@ -75,7 +82,7 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         Rule { is_one: |_, value| value.bytes().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase()), ..shape("sk-[A-Za-z0-9_-]{10,}") },
         // ---- by a word before it, where its look decides: words and code stand there too
         Rule { is_one: |_, value| is_mixed(value), ..certain(r"(?i)\b(?:bearer|basic)\s+", word) },
-        Rule { is_one: looks_like_one, ..certain(&format!(r#"(?i)(?:{ADDRESS}|{NAME}\\*["']?[ \t]*(?:(::)|:=[ \t]*|:\s*|=>?[ \t]*))"#), word) },
+        Rule { is_one: looks_like_one, ..certain(&format!(r#"(?i)(?:{ADDRESS}|{NAME}\\*["']?[ \t]*(?:(::)|:=[ \t]*|:{GAP}|=>?[ \t]*))"#), word) },
     ]
 });
 
@@ -86,13 +93,15 @@ pub(super) fn regex(pattern: &str) -> Regex {
 
 // ---- what is no secret where one could stand
 
-/// The name of a variable, what a command prints, a place to fill in, yes and no, the mark of a key that isn't there, dots and
-/// their like, and any other sign alone.
+/// The name of a variable, what a command prints, a place to fill in, the name of a scheme, the mark of a key that isn't there, and
+/// dots and their like: they stand for something, also where whatever comes is the secret.
 pub(super) static NONE: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"^(?:(?:(?:\$[A-Z_]+|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}):?)+|\$\((?:(?:[^()]|\([^()]*\))*\))?|<[^<>]*>|\[[A-Z _-]+\]|\{[\w.:?!]*\}|(?i:true|false|yes|no|on|off|none|null|nil|bearer|basic)|-----(?:BEGIN|END)|(?:[-*.=<>|{(\[\\\s]|•|…)*|[!-/:-@\[-`{-~])$",
+        r"^(?:(?:(?:\$[A-Z_]+|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}):?)+|\$\((?:(?:[^()]|\([^()]*\))*\))?|<[^<>]*>|\[[A-Z _-]+\]|\{[\w.:?!]*\}|(?i:bearer|basic)|-----(?:BEGIN|END)|(?:[-*.=<>|{(\[\\\s]|•|…)*)$",
     )
 });
+/// What stands in quotes and says whether there is one.
+static WORDS: LazyLock<Regex> = LazyLock::new(|| regex("^(?i:true|false|yes|no|on|off|none|null|nil)$"));
 /// `me:hunter2`, but no ports and no address.
 static USER: LazyLock<Regex> = LazyLock::new(|| regex("^[A-Za-z_][^:/]*:[^/]"));
 /// `successor_secret(…)`, `Vec<u8>`, `&Credentials`, or the next line's name.
@@ -104,10 +113,10 @@ fn is_no_flag(before: &str, value: &str) -> bool {
     !before.ends_with([' ', '\t', '\n']) || !FLAG.is_match(value.as_bytes())
 }
 
-/// With a digit or a capital among small letters, as few words have them, or so long as few are.
+/// With a digit or a capital after its first letter, but not all in capitals, as few words are, or so long as few are.
 pub(super) fn is_mixed(value: &str) -> bool {
     let has = |is: fn(&u8) -> bool| value.as_bytes()[1..].iter().any(is);
-    value.len() >= 16 || value.len() >= 4 && (has(u8::is_ascii_digit) || has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase))
+    value.len() >= 16 || value.len() >= 4 && (has(u8::is_ascii_digit) || has(u8::is_ascii_uppercase) && value.bytes().any(|c| c.is_ascii_lowercase()))
 }
 
 fn looks_like_one(before: &str, value: &str) -> bool {

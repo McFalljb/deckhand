@@ -171,7 +171,7 @@ const NONE: &[&str] = &[
     "max_tokens=4096, tokens: 123456789012",
     // the name of a value, and no value
     "curl -H \"Authorization: Bearer $TOKEN\" -u \"$USER:$PASSWORD\" --token ${TOKEN} --password <password> --secret --other",
-    "password: ? token=, --token % x, PASSWORD=$ Authorization: :",
+    "password: ? token=, --token ... x, PASSWORD=* Authorization: Basic",
     "API_TOKEN=$(cat token.txt) TOKEN=\"$(pass show it)\" PASSWORD=$(f $(g) x) secret=$(\n  cat x)",
     "mysql -p --host=db.local, --token --name=x",
     "docker run --user 1000:1000 -u 1000:1000 alpine",
@@ -222,8 +222,12 @@ fn each_flag_that_v1s_hooks_knew_is_followed_by_a_secret() {
         // alone it is a word like others, and what comes has to look like one
         finds(&format!("Authorization: {scheme} "), "abc", "", Plain);
         finds(&format!("curl -H 'authorization: {} ", scheme.to_lowercase()), "abc", "' https://a.example", Plain);
-        finds(&format!("x {scheme} "), "abc7", " y", Plain);
-        assert_eq!(found(&format!("x {scheme} idea")), []);
+        for value in ["abc7", "aBCD", "abcdefghijklmnop"] {
+            finds(&format!("x {scheme} "), value, " y", Plain);
+        }
+        for value in ["idea", "Idea", "HTTP", "abcdefghijklmno", "a1B"] {
+            assert_eq!(found(&format!("x {scheme} {value}")), []);
+        }
     }
 }
 
@@ -282,9 +286,9 @@ fn where_v1s_lists_differ_the_one_that_hides_more_counts() {
         ("password: ", "$AB12CD34", ""),
         ("Bearer ", "-Abcdefghijk_lmno", ""),
         ("--token '", "--abc", "'"),
-        // cookies are all of the line
-        ("> Cookie: ", "a=b; c=d", "\n> Accept: */*"),
-        ("< set-cookie: ", "sid=abc; Path=/", "; HttpOnly"),
+        // a cookie of any name
+        ("> Cookie: a=", "b/c=d", "\n> Accept: */*"),
+        ("< set-cookie: sid=", "abc", "; HttpOnly"),
         ("proxy-authorization: basic ", "bWU6aHVudGVy", ""),
         ("{\"Authorization\": \"Bearer ", "abc", "\"}"),
         // shorter ones of a kind, which a cut may have left
@@ -398,7 +402,7 @@ fn the_last_lines_are_whole_and_say_something() {
 #[test]
 fn what_was_hidden_stays_as_it_is() {
     for word in WORDS {
-        let headers = [("Cookie: ", "; a=b"), ("Authorization: Bearer ", ", b=c"), ("Bearer ", "=x12345")];
+        let headers = [("Cookie: ", "; a"), ("Authorization: Bearer ", ", b"), ("Bearer ", "=x12345")];
         let quotes = [("TOKEN='", "\nx y'"), ("{\"token\":\"", "\\n\"}"), ("\"--token=", " x\"")];
         let others = [("TOKEN=", "x"), ("Basic password=", ""), ("http -u me:", " x"), ("token: ab1[", "]cdefghijkl"), ("://me:", "@db")];
         for (before, after) in headers.into_iter().chain(quotes).chain(others) {
@@ -492,6 +496,10 @@ fn no_cut_leaves_a_part_of_a_secret() {
         ("PGPASSWORD='", "correct horse\nbattery staple\nand a third", "' psql"),
         ("x='a' PGPASSWORD=\"", "correct horse\nbattery staple\nand a third", "\" psql -c 'x y'"),
         ("password: |\n  ", "correct horse\n  battery staple\n  and a third", ""),
+        ("password: | # from it\n  ", "correct horse\n  battery staple\n  and a third", ""),
+        ("+password: |\n", "+  correct horse\n+\n+  battery staple\n+  and a third", "\n+user: me"),
+        ("PGPASSWORD='", "correct horse\n\"battery\" staple\nand \"a\" third", "' psql"),
+        ("PGPASSWORD=\"", "correct 'horse'\nit's \\\"battery\\\"\nand a third", "\" psql"),
         ("", GITHUB, " it's"),
         ("", JWT, ""),
         ("", &key, ""),
@@ -570,7 +578,7 @@ fn a_secret() -> impl Strategy<Value = (String, String, String, Kind)> {
         ("authorization:\n\tBasic ", BARE, ""),
         ("Bearer ", "[A-Za-z0-9._+/=-]{16,60}", ""),
         ("-H 'X-Api-Key: ", BARE, "'"),
-        ("Cookie: ", "[a-z]{3}=[A-Za-z0-9]{8}; [a-z]{3}=[A-Za-z0-9]{8}", ""),
+        ("Cookie: abc=", "[A-Za-z0-9]{8}", ""),
         ("--password ", BARE, ""),
         ("--token=", BARE, ""),
         ("--secret '", QUOTED, "'"),
@@ -797,7 +805,7 @@ fn what_must_stay_stays() {
 
 /// So many are there today, made up for tests almost all of them, and a tenth more may be. More than that says that ordinary
 /// words are taken for secrets.
-const IN_THE_REPOSITORY: usize = 84;
+const IN_THE_REPOSITORY: usize = 86;
 
 #[test]
 fn few_are_found_in_ordinary_texts() {
@@ -878,6 +886,7 @@ fn no_text_of_a_mebibyte_takes_long() {
         "X-Token-", "?token", "&token=a", "\\\"", "\"\\", "'", "\\\n", "\n", " ", "\t-u", "\x1b[", "\x1b]", "\x1b[31ma", "\r", "a\r", "é", "$A", "--user ", " -ua:", "password='''", "A7", "=",
         "TOKEN='", "TOKEN=\"\n", "TOKEN='\n", "\"token\":\"", "\\\"token\\\":\\\"", "TOKEN=a'b", "TOKEN=$(", "token=<", "token: a,", "a,a,", "TOKEN=\\\n", "TOKEN=\\", "password: |\n", " password: |\n  a\n",
         "://a:b/", "://a:b/ ", "://a:$A@", "://a@", "'--password=", "\"--password=${A}", "docker run ", "kubectl create secret ", "/a/", "sudo ", "Bearer Basic ", "sk-aaaaaaaaaa ", "a;b=", "'a\\",
+        "Cookie: a; ", "Cookie: a=b, c; ", "Cookie: a=$A; ", "\"Cookie: \"a=", "docker -a ", "docker login ", "aws --a b ", "curl -s", "curl -sSu", "TOKEN=a' ", "TOKEN=a\" '", "token:\\n",
     ];
     found(LOG);
     let limit = Duration::from_millis(500);
@@ -923,7 +932,7 @@ fn a_value_is_read_to_its_end() {
         ("TOKEN='", concat!("first'", "\"b\"'second"), "' x"),
         ("--password ", concat!("first", "\\ second"), " next"),
         ("password=", concat!("first", ",second"), " user=me"),
-        ("Cookie: ", concat!("sid=\"", "abc123", "\""), "\nAccept: */*"),
+        ("Cookie: sid=\"", concat!("abc", "123"), "\"\nAccept: */*"),
         ("password: |\n  ", concat!("first", "\n  second"), "\nuser: me"),
         // (as a list, and as a change of a file is shown)
         ("- password: >-\n    ", concat!("first", "\n    second"), "\n- user: me"),
@@ -1003,4 +1012,106 @@ fn a_folder_and_a_group_are_no_secrets() {
     for text in ["git -C /tmp/curl-src add -u src/lib.rs", "docker run --user node:node alpine"] {
         assert_eq!(found(text), [], "{text:?}");
     }
+}
+
+// ---- what the last review found
+
+#[test]
+fn a_gap_leaves_nothing_of_a_value_over_lines() {
+    let of = |text: &str| last_lines(text, Cut, 100, 1000);
+    // the quote that closes, behind quotes of the other sort
+    assert_eq!(of(concat!("first half\nsecond \"line\"\n", "final", "Part7", "'\ndone")), "done");
+    assert_eq!(of(concat!("first half\nit's 'one'\n", "final", "Part7", "\"\ndone")), "done");
+    // a change of a file
+    assert_eq!(of(concat!("+  first half\n+  ", "final", "Part7", "\n+user: me")), "+user: me");
+    // but a list is none
+    assert_eq!(of("half of a line\n- one\n- two"), "- one\n- two");
+}
+
+#[test]
+fn a_reader_goes_on_to_the_end_of_the_value() {
+    let cases: &[Case] = &[
+        ("PGPASSWORD=", concat!("first", "' second7'"), " psql"),
+        ("PGPASSWORD=", concat!("first", "\" second7\""), " psql 'x y'"),
+        ("password: | # supplied by the service\n  ", concat!("first", "\n  second7"), "\nuser: me"),
+        (r#"{"detail":"{\"token\":\n  \""#, concat!("blue", "47"), r#"\"}"}"#),
+        (r#"{"a":"{\"b\":\"{\\\"token\\\":\\n\\\""#, concat!("blue", "47"), r#"\\\"}\"}"}"#),
+    ];
+    cases.iter().for_each(|(before, secret, after)| finds(before, secret, after, Plain));
+    // the quote of a line before this one closes here
+    finds("echo '\nTOKEN=", "abc7", "' -H 'x: y'", Plain);
+}
+
+/// Each value of a cookie by itself, whatever stands beside it.
+#[test]
+fn a_cookie_is_a_list_of_fields() {
+    let value = concat!("session", "47");
+    let hides = |text: &str, all: &str| {
+        assert_eq!(hidden(text), all);
+        assert_eq!(hidden(all), all, "hidden twice");
+    };
+    hides(&format!("Cookie: a=b; mode=\"blue\"; sid={value}"), &format!("Cookie: a={PLAIN}; mode=\"{PLAIN}\"; sid={PLAIN}"));
+    // another program hid one
+    hides(&format!("Cookie: a={PLAIN}; sid={value}"), &format!("Cookie: a={PLAIN}; sid={PLAIN}"));
+    // one without a name between them
+    hides(&format!("set-cookie: a=b; Secure; sid={value}; HttpOnly\nx: y"), &format!("set-cookie: a={PLAIN}; Secure; sid={PLAIN}; HttpOnly\nx: y"));
+    hides(&format!(r#"{{"Cookie": "a=b; sid={value}", "x": "y; z=1"}}"#), &format!(r#"{{"Cookie": "a={PLAIN}; sid={PLAIN}", "x": "y; z=1"}}"#));
+    hides(&format!("curl -H 'Cookie: a=b;sid={value}' -H 'x: y; z=1'"), &format!("curl -H 'Cookie: a={PLAIN};sid={PLAIN}' -H 'x: y; z=1'"));
+    // a text within a text, and one cookie after another, with a date between them
+    hides(&format!(r#"{{"h":"{{\"Cookie\":\"a=b; sid={value}\",\"x\":\"y; z=1\"}}"}}"#), &format!(r#"{{"h":"{{\"Cookie\":\"a={PLAIN}; sid={PLAIN}\",\"x\":\"y; z=1\"}}"}}"#));
+    hides(
+        &format!("{{'Set-Cookie': 'a=b; expires=Wed, 21 Oct 2026 07:28:00 GMT; path=/, sid={value}; Secure', 'x': 'y; z=1'}}"),
+        &format!("{{'Set-Cookie': 'a={PLAIN}; expires={PLAIN}, 21 Oct 2026 07:28:00 GMT; path={PLAIN}, sid={PLAIN}; Secure', 'x': 'y; z=1'}}"),
+    );
+    // what another header has is one, too
+    hides("Authorization: Digest username=\"me\", response=\"abc\", qop=auth", &format!("Authorization: Digest {PLAIN}, response=\"{PLAIN}\", qop={PLAIN}"));
+}
+
+#[test]
+fn a_command_has_options_before_its_place_and_values_without_a_space() {
+    let value = concat!("blue", "47");
+    let cases = [
+        ("aws --profile demo configure set aws_secret_access_key ", ""),
+        ("aws --profile \"my own\" --debug configure set aws_secret_access_key ", ""),
+        ("docker --context demo login -u me -p ", " registry.example"),
+        ("docker --debug login -u me -p", " registry.example"),
+        ("npm --location user config set //registry.npmjs.org/:_authToken ", ""),
+        ("kubectl -n web --context=demo create secret generic db --from-literal=pwd=", ""),
+        ("curl -sSu", " https://a.example"),
+        ("curl -kvu ", " https://a.example"),
+        ("docker --tls \\\n  login -u me -p ", ""),
+        ("$ sudo podman --log-level=debug login --username me -p=", " registry.example"),
+        ("npm --silent set _authToken ", ""),
+        ("mysql -h db -Nsp", " db"),
+    ];
+    cases.iter().for_each(|(before, after)| finds(before, value, after, Plain));
+    finds("curl -sSu", concat!("me:", "blue", "47"), " https://a.example", Plain);
+    // what isn't one
+    for text in ["docker --context demo run --user node:node alpine", "curl -ooutput.txt -fsSLO https://a.example/x", "aws --profile demo s3 ls"] {
+        assert_eq!(found(text), [], "{text:?}");
+    }
+}
+
+/// Nothing decides there but the place.
+#[test]
+fn a_certain_password_can_be_a_word_or_a_sign() {
+    for value in ["none", "!", "yes"] {
+        finds("postgres://app:", value, "@db.example/x", Plain);
+        finds("--password ", value, " next", Plain);
+        finds("PGPASSWORD=", value, " psql", Plain);
+    }
+    // but what stands for one, or says that there is none where its look decides
+    for text in ["password: none", "token: ************", "postgres://app:***@db.example/x", "--password '$TOKEN' --token '<password>'", r#"{"password":"true"}"#] {
+        assert_eq!(found(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn an_open_quote_is_looked_for_once() {
+    let piece = "--token=a,b=";
+    let text = format!("\"{}", piece.repeat((super::MOST - 1) / piece.len()));
+    found(LOG);
+    let limit = Duration::from_millis(500);
+    let time = time_for(&text, limit);
+    assert!(time <= limit, "{time:?}");
 }

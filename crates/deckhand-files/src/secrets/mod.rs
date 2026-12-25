@@ -9,7 +9,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use read::{LINES, Quotes, seen};
+use read::{LINES, Quotes, Read, is_empty, seen};
 use regex::bytes::Regex;
 use std::{borrow::Cow, ops::Range, sync::LazyLock};
 use table::{NONE, RULES, Rule, regex};
@@ -101,22 +101,28 @@ impl Rule {
             && let Some(before) = self.before.captures_read_at(&mut groups, &text.as_bytes()[..part.end], from)
         {
             let at = before.end();
-            let value = match (self.read, (1..groups.len()).find_map(|group| groups.get(group))) {
-                (None, Some((start, end))) => start..end,
-                (Some(read), None) => read(text, at, quotes.open_at(text.as_bytes(), at)),
-                _ => at..at,
+            let Read { mut hide, next } = match (self.read, (1..groups.len()).find_map(|group| groups.get(group))) {
+                (None, Some((start, end))) => Read { hide: vec![start..end], next: end },
+                (Some(read), None) => {
+                    quotes.go_to(text.as_bytes(), at);
+                    read(text, at, quotes)
+                }
+                _ => Read { hide: vec![], next: at },
             };
-            let it = &text[value.clone()];
-            let seen = self.read.and_then(|_| seen(text, &value));
-            let is_long = it.len() - seen.unwrap_or(0) > LONGEST_NAME;
-            let is_one = !it.trim().is_empty() && (is_long || seen.is_none() && !NONE.is_match(it.as_bytes()) && (self.is_one)(&text[before.start()..value.start], it));
-            // (what isn't one may be the name of the next, with the space before it. An empty one says where to look on)
-            let on = if value.is_empty() { value.start } else { at - 1 };
-            from = if is_one { value.end } else { on.max(from + 1) };
-            if is_one {
-                all.push(Found { at: value, kind: self.kind });
-            }
+            hide.retain(|value| !text[value.clone()].trim().is_empty());
+            // (what isn't one may be the name of the next, with the space before it)
+            let last = hide.last().map_or(next, |value| value.start.max(at) - 1);
+            hide.retain(|value| self.is_secret(text, before.start(), value));
+            from = if hide.is_empty() { last.max(from + 1) } else { next };
+            all.extend(hide.into_iter().map(|at| Found { at, kind: self.kind }));
         }
+    }
+
+    fn is_secret(&self, text: &str, before: usize, value: &Range<usize>) -> bool {
+        let it = &text[value.clone()];
+        let seen = self.read.and_then(|_| seen(text, value));
+        let is_long = it.len() - seen.unwrap_or(0) > LONGEST_NAME;
+        is_long || seen.is_none() && !NONE.is_match(it.as_bytes()) && (self.is_one)(&text[before..value.start], it)
     }
 }
 
@@ -137,6 +143,7 @@ static ESCAPES: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("a pattern of ours")
 });
 
+/// **Its secrets are all still there: what comes from here is never kept or shown** ([`hidden`] and [`last_lines`] are for that).
 /// The text as a terminal shows it: without colours, titles and links, and of a line that was drawn again only the last.
 pub fn plain(text: &str) -> Cow<'_, str> {
     let text = ESCAPES.replace_all(text, "");
@@ -201,20 +208,23 @@ fn end_of(line: &str, bytes: usize) -> &str {
 /// From where on a cut text says all that it said. Its first line goes, and whatever may belong to a secret that began in it or
 /// before it.
 fn after_the_cut(text: &str) -> usize {
-    /// The first quote closes, and none opened it.
-    static CLOSES: LazyLock<Regex> = LazyLock::new(|| regex(r#"^(?:[^"']|\w'\w)*["'](?:[\s,;:)\]}&|>]|$)"#));
+    /// The first quote of a kind closes, and none opened it.
+    static CLOSES: LazyLock<[Regex; 2]> = LazyLock::new(|| [r"(?:[^']|\w'\w)*'", r#"(?:[^"\\]|\\(?s:.))*""#].map(|quote| regex(&format!(r"^{quote}(?:[\s,;:)\]}}&|>]|$)"))));
+    /// A line that stands further in, also in a change of a file.
+    static FURTHER_IN: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:[ \t]|[+-](?:  |\t))"));
     /// The rest of a flag or a name, or what says that its value comes.
     static PENDING: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*\S*\s*$|(?:[:=|>,]|(?i:bearer|basic|token|api-?key|negotiate|digest))\s*$"));
     let bytes = text.as_bytes();
     let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |n| at + n + 1);
     let first = line_end(0);
-    let quote = CLOSES.find(&bytes[first..bytes.len().min(first + LINES)]).map(|it| line_end(first + it.len() - 1));
+    let near = &bytes[first..bytes.len().min(first + LINES)];
+    let quote = CLOSES.iter().filter_map(|closes| closes.find(near)).map(|it| line_end(first + it.len() - 1)).max();
     let mut at = quote.unwrap_or(first);
     let mut last = &text[..at];
     let mut waits = quote.is_none() && PENDING.is_match(last.as_bytes());
     for line in text[at..].split_inclusive('\n') {
-        let is_empty = line.trim().is_empty();
-        let goes_on = last.trim_end().ends_with('\\') || at - first < LINES && line.starts_with([' ', '\t']);
+        let is_empty = is_empty(line);
+        let goes_on = last.trim_end().ends_with('\\') || at - first < LINES && FURTHER_IN.is_match(line.as_bytes());
         if !(is_empty || waits || goes_on) {
             break;
         }

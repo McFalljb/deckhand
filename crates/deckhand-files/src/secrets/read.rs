@@ -7,9 +7,15 @@ use super::{
 use regex::bytes::Regex;
 use std::{ops::Range, sync::LazyLock};
 
-/// The value that begins at this place, without the quotes around it. `open` is where the quote stands that is open there.
-/// An empty one is none.
-pub(super) type Reader = fn(text: &str, at: usize, open: Option<usize>) -> Range<usize>;
+/// Reads the value that begins at this place.
+pub(super) type Reader = fn(text: &str, at: usize, quotes: &mut Quotes) -> Read;
+
+/// What of a value is hidden, without the quotes around it, and where it ends for whoever reads on. That isn't the same: a quote may
+/// close between them, and not every part of a value is a secret. If there is nothing to hide, `next` says where to look on.
+pub(super) struct Read {
+    pub hide: Vec<Range<usize>>,
+    pub next: usize,
+}
 
 /// So much of a value in quotes may stand on more than one line.
 pub(super) const LINES: usize = 4 << 10;
@@ -41,12 +47,16 @@ pub(super) fn seen(text: &str, value: &Range<usize>) -> Option<usize> {
 pub(super) struct Quotes {
     at: usize,
     open: Option<usize>,
+    /// There is a space in the one that is open.
+    has_spaces: bool,
+    /// Where what it holds ends, as soon as somebody has asked. Often it never does.
+    end: Option<Option<usize>>,
 }
 
 impl Quotes {
-    pub(super) fn open_at(&mut self, bytes: &[u8], at: usize) -> Option<usize> {
+    pub(super) fn go_to(&mut self, bytes: &[u8], at: usize) {
         if let Some(line) = bytes.get(self.at..at).and_then(|it| it.iter().rposition(|c| *c == b'\n')) {
-            *self = Quotes { at: self.at + line + 1, open: None };
+            *self = Quotes { at: self.at + line + 1, ..Quotes::default() };
         }
         while self.at < at {
             let c = bytes[self.at];
@@ -56,12 +66,17 @@ impl Quotes {
             match self.open {
                 _ if c == b'\\' => self.at += 1,
                 Some(open) if c == bytes[open] => self.open = None,
-                None if opens => self.open = Some(self.at),
-                _ => {}
+                None if opens => *self = Quotes { at: self.at, open: Some(self.at), ..Quotes::default() },
+                _ => self.has_spaces |= matches!(c, b' ' | b'\t'),
             }
             self.at += 1;
         }
-        self.open
+    }
+
+    /// The end of what the open one holds, if that is one word so far.
+    fn end_of_word(&mut self, bytes: &[u8]) -> Option<usize> {
+        let open = self.open.filter(|_| !self.has_spaces)?;
+        *self.end.get_or_insert_with(|| quoted(bytes, open).map(|(inner, _)| inner.end))
     }
 }
 
@@ -97,8 +112,9 @@ fn is_quote(c: &u8) -> bool {
 // ---- words
 
 /// A word as a shell has it: of pieces with quotes and without, also over a line's end.
-pub(super) fn word(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
-    let bytes = text.as_bytes();
+pub(super) fn word(text: &str, at: usize, quotes: &mut Quotes) -> Read {
+    let (bytes, open) = (text.as_bytes(), quotes.open);
+    let closes = |at: usize| ends(&bytes[at..]) || b",;:)]}&|>.+".contains(&bytes[at]);
     let after = |what: &Regex, at: usize| what.find(&bytes[at..]).map_or(at, |it| at + it.end());
     let first = after(&SCHEME, at);
     let (mut at, mut brackets) = (after(&PLACE, first), 0);
@@ -108,8 +124,10 @@ pub(super) fn word(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
         let quote = at + slashes(bytes, at);
         if bytes.get(quote).is_some_and(is_quote) {
             let is_of_open = quote == at && open.is_some_and(|open| bytes[open] == bytes[quote]);
-            let closes = ends(&bytes[quote + 1..]) || b",;:)]}&|>.+".contains(&bytes[quote + 1]);
-            if at > first && (closes || is_of_open) || closes && (is_of_open || quote > at && open.is_some()) {
+            // `a' b'` is one word, if nobody opened a quote before.
+            let opens = || quote == at && quoted(bytes, at).is_some_and(|(inner, next)| closes(next) && !text[inner].contains('\n'));
+            let is_end = closes(quote + 1) && (is_of_open || quote > at && open.is_some() || at > first && !opens());
+            if is_end || at > first && is_of_open {
                 break;
             }
             match quoted(bytes, at) {
@@ -121,7 +139,10 @@ pub(super) fn word(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
                         break;
                     }
                 }
-                None if at == first => return quote + 1..text[quote..].find('\n').map_or(text.len(), |line| quote + line),
+                None if at == first => {
+                    let line = text[quote..].find('\n').map_or(text.len(), |line| quote + line);
+                    return Read { hide: vec![quote + 1..line], next: line };
+                }
                 None => (at, closed) = (quote + 1, None),
             }
         } else if let Some(more) = sign(&bytes[at..], &mut brackets) {
@@ -130,7 +151,8 @@ pub(super) fn word(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
             break;
         }
     }
-    if let (Some(from), Some(to)) = (opened, closed) { from..to } else { first..at }
+    let hide = if let (Some(from), Some(to)) = (opened, closed) { from..to } else { first..at };
+    Read { hide: vec![hide], next: at }
 }
 
 /// How many of the next bytes are the word's, if it doesn't end here.
@@ -168,49 +190,69 @@ fn ends(bytes: &[u8]) -> bool {
 }
 
 /// A word, or all that is left of the quotes that hold nothing but `name=` and it.
-pub(super) fn argument(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
-    let mut all = word(text, at, open);
-    let around = open.filter(|open| text[..at].ends_with('=') && !text[*open..at].contains([' ', '\t']));
-    if let Some((inner, _)) = around.and_then(|open| quoted(text.as_bytes(), open)) {
-        all.end = all.end.max(inner.end);
+pub(super) fn argument(text: &str, at: usize, quotes: &mut Quotes) -> Read {
+    let mut all = word(text, at, quotes);
+    if text[..at].ends_with('=')
+        && let Some(end) = quotes.end_of_word(text.as_bytes())
+    {
+        all.hide[0].end = all.hide[0].end.max(end);
+        all.next = all.next.max(end);
     }
     all
 }
 
 /// The value of a name in quotes, or none.
-pub(super) fn in_quotes(text: &str, at: usize, _: Option<usize>) -> Range<usize> {
-    if quoted(text.as_bytes(), at).is_some() { word(text, at, None) } else { at..at }
+pub(super) fn in_quotes(text: &str, at: usize, _: &mut Quotes) -> Read {
+    if quoted(text.as_bytes(), at).is_some() { word(text, at, &mut Quotes::default()) } else { Read { hide: vec![], next: at } }
 }
 
-/// Fields as a header has them, `a=b; c="d"`, up to the first without a name, or one word.
-pub(super) fn fields(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
-    static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(&format!(r#"^[;,][ \t]*(?:[^\s=:;,"'`]|{})+="#, *MARKERS)));
-    let mut all = word(text, at, open);
-    while let Some(name) = FIELD.find(&text.as_bytes()[all.end..]) {
-        all.end = word(text, all.end + name.end(), open).end;
+/// What a header has: a word, and the value of each field after it, `Digest a=b, c="d"`. What has no name there (`Secure`, the rest of
+/// a date) stays, and so does what stands after a space in a value.
+pub(super) fn fields(text: &str, at: usize, quotes: &mut Quotes) -> Read {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| regex(r#"^[^=;,"'`\\\n]{0,40}[;,][^="'`\\\n]{0,160}="#));
+    let mut all = word(text, at, quotes);
+    while let Some(name) = NAME.find(&text.as_bytes()[all.next..]) {
+        let value = word(text, all.next + name.end(), quotes);
+        all.hide.extend(value.hide);
+        all.next = value.next;
     }
     all
 }
 
+/// The first field of a cookie has a name, too, and all of them may stand in quotes.
+pub(super) fn cookie(text: &str, at: usize, quotes: &mut Quotes) -> Read {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| regex(&format!(r#"^(?:[^\s=:;,"'`]|{})+="#, *MARKERS)));
+    let bytes = text.as_bytes();
+    let at = if quoted(bytes, at).is_some() { at + slashes(bytes, at) + 1 } else { at };
+    quotes.go_to(bytes, at);
+    fields(text, at + NAME.find(&bytes[at..]).map_or(0, |name| name.len()), quotes)
+}
+
 /// The lines below a name in YAML, as long as they stand further in than it does. A `-` or a `+` stands before the lines of a change.
-pub(super) fn block(text: &str, at: usize, _: Option<usize>) -> Range<usize> {
+pub(super) fn block(text: &str, at: usize, _: &mut Quotes) -> Read {
     static MARGIN: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:[+-]?(?:[ \t]|- )+)?"));
     let margin = |line: &str| MARGIN.find(line.as_bytes()).map_or(0, |it| it.len());
     let name = text[..at].lines().next_back().unwrap_or_default();
     if name.match_indices('[').any(|(sign, _)| MARKER.is_match(&name.as_bytes()[sign..])) {
-        return at..at; // (a secret stood there, and nobody knows how far in)
+        return Read { hide: vec![], next: at }; // (a secret stood there, and nobody knows how far in)
     }
     let name = margin(name);
-    let is_in = |line: &&str| matches!(line.trim(), "" | "+" | "-") || margin(line) > name;
+    let is_in = |line: &&str| is_empty(line) || margin(line) > name;
     let lines = &text[at..at + text[at..].split_inclusive('\n').take_while(is_in).map(str::len).sum::<usize>()];
     let start = at + lines.len() - lines.trim_start().len();
-    start..start + lines.trim().len()
+    let end = start + lines.trim().len();
+    Read { hide: vec![start..end], next: end }
+}
+
+/// A line without a word, also in a change.
+pub(super) fn is_empty(line: &str) -> bool {
+    matches!(line.trim(), "" | "+" | "-")
 }
 
 // ---- addresses
 
-/// The password of an address, or all that stands before its last `@` if the name is the token. What is empty says where to look on.
-pub(super) fn address(text: &str, at: usize, _: Option<usize>) -> Range<usize> {
+/// The password of an address, or all that stands before its last `@` if the name is the token.
+pub(super) fn address(text: &str, at: usize, _: &mut Quotes) -> Read {
     let bytes = text.as_bytes();
     let next = |from: usize, signs: &[u8]| bytes[from..].iter().position(|c| c.is_ascii_whitespace() || b"\"<>`".contains(c) || signs.contains(c)).map_or(text.len(), |n| from + n);
     let is_at = |at: usize| bytes.get(at) == Some(&b'@');
@@ -224,10 +266,11 @@ pub(super) fn address(text: &str, at: usize, _: Option<usize>) -> Range<usize> {
     if !is_at(first) {
         // (a `:` there may begin the next one)
         let on = first - usize::from(text[at..first].ends_with(':'));
-        return on..on;
+        return Read { hide: vec![], next: on };
     }
     let end = first + text[first..next(first, b"/?#")].rfind('@').unwrap_or_default();
     let (name, password) = text[at..end].split_once(':').unwrap_or((&text[at..end], ""));
     let is_token = matches!(password, "" | "x-oauth-basic") || name.len() >= 16 && !name.contains('[') && is_mixed(name) && name.bytes().any(|c| c.is_ascii_digit());
-    if is_token { at..end } else { end - password.len()..end }
+    let from = if is_token { at } else { end - password.len() };
+    Read { hide: vec![from..end], next: end }
 }

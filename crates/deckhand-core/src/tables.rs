@@ -109,7 +109,7 @@ domains! {
     machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Terminals Launches Activity];
+    probe: Probe [Terminals Launches Ledger Activity];
 }
 
 macro_rules! views {

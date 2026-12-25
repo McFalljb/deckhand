@@ -133,7 +133,7 @@ fn a_new_epoch_forgets_nobody_who_can_come_back() {
 
 /// Whoever adds a limit names the test here that shows what happens when it is full. It doesn't build without.
 const _: fn(crate::limits::Which) -> fn() = |of| {
-    use crate::limits::Which as W;
+    use crate::{ledger::proofs as ledger, limits::Which as W};
     match of {
         W::LINKS_MAX => one_client_too_many_is_told_so,
         W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,
@@ -148,6 +148,11 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::CLIENTS_KEPT_MAX => of_too_many_clients_the_store_forgets_the_old_ones_and_says_so,
         W::CLIENTS_AWAY_MAX => ends::of_too_many_that_are_away_the_first_goes,
         W::DOCS_LEFT_BYTES_MAX => crate::docs::proofs::of_the_documents_left_the_first_goes,
+        W::CHANGES_KEPT_MAX => ledger::of_too_many_changes_the_oldest_goes_with_what_was_kept,
+        W::PARTS_MAX | W::KEPT_TEXT_BYTES_MAX | W::HASHED_FILE_BYTES_MAX | W::FOLDER_BYTES_MAX | W::FOLDER_ENTRIES_MAX | W::FOLDER_DEPTH_MAX => ledger::what_is_too_large_to_be_kept_isnt_changed,
+        W::CHANGES_LISTED_MAX => ledger::the_list_comes_in_parts,
+        W::CHANGE_WAIT => ledger::whoever_waits_too_long_doesnt_have_it,
+        W::BACK_AGAIN => ledger::what_cant_go_back_is_tried_again,
         W::UNITS_PER_TURN_MAX => waits::what_never_ends_lets_the_others_go_on,
         W::HELLO_WAIT => links::before_its_hello_a_link_is_nobody,
         W::CALL_WAIT | W::PAGE_WAIT | W::PERSON_WAIT | W::ASKED_WAIT_MAX => waits::a_call_has_as_long_as_what_it_does_takes,

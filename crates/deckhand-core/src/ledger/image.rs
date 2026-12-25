@@ -1,0 +1,153 @@
+//! What is at a place, by what is in it: the one value by which the ledger knows whether something is still as it was.
+
+use std::collections::BTreeMap;
+
+use deckhand_protocol::{
+    error::{ErrorCode, Refusal},
+    text::Sha256,
+};
+use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
+
+use crate::{
+    engine::io::files::{Files, Inside, Kind, Last, New, NewFolder, Over, Reach, Thing},
+    limits::{FOLDER_BYTES_MAX, FOLDER_DEPTH_MAX, FOLDER_ENTRIES_MAX, HASHED_FILE_BYTES_MAX},
+    model::place::{Place, Way},
+};
+
+/// Whoever wants something changed says with it what they saw there. A change since shows, however small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Image {
+    Nothing,
+    /// The SHA-256 of its text.
+    File(Sha256),
+    /// Of everything in it: names, texts, where links lead, empty folders, and which files can be run.
+    Folder(Sha256),
+    /// Of where it says that it leads.
+    Link(Sha256),
+}
+impl Image {
+    pub fn of_text(text: &[u8]) -> Self {
+        Self::File(hash(text))
+    }
+    /// For whoever is told of one number. Something that isn't there has only zeros, as in v1.
+    pub fn hash(self) -> Sha256 {
+        match self {
+            Self::Nothing => Sha256([0; 32]),
+            Self::File(hash) | Self::Folder(hash) | Self::Link(hash) => hash,
+        }
+    }
+    /// Of something that isn't made yet.
+    pub fn of_new(new: &New) -> Self {
+        match new {
+            New::File(file) => Self::of_text(&file.text),
+            New::Link(to) => Self::Link(hash(to.told().as_bytes())),
+            New::Folder(NewFolder { files, .. }) => {
+                let mut all = BTreeMap::new();
+                for (way, file) in files {
+                    let folders = way.path().ancestors().skip(1).filter_map(Way::new);
+                    all.extend(folders.map(|folder| (folder, Held::Folder)));
+                    all.insert(way.clone(), Held::File { runs: runs(file.mode), hash: hash(&file.text) });
+                }
+                Self::Folder(digest(&all))
+            }
+        }
+    }
+}
+
+pub(super) fn hash(bytes: &[u8]) -> Sha256 {
+    Sha256(sha2::Sha256::digest(bytes).into())
+}
+/// Whether its owner can run it. (All else of a mode is narrowed by the user's own mask.)
+fn runs(mode: u32) -> bool {
+    mode & 0o100 != 0
+}
+
+/// One thing in a folder.
+enum Held {
+    Folder,
+    File { runs: bool, hash: Sha256 },
+    Link(Sha256),
+}
+fn digest(all: &BTreeMap<Way, Held>) -> Sha256 {
+    let mut of = sha2::Sha256::new();
+    of.update(b"deckhand-folder-v2\0");
+    for (way, held) in all {
+        let way = way.path().as_os_str().as_encoded_bytes();
+        of.update((way.len() as u64).to_be_bytes());
+        of.update(way);
+        let (kind, hash) = match held {
+            Held::Folder => (0, [0; 32]),
+            Held::File { runs, hash } => (1 + u8::from(*runs), hash.0),
+            Held::Link(hash) => (3, hash.0),
+        };
+        of.update([kind]);
+        of.update(hash);
+    }
+    Sha256(of.finalize().into())
+}
+
+/// Something at a place, as a worker found it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// Where that really is.
+    pub at: Place,
+    pub is: Option<Thing>,
+    pub image: Image,
+    /// Of a file.
+    pub text: Option<Vec<u8>>,
+}
+
+/// Looks at all of what is at a place. An error if that can't be told: then nobody may take it for gone.
+pub fn look(files: &mut dyn Files, place: &Place, last: Last) -> Result<Seen, Refusal> {
+    let found = files.at(place, last)?;
+    let at = found.real;
+    let Some(is) = found.is else { return Ok(Seen { at, is: None, image: Image::Nothing, text: None }) };
+    let (image, text) = match is.kind {
+        Kind::File => {
+            let text = read(files, &at, HASHED_FILE_BYTES_MAX)?;
+            (Image::of_text(&text), Some(text))
+        }
+        Kind::Link => (Image::Link(leads(&is)), None),
+        Kind::Folder => (Image::Folder(folder(files, &at)?), None),
+        Kind::Other => return Err(Refusal::new(ErrorCode::NotReadable, format!("{} is neither a file nor a folder.", at.name()))),
+    };
+    Ok(Seen { at, is: Some(is), image, text })
+}
+pub(super) fn read(files: &mut dyn Files, at: &Place, most: usize) -> Result<Vec<u8>, Refusal> {
+    Ok(files.read(at, most, Over::Refuse)?.bytes)
+}
+fn leads(is: &Thing) -> Sha256 {
+    hash(is.link.as_ref().map_or(&[], |to| to.as_encoded_bytes()))
+}
+fn folder(files: &mut dyn Files, at: &Place) -> Result<Sha256, Refusal> {
+    let list = files.list(at, &Reach { entries: FOLDER_ENTRIES_MAX, depth: FOLDER_DEPTH_MAX, enters: &|_| true })?;
+    let too_much = || Refusal::new(ErrorCode::TooLarge, format!("There is more in {} than Deckhand can keep.", at.name()));
+    let unread = || Refusal::new(ErrorCode::NotReadable, format!("Something in {} can't be read.", at.name()));
+    let whole = |inside: Inside| match inside {
+        Inside::All => Ok(()),
+        Inside::More | Inside::Passed => Err(too_much()),
+        Inside::Unreadable => Err(unread()),
+    };
+    whole(list.inside)?;
+    let (mut all, mut bytes) = (BTreeMap::new(), 0);
+    for entry in list.entries {
+        entry.inside.map_or(Ok(()), whole)?;
+        let held = match entry.is.kind {
+            Kind::Folder => Held::Folder,
+            Kind::Link => Held::Link(leads(&entry.is)),
+            Kind::File => {
+                bytes += entry.is.size as usize;
+                if bytes > FOLDER_BYTES_MAX {
+                    return Err(too_much());
+                }
+                let text = read(files, &entry.way.from(at).ok_or_else(unread)?, HASHED_FILE_BYTES_MAX)?;
+                Held::File { runs: runs(entry.is.mode), hash: hash(&text) }
+            }
+            Kind::Other => return Err(unread()),
+        };
+        all.insert(entry.way, held);
+    }
+    Ok(digest(&all))
+}

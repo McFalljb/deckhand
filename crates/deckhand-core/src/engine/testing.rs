@@ -640,6 +640,10 @@ impl Desk {
         }
     }
 
+    /// How many there were, with this one.
+    pub fn cores(&self) -> u64 {
+        self.cores
+    }
     /// All that was done is stored, and the holder was told all.
     pub fn owes_nothing(&self) -> bool {
         !self.core.model.owes() && self.core.held.is_empty()

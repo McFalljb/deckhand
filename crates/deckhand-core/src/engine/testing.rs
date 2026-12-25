@@ -395,7 +395,7 @@ impl Desk {
     pub fn new() -> Self {
         Self::of(setup(), probe::handlers)
     }
-    pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
+    pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
         Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, links: 0, setup }
     }

@@ -892,10 +892,27 @@ export type AgentReloadLater = { harness: HarnessId, offer: OfferKind, };
 export type AgentReply = { mail: MailId, text: SomeText, };
 /**
  * `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
- * can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
- * beginning (`activity`).
+ * can come after a later one. Of each thing the newest word counts, and a task whose end comes before its
+ * beginning is never shown (`activity`).
+ * `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
+ * that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
+ * **Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over
+ * another link is refused with `not_now`, and nothing of it counts.
+ * **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
+ * end. What isn't answered by then is gone with the program.
+ *
+ * **For whoever writes an integration:**
+ *
+ * 1. One hook is one report, and what it saw stands in it in the order in which it happened.
+ * 2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is
+ *    left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.
+ * 3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.
+ *    Its agent starts nobody in it before that.
+ * 4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.
+ *    A list of what runs in the background alone (`SubagentStop`) says `background`.
+ * 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
  */
-export type AgentReport = { facts: Array<Fact>, began?: Serial, };
+export type AgentReport = { facts: Array<Fact>, conversation?: ConversationFact, began?: Serial, takes_news?: boolean, };
 /**
  * An agent's command on its way to another machine: as the agent's, never as the user's. A message of
  * its own, so that nobody who overlooks a field takes it for the user's. `rights`: as the agent's own
@@ -1409,6 +1426,10 @@ export type ContextUse = { used: Count, window: Count, estimated: boolean, at: W
  * What an agent may handle. In order: each includes those before it.
  */
 export type Control = "own_work" | "workspace" | "deckhand";
+/**
+ * Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there
+ * before. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.
+ */
 export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
 export type ConversationInfo = { conversation: ConversationId, copy?: boolean, };
@@ -1687,7 +1708,7 @@ export type ExtensionRow = { harness: HarnessId, extension: Line, on: boolean, }
 /**
  * What happened, as an integration saw it. Never a state: that is worked out in the core.
  */
-export type Fact = { "fact": "now" } & NowFact | { "fact": "conversation" } & ConversationFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "subagent_asked" } & SubagentAskedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "todo" } & TodoFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
+export type Fact = { "fact": "now" } & NowFact | { "fact": "model" } & ModelFact | { "fact": "turn_began" } & TurnBeganFact | { "fact": "turn_ended" } & TurnEndedFact | { "fact": "subagent_asked" } & SubagentAskedFact | { "fact": "task_began" } & TaskBeganFact | { "fact": "task_output" } & TaskOutputFact | { "fact": "task_ended" } & TaskEndedFact | { "fact": "tasks" } & TasksFact | { "fact": "dialog_opened" } & DialogOpenedFact | { "fact": "dialog_closed" } & DialogClosedFact | { "fact": "todos" } & TodosFact | { "fact": "todo" } & TodoFact | { "fact": "context" } & ContextFact | { "fact": "compacted" } & CompactionFact | { "fact": "usage" } & UsageFact | { "fact": "quota_exhausted" } & QuotaFact | { "fact": "comments_taken" } & CommentsTakenFact;
 /**
  * What only this client knows of itself, whenever it changes. A hint, too.
  */
@@ -1883,7 +1904,11 @@ export type HolderReplace = { stop: boolean, };
 export type HolderRestart = Record<symbol, never>;
 export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
 export type HostPath = string;
-export type Idle = Record<symbol, never>;
+/**
+ * `after`: how its last turn ended, if somebody said so. With a question or an error the user has to look, though nothing
+ * waits for them.
+ */
+export type Idle = { after?: TurnEnd, };
 /**
  * The picture's bytes in base64.
  */
@@ -2854,9 +2879,11 @@ export type Replied = { "command": "state.get", "reply": StateGetReply } | { "co
 export type ReplyNews = { mail: MailId, from: AgentId, text: Text, };
 /**
  * For the integration that told it: the title the user gave the conversation, and the status line of their
- * own that Deckhand's stands in for.
+ * own that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook
+ * has printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told
+ * when its conversation begins or goes on and after each compaction, in the answer to the report that says so.
  */
-export type ReportReply = { title?: Line, status_line?: Text, };
+export type ReportReply = { title?: Line, status_line?: Text, news?: Array<News>, context?: Text, };
 /**
  * What a program in a tab says it is at.
  */
@@ -3221,7 +3248,10 @@ export type StatusRule = { pattern: Line, means: Line, };
  */
 export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
 export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
-export type Stopped = { by: Caller, };
+/**
+ * Without `by` it was somebody whom the caller may not see.
+ */
+export type Stopped = { by?: Caller, };
 export type StoreEpoch = string;
 export type StoreReply = { values: { [key in string]: StoredValue }, };
 /**
@@ -3318,9 +3348,9 @@ export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?:
 /**
  * `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
  * `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
- * agent did.
+ * agent did. `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
  */
-export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, warnings?: Array<Line>, file?: HostPath, };
+export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, output?: Text, warnings?: Array<Line>, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;
 export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
 export type TaskNews = { task: TaskRow, };
@@ -3328,11 +3358,16 @@ export type TaskNews = { task: TaskRow, };
  * It did something. `tool`: what a subagent is using.
  */
 export type TaskOutputFact = { task: Line, tool?: Line, };
-export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
+/**
+ * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+ */
+export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
 /**
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
+ * `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
+ * run in front of the turn.
  */
-export type TasksFact = { running: Array<TaskBeganFact>, };
+export type TasksFact = { running: Array<TaskBeganFact>, background?: boolean, };
 /**
  * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
  */
@@ -3445,10 +3480,13 @@ export type TurnBeganFact = { prompt?: Line, };
 export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
 /**
  * `result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever
- * happens to its program afterwards.
+ * happens to its program afterwards. Without `how` it says that no turn runs, and nobody knows how the last one ended.
  */
-export type TurnEndedFact = { how: TurnEnd, message?: Line, result?: Text, };
-export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
+export type TurnEndedFact = { how?: TurnEnd, message?: Line, result?: Text, };
+/**
+ * Without `how` nobody knows how.
+ */
+export type TurnFinished = { agent: AgentId, harness: HarnessId, how?: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
 export type TurnRow = { turn: number, speaker: Speaker, first_line: string, };
 export type TypeReply = { page: PageAfter, chars: Count, submitted: boolean, };
 export type Typed = unknown;
@@ -3828,8 +3866,10 @@ export type Wall = number;
 /**
  * Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
  * that any more. A new run of the core goes on with every watch, or says this of it.
+ *
+ * Of an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.
  */
-export type WatchNews = { what: Watched, title: Line, happened?: WatchedFor, result?: Text, };
+export type WatchNews = { what: Watched, title?: Line, happened?: WatchedFor, result?: Text, };
 /**
  * What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens
  * unseen between a look and the watch. It isn't watched.

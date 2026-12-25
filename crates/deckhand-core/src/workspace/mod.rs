@@ -271,8 +271,9 @@ pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {
 pub fn opened_alone(cx: &mut Cx<'_>, folder: &Place) {
     folders::opened_alone(cx, folder);
 }
-/// The user takes a project out of the list, or back in.
+/// The user hides a project that is in the list, or shows it again.
 pub fn hide(cx: &mut Cx<'_>, project: ProjectId, hidden: bool) -> Result<(), Refusal> {
+    cx.model.workspace.listed(project)?;
     projects::change(cx, project, |it| it.hidden = hidden)
 }
 /// Takes those off the list whose folder is gone, as somebody has just looked: of these, or of all. None that is pinned, open, or where

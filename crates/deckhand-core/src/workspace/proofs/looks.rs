@@ -183,7 +183,8 @@ fn a_history(steps: &[Does]) -> [usize; 3] {
                 Some((since, all)) => desk.does(|cx| drop(super::super::seen_all(cx, since, all, Ok(())))),
             },
             Does::Names(n) => {
-                if let Some(id) = project_of(&desk, n) {
+                // (nobody names one that isn't in the list)
+                if let Some(id) = project_of(&desk, n).filter(|id| desk.model().workspace.listed(*id).is_ok()) {
                     let name = format!("named {n}");
                     desk.does(|cx| super::super::projects::change(cx, id, |it| it.name = Line::new(&*name).ok()).unwrap());
                     truth.names.insert(id, name);

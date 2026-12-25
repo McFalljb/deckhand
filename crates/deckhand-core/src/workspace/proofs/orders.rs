@@ -98,9 +98,10 @@ fn step(desk: &mut Desk, window: &mut Someone, should: &mut Should, last_id: &mu
             }
         }
         Does::Hide => {
+            let is_listed = should.is_listed();
             if let Some(row) = &mut should.row {
-                row.hidden = !row.hidden;
-                desk.does(|cx| super::super::hide(cx, row.id, row.hidden).unwrap());
+                desk.does(|cx| assert_eq!(super::super::hide(cx, row.id, !row.hidden).is_ok(), is_listed));
+                row.hidden ^= is_listed;
             }
         }
         Does::Forget => {
@@ -130,12 +131,12 @@ fn step(desk: &mut Desk, window: &mut Someone, should: &mut Should, last_id: &mu
     }
 }
 
-/// Every history of so many steps that begins with this one.
-fn every_history(first: Does, steps: u32) -> [usize; 3] {
+/// Every history of so many steps that begins with this one, after these.
+fn every_history(before: &[Does], first: Does, steps: u32) -> [usize; 3] {
     // how many, how many with a row at the end, and with one that is listed again after it was forgotten
     let mut seen = [0; 3];
     for n in 0..ALL.len().pow(steps - 1) {
-        let history: Vec<_> = std::iter::once(first).chain((0..steps - 1).map(|k| ALL[n / ALL.len().pow(k) % ALL.len()])).collect();
+        let history: Vec<_> = before.iter().copied().chain([first]).chain((0..steps - 1).map(|k| ALL[n / ALL.len().pow(k) % ALL.len()])).collect();
         let mut desk = Desk::new();
         files(&desk).folder(FOLDER);
         let mut window = desk.window();
@@ -162,22 +163,26 @@ impl Drop for Told {
         }
     }
 }
-fn every_history_of(steps: u32) {
+fn every_history_of(before: &[Does], steps: u32) {
     let seen = std::thread::scope(|scope| {
-        let threads = ALL.map(|first| scope.spawn(move || every_history(first, steps)));
+        let threads = ALL.map(|first| scope.spawn(move || every_history(before, first, steps)));
         threads.map(|thread| thread.join().unwrap()).into_iter().fold([0; 3], |all, some| std::array::from_fn(|n| all[n] + some[n]))
     });
-    println!("{} histories: {} with a project at the end, {} listed again after it was forgotten", seen[0], seen[1], seen[2]);
-    assert!(seen[0] == ALL.len().pow(steps) && seen[1] > 0 && (seen[2] > 0 || steps < 5));
+    println!("after {before:?}, {} histories: {} with a project at the end, {} listed again after it was forgotten", seen[0], seen[1], seen[2]);
+    assert!(seen[0] == ALL.len().pow(steps) && seen[1] > 0 && (seen[2] > 0 || before.is_empty()));
 }
+/// It has to be there again before anything brings it back: from nothing that takes six steps.
+const FORGOTTEN: [Does; 4] = [Does::Add, Does::Folder, Does::Scan, Does::Forget];
 #[test]
 fn in_every_short_history_a_project_stays_the_one_that_it_is() {
-    every_history_of(4);
+    every_history_of(&[], 4);
+    every_history_of(&FORGOTTEN, 3);
 }
 #[test]
 #[ignore = "the same with one step more: half a minute"]
 fn in_every_history_of_five_steps_too() {
-    every_history_of(5);
+    every_history_of(&[], 5);
+    every_history_of(&FORGOTTEN, 4);
 }
 
 /// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-core how_long_a_list_of_many_takes`: with 1,000

@@ -95,7 +95,10 @@ const FOLDER: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOF
 
 /// Opens a folder that isn't a link, by a path or by a name in an open one.
 fn open_folder(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
-    rustix::fs::openat(within, name, FOLDER, Mode::empty()).map_err(|error| {
+    open_folder_as(within, name, FOLDER)
+}
+pub(crate) fn open_folder_as(within: BorrowedFd, name: &OsStr, how: OFlags) -> rustix::io::Result<OwnedFd> {
+    rustix::fs::openat(within, name, how | OFlags::NOFOLLOW, Mode::empty()).map_err(|error| {
         // (with these flags a link is "no folder" on Linux)
         let is_link = || rustix::fs::statat(within, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|it| FileType::from_raw_mode(it.st_mode) == FileType::Symlink);
         if error == Errno::NOTDIR && is_link() { Errno::LOOP } else { error }
@@ -103,7 +106,7 @@ fn open_folder(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> 
 }
 
 /// Has the user open and change a folder of theirs, whatever the process that made it was told to take away from new ones.
-fn unlock(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<()> {
+pub(crate) fn unlock(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<()> {
     rustix::fs::chmodat(within, name, Mode::RWXU, AtFlags::empty())
 }
 

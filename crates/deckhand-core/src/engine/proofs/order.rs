@@ -20,7 +20,7 @@ fn a_run_can_be_repeated() {
         desk.comes_back(&mut agent);
         let mut world = desk.there.0.borrow_mut();
         let world = &mut *world;
-        assert_eq!(world.files["/w/a.md"], b"x");
+        assert_eq!(world.files.get("/w/a.md").as_deref(), Some(&b"x"[..]));
         (std::mem::take(&mut world.said), std::mem::take(&mut world.trail), world.store.clone(), world.on_drive.clone(), world.happened.clone())
     };
     assert!(run() == run());

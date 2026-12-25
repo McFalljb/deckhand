@@ -207,6 +207,10 @@ impl Opened {
         self.owner
     }
 
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
     /// The file itself, to read it in pieces.
     pub fn into_file(self) -> File {
         self.file

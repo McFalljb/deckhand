@@ -192,7 +192,7 @@ pub(crate) fn if_it_can(synced: io::Result<()>) -> io::Result<()> {
 /// operation has one of those at most, at its end, and it covers all that the disk was given before. (Linux has one
 /// kind for all three. A Mac's disk that can't put writes in order needs a full one in its place.)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Sync {
+pub enum Sync {
     /// The disk is given it, to write in whatever order: for each of many files, before one of the others.
     Given,
     /// Nothing that is written later is on the disk before it. An error if the disk can't promise that.

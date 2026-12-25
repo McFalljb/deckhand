@@ -12,6 +12,11 @@ use rustix::process::Pid;
 use sha2::{Digest, Sha256 as Hash};
 
 use super::*;
+use deckhand_core::{
+    engine::io::{Save, files::*},
+    model::place::Place,
+};
+use deckhand_files::save::Why;
 
 /// Longer than anything here takes.
 const LONG: Duration = Duration::from_secs(30);
@@ -164,7 +169,7 @@ fn a_file_is_read_up_to_a_limit_and_a_sign_in_never() {
     fs::hard_link(at(".codex/auth.json"), at("other.md")).unwrap();
     let read = |name: &str, most| {
         let from = Place::new(at(name).to_str().unwrap()).unwrap();
-        does(&workers, &wakes, move |outside| outside.read(&from, most)).map_err(|why| (why.code(), why.message().to_owned()))
+        does(&workers, &wakes, move |outside| outside.files().read(&from, most, Over::Refuse).map(|read| read.bytes)).map_err(|why| (why.code(), why.message().to_owned()))
     };
     assert_eq!(read("a.md", 4).unwrap(), b"four");
     assert_eq!(read("link.md", 4).unwrap(), b"four");
@@ -203,7 +208,7 @@ fn a_save_replaces_only_what_it_was_made_from() {
         let _ = fs::remove_file(&file);
         there.inspect(|text| fs::write(&file, text).unwrap());
         let save = a_save(&file, from);
-        let said = match does(&workers, &wakes, move |outside| outside.save(&save)) {
+        let said = match does(&workers, &wakes, move |outside| outside.files().save(&save)) {
             Saved::Saved(_) => "saved",
             Saved::Untouched(Why::Changed) => "changed",
             Saved::Untouched(Why::TooLarge) => "too large",
@@ -214,7 +219,21 @@ fn a_save_replaces_only_what_it_was_made_from() {
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1 + usize::from(file.exists()), "nothing is left beside it");
     }
     let sign_in = a_save(&home.join(".codex/auth.json"), None);
-    assert!(matches!(does(&workers, &wakes, move |outside| outside.save(&sign_in)), Saved::Untouched(Why::Failed(_))) && !home.join(".codex/auth.json").exists());
+    assert!(matches!(does(&workers, &wakes, move |outside| outside.files().save(&sign_in)), Saved::Untouched(Why::Failed(_))) && !home.join(".codex/auth.json").exists());
+}
+
+/// Tries every other act that changes something.
+fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
+    let to = there.folder().unwrap().inside("to").unwrap();
+    let item = Item { at: there.clone(), is: files.at(there, Last::Itself).unwrap().is.unwrap() };
+    let trashed = Trashed { was: to.clone(), now: Some(InTrash { item: item.clone(), note: None }) };
+    vec![
+        files.make(&to, &New::Folder(NewFolder { mode: 0o755, files: vec![] })).err().map(|not| not.why),
+        files.move_to(&item, &to).err().map(|not| not.why),
+        files.copy(&item, &[], &to).stopped,
+        files.bring_back(&trashed).err().map(|not| not.why),
+        files.remove(&item, Holding::Nothing).err().map(|not| not.why),
+    ]
 }
 
 /// Another core has the files then.
@@ -237,6 +256,8 @@ fn nothing_is_written_once_the_core_has_ended() {
         }),
     );
     // and one that comes to it later
+    let there = Place::new(home.join("there").to_str().unwrap()).unwrap();
+    fs::write(there.path(), "theirs").unwrap();
     let save = a_save(&home.join("a.md"), None);
     workers.start(
         slot(Pool::Files, 1, 2),
@@ -245,7 +266,7 @@ fn nothing_is_written_once_the_core_has_ended() {
             while !outside.cancelled() {
                 thread::yield_now();
             }
-            says(outside.save(&save))
+            says((changes_nothing(outside.files(), &there), outside.files().save(&save)))
         }),
     );
     (0..2).for_each(|_| told.recv().unwrap());
@@ -253,7 +274,9 @@ fn nothing_is_written_once_the_core_has_ended() {
     assert!(!workers.end(Duration::from_millis(50)), "one of them still writes");
     assert!(begun.elapsed() >= Duration::from_millis(50));
     let (slot_of_it, made) = ends(&workers, &wakes, 1).remove(0);
-    let Saved::Untouched(Why::Failed(why)) = *made.unwrap().downcast::<Saved>().unwrap() else { panic!("it was written") };
+    let (others, Saved::Untouched(Why::Failed(why))) = *made.unwrap().downcast::<(Vec<Option<Hitch>>, Saved)>().unwrap() else { panic!("it was written") };
+    assert_eq!(others, [Some(Hitch::Stopped); 5]);
+    assert_eq!(fs::read(home.join("there")).unwrap(), b"theirs");
     assert_eq!((slot_of_it.at, &*why.to_string(), home.join("a.md").exists()), (1, "This core of Deckhand is ending.", false));
     workers.start(slot(Pool::Files, 1, 3), job(|_| unreachable!("nothing is begun either")));
     assert_eq!(code(&ends(&workers, &wakes, 1)[0].1), Some(ErrorCode::Cancelled));
@@ -285,7 +308,7 @@ fn no_program_that_looks_outlives_the_core() {
     let (shared, slot, looks) = (workers.0.clone(), slot(Pool::Programs, 0, 0), launch.clone());
     let does = move |_: &mut dyn Outside| {
         let cancelled = shared.state().running[&slot].clone();
-        Worker { shared, cancelled, credentials: OnceCell::new() }.run(&looks).map(|looked| Box::new(looked) as _)
+        Worker::new(shared, cancelled).run(&looks).map(|looked| Box::new(looked) as _)
     };
     workers.start(slot, job(does));
     let begun = Instant::now();
@@ -300,6 +323,6 @@ fn no_program_that_looks_outlives_the_core() {
     assert_eq!(code(&ends(&workers, &wakes, 1)[0].1), Some(ErrorCode::Cancelled));
     // one that comes to it later
     fs::remove_file(&file).unwrap();
-    let late = Worker { shared: workers.0.clone(), cancelled: Arc::default(), credentials: OnceCell::new() }.run(&launch);
+    let late = Worker::new(workers.0.clone(), Arc::default()).run(&launch);
     assert!(late.is_err_and(|why| why.code() == ErrorCode::Cancelled) && !file.exists());
 }

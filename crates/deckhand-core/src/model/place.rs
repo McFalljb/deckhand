@@ -46,6 +46,10 @@ impl Place {
         let rest = other.0.strip_prefix(self.0.trim_end_matches('/'))?;
         if rest.is_empty() { Some("") } else { rest.strip_prefix('/') }
     }
+    /// The folder that it is in. The root is in none.
+    pub fn folder(&self) -> Option<Self> {
+        self.path().parent()?.to_str().map(|folder| Self(folder.into()))
+    }
     /// Its last part.
     pub fn name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
@@ -143,6 +147,8 @@ mod tests {
         let way = |to: &str| folder.way_to(&Place::new(to).unwrap()).map(String::from);
         assert_eq!((way("/w/site/a/b"), way("/w/site"), way("/w/site-2/a"), way("/w")), (Some("a/b".into()), Some("".into()), None, None));
         assert_eq!(Place::new("/").unwrap().way_to(&folder), Some("w/site"));
+        let above: Vec<_> = std::iter::successors(folder.folder(), Place::folder).map(String::from).collect();
+        assert_eq!(above, ["/w", "/"]);
     }
 
     #[test]

@@ -1,0 +1,333 @@
+//! This machine's disk, for [`crate::acts`]. The program gives it to its workers, and a test to a domain's, in a folder of the
+//! test's own: so there is one.
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::ffi::{OsStrExt, OsStringExt},
+    },
+    path::{Component, Path, PathBuf},
+};
+
+use rustix::{
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags},
+    io::Errno,
+};
+
+use crate::{
+    acts::{Bin, Drive, Id, Kind, Open, SignIn, Thing, Whole},
+    credentials::{Credentials, Places},
+    read::{self, Links, Of, Over, ReadError, is_name},
+    save::{self, Saved, Why},
+    tree::{open_folder_as, unlock},
+    write::{Sync, nonce, permissions, sync},
+};
+
+/// What a new file of a save may be, before the user's own mask takes from it.
+const NEW: u32 = 0o666;
+
+/// Asks the system to put it into the Trash: where it is there, if that is said.
+pub type SystemsTrash = fn(&Path) -> Result<Option<PathBuf>, Errno>;
+
+pub struct System {
+    /// As the disk was when this was made: so there is a new one for each longer piece of work.
+    credentials: Credentials,
+    bin: Result<PathBuf, SystemsTrash>,
+}
+impl System {
+    /// `bin`: the user's folder for the Trash, as freedesktop.org has it, or the system's own way.
+    pub fn new(places: &Places, bin: Result<PathBuf, SystemsTrash>) -> Self {
+        Self { credentials: Credentials::new(places), bin }
+    }
+
+    fn thing(&self, at: &Stat, link: Option<OsString>, path: &Path, above: Option<u64>) -> Thing {
+        let kind = at.kind;
+        let is_sign_in = match kind {
+            Kind::Link => self.credentials.refuses(path),
+            _ => self.credentials.is_credential(path) || (kind == Kind::File && self.credentials.is_sign_in(at.id.dev, at.id.ino)),
+        };
+        let sign_in = match kind {
+            _ if is_sign_in => SignIn::Is,
+            Kind::Folder if self.credentials.is_above_one(path) => SignIn::Holds,
+            _ => SignIn::No,
+        };
+        Thing {
+            id: at.id,
+            kind,
+            size: if kind == Kind::File { at.size } else { 0 },
+            written: at.written,
+            mode: if matches!(kind, Kind::File | Kind::Folder) { at.mode } else { 0 },
+            names: if kind == Kind::File { at.names } else { 1 },
+            link,
+            is_mount: at.is_mount || above.is_some_and(|dev| dev != at.id.dev),
+            sign_in,
+        }
+    }
+    fn thing_at(&self, within: BorrowedFd, name: &OsStr, path: &Path, above: Option<u64>) -> Result<Thing, Errno> {
+        let at = stat(within, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let link = if at.kind == Kind::Link { Some(OsString::from_vec(rustix::fs::readlinkat(within, name, vec![])?.into_bytes())) } else { None };
+        Ok(self.thing(&at, link, path, above))
+    }
+    fn thing_open(&self, file: &File, path: &Path) -> Result<Thing, Errno> {
+        Ok(self.thing(&stat_open(file)?, None, path, None))
+    }
+}
+
+/// A folder that is open to look names up in it, and where it was then.
+pub struct Folder {
+    fd: OwnedFd,
+    path: PathBuf,
+    dev: u64,
+}
+impl Folder {
+    fn new(fd: OwnedFd, path: PathBuf) -> Result<Self, Errno> {
+        let dev = stat_open(&fd)?.id.dev;
+        Ok(Self { fd, path, dev })
+    }
+    /// Open to be read, too: its names, and to sync it.
+    fn to_read(&self) -> Result<File, Errno> {
+        Ok(rustix::fs::openat(&self.fd, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?.into())
+    }
+}
+pub struct OpenFile {
+    file: File,
+    path: PathBuf,
+}
+
+/// What opens a folder without asking for its names.
+#[cfg(target_vendor = "apple")]
+const SEARCH: OFlags = OFlags::from_bits_retain(libc::O_SEARCH as u32).union(OFlags::CLOEXEC);
+#[cfg(not(target_vendor = "apple"))]
+const SEARCH: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+/// [`Drive::open`].
+#[cfg(target_vendor = "apple")]
+fn open_exactly(path: &Path) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat(CWD, path, SEARCH | OFlags::from_bits_retain(libc::O_NOFOLLOW_ANY as u32), Mode::empty())
+}
+#[cfg(not(target_vendor = "apple"))]
+fn open_exactly(path: &Path) -> Result<OwnedFd, Errno> {
+    path.iter().skip(1).try_fold(rustix::fs::openat(CWD, "/", SEARCH, Mode::empty())?, |folder, name| open_folder_as(folder.as_fd(), name, SEARCH))
+}
+
+/// What the system says of something, of what differs between the two.
+struct Stat {
+    id: Id,
+    kind: Kind,
+    mode: u32,
+    size: u64,
+    written: i64,
+    names: u64,
+    is_mount: bool,
+}
+const SECOND: i64 = 1_000_000_000;
+const MODE: u32 = 0o7777;
+
+fn kind(mode: rustix::fs::RawMode) -> Kind {
+    match FileType::from_raw_mode(mode) {
+        FileType::RegularFile => Kind::File,
+        FileType::Directory => Kind::Folder,
+        FileType::Symlink => Kind::Link,
+        _ => Kind::Other,
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+impl From<rustix::fs::Stat> for Stat {
+    fn from(it: rustix::fs::Stat) -> Self {
+        let time = |seconds: i64, rest: i64| seconds * SECOND + rest;
+        Self {
+            id: Id { dev: it.st_dev as u64, ino: it.st_ino, born: time(it.st_birthtime, it.st_birthtime_nsec) },
+            kind: kind(it.st_mode),
+            mode: u32::from(it.st_mode) & MODE,
+            size: it.st_size as u64,
+            written: time(it.st_mtime, it.st_mtime_nsec),
+            names: it.st_nlink.into(),
+            is_mount: false, // its disk says so
+        }
+    }
+}
+#[cfg(target_vendor = "apple")]
+fn stat(within: BorrowedFd, name: &OsStr, how: AtFlags) -> Result<Stat, Errno> {
+    rustix::fs::statat(within, name, how).map(Stat::from)
+}
+#[cfg(target_vendor = "apple")]
+fn stat_open(it: impl AsFd) -> Result<Stat, Errno> {
+    rustix::fs::fstat(it).map(Stat::from)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn stat(within: BorrowedFd, name: &OsStr, how: AtFlags) -> Result<Stat, Errno> {
+    use rustix::fs::{StatxAttributes, StatxFlags, StatxTimestamp};
+    let it = rustix::fs::statx(within, name, how, StatxFlags::BASIC_STATS | StatxFlags::BTIME)?;
+    let time = |it: StatxTimestamp| it.tv_sec * SECOND + i64::from(it.tv_nsec);
+    let is_born = it.stx_mask & StatxFlags::BTIME.bits() != 0;
+    Ok(Stat {
+        id: Id { dev: rustix::fs::makedev(it.stx_dev_major, it.stx_dev_minor), ino: it.stx_ino, born: if is_born { time(it.stx_btime) } else { 0 } },
+        kind: kind(it.stx_mode.into()),
+        mode: u32::from(it.stx_mode) & MODE,
+        size: it.stx_size,
+        written: time(it.stx_mtime),
+        names: it.stx_nlink.into(),
+        is_mount: it.stx_attributes.contains(StatxAttributes::MOUNT_ROOT),
+    })
+}
+#[cfg(not(target_vendor = "apple"))]
+fn stat_open(it: impl AsFd) -> Result<Stat, Errno> {
+    stat(it.as_fd(), "".as_ref(), AtFlags::EMPTY_PATH)
+}
+
+fn errno(error: io::Error) -> Errno {
+    error.raw_os_error().map_or(Errno::IO, Errno::from_raw_os_error)
+}
+/// Whether that is one name in a folder, and nothing that leads elsewhere.
+fn one(name: &OsStr) -> Result<&OsStr, Errno> {
+    if is_name(name) { Ok(name) } else { Err(Errno::INVAL) }
+}
+
+impl Drive for System {
+    type Folder = Folder;
+    type File = OpenFile;
+
+    fn open(&mut self, path: &Path) -> Result<Folder, Errno> {
+        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+            return Err(Errno::INVAL);
+        }
+        Folder::new(open_exactly(path)?, path.into())
+    }
+    fn enter(&mut self, within: &Folder, name: &OsStr) -> Result<Folder, Errno> {
+        Folder::new(open_folder_as(within.fd.as_fd(), one(name)?, SEARCH)?, within.path.join(name))
+    }
+    fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno> {
+        let real = path.canonicalize().map_err(errno)?;
+        let above = real.parent().map(|above| Ok(stat(CWD, above.as_os_str(), AtFlags::empty())?.id.dev)).transpose()?;
+        let mut is = self.thing_at(CWD, real.as_os_str(), &real, above)?;
+        is.is_mount |= above.is_none();
+        Ok((real, is))
+    }
+    fn about(&mut self, within: &Folder, name: &OsStr) -> Result<Thing, Errno> {
+        self.thing_at(within.fd.as_fd(), one(name)?, &within.path.join(name), Some(within.dev))
+    }
+    fn names(&mut self, folder: &Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno> {
+        let (mut names, mut more) = (vec![], false);
+        let mut cut = |names: &mut Vec<OsString>| {
+            names.sort();
+            more |= names.len() > most;
+            names.truncate(most);
+        };
+        for entry in Dir::new(folder.to_read()?)? {
+            let name = OsStr::from_bytes(entry?.file_name().to_bytes()).to_owned();
+            if is_name(&name) {
+                names.push(name);
+            }
+            // (a folder may have any number of them)
+            if names.len() > most.saturating_mul(2).saturating_add(1000) {
+                cut(&mut names);
+            }
+        }
+        cut(&mut names);
+        Ok((names, more))
+    }
+
+    fn new_folder(&mut self, within: &Folder, name: &OsStr, mode: u32) -> Result<(), Errno> {
+        rustix::fs::mkdirat(&within.fd, one(name)?, permissions(mode))
+    }
+    fn new_link(&mut self, within: &Folder, name: &OsStr, to: &OsStr) -> Result<(), Errno> {
+        rustix::fs::symlinkat(to, &within.fd, one(name)?)
+    }
+    fn new_file(&mut self, within: &Folder, name: &OsStr, mode: u32) -> Result<OpenFile, Errno> {
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file = rustix::fs::openat(&within.fd, one(name)?, flags, permissions(mode))?.into();
+        Ok(OpenFile { file, path: within.path.join(name) })
+    }
+    fn rename(&mut self, from: (&Folder, &OsStr), to: (&Folder, &OsStr)) -> Result<(), Errno> {
+        let (old, new) = (one(from.1)?, one(to.1)?);
+        match rustix::fs::renameat_with(&from.0.fd, old, &to.0.fd, new, RenameFlags::NOREPLACE) {
+            // A disk that can't, such as many network ones: a look, then a rename. (Or it can, and says no to this one again.)
+            Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => match stat(to.0.fd.as_fd(), new, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => rustix::fs::renameat(&from.0.fd, old, &to.0.fd, new),
+                there => there.and(Err(Errno::EXIST)),
+            },
+            done => done,
+        }
+    }
+
+    fn file(&mut self, within: &Folder, name: &OsStr) -> Result<OpenFile, Errno> {
+        let file = read::open_in(within.fd.as_fd(), one(name)?, Links::Refuse, Of::Anyone(&self.credentials)).map_err(|why| match why {
+            ReadError::Io(why) => errno(why),
+            ReadError::Missing => Errno::NOENT,
+            ReadError::Link | ReadError::NotAFile => Errno::LOOP,
+            _ => Errno::ACCESS,
+        })?;
+        Ok(OpenFile { path: file.real().into(), file: file.into_file() })
+    }
+    fn about_file(&mut self, file: &OpenFile) -> Result<Thing, Errno> {
+        self.thing_open(&file.file, &file.path)
+    }
+    fn read(&mut self, file: &mut OpenFile, into: &mut [u8]) -> Result<usize, Errno> {
+        loop {
+            match file.file.read(into).map_err(errno) {
+                Err(Errno::INTR) => {}
+                read => return read,
+            }
+        }
+    }
+    fn write(&mut self, file: &mut OpenFile, bytes: &[u8]) -> Result<(), Errno> {
+        file.file.write_all(bytes).map_err(errno)
+    }
+    fn set_mode(&mut self, of: Open<'_, Self>, mode: u32) -> Result<(), Errno> {
+        match of {
+            Open::Folder(folder) => rustix::fs::fchmod(folder.to_read()?, permissions(mode)),
+            Open::File(file) => rustix::fs::fchmod(&file.file, permissions(mode)),
+        }
+    }
+    fn sync(&mut self, of: Open<'_, Self>, how: Sync) -> Result<(), Errno> {
+        match of {
+            Open::Folder(folder) => sync(&folder.to_read()?, how),
+            Open::File(file) => sync(&file.file, how),
+        }
+        .map_err(errno)
+    }
+
+    fn unlink(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
+        rustix::fs::unlinkat(&within.fd, one(name)?, AtFlags::empty())
+    }
+    fn remove_folder(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
+        rustix::fs::unlinkat(&within.fd, one(name)?, AtFlags::REMOVEDIR)
+    }
+    fn unlock(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
+        unlock(within.fd.as_fd(), one(name)?)
+    }
+
+    fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError> {
+        let mut file = read::open(path, Links::Follow, Of::Anyone(&self.credentials))?;
+        let (real, is) = (file.real().to_owned(), self.thing_open(file.file(), file.real())?);
+        let read::Contents { bytes, cut } = file.read(most, over)?;
+        Ok(Whole { bytes, cut, real, is })
+    }
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
+        match save::look(to, &self.credentials, most) {
+            Ok(found) if found.hash() == instead_of => save::save(found, text, NEW),
+            Ok(_) | Err(ReadError::Changed) => Saved::Untouched(Why::Changed),
+            Err(ReadError::TooLarge) => Saved::Untouched(Why::TooLarge),
+            Err(ReadError::Io(why)) => Saved::Untouched(Why::Failed(why)),
+            Err(why) => Saved::Untouched(Why::Failed(io::Error::other(why.to_string()))),
+        }
+    }
+    fn bin(&self) -> Bin {
+        self.bin.as_ref().map_or(Bin::Systems, |folder| Bin::Folder(folder.clone()))
+    }
+    fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno> {
+        self.bin.as_ref().map_or_else(|trash| trash(path), |_| Err(Errno::NOTSUP))
+    }
+
+    fn nonce(&mut self) -> String {
+        nonce()
+    }
+    fn local_time(&self) -> String {
+        jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S").to_string()
+    }
+}

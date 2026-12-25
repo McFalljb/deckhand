@@ -12,10 +12,6 @@ use std::{
     time::Duration,
 };
 
-use deckhand_files::{
-    read::Stamp,
-    save::{Saved, Why},
-};
 use deckhand_protocol::{
     agent::Confinement,
     caller::AgentRole,
@@ -73,8 +69,8 @@ pub struct World {
     marked: u64,
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
-    pub files: BTreeMap<String, Vec<u8>>,
-    /// Why nothing can be written.
+    pub files: disk::Disk,
+    /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
     pub links: BTreeMap<LinkId, Outbox>,
@@ -242,22 +238,11 @@ impl Log for There {
 struct Worker {
     there: There,
     cancelled: bool,
+    files: Box<dyn files::Files>,
 }
 impl Outside for Worker {
-    fn read(&mut self, _: &Place, _: usize) -> Result<Vec<u8>, Refusal> {
-        Ok(vec![])
-    }
-    fn save(&mut self, save: &Save) -> Saved {
-        let mut world = self.there.0.borrow_mut();
-        let to = save.to.path().display().to_string();
-        if let Some(why) = &world.trouble {
-            return Saved::Untouched(Why::Failed(std::io::Error::other(why.message().to_string())));
-        }
-        if on_disk(world.files.get(&to).map(|file| &**file)) != save.instead_of {
-            return Saved::Untouched(Why::Changed);
-        }
-        world.files.insert(to, save.text.to_vec());
-        Saved::Saved(Stamp { dev: 1, ino: 1, size: save.text.len() as u64, written: 0, mode: 0o644 })
+    fn files(&mut self) -> &mut dyn files::Files {
+        &mut *self.files
     }
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
@@ -480,8 +465,17 @@ impl Desk {
             let slot = found.unwrap_or_else(|| panic!("{job} doesn't run: {:?}", world.jobs));
             (slot, world.jobs.remove(&slot).unwrap(), world.cancelled.remove(&slot))
         };
-        let made = job.run(&mut Worker { there: self.there.clone(), cancelled });
-        self.turn(Event::Done { slot, made });
+        let (disk, is_full) = {
+            let world = self.there.0.borrow();
+            (world.files.clone(), world.trouble.is_some())
+        };
+        disk.works(cancelled, is_full);
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, files: Box::new(disk.files()) }));
+        disk.works(false, false);
+        match made {
+            Some(made) => self.turn(Event::Done { slot, made }),
+            None => self.restart(Ends::Killed),
+        }
     }
 
     // ---- the session holder

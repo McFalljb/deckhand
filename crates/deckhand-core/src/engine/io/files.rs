@@ -20,16 +20,27 @@
 //! **Places are real ones** in all acts that change something but `save`: [`Found::real`]. A folder on the way that has become a
 //! link is refused.
 //!
+//! **A name that isn't text** is in no [`Place`], so nobody can name such a file by itself: only the folder that it is in. It is
+//! moved, copied and trashed with that. A list has it ([`Way`]), so that somebody can show it.
+//!
 //! The world has them from `deckhand_files::acts`, over the disk that somebody gives it: this machine's in `deckhand-serve`, and
 //! in a domain's test, in a temporary folder; or the made-up one (`testing::disk`), which every `Desk` has.
 
-use std::{fmt, sync::Arc};
+use std::{fmt, io, path::Path, sync::Arc};
 
+use deckhand_files::{
+    acts::{self, Acts, Drive, Errno, Gate, ReadError},
+    save::Why,
+};
 pub use deckhand_files::{
-    acts::{Hitch, Id, Kind, Over, SignIn, Thing},
+    acts::{Hitch, Holding, Id, Inside, Kind, Over, SignIn, Thing},
     save::Saved,
 };
-use deckhand_protocol::error::Refusal;
+use deckhand_protocol::{
+    command::files::OnDisk,
+    error::{ErrorCode, Refusal},
+    limits::DOC_BYTES_MAX,
+};
 
 use super::Save;
 use crate::model::place::{Place, Way, Words};
@@ -45,7 +56,8 @@ pub trait Files {
     /// What is in a folder, and in those in it. An error if the folder itself can't be read, or isn't one.
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal>;
 
-    /// Makes this where nothing is, whole or not at all. Its folder has to be there: [`folders_above`].
+    /// Makes this where nothing is, whole or not at all. Its folder has to be there: [`folders_above`]. A text is on the disk when
+    /// this returns, as far as the disk can promise that.
     fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
@@ -56,6 +68,14 @@ pub trait Files {
     /// To where it was, if nothing is there now, and it is still that one.
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone>;
     /// For good. Only for what Deckhand made itself: all that is a user's goes into the Trash.
+    ///
+    /// `Anything` is the one act here that can lose something of the user's, as it asks nothing about what is in the folder. So
+    /// whoever says it has looked before, in the same job: that Deckhand made this very folder (its [`Id`] is on record, or it was
+    /// made just now), and that a [`Files::list`] of it, all of it, has nothing that somebody else put there or changed since. When
+    /// in doubt, it is [`trash`](Files::trash).
+    ///
+    /// It never goes through a link: one in it goes itself, and what it leads to stays. A folder in which another disk or folder is
+    /// mounted stays as it is.
     fn remove(&mut self, item: &Item, holding: Holding) -> Result<(), NotDone>;
 }
 
@@ -112,17 +132,6 @@ pub struct Entry {
     /// Of a folder.
     pub inside: Option<Inside>,
 }
-/// Whether all that is in a folder is on a list. **Only of `All` does a name that isn't there mean that nothing has it.**
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inside {
-    All,
-    /// There was more than the list may hold.
-    More,
-    /// Nobody looked: `Reach` says no.
-    Passed,
-    Unreadable,
-}
-
 pub enum New {
     Folder(NewFolder),
     File(NewFile),
@@ -131,6 +140,7 @@ pub enum New {
 }
 /// With all of this in it: it is there with the last file, and not before.
 pub struct NewFolder {
+    /// The same. The user may do everything with it in any case.
     pub mode: u32,
     /// By their ways. The folders between are made with `mode`, too.
     pub files: Vec<(Way, NewFile)>,
@@ -138,7 +148,7 @@ pub struct NewFolder {
 #[derive(Clone)]
 pub struct NewFile {
     pub text: Arc<[u8]>,
-    /// Exactly these permissions.
+    /// As narrowed by the user's own mask.
     pub mode: u32,
 }
 
@@ -169,16 +179,129 @@ pub struct InTrash {
     pub note: Option<Item>,
 }
 
-/// What a folder that is removed may hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Holding {
-    Nothing,
-    Anything,
+/// Makes the folders above a place that aren't there, and says which, the outermost first: also if it breaks off. If one of them
+/// isn't a folder, or a link that leads nowhere, whatever is to come there fails.
+pub fn folders_above(files: &mut dyn Files, place: &Place) -> (Vec<Item>, Result<(), NotDone>) {
+    let (mut missing, mut made) = (vec![], vec![]);
+    let mut above = place.folder();
+    while let Some(folder) = above {
+        match files.at(&folder, Last::Followed) {
+            Ok(Found { real, is: None }) => missing.push(real),
+            Ok(_) => break,
+            Err(_) => return (made, Err(Hitch::NoAccess.into())),
+        }
+        above = folder.folder();
+    }
+    for at in missing.iter().rev() {
+        match files.make(at, &New::Folder(NewFolder { mode: 0o777, files: vec![] })) {
+            Ok(item) => made.push(item),
+            Err(not) if not.why == Hitch::Taken => {} // somebody else needs it, too
+            Err(not) => return (made, Err(not)),
+        }
+    }
+    (made, Ok(()))
 }
 
-/// Makes the folders above a place that aren't there, and says which, the outermost first. If it breaks off, too.
-pub fn folders_above(_files: &mut dyn Files, _place: &Place) -> (Vec<Item>, Result<(), NotDone>) {
-    todo!("sketch")
+// ---- the acts, with places
+
+impl<D: Drive, G: Gate> Files for Acts<D, G> {
+    fn read(&mut self, from: &Place, most: usize, over: Over) -> Result<Read, Refusal> {
+        let refused = |why: &ReadError| Refusal::new(code_of(why), format!("{} can't be read: {why}.", from.name()));
+        let whole = Acts::read(self, from.path(), most, over).map_err(|why| refused(&why))?;
+        Ok(Read { bytes: whole.bytes, cut: whole.cut, is: Item { at: place(&whole.real, from)?, is: whole.is } })
+    }
+    fn save(&mut self, save: &Save) -> Saved {
+        let instead_of = match &save.instead_of {
+            OnDisk::Nothing(_) => None,
+            OnDisk::File(file) => Some(file.hash.0),
+        };
+        let saved = Acts::save(self, save.to.path(), &save.text, instead_of, DOC_BYTES_MAX as usize);
+        saved.unwrap_or_else(|| Saved::Untouched(Why::Failed(io::Error::other("This core of Deckhand is ending."))))
+    }
+    fn at(&mut self, at: &Place, last: Last) -> Result<Found, Refusal> {
+        let found = Acts::at(self, at.path(), last == Last::Followed).map_err(|why| refusal(at, why))?;
+        Ok(Found { real: place(&found.real, at)?, is: found.is })
+    }
+    fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal> {
+        let Reach { entries, depth, enters } = *reach;
+        let enters = |way: &Path| (enters)(&Way::new(way).expect("something in the folder"));
+        let list = Acts::list(self, folder.path(), &acts::Reach { entries, depth, enters: &enters }).map_err(|why| refusal(folder, why))?;
+        let entry = |it: acts::Entry| Entry { way: Way::new(it.way).expect("something in the folder"), is: it.is, inside: it.inside };
+        Ok(Listed { folder: Item { at: place(&list.real, folder)?, is: list.is }, inside: list.inside, entries: list.entries.into_iter().map(entry).collect() })
+    }
+
+    fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone> {
+        let made = match what {
+            New::Folder(NewFolder { mode, files }) => {
+                let files = files.iter().map(|(way, file)| (way.path(), &*file.text, file.mode)).collect();
+                Acts::make(self, at.path(), &acts::New::Folder { mode: *mode, files })
+            }
+            New::File(NewFile { text, mode }) => Acts::make(self, at.path(), &acts::New::File { text, mode: *mode }),
+            New::Link(to) => Acts::make(self, at.path(), &acts::New::Link(to.told().as_ref())),
+        };
+        Ok(Item { at: at.clone(), is: made.map_err(not_done)? })
+    }
+    fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone> {
+        Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;
+        Ok(Item { at: to.clone(), is: item.is.clone() })
+    }
+    fn copy(&mut self, item: &Item, holds: &[Entry], to: &Place) -> Copied {
+        let parts: Vec<_> = holds.iter().map(|entry| (entry.way.path(), &entry.is)).collect();
+        let copied = Acts::copy(self, item.at.path(), &item.is, &parts, to.path());
+        Copied {
+            is: copied.is.map(|is| Item { at: to.clone(), is }),
+            reached: copied.reached,
+            missing: copied.missing.into_iter().map(|(way, why)| (Way::new(way).expect("it came from one"), why)).collect(),
+            stopped: copied.stopped,
+        }
+    }
+    fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone> {
+        let trashed = Acts::trash(self, item.at.path(), &item.is).map_err(not_done)?;
+        let there = |path: &Path, is| Some(Item { at: place(path, &item.at).ok()?, is });
+        let now = trashed.now.and_then(|now| {
+            let note = now.note.map(|(path, is)| there(&path, is));
+            Some(InTrash { item: there(&now.at, now.is)?, note: note.map_or(Some(None), |note| note.map(Some))? })
+        });
+        Ok(Trashed { was: item.at.clone(), now })
+    }
+    fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone> {
+        let Some(InTrash { item, note }) = &trashed.now else { return Err(Hitch::Missing.into()) };
+        let now = acts::InTrash { at: item.at.path().into(), is: item.is.clone(), note: note.as_ref().map(|note| (note.at.path().into(), note.is.clone())) };
+        Acts::bring_back(self, trashed.was.path(), &now).map_err(not_done)?;
+        Ok(Item { at: trashed.was.clone(), is: item.is.clone() })
+    }
+    fn remove(&mut self, item: &Item, holding: Holding) -> Result<(), NotDone> {
+        Acts::remove(self, item.at.path(), &item.is, holding).map_err(not_done)
+    }
+}
+
+/// Where something really is, that somebody asked about by this place.
+fn place(path: &Path, asked: &Place) -> Result<Place, Refusal> {
+    let place = path.to_str().and_then(|path| Place::new(path).ok());
+    place.ok_or_else(|| Refusal::new(ErrorCode::NotReadable, format!("{} is in a folder whose name isn't text.", asked.name())))
+}
+/// (what is left has a name of ours, in a folder that a place named)
+fn not_done(not: acts::NotDone) -> NotDone {
+    NotDone { why: not.why, left: not.left.and_then(|path| Place::new(path.to_str()?).ok()) }
+}
+fn refusal(at: &Place, why: Errno) -> Refusal {
+    let name = at.name();
+    match why {
+        Errno::NOENT => Refusal::new(ErrorCode::NotFound, format!("{name} isn't there.")),
+        Errno::NOTDIR => Refusal::new(ErrorCode::WrongKind, format!("{name} isn't a folder.")),
+        Errno::CANCELED => Refusal::new(ErrorCode::Cancelled, format!("Looking at {name} was stopped.")),
+        why => Refusal::new(ErrorCode::NoAccess, format!("{name} can't be looked at: {why}.")),
+    }
+}
+fn code_of(why: &ReadError) -> ErrorCode {
+    match why {
+        ReadError::Missing => ErrorCode::NotFound,
+        ReadError::Credential => ErrorCode::CredentialsFile,
+        ReadError::TooLarge => ErrorCode::TooLarge,
+        ReadError::Changed => ErrorCode::Busy,
+        ReadError::Link | ReadError::NotAFile => ErrorCode::NotReadable,
+        ReadError::NotOurs | ReadError::HardLinked | ReadError::Elsewhere | ReadError::Io(_) => ErrorCode::NoAccess,
+    }
 }
 
 /// (without the texts: this ends in logs)

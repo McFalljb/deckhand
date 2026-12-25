@@ -138,10 +138,22 @@ pub struct Credentials {
     /// The sign-in files' device and inode.
     ids: HashSet<(u64, u64)>,
     marks: Mutex<HashMap<PathBuf, Arc<[Agent]>>>,
+    /// Whether anything is on a disk of this machine: [`Credentials::by_names`].
+    looks: bool,
 }
 
 impl Credentials {
     pub fn new(places: &Places) -> Self {
+        Self::of(places, true).0
+    }
+    /// For a disk that somebody makes up: nothing is looked at, so an agent's folder is told by its place alone. With them, where
+    /// the sign-ins are: whoever has the disk knows a second name of one.
+    pub fn by_names(places: &Places) -> (Self, Vec<PathBuf>) {
+        Self::of(places, false)
+    }
+    fn of(places: &Places, looks: bool) -> (Self, Vec<PathBuf>) {
+        let entries = |folder: &Path, start| looks.then(|| entries(folder, start)).into_iter().flatten();
+        let both = |path: &Path| both(path, looks);
         let home = places.home.clone().unwrap_or_default();
         let said = |dir: &Option<PathBuf>| {
             let dir = dir.as_deref()?;
@@ -155,7 +167,7 @@ impl Credentials {
             dirs.push((home.join(usual), agent));
         }
         dirs.extend(said(&places.config).map(|dir| (dir.join(".copilot"), Agent::Copilot)));
-        let kept = places.accounts.iter().filter(|account| !account.removed || account.agent.marks(&account.dir));
+        let kept = places.accounts.iter().filter(|account| !account.removed || (looks && account.agent.marks(&account.dir)));
         dirs.extend(kept.map(|account| (account.dir.clone(), account.agent)));
 
         let config = said(&places.config).unwrap_or_else(|| home.join(".config"));
@@ -195,8 +207,9 @@ impl Credentials {
         let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent }));
         // one that is the home folder, or above it, would hide everything. Pi's rules hide only secrets there
         let homes = homes.filter(|home| home.agent == Agent::Pi || !is_at_or_above(&home.dir, &user)).collect();
-        let ids = sign_ins.iter().filter_map(|file| file.metadata().ok()).filter(Metadata::is_file).map(|file| (file.dev(), file.ino()));
-        Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids: ids.collect(), user, marks: Mutex::default() }
+        let ids: HashSet<_> = sign_ins.iter().filter(|_| looks).filter_map(|file| file.metadata().ok()).filter(Metadata::is_file).map(|file| (file.dev(), file.ino())).collect();
+        let it = Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, marks: Mutex::default(), looks };
+        (it, sign_ins)
     }
 
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
@@ -214,6 +227,12 @@ impl Credentials {
         self.secrets.iter().any(|secret| is_in_or_at(&whole, secret))
             || self.homes.iter().any(|home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel)))
             || self.is_in_marked_folder(&path, &whole)
+    }
+
+    /// Whether there may be such a place in this folder: an agent's own folder is one, and all above it.
+    pub fn is_above_one(&self, folder: &Path) -> bool {
+        let folder = lower(&clean(folder));
+        self.secrets.iter().chain(self.homes.iter().map(|home| &home.dir)).any(|place| is_in_or_at(place, &folder))
     }
 
     /// Whether an open file is a sign-in under any name. The files are listed when the rules are made: those with
@@ -264,7 +283,7 @@ impl Credentials {
             return known.clone();
         }
         // not Codex's: its `auth.json` is a common name, and would hide a project that has one
-        let found: Arc<[Agent]> = [Agent::Claude, Agent::Antigravity].into_iter().filter(|agent| agent.marks(dir)).collect();
+        let found: Arc<[Agent]> = [Agent::Claude, Agent::Antigravity].into_iter().filter(|agent| self.looks && agent.marks(dir)).collect();
         let mut kept = kept();
         if kept.len() < MARKS_KEPT {
             kept.insert(dir.into(), found.clone());
@@ -350,8 +369,8 @@ fn lower(path: &Path) -> String {
 }
 
 /// A path as it is written and as it is. What isn't there yet will be in the folder that is.
-fn both(path: &Path) -> Vec<String> {
-    let real = path.ancestors().find_map(|there| Some(there.canonicalize().ok()?.join(path.strip_prefix(there).ok()?)));
+fn both(path: &Path, looks: bool) -> Vec<String> {
+    let real = path.ancestors().filter(|_| looks).find_map(|there| Some(there.canonicalize().ok()?.join(path.strip_prefix(there).ok()?)));
     let mut both: Vec<String> = [Some(path), real.as_deref()].into_iter().flatten().map(|path| lower(&clean(path))).collect();
     both.retain(|path| !path.is_empty());
     both.dedup();

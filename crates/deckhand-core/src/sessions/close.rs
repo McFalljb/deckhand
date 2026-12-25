@@ -192,11 +192,11 @@ mod tests {
     const FILE: &str = "/w/a.md";
     /// Its text began from what is in the file.
     fn types(desk: &mut Desk, text: &str, rev: u32) {
-        let disk = on_disk(desk.there.0.borrow().files.get(FILE).map(|file| &**file));
+        let disk = on_disk(desk.there.0.borrow().files.get(FILE).as_deref());
         desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new(FILE).unwrap(), text, rev, disk, TabId::here(TAB)));
     }
     fn file(desk: &Desk) -> String {
-        String::from_utf8(desk.there.0.borrow().files[FILE].clone()).unwrap()
+        String::from_utf8(desk.there.0.borrow().files.get(FILE).unwrap()).unwrap()
     }
     fn exits(desk: &mut Desk) {
         desk.does(|cx| terminal::exited(cx, child(), Exit::Code(0)));
@@ -211,7 +211,7 @@ mod tests {
             cx.model.terminal.put(child(), "npm");
             cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: Some(5) });
         });
-        desk.there.0.borrow_mut().files.insert(FILE.into(), b"base".into());
+        desk.there.0.borrow().files.put(FILE, b"base");
         types(&mut desk, "typed", 3);
         let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: rev.into(), then: UnsavedFate::Save }]);
         desk.asks(&mut window, TabClose { tab: TabId::here(TAB), comments: None, unsaved });
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn what_another_program_wrote_meanwhile_is_not_lost() {
         let (mut desk, mut window, call) = agreed(3);
-        desk.there.0.borrow_mut().files.insert(FILE.into(), b"theirs".into());
+        desk.there.0.borrow().files.put(FILE, b"theirs");
         answers(&mut desk, &window, call);
         desk.works("Save");
         assert_eq!((desk.answer(&mut window), tabs(&window)), (finished(Refused(ErrorCode::Conflict)), 1));
@@ -455,7 +455,7 @@ mod tests {
                 assert_eq!((said, is_open(&desk).0), (vec![Pending, finished(Done)], false));
                 assert_eq!(desk.heard(&mut browser), [finished(Refused(ErrorCode::NotFound))], "right away, for the tab is gone");
                 (0..places).for_each(|n| desk.works(&format!("Looks(\"{n}\")")));
-                assert!(desk.there.0.borrow().jobs.is_empty() && desk.there.0.borrow().files.is_empty(), "nobody wants it any more");
+                assert!(desk.there.0.borrow().jobs.is_empty() && desk.there.0.borrow().files.get(FILE).is_none(), "nobody wants it any more");
             }
         }
     }

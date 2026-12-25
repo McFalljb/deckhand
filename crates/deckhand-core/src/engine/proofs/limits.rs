@@ -134,6 +134,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
     match of {
         W::LINKS_MAX => one_client_too_many_is_told_so,
         W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,
+        W::APP_EARLY_BYTES_MAX => links::an_app_that_says_too_much_before_it_is_let_in_is_refused,
         W::OUTBOX_VIEW_BYTES_MAX => outbox::tests::the_whole_view_comes_where_the_first_change_was,
         W::OUTBOX_BYTES_MAX => outbox::tests::one_large_message_always_fits,
         W::PENDING_PER_CLIENT_MAX | W::ASKS_PER_CALLER_MAX => a_client_and_a_caller_have_so_many_things_open_at_once,

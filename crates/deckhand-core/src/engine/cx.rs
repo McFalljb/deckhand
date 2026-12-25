@@ -256,6 +256,9 @@ impl Cx<'_> {
     }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
+        let who = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref());
+        assert!(!message.is_for_window() || matches!(who, None | Some(Caller::UserHere {})), "{who:?} is sent something of the apps in this machine's window");
+        assert!(!matches!(who, Some(Caller::App { .. })), "an app is sent lines of its own protocol, and nothing else");
         self.turn.messages.push((link, message));
     }
     /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
@@ -324,6 +327,7 @@ impl Cx<'_> {
     pub fn end_link(&mut self, link: LinkId, why: Refusal) {
         let Some(it) = self.model.engine.links.change(&link).filter(|link| !link.has_ended()) else { return };
         it.until = None;
+        it.waits_no_more();
         if it.caller.is_some() {
             (it.caller, it.events) = (None, None);
             self.tell(links::News::Went(link));

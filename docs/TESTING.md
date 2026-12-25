@@ -124,7 +124,7 @@ All of these run in `./build.sh test`.
 | `tests/scenes.py --check-map` | `tests/scenes.txt`'s map: every source file is in a scene's areas, `@all`, `@core` or `@unit` (unit tests only), every area glob matches a file, and every `tests/scripts/*.sh` is a scene's (or a listed helper); `./build.sh test`'s guards, so CI's `unit checks` too: a new file goes in the map in its own change | <1 s |
 | `scripts/check-scoped-kills.py` and its test | a test or scene stops only the processes it started: every `pkill` names its own runtime or work dir, a test-only program or a parent pid it holds, and no `killall` (a bare pattern would also stop the Deckhand you are using, its core and machine connections) | <1 s |
 | `tools/deckhand-cli` tests | the `deckhand` CLI: arguments, hooks, the MCP server | <1 s |
-| the fake app (`tests/fake-app`) | builds the app-tab stand-in the scenes need | ~5 s |
+| the fake app (`crates/deckhand-fake-app`) | `tests/window.py` builds the stand-in for an engine that the app-tab tests start, and their output says which one it was. (The scenes still start `tests/fake-app`: `./build.sh fake-app`) | ~5 s |
 
 Web access has two more layers outside `./build.sh test`. The core's side (`src/core/web*_test.odin`:
 pairing, the HTTP parser, the browser's views) runs in `tests/unit.py`
@@ -216,7 +216,7 @@ scrolling, keyboard focus, readable contrast and reachable actions are behavior.
 | the panels' runtime | `python3 tests/window.py deckhand-shell` | files read, watched and rejected, layouts, keys, each provider's limits, what a mod's script may call, the generated types |
 | the design system | `python3 tests/window.py deckhand-kit` | themes and their contrast, controls, dialogs and what Escape does, the palette, the actions |
 | the window | `python3 tests/window.py deckhand` | the menus, the protected layer, what an action sends, reconnecting, the scene driver |
-| one native view | `python3 tests/window.py deckhand-terminal` (or `-editor`, `-browser`, `-surfaces`, `-app-tab`; the last needs `./build.sh fake-app` once) | that view |
+| one native view | `python3 tests/window.py deckhand-terminal` (or `-editor`, `-browser`, `-surfaces`, `-app-tab`) | that view |
 | the shipped panels | `cd window/defaults && bun test && bun run typecheck`, and `node scripts/check-ui-kit.mjs` | their models and types; built from the design system |
 | their look | `build/deckhand shot --panel NAME --mode dark out.png` (and `light`) | for a person to look at |
 | the core's side | `python3 tests/unit.py --package src/core --file ui_view_test,view_stream_test,viewport_web_test` | the views and their redaction, the stream's deltas, what a browser may read and do |

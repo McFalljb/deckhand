@@ -682,10 +682,12 @@ fn each_command_is_in_the_area_that_the_plan_has_it_in() {
 }
 
 #[test]
-#[ignore = "all of them: 60,000 cases, a minute"]
+#[ignore = "36,000 cases more: a minute"]
 fn what_the_plan_says_whatever_is_true() {
-    let axes = Axes::new(usize::MAX);
-    each("the plan, every pair from everybody with all facts", axes.pairs(true).into_iter(), true);
+    // (but for what an ordinary run looks at)
+    let looked_at: BTreeSet<_> = Axes::new(1).pairs(false).iter().map(|case| format!("{case:?}")).collect();
+    let cases = Axes::new(usize::MAX).pairs(true).into_iter().filter(|case| !looked_at.contains(&format!("{case:?}")));
+    each("the plan, every pair from everybody with all facts", cases, true);
 }
 #[test]
 #[ignore = "half a minute"]

@@ -173,38 +173,41 @@ fn each(what: &str, how: How, settings: &[Settings], mut cases: Vec<[usize; 4]>)
     counts
 }
 /// In these any two of a command with what it is about, a caller, how far away it is, and a preset come together.
-#[test]
-fn what_v1_let_each_caller_do_is_what_happens() {
-    let settings = presets();
+fn ordinary() -> Vec<[usize; 4]> {
     let what = what();
-    let mut cases = every_pair([what.len(), ENDS.len(), Reach::ALL.len(), settings.len()]);
+    let mut cases = every_pair([what.len(), ENDS.len(), Reach::ALL.len(), presets().len()]);
     // (a script is refused by a setting for one command only, on Strict. No pair says so)
     let writes = what.iter().position(|(it, _)| *it == CommandName::SkillWrite).expect("it is there");
     cases.push([writes, ENDS.iter().position(|(it, _)| *it == Who1::Script).expect("it is there"), 0, 0]);
-    let counts = each("since v1", How::ByItself, &settings, cases);
+    cases
+}
+#[test]
+fn what_v1_let_each_caller_do_is_what_happens() {
+    let counts = each("since v1", How::ByItself, &presets(), ordinary());
     for (who, ends) in ENDS {
         assert_eq!(counts.of(&who).keys().copied().collect::<Vec<_>>().join(" "), ends, "{who:?}");
     }
 }
 #[test]
-#[ignore = "all of them: half a minute"]
+#[ignore = "the rest of them: half a minute"]
 fn all_of_it_on_strict() {
     all_of_it(0);
 }
 #[test]
-#[ignore = "all of them: half a minute"]
+#[ignore = "the rest of them: half a minute"]
 fn all_of_it_on_balanced() {
     all_of_it(1);
 }
 #[test]
-#[ignore = "all of them: half a minute"]
+#[ignore = "the rest of them: half a minute"]
 fn all_of_it_on_free() {
     all_of_it(2);
 }
+/// All that an ordinary run leaves out.
 fn all_of_it(level: usize) {
-    let sizes = [what().len(), ENDS.len(), Reach::ALL.len()];
+    let (sizes, looked_at) = ([what().len(), ENDS.len(), Reach::ALL.len()], BTreeSet::from_iter(ordinary()));
     let cases = (0..sizes.iter().product()).map(|n| place(n, sizes)).map(|[what, who, at]| [what, who, at, level]);
-    each("since v1, all", How::ByItself, &presets(), cases.collect());
+    each("since v1, the rest", How::ByItself, &presets(), cases.filter(|case| !looked_at.contains(case)).collect());
 }
 /// Every command with each of the settings that v1 could have: 144 that make a difference somewhere.
 #[test]

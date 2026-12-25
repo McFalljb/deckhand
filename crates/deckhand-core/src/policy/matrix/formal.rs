@@ -144,12 +144,13 @@ fn have(commands: &BTreeMap<CommandName, Command>, limit: &Value, starts: Vec<St
     }
     found
 }
-/// `reaches`: of the values for how far they get, which are three quarters of all, one in so many, and those that `scope.mjs` reads.
-fn each_limit(reaches: usize) -> usize {
+/// `ordinary`: what an ordinary run looks at, or all the rest. Of the values for how far they get, which are three quarters of all,
+/// that is one in seven (a step that shares nothing with their number on any side of a case), and those that `scope.mjs` reads.
+fn each_limit(ordinary: bool) -> usize {
     let (caps, commands) = (file(CAPS), commands::one_of_each());
     let mut looked = 0;
     for (name, limit) in caps["limits"].as_object().expect("by their names") {
-        let is_looked_at = |(n, case): &(usize, &Value)| name != "reach" || n % reaches == 0 || case["there"] == "paired_machines" && case["asked"].is_null();
+        let is_looked_at = |(n, case): &(usize, &Value)| (name != "reach" || n % 7 == 0 || case["there"] == "paired_machines" && case["asked"].is_null()) == ordinary;
         let cases: Vec<_> = all(&caps[name]).iter().enumerate().filter(is_looked_at).map(|(_, case)| case).collect();
         let open = |role| Somebody { role, to: Bounds::none(), opens_tabs: true };
         let start = |case: &Value| match &**name {
@@ -176,13 +177,12 @@ fn each_limit(reaches: usize) -> usize {
 }
 #[test]
 fn what_the_proofs_read_of_each_limit_is_what_a_child_has() {
-    // (a step that shares nothing with the number of values on any side of a case)
-    assert_eq!(each_limit(7), 246 + 108 + 21);
+    assert_eq!(each_limit(true), 246 + 108 + 21);
 }
 #[test]
-#[ignore = "every value for how far they get, too: a minute"]
+#[ignore = "the other values for how far they get: a minute"]
 fn all_that_the_proofs_read_of_each_limit_is_what_a_child_has() {
-    assert_eq!(each_limit(1), 996);
+    assert_eq!(each_limit(false), 996 - 375);
 }
 
 /// Two areas and two kinds of change stand for all of them.
@@ -237,10 +237,10 @@ fn what_the_proofs_read_of_mixed_limits_is_what_a_child_has() {
 // ---- the table of authority
 const AUTHORITY: &str = include_str!("../../../../../schema/smt/authority.json");
 
-/// One in so many of the examples. How many ended each way.
-fn of_the_table(one_in: usize) -> BTreeMap<&'static str, usize> {
+/// `ordinary`: every fourth example, or the others. How many ended each way.
+fn of_the_table(ordinary: bool) -> BTreeMap<&'static str, usize> {
     let (authority, commands) = (file(AUTHORITY), commands::one_of_each());
-    let examples: Vec<_> = all(&authority["examples"]).iter().step_by(one_in).collect();
+    let examples: Vec<_> = all(&authority["examples"]).iter().enumerate().filter(|(n, _)| (n % 4 == 0) == ordinary).map(|(_, it)| it).collect();
     let (mut looked, mut left_out) = (BTreeMap::new(), 0);
     for some in examples.chunks(IN_ONE_CORE) {
         // In these files one word counts for every area, and one for every kind of change.
@@ -280,13 +280,13 @@ fn of_the_table(one_in: usize) -> BTreeMap<&'static str, usize> {
 }
 #[test]
 fn what_the_proofs_read_of_the_table_is_what_happens() {
-    let looked = of_the_table(4);
+    let looked = of_the_table(true);
     assert!(looked.len() == 3 && looked.values().all(|times| *times > 15), "{looked:?}");
 }
 #[test]
-#[ignore = "all 836 of them: half a minute"]
+#[ignore = "the other 627: half a minute"]
 fn all_that_the_proofs_read_of_the_table_is_what_happens() {
-    assert!(of_the_table(1).values().sum::<usize>() > 820);
+    assert!(of_the_table(false).values().sum::<usize>() > 617);
 }
 #[test]
 fn what_the_proofs_read_of_the_user_is_what_happens() {

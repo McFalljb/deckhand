@@ -1,6 +1,7 @@
 //! Who may do what (docs/plans/rust-core-rewrite.md §3.13), over every command and every small case.
 
 use std::{
+    cell::LazyCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
 };
@@ -396,6 +397,8 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
     let most: Vec<_> = agents.iter().map(|(_, make)| Level::ALL.iter().map(|level| make(&Policies::new(all_allowed(*level)))).collect::<Vec<_>>()).collect();
     let (mut lifted, mut sizes, mut given_less) = (0, BTreeMap::new(), BTreeSet::new());
     let (mut in_a_project, mut in_both, mut placed_again, mut stranded) = (0, 0, 0, 0);
+    // (what became of an agent when these were set, by its place and that of the settings it had. Many refusals take the same)
+    let mut tried: BTreeMap<(usize, usize), Vec<(Vec<SettingRef>, Stands)>> = BTreeMap::new();
     let mut turn = 0;
     for command in kinds() {
         // The facts that no setting lifts have tests of their own.
@@ -406,26 +409,31 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
         };
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
             for (n, (who, make)) in agents.iter().enumerate() {
-                for (policies, stands) in all.iter().zip(&made[n]) {
-                    // (every thirty-first: which ones changes from one command and agent to the next)
-                    turn += 1;
-                    if turn % 31 > 0 {
-                        continue;
-                    }
+                let helps = LazyCell::new(|| most[n].iter().find(|most| !matches!(decide(asker(most), command, &target), Verdict::Refuse(_))));
+                // (every thirty-first: which ones changes from one command and agent to the next)
+                let before = turn;
+                turn += all.len();
+                for at in (30 - before % 31..all.len()).step_by(31) {
+                    let (turn, stands) = (before + at + 1, &made[n][at]);
                     let Verdict::Refuse(refusal) = decide(asker(stands), command, &target) else { continue };
                     if refusal.code() == ErrorCode::GivenLess {
                         given_less.insert(who);
-                        let helps = most[n].iter().find(|most| !matches!(decide(asker(most), command, &target), Verdict::Refuse(_)));
-                        assert_eq!(helps, None, "{command} {target:?} {who}: a setting would have helped");
+                        assert_eq!(*helps, None, "{command} {target:?} {who}: a setting would have helped");
                         continue;
                     }
                     let Some(lift) = refusal.lift() else { continue };
                     let settings: Vec<&SettingRef> = std::iter::once(&lift.setting).chain(&lift.also).collect();
-                    let with = |left_out: Option<usize>| {
-                        let mut policies = policies.clone();
-                        let rest = settings.iter().enumerate().filter(|(i, _)| Some(*i) != left_out);
-                        rest.for_each(|(_, setting)| set(&mut policies, setting));
-                        !matches!(decide(asker(&make(&policies)), command, &target), Verdict::Refuse(_))
+                    let tried = tried.entry((n, at)).or_default();
+                    let mut with = |left_out: Option<usize>| {
+                        let rest = || settings.iter().enumerate().filter(|(i, _)| Some(*i) != left_out).map(|(_, setting)| *setting);
+                        let known = tried.iter().position(|(were_set, _)| were_set.iter().eq(rest()));
+                        let known = known.unwrap_or_else(|| {
+                            let mut policies = all[at].clone();
+                            rest().for_each(|setting| set(&mut policies, setting));
+                            tried.push((rest().cloned().collect(), make(&policies)));
+                            tried.len() - 1
+                        });
+                        !matches!(decide(asker(&tried[known].1), command, &target), Verdict::Refuse(_))
                     };
                     assert!(with(None), "{command} {target:?} {who}: {refusal:?} was lifted, and it is still refused");
                     lifted += 1;

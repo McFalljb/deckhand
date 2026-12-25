@@ -116,7 +116,7 @@ export async function authority(table = load('authority')) {
       fact('other_account'),
       And(fact('muted'), act('message_agent')),
       when('taken_over', And(fact('taken_over'), act('close_tab'))),
-      when('jobs', And(job, Or(row.about === 'job' || row.about === 'job_text' ? yes : no, act('delete'), always))),
+      when('jobs', And(job, Or(row.about === 'job' || row.about === 'job_text' ? yes : no, act('delete'), row.as_in_do ? yes : no, always))),
       when('confined', Not(fits)),
       And(fact('beside'), Not(r.opens_tabs)),
       when('atlas', And(fact('atlas'), act('message_agent'), strict)),

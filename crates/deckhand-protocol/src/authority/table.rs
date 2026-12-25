@@ -13,6 +13,7 @@
 //! | `workspace` | Agents that may work in the user's whole workspace. Scripts |
 //! | `deckhand` | Agents that look after Deckhand itself, on their own machine |
 //! | `plugins` | Plugins, about themselves |
+//! | `shows` | Agents, scripts and plugins, each something of its own beside the user's things |
 
 use super::{About, Agents, Asks, Effect, InBrowser, Plugins, Row, Users};
 use crate::{
@@ -34,7 +35,7 @@ const THROUGH_A_MACHINE: Users = Users { here: false, browser: InBrowser::Never,
 const NOBODY: Users = Users { here: false, browser: InBrowser::Never, elsewhere: false };
 
 const fn row(users: Users, about: About, agents: Agents) -> Row {
-    Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, scripts: false, plugins: Plugins::Never }
+    Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, scripts: false, as_in_do: false, plugins: Plugins::Never }
 }
 const fn trust_root(users: Users) -> Row {
     Row { trust_root: true, ..row(users, About::Deckhand, Agents::Never) }
@@ -47,6 +48,10 @@ const fn itself(users: Users) -> Row {
 }
 const fn plugins(capability: PluginCapability) -> Row {
     Row { plugins: Plugins::With(capability), ..row(NOBODY, About::Itself, Agents::Never) }
+}
+/// What it shows in the window is its own, and nobody changes another's. `about`: where it shows it.
+const fn shows(about: About) -> Row {
+    at(Control::OwnWork, NOBODY, Capability::Workspace, about).as_in_do(PluginCapability::Display)
 }
 const fn at(control: Control, users: Users, capability: Capability, about: About) -> Row {
     row(users, about, Agents::May { capability, control, started: control })
@@ -70,6 +75,10 @@ impl Row {
     }
     const fn plugin(self, capability: PluginCapability) -> Self {
         Self { plugins: Plugins::With(capability), ..self }
+    }
+    /// Agents, scripts and plugins with this capability: whoever could in v1, with `deckhand do` or as a mod.
+    const fn as_in_do(self, capability: PluginCapability) -> Self {
+        Self { scripts: true, as_in_do: true, ..self }.plugin(capability)
     }
     const fn no_scripts(self) -> Self {
         Self { scripts: false, ..self }
@@ -160,7 +169,8 @@ pub const fn of(command: CommandName) -> Row {
 
         NoticeList => workspace(Workspace, Itself).plugin(ReadState),
         NoticeMarkRead | NoticeClear => deckhand(OWNER, Workspace, Deckhand),
-        NoticePost => plugins(Display),
+        // (a click on it leads to the session that it names)
+        NoticePost => shows(Thing),
         // (whoever answers a question must be allowed what it asks for: `may_answer`)
         ConfirmAccept | AskAnswer => user(ALL),
         // (each about what it asked for itself)
@@ -213,7 +223,8 @@ pub const fn of(command: CommandName) -> Row {
         AgentExtension => trust_root(HERE),
         AgentCapabilities => own(Agents, Itself).plugin(ReadState),
         AgentRuleList => own(Agents, Itself),
-        AgentRuleSet | AgentRuleRemove => user(HERE).plugin(HarnessRules),
+        // (below Free one waits for the user, whoever else proposed it. Each removes only its own, and it outlasts its agent)
+        AgentRuleSet | AgentRuleRemove => at(Control::OwnWork, HERE, Agents, Itself).lasting().as_in_do(HarnessRules),
         AgentRuleApprove | AgentRuleReject => trust_root(HERE),
 
         AgentReport | PanelSet | PanelRemove | CommentTake => itself(NOBODY),
@@ -348,11 +359,15 @@ pub const fn of(command: CommandName) -> Row {
         PluginPauseAll | PluginOpen => user(ALL).about(Extent),
         PluginAction => workspace(Workspace, Itself).plugin(Display),
         PluginPromptReply => user(HERE),
-        PluginRegisterAction | PluginPrompt | PluginBarSet | PluginBarRemove | PluginStyleSet | PluginStyleClear => plugins(Display),
+        PluginBarSet | PluginStyleSet => shows(Thing),
+        // (its own, also where it doesn't reach any more)
+        PluginBarRemove | PluginStyleClear => shows(Itself),
+        // (an action takes a worker that goes on, and the user answers only whom they know)
+        PluginRegisterAction | PluginPrompt => plugins(Display),
         // (its own store, and no capability: a plugin without a panel keeps its data, too)
         PluginStore => Row { plugins: Plugins::Itself, ..user(NOBODY) },
         // (a panel's code runs in the window, and reports as it)
-        PluginReportError => Row { plugins: Plugins::Itself, ..user(HERE) },
+        PluginReport => Row { plugins: Plugins::Itself, ..user(HERE) },
         PluginExec | PluginExecStatus | PluginExecCancel => plugins(Exec),
     }
 }

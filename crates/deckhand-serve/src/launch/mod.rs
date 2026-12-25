@@ -17,7 +17,7 @@ pub mod systemd;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -77,19 +77,46 @@ struct Launch<'a> {
     place: PathBuf,
     proof: NotForked,
     until: Instant,
+    /// How many files whoever is started may have open: what this process could before it had that raised for itself.
+    files: Option<u64>,
     say: &'a mut dyn FnMut(String),
+}
+
+/// The session holder, and a link to it on which nothing was said yet.
+#[derive(Debug)]
+pub struct Reached {
+    pub link: OwnedFd,
+    pub pid: Pid,
+    pub born: u64,
+}
+/// For a core: the holder of this folder, if there is one. An error: one is there, or may be, and can't be used now.
+pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Reached>, String> {
+    let mut strangers = vec![];
+    let found = answers::listens(&proof()?, run, &mut strangers);
+    strangers.into_iter().for_each(say);
+    Ok(found?.map(|Found { pid, born, socket, .. }| Reached { link: socket, pid, born }))
+}
+/// For a core that found none: starts one as a launch does, and waits until it answers. Whoever launches this core just now waits
+/// for it, so their lock isn't asked for: of two holders one ends by itself. Its number if it is this process's child, which has
+/// to reap it then. `files`: how many it may have open at first, if this process may have more than it was given.
+pub fn start_holder(system: &System, run: &Path, data: &Path, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<Option<Pid>, String> {
+    let place = places::prepare_run(run)?;
+    Launch { system, run, data, place, proof: proof()?, until, files, say }.start(Part::Holder)
+}
+fn proof() -> Result<NotForked, String> {
+    NotForked::proof().ok_or_else(|| "this process is a copy of another one, and can't tell who is Deckhand's".into())
 }
 
 /// Has a holder and a core run for these folders until then. `say` hears what was done, line by line. An error: what is wrong
 /// and what to do.
 pub fn launch(system: &System, run: &Path, data: &Path, until: Instant, say: &mut dyn FnMut(String)) -> Result<(), String> {
     let place = places::prepare_run(run)?;
-    let proof = NotForked::proof().ok_or("this process is a copy of another one, and can't tell who is Deckhand's")?;
+    let proof = proof()?;
     // (whoever gets by this starts something that then finds the other one)
     let path = place.join("launch.lock");
     let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
     let _one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
-    Launch { system, run, data, place, proof, until, say }.everything()
+    Launch { system, run, data, place, proof, until, files: None, say }.everything()
 }
 
 impl Launch<'_> {
@@ -132,8 +159,9 @@ impl Launch<'_> {
         Ok(None)
     }
 
-    /// Starts one and waits until one answers, which can be another one that was there already.
-    fn start(&mut self, part: Part) -> Result<(), String> {
+    /// Starts one and waits until one answers, which can be another one that was there already. What is still to be reaped: the
+    /// one that was started, if it is our child.
+    fn start(&mut self, part: Part) -> Result<Option<Pid>, String> {
         let (name, mut log) = (part.name(), self.place.join(part.pick("holder.log", "core.log")));
         if let Err(e) = own_file(&log) {
             (self.say)(format!("{} can't be written, so what {name} says is lost: {e}", log.display()));
@@ -142,7 +170,7 @@ impl Launch<'_> {
         let begins = log.metadata().map_or(0, |about| about.len());
         let locked = part.pick(self.place.clone(), places::data_v2(self.data));
         let mut started = self.begin(part, &log)?;
-        let mut there_is_one = false;
+        let (mut there_is_one, mut is_reaped) = (false, false);
         let mut ask_at = Instant::now() + Duration::from_millis(300);
         loop {
             let found = self.look(part, &mut vec![])?;
@@ -151,7 +179,9 @@ impl Launch<'_> {
             // (a child is asked about for nothing, and the system's programs take their time)
             if matches!(started, Started::Child(_)) || found.is_some() || is_over || now >= ask_at {
                 ask_at = now + Duration::from_millis(500);
-                match (self.now(&started), &found) {
+                let stands = self.now(&started);
+                is_reaped |= matches!(stands, Now::Ended { .. });
+                match (stands, &found) {
                     (Now::Runs(pid), Some(found)) => there_is_one = found.pid.as_raw_nonzero().get() != pid,
                     (Now::Ended { .. }, Some(_)) => there_is_one = true,
                     (Now::Ended { code, .. }, None) if code == Some(lock::THERE_IS_ONE.into()) => there_is_one = true,
@@ -163,13 +193,13 @@ impl Launch<'_> {
                 let version = versions::that_runs(&Cores::of(self.data), pid).map(|version| format!(" of version {version}")).unwrap_or_default();
                 let by = if matches!(started, Started::Child(_)) { String::new() } else { format!(", {}", self.by(&started)) };
                 (self.say)(if there_is_one { format!("{name} runs already (process {pid})") } else { format!("started {name}{version} (process {pid}{by})") });
-                return Ok(());
+                return Ok(if let Started::Child(child) = started { (!is_reaped).then_some(child) } else { None });
             }
             if there_is_one {
                 // the other one may have ended since
                 there_is_one = lock::take(&locked, now)?.is_none();
                 if !there_is_one && !is_over {
-                    started = self.begin(part, &log)?;
+                    (started, is_reaped) = (self.begin(part, &log)?, false);
                 }
             }
             if is_over && there_is_one {
@@ -262,6 +292,11 @@ impl Launch<'_> {
         let output = log.as_ref().unwrap_or(&nothing);
         let environment = self.system.environment();
         let environment: Vec<_> = environment.iter().map(|(name, value)| (*name, value.as_os_str())).collect();
+        // (nothing else can give a program another limit before it begins. The shell becomes the program)
+        let files = self.files.map(|files| files.to_string());
+        let lowered: Vec<&OsStr> =
+            files.iter().flat_map(|files| ["-c", "ulimit -S -n \"$0\"; exec \"$@\"", files]).map(OsStr::new).chain([program.as_os_str()]).chain(arguments.iter().copied()).collect();
+        let (program, arguments) = if files.is_some() { (Path::new("/bin/sh"), &lowered[..]) } else { (program, arguments) };
         Start { program, arguments, environment: &environment, input: nothing.as_fd(), output: output.as_fd() }.alone()
     }
 

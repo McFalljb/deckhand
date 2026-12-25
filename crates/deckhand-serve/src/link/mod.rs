@@ -50,7 +50,7 @@ use deckhand_protocol::{
     version::PROTOCOL,
 };
 
-pub use run::{Around, End, Parts, live, serve};
+pub use run::{Around, End, Instead, Parts, live, part, serve};
 pub use stream::ByteStream;
 use who::Opener;
 use wire::{Reading, Writing};
@@ -341,13 +341,15 @@ impl Links {
     }
 
     /// Sends what waits, and sleeps until something happens, but no longer than this. What the core is told of it, [`Self::next`]
-    /// says, until it says `None`: that is one round.
-    pub fn wait(&self, most: Option<Duration>) -> io::Result<()> {
+    /// says, until it says `None`: that is one round. `beside`: what else is waited for, and what comes back is what that is ready
+    /// for.
+    pub fn wait(&self, most: Option<Duration>, beside: Option<Want<'_, ()>>) -> io::Result<Option<poll::Ready<()>>> {
         let mut all = self.0.borrow_mut();
         all.go_on();
-        let ready = all.sleep(most)?;
+        let ready = all.sleep(most, beside)?;
         all.take_in(&ready);
-        Ok(())
+        let ready = ready.iter().find(|it| matches!(it.name, Ready::Beside));
+        Ok(ready.map(|it| poll::Ready { name: (), read: it.read, write: it.write }))
     }
     /// Everything that was read belongs to this round, and nothing is read before the next. For a deadline: no answer comes too
     /// late that was here before it, and whoever says more and more doesn't put it off.
@@ -358,26 +360,20 @@ impl Links {
     pub fn next(&self) -> Option<Event> {
         self.0.borrow_mut().next()
     }
-    /// The core has ended. What was on its way is still sent, and then everybody is let go, whoever reads nothing soon after.
-    fn part(&self) -> io::Result<()> {
-        {
-            let all = &mut *self.0.borrow_mut();
-            all.is_over = true;
-            for (id, link) in all.links.iter_mut().filter(|(_, link)| link.until.is_none()) {
-                link.ends(*id, &mut all.inbox);
-            }
+    /// The core has ended, and hears nobody any more. What was on its way is still sent.
+    fn part(&self) {
+        let all = &mut *self.0.borrow_mut();
+        all.is_over = true;
+        for (id, link) in all.links.iter_mut().filter(|(_, link)| link.until.is_none()) {
+            link.ends(*id, &mut all.inbox);
         }
-        loop {
-            let mut all = self.0.borrow_mut();
-            all.go_on();
-            all.links.retain(|_, link| !link.has_said_all && !link.is_deaf);
-            if all.links.is_empty() {
-                return Ok(());
-            }
-            drop(all);
-            self.wait(None)?;
-            while self.next().is_some() {}
-        }
+    }
+    /// After [`Self::part`], after each round: whether everybody was let go. Whoever reads nothing is, soon.
+    fn have_parted(&self) -> bool {
+        let mut all = self.0.borrow_mut();
+        all.go_on();
+        all.links.retain(|_, link| !link.has_said_all && !link.is_deaf);
+        all.links.is_empty()
     }
     /// For the core's log.
     pub fn notes(&self) -> Vec<String> {
@@ -398,6 +394,7 @@ impl Links {
 
 #[derive(Clone, Copy)]
 enum Ready {
+    Beside,
     Wakes,
     Listener,
     Reads(LinkId),
@@ -418,7 +415,7 @@ impl All {
     fn has_place(&self) -> bool {
         self.links.len() + self.looked_at < HELD_MOST && self.looked_at < AT_THE_DOOR
     }
-    fn sleep(&mut self, most: Option<Duration>) -> io::Result<Vec<Ready>> {
+    fn sleep(&mut self, most: Option<Duration>, beside: Option<Want<'_, ()>>) -> io::Result<Vec<poll::Ready<Ready>>> {
         let now = Instant::now();
         let before = self.links.len();
         self.links.retain(|_, link| !link.is_gone(now));
@@ -429,6 +426,7 @@ impl All {
         let most = if is_busy { Some(Duration::ZERO) } else { ends.chain(most).min() };
 
         let mut wants = vec![Want { name: Ready::Wakes, fd: self.wakes.as_fd(), read: true, write: false }];
+        wants.extend(beside.map(|Want { name: (), fd, read, write }| Want { name: Ready::Beside, fd, read, write }));
         let lets_in = self.has_place() && self.let_in_again.is_none();
         wants.extend(self.listening.iter().filter(|_| lets_in).map(|it| Want { name: Ready::Listener, fd: it.as_fd(), read: true, write: false }));
         for (id, link) in &self.links {
@@ -436,12 +434,13 @@ impl All {
             let writes = link.stream.writes().filter(|_| link.is_stuck && !link.is_deaf);
             wants.extend(writes.map(|fd| Want { name: Ready::Writes(*id), fd, read: false, write: true }));
         }
-        Ok(poll::wait(&wants, most)?.into_iter().map(|it| it.name).collect())
+        poll::wait(&wants, most)
     }
 
-    fn take_in(&mut self, ready: &[Ready]) {
-        for name in ready {
-            match name {
+    fn take_in(&mut self, ready: &[poll::Ready<Ready>]) {
+        for it in ready {
+            match &it.name {
+                Ready::Beside => {}
                 Ready::Wakes => self.wakes.clear(),
                 Ready::Listener => self.let_in(),
                 Ready::Reads(id) => self.links.get_mut(id).expect("it was just asked for").read(*id, &mut self.space, &mut self.inbox),

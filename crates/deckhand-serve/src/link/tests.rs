@@ -175,7 +175,7 @@ impl Desk {
         self.waits(Duration::ZERO);
     }
     fn waits(&mut self, most: Duration) {
-        self.links.wait(Some(most)).unwrap();
+        self.links.wait(Some(most), None).unwrap();
         self.round = 0;
         while let Some(event) = self.links.next() {
             self.round += 1;
@@ -533,7 +533,7 @@ fn all_that_was_read_is_heard_before_a_deadline() {
             }
             client.to_write = all;
             assert!(client.write(usize::MAX) > 0 && client.to_write.is_empty(), "the system takes all of it at once");
-            desk.links.wait(Some(Duration::ZERO)).unwrap();
+            desk.links.wait(Some(Duration::ZERO), None).unwrap();
             desk.links.hear_all();
             let mut said = vec![];
             while let Some(event) = desk.links.next() {
@@ -662,7 +662,7 @@ fn at_the_end_everybody_has_what_was_on_its_way() {
             }
             (reads.heard, begin.elapsed(), reads.bytes.len())
         });
-        desk.links.part().unwrap();
+        part(&desk.links, None, Instant::now() + LAST_WORDS).unwrap();
         let took = begin.elapsed();
         let (heard, read_in, cut_off) = reader.join().unwrap();
         assert!(heard == [Heard::Message(large)], "{over:?}, frames {has_frames}: {} came, and {cut_off} bytes of the next, in {read_in:?}", heard.len());

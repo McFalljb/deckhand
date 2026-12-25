@@ -51,7 +51,14 @@ impl HolderLink for Told {
 
 fn world(data: &std::path::Path, marks: &Told) -> World<Nobody, Told> {
     let (waker, _) = wake::pair().unwrap();
-    World { store: Store::of(data), workers: Workers::new(Places { data: data.into(), ..Places::default() }, waker), logs: Logs::new(data, &data.join("run")), bus: Nobody, holder: marks.clone() }
+    World {
+        store: Store::of(data),
+        found: None,
+        workers: Workers::new(Places { data: data.into(), ..Places::default() }, waker),
+        logs: Logs::new(data, &data.join("run")),
+        bus: Nobody,
+        holder: marks.clone(),
+    }
 }
 
 #[test]

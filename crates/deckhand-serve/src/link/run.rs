@@ -5,8 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_core::engine::{Broken, Core, Event, Io, Setup, tokens};
-use deckhand_holder_wire::Moment;
+use deckhand_core::engine::{Broken, Core, Event, Io, Setup, ends::Ending, tokens};
+use deckhand_holder_wire::{Moment, limits::WELCOME_WAIT};
 use deckhand_os::{
     lock,
     places::{self, Cores},
@@ -15,6 +15,7 @@ use deckhand_os::{
 use deckhand_protocol::text::{Secret, Sha256};
 
 use super::{LAST_WORDS, Links, token::Ours};
+use crate::{holder, io::logs};
 
 /// So many ends of jobs are told in one round.
 const JOBS_A_ROUND: usize = 32;
@@ -25,17 +26,40 @@ pub struct Around {
     pub now: fn() -> Moment,
     /// The next end of a job. Whoever has one wakes the loop ([`Links::waker`]).
     pub ended: Box<dyn FnMut() -> Option<Event>>,
-    /// Whether this core has to end. The same goes for whoever wants that.
-    pub is_over: Box<dyn Fn() -> bool>,
+    /// Whether this core was told to end from outside. Whoever does that wakes the loop, too.
+    pub is_told_to_end: Box<dyn Fn() -> bool>,
+    /// `None`: this core never has a session holder, and can start nothing.
+    pub holder: Option<holder::Link>,
 }
 
-/// One round after the other, until it is over. An error: this core can't go on, and the next one goes on from its last commit.
-pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<(), String> {
+/// Sends what waits, sleeps until something happens, and takes it in.
+fn wait(links: &Links, holder: Option<&holder::Link>, most: Option<Duration>) -> Result<(), String> {
+    match holder {
+        Some(holder) => holder.wait(most, |most, want| links.wait(most, want)),
+        None => links.wait(most, None).map(drop),
+    }
+    .map_err(|e| format!("nothing can be waited for: {e}"))
+}
+
+/// One round after the other, until something ends it: what that is. An error: this core can't go on, and the next one goes on
+/// from its last commit.
+///
+/// In each round everybody has a share: each client a message, the workers' jobs their ends, the session holder what a socket
+/// holds.
+pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Ending, String> {
     let turn = |core: &mut Core, event| core.turn(event).map_err(|Broken| "a part of Deckhand broke off, and the next core goes on from what is stored".to_string());
+    let holder = around.holder.as_ref();
     let mut has_more = false;
-    while !(around.is_over)() {
+    loop {
+        if holder.is_some_and(holder::Link::is_reserved) {
+            return Ok(Ending::Successor);
+        }
+        // (whatever the user wanted counts more than what the system wants)
+        if let Some(how) = core.ending().or((around.is_told_to_end)().then_some(Ending::Signal)) {
+            return Ok(how);
+        }
         let due = core.next_deadline().map(|at| at.since((around.now)()));
-        links.wait(if has_more { Some(Duration::ZERO) } else { due }).map_err(|e| format!("nothing can be waited for: {e}"))?;
+        wait(links, holder, if has_more { Some(Duration::ZERO) } else { due })?;
         // (what has come by now came before it, so it is heard before it)
         let is_due = |core: &Core| core.next_deadline().is_some_and(|at| at <= (around.now)());
         let was_due = is_due(core);
@@ -44,6 +68,12 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<(), S
         }
         while let Some(event) = links.next() {
             turn(core, event)?;
+        }
+        if let Some(holder) = holder {
+            holder.hear(was_due);
+            while let Some(said) = holder.next() {
+                turn(core, Event::Holder(said))?;
+            }
         }
         let mut jobs = 0;
         while jobs < JOBS_A_ROUND
@@ -56,9 +86,27 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<(), S
         if was_due && is_due(core) {
             turn(core, Event::Deadline)?;
         }
-        links.notes().iter().for_each(|line| core.note(line));
+        links.notes().iter().chain(&holder.map_or(vec![], holder::Link::notes)).for_each(|line| core.note(line));
         if cfg!(debug_assertions) {
             links.check();
+            holder.into_iter().for_each(holder::Link::check);
+        }
+    }
+}
+
+/// For a core that hears nobody any more: what was said last goes on its way, until then, or until everybody has it.
+pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Result<(), String> {
+    links.part();
+    // (in this order: both are asked each time)
+    while !links.have_parted() | !holder.is_none_or(holder::Link::has_left) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        wait(links, holder, Some(left))?;
+        while links.next().is_some() {}
+        if let Some(holder) = holder {
+            holder.hear(true);
         }
     }
     Ok(())
@@ -79,14 +127,31 @@ pub struct Parts {
 /// How a core ended that did nothing wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
-    /// There is another one for this data folder, and nothing of it was touched. The program ends with [`lock::THERE_IS_ONE`].
+    /// There is another one for this data folder, or the session holder waits for one, and this one never did anything. The
+    /// program ends with [`lock::THERE_IS_ONE`].
     ThereIsOne,
-    /// It was told to.
+    /// It was told to, or nobody needed it.
     Over,
+}
+/// Why no core begins.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Instead {
+    Ends(End),
+    Fails(String),
+}
+impl From<String> for Instead {
+    fn from(why: String) -> Self {
+        Self::Fails(why)
+    }
 }
 
 /// A core's life. `core.sock` is there only while it answers, and with it the token that lets its window in.
-pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts, String>) -> Result<End, String> {
+///
+/// **How it ends:** nobody comes in any more · its last turn, which stores what is owed ([`Core::end`]) · everybody reads their
+/// last words, workers finish what they are in the middle of, and the session holder hears the goodbye, all in the same
+/// [`LAST_WORDS`] · its lock goes, so the next one can begin · it still waits for the holder's answer, if that takes longer.
+/// Whoever goes on an error says no goodbye: that is a crash, and the holder starts the next one.
+pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts, Instead>) -> Result<End, String> {
     process::ignore_broken_pipes();
     Cores::of(data).make()?;
     let Some(lock) = lock::be_the_one(&places::data_v2(data))? else { return Ok(End::ThereIsOne) };
@@ -95,7 +160,12 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
     let Some(starts) = lock::be_the_one(run)? else { return Err(format!("another core has been starting in {} for a while. Try again", run.display())) };
     let ours = Ours::new(&place)?;
     let links = Links::new().map_err(|e| format!("there are no descriptors left: {e}"))?;
-    let Parts { mut io, setup, mut around, last } = make(&links)?;
+    let Parts { mut io, setup, mut around, last } = match make(&links) {
+        Ok(parts) => parts,
+        Err(Instead::Ends(end)) => return Ok(end),
+        Err(Instead::Fails(why)) => return Err(why),
+    };
+    let holder = around.holder.clone();
     // (what is ours goes before the lock does, also if this ends early)
     let lives = |starts, mut ours: Ours| {
         let token = Secret::new(io.random().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
@@ -103,6 +173,9 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
         ours.publish(&token)?;
         links.listen(Some(ours.listen()?));
         drop(starts);
+        if let Some(holder) = &around.holder {
+            holder.serves();
+        }
         let lived = live(&mut core, &links, &mut around);
         links.listen(None);
         // (nobody waits for another one that is just starting there)
@@ -110,15 +183,35 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
             Ok(Some(_lock)) => drop(ours),
             _ => ours.leave(),
         }
+        if let Ok(how) = lived {
+            core.end(how);
+        }
         lived
     };
     let lived = lives(starts, ours);
     // The next core waits for this one: who still reads, and who still writes, have the same time.
     let until = Instant::now() + LAST_WORDS;
     last(Duration::ZERO);
-    let parted = links.part().map_err(|e| format!("not everybody heard the end: {e}"));
+    if let (Some(holder), Ok(how)) = (&holder, &lived) {
+        holder.leave(how.leave());
+    }
+    let waits_for = holder.as_ref().filter(|_| lived.is_ok());
+    let parted = part(&links, waits_for, until).map_err(|e| format!("not everybody heard the end: {e}"));
     if !last(until.saturating_duration_since(Instant::now())) {
         std::mem::forget(lock);
+    } else {
+        drop(lock);
     }
-    lived.and(parted).map(|()| End::Over)
+    lived?;
+    parted?;
+    let Some(holder) = holder else { return Ok(End::Over) };
+    if holder.is_reserved() {
+        return Ok(End::ThereIsOne);
+    }
+    part(&links, Some(&holder), until + WELCOME_WAIT)?;
+    holder.notes().iter().for_each(|line| logs::say(line));
+    if !holder.has_left() {
+        logs::say("the session holder didn't answer the goodbye, so it can take this end for a crash, and start a core again");
+    }
+    Ok(End::Over)
 }

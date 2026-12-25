@@ -25,7 +25,8 @@ pub(super) struct Found {
     /// Tells it from a later process with its number.
     pub born: u64,
     pub token: AuditToken,
-    socket: OwnedFd,
+    /// Nothing was said on it yet.
+    pub socket: OwnedFd,
 }
 
 enum Knock {
@@ -97,6 +98,27 @@ pub(super) fn holder(proof: &NotForked, run: &Path, until: Instant, strangers: &
                 }
             },
         }
+    }
+    Ok(None)
+}
+
+/// The same without asking it anything: whoever says `HELLO` to it hears whether it answers. `None`: nobody listens there, also
+/// not when asked again. (macOS says the same of one that has too much to do.)
+pub(super) fn listens(proof: &NotForked, run: &Path, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
+    const ASKED: u32 = if cfg!(target_os = "macos") { 5 } else { 2 };
+    for n in 1..=ASKED {
+        let sockets = places::holder_sockets(run).map_err(|e| format!("{} can't be read: {e}", run.display()))?;
+        for path in &sockets {
+            match knock(proof, path)? {
+                Knock::Nobody => {}
+                Knock::Stranger(who) => strangers.extend((!strangers.contains(&who)).then_some(who)),
+                Knock::Found(found) => return Ok(Some(found)),
+            }
+        }
+        if sockets.is_empty() || n == ASKED {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     Ok(None)
 }

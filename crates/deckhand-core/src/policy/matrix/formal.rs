@@ -115,9 +115,8 @@ struct Start {
 }
 /// So few in one core: every change there works out anew what follows for everybody.
 const IN_ONE_CORE: usize = 5;
-/// Starts them, and says how much each has: the word that the file has for it. `None`: it may not be started.
-fn have(limit: &Value, starts: Vec<Start>) -> Vec<Value> {
-    let commands = commands::one_of_each();
+/// Starts them, and says how much each has: the word that the file has for whoever hears just that. `None`: it may not be started.
+fn have(commands: &BTreeMap<CommandName, Command>, limit: &Value, starts: Vec<Start>) -> Vec<Value> {
     let mut found = vec![];
     for some in starts.chunks(IN_ONE_CORE) {
         let mut room = with((1..).zip(some).flat_map(|(n, start)| [(2 * n, start.parent.to.clone()), (2 * n + 1, start.there.clone())]));
@@ -133,22 +132,23 @@ fn have(limit: &Value, starts: Vec<Start>) -> Vec<Value> {
             }
             let role = rights_of(room.desk.model(), &agent(child)).expect("it began").role;
             let who = room.agent(child, role);
-            let is_enough = |ask: &&Value| {
+            let hears = |ask: &Value| {
                 let command = is::<CommandName>(&ask[0]);
-                let answer = answer(&mut room, who, &commands[&command], target(command, &ask[1], &ask[2]));
-                answer == "allow" || answer == "ask" && ask[3] == "ask"
+                answer(&mut room, who, &commands[&command], target(command, &ask[1], &ask[2]))
             };
-            found.push(limit["words"][all(&limit["asks"]).iter().filter(is_enough).count()].clone());
+            let hears = json!(all(&limit["asks"]).iter().map(hears).collect::<Vec<_>>());
+            found.push(all(&limit["shows"]).iter().find(|it| it[1] == hears).unwrap_or_else(|| panic!("nobody hears {hears}: {limit}"))[0].clone());
         }
     }
     found
 }
-/// `reaches`: of the values for how far they get, which are three quarters of all, one in so many.
+/// `reaches`: of the values for how far they get, which are three quarters of all, one in so many, and those that `scope.mjs` reads.
 fn each_limit(reaches: usize) -> usize {
-    let caps = file(CAPS);
+    let (caps, commands) = (file(CAPS), commands::one_of_each());
     let mut looked = 0;
     for (name, limit) in caps["limits"].as_object().expect("by their names") {
-        let cases: Vec<_> = all(&caps[name]).iter().step_by(if name == "reach" { reaches } else { 1 }).collect();
+        let is_looked_at = |(n, case): &(usize, &Value)| name != "reach" || n % reaches == 0 || case["there"] == "paired_machines" && case["asked"].is_null();
+        let cases: Vec<_> = all(&caps[name]).iter().enumerate().filter(is_looked_at).map(|(_, case)| case).collect();
         let open = |role| Somebody { role, to: Bounds::none(), opens_tabs: true };
         let start = |case: &Value| match &**name {
             "role" => Start { parent: open(is(&case["parent"])), there: Bounds::none(), asked: None, place: Reach::OwnSession, beside: false, for_job: is(&case["for_job"]) },
@@ -165,7 +165,7 @@ fn each_limit(reaches: usize) -> usize {
                 for_job: false,
             },
         };
-        for (case, has) in cases.iter().zip(have(limit, cases.iter().map(|case| start(case)).collect())) {
+        for (case, has) in cases.iter().zip(have(&commands, limit, cases.iter().map(|case| start(case)).collect())) {
             assert_eq!(has, case["child"], "{name}: {case}");
             looked += 1;
         }
@@ -175,23 +175,12 @@ fn each_limit(reaches: usize) -> usize {
 #[test]
 fn what_the_proofs_read_of_each_limit_is_what_a_child_has() {
     // (a step that shares nothing with the number of values on any side of a case)
-    assert_eq!(each_limit(7), 246 + 108);
+    assert_eq!(each_limit(7), 246 + 108 + 21);
 }
 #[test]
 #[ignore = "every value for how far they get, too: a minute"]
 fn all_that_the_proofs_read_of_each_limit_is_what_a_child_has() {
     assert_eq!(each_limit(1), 996);
-}
-#[test]
-fn what_the_proofs_read_of_reach_is_how_far_a_child_gets() {
-    let scope = file(include_str!("../../../../../schema/smt/scope.json"));
-    let start = |case: &Value| {
-        let parent = Somebody { role: AgentRole::TabAgent, to: only("reach", &case["reach"]), opens_tabs: true };
-        Start { parent, there: Bounds::none(), asked: None, place: is(&case["place"]), beside: false, for_job: false }
-    };
-    let cases = all(&scope["examples"]);
-    let carried: Vec<_> = cases.iter().map(|case| case["carried"].clone()).collect();
-    assert_eq!((have(&file(CAPS)["limits"]["reach"], cases.iter().map(start).collect()), cases.len()), (carried, 25));
 }
 
 /// Two areas and two kinds of change stand for all of them.
@@ -221,17 +210,18 @@ fn what_the_proofs_read_of_mixed_limits_is_what_a_child_has() {
     let caps = file(CAPS);
     for case in all(&caps["examples"]) {
         let (there, parent) = (bounds(&case["there"]), Somebody { role: is(&case["parent"]["role"]), to: bounds(&case["parent"]), opens_tabs: is(&case["parent"]["opens_tabs"]) });
-        // (the child is in no project)
-        let mut room = Room::new(&[chosen(None, &there), chosen(Some(project(1)), &parent.to), chosen(Some(project(10_000)), &Bounds::none())]);
+        // (the child is in no project, and whoever the visitor starts is in the second)
+        let within = bounds(&case["within"]);
+        let mut room = Room::new(&[chosen(None, &there), chosen(Some(project(1)), &parent.to), chosen(Some(project(2)), &within), chosen(Some(project(10_000)), &Bounds::none())]);
         parent.begins(&mut room, 1);
         let at_home = rights_of(room.desk.model(), &agent(1)).expect("the user started it").clone();
         assert_eq!(has(Some(&at_home)), case["parent"]);
         let asked = Some(&case["asked"]).filter(|it| !it.is_null()).map(|it| Box::new(bounds(it)));
-        let by = StartedBy::Agent { agent: agent(1), place: is(&case["place"]), beside: is(&case["beside"]), for_job: is(&case["for_job"]), asked };
+        let by = |n| StartedBy::Agent { agent: agent(n), place: is(&case["place"]), beside: is(&case["beside"]), for_job: is(&case["for_job"]), asked: asked.clone() };
         let visits = StartedBy::Elsewhere { rights: Box::new(at_home) };
-        for (n, by, right) in [(2, by, &case["child"]), (3, visits, &case["visitor"])] {
+        for (n, by, place, to, right) in [(2, by(1), None, &there, &case["child"]), (3, visits, None, &there, &case["visitor"]), (4, by(3), Some(project(2)), &within, &case["visitors"])] {
             let mut began = false;
-            room.desk.does(|cx| began = begins(cx, agent(n), Origin::new(by, None, there.confinement, there.shell)).is_ok());
+            room.desk.does(|cx| began = begins(cx, agent(n), Origin::new(by, place, to.confinement, to.shell)).is_ok());
             let rights = rights_of(room.desk.model(), &agent(n));
             assert_eq!((began, &has(rights)), (!right.is_null(), right), "{case}");
         }

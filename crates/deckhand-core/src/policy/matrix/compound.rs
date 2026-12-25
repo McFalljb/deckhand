@@ -24,18 +24,19 @@ use super::{
 #[test]
 fn what_is_passed_on_passes_this_sides_rules_first() {
     let v1 = v1();
-    // (some are about what is shown here, and done here)
-    let (far, nothing) = commands::elsewhere();
-    let (here, far): (Vec<_>, Vec<_>) = far.into_values().partition(|command| tables::stays_here(command.name()));
-    println!("done here: {:?}\nname nothing of another machine: {nothing:?}", here.iter().map(Command::name).collect::<Vec<_>>());
     let machines = |command: &Command| {
         let mut all = vec![];
         command.clone().each_id(&mut |machine| all.push(*machine));
+        all.dedup();
         all
     };
-    let wrong = far.iter().filter(|command| machines(command).iter().any(|it| *it != Some(MachineId([7; 8]))));
-    let silent = commands::one_of_each().into_values().filter(|command| nothing.contains(&command.name()) && !machines(command).is_empty());
-    assert_eq!(wrong.cloned().chain(silent).collect::<Vec<_>>(), [], "these name something, and not of that machine");
+    let (far, nothing): (Vec<_>, Vec<_>) = commands::one_of_each_elsewhere().into_values().partition(|command| machines(command) == [Some(MachineId([7; 8]))]);
+    let wrong: Vec<_> = nothing.iter().filter(|command| !machines(command).is_empty()).collect();
+    assert!(wrong.is_empty(), "these name something, and not of that machine: {wrong:?}");
+    // (some are about what is shown here, and done here)
+    let (here, far): (Vec<_>, Vec<_>) = far.into_iter().partition(|command| tables::stays_here(command.name()));
+    let names = |all: &[Command]| all.iter().map(Command::name).collect::<Vec<_>>();
+    println!("done here: {:?}\nname nothing of another machine: {:?}", names(&here), names(&nothing));
     let mut counts = Counts::default();
     for settings in &presets() {
         let (mut room, senders) = everybody(settings);

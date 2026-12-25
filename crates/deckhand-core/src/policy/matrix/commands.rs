@@ -10,15 +10,13 @@ use serde_json::{Map, Value, json};
 pub fn one_of_each() -> BTreeMap<CommandName, Command> {
     each("")
 }
-/// The same about things of another machine, in every field that can name one. And the commands that have none.
-pub fn elsewhere() -> (BTreeMap<CommandName, Command>, Vec<CommandName>) {
-    let all = each(FAR);
-    let nothing = all.iter().filter(|(_, command)| !is_far(&json!(command))).map(|(name, _)| *name).collect();
-    (all.into_iter().filter(|(_, command)| is_far(&json!(command))).collect(), nothing)
-}
 const FAR: &str = "@0707070707070707";
 fn is_far(value: &Value) -> bool {
     value.to_string().contains(FAR)
+}
+/// The same about things of another machine, in every field that can name one.
+pub fn one_of_each_elsewhere() -> BTreeMap<CommandName, Command> {
+    each(FAR)
 }
 /// `of`: what is added to each id.
 fn each(of: &str) -> BTreeMap<CommandName, Command> {

@@ -10,7 +10,7 @@ import { authority, flippedRows } from './authority.mjs';
 import { capabilities } from './capabilities.mjs';
 import { load } from './prover.mjs';
 import { safetyDial } from './safety_dial.mjs';
-import { scope } from './scope.mjs';
+import { handedOn, scope } from './scope.mjs';
 import { toolCalls } from './tool_calls.mjs';
 
 /** What each is held to. The core's own test `policy::matrix::formal` asks a running core the same as the files of the first five. */
@@ -20,7 +20,7 @@ const SUITES = [
   ['capabilities', capabilities, 'what is decided for every value of each limit, and examples that mix them'],
   ['scope', scope, 'what is decided for every reach and place'],
   ['safety-dial', safetyDial, 'every combination of level and dials as it is imported, and the presets'],
-  ['files-changed', changedFiles, 'the files of the four above, each emptied, one entry short, or with one answer changed'],
+  ['files-changed', changedFiles, 'what the four above read, each emptied, one entry short, or with one answer changed'],
   ['tool-calls', toolCalls, 'the schemas that harnesses get, by a validator like theirs'],
 ];
 
@@ -32,15 +32,14 @@ async function changedFiles() {
     caps: [capabilities, (part, it, { decision, reach, level }) => (part === 'examples' ? { ...it, child: { ...it.child, level: other(level, it.child?.level) } }
       : { ...it, child: { capability: other(decision, it.child), act: other(decision, it.child), reach: other(reach, it.child), level: other(level, it.child) }[part]
         ?? (typeof it.child === 'boolean' ? !it.child : other({ control: ['own_work', 'deckhand'], confinement: ['none', 'read_only'], role: ['job', 'tab_agent'] }[part], it.child)) })],
-    scope: [scope, (_, it, { reach }) => ({ ...it, carried: other(reach, it.carried) })],
+    'caps handed on': [scope, (_, it, { reach }) => ({ ...it, child: other(reach, it.child) }), handedOn(load('caps'))],
     safety_dial: [safetyDial, (part, it, { level }) => (part === 'chosen' ? { ...it, level: other(level, it.level) } : { ...it, now: other(level, it.now) })],
     authority: [authority, (_, it) => [...it.slice(0, -1), other(['refuse', 'ask', 'allow'], it.at(-1))]],
   };
   // (of these the proof reads as many as there are, and `tests/generated.rs` holds the file to the program)
   const by_chance = { caps: ['examples'], authority: ['examples', 'users'] };
   const [done, missed] = [[], []];
-  for (const [file, [prove, changed]] of Object.entries(files)) {
-    const table = load(file);
+  for (const [file, [prove, changed, table = load(file)]] of Object.entries(files)) {
     // (`limits` says how the answers were found, for the core's own test)
     for (const part of Object.keys(table).filter((it) => it !== 'limits')) {
       const all = table[part];
@@ -51,7 +50,7 @@ async function changedFiles() {
         if (!by_chance[file]?.includes(part)) tries['one entry short'] = all.toSpliced(at, 1);
       }
       for (const [how, it] of Object.entries(tries)) {
-        const name = `${file}.json, ${part} ${how}`;
+        const name = `${file}: ${part} ${how}`;
         try {
           await prove({ ...table, [part]: it });
           missed.push(name);

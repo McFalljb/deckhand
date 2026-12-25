@@ -16,17 +16,20 @@ export function carried(p, on, reach, place, off = '') {
   return { may: place.le(reach), to: If(place.eq(paired), overPairing, If(place.eq(linked), overLink, reach)) };
 }
 
-export async function scope(table = load('scope')) {
+/** What a child gets of its parent's reach, where nothing else limits it: of the file, the rows that say so. */
+export const handedOn = ({ scales, reach }) => ({ scales, reach: reach.filter((it) => it.there === 'paired_machines' && it.asked === null) });
+
+export async function scope(table = handedOn(load('caps'))) {
   const p = await prover('scope');
   const { And, Or, Not, If, Int, Bool, Implies } = p;
   const on = p.on(table.scales);
   const some = p.some(table.scales);
 
-  await p.agrees('the model hands on what the program does', table.examples.map((example) => {
-    const it = carried(p, on, Int.val(on('reach', example.reach)), Int.val(on('reach', example.place)));
-    return example.carried === null ? [it.may, false] : [And(it.may, it.to.eq(on('reach', example.carried))), true];
+  await p.agrees('the model hands on what the program does', table.reach.map(({ parent, place, child }) => {
+    const it = carried(p, on, Int.val(on('reach', parent)), Int.val(on('reach', place)));
+    return child === null ? [it.may, false] : [And(it.may, it.to.eq(on('reach', child))), true];
   }));
-  if (new Set(table.examples.map(({ reach, place }) => `${reach} ${place}`)).size !== table.scales.reach.length ** 2) throw new Error('scope: not every case is an example');
+  if (new Set(table.reach.map(({ parent, place }) => `${parent} ${place}`)).size !== table.scales.reach.length ** 2) throw new Error('scope: not every case is an example');
 
   // Any number of machines, projects and sessions: only the parent, the child and one thing matter at a time.
   const who = ['parent', 'child', 'thing'].map((name) => ({ name, session: Int.const(`${name}_session`), project: Int.const(`${name}_project`), machine: Int.const(`${name}_machine`) }));

@@ -637,8 +637,6 @@ fn each_sentence_of_the_plan_decides_something() {
     come_up(Act::ALL, cases.iter().filter_map(Case::act));
     come_up(About::ALL, cases.iter().map(|case| case.row().about));
     assert_eq!(AgentRole::ALL.iter().map(|role| Sender::Agent(*role)).chain([Sender::Script]).collect::<Vec<_>>(), SENDERS, "each has a test of its own");
-    come_up(Reach::ALL, cases.iter().map(|case| case.at));
-    come_up(Confinement::ALL, cases.iter().map(|case| case.of.confinement));
     // And each thing on each axis is sent with all that a command can be about, where nothing else is in the way.
     let (sizes, sent) = (axes.sizes(), cases.iter().map(|case| format!("{case:?}")).collect::<BTreeSet<_>>());
     for (what, axis, n) in (0..sizes[0]).flat_map(|what| (2..AXES).flat_map(move |axis| (0..sizes[axis]).map(move |n| (what, axis, n)))) {

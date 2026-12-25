@@ -111,10 +111,7 @@ impl AnyCommand for Command {
         self.name().about().into()
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        play(self, |it| {
-            it.ran.push(self.clone());
-            it.granted = cx.granted();
-        });
+        play(self, |it| (it.ran.push(self.clone()), it.granted = cx.granted()));
         match play(self, |it| it.part.clone()) {
             None => Ok(Told::Reply(done())),
             Some(part) => cx.wait(on::command(part), Whole).map(told),
@@ -323,18 +320,16 @@ impl Room {
         if by != sender {
             heard.extend(self.desk.hears(&mut self.all[sender]));
         }
-        let (mut said, mut end) = (0, None);
-        for it in heard {
-            match it {
-                CoreMessage::Result(ResultMessage { id, result: Said::Final(_), .. }) if id == yes => said += 1,
-                CoreMessage::Finished(Finished { id, answer, .. }) if id == request && end.is_none() => {
-                    end = Some(if let Final::Refused(refused) = answer { End::Refused(refused.refusal) } else { End::Done });
-                }
+        heard.sort_by_key(|it| matches!(it, CoreMessage::Finished(_)));
+        match &heard[..] {
+            [CoreMessage::Result(ResultMessage { id, result: Said::Final(_), .. }), rest @ ..] if *id == yes => match rest {
+                [] => None,
+                [CoreMessage::Finished(Finished { id, answer: Final::Ok(_), .. })] if *id == request => Some(End::Done),
+                [CoreMessage::Finished(Finished { id, answer: Final::Refused(it), .. })] if *id == request => Some(End::Refused(it.refusal.clone())),
                 other => panic!("{other:?}, after a yes to {request:?}"),
-            }
+            },
+            other => panic!("{other:?}, after a yes to {request:?}"),
         }
-        assert_eq!(said, 1, "whoever says yes is told that it was heard");
-        end
     }
 }
 

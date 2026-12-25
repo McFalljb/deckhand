@@ -1,6 +1,6 @@
 /**
  * Whatever an agent starts gets at most what the agent has: on every axis, wherever the child works and whatever was
- * asked for it (docs/plans/rust-core-rewrite.md §3.13). So does an agent that acts on another machine. The model is
+ * asked for it (docs/plans/rust-core-rewrite.md §3.13). So does an agent that acts on another machine, and whoever it starts there. The model is
  * `AgentRights::child` and `AgentRights::visiting` of `crates/deckhand-protocol/src/policy.rs`. It is held to every value that
  * each limit can have, as `decide` shows it, and to examples that mix the limits.
  */
@@ -46,6 +46,12 @@ export async function capabilities(table = load('caps')) {
     for (const axis of LEAST) made[axis] = off === axis ? there[axis] : p.min(axis === 'reach' ? to : home[axis], there[axis]);
     return { ...made, may };
   }
+  /** Whoever a visitor starts is here already, and from a visitor everything here is as far. `home`: what it has at home is what counts, as if nobody had looked at what it may here. */
+  function visitors(home, there, within, asked, starting, off = '') {
+    const [from, place] = off === 'home' ? [home, 'paired_machines'] : [visitor(home, there), 'all_local'];
+    const made = child(from, within, asked, { ...starting, place: Int.val(on('reach', place)) });
+    return { ...made, may: And(visitor(home, there).may, made.may) };
+  }
   const within = (a, b) => And(...LEAST.map((axis) => a[axis].le(b[axis])), a.confinement.ge(b.confinement), Implies(a.shell, b.shell), Implies(a.opens_tabs, b.opens_tabs), Implies(b.role.eq(job), a.role.eq(job)));
 
   // ----------------------------------------------------------------------------------------- the model is the program
@@ -64,6 +70,8 @@ export async function capabilities(table = load('caps')) {
   await p.agrees('the model makes the child that the program makes', table.examples.map((example) => alike(
     child(read(example.parent), read(example.there), read(example.asked), { place: Int.val(on('reach', example.place)), beside: Bool.val(example.beside), for_job: Bool.val(example.for_job) }), example.child)));
   await p.agrees('the model makes the visitor that the program makes', table.examples.map((example) => alike(visitor(read(example.parent), read(example.there)), example.visitor)));
+  await p.agrees('the model makes the child of a visitor that the program makes', table.examples.map((example) => alike(
+    visitors(read(example.parent), read(example.there), read(example.within), read(example.asked), { beside: Bool.val(example.beside), for_job: Bool.val(example.for_job) }), example.visitors)));
 
   // Each limit by itself, where all else is open: every value that the parent, the settings and the request can have.
   const open = read({ role: 'tab_agent', level: 'free', control: 'deckhand', reach: 'paired_machines', confinement: 'none', one: ['allow', 'allow'], other: ['allow', 'allow'], shell: true, opens_tabs: true });
@@ -135,6 +143,20 @@ export async function capabilities(table = load('caps')) {
   await p.never('it goes no farther from there', world, onward());
   await p.caught('it goes no farther from there, if pairings were handed on', world, onward('pairings'));
   await p.caught('it goes no farther from there, if its reach came from there alone', world, onward('reach'));
+
+  // Whoever a visitor starts, and whoever that one starts. (What any of them has is made anew from what is set at that moment, and from what the
+  // visitor's own machine says then: so each of these can be anything, whatever it was before. That it is made anew, the core's tests see.)
+  const guests = (off) => {
+    const first = visitors(parent, there, thereToo, asked, start, off);
+    return [first, { ...child(first, asked, askedToo, again, off), first: first.may }];
+  };
+  const all = And(world, thereToo.there, askedToo.there, again.there);
+  const more = (it) => Or(Not(within(it, parent)), ...LEAST.map((axis) => it[axis].gt(there[axis])), it.reach.eq(on('reach', 'paired_machines')));
+  const [first, second] = guests();
+  await p.never('whoever a visitor starts has at most what the visitor has at home and may here, and gets to no third machine', all, first.may, more(first));
+  await p.never('and so has whoever that one starts', all, first.may, second.may, more(second));
+  for (const [nth, it] of guests('home').entries()) await p.caught(`the ${['child', 'grandchild'][nth]} of a visitor has at most what the visitor may here, if it came from what that one has at home`, all, it.first ?? it.may, it.may, more(it));
+  await p.sometimes('whoever a visitor starts can have all that the visitor may here', all, first.may, ...LEAST.map((axis) => And(first[axis].eq(there[axis]), Or(axis === 'reach', first[axis].eq(parent[axis])))));
 
   await p.sometimes('a child can have all that its parent has, in its own tab but for opening more', world, one.may, within(one, parent), ...LEAST.map((axis) => one[axis].eq(parent[axis])), parent.shell, one.shell, parent.level.eq(on('level', 'free')));
 

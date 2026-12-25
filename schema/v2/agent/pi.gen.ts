@@ -89,8 +89,8 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
         },
         "expires_ms": {
           "description": "How long it can be answered or read, in milliseconds. Without it: two minutes if you want an answer, or else until it is read.",
-          "maximum": 9007199254740991,
-          "minimum": 0,
+          "maximum": 4294967295,
+          "minimum": 1,
           "type": "integer"
         },
         "images": {
@@ -393,8 +393,8 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
         },
         "timeout_ms": {
           "description": "How long to wait at most, in milliseconds. Without it: until the user answers.",
-          "maximum": 9007199254740991,
-          "minimum": 0,
+          "maximum": 4294967295,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -641,8 +641,8 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
         },
         "timeout_ms": {
           "description": "How long to wait at most, in milliseconds. Without it: as long as your harness lets a call take.",
-          "maximum": 9007199254740991,
-          "minimum": 0,
+          "maximum": 4294967295,
+          "minimum": 1,
           "type": "integer"
         }
       },

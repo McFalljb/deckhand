@@ -10,27 +10,40 @@ fn refused(code: &str, message: &str) -> Value {
     json!({ "how": "refused", "refusal": { "code": code, "message": message } })
 }
 
-/// Every way out: the line, what the core does with `tab.close`, the exit code, and what is said. An empty text: nothing is.
+/// One way out: what is printed and what is said beside it has all of these in it, and is empty if there are none.
+struct End {
+    line: &'static str,
+    /// What the core does with `tab.close`.
+    then: Value,
+    code: i32,
+    out: &'static [&'static str],
+    err: &'static [&'static str],
+    asked: usize,
+}
+fn end(line: &'static str, code: i32, out: &'static [&'static str], err: &'static [&'static str]) -> End {
+    End { line, then: json!({ "how": "done", "reply": {} }), code, out, err, asked: 0 }
+}
+
 #[test]
 fn each_end_has_its_exit_code() {
-    let done = || json!({ "how": "done", "reply": {} });
-    let table: [(&str, Value, i32, &[&str], &[&str], usize); 13] = [
-        ("tab close tab_7", done(), 0, &["Done.\n"], &[], 1),
-        ("deckhand tab close --tab tab_7", done(), 0, &["Done.\n"], &[], 1),
-        ("tab close tab_7", refused("not_found", "There is no tab tab_7."), 1, &[], &["deckhand: There is no tab tab_7. (not_found)\n", "See what there is now with `deckhand state`."], 1),
-        ("tab close tab_7 --json", refused("not_found", "No."), 1, &[r#"{"error":{"code":"not_found","message":"No."},"next_step":"It may have been closed"#], &[], 1),
-        ("tab close", done(), 2, &[], &["`<tab>` is missing: a tab's id, like `tab_7`.", "(bad_arguments)", "`deckhand help tab close`"], 0),
-        ("tab close tab_7 --sofly", done(), 2, &[], &["There is no argument `sofly` here."], 0),
-        ("tab clsoe tab_7", done(), 2, &[], &["There is no command “tab clsoe”. Do you mean `deckhand tab close`? (unknown_command)", "`deckhand help tab`"], 0),
-        ("tab", done(), 2, &[], &["`deckhand tab` is a group of commands.", "`deckhand help tab`"], 0),
-        ("frobnicate --json", done(), 2, &[r#"{"error":{"code":"unknown_command","#], &[], 0),
-        ("tab close tab_7 --rest", done(), 2, &[], &["A value is missing after --rest"], 0),
-        ("tab close tab_7 --rest tabs", done(), 2, &[], &["`--rest` is for the next page", "would do it all again"], 0),
-        ("--version", done(), 0, &["deckhand 0."], &[], 0),
-        ("", done(), 2, &["deckhand help browser", "Your work\n"], &[], 0),
+    let gone = || refused("not_found", "There is no tab tab_7.");
+    let table = [
+        End { asked: 1, ..end("tab close tab_7", 0, &["Done.\n"], &[]) },
+        End { asked: 1, ..end("deckhand tab close --tab tab_7", 0, &["Done.\n"], &[]) },
+        End { asked: 1, then: gone(), ..end("tab close tab_7", 1, &[], &["deckhand: There is no tab tab_7. (not_found)\n", "See what there is now with `deckhand state`."]) },
+        End { asked: 1, then: gone(), ..end("tab close tab_7 --json", 1, &[r#"{"error":{"code":"not_found","message":"There is no tab tab_7."},"next_step":"It may have been closed"#], &[]) },
+        end("tab close", 2, &[], &["`<tab>` is missing: a tab's id, like `tab_7`.", "(bad_arguments)", "`deckhand help tab close`"]),
+        end("tab close tab_7 --sofly", 2, &[], &["There is no argument `sofly` here."]),
+        end("tab clsoe tab_7", 2, &[], &["There is no command “tab clsoe”. Do you mean `deckhand tab close`? (unknown_command)", "`deckhand help tab`"]),
+        end("tab", 2, &[], &["`deckhand tab` is a group of commands.", "`deckhand help tab`"]),
+        end("frobnicate --json", 2, &[r#"{"error":{"code":"unknown_command","#], &[]),
+        end("tab close tab_7 --rest", 2, &[], &["A value is missing after --rest"]),
+        end("tab close tab_7 --rest tabs", 2, &[], &["`--rest` is for the next page", "would do it all again"]),
+        end("--version", 0, &["deckhand 0."], &[]),
+        end("", 2, &["deckhand help browser", "Your work\n"], &[]),
     ];
     let mut core = Core::new();
-    for (line, then, code, out, err, asked) in table {
+    for End { line, then, code, out, err, asked } in table {
         core.plans("tab.close", then);
         let ran = core.desk.run(line);
         assert_eq!(ran.code, Some(code), "{line}: {ran:?}");
@@ -122,6 +135,17 @@ fn an_answer_that_nobody_took_is_no_success() {
     if let Ok(full) = OpenOptions::new().write(true).open("/dev/full") {
         let (code, err) = ends(full.into());
         assert!(code == Some(1) && err.contains("the answer couldn't be printed") && err.contains("is done all the same"), "{err}");
+    }
+}
+
+#[test]
+fn a_refusal_doesnt_repeat_what_was_typed() {
+    let mut core = Core::new();
+    core.plans("browser.type", refused("sensitive_field", "“s3cret” was typed into a password's field."));
+    for line in ["browser type tab_7 s3cret", "browser type tab_7 s3cret --json"] {
+        let ran = core.desk.run(line);
+        let said = ran.out + &ran.err;
+        assert!(said.contains("“[the typed text]” was typed") && !said.contains("s3cret"), "{said}");
     }
 }
 

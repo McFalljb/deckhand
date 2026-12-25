@@ -43,6 +43,19 @@ impl Failed {
         Self { about, by_app: refusal.code() == ErrorCode::AppError, next: refusal.code().next_step().text(says) }
     }
 
+    /// What was typed into a page can be a secret, and what is printed is kept in more places than what was typed. (Less than
+    /// four letters are a part of any sentence.)
+    pub fn without(mut self, typed: &str) -> Self {
+        for (_, value) in &mut self.about {
+            if let Data::Text(text) = value
+                && typed.len() >= 4
+            {
+                *text = text.replace(typed, "[the typed text]");
+            }
+        }
+        self
+    }
+
     /// `reads`: it changes nothing, so whether it was done doesn't matter.
     pub fn unanswered(end: &Unanswered, reads: bool, says: Says<'_>) -> Self {
         if let (Why::Refused(refusal), Fate::NotRun) = (&end.why, end.fate) {

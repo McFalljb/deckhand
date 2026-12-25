@@ -7,7 +7,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{Receiver, channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use deckhand_protocol::catalogue::given;
@@ -70,6 +70,7 @@ impl Desk {
 /// A program that runs. It has no input, unless `feed` gave it one.
 pub struct Running {
     child: Child,
+    began: Instant,
     out: Receiver<String>,
     err: Receiver<String>,
 }
@@ -77,7 +78,7 @@ impl Running {
     pub fn new(program: &mut Command) -> Self {
         let mut child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let (out, err) = (all_of(child.stdout.take().unwrap()), all_of(child.stderr.take().unwrap()));
-        Self { child, out, err }
+        Self { child, began: Instant::now(), out, err }
     }
     pub fn feed(mut self, input: &str) -> Self {
         self.child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
@@ -88,7 +89,7 @@ impl Running {
         let out = self.out.recv_timeout(SOON);
         if out.is_err() {
             self.child.kill().unwrap();
-            panic!("it never ended: {:?} {:?}", self.out.recv_timeout(SOON), self.err.recv_timeout(SOON));
+            panic!("it never ended, and said {:?} {:?}", self.out.recv_timeout(SOON), self.err.recv_timeout(SOON));
         }
         Ran { code: self.child.wait().unwrap().code(), out: out.unwrap(), err: self.err.recv_timeout(SOON).unwrap() }
     }
@@ -144,11 +145,16 @@ impl Core {
         core
     }
 
-    fn hear(&mut self) {
-        let line = self.from.recv_timeout(SOON).unwrap_or_else(|_| panic!("nothing more came after {:#?}", self.said.iter().rev().take(5).collect::<Vec<_>>()));
+    /// Whether something more came.
+    fn hears(&mut self, within: Duration) -> bool {
+        let Ok(line) = self.from.recv_timeout(within) else { return false };
         assert!(line["is"] != "wrong", "{line}");
         self.owes -= usize::from(line["is"] == "done");
         self.said.push(line);
+        true
+    }
+    fn hear(&mut self) {
+        assert!(self.hears(SOON), "nothing more came after {:#?}", self.said.iter().rev().take(5).collect::<Vec<_>>());
     }
     /// Says a line, and waits until all of it is done.
     pub fn does(&mut self, line: Value) {
@@ -187,15 +193,19 @@ impl Core {
             }
         }
     }
-    /// What a program asks for on its one link, once it has hung up. The user says yes if the engine asks them first.
-    pub fn sent_by(&mut self, runs: Running) -> (Vec<Value>, Ran) {
+    /// What a program asks for on its one link, if it opens one. The user says yes if the engine asks them first.
+    pub fn sent_by(&mut self, mut runs: Running) -> (Vec<Value>, Ran) {
         self.said.clear();
-        let mut sent = vec![];
+        let (mut sent, mut is_open) = (vec![], false);
         loop {
-            if self.said.is_empty() {
-                self.hear();
+            while self.said.is_empty() && !self.hears(Duration::from_millis(100)) {
+                // (it can't end before the bridge has said that there is a link: its hello has to be answered)
+                if runs.began.elapsed() > SOON || !is_open && runs.child.try_wait().unwrap().is_some() {
+                    return (sent, runs.ends());
+                }
             }
             let line = self.said.remove(0);
+            is_open |= line["is"] == "opened";
             if line["is"] == "closed" {
                 return (sent, runs.ends());
             }

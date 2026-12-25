@@ -204,6 +204,7 @@ fn ask(command: Command, reads: bool, patience: Duration) -> Result<Typed, Faile
     let may = |command| commands.has(command);
     let says = failed::says(Reader::Line, &may);
     let until = begun + patience;
+    let typed = if let Command::BrowserType(it) = &command { it.text.to_string() } else { String::new() };
     let mut answer = core.call_any(command, until);
     if let Ok(Answer::Asks(question)) = answer {
         edge::complain(&failed::asked(&question));
@@ -211,7 +212,7 @@ fn ask(command: Command, reads: bool, patience: Duration) -> Result<Typed, Faile
     }
     match answer {
         Ok(Answer::Done(done)) => Done::whole(done).ok_or_else(|| Failed::unanswered(&Unanswered { fate: Fate::Done, why: Why::Lost }, reads, &says)),
-        Ok(Answer::Refused(refusal)) => Err(Failed::refused(&refusal, &says)),
+        Ok(Answer::Refused(refusal)) => Err(Failed::refused(&refusal, &says).without(&typed)),
         Ok(Answer::Asks(question)) => {
             let line = |command, id: String| format!("`{}`", names::line(Named::Command(command), &id));
             Err(Failed::still_asked(&question, &line(CommandName::RequestOutcome, question.request.to_string()), &line(CommandName::ConfirmCancel, question.ask.to_string())))

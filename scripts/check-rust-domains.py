@@ -22,7 +22,12 @@ CORE = Path("crates/deckhand-core/src")
 PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
 PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
-PURE += ["deckhand_files::sqlite::memory"]  # the same with its two databases: `deckhand-serve` opens them
+# What goes into the memory's index and comes out of it. (Not the module: that opens files.)
+PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """
+    Behind Chat ChatRef Error File Filter Hit Keeps Listed Listing Midst Own Owner Progress Root Sees SignIn SoFar Stamp Step Those Unpacked Unpacks
+    What Within""".split()]
+# Only its name may be used, and no function of it such as `open`: whoever has one got it from their `Outside`.
+GIVEN = ["deckhand_files::sqlite::memory::Index"]
 
 failed = False
 
@@ -249,7 +254,7 @@ def check_handlers(source):
 
 def is_pure(path):
     path = f"{path}::"
-    return any(path.startswith(f"{pure}::") or f"{pure}::".startswith(path) for pure in PURE)
+    return path[:-2] in GIVEN or any(path.startswith(f"{pure}::") or f"{pure}::".startswith(path) for pure in PURE)
 
 
 def check_files(source):

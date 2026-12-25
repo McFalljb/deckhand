@@ -10,11 +10,13 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsString,
     fs::Metadata,
-    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
+
+use crate::acts::Id;
 
 /// Pi's sign-ins at the top of its folder, besides `cursor-sdk*.json` and `intercom/`.
 const PI_SIGN_INS: [&str; 4] = ["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"];
@@ -76,10 +78,10 @@ impl Agent {
     }
 
     /// Whether `dir` holds its files.
-    fn marks(self, dir: &Path) -> bool {
-        let has = |names: &[&str]| names.iter().any(|name| dir.join(name).is_file());
+    fn marks(self, disk: &dyn Sees, dir: &Path) -> bool {
+        let has = |names: &[&str]| names.iter().any(|name| disk.file(&dir.join(name)).is_some());
         match self {
-            Self::Codex => has(&["auth.json"]) || dir.join("sessions").is_dir(),
+            Self::Codex => has(&["auth.json"]) || disk.is_folder(&dir.join("sessions")),
             Self::Antigravity => has(&[
                 ANTIGRAVITY_SIGN_IN,
                 "antigravity-acp/installation_id",
@@ -127,33 +129,54 @@ struct Home {
     agent: Agent,
 }
 
+/// What the rules have to see of a disk when they are made. Links are followed.
+pub trait Sees {
+    fn real(&self, path: &Path) -> Option<PathBuf>;
+    fn file(&self, path: &Path) -> Option<Id>;
+    fn is_folder(&self, path: &Path) -> bool;
+    /// What is in a folder.
+    fn names(&self, folder: &Path) -> Vec<OsString>;
+}
+struct ThisMachine;
+impl Sees for ThisMachine {
+    fn real(&self, path: &Path) -> Option<PathBuf> {
+        path.canonicalize().ok()
+    }
+    fn file(&self, path: &Path) -> Option<Id> {
+        path.metadata().ok().filter(Metadata::is_file).map(|file| Id::from(&file))
+    }
+    fn is_folder(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+    fn names(&self, folder: &Path) -> Vec<OsString> {
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name()).collect()
+    }
+}
+
 /// The rules for one user, as the disk was when they were made. Make them again when an account changes, and
 /// for each longer piece of work: what is in a folder is looked at once.
+#[derive(Default)]
 pub struct Credentials {
     /// The home folder, as it is said and as it is.
     user: Vec<String>,
     homes: Vec<Home>,
     /// Refused whole, with what is in them.
     secrets: Vec<String>,
-    /// The sign-in files' device and inode.
-    ids: HashSet<(u64, u64)>,
+    /// Which the sign-in files are.
+    ids: HashSet<Id>,
     marks: Mutex<HashMap<PathBuf, Arc<[Agent]>>>,
-    /// Whether anything is on a disk of this machine: [`Credentials::by_names`].
-    looks: bool,
+    /// Whether the paths are this machine's: [`Credentials::on`].
+    is_here: bool,
 }
 
 impl Credentials {
     pub fn new(places: &Places) -> Self {
-        Self::of(places, true).0
+        Self { is_here: true, ..Self::on(&ThisMachine, places) }
     }
-    /// For a disk that somebody makes up: nothing is looked at, so an agent's folder is told by its place alone. With them, where
-    /// the sign-ins are: whoever has the disk knows a second name of one.
-    pub fn by_names(places: &Places) -> (Self, Vec<PathBuf>) {
-        Self::of(places, false)
-    }
-    fn of(places: &Places, looks: bool) -> (Self, Vec<PathBuf>) {
-        let entries = |folder: &Path, start| looks.then(|| entries(folder, start)).into_iter().flatten();
-        let both = |path: &Path| both(path, looks);
+    /// The same on a disk that somebody made up. Only an account that nobody listed isn't told there.
+    pub fn on(disk: &dyn Sees, places: &Places) -> Self {
+        let entries = |folder: &Path, start| entries(disk, folder, start);
+        let both = |path: &Path| both(disk, path);
         let home = places.home.clone().unwrap_or_default();
         let said = |dir: &Option<PathBuf>| {
             let dir = dir.as_deref()?;
@@ -167,7 +190,7 @@ impl Credentials {
             dirs.push((home.join(usual), agent));
         }
         dirs.extend(said(&places.config).map(|dir| (dir.join(".copilot"), Agent::Copilot)));
-        let kept = places.accounts.iter().filter(|account| !account.removed || (looks && account.agent.marks(&account.dir)));
+        let kept = places.accounts.iter().filter(|account| !account.removed || account.agent.marks(disk, &account.dir));
         dirs.extend(kept.map(|account| (account.dir.clone(), account.agent)));
 
         let config = said(&places.config).unwrap_or_else(|| home.join(".config"));
@@ -179,7 +202,7 @@ impl Credentials {
             (&config, "gemini", Agent::Antigravity),
             (&profiles, "", Agent::Antigravity),
         ] {
-            dirs.extend(entries(parent, start).filter(|dir| agent.marks(dir)).map(|dir| (dir, agent)));
+            dirs.extend(entries(parent, start).filter(|dir| agent.marks(disk, dir)).map(|dir| (dir, agent)));
         }
         dirs.retain(|(dir, _)| dir.is_absolute());
 
@@ -207,9 +230,8 @@ impl Credentials {
         let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent }));
         // one that is the home folder, or above it, would hide everything. Pi's rules hide only secrets there
         let homes = homes.filter(|home| home.agent == Agent::Pi || !is_at_or_above(&home.dir, &user)).collect();
-        let ids: HashSet<_> = sign_ins.iter().filter(|_| looks).filter_map(|file| file.metadata().ok()).filter(Metadata::is_file).map(|file| (file.dev(), file.ino())).collect();
-        let it = Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, marks: Mutex::default(), looks };
-        (it, sign_ins)
+        let ids = sign_ins.iter().filter_map(|file| disk.file(file)).collect();
+        Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, marks: Mutex::default(), is_here: false }
     }
 
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
@@ -239,14 +261,14 @@ impl Credentials {
     /// a place of their own, and what is directly in the folders for nothing but secrets. A second name (a hard link)
     /// of one that is made later, or is deeper in such a folder, or is only private, such as a chat, isn't told: who can
     /// make one could read the file anyway.
-    pub fn is_sign_in(&self, dev: u64, ino: u64) -> bool {
-        self.ids.contains(&(dev, ino))
+    pub fn is_sign_in(&self, file: Id) -> bool {
+        self.ids.contains(&file)
     }
 
     /// Whether the file at `path` is refused: by this name, by the one a link leads to, or as another name of
     /// a sign-in. To read it, use [`crate::read::open`], which asks the open file.
     pub fn refuses(&self, path: &Path) -> bool {
-        self.is_credential(path) || path.canonicalize().is_ok_and(|real| self.is_credential(&real)) || path.metadata().is_ok_and(|file| self.is_sign_in(file.dev(), file.ino()))
+        self.is_credential(path) || path.canonicalize().is_ok_and(|real| self.is_credential(&real)) || path.metadata().is_ok_and(|file| self.is_sign_in(Id::from(&file)))
     }
 
     /// Whether `path` is a key, a keychain or in a folder of secrets under the home folder. For what shows a
@@ -283,7 +305,7 @@ impl Credentials {
             return known.clone();
         }
         // not Codex's: its `auth.json` is a common name, and would hide a project that has one
-        let found: Arc<[Agent]> = [Agent::Claude, Agent::Antigravity].into_iter().filter(|agent| self.looks && agent.marks(dir)).collect();
+        let found: Arc<[Agent]> = [Agent::Claude, Agent::Antigravity].into_iter().filter(|agent| self.is_here && agent.marks(&ThisMachine, dir)).collect();
         let mut kept = kept();
         if kept.len() < MARKS_KEPT {
             kept.insert(dir.into(), found.clone());
@@ -344,9 +366,9 @@ fn copilot_secrets(dirs: &[(PathBuf, Agent)]) -> impl Iterator<Item = PathBuf> {
 }
 
 /// What is directly in a folder and begins with `start`, which is in lower case.
-fn entries<'a>(folder: &Path, start: &'a str) -> impl Iterator<Item = PathBuf> + use<'a> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    entries.filter(move |entry| entry.file_name().to_string_lossy().to_lowercase().starts_with(start)).map(|entry| entry.path())
+fn entries<'a>(disk: &dyn Sees, folder: &Path, start: &'a str) -> impl Iterator<Item = PathBuf> + use<'a> {
+    let folder = folder.to_owned();
+    disk.names(&folder).into_iter().filter(move |name| name.to_string_lossy().to_lowercase().starts_with(start)).map(move |name| folder.join(name))
 }
 
 /// `path` without `.` and `..`, by its text alone.
@@ -369,8 +391,8 @@ fn lower(path: &Path) -> String {
 }
 
 /// A path as it is written and as it is. What isn't there yet will be in the folder that is.
-fn both(path: &Path, looks: bool) -> Vec<String> {
-    let real = path.ancestors().filter(|_| looks).find_map(|there| Some(there.canonicalize().ok()?.join(path.strip_prefix(there).ok()?)));
+fn both(disk: &dyn Sees, path: &Path) -> Vec<String> {
+    let real = path.ancestors().find_map(|there| Some(disk.real(there)?.join(path.strip_prefix(there).ok()?)));
     let mut both: Vec<String> = [Some(path), real.as_deref()].into_iter().flatten().map(|path| lower(&clean(path))).collect();
     both.retain(|path| !path.is_empty());
     both.dedup();

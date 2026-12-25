@@ -20,7 +20,10 @@ mod trash;
 use std::{
     ffi::{OsStr, OsString},
     fmt,
+    fs::Metadata,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 /// How a [`Drive`] says that something failed. Both kinds say the same.
@@ -47,6 +50,12 @@ pub struct Id {
     pub ino: u64,
     /// In nanoseconds since 1970, or 0 where the disk doesn't say.
     pub born: i64,
+}
+impl From<&Metadata> for Id {
+    fn from(it: &Metadata) -> Self {
+        let born = it.created().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        Self { dev: it.dev(), ino: it.ino(), born: born.map_or(0, |since| since.as_nanos() as i64) }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]

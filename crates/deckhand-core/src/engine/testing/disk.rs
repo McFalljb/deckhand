@@ -17,10 +17,11 @@ use std::{
 
 use deckhand_files::{
     acts::{Acts, Bin, Drive, Errno, Gate, Id, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Whole},
-    credentials::{Credentials, Places},
+    credentials::{Credentials, Places, Sees},
     read::Stamp,
     save::{Saved, Why},
     system::System,
+    tree::is_unfinished,
 };
 use sha2::Digest as _;
 
@@ -49,9 +50,8 @@ struct Tree {
     trash_says_nothing: bool,
     /// Goes on with each change.
     now: i64,
+    /// As it was when the job began.
     credentials: Credentials,
-    /// Where the sign-ins are. A second name of what is there is refused, too.
-    sign_ins: Vec<PathBuf>,
 }
 struct Node {
     about: Thing,
@@ -80,11 +80,10 @@ const SEARCH: u32 = 0o100;
 
 impl Default for Disk {
     fn default() -> Self {
-        let (credentials, sign_ins) = Credentials::by_names(&Places { home: Some(HOME.into()), data: Path::new(HOME).join(".local/share/deckhand"), ..Places::default() });
         let id = Id { dev: 1, ino: ROOT, born: 0 };
         let about = Thing { id, kind: Kind::Folder, size: 0, written: 0, mode: 0o755, names: 1, link: None, is_mount: true, sign_in: SignIn::No };
         let nodes = [(ROOT, Node { about, holds: Holds::Folder { names: BTreeMap::new(), gone: false } })].into();
-        let tree = Tree { nodes, last: ROOT, room: None, is_full: false, ignores_case: false, trash_says_nothing: false, now: 0, credentials, sign_ins };
+        let tree = Tree { nodes, last: ROOT, room: None, is_full: false, ignores_case: false, trash_says_nothing: false, now: 0, credentials: Credentials::default() };
         let disk = Self { tree: Rc::new(RefCell::new(tree)), steps: Steps::default() };
         disk.folder(HOME);
         disk.folder("/w");
@@ -127,11 +126,15 @@ impl Steps {
     pub fn dies(&self, after: usize) {
         self.0.borrow_mut().waiting.push((after, Meanwhile::Dies));
     }
+    /// What waits doesn't happen.
+    pub fn forget(&self) {
+        *self.0.borrow_mut() = Counted::default();
+    }
     /// Whether all that was to happen has happened. What waits still comes in a later act.
     pub fn all_happened(&self) -> bool {
         self.0.borrow().waiting.is_empty()
     }
-    pub(super) fn is_cancelled(&self, is_cancelled: bool) {
+    pub(in crate::engine) fn is_cancelled(&self, is_cancelled: bool) {
         self.0.borrow_mut().is_cancelled = is_cancelled;
     }
 }
@@ -174,8 +177,10 @@ pub fn until_killed<T>(does: impl FnOnce() -> T) -> Option<T> {
 /// This machine's disk, for a `Work` of a domain's in a temporary folder: the very hands that the program gives its workers.
 /// `home` is where the sign-ins are looked for, and what is trashed goes into a folder in it, never into the user's own Trash.
 pub fn real(home: &Path, steps: &Steps) -> impl Files + use<> {
-    let places = Places { home: Some(home.into()), data: home.join(".local/share/deckhand"), ..Places::default() };
-    Acts { drive: System::new(&places, Ok(trash_of(home))), gate: steps.clone() }
+    Acts { drive: System::new(&places_of(home), Ok(trash_of(home))), gate: steps.clone() }
+}
+fn places_of(home: &Path) -> Places {
+    Places { home: Some(home.into()), data: home.join(".local/share/deckhand"), ..Places::default() }
 }
 fn trash_of(home: &Path) -> PathBuf {
     home.join(".local/share/Trash")
@@ -187,68 +192,68 @@ fn trash_of(home: &Path) -> PathBuf {
 /// The folders above are made.
 impl Disk {
     /// A new file, or this text in the one that is there: it stays the same thing.
-    pub fn put(&self, path: &str, text: impl Into<Vec<u8>>) {
+    pub fn put(&self, path: impl AsRef<Path>, text: impl Into<Vec<u8>>) {
         let (tree, text) = (&mut *self.tree.borrow_mut(), text.into());
         let there = tree.walk(path.as_ref(), true, true).map(|(_, node)| node);
-        let node = there.unwrap_or_else(|_| tree.new_at(path, Holds::File(vec![]), 0o644, None));
+        let node = there.unwrap_or_else(|_| tree.new_at(path.as_ref(), Holds::File(vec![]), 0o644, None));
         tree.set_text(node, text);
     }
     /// As most programs save: another file with that name.
-    pub fn put_anew(&self, path: &str, text: impl Into<Vec<u8>>) {
+    pub fn put_anew(&self, path: impl AsRef<Path>, text: impl Into<Vec<u8>>) {
         let tree = &mut *self.tree.borrow_mut();
-        tree.drop_at(path);
-        let node = tree.new_at(path, Holds::File(vec![]), 0o644, None);
+        tree.drop_at(path.as_ref());
+        let node = tree.new_at(path.as_ref(), Holds::File(vec![]), 0o644, None);
         tree.set_text(node, text.into());
     }
-    pub fn folder(&self, path: &str) {
+    pub fn folder(&self, path: impl AsRef<Path>) {
         self.tree.borrow_mut().folder_at(path.as_ref());
     }
-    pub fn link(&self, path: &str, to: &str) {
-        self.tree.borrow_mut().new_at(path, Holds::Nothing, 0, Some(to.into()));
+    pub fn link(&self, path: impl AsRef<Path>, to: impl AsRef<Path>) {
+        self.tree.borrow_mut().new_at(path.as_ref(), Holds::Nothing, 0, Some(to.as_ref().into()));
     }
     /// A second name of a file.
-    pub fn name(&self, path: &str, also: &str) {
+    pub fn name(&self, path: impl AsRef<Path>, also: impl AsRef<Path>) {
         let tree = &mut *self.tree.borrow_mut();
-        let node = tree.there(path);
-        let (folder, name) = tree.above(also);
+        let node = tree.there(path.as_ref());
+        let (folder, name) = tree.above(also.as_ref());
         assert!(tree.nodes[&node].about.kind == Kind::File, "only a file has a second name");
-        assert!(tree.names_of(folder).insert(name, node).is_none(), "{also} is taken");
+        assert!(tree.names_of(folder).insert(name, node).is_none(), "it is taken");
         tree.node(node).about.names += 1;
         tree.changes(folder);
     }
     /// A pipe.
-    pub fn pipe(&self, path: &str) {
-        self.tree.borrow_mut().new_at(path, Holds::Nothing, 0, None);
+    pub fn pipe(&self, path: impl AsRef<Path>) {
+        self.tree.borrow_mut().new_at(path.as_ref(), Holds::Nothing, 0, None);
     }
     /// Another disk, in this folder: what was there isn't seen any more.
-    pub fn mount(&self, path: &str) {
+    pub fn mount(&self, path: impl AsRef<Path>) {
         let tree = &mut *self.tree.borrow_mut();
-        tree.drop_at(path);
-        let node = tree.new_at(path, Holds::Folder { names: BTreeMap::new(), gone: false }, 0o755, None);
+        tree.drop_at(path.as_ref());
+        let node = tree.new_at(path.as_ref(), Holds::Folder { names: BTreeMap::new(), gone: false }, 0o755, None);
         let about = &mut tree.node(node).about;
         (about.id.dev, about.is_mount) = (node, true);
     }
     /// In the place of whatever has that name.
-    pub fn rename(&self, from: &str, to: &str) {
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) {
         let tree = &mut *self.tree.borrow_mut();
-        let ((old, name), node) = (tree.above(from), tree.there(from));
+        let ((old, name), node) = (tree.above(from.as_ref()), tree.there(from.as_ref()));
         tree.names_of(old).remove(&name);
-        tree.drop_at(to);
-        let (new, name) = tree.above(to);
+        tree.drop_at(to.as_ref());
+        let (new, name) = tree.above(to.as_ref());
         tree.names_of(new).insert(name, node);
         tree.changes(old);
         tree.changes(new);
     }
     /// With all that is in it.
-    pub fn delete(&self, path: &str) {
+    pub fn delete(&self, path: impl AsRef<Path>) {
         let tree = &mut *self.tree.borrow_mut();
-        tree.there(path);
-        tree.drop_at(path);
+        tree.there(path.as_ref());
+        tree.drop_at(path.as_ref());
     }
     /// 0 for a folder that can't be read or written.
-    pub fn mode(&self, path: &str, mode: u32) {
+    pub fn mode(&self, path: impl AsRef<Path>, mode: u32) {
         let tree = &mut *self.tree.borrow_mut();
-        let node = tree.there(path);
+        let node = tree.there(path.as_ref());
         tree.node(node).about.mode = mode;
     }
     /// From now on so many bytes fit, and each name takes one, too.
@@ -272,32 +277,51 @@ impl Disk {
     }
 
     /// The text of a file, through links.
-    pub fn get(&self, path: &str) -> Option<Vec<u8>> {
+    pub fn get(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
         let tree = self.tree.borrow();
         let (_, node) = tree.walk(path.as_ref(), true, true).ok()?;
         if let Holds::File(text) = &tree.nodes[&node].holds { Some(text.clone()) } else { None }
     }
+    /// Where a path leads, without a link on the way.
+    pub fn real(&self, path: impl AsRef<Path>) -> Option<PathBuf> {
+        self.tree.borrow().walk(path.as_ref(), true, true).ok().map(|(real, _)| real)
+    }
     /// What is there, and not what it leads to.
-    pub fn thing(&self, path: &str) -> Option<Thing> {
+    pub fn thing(&self, path: impl AsRef<Path>) -> Option<Thing> {
+        self.job_begins();
         let tree = self.tree.borrow();
         let (real, node) = tree.walk(path.as_ref(), false, true).ok()?;
         Some(tree.thing(node, &real))
     }
     /// All that is in a folder, a line for each: its way, its permissions, and its text or where it leads.
-    pub fn tree(&self, path: &str) -> Vec<String> {
+    pub fn tree(&self, path: impl AsRef<Path>) -> Vec<String> {
         let tree = self.tree.borrow();
         let mut lines = vec![];
         tree.lines(tree.walk(path.as_ref(), true, true).expect("a folder").1, Path::new(""), &mut lines);
         lines
     }
 
+    /// Something that an act left half done, wherever it is.
+    pub fn unfinished(&self) -> Option<PathBuf> {
+        fn within(tree: &Tree, folder: u64, path: &Path) -> Option<PathBuf> {
+            let Holds::Folder { names, .. } = &tree.nodes[&folder].holds else { return None };
+            names.iter().find_map(|(name, node)| if is_unfinished(name) { Some(path.join(name)) } else { within(tree, *node, &path.join(name)) })
+        }
+        within(&self.tree.borrow(), ROOT, "/".as_ref())
+    }
     /// How it is while a job is done.
     pub(super) fn works(&self, is_cancelled: bool, is_full: bool) {
         self.steps.is_cancelled(is_cancelled);
         self.tree.borrow_mut().is_full = is_full;
     }
-    /// What a worker has of it.
+    /// Where the sign-ins are is looked up once for each job.
+    fn job_begins(&self) {
+        let credentials = Credentials::on(&*self.tree.borrow(), &places_of(HOME.as_ref()));
+        self.tree.borrow_mut().credentials = credentials;
+    }
+    /// What a worker has of it, for one job.
     pub fn files(&self) -> impl Files + use<> {
+        self.job_begins();
         Acts { drive: self.clone(), gate: self.steps.clone() }
     }
 }
@@ -376,11 +400,11 @@ impl Tree {
     }
 
     fn is_sign_in(&self, node: u64) -> bool {
-        self.sign_ins.iter().any(|path| self.walk(path, true, true).is_ok_and(|(_, there)| there == node))
+        self.credentials.is_sign_in(self.nodes[&node].about.id)
     }
     fn thing(&self, node: u64, path: &Path) -> Thing {
         let about = &self.nodes[&node].about;
-        let is_one = |path: &Path, node| self.credentials.is_credential(path) || (self.nodes[&node].about.kind == Kind::File && self.is_sign_in(node));
+        let is_one = |path: &Path, node| self.credentials.is_credential(path) || self.is_sign_in(node);
         let leads = || about.link.is_some() && self.walk(path, true, false).is_ok_and(|(real, node)| is_one(&real, node));
         let sign_in = match about.kind {
             _ if is_one(path, node) || leads() => SignIn::Is,
@@ -391,28 +415,27 @@ impl Tree {
     }
 
     // ---- as a test does it
-    fn there(&self, path: &str) -> u64 {
-        self.walk(path.as_ref(), false, true).unwrap_or_else(|_| panic!("nothing is at {path}")).1
+    fn there(&self, path: &Path) -> u64 {
+        self.walk(path, false, true).unwrap_or_else(|_| panic!("nothing is at {}", path.display())).1
     }
-    fn above(&mut self, path: &str) -> (u64, OsString) {
-        let path = Path::new(path);
+    fn above(&mut self, path: &Path) -> (u64, OsString) {
         (self.folder_at(path.parent().expect("in a folder")), path.file_name().expect("a name").into())
     }
     fn folder_at(&mut self, path: &Path) -> u64 {
         if let Ok((_, node)) = self.walk(path, true, true) {
             return node;
         }
-        let (above, name) = self.above(path.to_str().expect("text"));
+        let (above, name) = self.above(path);
         self.new_in(above, name, Holds::Folder { names: BTreeMap::new(), gone: false }, 0o755, None)
     }
-    fn new_at(&mut self, path: &str, holds: Holds, mode: u32, link: Option<OsString>) -> u64 {
+    fn new_at(&mut self, path: &Path, holds: Holds, mode: u32, link: Option<OsString>) -> u64 {
         let (folder, name) = self.above(path);
-        assert!(self.child(folder, &name, true).is_err(), "{path} is taken");
+        assert!(self.child(folder, &name, true).is_err(), "{} is taken", path.display());
         self.new_in(folder, name, holds, mode, link)
     }
-    fn drop_at(&mut self, path: &str) {
-        if let Ok((real, _)) = self.walk(path.as_ref(), false, true) {
-            let (folder, name) = self.above(real.to_str().expect("text"));
+    fn drop_at(&mut self, path: &Path) {
+        if let Ok((real, _)) = self.walk(path, false, true) {
+            let (folder, name) = self.above(&real);
             self.drop_name(folder, &name);
         }
     }
@@ -529,7 +552,7 @@ impl Tree {
         let Holds::File(text) = &self.nodes[&node].holds else { panic!("it isn't a file") };
         text
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Result<Stamp, Why> {
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Result<Saved, Why> {
         let there = match self.open_file(to, false) {
             Err(ReadError::Missing) => None,
             Err(ReadError::Io(why)) => return Err(Why::Failed(why)),
@@ -559,7 +582,9 @@ impl Tree {
         let node = self.new_in(folder.node, name, Holds::File(vec![]), mode, None);
         self.set_text(node, text.into());
         let Thing { id, size, written, mode, .. } = self.nodes[&node].about;
-        Ok(Stamp { dev: id.dev, ino: id.ino, size, written: written.into(), mode })
+        let stamp = Stamp { dev: id.dev, ino: id.ino, size, written: written.into(), mode };
+        // (to have the disk keep a name its folder is opened to be read)
+        Ok(self.may(folder.node, READ).map_or_else(|why| Saved::NotKept(stamp, why.into()), |()| Saved::Saved(stamp)))
     }
     fn open(&self, path: &Path) -> Result<Folder, Errno> {
         let mut folder = Folder { node: ROOT, path: "/".into() };
@@ -579,6 +604,24 @@ impl Tree {
             Kind::Link => Err(Errno::LOOP),
             _ => Err(Errno::NOTDIR),
         }
+    }
+}
+
+impl Sees for Tree {
+    fn real(&self, path: &Path) -> Option<PathBuf> {
+        self.walk(path, true, false).ok().map(|(real, _)| real)
+    }
+    fn file(&self, path: &Path) -> Option<Id> {
+        let Thing { kind, id, .. } = self.nodes[&self.walk(path, true, false).ok()?.1].about;
+        (kind == Kind::File).then_some(id)
+    }
+    fn is_folder(&self, path: &Path) -> bool {
+        self.walk(path, true, false).is_ok_and(|(_, node)| self.nodes[&node].about.kind == Kind::Folder)
+    }
+    fn names(&self, folder: &Path) -> Vec<OsString> {
+        let Ok((_, node)) = self.walk(folder, true, false) else { return vec![] };
+        let Holds::Folder { names, .. } = &self.nodes[&node].holds else { return vec![] };
+        if self.may(node, READ | SEARCH).is_ok() { names.keys().cloned().collect() } else { vec![] }
     }
 }
 
@@ -697,8 +740,8 @@ impl Drive for Disk {
         Ok(())
     }
     /// (what is lost with the power, nobody tests on this one)
-    fn sync(&mut self, _: Open<'_, Self>, _: Sync) -> Result<(), Errno> {
-        Ok(())
+    fn sync(&mut self, of: Open<'_, Self>, _: Sync) -> Result<(), Errno> {
+        if let Open::Folder(folder) = of { self.tree.borrow().may(folder.node, READ | SEARCH) } else { Ok(()) }
     }
 
     fn unlink(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
@@ -742,15 +785,14 @@ impl Drive for Disk {
         Ok(Whole { bytes: bytes.into(), cut, is: tree.thing(node, &real), real })
     }
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
-        self.tree.borrow_mut().save(to, text, instead_of, most).map_or_else(Saved::Untouched, Saved::Saved)
+        self.tree.borrow_mut().save(to, text, instead_of, most).unwrap_or_else(Saved::Untouched)
     }
     fn bin(&self) -> Bin {
         if self.tree.borrow().trash_says_nothing { Bin::Systems } else { Bin::Folder(trash_of(HOME.as_ref())) }
     }
     fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno> {
-        let path = path.to_str().expect("text");
-        self.tree.borrow().walk(path.as_ref(), false, false)?;
-        let into = format!("{HOME}/.Trash/{}{}", self.nonce(), path.replace('/', " "));
+        self.tree.borrow().walk(path, false, false)?;
+        let into = format!("{HOME}/.Trash/{}", self.nonce());
         Disk::rename(self, path, &into);
         Ok(None)
     }

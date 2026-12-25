@@ -178,7 +178,7 @@ fn open_at(dir: BorrowedFd, path: &OsStr, links: Links, of: Of) -> Result<Opened
     match of {
         Of::Deckhand | Of::Copy if about.uid() != rustix::process::geteuid().as_raw() => return Err(ReadError::NotOurs),
         Of::Copy if about.nlink() > 1 => return Err(ReadError::HardLinked),
-        Of::Anyone(credentials) | Of::Chat { credentials, .. } if credentials.is_sign_in(about.dev(), about.ino()) => return Err(ReadError::Credential),
+        Of::Anyone(credentials) | Of::Chat { credentials, .. } if credentials.is_sign_in((&about).into()) => return Err(ReadError::Credential),
         _ => {}
     }
     // (where the open file is can't be told once it is deleted: then there is no such file)

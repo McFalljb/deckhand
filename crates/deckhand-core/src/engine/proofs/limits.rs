@@ -133,7 +133,7 @@ fn a_new_epoch_forgets_nobody_who_can_come_back() {
 
 /// Whoever adds a limit names the test here that shows what happens when it is full. It doesn't build without.
 const _: fn(crate::limits::Which) -> fn() = |of| {
-    use crate::limits::Which as W;
+    use crate::{limits::Which as W, terminal::full as full_terminals};
     match of {
         W::LINKS_MAX => one_client_too_many_is_told_so,
         W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,
@@ -141,6 +141,14 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::OUTBOX_VIEW_BYTES_MAX => outbox::tests::the_whole_view_comes_where_the_first_change_was,
         W::OUTBOX_BYTES_MAX => outbox::tests::one_large_message_always_fits,
         W::OUTBOX_FRAMES_BYTES_MAX => outbox::tests::terminals_go_on_once_little_of_them_waits,
+        W::VIEWER_CREDIT => full_terminals::only_so_many_bytes_are_on_their_way,
+        W::VIEWER_BEHIND_MAX => full_terminals::a_picture_takes_the_place_of_too_much_that_waits,
+        W::OUTPUT_KEPT_MAX => full_terminals::whoever_comes_back_in_time_goes_on_where_it_was,
+        W::PICTURE_AGAIN | W::PICTURE_AGAIN_MAX => full_terminals::a_picture_that_cant_be_made_is_tried_again,
+        W::PICTURE_FOR_BROWSER_MAX | W::PICTURE_FOR_MACHINE_MAX | W::PICTURE_FOR_WINDOW_MAX => full_terminals::a_picture_has_its_limit,
+        W::INPUT_WAITS_MAX => full_terminals::a_program_that_doesnt_read_gets_no_paste_with_a_hole_in_it,
+        W::INPUT_AHEAD_MAX => full_terminals::the_holder_is_told_no_more_than_the_program_is_about_to_read,
+        W::TYPISTS_MAX => full_terminals::of_too_many_typists_the_one_that_has_been_away_for_longest_is_forgotten,
         W::PENDING_PER_CLIENT_MAX | W::ASKS_PER_CALLER_MAX => a_client_and_a_caller_have_so_many_things_open_at_once,
         W::ANSWERS_KEPT_MAX | W::ANSWER_STORED_BYTES_MAX => answers_are_kept_for_so_long_and_no_longer,
         W::ANSWERS_KEPT_BYTES_MAX => crate::engine::links::tests::the_oldest_answers_go_when_all_are_too_large,

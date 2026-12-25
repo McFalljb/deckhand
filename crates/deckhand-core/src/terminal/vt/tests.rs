@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use ghostty_sys::{PointSpace, RenderState, Screen};
+use ghostty_sys::{PointSpace, Screen, Style, Wide};
 use proptest::prelude::*;
 
 use super::*;
@@ -43,7 +43,22 @@ pub(in crate::terminal) fn screen(terminal: &Terminal) -> String {
     format!("{all} rows, {gone} of them gone by, {}", newest(terminal, usize::MAX))
 }
 /// The same with so many rows at most, the last ones.
-fn newest(it: &Terminal, count: usize) -> String {
+pub(in crate::terminal) fn newest(it: &Terminal, count: usize) -> String {
+    let mut all = all(it, count, true);
+    if it.active_screen() == Screen::Alternate {
+        let mut copy = copy(it);
+        copy.write(b"\x18\x1b[?1049l\x1b[?1047l\x1b[?47l");
+        assert_eq!(copy.active_screen(), Screen::Primary);
+        writeln!(all, "behind it").unwrap();
+        rows(&copy, count, true, &mut all);
+    }
+    all
+}
+/// The same without what no text can say: `picture`.
+pub(in crate::terminal) fn shown(it: &Terminal, count: usize) -> String {
+    all(it, count, false)
+}
+fn all(it: &Terminal, count: usize, exact: bool) -> String {
     let mut all = String::new();
     let modes =
         [1, 3, 4, 5, 6, 7, 8, 9, 12, 25, 40, 45, 47, 66, 67, 69, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 1035, 1036, 1039, 1045, 1047, 1048, 1049, 2004, 2026, 2027, 2031, 2048, 5522];
@@ -52,37 +67,58 @@ fn newest(it: &Terminal, count: usize) -> String {
     writeln!(all, "modes {:?} {:?}", modes.map(|mode| it.dec_mode(mode)), [2, 4, 12, 20].map(|mode| it.ansi_mode(mode))).unwrap();
     writeln!(all, "keys {}, mouse: {}, title {:?}, folder {:?}, inside {:?}", it.kitty_keyboard_flags(), it.mouse_tracking(), it.title(), it.pwd(), it.continuation()).unwrap();
     writeln!(all, "colours {:?} {:?} {:?} {:?}", it.foreground(), it.background(), it.cursor_color(), it.palette()).unwrap();
-    rows(it, count, &mut all);
+    rows(it, count, exact, &mut all);
     // two things can be read only of one that may be changed
     let mut copy = copy(it);
     let mut drawn = RenderState::new().unwrap();
     drawn.update(&mut copy).unwrap();
     writeln!(all, "{:?}, blinks: {}", drawn.cursor().shape, drawn.cursor().blinking).unwrap();
-    if it.active_screen() == Screen::Alternate {
-        copy.write(b"\x18\x1b[?1049l\x1b[?1047l\x1b[?47l");
-        assert_eq!(copy.active_screen(), Screen::Primary);
-        writeln!(all, "behind it").unwrap();
-        rows(&copy, count, &mut all);
-    }
     all
 }
-fn rows(it: &Terminal, count: usize, all: &mut String) {
+fn rows(it: &Terminal, count: usize, exact: bool, all: &mut String) {
     for up in (1..=it.total_rows().min(count)).rev() {
         let y = (it.total_rows() - up) as u32;
         for x in 0..it.cols() {
             let cell = it.cell(PointSpace::Screen, ghostty_sys::Point::new(x, y)).unwrap();
             if x == 0 {
                 // (not `row_continues`: on a new size the library forgets that of some rows, and the row above says it, too)
-                write!(all, "\n{up} {} {}: ", cell.row_wraps(), cell.row_prompt()).unwrap();
+                // (a program's own screen is never wrapped anew, and once it was wider, whether a row there still says that it goes
+                // on depends on how much room the library had for it)
+                let wraps = cell.row_wraps() && it.active_screen() == Screen::Primary;
+                let row = if exact { (wraps, cell.row_prompt()) } else { Default::default() };
+                write!(all, "\n{up} {} {}: ", row.0, row.1).unwrap();
             }
+            let before = all.len();
             cell.push_grapheme(all);
-            let more = (cell.wide(), cell.style(), cell.hyperlink(), cell.protected(), cell.semantic());
+            if !exact && all.len() == before {
+                all.push(' '); // (an empty cell looks like one with a space, and as text it is one)
+            }
+            let marks = if exact { (cell.protected(), cell.semantic()) } else { Default::default() };
+            let mut more = (cell.wide(), cell.style(), cell.hyperlink(), marks);
+            if !exact && all.ends_with(' ') {
+                let Style { bg, inverse, strikethrough, overline, underline, .. } = more.1;
+                if more.0 == Wide::SpacerHead {
+                    (more.0, more.1) = Default::default(); // (`picture` says why)
+                } else if !(inverse || strikethrough || overline || underline != Default::default()) {
+                    more.1 = Style { bg, ..Style::default() };
+                }
+            }
             if more != Default::default() {
                 write!(all, "{more:?}").unwrap();
             }
         }
+        if !exact {
+            all.truncate(all.trim_end_matches(' ').len());
+        }
     }
     all.push('\n');
+}
+/// That two texts of these are the same, and else where they first differ.
+#[track_caller]
+pub(in crate::terminal) fn assert_lines(one: &str, other: &str, what: &str) {
+    let differs = one.lines().zip(other.lines()).find(|(one, other)| one != other);
+    assert!(differs.is_none(), "{what}:\n{}\n{}", differs.unwrap().0, differs.unwrap().1);
+    assert_eq!(one.len(), other.len(), "{what}");
 }
 /// One like it, by way of a picture.
 fn copy(terminal: &Terminal) -> Terminal {
@@ -159,7 +195,7 @@ const ASKED: &[(&str, &str)] = &[
 /// The question that brings the most for its length: how a style is set, as a terminfo entry says it.
 const LONGEST: (&str, usize) = ("736772;", 204);
 
-fn corpus() -> Vec<(&'static str, Vec<u8>)> {
+pub(in crate::terminal) fn corpus() -> Vec<(&'static str, Vec<u8>)> {
     let made = |texts: &[&str]| texts.concat().into_bytes();
     let mut unicode = String::new();
     let mut links = String::new();

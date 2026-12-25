@@ -23,7 +23,7 @@ use deckhand_protocol::{
     text::{HostPath, Line, Wall},
     view::ReportedState,
 };
-use ghostty_sys::{Error, Terminal, raw::*};
+use ghostty_sys::{Cursor, Error, RenderState, Terminal, raw::*};
 
 use super::{
     look::Look,
@@ -159,6 +159,12 @@ impl Vt {
     /// The screen, to look at and to take a picture of.
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+    /// How its cursor looks. (That can be read only of one that may be changed.)
+    pub fn cursor(&mut self) -> Result<Cursor, Error> {
+        let mut drawn = RenderState::new()?;
+        drawn.update(&mut self.terminal)?;
+        Ok(drawn.cursor())
     }
     /// As it was said last.
     pub fn size(&self) -> Size {

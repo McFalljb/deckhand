@@ -1,28 +1,48 @@
 //! Terminal emulators and the core's side of the holder's children.
+//!
+//! **For the domains above,** beside `News`:
+//!
+//! - `shows`: which child a tab shows, whenever that changes. Whoever looks at the tab is told, and moves on with it.
+//! - `size_for`: what a new terminal starts with. If the command said that its pane isn't laid out yet, wait for `News::Panes`.
+//! - `room_for`: how much room all panes together have, chosen the same way.
+//! - `scrolls_down`: whoever types into a terminal for somebody says so.
+//!
+//! **For the child behind a terminal** (`child`, which comes next): `begins` with an emulator, `prints` for every slice of its
+//! output, `shows_new` after so many of them, and `ends`. How the holder stands with its input is dealt with here already.
 
 mod look;
 mod marks;
+mod picture;
+mod size;
+mod typing;
+mod viewers;
 mod vt;
 
 use deckhand_holder_wire::{
     ChildKey, Instance,
     attach::Attached,
+    launch::Size,
     message::{Code, ToCore},
-    record::{ChildRecord, Process, Step},
+    record::{ChildRecord, Input, Process, Step},
 };
 use deckhand_protocol::{
     activity::Exit,
-    frame::Channel,
-    message::{Facts, Panes, TerminalAttach, TerminalDetach},
+    caller::Caller,
+    id::{PaneId, TabId},
+    message::{Facts, Panes},
+    text::Wall,
 };
 
+use size::LaidOut;
+pub use size::{StartsWith, room_for, size_for};
+use typing::Typing;
+use viewers::{At, Shown, Tail, Viewer};
+pub use viewers::{attach, detach, flows, goes_on, said_on, scrolls_down};
+use vt::{Read, Vt};
+
 use crate::{
-    engine::{
-        Cx, LinkId,
-        command::stubs,
-        io::{OnChannel, ProcessId},
-    },
-    model::{Domain, rows::state},
+    engine::{Cx, LinkId, command::stubs, io::ProcessId, links},
+    model::{self, Domain, Model, rows::state},
 };
 
 state! {
@@ -30,6 +50,32 @@ state! {
         /// The holder that there is a link to.
         holder: Live<(), Instance>,
         children: Live<ChildKey, Child>,
+        /// Which child each tab shows.
+        shown: Live<TabId, Shown>,
+        viewers: Live<At, Viewer>,
+        /// These links have no room for more of their terminals now.
+        full: Live<LinkId, ()>,
+        /// How a client has laid its panes out.
+        panes: Live<LinkId, LaidOut>,
+        /// What any terminal was given last.
+        last_size: Live<(), Size>,
+        /// Only news changes these.
+        screens: Loose<ChildKey, Screen>,
+    }
+}
+/// A child's terminal: what it shows, what it printed last for whoever looks, and what is typed for it.
+pub(super) struct Screen {
+    vt: Vt,
+    tail: Tail,
+    typing: Typing,
+    decides: Option<size::Decides>,
+    /// How often the terminal couldn't answer, since the program doesn't read.
+    unanswered: u64,
+}
+impl Screen {
+    /// What the terminal itself says to its program.
+    fn answers(&mut self, bytes: &[u8]) {
+        self.unanswered += u64::from(!self.typing.puts(bytes));
     }
 }
 #[derive(Debug, Clone)]
@@ -46,6 +92,10 @@ pub enum News {
     Refused { child: ChildKey, code: Code },
     /// Its program has ended, and so has its output. Without an `exit` nobody knows how.
     Exited { child: ChildKey, exit: Option<Exit> },
+    /// The user has typed something there: a key, and not what the terminal says of the mouse or of the keyboard.
+    Typed { child: ChildKey, by: Caller },
+    /// This client has said how large its panes are: `size_for`.
+    Panes(LinkId),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
@@ -56,7 +106,21 @@ pub enum Fate {
     /// It is certain that it never ran. `errno`: the system's reason.
     Failed { step: Step, errno: i32 },
 }
-impl Domain for Terminals {}
+impl Domain for Terminals {
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let model::News::Links(links::News::Went(link)) = news {
+            viewers::went(cx, *link);
+        }
+    }
+    fn check(model: &Model) {
+        let it = &model.terminal;
+        for screen in it.screens.values() {
+            screen.tail.check();
+            screen.typing.check();
+        }
+        it.check_viewers();
+    }
+}
 /// Says that it is `terminal` that speaks to the holder: nobody else can make one.
 pub struct Sole(());
 #[cfg(test)]
@@ -66,32 +130,49 @@ impl Sole {
     }
 }
 
-// ---- the session holder. What a child prints, and how it stands with its input, is W2-E's to add.
+// ---- the session holder. What a child prints is W2-E's to add.
 
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model.terminal.holder.insert((), it.instance);
     let children = it.children.iter().map(|(key, _, record)| (*key, fate(record))).collect();
     cx.tell(News::Attached { holder: it.instance, children });
     for (key, _, record) in &it.children {
+        size::stands(cx, *key, record.size);
+        input_stands(cx, *key, record);
         tell_end(cx, *key, record);
     }
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
     cx.model.terminal.holder.remove(&());
+    cx.model.terminal.screens.values_mut().for_each(|screen| screen.typing.is_alone());
     cx.tell(News::HolderGone);
 }
 pub fn holder_has_room(cx: &mut Cx<'_>) {
+    let all: Vec<_> = cx.model.terminal.screens.keys().copied().collect();
+    all.into_iter().for_each(|child| typing::send(cx, child));
     cx.tell(News::HolderHasRoom);
 }
 pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
     match said {
         ToCore::Child { key, record, .. } => {
             cx.tell(News::Started { child: key, fate: fate(&record) });
+            input_stands(cx, key, &record);
             tell_end(cx, key, &record);
+        }
+        ToCore::Refused { key: Some(key), code: Code::InputFull | Code::Gap, .. } => {
+            if let Some(screen) = cx.model.terminal.screens.get_mut(&key) {
+                screen.typing.refused();
+            }
         }
         // (also of one that it was asked something else about: whoever waits for its start knows)
         ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
         _ => {}
+    }
+}
+fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
+    if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
+        screen.typing.stands(record.input);
+        typing::send(cx, child);
     }
 }
 fn fate(record: &ChildRecord) -> Fate {
@@ -112,17 +193,52 @@ fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     }
 }
 
-/// How large each pane is on a client's screen.
-pub fn panes(_: &mut Cx<'_>, _: LinkId, _: Panes) {}
+/// The tab shows this child's terminal from now on, or none any more. `only_here`: nobody types there or decides its size but in
+/// this machine's own window, as in a setup, which installs programs here and asks for passwords.
+pub fn shows(cx: &mut Cx<'_>, tab: TabId, child: Option<ChildKey>, only_here: bool) {
+    // (a request can do this, and still be refused. So whoever looks is told in the next turn: `goes_on`)
+    match child {
+        Some(child) => _ = cx.model.terminal.shown.insert(tab, Shown { child, only_here }),
+        None => _ = cx.model.terminal.shown.remove(&tab),
+    }
+}
+/// How a client has laid its panes out. It says all of it each time.
+pub fn panes(cx: &mut Cx<'_>, link: LinkId, it: Panes) {
+    cx.model.terminal.panes.insert(link, LaidOut::of(it));
+    cx.tell(News::Panes(link));
+}
 /// What only a client knows of itself.
 pub fn facts(_: &mut Cx<'_>, _: LinkId, _: Facts) {}
-/// A client shows a terminal from now on.
-pub fn attach(_: &mut Cx<'_>, _: LinkId, _: TerminalAttach) {}
-pub fn detach(_: &mut Cx<'_>, _: LinkId, _: TerminalDetach) {}
-/// What a client says on a terminal's channel.
-pub fn said_on(_: &mut Cx<'_>, _: LinkId, _: Channel, _: OnChannel) {}
-/// Its link has room for more of what terminals show.
-pub fn flows(_: &mut Cx<'_>, _: LinkId) {}
+
+// ---- for the child behind a terminal
+
+/// Its terminal is here, and has read its output up to `offset`. `input`: as the holder has it. `starts`: of one that is only
+/// starting now, what `size_for` said.
+#[cfg_attr(not(test), expect(dead_code, reason = "`child` starts terminals with it"))]
+pub(super) fn begins(cx: &mut Cx<'_>, child: ChildKey, vt: Vt, offset: u64, input: Input, starts: Option<StartsWith>) {
+    let shown_by = starts.and_then(|it| it.shown_by).and_then(|link| cx.model.engine.links().find(|(id, _)| **id == link)).and_then(|(_, link)| link.caller.clone());
+    let decides = shown_by.map(|who| size::Decides { who, at: None });
+    cx.model.terminal.screens.insert(child, Screen { vt, tail: Tail::new(offset), typing: Typing::new(input), decides, unanswered: 0 });
+}
+/// The next slice of its output. Who looks isn't shown it yet.
+#[cfg_attr(not(test), expect(dead_code, reason = "`child` reads output with it"))]
+pub(super) fn prints(cx: &mut Cx<'_>, child: ChildKey, bytes: &[u8], read: Read, now: Wall) {
+    let Some(screen) = cx.model.terminal.screens.get_mut(&child) else { return };
+    let heard = screen.vt.feed(bytes, read, now);
+    screen.tail.printed(bytes);
+    screen.answers(&heard.answers);
+    typing::send(cx, child);
+}
+/// Everybody who looks is shown what it printed.
+#[cfg_attr(not(test), expect(dead_code, reason = "`child` calls it after so many slices"))]
+pub(super) fn shows_new(cx: &mut Cx<'_>, child: ChildKey) {
+    viewers::show(cx, child);
+}
+/// There is nothing of it any more.
+#[cfg_attr(not(test), expect(dead_code, reason = "`child` lets terminals go with it"))]
+pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
+    cx.model.terminal.screens.remove(&child);
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Child {
@@ -135,6 +251,10 @@ impl Terminals {
     /// The holder that there is a link to.
     pub fn holder(&self) -> Option<Instance> {
         self.holder.get(&()).copied()
+    }
+    /// Whether this client has said how large it shows the pane.
+    pub fn shows_pane(&self, link: LinkId, pane: PaneId) -> bool {
+        self.panes.get(&link).is_some_and(|it| it.sizes.contains_key(&pane))
     }
     pub fn running(&self, child: ChildKey) -> Option<&str> {
         self.children.get(&child)?.program.as_deref()
@@ -164,4 +284,18 @@ stubs! {
 pub(crate) fn exited(cx: &mut Cx<'_>, child: ChildKey, exit: Exit) {
     cx.model.terminal.children.remove(&child);
     cx.tell(News::Exited { child, exit: Some(exit) });
+}
+/// What happens at each limit of these: `engine::proofs::limits`.
+#[cfg(test)]
+pub(crate) mod full {
+    pub(crate) use super::{
+        picture::tests::a_picture_has_its_limit,
+        typing::tests::{
+            a_program_that_doesnt_read_gets_no_paste_with_a_hole_in_it, of_too_many_typists_the_one_that_has_been_away_for_longest_is_forgotten,
+            the_holder_is_told_no_more_than_the_program_is_about_to_read,
+        },
+        viewers::tests::{
+            a_picture_takes_the_place_of_too_much_that_waits, a_picture_that_cant_be_made_is_tried_again, only_so_many_bytes_are_on_their_way, whoever_comes_back_in_time_goes_on_where_it_was,
+        },
+    };
 }

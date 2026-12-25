@@ -342,7 +342,7 @@ impl Core {
         let by_itself = self.model.next(now).map(|at| at.max(self.not_before));
         let owed = (self.model.owes() || !self.held.is_empty()).then_some(self.not_before);
         let clients = self.clients.0.values().filter_map(|client| client.until);
-        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(clients).min()
+        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(clients).chain(self.model.terminal.work_at()).min()
     }
     fn deadline(&mut self) -> Ran {
         let now = self.io.now();
@@ -352,6 +352,11 @@ impl Core {
         let gone = self.clients.0.iter().filter(|(_, client)| client.until.is_some_and(|until| until <= now.mono)).map(|(client, _)| *client);
         // (all in one unit: one commit. If they are too many, the next turn goes on at once.)
         self.forget(gone.take(UNITS_PER_TURN_MAX).collect())?;
+        // A part of it, and then whatever else has happened. (It changes nothing that is stored, so a full disk is no reason to
+        // wait.)
+        if self.model.terminal.work_at().is_some_and(|at| at <= now.mono) {
+            self.news(None, terminal::goes_on)?;
+        }
         if now.mono < self.not_before {
             return Ok(());
         }

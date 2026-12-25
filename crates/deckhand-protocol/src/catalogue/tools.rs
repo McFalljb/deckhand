@@ -423,4 +423,7 @@ impl<E: Edge> Edge for WithInput<'_, E> {
     fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
         self.edge.folder(path)
     }
+    fn may_say(&self, json: &str) -> Result<(), String> {
+        self.edge.may_say(json)
+    }
 }

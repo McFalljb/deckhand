@@ -166,7 +166,7 @@ impl Table<'_> {
         if is_choice(looked_up[0]) && looked_up[1..].iter().all(|one| one["type"] == "string") {
             return "Choice".into();
         }
-        let kinds: BTreeSet<_> = looked_up.iter().map(|one| one["type"].as_str().unwrap_or_else(|| panic!("{at}: one of several has no type of JSON: {one}"))).collect();
+        let kinds: BTreeSet<_> = looked_up.iter().map(|one| one["type"].as_str().unwrap_or_else(|| panic!("{at}: one of several has no type of JSON: {one}")).replace("integer", "number")).collect();
         assert_eq!(kinds.len(), several.len(), "{at}: JSON doesn't tell these apart, so nobody knows whose words they are");
         format!("Either(&[{}])", several.iter().map(|one| self.is(one, at)).collect::<Vec<_>>().join(", "))
     }
@@ -223,6 +223,8 @@ mod tests {
         assert_eq!(of(record("a", "Line"), record("a", "Line")).unwrap(), r#"Record(&[may("a", &Text(Others))])"#);
         assert!(of(record("a", "Line"), record("a", "TabId")).unwrap_err().contains("Made.up: `a` is in several of these"));
         assert_eq!(of(json!({ "type": "string" }), json!({ "type": "integer" })).unwrap(), "Either(&[&Text(Others), &Number])");
-        assert!(of(json!({ "type": "string" }), json!({ "$ref": "#/$defs/TabId" })).unwrap_err().contains("Made.up: JSON doesn't tell these apart"));
+        for (one, other) in [(json!({ "type": "string" }), json!({ "$ref": "#/$defs/TabId" })), (json!({ "type": "number" }), json!({ "type": "integer" }))] {
+            assert!(of(one, other).unwrap_err().contains("Made.up: JSON doesn't tell these apart"));
+        }
     }
 }

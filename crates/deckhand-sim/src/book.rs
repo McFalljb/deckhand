@@ -459,7 +459,8 @@ impl Asked {
         let reasons = now.iter().enumerate().skip(said.unwrap_or_default());
         reasons
             .filter(|(at, it)| match it {
-                Was::Has | Was::LetGo => self.has_a_record(),
+                // (or this core wrote down only that, and couldn't store it)
+                Was::Has | Was::LetGo => self.has_a_record() || now[*at..].contains(&Was::NotLetGo) && !now[*at..].iter().any(|it| matches!(it, Was::CoreEnded { .. })),
                 Was::CoreEnded { lacks, .. } if over.is_some_and(|over| over < *at) => *lacks || now[..*at].contains(&Was::Written) && owes(&now[..*at], &Was::NotWritten),
                 Was::CoreEnded { .. } => self.was_under_way(&now[..*at]),
                 _ => false,
@@ -478,12 +479,13 @@ impl Asked {
     pub fn end(&self) -> Option<&End> {
         self.now().iter().find_map(|it| if let Was::End(end) = it { Some(end) } else { None })
     }
-    /// When it was over: its end was said; or stored with the last row of it, which is one commit. (Unless somebody can say no
-    /// after that.)
+    /// When it was over: its end was said; or stored with the last row of it, which is one commit; or, if it ends with something
+    /// else, with the first commit after that which is stored. (Unless somebody can say no then.)
     fn over_at(&self, now: &[Was]) -> Option<usize> {
         let last = self.does.len() - 1;
-        let is_whole = self.says.is_empty() && self.does[last].must && matches!(self.does[last].what, What::Row { .. });
-        let stored = now.iter().position(|it| *it == Was::Came(last, true)).filter(|_| is_whole);
+        let came = now.iter().position(|it| *it == Was::Came(last, true)).filter(|_| self.says.is_empty() && self.does[last].must);
+        let is_row = matches!(self.does[last].what, What::Row { .. });
+        let stored = came.and_then(|came| (came..now.len()).find(|at| is_row || now[*at] == Was::Written));
         let said = now.iter().position(|it| matches!(it, Was::End(_)));
         stored.into_iter().chain(said).min()
     }

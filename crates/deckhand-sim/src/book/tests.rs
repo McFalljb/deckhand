@@ -33,6 +33,7 @@ fn every_excuse_has_its_entry() {
     let cases = [
         ("its client has the answer", row(), vec![sent(), Written, Came(0, true), done(), Has], unknown(), Has),
         ("nobody came for an hour", row(), vec![sent(), Written, Came(0, true), done(), LetGo], unknown(), LetGo),
+        ("nor could that be stored", act(), vec![sent(), Asks, LetGo, NotLetGo], unknown(), LetGo),
         ("the store is an older one", row(), vec![sent(), Written, Came(0, true), done(), older()], unknown(), older()),
         ("a full disk didn't take its end", act(), vec![sent(), Written, Left(0), NotWritten, End(refused(ErrorCode::NotNow)), killed()], unknown(), NotWritten),
         ("the core ended while it acted", act(), vec![sent(), Written, Left(0), killed()], unknown(), killed()),
@@ -63,7 +64,9 @@ fn what_is_known_is_no_excuse() {
     let (act, row) = (|| vec![Does::acts(Leaves::Job("a".into()))], || vec![Does::row("probe", &"k", json!("1"))]);
     let paid = |by: Was| vec![sent.clone(), Written, Left(0), NotWritten, End(refused(ErrorCode::NotNow)), by, killed.clone()];
     let whole = vec![sent.clone(), Written, Came(0, true), killed.clone()];
-    for (does, record) in [(act(), paid(Written)), (act(), paid(NotOwed)), (row(), whole.clone()), (row(), vec![sent.clone(), killed.clone()])] {
+    let acted = vec![sent.clone(), Written, Left(0), Came(0, true), Written, killed.clone()];
+    let never_stored = vec![sent.clone(), Asks, LetGo, NotLetGo, killed.clone()];
+    for (does, record) in [(act(), paid(Written)), (act(), paid(NotOwed)), (act(), acted), (row(), never_stored), (row(), whole.clone()), (row(), vec![sent.clone(), killed.clone()])] {
         assert!(asked(does, &record).may(&Says::NobodyKnows, &Store::default()).is_err(), "{record:?}");
     }
     // Unless somebody can say no after that row: then it wasn't the end.

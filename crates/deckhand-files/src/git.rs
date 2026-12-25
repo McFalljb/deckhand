@@ -24,9 +24,11 @@
 
 pub use crate::program::{AFTER, Answer, End, Ran};
 
-use crate::acts::{Gate, Id};
+use crate::acts::{Acts, Gate, Hitch, Id, New, NotDone};
+use crate::credentials::Places;
 use crate::program::{self, GRACE, Output, RunError, RunLimits, SAID};
 use crate::read::{Links, Of, Over, ReadError, open};
+use crate::system::{System, Trash};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -96,8 +98,8 @@ pub enum GitError {
     NotInstalled,
     /// It isn't a folder, or isn't where it was when it was recorded.
     Missing(PathBuf),
-    /// Something is where a clone was to go.
-    Taken(PathBuf),
+    /// There is no folder for a clone, for this reason.
+    NotMade(PathBuf, Hitch),
     /// It isn't what a repository has there.
     Malformed(PathBuf),
     /// It belongs to another user, whose settings `git` would follow, and the user's own don't name it as safe.
@@ -127,7 +129,7 @@ impl fmt::Display for GitError {
         match self {
             Self::NotInstalled => f.write_str("there is no git on your PATH"),
             Self::Missing(path) => write!(f, "{} isn't there any more", name(path)),
-            Self::Taken(path) => write!(f, "there is something called {} already", name(path)),
+            Self::NotMade(path, why) => write!(f, "{} can't be made: {why:?}", name(path)),
             Self::Malformed(path) => write!(f, "{} isn't part of a git repository", name(path)),
             Self::NotOurs(path) => write!(f, "{} belongs to another user, and git's safe.directory doesn't name the repository", name(path)),
             Self::Guest(path) => write!(f, "a sandbox can write to {}", name(path)),
@@ -186,7 +188,7 @@ fn real(path: &Path) -> Result<PathBuf, GitError> {
 fn look_at(work_tree: &Path, owner: Option<u32>) -> Result<Option<Found>, GitError> {
     let dot = work_tree.join(".git");
     let Some(about) = there(dot.symlink_metadata())? else { return Ok(None) };
-    let git_dir = if about.is_file() { pointer(&dot, "gitdir:", work_tree, owner)?.ok_or_else(|| GitError::Missing(dot.clone()))? } else { real(&dot)? };
+    let git_dir = if about.is_file() { pointer(&dot, "gitdir: ", work_tree, owner)?.ok_or_else(|| GitError::Missing(dot.clone()))? } else { real(&dot)? };
     let common_dir = common_dir(&git_dir, owner)?;
     let is_folder = |name: &str| Ok::<_, GitError>(there(common_dir.join(name).metadata())?.is_some_and(|it| it.is_dir()));
     if !(there(git_dir.join("HEAD").symlink_metadata())?.is_some() && is_folder("objects")? && is_folder("refs")?) {
@@ -201,8 +203,8 @@ fn look_at(work_tree: &Path, owner: Option<u32>) -> Result<Option<Found>, GitErr
     Ok(Some(Found { repository: Repository { work_tree: work_tree.into(), git_dir, common_dir }, is_redirected }))
 }
 
-/// The place that a file of git's names in its first line, after `start`. `None` if there is no such file. The file
-/// has to belong to `owner`, if there is one.
+/// The place that a file of git's names after `start`, read as git does: all that comes then but the ends of lines at the end, so a
+/// name keeps its spaces. `None` if there is no such file. The file has to belong to `owner`, if there is one.
 fn pointer(file: &Path, start: &str, within: &Path, owner: Option<u32>) -> Result<Option<PathBuf>, GitError> {
     let malformed = || GitError::Malformed(file.into());
     let mut open = match open(file, Links::Refuse, Of::SignIn) {
@@ -214,8 +216,8 @@ fn pointer(file: &Path, start: &str, within: &Path, owner: Option<u32>) -> Resul
         return Err(GitError::NotOurs(file.into()));
     }
     let text = open.read_unchanged(POINTER).map_err(|_| malformed())?;
-    let line = text.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    let path = line.strip_prefix(start.as_bytes()).map(<[u8]>::trim_ascii).filter(|path| !path.is_empty());
+    let end = text.iter().rposition(|byte| !matches!(byte, b'\n' | b'\r')).map_or(0, |last| last + 1);
+    let path = text[..end].strip_prefix(start.as_bytes()).filter(|path| !path.is_empty());
     let path = within.join(OsStr::from_bytes(path.ok_or_else(malformed)?));
     real(&path).map(Some)
 }
@@ -296,17 +298,6 @@ impl Repository {
     }
 }
 
-/// Makes this folder, where nothing is, in one that is there.
-fn new_folder(at: &Path) -> Result<Id, GitError> {
-    // (a link anywhere in the path leads to another folder than the one that was meant)
-    let above = at.parent().unwrap_or(at);
-    if real(above)? != above {
-        return Err(GitError::Missing(above.into()));
-    }
-    fs::create_dir(at).map_err(|why| if why.kind() == io::ErrorKind::AlreadyExists { GitError::Taken(at.into()) } else { why.into() })?;
-    Ok(Id::from(&at.symlink_metadata()?))
-}
-
 /// Whether `path` is `folder` or in it, told by the folders themselves and not by how they are written.
 fn is_within(path: &Path, folder: &Path) -> io::Result<bool> {
     let (path, folder) = match (path.canonicalize(), folder.metadata()) {
@@ -353,6 +344,8 @@ pub enum Change {
     /// To stage files, in place of `git add` (the module says why).
     UpdateIndex,
     WorktreeAdd,
+    /// Gives a checkout another folder, where nothing is: into one that is there, git moves it.
+    WorktreeMove,
     WorktreePrune,
     WorktreeRemove,
 }
@@ -457,9 +450,11 @@ impl Kind for Look {
             Self::RevList => Rule::of(&["rev-list"], &["--branches", "--count", "--left-right", "--not", "--remotes", "--tags"]),
             Self::RevParse => Rule::of(&["rev-parse"], &["--absolute-git-dir", "--quiet", "--show-toplevel", "--verify", "-q"]),
             Self::ShowRef => Rule::of(&["show-ref"], &["--verify", "-q"]),
-            Self::Status => {
-                Rule { typed: &["status"], always: &["--ignore-submodules=dirty"], options: &["--ignored=matching", "--porcelain=v1", "--untracked-files=all", "--untracked-files=normal", "-z"] }
-            }
+            Self::Status => Rule {
+                typed: &["status"],
+                always: &["--ignore-submodules=dirty"],
+                options: &["--branch", "--ignored=matching", "--porcelain=v1", "--porcelain=v2", "--untracked-files=all", "--untracked-files=normal", "-z"],
+            },
             Self::SymbolicRef => Rule::of(&["symbolic-ref"], &["--short", "-q"]),
             Self::Worktrees => Rule::of(&["worktree", "list"], &["--porcelain", "-z"]),
         }
@@ -474,6 +469,7 @@ impl Kind for Change {
             Self::Rm => Rule::of(&["rm"], &["--cached", "--ignore-unmatch", "-q"]),
             Self::UpdateIndex => Rule::of(&["update-index"], &["--add", "--remove", "--stdin", "-z"]),
             Self::WorktreeAdd => Rule::of(&["worktree", "add"], &["--detach", "--quiet", "-b", "-q"]),
+            Self::WorktreeMove => Rule::of(&["worktree", "move"], &[]),
             Self::WorktreePrune => Rule::of(&["worktree", "prune"], &[]),
             Self::WorktreeRemove => Rule::of(&["worktree", "remove"], &["--force"]),
         }
@@ -537,16 +533,20 @@ impl CloneAs {
         wrong.map_or(Ok(()), |at| Err(GitError::NotAllowed(at.into())))
     }
 }
-/// What came of a clone. It was begun, in a folder that was made for it.
+/// What came of a clone, once a folder was made for it. **Whose the folder is and whether the clone is done are two answers.**
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Cloned {
-    /// Of all of it, as if it was one program. (127: it couldn't be started again for the commit.)
+pub struct Cloned<P = PathBuf> {
+    /// How it ended: `Code(0)` only if every git that it takes has ended so. One that never began ends with 127 as in a shell, or as it was
+    /// kept from it, and `said` is why.
     pub ran: Ran,
     /// That folder, whatever is in it, and only by this is it known later as Deckhand's own. `None`: it isn't there any more, or another
     /// one is. (One that can't be looked at just now is.) If nothing came of the clone, that is as it should be: one that stayed empty was taken away again.
     pub is: Option<Id>,
+    /// Where something is that came of making the folder, if not even that was done. It has another name than the clone was to have, or is
+    /// in a folder that somebody moved.
+    pub left: Option<P>,
 }
-impl Cloned {
+impl<P> Cloned<P> {
     /// Whether all of it is done, and there.
     pub fn is_done(&self) -> bool {
         self.ran.end == End::Code(0) && self.is.is_some()
@@ -635,7 +635,7 @@ impl<G: Gate> Git<G> {
         })
     }
 
-    /// Makes a clone in a folder of its own that wasn't there, in one that is. An error: as in [`Self::change`].
+    /// Makes a clone in a folder of its own that wasn't there, in one that is. An error: as in [`Self::change`], and nothing is there.
     pub fn clone_to(&self, repository: &Repository, to: &Path, how: &CloneAs) -> Result<Cloned, GitError> {
         how.check()?;
         self.through(|| {
@@ -650,37 +650,47 @@ impl<G: Gate> Git<G> {
             git.arg("--").arg(&repository.git_dir).arg(to);
             switch_off(&mut git, hooks.clone());
 
-            let limits = self.begin(SAID)?;
             // Git takes an empty folder that somebody else made for its own. So this makes one, which fails where anything is
-            let is = new_folder(to)?;
-            let now = || Ok::<_, GitError>(there(to.symlink_metadata())?.is_some_and(|now| Id::from(&now) == is));
-            let is_ours = || now().is_ok_and(|is_it| is_it);
-            let take_away = || drop(is_ours().then(|| fs::remove_dir(to))); // (one with anything in it stays)
-            let mut ran = self.act(git, b"", limits).inspect_err(|_| take_away())?;
-            if let Some(commit) = how.at.as_ref().filter(|_| ran.end == End::Code(0) && is_ours()) {
-                ran = self.check_out(to, commit, hooks);
-            }
-            if ran.end != End::Code(0) {
+            // (no sign-in and no Trash has to do with that)
+            let mut acts = Acts { drive: System::new(&Places::default(), Trash::Folder(PathBuf::new())), gate: Within(self) };
+            let is = match acts.make(to, &New::Folder { mode: 0o777, files: Vec::new() }) {
+                Ok(made) => made.id,
+                Err(NotDone { why, left }) => {
+                    // (or there is no time left)
+                    let why = self.begin(0).err().filter(|_| why == Hitch::Stopped).unwrap_or(GitError::NotMade(to.into(), why));
+                    return if left.is_some() { Ok(Cloned { ran: not_run(&why), is: None, left }) } else { Err(why) };
+                }
+            };
+            // From here on something is there. An error is only that it has gone again
+            let now = || is_still(to, is);
+            let take_away = || drop(now().is_ok_and(|is_it| is_it).then(|| fs::remove_dir(to))); // (one with anything in it stays)
+            let begun = self.act_in(to, is, git);
+            let is_done = begun.as_ref().is_ok_and(|ran| ran.end == End::Code(0));
+            let begun = match &how.at {
+                Some(commit) if is_done => Ok(self.check_out(to, commit, hooks).and_then(|git| self.act_in(to, is, git)).unwrap_or_else(|why| not_run(&why))),
+                _ => begun,
+            };
+            if !begun.as_ref().is_ok_and(|ran| ran.end == End::Code(0)) {
                 take_away();
             }
-            Ok(Cloned { ran, is: now().unwrap_or(true).then_some(is) })
+            let is = now().unwrap_or(true).then_some(is);
+            let ran = if is.is_some() { begun.unwrap_or_else(|why| not_run(&why)) } else { begun? };
+            Ok(Cloned { ran, is, left: None })
         })
     }
-    /// The second half of a clone, and so it has no errors: what was begun has an end.
-    fn check_out(&self, clone: &Path, commit: &str, hooks: Vec<OsString>) -> Ran {
+    /// The second half of a clone.
+    fn check_out(&self, clone: &Path, commit: &str, hooks: Vec<OsString>) -> Result<Command, GitError> {
         let git_dir = clone.join(".git");
-        let checks_out = || {
-            let mut git = self.command(&Repository { work_tree: clone.into(), common_dir: git_dir.clone(), git_dir })?;
-            git.args(["checkout", "--quiet", "--detach", commit]);
-            switch_off(&mut git, hooks);
-            self.act(git, b"", self.begin(SAID)?)
-        };
-        let ends = |end| Ran { end, said: Vec::new(), cut: false };
-        checks_out().unwrap_or_else(|why| match why {
-            GitError::Stopped => ends(End::Stopped),
-            GitError::TimedOut => ends(End::TimeUp),
-            why => Ran { said: why.to_string().into(), ..ends(End::Code(127)) },
-        })
+        let mut git = self.command(&Repository { work_tree: clone.into(), common_dir: git_dir.clone(), git_dir })?;
+        git.args(["checkout", "--quiet", "--detach", commit]);
+        switch_off(&mut git, hooks);
+        Ok(git)
+    }
+    /// Has it work in that very folder. An error: it never began.
+    fn act_in(&self, folder: &Path, is: Id, git: Command) -> Result<Ran, GitError> {
+        let limits = self.begin(SAID)?;
+        // (nothing is asked or begun between this look and git)
+        if is_still(folder, is)? { self.act(git, b"", limits) } else { Err(GitError::Missing(folder.into())) }
     }
 
     /// Commits what is staged, with this message, as if the user did it in a terminal in the checkout: with their environment, their
@@ -931,6 +941,40 @@ impl<G: Gate> Git<G> {
     fn path(&self) -> &str {
         self.env.get("PATH").map_or("", String::as_str)
     }
+}
+
+/// For an act on the disk in the middle of one of git's: the gate is open already, and the time is git's.
+struct Within<'a, G>(&'a Git<G>);
+impl<G> Clone for Within<'_, G> {
+    fn clone(&self) -> Self {
+        Self(self.0)
+    }
+}
+impl<G: Gate> Gate for Within<'_, G> {
+    fn through(&self, act: &mut dyn FnMut()) -> bool {
+        act();
+        true
+    }
+    fn goes_on(&self) -> bool {
+        self.0.begin(0).is_ok()
+    }
+    fn is_stopped(&self) -> bool {
+        self.0.gate.is_stopped()
+    }
+}
+
+/// Whether that folder is there, and no other one with its name.
+fn is_still(at: &Path, is: Id) -> Result<bool, GitError> {
+    Ok(there(at.symlink_metadata())?.is_some_and(|now| Id::from(&now) == is))
+}
+/// For a git that never began, where something is there all the same.
+fn not_run(why: &GitError) -> Ran {
+    let end = match why {
+        GitError::Stopped => End::Stopped,
+        GitError::TimedOut => End::TimeUp,
+        _ => End::Code(127),
+    };
+    Ran { end, said: why.to_string().into(), cut: false }
 }
 
 /// What git holds while it changes the index.

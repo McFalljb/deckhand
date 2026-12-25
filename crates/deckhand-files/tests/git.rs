@@ -1,7 +1,7 @@
 //! The `git` launcher, against the real `git` and folders that are set as traps.
 
 use deckhand_files::{
-    acts::{Gate, Id},
+    acts::{Gate, Hitch, Id},
     git::{Answer, Ask, Change, CloneAs, Cloned, Committed, Did, End, Found, Git, GitError, Head, Kind, Look, Repository, Unsure},
     system,
 };
@@ -362,7 +362,10 @@ fn a_repository_without_access_is_not_a_missing_one() {
     fs::create_dir(place.at("r/in")).unwrap();
     assert!(place.plain("r/in", &["init", "-q", "."]));
     let of = place.find("r").repository;
-    let no_access = |why: Option<GitError>, what: &str| assert!(matches!(&why, Some(GitError::Io(why)) if why.kind() == std::io::ErrorKind::PermissionDenied), "{what}: {why:?}");
+    let no_access = |why: Option<GitError>, what: &str| {
+        let is_so = matches!(&why, Some(GitError::NotMade(_, Hitch::NoAccess))) || matches!(&why, Some(GitError::Io(why)) if why.kind() == std::io::ErrorKind::PermissionDenied);
+        assert!(is_so, "{what}: {why:?}");
+    };
     let locked = |path: &str, does: &dyn Fn()| {
         let mode = |mode| fs::set_permissions(place.at(path), fs::Permissions::from_mode(mode)).unwrap();
         mode(0);
@@ -738,10 +741,10 @@ fn a_clone_is_a_repository_of_its_own() {
     symlink(place.at("home"), place.at("link")).unwrap();
     let not = |to: &str, how: &CloneAs| place.git(&[]).clone_to(&main, &place.at(to), how).unwrap_err();
     for taken in ["file", "empty", "dangling", "c0"] {
-        assert!(matches!(not(taken, &CloneAs::default()), GitError::Taken(path) if path == place.at(taken)), "{taken}");
+        assert!(matches!(not(taken, &CloneAs::default()), GitError::NotMade(path, Hitch::Taken) if path == place.at(taken)), "{taken}");
     }
     for missing in ["link/c", "none/c"] {
-        assert!(matches!(not(missing, &CloneAs::default()), GitError::Missing(_)), "{missing}");
+        assert!(matches!(not(missing, &CloneAs::default()), GitError::NotMade(_, Hitch::NoFolder | Hitch::Changed)), "{missing}");
     }
     assert!(!place.at("nowhere").exists() && fs::read_dir(place.at("empty")).unwrap().next().is_none());
     // git itself says no: a branch that isn't there, also by the name of an option
@@ -945,7 +948,7 @@ fn what_an_ended_git_leaves_is_said() {
         let stays = stand_in(&place, &format!("case \" $* \" in *' clone '*) trap '' TERM; {does}; echo > '{}/half'; {begins}; {FOR_A_WHILE};; esac", to.display()));
         fs::remove_file(&begun).unwrap();
         let until = Until::new(&begun);
-        let Cloned { ran, is } = system::git(stays, vec![], LONG, &until).clone_to(&repository, &to, &CloneAs::default()).unwrap();
+        let Cloned { ran, is, .. } = system::git(stays, vec![], LONG, &until).clone_to(&repository, &to, &CloneAs::default()).unwrap();
         assert_eq!((ran.end, is.is_some()), (End::Stopped, is_ours));
         assert!(to.join("half").exists());
         fs::remove_dir_all(&to).unwrap();
@@ -953,7 +956,7 @@ fn what_an_ended_git_leaves_is_said() {
     // and all of one, but not there
     let moves = stand_in(&place, &format!("case \" $* \" in *' clone '*) mv '{0}' '{0}.away'; mkdir '{0}'; exit 0;; esac", to.display()));
     let cloned = system::git(moves, vec![], LONG, Go).clone_to(&repository, &to, &CloneAs { at: Some("1".repeat(40)), ..CloneAs::default() }).unwrap();
-    assert_eq!((cloned.ran.end, cloned.is, cloned.is_done()), (End::Code(0), None, false));
+    assert_eq!((cloned.ran.end, cloned.is, cloned.is_done()), (End::Code(127), None, false));
 }
 
 /// All that it is asked shares its time, and once that is up, or its job is over, nothing begins.
@@ -1074,4 +1077,128 @@ fn a_stopped_git_does_not_even_begin_its_preliminary_work() {
     assert!(matches!(late.find(&folder), Err(GitError::TimedOut)));
     assert!(matches!(late.submodules(&of), Err(GitError::TimedOut)));
     assert!(!place.at("copy").exists());
+}
+
+#[test]
+fn a_clone_whose_checkout_was_skipped_is_not_done() {
+    let place = Place::new();
+    place.repository("r");
+    let of = place.find("r").repository;
+    let at = place.run(&of, Look::RevParse, &["--verify", "HEAD"], "").trim().to_owned();
+    let parent = place.at("box");
+    fs::create_dir(&parent).unwrap();
+
+    let env = stand_in(
+        &place,
+        &format!(
+            r#"case " $* " in
+            *' clone '*)
+                PATH="${{PATH#*:}}"
+                git "$@" || exit $?
+                chmod 0 '{}'
+                exit $?
+                ;;
+        esac"#,
+            parent.display()
+        ),
+    );
+    let result = system::git(env, vec![], LONG, Go).clone_to(&of, &place.at("box/copy"), &CloneAs { at: Some(at), borrows: true, ..CloneAs::default() });
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let made = result.unwrap();
+    assert!(place.at("box/copy/.git").is_dir());
+    assert!(!place.at("box/copy/a").exists());
+    assert!(made.is.is_some());
+    assert!(!made.is_done(), "{made:?}");
+}
+
+#[test]
+fn a_commit_preserves_the_spaces_in_a_gitdir_pointer() {
+    let place = Place::new();
+    for name in ["r", "other"] {
+        place.repository(name);
+        place.write(&format!("{name}/a"), &format!("staged for {name}"));
+        assert!(place.plain(name, &["add", "a"]));
+    }
+
+    fs::rename(place.at("r/.git"), place.at("meta ")).unwrap();
+    fs::rename(place.at("other/.git"), place.at("meta")).unwrap();
+    place.write("r/.git", "gitdir: ../meta \n");
+    place.write("other/.git", "gitdir: ../meta\n");
+
+    let theirs = place.find("other").repository;
+    let before = place.run(&theirs, Look::RevParse, &["HEAD"], "");
+    let ours = place.find("r").repository;
+    let result = place.git(&[]).commit(&ours, "for r").unwrap();
+
+    assert!(result.did.is_done(), "{result:?}");
+    assert_eq!(place.run(&theirs, Look::RevParse, &["HEAD"], ""), before);
+    assert_eq!(ours.git_dir(), place.at("meta "));
+    assert!(place.plain("r", &["diff", "--cached", "--quiet"]));
+    assert!(!place.plain("other", &["diff", "--cached", "--quiet"]));
+}
+
+#[test]
+fn a_linked_commit_is_bound_even_after_the_last_look() {
+    let place = Place::new();
+    place.repository("r");
+    assert!(place.plain("r", &["worktree", "add", "-q", "../w"]));
+    for name in ["r", "w"] {
+        place.write(&format!("{name}/a"), &format!("for {name}"));
+        assert!(place.plain(name, &["add", "a"]));
+    }
+    let main = place.find("r").repository;
+    let linked = place.find("w").repository;
+    let before = place.run(&main, Look::RevParse, &["HEAD"], "");
+    let env = stand_in(
+        &place,
+        &format!(
+            r#"case " $* " in
+            ' commit '*) printf 'gitdir: %s\n' '{}' > '{}' ;;
+        esac"#,
+            main.git_dir().display(),
+            place.at("w/.git").display()
+        ),
+    );
+
+    let result = system::git(env, vec![], LONG, Go).commit(&linked, "for w").unwrap();
+
+    assert_eq!(place.run(&main, Look::RevParse, &["HEAD"], ""), before);
+    assert!(result.did.is_done(), "{result:?}");
+    assert!(matches!(result.head, Head::New(_)));
+}
+
+#[test]
+fn a_clone_asks_again_after_making_its_folder() {
+    struct AfterFolder(PathBuf, Cell<bool>);
+    impl Gate for &AfterFolder {
+        fn through(&self, act: &mut dyn FnMut()) -> bool {
+            act();
+            true
+        }
+        fn goes_on(&self) -> bool {
+            if self.0.exists() {
+                self.1.set(true);
+            }
+            !self.1.get()
+        }
+        fn is_stopped(&self) -> bool {
+            self.1.get()
+        }
+    }
+
+    let place = Place::new();
+    place.repository("r");
+    let of = place.find("r").repository;
+    let to = place.at("copy");
+    let gate = AfterFolder(to.clone(), Cell::new(false));
+    let mark = place.at("started");
+    let env = stand_in(&place, &format!(r#"case " $* " in *' clone '*) touch '{}' ;; esac"#, mark.display()));
+
+    let result = system::git(env, vec![], LONG, &gate).clone_to(&of, &to, &CloneAs::default());
+
+    assert!(gate.1.get(), "no check between reservation and spawn");
+    assert!(!mark.exists(), "{result:?}");
+    assert!(!to.exists());
+    assert!(matches!(result, Err(GitError::Stopped) | Ok(Cloned { ran: deckhand_files::git::Ran { end: End::Stopped, .. }, .. })));
 }

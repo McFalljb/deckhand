@@ -120,17 +120,18 @@ In a test, `desk.there.0.borrow().files` is a made-up disk: `put`, `link`, `mode
 ```rust
 let git = outside.git(&self.git, MAKING);
 let Some(Found { repository, .. }) = git.find(&self.of)?.filter(|found| !found.is_redirected) else { return Err(…) };
-let folder = outside.files().make(&self.at, &New::Folder(…))…?;                  // its own, where nothing was. Git takes an empty one
-let branch = git.change(&repository, &Ask::new(Change::Branch, ["--", &self.branch]))?;   // `is_done()`: then this one is its own, too
-Ok(Made { mine: Mine { of: repository, folder, branch }, ended })                // and once there is a folder, an error of git's is told with it
+let folder = outside.files().make(&self.at, &New::Folder(…)).map_err(|not| not_made(self.at.name(), &not))?;   // its own, where nothing was. Git takes an empty one
+let branch = git.change(&repository, &Ask::new(Change::Branch, ["--", &self.branch, &commit]))?;   // `is_done()`: then this one is its own, too, at that commit
+let ended = git.change(&repository, &Ask::new(Change::WorktreeAdd, …))?.ran.end;                   // from here on what is in the folder can be its own
+Ok(Made { mine: Mine { of: repository, folder, branch, has_checkout }, ended })                    // and once there is a folder, an error of git's is told with it
 // in the step that hears of it
-if ended != Ok(End::Code(0)) { cx.begin(on::work(TakeBack { git: launch::git(cx)?, mine }), IsTakenBack)?; }
+if ended != Ok(End::Code(0)) { cx.begin(on::work(TakeBack { git: launch::git(cx)?, mine, nonce: cx.nonce() }), IsTakenBack)?; }
 ```
 (compiled and tested as `MakeCheckout` and `TakeBack`, `engine/proofs/git.rs`: **copy that one.**) Keep the `Repository`, not the folder: `find` is for a folder that the user trusts. An answer whose `code` is `None` was cut.
 - **`Err`: nothing was done. `Ok`: it began,** and `ran.end` says how it ended. After anything but `Code(0)` a part can be done, or all of it: look again. `left` is a lock that is there now. A commit says by itself whether there is one, also if a hook after it failed. `Head::Unknown`: there may be one, so never say that there is none.
-- **Take back only what this very attempt made, known by its identity and not by its name:** the folder that it made itself (`Item`, `Cloned::is`), and the branch that git said it made; what somebody has put in since stays, and is told. That is a job of its own, begun in the step that hears of the failure, since in a job that was cancelled or is out of time nothing begins any more.
+- **Take back only what this very attempt made, each thing by its own proof:** that a folder is yours (`Item`, `Cloned::is`) says nothing of the checkout in it, nor of the branch, which is yours at the commit that you gave it. Without a checkout of yours only the empty folder goes. With one: `Change::WorktreeMove` to a name that nobody knows (`cx.nonce()`), look at it there, and then `WorktreeRemove` without `--force`, or back again. Looked at under its own name, it can get a file that git ignores right after the look, and lose it. What isn't as you made it, or can't be told, stays, and you say where. That is a job of its own, begun in the step that hears of the failure, since in a job that was cancelled or is out of time nothing begins any more.
 - **After a core's end nobody cleans up.** Whoever makes something for a while (a dock, the copy for a skill's checks) stores where before the job begins, and clears it at the next start.
-- **A clone at a commit** is `CloneAs { at: Some(commit), .. }`: no branch, and that commit, though the other repository goes on meanwhile.
+- **A clone** gives two answers: `is` says that the folder is yours, `is_done()` that all of the clone is there. **At a commit** it is `CloneAs { at: Some(commit), .. }`: no branch, and that commit, though the other repository goes on meanwhile.
 - **A program that changes something and then ends** (a skill's check, a dock's recipe): `outside.run(&run)`, from `launch::run(cx, ToRun { … })?`. What it started ends with it, but for what has left its process group: a daemon goes on, and nobody here knows of it. What it said last can have a secret in it.
 - **In a test** the answers are yours: `desk.there.0.borrow().answers.to("/w/r: status -z", || answer("…"))` (a word with a space in it is in quotes); or the real ones, in a temporary folder: `a_real_worker(home, &steps)` with `users_git(home, path, &[])`.
 

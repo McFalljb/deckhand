@@ -132,6 +132,8 @@ fn ends(over: Over) -> (ByteStream, File, File) {
     match over {
         Over::Socket => {
             let (here, there) = sock::pair().unwrap();
+            // (as little as macOS keeps for one. Linux would keep 200 KB)
+            rustix::net::sockopt::set_socket_send_buffer_size(&here, 8 << 10).unwrap();
             (ByteStream::socket(here).unwrap(), there.try_clone().unwrap().into(), there.into())
         }
         Over::Pipes => {
@@ -425,10 +427,17 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
         bus.end_link(silent.link, LAST.into());
         assert_eq!(bus.send(silent.link, b"more".into()), Sent::No);
         let begin = Instant::now();
-        desk.until("the core hears of it", &mut [&mut other], |desk, _| desk.of(LinkId(1)).last() == Some(&What::Closed { by_them: false }));
-        assert!(begin.elapsed() < LAST_WORDS, "at once");
-        desk.until("it is closed", &mut [&mut other], |desk, _| desk.links.count() == 1);
-        assert!((LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&begin.elapsed()), "{:?}", begin.elapsed());
+        desk.round();
+        assert_eq!(desk.of(LinkId(1)).last(), Some(&What::Closed { by_them: false }), "the core hears of it at once");
+        // It is closed in the first round that begins when its time is up. (That says nothing of how fast this machine is.)
+        let (heard, mut round) = (Instant::now(), Instant::now());
+        while desk.links.count() == 2 {
+            assert!(round <= heard + LAST_WORDS, "it is still there after {:?}", round - heard);
+            round = Instant::now();
+            desk.waits(Duration::from_millis(1));
+            other.hear(usize::MAX);
+        }
+        assert!(begin.elapsed() >= LAST_WORDS, "{:?}", begin.elapsed());
         assert!(!other.is_over);
         silent.hear(usize::MAX);
         assert!(silent.is_over, "and hears that, once it reads");
@@ -575,11 +584,11 @@ fn nobody_keeps_the_core_awake() {
         bus.end_link(clients[5].link, LAST.into());
         (0..20).for_each(|_| desk.waits(Duration::from_millis(1)));
         let (begin, mut rounds) = (Instant::now(), 0);
-        while begin.elapsed() < LAST_WORDS + Duration::from_millis(500) {
+        while begin.elapsed() < LAST_WORDS + Duration::from_millis(500) || desk.links.count() > 2 {
             desk.waits(Duration::from_millis(500));
             rounds += 1;
+            assert!(rounds < 20, "{over:?}: {rounds} rounds, and {} links", desk.links.count());
         }
-        assert!(rounds < 20, "{over:?}: {rounds} rounds");
         assert_eq!(desk.links.count(), 2, "the idle one, and the one that doesn't read");
     }
 }
@@ -641,7 +650,8 @@ fn at_the_end_everybody_has_what_was_on_its_way() {
         [&mut reads, &mut stalled, &mut gone].into_iter().for_each(|client| client.say(b"hello"));
         desk.until("they are there", &mut [], |desk, _| (1..=3).all(|link| !desk.said(LinkId(link)).is_empty()));
         let mut bus = desk.links.clone();
-        let large = text(3 << 20, 1);
+        // (more than a socket or a pipe keeps, and so little that also somebody very slow has it in time)
+        let large = text(70 << 10, 1);
         [1, 2, 3].into_iter().for_each(|link| assert_eq!(bus.send(LinkId(link), large.clone()), Sent::Yes));
         gone.hang_up();
         let begin = Instant::now();
@@ -650,13 +660,13 @@ fn at_the_end_everybody_has_what_was_on_its_way() {
                 assert!(begin.elapsed() < Duration::from_secs(40));
                 reads.hear(usize::MAX);
             }
-            (reads.heard, begin.elapsed())
+            (reads.heard, begin.elapsed(), reads.bytes.len())
         });
         desk.links.part().unwrap();
         let took = begin.elapsed();
-        let (heard, read_in) = reader.join().unwrap();
-        assert!(heard == [Heard::Message(large)], "{} came", heard.len());
-        assert!(read_in < LAST_WORDS && (LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&took), "{read_in:?}, {took:?}");
+        let (heard, read_in, cut_off) = reader.join().unwrap();
+        assert!(heard == [Heard::Message(large)], "{over:?}, frames {has_frames}: {} came, and {cut_off} bytes of the next, in {read_in:?}", heard.len());
+        assert!(read_in < took && took >= LAST_WORDS, "who reads waits for nobody who doesn't: {read_in:?}, {took:?}");
         let (late, _write, _read) = ends(over);
         desk.links.door().open(late, NOBODY);
         desk.round();

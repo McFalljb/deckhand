@@ -212,10 +212,10 @@ mod tests {
     /// counted.
     #[test]
     fn a_line_never_waits_and_none_is_missing_unsaid() {
-        // SAFETY: a system call without conditions. A line that waits ends this test.
-        unsafe { libc::alarm(30) };
         for long in [1, 90, 255, 256, 257, 700] {
             for (name, ours, mut theirs) in outputs() {
+                // SAFETY: a system call without conditions. A line that waits ends this test.
+                unsafe { libc::alarm(30) };
                 let mut output = Output { missing: 0, is_broken_off: false };
                 let line = |n: usize| format!("{n}:{}", "x".repeat(long));
                 // (until it is full, and then a while longer)

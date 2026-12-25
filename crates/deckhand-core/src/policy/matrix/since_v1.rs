@@ -77,7 +77,8 @@ impl Case<'_> {
         let word = named(who, self.command, &self.about, self.settings);
         let at_most = match word {
             Some("new" | "more") => Decision::Allow,
-            Some("part") => most,
+            // (`less`: than the easiest of v1's commands for it. Another can have been stricter still)
+            Some("part" | "less") => most,
             _ => least,
         };
         if *self.settings != Settings::level(self.settings.level) {

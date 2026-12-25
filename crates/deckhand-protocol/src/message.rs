@@ -581,7 +581,8 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
 fn wrong(bytes: &[u8], why: &str) -> (ErrorCode, String) {
     let [kind, command] = json::words(bytes, [&["type"], &["command", "type"]]);
     match command.as_str() {
-        Some(name) if kind == "command" || kind == "agent_command" => wrong_command(name, why),
+        // (its name is in the sentence, so what is wrong with it is said as if it came by itself)
+        Some(name) if kind == "command" || kind == "agent_command" => wrong_command(name, &json::within("command", why)),
         _ => (ErrorCode::BadMessage, format!("This isn't a message that a client can send: {why}.")),
     }
 }

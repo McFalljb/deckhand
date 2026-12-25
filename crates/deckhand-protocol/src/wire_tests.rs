@@ -220,6 +220,7 @@ fn a_command_by_itself_is_read_as_the_core_reads_it() {
     let all = [
         r#"{"type":"tab.close","tab":"tab_1"}"#,
         r#"{"type":"tab.close"}"#,
+        r#"{"type":"tab.close","tab":"x"}"#,
         r#"{"type":"tab.close","tab":"tab_1","x":1}"#,
         r#"{"type":"tab.shut"}"#,
         r#"{"type":"tab.close","tab":"tab_1","tab":"tab_2"}"#,

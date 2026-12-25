@@ -196,6 +196,12 @@ pub(crate) fn at(field: &str, error: &serde_json::Error) -> serde_json::Error {
     Error::custom(inside.map_or_else(|| format!("`{field}`: {why}"), |(inside, why)| format!("`{field}.{inside}`: {why}")))
 }
 
+/// What [`at`] said, for whoever looks into this field already.
+pub(crate) fn within(field: &str, why: &str) -> String {
+    let inside = why.strip_prefix('`').and_then(|rest| rest.strip_prefix(field));
+    inside.and_then(|rest| rest.strip_prefix("`: ").map(Into::into).or_else(|| rest.strip_prefix('.').map(|rest| format!("`{rest}")))).unwrap_or_else(|| why.into())
+}
+
 /// A field's value as a `T`.
 fn value<T: DeserializeOwned>(raw: &RawValue) -> Result<T, serde_json::Error> {
     let raw = raw.get();

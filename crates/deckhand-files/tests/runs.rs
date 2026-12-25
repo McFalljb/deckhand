@@ -103,7 +103,11 @@ fn a_name_is_looked_for_only_in_whole_folders() {
     let path = |all: &[&str]| all.join(":");
     // (not where it can't be run, or is a folder)
     assert_eq!(on_path("it", &path(&["", ".", "b", &at("none"), &at("d"), &at("a"), &at("c"), &at("b")])), Some(place.at("c/it")));
-    assert_eq!(on_path("it", &path(&["b", "./b", ""])), None);
+    // (the way there from where this test runs: it is found by that, if anybody looks)
+    let up = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect::<Vec<_>>().join("/");
+    let relative = format!("{up}{}", place.at("b").canonicalize().unwrap().display());
+    assert!(Path::new(&relative).join("it").is_file());
+    assert_eq!(on_path("it", &path(&[&relative, &format!("./{relative}"), ""])), None);
     for name in ["", "b/it", "../it"] {
         assert_eq!(on_path(name, &at("b")), None, "{name}");
     }
@@ -168,11 +172,13 @@ fn a_large_input_and_a_large_answer_dont_wait_for_each_other() {
     };
     let answer = shell("cat", &input, input.len()).unwrap();
     assert!(answer.out == input.as_bytes() && answer.code == Some(0));
-    // more than anybody wants, also without an end: it is ended then, and says so
-    for script in ["cat", "cat; yes"] {
+    // more than anybody wants: it is ended then, and says so. It never comes to its own end
+    let (place, to_the_end) = (Place::new(), repeat(1000, "sleep 0.01"));
+    for script in ["cat", &format!("cat; {to_the_end}; echo > '{}'", place.at("ended").display())] {
         let answer = shell(script, &input, input.len() - 1).unwrap();
         assert!(answer.out == input.as_bytes()[..input.len() - 1] && answer.code.is_none());
     }
+    assert!(!place.at("ended").exists());
     // one that isn't read is no error
     let answer = shell("exec <&-; echo done; echo wrong >&2; exit 3", &input, 100).unwrap();
     assert_eq!((answer.out.as_slice(), answer.code, &*answer.errors), (&b"done\n"[..], Some(3), "wrong\n"));

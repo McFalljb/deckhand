@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use deckhand_core::{
-    engine::testing::{self, Ends, holder::Asked},
+    engine::testing::{self, Ends, What as Left, holder::Asked},
     launch,
     probe::{AGENT, a_script},
 };
@@ -37,6 +37,10 @@ impl Lane for Children {
     ];
     const SOMETIMES: &[&str] = &["killed at a frame for the holder", "a start never came there", "the holder was gone"];
 
+    /// The core ends a program that the holder ran once: whatever became of the holder, nobody else's is ended.
+    fn claims(&mut self, run: &Run, left: &Left) -> bool {
+        run.desk.there.0.borrow().holder.ran.iter().any(|it| *left == Left::Job(format!("End({:?})", it.id())))
+    }
     fn heals(&mut self, run: &mut Run) {
         run.desk.there.0.borrow_mut().holder.full = false;
         while run.desk.there.0.borrow().holder.linked && self.reads(run, &mut Dice(0)).is_some() {}

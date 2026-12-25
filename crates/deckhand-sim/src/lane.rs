@@ -1,5 +1,9 @@
 //! What one file says of its domain: what people do with it, what goes wrong, and what must stay true. All else of a run
 //! is there for it: the core and the world around it, kills, a judge, the count of what was reached, and shorter runs.
+//!
+//! A step does something through `Run`: somebody asks for a real command of the domain (`Run::asks`, with what that does), or
+//! the world changes something (`Run::does`). Who there is: `run::WINDOW` and the four after it. Only the engine's own lanes ask
+//! for scripts (`deckhand_core::probe`).
 
 use deckhand_core::engine::testing::What as Left;
 use serde::Serialize;
@@ -20,7 +24,12 @@ pub trait Lane: Default + 'static {
     const SOMETIMES: &'static [&'static str] = &[];
     /// The lanes without which nothing happens in its own runs. (What goes wrong with everything alike is always there.)
     const WITH: &'static [&'static str] = &[];
-    /// What holds after every step, by a plain `assert!`.
+    /// Whether the core does this of itself, for something that the lane knows of. It is asked of whatever does something and that
+    /// no request wants, once for each time. If no lane claims it, the run fails.
+    fn claims(&mut self, _: &Run, _: &Left) -> bool {
+        false
+    }
+    /// What holds after every step, by a plain `assert!`. What people heard in it: `Run::heard`.
     fn always(&mut self, _: &mut Run) {}
     /// It takes back whatever it did that keeps others from going on.
     fn heals(&mut self, _: &mut Run) {}
@@ -143,6 +152,7 @@ pub trait AnyLane {
     fn sometimes(&self) -> &'static [&'static str];
     fn with(&self) -> &'static [&'static str];
     fn step(&mut self, name: &str, run: &mut Run, dice: &mut Dice) -> Did;
+    fn claims(&mut self, run: &Run, left: &Left) -> bool;
     fn always(&mut self, run: &mut Run);
     fn heals(&mut self, run: &mut Run);
     fn at_rest(&mut self, run: &mut Run);
@@ -162,6 +172,9 @@ impl<L: Lane> AnyLane for L {
     fn step(&mut self, name: &str, run: &mut Run, dice: &mut Dice) -> Did {
         let (_, _, does) = L::STEPS.iter().find(|(its, ..)| *its == name).expect("the plan has only steps that there are");
         does(self, run, dice)
+    }
+    fn claims(&mut self, run: &Run, left: &Left) -> bool {
+        Lane::claims(self, run, left)
     }
     fn always(&mut self, run: &mut Run) {
         Lane::always(self, run);

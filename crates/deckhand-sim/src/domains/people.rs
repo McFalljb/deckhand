@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::{
     lane::{Dice, Did, Does, Lane, Step},
-    run::{Is, Reads, Run},
+    run::{AGENT, Is, OTHER_AGENT, Reads, Run},
 };
 
 #[derive(Default)]
@@ -100,7 +100,7 @@ impl People {
     }
     /// An agent asks what became of another's request.
     fn is_curious(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let (who, other) = dice.one_of([(1, 2), (2, 1)])?;
+        let (who, other) = dice.one_of([(AGENT, OTHER_AGENT), (OTHER_AGENT, AGENT)])?;
         let of = dice.one_of(run.judge.book.iter().filter(|asked| asked.who == other).map(|asked| asked.id))?;
         if !run.is_here(who) {
             return None;
@@ -119,11 +119,11 @@ impl People {
         run.second_window()
     }
     fn rights(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let (who, level) = (dice.one_of([1, 2])?, dice.one_of([Level::Free, Level::Free, Level::Balanced, Level::Strict])?);
+        let (who, level) = (dice.one_of([AGENT, OTHER_AGENT])?, dice.one_of([Level::Free, Level::Free, Level::Balanced, Level::Strict])?);
         run.may_now(who, level)
     }
     fn is_revoked(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let who = dice.one_of([1, 2])?;
+        let who = dice.one_of([AGENT, OTHER_AGENT])?;
         run.is_revoked(who)
     }
     /// One link is so full that no more of it is read. Whoever asks for something then waits for one of its messages at most.

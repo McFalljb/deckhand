@@ -12,8 +12,8 @@ use std::{
 
 use crate::{
     domains::{ALWAYS, lanes},
-    judge::Breach,
-    lane::Dice,
+    judge::{Breach, breaks},
+    lane::{AnyLane, Dice},
     run::Run,
 };
 
@@ -140,6 +140,7 @@ pub fn runs_with(run: impl FnOnce() -> Run, steps: &[Step], mut sees: impl FnMut
                 *reached.entry(format!("{}.{}", step.lane, step.name)).or_default() += 1;
             }
             run.look();
+            are_claimed(&mut run, &mut lanes);
             lanes.iter_mut().for_each(|(_, lane)| lane.always(&mut run));
             sees(run.shape());
         }
@@ -151,12 +152,22 @@ pub fn runs_with(run: impl FnOnce() -> Run, steps: &[Step], mut sees: impl FnMut
         run.heals();
         run.at_rest();
         lanes.iter_mut().for_each(|(_, lane)| lane.at_rest(&mut run));
+        are_claimed(&mut run, &mut lanes);
         reached.append(&mut run.judge.reached);
         let seen = run.desk.there.0.borrow_mut().seen.take();
         Ran { reached, all: seen.expect("`Run::new` wants it").all, turns: run.desk.turns }
     }));
     PLAYS.set(false);
     ran.map_err(|_| BROKE.take().expect("somebody listens"))
+}
+
+/// Whatever does something is wanted by a request, or a lane knows why it is done.
+fn are_claimed(run: &mut Run, lanes: &mut [(&'static str, Box<dyn AnyLane>)]) {
+    for left in std::mem::take(&mut run.unclaimed) {
+        if !lanes.iter_mut().any(|(_, lane)| lane.claims(run, &left)) {
+            breaks("whatever acts is somebody's", "job", format!("{left:?} leaves, and nobody wants it"));
+        }
+    }
 }
 
 /// As few steps as still break the same rule for the same kind of thing, or as few as there was time for. And how they do.

@@ -7,10 +7,7 @@ use deckhand_core::{
     engine::{
         Cx,
         io::{Effect, LinkId, Pool, ProcessId, Slot},
-        testing::{
-            self, At, Desk, Ends, Left, Saw, Seen, Someone, What as Leaves, for_agent, for_script,
-            holder::{Ran, Scripted},
-        },
+        testing::{self, At, Desk, Ends, Left, Saw, Seen, Someone, What as Leaves, for_agent, for_script, holder::Scripted},
         tokens,
     },
     limits::workers,
@@ -25,7 +22,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     hello::Again,
     id::{AgentId, RequestId},
-    message::{CallWhat, ClientMessage, CoreMessage, Final, Finally, Finished, Request, ResultMessage, Said},
+    message::{CallWhat, ClientMessage, CoreMessage, Event, EventName, EventsSubscribe, Final, Finally, Finished, Request, ResultMessage, Said},
     number::Count,
     policy::{Level, Reach},
     view::{Asked as Question, ViewName, Views},
@@ -45,7 +42,12 @@ const NOT_ALLOWED: &[ErrorCode] = &[ErrorCode::NotPermitted, ErrorCode::OutOfRea
 
 /// Who is there, by their place in `Run::people`.
 pub const WINDOW: usize = 0;
+/// This one reaches every project, and the other only its own.
+pub const AGENT: usize = 1;
+pub const OTHER_AGENT: usize = 2;
 pub const BROWSER: usize = 3;
+/// A command line of the user's.
+pub const SCRIPT: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -97,15 +99,15 @@ pub struct Run {
     pub people: Vec<Person>,
     /// The numbers of the answers that came since somebody last said hello, each with its link.
     came: Vec<(LinkId, Count)>,
-    /// What nobody asked for, and a lane says will come.
-    expected: Vec<Does>,
+    /// What left, does something, and no request wants.
+    pub unclaimed: Vec<Leaves>,
     pub calls: Vec<Called>,
     /// Those that were answered, or whose link is gone.
     pub old_calls: Vec<Called>,
     /// What left in this step and does more than look.
     pub just_left: Vec<Leaves>,
-    /// What else people read in this step: events, and whatever isn't an answer or a call.
-    pub heard: Vec<(usize, CoreMessage)>,
+    /// The events that somebody read in this step (`listens`).
+    pub heard: Vec<(usize, Event)>,
     dies: Option<Dies>,
     windows: u64,
     /// How often the core was started after the first time.
@@ -137,17 +139,17 @@ impl Run {
             somebody(desk.browser(), Kind::Browser),
             somebody(desk.program(for_script()), Kind::Script),
         ];
-        for who in [1, 3] {
+        for who in [AGENT, BROWSER] {
             desk.watch(&mut people[who].it, &[ViewName::Notifications]);
         }
-        let (came, expected, calls, old_calls, just_left, heard, dies, windows, starts) = Default::default();
+        let (came, unclaimed, calls, old_calls, just_left, heard, dies, windows, starts) = Default::default();
         let judge = Judge::new(store);
         let mut run = Self {
             judge,
             desk,
             people,
             came,
-            expected,
+            unclaimed,
             calls,
             old_calls,
             just_left,
@@ -223,6 +225,11 @@ impl Run {
         self.sees();
         self.desk.says(&self.people[who].it, message);
     }
+    /// It wants to hear of these events from now on, wherever they are.
+    pub fn listens(&mut self, who: usize, events: &[EventName]) {
+        let all = EventsSubscribe { only: Some(events.to_vec()), session: None, project: None, harness: None, since: None };
+        self.says(who, &ClientMessage::EventsSubscribe(all));
+    }
     /// The holder does something, and says so if somebody is linked to it.
     pub fn holder_says(&mut self, does: impl FnOnce(&mut Scripted) -> Vec<u8>) {
         self.sees();
@@ -232,10 +239,6 @@ impl Run {
         } else {
             does(&mut self.desk.there.0.borrow_mut().holder);
         }
-    }
-    /// Something will leave that nobody asked for: once, unless it says that it can be done again (`Effect::Writes`).
-    pub fn expects(&mut self, does: Does) {
-        self.expected.push(does);
     }
     /// From now on everybody's request can be refused with this, those that aren't over included.
     pub fn trouble(&mut self, code: ErrorCode) {
@@ -653,27 +656,16 @@ impl Run {
             }
         }
     }
-    /// Whatever does something is wanted by a request, or by a lane that said so.
     fn left(&mut self, left: &Left) {
         let Left { what, effect, .. } = left;
         if self.is_loud {
             println!("    {what:?} leaves ({effect:?})");
         }
+        let is_wanted = self.judge.left(left);
         if *effect > Effect::Looks {
             self.just_left.push(what.clone());
+            self.unclaimed.extend(Some(what.clone()).filter(|_| !is_wanted));
         }
-        if self.judge.left(left) || *effect == Effect::Looks || self.is_a_program_of_ours(what) {
-            return;
-        }
-        let Some(at) = self.expected.iter().position(|does| does.is(what)) else { breaks("whatever acts is somebody's", "job", format!("{what:?} leaves, and nobody wants it")) };
-        if *effect == Effect::Acts {
-            self.expected.remove(at);
-        }
-    }
-    /// The core ends a program that the holder ran once: whatever became of the holder, nobody else's is ended.
-    fn is_a_program_of_ours(&self, what: &Leaves) -> bool {
-        let ends = |it: &Ran| *what == Leaves::Job(format!("End({:?})", it.id()));
-        self.desk.there.0.borrow().holder.ran.iter().any(ends)
     }
 
     // ---- what they read
@@ -715,7 +707,8 @@ impl Run {
             }
             CoreMessage::Result(_) => {}
             CoreMessage::Call(call) => self.calls.push(Called { who, call: call.call }),
-            other => self.heard.push((who, other)),
+            CoreMessage::Event(event) => self.heard.push((who, event)),
+            _ => {}
         }
     }
 
@@ -780,14 +773,14 @@ impl Run {
             }
         }
         assert!(self.open().is_empty(), "somebody asked what became of these, and heard nothing");
-        for who in 0..3 {
+        for who in [WINDOW, AGENT, OTHER_AGENT] {
             let n = self.next_request();
             self.asks(who, a_script("set last 1"), vec![Does::shared("probe", &"last", json!("1"))]);
             self.look();
             let end = &self.judge.book[n].end;
             assert!(matches!(end, Some(Final::Ok(_))), "{who} isn't served any more: {end:?}");
         }
-        let questions = self.people[0].it.views.views().confirmations.as_ref().map_or(0, |all| all.0.len());
+        let questions = self.people[WINDOW].it.views.views().confirmations.as_ref().map_or(0, |all| all.0.len());
         assert_eq!(questions, 0, "somebody is still asked about what is over");
         let now = self.desk.there.0.borrow().now;
         assert!(self.desk.core.next_deadline().is_none_or(|at| at.0 > now * 1_000_000), "the core never sleeps");

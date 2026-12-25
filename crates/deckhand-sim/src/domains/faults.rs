@@ -1,6 +1,6 @@
 //! What goes wrong with everything alike: the core, the drive, the workers and the clock.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use deckhand_core::{
     engine::{
@@ -13,13 +13,15 @@ use deckhand_core::{
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
 use crate::{
-    lane::{Dice, Did, Does, Lane, Step},
+    lane::{Dice, Did, Lane, Step},
     run::Run,
 };
 
 #[derive(Default)]
 pub struct Faults {
     crowds: u32,
+    /// Its work, as far as that hasn't left.
+    crowd: BTreeSet<String>,
     /// Work that nobody asked for has taken every worker, and maybe all the room in the queue, too.
     is_crowded: bool,
 }
@@ -53,6 +55,9 @@ impl Lane for Faults {
     ];
     const WITH: &[&str] = &["scripts"];
 
+    fn claims(&mut self, _: &Run, left: &What) -> bool {
+        matches!(left, What::Job(job) if self.crowd.remove(job))
+    }
     fn heals(&mut self, run: &mut Run) {
         self.crowd_ends(run, &mut Dice(0));
     }
@@ -132,7 +137,7 @@ impl Faults {
                 many += 1;
             }
         });
-        (0..many).for_each(|nth| run.expects(Does::acts(What::Job(format!("Acts({:?})", name(nth))))));
+        self.crowd.extend((0..many).map(|nth| format!("Acts({:?})", name(nth))));
         Some(())
     }
     fn crowd_ends(&mut self, run: &mut Run, _: &mut Dice) -> Did {

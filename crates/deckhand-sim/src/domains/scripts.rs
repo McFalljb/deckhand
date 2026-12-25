@@ -9,16 +9,15 @@ use deckhand_core::{
     probe::{self, a_script},
 };
 use deckhand_protocol::{
-    caller::Caller,
     error::ErrorCode,
-    message::{CallWhat, ClientMessage, CopyText, CoreMessage, Event, EventName, EventPlace, EventsSubscribe, Happened, OpenOutside},
+    message::{CallWhat, CopyText, Event, EventName, EventPlace, Happened, OpenOutside},
     text::{Line, Text},
 };
 use serde_json::json;
 
 use crate::{
     lane::{Dice, Did, Does, Lane, Step},
-    run::Run,
+    run::{AGENT, OTHER_AGENT, Run, SCRIPT},
 };
 
 /// `#` is the number of the request, so whatever leaves or is stored says whose it is.
@@ -93,12 +92,12 @@ impl Lane for Scripts {
 
     /// Nothing is done to what is gone. Whoever listens hears of each thing once, in its order, and not of what they did.
     fn always(&mut self, run: &mut Run) {
-        for (who, message) in &run.heard {
-            let CoreMessage::Event(Event { place, what: Happened::Command(it), .. }) = message else { continue };
+        for (who, event) in &run.heard {
+            let Event { place, what: Happened::Command(it), .. } = event else { continue };
             let last = self.events.insert(*who, *place);
             assert!(last.is_none_or(|last| last < *place), "{who} hears of {place:?} after {last:?}");
             // (all scripts are one caller, and one that has ended isn't the one that came after it)
-            let is_theirs = it.by != Caller::Script {} && Some(&it.by) == run.desk.caller(&run.people[*who].it).as_ref();
+            let is_theirs = *who != SCRIPT && Some(&it.by) == run.desk.caller(&run.people[*who].it).as_ref();
             assert!(!is_theirs, "{who} hears of what they did themselves");
         }
         if run.starts != self.starts {
@@ -179,15 +178,14 @@ impl Scripts {
     }
     /// More questions than an agent may have open, or more requests than one client may.
     fn asks_too_much(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let who = dice.one_of([1, 2].into_iter().filter(|who| run.is_here(*who)))?;
+        let who = dice.one_of([AGENT, OTHER_AGENT].into_iter().filter(|who| run.is_here(*who)))?;
         let (many, script) = dice.one_of([(ASKS_PER_CALLER_MAX, "of q#; act a#"), (PENDING_PER_CLIENT_MAX, "wait w#; look w#z")])?;
         (0..=many).for_each(|_| self.asks_for(who, script, run));
         Some(())
     }
     fn listens(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let who = run.somebody(dice)?;
-        let all = EventsSubscribe { only: Some(vec![EventName::Command]), session: None, project: None, harness: None, since: None };
-        run.says(who, &ClientMessage::EventsSubscribe(all));
+        run.listens(who, &[EventName::Command]);
         Some(())
     }
     /// What all of them are about goes.

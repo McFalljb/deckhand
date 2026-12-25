@@ -39,6 +39,10 @@ fn started(d: &Desk, job: &str) -> bool {
 fn fill(d: &mut Desk) {
     d.does(|cx| (0..limits::workers(io::Pool::Programs).0).for_each(|n| probe::begin(cx, &format!("busy{n}"), "").unwrap()));
 }
+/// And not even room to wait.
+fn fill_queue(d: &mut Desk) {
+    d.does(|cx| _ = (0..).take_while(|n| probe::begin(cx, &format!("queued{n}"), "").is_ok()).count());
+}
 fn trouble(d: &Desk, on: bool) {
     d.there.0.borrow_mut().trouble = on.then(full);
 }
@@ -436,6 +440,11 @@ fn what_an_earlier_step_did_isnt_called_undone_either() {
     let nobody: Then = |_, _| ();
     let window_leaves: Then = |d, w| d.leaves(w);
     let (no_place, asked): (Then, Then) = (|d, _| fill(d), |d, _| d.does(|cx| cx.model.probe.set("lost.y", "npm")));
+    let no_room: Then = |d, _| fill_queue(d);
+    let side_ends: Then = |d, _| {
+        d.works("side");
+        fill_queue(d);
+    };
     for (first, does, meanwhile, then, end) in [
         ("act x", true, is_full, "look y; set a 1", ErrorCode::DiskFull),
         ("act x", true, gone, "look y; set a 1", ErrorCode::NotFound),
@@ -446,10 +455,16 @@ fn what_an_earlier_step_did_isnt_called_undone_either() {
         ("set b 1; look x", true, gone, "look y; set a 1", ErrorCode::NotFound),
         ("do (act x)", true, gone, "look y; set a 1", ErrorCode::NotFound),
         ("act x", true, asked, "do (of y; act y); set a 1", ErrorCode::NotFound),
+        // (nobody waits for what began beside it, whether that is over by now or still in the queue)
+        ("begin side; look x", true, side_ends, "act y; set a 1", ErrorCode::QueueFull),
+        ("begin side; look x", true, no_room, "act y; set a 1", ErrorCode::QueueFull),
+        ("do (begin side; look x)", true, no_room, "act y; set a 1", ErrorCode::QueueFull),
+        ("begin side; look x", true, nobody, "wait y; set a 1", ErrorCode::Timeout),
         ("do (set b 1); look x", true, gone, "do (look y; set a 1)", ErrorCode::NotFound),
         ("look x", false, is_full, "look y; set a 1", ErrorCode::DiskFull),
         ("look x", false, gone, "do (look y; set a 1)", ErrorCode::NotFound),
         ("look x", false, no_place, "act y; set a 1", ErrorCode::Timeout),
+        ("look x", false, no_room, "act y; set a 1", ErrorCode::QueueFull),
         ("look x", false, window_leaves, "copy y; set a 1", ErrorCode::NoWindow),
         ("look x", false, nobody, "panic", ErrorCode::Internal),
         // (that the user is asked is nothing of it)

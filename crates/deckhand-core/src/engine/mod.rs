@@ -731,8 +731,8 @@ impl Core {
     /// The unit is stored. Now everybody is told: the views first, then what was asked of others, then the answer.
     fn leave(&mut self, unit: Unit, of: Option<RequestId>) {
         let Unit { turn, told, lasting, .. } = unit;
-        // (a job and a call count when they leave: `may_leave`)
-        let acts = turn.to_holder.iter().any(|word| word.effect > Effect::Looks);
+        // (what it waits for counts when it leaves: `may_leave`. What is begun beside it is nobody's by then, so it counts now)
+        let acts = turn.to_holder.iter().any(|word| word.effect > Effect::Looks) || turn.begun.iter().any(|begun| begun.what.effect() > Effect::Looks);
         if let Some(id) = of.filter(|_| lasting || acts) {
             self.life.did(id);
         }

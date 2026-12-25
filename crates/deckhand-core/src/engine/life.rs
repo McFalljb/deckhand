@@ -46,7 +46,8 @@ pub(super) struct Living {
     pub cancelled: Option<Refusal>,
     /// It has had its `result`. What comes next of it is `finished`.
     pub told: bool,
-    /// Something of it was stored, or has left and acts. From then on nobody may say that nothing was done.
+    /// Something of it was stored, or has left and acts, or was begun beside it. From then on nobody may say that nothing was
+    /// done.
     did: bool,
     /// The last reason that the engine itself had for not doing what was wanted. Its step may pass that on as it is.
     why: Option<Refusal>,
@@ -204,7 +205,7 @@ impl Life {
     pub fn has_result_now(&mut self, id: RequestId) -> bool {
         !std::mem::replace(&mut self.change(id).told, true)
     }
-    /// A unit of it changed something that is stored.
+    /// A unit of it changed something that is stored, or began something beside it that acts.
     pub fn did(&mut self, id: RequestId) {
         let request = self.change(id);
         request.did = true;

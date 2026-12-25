@@ -37,6 +37,8 @@ struct Client {
     /// What the system hasn't taken yet.
     to_write: Vec<u8>,
     bytes: Vec<u8>,
+    /// No line ends before this. (Much comes in small pieces on macOS: gone through again with each, 3 MiB took two seconds.)
+    looked: usize,
     streams: BTreeMap<Channel, Vec<u8>>,
     heard: Vec<Heard>,
     /// The link has ended.
@@ -97,7 +99,11 @@ impl Client {
                 }
                 count
             } else {
-                let Some(end) = self.bytes.iter().position(|byte| *byte == b'\n') else { break };
+                let Some(more) = self.bytes[self.looked..].iter().position(|byte| *byte == b'\n') else {
+                    self.looked = self.bytes.len();
+                    break;
+                };
+                let end = std::mem::take(&mut self.looked) + more;
                 self.heard.push(Heard::Message(self.bytes[..end].into()));
                 end + 1
             };
@@ -161,7 +167,7 @@ impl Desk {
         let (stream, write, read) = ends(over);
         assert!(self.links.door().open(stream, NOBODY));
         self.opened += 1;
-        Client { link: LinkId(self.opened), has_frames, write: Some(write), read: Some(read), to_write: vec![], bytes: vec![], streams: BTreeMap::new(), heard: vec![], is_over: false }
+        Client { link: LinkId(self.opened), has_frames, write: Some(write), read: Some(read), to_write: vec![], bytes: vec![], looked: 0, streams: BTreeMap::new(), heard: vec![], is_over: false }
     }
     fn round(&mut self) {
         self.waits(Duration::ZERO);
@@ -688,7 +694,7 @@ fn nobody_but_the_window_speaks_on_its_link() {
         desk.links.door().arrivals.send(arrival).unwrap();
         desk.opened += 1;
         let (write, read) = (Some(socket.try_clone().unwrap().into()), Some(socket.into()));
-        let mut client = Client { link: LinkId(desk.opened), has_frames: false, write, read, to_write: vec![], bytes: vec![], streams: BTreeMap::new(), heard: vec![], is_over: false };
+        let mut client = Client { link: LinkId(desk.opened), has_frames: false, write, read, to_write: vec![], bytes: vec![], looked: 0, streams: BTreeMap::new(), heard: vec![], is_over: false };
         client.say(b"hello");
         let link = client.link;
         desk.until("it is there", &mut [], |desk, _| !desk.said(link).is_empty());
@@ -779,7 +785,8 @@ fn without_a_descriptor_nobody_is_let_in_for_a_while() {
     let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
     let mut desk = Desk::new();
     desk.links.listen(Some(sock::listen(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap()));
-    let _somebody = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
+    let comes = || sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
+    let somebody = comes();
     let limit = getrlimit(Resource::Nofile);
     // (the next one gets the lowest number that is free, and there is none below this)
     let next = std::os::fd::AsRawFd::as_raw_fd(&rustix::io::dup(desk.links.0.borrow().wakes.as_fd()).unwrap());
@@ -793,6 +800,10 @@ fn without_a_descriptor_nobody_is_let_in_for_a_while() {
     let notes = desk.links.notes();
     assert!(rounds < 12 && !notes.is_empty() && notes.iter().all(|note| note.contains("nobody can be let in")), "{rounds} rounds: {notes:?}");
     assert_eq!(desk.heard, []);
+    // Linux keeps whoever waits. macOS hangs up on them, and they have to come again.
+    let is_thrown_out = rustix::io::read(&somebody, &mut [0; 1]) == Ok(0);
+    assert_eq!(is_thrown_out, cfg!(target_os = "macos"));
+    let _again = is_thrown_out.then(comes);
     desk.until("there is one", &mut [], |desk, _| desk.heard == [(LinkId(1), What::Opened)]);
 }
 

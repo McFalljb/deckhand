@@ -63,7 +63,8 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 const AT_ONCE: usize = 64 << 10;
 /// So many wait at the door, and of so many the signature is looked at, at once.
 const AT_THE_DOOR: usize = 16;
-/// Nobody is let in for so long after the system had no descriptor left for the last one.
+/// Nobody is let in for so long after the system had no descriptor left for the last one. (macOS has hung up on that one, which
+/// has to come again. Linux lets it wait.)
 const LET_IN_AGAIN: Duration = Duration::from_millis(100);
 
 /// What still comes from the other end.

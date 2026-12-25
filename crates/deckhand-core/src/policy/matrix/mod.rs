@@ -13,6 +13,7 @@
 //! Everything before and after that is the core's own: the link, the token, the policy, the gate, the question and its answer.
 
 mod commands;
+mod compound;
 mod rules;
 mod since_v1;
 #[path = "../../../../deckhand-protocol/tests/v1/mod.rs"]

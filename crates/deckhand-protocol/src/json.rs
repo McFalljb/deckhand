@@ -55,6 +55,13 @@ pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::
 /// Whether `bytes` are one JSON value within the limits, with no key twice in an object. A number may be larger than any
 /// that a program here can hold.
 pub fn check(bytes: &[u8], limits: JsonLimits) -> Result<(), BadJson> {
+    look_over(bytes, limits, |key, _| format!("the key {:?} twice in one object", short(key)))
+}
+/// The same, for whoever may not show what is written there: the sentence says what is wrong and where, and quotes nothing.
+pub fn check_quietly(bytes: &[u8], limits: JsonLimits) -> Result<(), BadJson> {
+    look_over(bytes, limits, |_, at| format!("a key twice in one object, at byte {at}"))
+}
+fn look_over(bytes: &[u8], limits: JsonLimits, twice: fn(&str, usize) -> String) -> Result<(), BadJson> {
     let bad = |why: &str| Err(BadJson(why.into()));
     let text = std::str::from_utf8(bytes).map_err(|error| BadJson(error.to_string()))?;
     serde_json::from_str::<IgnoredAny>(text)?;
@@ -81,8 +88,8 @@ pub fn check(bytes: &[u8], limits: JsonLimits) -> Result<(), BadJson> {
                         if keys > limits.keys {
                             return bad("too many keys");
                         }
-                        if let Some(twice) = open.last_mut().and_then(|there| there.replace(string)) {
-                            return bad(&format!("the key {:?} twice in one object", short(&twice)));
+                        if let Some(key) = open.last_mut().and_then(|there| there.replace(string)) {
+                            return bad(&twice(&key, at));
                         }
                     }
                 }
@@ -437,6 +444,8 @@ mod tests {
     fn hostile_text_is_refused() {
         assert!(refusal(r#"{"a":1,"a":2}"#).contains("twice"));
         assert!(refusal(r#"{"a":1,"\u0061":2}"#).contains("twice"), "however the key is spelled");
+        assert_eq!(check_quietly(br#"{"a":{"secret":1,"\u0073ecret":2}}"#, SMALL).unwrap_err().0, "a key twice in one object, at byte 17");
+        assert_eq!(check_quietly(b"[[[[1]]]]", SMALL), check(b"[[[[1]]]]", SMALL));
         for bad in ["", " ", "{", "[1,]", "{\"a\"}", "1 2", "{} {}", "nul", "1e", "\"\n\"", "'a'", "// a\n1", "0x10", "NaN", "\"\\ud800\""] {
             refusal(bad);
         }

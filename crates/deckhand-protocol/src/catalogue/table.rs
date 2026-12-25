@@ -187,17 +187,21 @@ const FOLLOWER: &str = "{--project}, or {--chats}";
 const EACH_CHOICE: &str = "each of {--choices} says it";
 const WHICH_DRAFT: &str = "{--version}, or {--hash}";
 const WAIT_ENDS: &str = "anything you started ends it";
+const BAR: Arg = must("bar", Line, "your own name for the line, like `build`");
+const BAR_ON: &str = "{--session}, or {--all}";
+const STYLED: &str = "{--session}, or {--path}";
+const STYLES: &str = "{--of}, {--row} or both, or {--all}";
 const PLUGIN_PACKAGE: Arg = must("package", Text, "the hash of the plugin's package, from the list of the plugins");
 
 pub(super) const fn own(own: Own) -> Entry {
     match own {
         Own::Do => entry!(Changes [
-            must("file", Path, "the JavaScript file"),
-            some("cap", "what it may do: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network`").may("it may only compute"),
-            TIMEOUT.may("it ends after 5 seconds"),
-            may("max_memory_mb", Number, "how many megabytes it may take", "16"),
-            may("max_steps", Number, "how many steps of its program it may take", "100 million"),
-            must("script_args", Text, "what the script gets as `deck.args`").many(Again).may("it gets none").placed(),
+            must("file", Path, "the JavaScript file, the body of an async function: `deck.call` runs a command, and `return` gives the result"),
+            some("cap", "what it may do, of what you may yourself: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network` or `harness_rules`").may("the first three"),
+            TIMEOUT.about("how long it may run, in milliseconds: 100 to 600000").may("5 seconds"),
+            may("max_memory_mb", Number, "how many megabytes it may take: 1 to 256", "16"),
+            may("max_steps", Number, "how many steps of its program it may take: 1000 to 1000000000", "100 million"),
+            must("script_args", Text, "what the script gets as `deck.args`: after `--` whatever stands there, also what looks like a flag").many(Again).may("it gets none").placed(),
         ] "steps.js --cap read_state"),
         Own::Shot => entry!(Changes [
             must("path", Path, "the PNG file to write").may("a new file, whose path is printed").placed(),
@@ -358,6 +362,12 @@ pub(super) const fn of(command: CommandName) -> Offer {
             ALL.about("every notice").one_of("{--notice}, {--session} or {--all}"),
         ] "ntc_3"),
         NoticeClear => gets!(Changes [] ""),
+        NoticePost => gets!(Changes [
+            TITLE,
+            must("summary", Line, "more of it, in one sentence").may("it has only its title"),
+            must("kind", Text, "which sign and sound it has: `finished`, `waiting`, `error`, `exited`, `job`, `service`, `plugin` or `agent`").may("those of whoever posts it"),
+            OWN_SESSION.about("the session that a click on it opens"),
+        ] "'The build is green' --kind finished"),
         ConfirmCancel => gets!(Changes [must("ask", Text, "the question's id, like `ask_3`")] "ask_3").or(&[E::AlreadyAnswered]),
         RequestCancel => gets!(Changes [REQUEST] "req_3f9a0c11d2e4b5a6_0123456789abcdef_7").or(&[E::AlreadyDone]),
         RequestOutcome => gets!(Reads [REQUEST] "req_3f9a0c11d2e4b5a6_0123456789abcdef_7"),
@@ -471,6 +481,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentCapabilities => gets!(Reads [HARNESS.may("every harness").placed()] "codex"),
         AgentRuleList => gets!(Reads [] ""),
         AgentReport | PanelSet | PanelRemove | CommentTake => Offer::Integration,
+         // (as in v1, `deckhand do` is the way)
+         AgentRuleSet | AgentRuleRemove => Offer::Integration,
         ActionItemSet => gets!(Changes [
             ITEM.about("your own name for the question, like `database`. The same name again changes it, all of it"),
             must("question", Line, "the question, in one line"),
@@ -931,15 +943,41 @@ pub(super) const fn of(command: CommandName) -> Offer {
             OWN_SESSION,
         ] "word-count count 9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa"),
 
+        PluginBarSet => gets!(Changes [
+            BAR.into("bar.id"),
+            must("text", Line, "what the line says").into("bar.text"),
+            SESSION.about("the session it stands beside").into("bar.on.session").one_of(BAR_ON),
+            ALL.about("every session").into("bar.on.all").one_of(BAR_ON),
+            must("tone", Text, "`neutral`, `accent`, `success`, `warning`, `danger` or `info`").may("`neutral`").into("bar.tone"),
+        ] "build 'Build: 3 of 7' --session ses_3 --tone info"),
+        PluginBarRemove => gets!(Changes [
+            BAR,
+            SESSION.about("the session it stands beside").into("on.session").one_of(BAR_ON),
+            ALL.about("the one for every session").into("on.all").one_of(BAR_ON),
+        ] "build --session ses_3"),
+        PluginStyleSet => gets!(Changes [
+            SESSION.about("the row of this session").into("style.on.session").kind("session").one_of(STYLED),
+            PATH.about("the row of this file").into("style.on.path").kind("file").one_of(STYLED),
+            must("color", Line, "its colour").may("it has the one that Deckhand gives it").into("style.color"),
+            must("icon", Line, "its icon").may("it has the one that Deckhand gives it").into("style.icon"),
+            must("order", Number, "its place: a lower number comes first").may("it stays where it is").into("style.order"),
+            on("hidden", "the row isn't shown, if the user allows that", "it is shown").into("style.hidden"),
+        ] "--session ses_3 --color success"),
+        PluginStyleClear => gets!(Changes [
+            must("of", Text, "those of `session` rows, or of `file` rows").into("which.match.kind").one_of(STYLES),
+            must("row", Text, "those of one row: a session's id, or a file's whole path").into("which.match.id").one_of(STYLES),
+            ALL.about("all that you gave").one_of(STYLES),
+        ] "--of session"),
+
         // The user's alone, or a plugin's
         WorkspaceOpen | WorkspaceForget | FolderSet | SessionShowNone | ConversationSearch | ConversationResumeCopy | ConversationReceiveCopy | TerminalOpenLink => Offer::Never,
-        ViewSidebar | ViewJobForm | AtlasPickModel | AtlasDraft | NoticePost | ConfirmAccept | AskAnswer => Offer::Never,
+        ViewSidebar | ViewJobForm | AtlasPickModel | AtlasDraft | ConfirmAccept | AskAnswer => Offer::Never,
         PolicySet | StandingApprovalAdd | StandingApprovalRevoke | TokenCopyControl | SetupOpen | UsageSetSources => Offer::Never,
         UpdateCheck | UpdateSkip | UpdateLater | UpdateDownload | UpdateInstall | UpdateSetCheck | HolderReplace | HolderRecover | HolderRestart => Offer::Never,
         WebSetAccess | WebSetListen | WebPair | WebDevices | WebRevoke => Offer::Never,
         MachineSetEnabled | MachineSetReachable | MachinePair | MachineUpdate | MachineRepair | MachineRemove | MachineRename | MachineConnect | MachineOpenPage => Offer::Never,
         AgentReloadLater | AgentDismissBanner | AgentMailApprove | AgentMailDrop | AgentMute | AgentHeld | AgentInstall | AgentConfigureReset | AgentExtension => Offer::Never,
-        AgentAccountAdd | AgentAccountRemove | AgentAccountRename | AgentAccountSetDefault | AgentRuleSet | AgentRuleApprove | AgentRuleReject | AgentRuleRemove => Offer::Never,
+        AgentAccountAdd | AgentAccountRemove | AgentAccountRename | AgentAccountSetDefault | AgentRuleApprove | AgentRuleReject => Offer::Never,
         PanelAction | ActionItemAnswer | CommentAdd | CommentKeep | FileSearch | FileTreeHideIgnored | FileTreePage | DocRecover | DocImage => Offer::Never,
         ChangesSelect | ChangesStage | ChangesUnstage | ChangesDiscard | ChangesCommit => Offer::Never,
         BrowserZoom | BrowserFind | BrowserFindClose | BrowserEdit | BrowserDevtools | BrowserOpenOutside | BrowserDownload | BrowserStopAgent | BrowserTakeOver => Offer::Never,
@@ -948,8 +986,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         GrantCreate | GrantList | GrantPause | GrantResume | GrantRevoke | GrantNarrow | GrantUndoGroup => Offer::Never,
         JobFollowUp | JobSetPiPath | JobSetLimits | ServiceSave => Offer::Never,
         PluginReload | PluginApprove | PluginApproveRemotePanel | PluginRevokeRemotePanel | PluginDisable | PluginRevert | PluginOpen | PluginSetEnabled | PluginPauseAll | PluginAllowHideRows => Offer::Never,
-        PluginRegisterAction | PluginReportError | PluginPrompt | PluginPromptReply | PluginExec | PluginExecStatus | PluginExecCancel => Offer::Never,
-        PluginBarSet | PluginBarRemove | PluginStyleSet | PluginStyleClear | PluginStore => Offer::Never,
+        PluginRegisterAction | PluginReport | PluginPrompt | PluginPromptReply | PluginExec | PluginExecStatus | PluginExecCancel => Offer::Never,
+        PluginStore => Offer::Never,
     }
 }
 

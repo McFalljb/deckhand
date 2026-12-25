@@ -28,7 +28,7 @@ pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
     automation: PluginList PluginCheck PluginReload PluginPropose PluginApprove PluginApproveRemotePanel PluginRevokeRemotePanel PluginDisable PluginRevert
-        PluginOpen PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReportError PluginPrompt PluginPromptReply
+        PluginOpen PluginSetEnabled PluginPauseAll PluginAllowHideRows PluginAction PluginRegisterAction PluginReport PluginPrompt PluginPromptReply
         PluginExec PluginExecStatus PluginExecCancel PluginBarSet PluginBarRemove PluginStyleSet PluginStyleClear PluginStore;
     library: GrantUndoGroup;
 }

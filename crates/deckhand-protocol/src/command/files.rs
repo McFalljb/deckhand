@@ -92,7 +92,8 @@ impl DocImage {
 }
 args! {
     /// `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
-    /// go with `doc.close`. `interactive`: the one of its views that the user types in.
+    /// go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can
+    /// come before its text is there: keep them. Apply the patches after its `rev`, and after a `doc.anew` with a later one open it again.**
     pub struct DocOpen { target: DocTarget ; attach: bool, interactive: bool }
     pub struct DocChange { at: Count, delete: Count, insert: String }
     /// `replacing`: what is on disk, as the user saw it when they chose to write over it.
@@ -103,7 +104,8 @@ args! {
     pub struct DocCompare { doc: DocId, with: CompareWith }
     pub struct DocUndo { doc: DocId }
     pub struct DocRedo { doc: DocId }
-    /// `all`: every view of it that this client has. Nobody else's.
+    /// `all`: every view of it that this client has. Nobody else's, and a tab that shows it still does. `losing`: the unsaved
+    /// revision that may go if nobody has it open then. Only the user may say so, and whoever wrote all that is unsaved.
     pub struct DocClose { doc: DocId, which: OrAll<OneTab> ; losing: Count }
     /// `copy`: a key of the view `recoverable`.
     pub struct DocRecover { copy: String, action: RecoverAction }
@@ -159,6 +161,7 @@ wire! {
     /// `disk`: what is in the file now.
     pub struct DocSaveReply { saved: Count, disk: Sha256 }
     pub struct DocCompareReply { with: CompareWith, text: Streamed }
+    /// `closed`: the core doesn't have it any more.
     pub struct DocCloseReply { closed: bool }
     /// `text`: the copy's, `disk`: the file's. `diverged`: that isn't what the copy was made from.
     pub struct DocRecoverReply { ; doc: DocId, text: Streamed, disk: Streamed, diverged: bool, missing: bool }

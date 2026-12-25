@@ -379,7 +379,8 @@ fn read(args: &[Arg], own: &'static [Arg], typed: &[String], edge: &impl Edge) -
         let there = given.entry(name.clone()).or_default();
         there.push(value);
         if there.len() > 1 && arg.many != Many::Again {
-            return Err(bad(format!("`{name}` is there twice.")));
+            let once = if arg.many == Many::Commas { format!(" Give it once, with commas between several: `--{} ONE,TWO`.", name.replace('_', "-")) } else { String::new() };
+            return Err(bad(format!("`{name}` is there twice.{once}")));
         }
     }
     line.places = placed.iter().map(|word| word.to_string()).collect();

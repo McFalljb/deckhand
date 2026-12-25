@@ -14,7 +14,7 @@ use deckhand_protocol::{
     id::{AgentId, AskId, DeviceId, PluginId, ProjectId, RequestId},
     json::Typed,
     limits::FRAME_BYTES_MAX,
-    message::{CoreMessage, FromCore, read_core, write},
+    message::{CoreMessage, FromCore, Happened, read_core, write},
     plugin::PluginCapability,
     policy::Level,
     stream::Streamed,
@@ -505,6 +505,16 @@ impl StandIn {
         self.let_in(link)?;
         self.desk.does(|cx| cx.send(link, made));
         Ok(())
+    }
+    /// Something that a domain tells whoever listens.
+    pub fn happens(&mut self, what: &Value) -> Made<()> {
+        match read(what)? {
+            Happened::Command(_) => wrong("the engine itself says that a command was done"),
+            what => {
+                self.desk.does(|cx| cx.happened(what));
+                Ok(())
+            }
+        }
     }
     pub fn end_link(&mut self, link: LinkId, why: Refusal) -> Made<()> {
         self.let_in(link)?;

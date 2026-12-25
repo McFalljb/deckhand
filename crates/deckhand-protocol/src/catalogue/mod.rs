@@ -48,7 +48,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Offer {
     Agents(Entry),
-    /// An agent's integration sends it for the agent, which never hears of it.
+    /// It has no command and no tool: an agent's integration sends it for the agent, or a script of `deckhand do`.
     Integration,
     /// No row of the authority table lets an agent.
     Never,
@@ -291,6 +291,7 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("interactive", "for a client that keeps the document's text up to date"),
     ("generated", "for a window, into which the user drops a file"),
     ("unless", "for a client that keeps the list"),
+    ("bar.action", "only a plugin has actions that a click could run"),
     ("set.kind=fallback", "only the user sets it"),
     ("set.kind=skip_permissions", "only the user sets it"),
     ("set.kind=use", "only the user sets it"),

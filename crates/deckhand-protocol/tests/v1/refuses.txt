@@ -98,6 +98,9 @@ holds | atlas atlas_away job plugin | new_chat new_claude_tab new_claude_session
 holds | browser elsewhere others | new_chat new_claude_tab new_claude_session | what holds for one start only is chosen at the machine itself | harness_project.odin:318 | W3-C
 holds | others | claude_restart | only the user picks another model while restarting | claude_panels.odin:964 | W3-C
 refuses | browser elsewhere atlas atlas_away job tab script | harness_overlay_set harness_overlay_remove | always | harness_overlay.odin:787
+holds | atlas tab script plugin | harness_overlay_set | below Free it waits until the user approves it, and on Free it holds at once | harness_overlay.odin:893 | W3-C
+holds | atlas tab script plugin | harness_overlay_remove | only one's own: all scripts count as one, and one that outlasts its agent is the user's to remove | harness_overlay.odin:1046 | W3-C
+holds | everyone | harness_overlay_set | what its commands would run is filled in before it is saved, and shown and recorded like that; a version is only raised; it never makes an agent that works, waits or failed look idle or done | harness_overlay.odin:10 | W3-C
 
 # ---- files, documents and git
 holds | browser elsewhere others | list_dir find_files create_file create_dir rename_path fs_copy delete_path restore_path reveal reveal_in_finder open_file files_expand files_collapse_all files_reveal files_set_root doc_open changes_list diff_file list_worktrees new_shell_tab new_claude_tab new_claude_session worktree_session | only inside a project, never in `.git`; to change it, not the project's folder itself either | fs_model.odin:408 | W3-A

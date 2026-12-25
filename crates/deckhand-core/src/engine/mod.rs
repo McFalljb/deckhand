@@ -247,7 +247,7 @@ impl Core {
 
     fn first_units(&mut self, may_lack: bool) -> Ran {
         self.news(None, |cx| begin_run(cx, may_lack))?;
-        self.events = Events::of(self.run());
+        (self.life, self.events) = (Life::of(self.io.random()), Events::of(self.run()));
         for start in tables::STARTS {
             self.news(None, start)?;
         }
@@ -505,7 +505,7 @@ impl Core {
     fn does(&mut self, id: RequestId) -> Ran {
         self.unit(Some(id), |cx| match cx.wanted().and_then(|()| cx.may()).map_err(|why| cx.because(why))? {
             None => Whose::of(&cx.asked.expect("a request").command, cx.handlers)?.it().run(cx),
-            Some((seen, words)) => cx.ask(seen, words),
+            Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
     }
     /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something.
@@ -534,16 +534,17 @@ impl Core {
         Ok(())
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
-    /// while something waited for its place. Does whoever wants it want it still, and may they? Is there time? And if it does
-    /// more than look: does the store have all that led to it, and the drive, if it must not be done twice?
+    /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:
+    /// does the store have all that led to it, and the drive, if it must not be done twice?
     fn may_leave(&mut self, id: u64) -> Result<(), Refusal> {
         let wait = self.life.wait(id);
         let (of, effect) = (wait.of, wait.effect);
+        assert!(of.is_none_or(|id| self.life.request(id).cancelled.is_none()), "what nobody wants any more has left its line");
         if wait.is_late(self.io.now().mono) {
             return Err(Refusal::new(ErrorCode::Timeout, "It got no place in time."));
         }
         self.look(of, |cx| match cx.asked {
-            Some(_) => cx.wanted().and_then(|()| cx.still()),
+            Some(_) => cx.still(),
             None if cx.life.wait(id).step.still(cx) => Ok(()),
             None => Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
         })?;
@@ -730,7 +731,9 @@ impl Core {
     /// The unit is stored. Now everybody is told: the views first, then what was asked of others, then the answer.
     fn leave(&mut self, unit: Unit, of: Option<RequestId>) {
         let Unit { turn, told, lasting, .. } = unit;
-        if let Some(id) = of.filter(|_| lasting) {
+        // (what it waits for counts when it leaves: `may_leave`. What is begun beside it is nobody's by then, so it counts now: `Cx::begin`)
+        let acts = turn.to_holder.iter().any(|word| word.effect > Effect::Looks) || turn.begun.iter().any(|begun| begun.what.effect() > Effect::Looks);
+        if let Some(id) = of.filter(|_| lasting || acts) {
             self.life.did(id);
         }
         self.show();

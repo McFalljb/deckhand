@@ -6,7 +6,7 @@ use deckhand_core::{
     engine::{Core, Event, Setup},
     model::place::Place,
 };
-use deckhand_files::credentials::Places;
+use deckhand_files::{credentials::Places, system::Trash};
 use deckhand_os::{places, process, wake};
 use deckhand_protocol::{
     limits::FRAME_BYTES_MAX,
@@ -51,7 +51,13 @@ impl HolderLink for Told {
 
 fn world(data: &std::path::Path, marks: &Told) -> World<Nobody, Told> {
     let (waker, _) = wake::pair().unwrap();
-    World { store: Store::of(data), workers: Workers::new(Places { data: data.into(), ..Places::default() }, waker), logs: Logs::new(data, &data.join("run")), bus: Nobody, holder: marks.clone() }
+    World {
+        store: Store::of(data),
+        workers: Workers::new(Places { data: data.into(), ..Places::default() }, Trash::Folder(data.join("Trash")), waker),
+        logs: Logs::new(data, &data.join("run")),
+        bus: Nobody,
+        holder: marks.clone(),
+    }
 }
 
 #[test]

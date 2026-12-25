@@ -82,7 +82,7 @@ impl Work for ReadNote {
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(10);           // once it has its place
-    fn work(self, outside: &mut dyn Outside) -> Result<Vec<u8>, Refusal> { outside.read(&self.0, 1 << 20) }
+    fn work(self, outside: &mut dyn Outside) -> Result<Vec<u8>, Refusal> { Ok(outside.files().read(&self.0, 1 << 20, Over::Refuse)?.bytes) }
 }
 impl Domain for Jobs {
     /// The first time that something is due, also if that is past. `Moment` only ever goes on: an hour of the day is worked
@@ -94,6 +94,26 @@ impl Domain for Jobs {
 }
 ```
 `Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
+
+**Files and folders** are `outside.files()`: ten acts, each a thing that somebody wants done (`engine/io/files.rs` has the table). You look, decide, and name what you mean:
+```rust
+let files = outside.files();
+let Found { real, is: Some(is) } = files.at(&self.what, Last::Itself)? else { return Err(…) };
+let to = files.at(&self.into, Last::Followed)?.real.inside(real.name()).expect("a name");
+let (made, folders) = folders_above(files, &to);                 // which it made, also if it broke off
+Ok(folders.and_then(|()| files.move_to(&Item { at: real, is }, &to)))  // `NotDone { why, left }`: see below
+```
+(compiled and tested as `PutAway`, `engine/proofs/disk/single.rs`.) An act never replaces what you didn't name, and refuses if it isn't that very thing any more (`Changed`). Keep `Item`, not a path, for whatever is done later. A list says of each folder whether all of it is there: only then does a name that is missing mean that nothing has it. Who may, what is asked and what goes into the Trash instead is yours.
+- `remove` and `copy` take the whole list, `files.list(&at, &reach)?`, or `Listed::only(item)` for a file: exactly that goes, or is copied. What isn't to be in a copy you take out of its `entries`. One that isn't whole is refused (`Unlisted`), and so is anything deeper than 256 folders. `remove` is only for what Deckhand made itself.
+- `Trashed`, `Item` and `Listed` can be stored, so undo can be another core's.
+- **`NotDone { why, left: None }`: all is as it was, or where others have put it.** Say `why`. After `Changed` or `Missing`, look again (`at`, `list`) and let the user decide again. Never repeat it by yourself with the new item: that is another thing than the one they meant.
+- **`left: Some(place)`: something is there now that wasn't, and nobody puts it back.** An act undoes nothing, since it can't tell what others did right before it from what they did right after it. (Only `remove` does, as long as nothing has gone.) What it is, `at` says:
+  - the thing you named, by its `id`: it was done, but in a folder that somebody had just moved. Keep the new item, and say where it is;
+  - something else: somebody put it in the place of yours in the last moment, and it went in its stead. It is theirs. Say where it is, and touch it no more. In the Trash it has its note, so the user can put it back;
+  - `….removing-…`: what you were removing, or the rest of it, with whatever came into it. List it and remove it again only if all that is on the new list was on yours;
+  - `.tmp-…`: half of what you were making. Something of somebody else's is in it, or the disk is broken. Say so.
+- **If the core is killed in the middle of an act** nobody hears an answer. What was there before is where it was, where it was to go, or beside that as `Notes.md.removing-…`, which everybody sees. What the act was making is one `.tmp-…` beside its place, which nobody is shown (`tree::is_unfinished`), and never something that looks whole. No act clears these by their name alone. A domain that has written down what it began (a copy: into which folder) can say after a core's end that one is there, and offer to take it away. A save leaves `.Notes.md.deckhand-….tmp`, which can be the only copy of what another program wrote: `save::left_beside(path)` finds them, and whoever restores a document shows them.
+In a test, `desk.there.0.borrow().files` is a made-up disk: `put`, `link`, `mode`, `mount`, `has_room`, `ignores_case`, and `tree` to compare. `disk.meanwhile(n, …)` has somebody else act right before the change number `n` of the next act, and `disk.at_call(n, …)` before any call to the disk; `disk.steps().stops(n)` cancels the job there, and `dies(n)` kills the core. `disk.fails(n, times)` breaks the disk after `n` calls. Without a `Desk`: `work.work(&mut a_worker(disk.files()))`, and in a temporary folder on the system's own disk `a_worker(disk::real(home, &steps))`.
 
 **A program** (`launch`). Whatever does something is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
 ```rust
@@ -152,7 +172,7 @@ An event goes in: a link opened, said something, closed or has room again; a job
 - **A yes is to the target and to each loss, by value.** Something else to lose is a new question. If less would be lost by now, the yes still holds. Who asks for the same thing again takes the first one's place in the question, and the first ends as `cancelled`.
 - **A request that isn't over is in one place** (`life.rs`): it is the next to be done, or it asks the user, or it waits. Each wait has one end, and what comes later finds nothing to end. A link that closes ends what was asked of it. A program that hangs up, like a command line that was killed, ends what it only waited for: a page, or a word. Its jobs go on, and so does its question to the user, whose yes still does the command. A job that isn't wanted any more is cancelled, and keeps its place until it has really ended.
 - **A cancel counts from the unit that accepts it.** Nothing new begins, and what only looked gives its step the cancel instead of what it saw. What acts has 5 s to say what became of it, and that is its true result; then nobody knows.
-- **Too late, and it may have been done, is `interrupted`** and `unknown`, never `timeout`. What came in time is never called late. Whoever hears `disk_full` or `not_found` takes it that nothing was done, and sends it again. So once something of a request was stored, or has left and acts, in whichever of its steps, no reason that the engine itself has against the rest is told like that: the disk is full, the tab is gone, there was no time, no place or no window. That is `interrupted` too, with the reason in its words. **What a step says in its own words, or passes on from whoever did the work, is told as it is.** So a step that refuses after an earlier one did something says itself what is done, or undoes it.
+- **Too late, and it may have been done, is `interrupted`** and `unknown`, never `timeout`. What came in time is never called late. Whoever hears `disk_full` or `not_found` takes it that nothing was done, and sends it again. So once something of a request was stored, or has left and acts, in whichever of its steps, no reason that the engine itself has against the rest is told like that: the disk is full, the tab is gone, there was no time, no place or no window. That is `interrupted` too, with the reason in its words. What a request began beside itself with `cx.begin`, and that does more than look, counts from the unit that began it, also if it is taken back before it has started (`docs::discard`). In that rare case `interrupted` is too careful, and its words say why the rest wasn't done; that is better than a second record of who still wants what. **What a step says in its own words, or passes on from whoever did the work, is told as it is.** So a step that refuses after an earlier one did something says itself what is done, or undoes it.
 - **A turn does at most 1,000 units.** The next one goes on at once with the rest, after whatever else has happened. So work that begins itself again and again costs nobody else their turn.
 - **A mistake (a panic)** costs the one command if nothing was changed yet. Otherwise the core ends, and the next one goes on from the last commit.
 

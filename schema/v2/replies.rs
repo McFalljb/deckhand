@@ -350,7 +350,7 @@ pub static REPLIES: &[&Is] = &[
     &Done, // plugin.allow_hide_rows
     &Done, // plugin.action
     &Done, // plugin.register_action
-    &Done, // plugin.report_error
+    &Done, // plugin.report
     &PluginPromptAnswer, // plugin.prompt
     &Done, // plugin.prompt_reply
     &ExecReply, // plugin.exec
@@ -383,7 +383,7 @@ pub static AgentProfileListReply: Is = Record(&[must("native", &List(&NativeRow)
 pub static AgentRow: Is = Record(&[may("account", &Text(Others)), must("activity", &ActivityState), must("agent", &Ident("agent")), must("confinement", &Choice), may("context", &ContextUse), may("conversation", &Ident("conversation")), may("folder", &Text(Others)), must("harness", &Ident("")), may("last_message", &Text(Others)), may("model", &Text(Others)), may("muted", &Truth), may("parent", &Ident("agent")), must("placement", &Placement), must("role", &Choice), may("session", &Ident("session")), may("tab", &Ident("tab")), may("tasks", &List(&TaskRow)), may("thinking", &Text(Others)), may("title", &Text(Others))]);
 pub static AgentRuleListReply: Is = Record(&[must("rules", &List(&AgentRuleRow))]);
 pub static AgentRuleReply: Is = Record(&[must("pending", &Truth), must("rule", &Ident("rule"))]);
-pub static AgentRuleRow: Is = Record(&[may("created", &Moment), must("harness", &Ident("")), may("install", &Text(Others)), may("min_version", &Text(Others)), must("pending", &Truth), may("plugin", &Ident("")), must("row", &Text(Others)), must("rule", &Ident("rule")), may("runs_install", &Text(Others)), may("runs_update", &Text(Others)), must("status", &List(&StatusRule)), may("update", &Text(Others)), may("why", &Text(Others))]);
+pub static AgentRuleRow: Is = Record(&[must("by", &Caller), may("created", &Moment), must("harness", &Ident("")), may("install", &Text(Others)), may("min_version", &Text(Others)), must("pending", &Truth), must("row", &Text(Others)), must("rule", &Ident("rule")), may("runs_install", &Text(Others)), may("runs_update", &Text(Others)), must("status", &List(&StatusRule)), may("update", &Text(Others)), may("why", &Text(Others))]);
 pub static AgentSendReply: Is = Record(&[may("ahead", &Number), may("expires", &Moment), must("mail", &Ident("mail")), must("state", &Choice), may("waits", &Text(Deckhand))]);
 pub static AgentSetReply: Is = Record(&[must("cant", &List(&Ident("agent"))), must("now", &List(&Ident("agent"))), must("once_idle", &List(&Ident("agent")))]);
 pub static AgentStarted: Is = Record(&[must("agent", &Ident("agent")), may("already_running", &Truth), may("conversation", &Ident("conversation")), may("session", &Ident("session")), may("tab", &Ident("tab")), may("warnings", &List(&Text(Others)))]);
@@ -518,7 +518,7 @@ pub static MachineRow: Is = Record(&[may("address", &Text(Others)), must("arch",
 pub static MailNews: Is = Record(&[must("expects_reply", &Truth), must("from", &Ident("agent")), must("mail", &Ident("mail")), must("text", &Text(Others)), must("title", &Text(Others))]);
 pub static MailRow: Is = Record(&[must("bytes", &Number), must("expects_reply", &Truth), may("expires", &Moment), must("from", &Ident("agent")), must("mail", &Ident("mail")), must("state", &Choice), may("text", &Text(Others)), must("title", &Text(Others))]);
 pub static ManagedOnly: Is = Record(&[must("everywhere", &Truth), must("here", &Choice), must("on", &Truth)]);
-pub static ManifestAction: Is = Record(&[must("id", &Text(Others)), may("shortcut", &Text(Others)), may("subtitle", &Text(Others)), must("title", &Text(Others))]);
+pub static ManifestAction: Is = Record(&[may("handler", &Text(Others)), must("id", &Text(Others)), may("shortcut", &Text(Others)), may("subtitle", &Text(Others)), must("title", &Text(Others))]);
 pub static ManifestEvent: Is = Record(&[must("event", &Text(Others))]);
 pub static ManifestLinkHandler: Is = Record(&[may("action", &Text(Others)), must("id", &Text(Others)), may("pane", &Text(Others)), must("pattern", &Text(Others))]);
 pub static ManifestPane: Is = Record(&[may("argv", &List(&Text(Others))), may("entry", &Text(Others)), may("folder", &Text(Others)), must("id", &Text(Others)), must("kind", &Choice), may("placement", &Text(Others)), must("title", &Text(Others))]);

@@ -536,9 +536,11 @@ dependencies = [
  "jiff 1.1.1",
  "p256",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "toml_edit",
  "trybuild",
 ]
@@ -614,7 +616,7 @@ name = "deckhand-plugin-host"
 version = "0.1.0"
 dependencies = [
  "cc",
- "deckhand-os",
+ "deckhand-client",
  "deckhand-protocol",
  "libc",
  "rustix",

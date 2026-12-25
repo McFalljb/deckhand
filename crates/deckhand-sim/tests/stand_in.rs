@@ -331,6 +331,12 @@ fn agents_scripts_and_plugins_come_with_their_tokens() {
         (open(5, &plugin(json!([]))), &[DONE]),
         (hello(5, 5, of_plugin(&"06".repeat(32))), refused),
         (open(6, &json!({ "kind": "script", "token": "p" })), &[r#"{"is":"wrong","why":"somebody else has this token"}"#, DONE]),
+        // What a domain says that happened is for whoever listens for it. A plugin hears what is its own without that.
+        (say(3, json!({ "type": "events.subscribe" })), &[DONE]),
+        (json!({ "do": "happens", "what": { "event": "core.tick" } }), &[r#"{"is":"message","link":3,…\"core.tick\"…"#, DONE]),
+        (json!({ "do": "happens", "what": { "event": "plugin.action", "plugin": "notes", "action": "a" } }), &[r#"{"is":"message","link":4,…\"plugin.action\"…"#, DONE]),
+        (json!({ "do": "happens", "what": { "event": "command", "command": "help", "by": { "kind": "core" }, "ok": true } }), &[r#"{"is":"wrong","why":"the engine itself…"#, DONE]),
+        (json!({ "do": "happens", "what": { "event": "core.tick", "colour": "red" } }), &[r#"{"is":"wrong","why":"there is no field /colour"}"#, DONE]),
         (open(6, &plugin(json!(["to_fly"]))), &[r#"{"is":"wrong","why":"unknown variant `to_fly`…"#, DONE]),
     ]);
 }

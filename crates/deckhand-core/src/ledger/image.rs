@@ -170,6 +170,7 @@ mod tests {
     use super::*;
     use crate::engine::testing::disk::Disk;
 
+    type Makes<'a> = Vec<&'a dyn Fn(&Disk)>;
     /// No two folders that differ in anything are taken for the same, however their names and texts are cut.
     #[test]
     fn everything_in_a_folder_counts() {
@@ -182,10 +183,10 @@ mod tests {
         let file = |way: &'static str, text: &'static str| move |disk: &Disk| disk.put(format!("/w/s/{way}"), text);
         let link = |to: &'static str| move |disk: &Disk| disk.link("/w/s/a", to);
         let mode = |mode| move |disk: &Disk| disk.mode("/w/s/a", mode);
-        let all: Vec<Vec<&dyn Fn(&Disk)>> = vec![vec![], vec![&|disk| disk.folder("/w/s/a")], vec![&|disk| disk.folder("/w/s/b")], vec![&|disk| disk.folder("/w/s/a/b")]];
+        let all: Vec<Makes<'_>> = vec![vec![], vec![&|disk| disk.folder("/w/s/a")], vec![&|disk| disk.folder("/w/s/b")], vec![&|disk| disk.folder("/w/s/a/b")]];
         let (empty, x, b, ab, a_b, nul, run) = (file("a", ""), file("a", "x"), file("b", ""), file("ab", ""), file("a/b", ""), file("a", "\0b\0"), mode(0o755));
         let (to_x, to_y) = (link("x"), link("y"));
-        let more: Vec<Vec<&dyn Fn(&Disk)>> = vec![vec![&empty], vec![&x], vec![&x, &run], vec![&b], vec![&empty, &b], vec![&ab], vec![&a_b], vec![&nul], vec![&to_x], vec![&to_y]];
+        let more: Vec<Makes<'_>> = vec![vec![&empty], vec![&x], vec![&x, &run], vec![&b], vec![&empty, &b], vec![&ab], vec![&a_b], vec![&nul], vec![&to_x], vec![&to_y]];
         let images: Vec<_> = all.iter().chain(&more).map(|makes| image(makes)).collect();
         assert_eq!(images.iter().map(|image| image.hash()).collect::<BTreeSet<_>>().len(), images.len());
         // Which of its permissions it has, but for that one, is nobody's change.

@@ -357,14 +357,38 @@ fn missing_above(files: &mut dyn Files, at: &Place) -> Result<Vec<Place>, Refusa
 // ---- 2. the work
 fn act(files: &mut dyn Files, order: &Order, ready: &Ready) -> Did {
     for (n, ((todo, piece), item)) in order.todo.iter().zip(&ready.pieces).zip(&ready.items).enumerate() {
-        if let Err(why) = act_one(files, &kept_at(&order.folder, n as u32, piece), todo, piece, item.as_ref()) {
-            return Did::Broke { why, left: back(files, &order.folder, (0..).zip(&ready.pieces[..=n])) };
+        if let Err(Broke { why, is_theirs }) = act_one(files, &kept_at(&order.folder, n as u32, piece), todo, piece, item.as_ref()) {
+            if is_theirs {
+                tidy(files, piece.folders());
+            }
+            let begun = n + usize::from(!is_theirs);
+            return Did::Broke { why, left: back(files, &order.folder, (0..).zip(&ready.pieces[..begun])) };
         }
     }
     tidy(files, &order.tidies);
     Did::All
 }
-fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item: Option<&Item>) -> Result<(), Refusal> {
+/// Why one part isn't done.
+struct Broke {
+    why: Refusal,
+    /// Somebody else was there first, and nothing of it was done. So nothing in that place is the change's, whatever it looks like.
+    is_theirs: bool,
+}
+impl From<Refusal> for Broke {
+    fn from(why: Refusal) -> Self {
+        Self { why, is_theirs: false }
+    }
+}
+impl Broke {
+    fn of(at: &Place, not: &NotDone) -> Self {
+        Self { why: refused(at, not), is_theirs: not.left.is_none() && matches!(not.why, Hitch::Changed | Hitch::Missing | Hitch::Taken) }
+    }
+    /// (a save says it only of what it hasn't touched)
+    fn of_save(why: Refusal) -> Self {
+        Self { is_theirs: why.code() == ErrorCode::Stale, why }
+    }
+}
+fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item: Option<&Item>) -> Result<(), Broke> {
     match (todo, piece) {
         (Todo::Whole { to, .. }, Piece::Whole { at, was, is, .. }) if is_saved(*was, *is) => {
             let text = match to {
@@ -373,18 +397,18 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
                 To::Text(from, hash) => Text::Kept(from.clone(), *hash).read(files, at)?.into(),
                 To::New(_) | To::Nothing => unreachable!("it becomes a file"),
             };
-            save(files, at, text, *was)
+            save(files, at, text, *was).map_err(Broke::of_save)
         }
         (Todo::Whole { to, .. }, Piece::Whole { at, was, .. }) => {
             if let Some(item) = item {
                 let kept = real(files, kept)?;
-                away(files, item, &kept).map_err(|not| refused(at, &not))?;
+                away(files, item, &kept).map_err(|not| Broke::of(at, &not))?;
                 // (somebody can have changed what is in a folder in the last moment)
                 if look(files, &kept, Last::Itself)?.image != *was {
-                    return Err(changed(at));
+                    return Err(changed(at).into());
                 }
             }
-            match to {
+            let done = match to {
                 To::Nothing => Ok(()),
                 To::New(new) => makes(files, at, new),
                 To::Text(from, hash) => {
@@ -392,21 +416,23 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
                     makes(files, at, &New::File(NewFile { text: text.into(), mode: 0o644 }))
                 }
                 To::Kept(from, _) => bring(files, from, at),
-            }
+            };
+            // (what was there before is in the ledger by now, and goes back)
+            done.map_err(|it| Broke { is_theirs: it.is_theirs && item.is_none(), ..it })
         }
         (Todo::Line { was, to, stood, .. }, Piece::Line { at, .. }) => {
             let new = to.as_ref().map(|to| to.read(files, at)).transpose()?;
-            save_line(files, at, |text| edit(text, *was, new.as_deref(), *stood))
+            save_line(files, at, |text| edit(text, *was, new.as_deref(), *stood)).map_err(Broke::of_save)
         }
         (Todo::Move { .. }, Piece::Moved { to, .. }) => {
             let item = item.expect("it was looked at");
-            folders_above(files, to).1.and_then(|()| moved(files, item, to)).map(drop).map_err(|not| refused(&item.at, &not))
+            folders_above(files, to).1.and_then(|()| moved(files, item, to)).map(drop).map_err(|not| Broke::of(&item.at, &not))
         }
         _ => unreachable!("each piece is of its part"),
     }
 }
-fn makes(files: &mut dyn Files, at: &Place, new: &New) -> Result<(), Refusal> {
-    folders_above(files, at).1.and_then(|()| files.make(at, new)).map(drop).map_err(|not| refused(at, &not))
+fn makes(files: &mut dyn Files, at: &Place, new: &New) -> Result<(), Broke> {
+    folders_above(files, at).1.and_then(|()| files.make(at, new)).map(drop).map_err(|not| Broke::of(at, &not))
 }
 /// Others write that file, too. So what they just wrote is read again.
 fn save_line(files: &mut dyn Files, at: &Place, edit: impl Fn(&[u8]) -> Option<Edited>) -> Result<(), Refusal> {
@@ -495,7 +521,7 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece) -> Result<(), No
             if let Some(ours) = now.is {
                 put_off(files, &Item { at: now.at, is: ours }, *is, from.as_ref())?;
             }
-            if *was == Image::Nothing { Ok(()) } else { Ok(bring(files, kept, at)?) }
+            if *was == Image::Nothing { Ok(()) } else { bring(files, kept, at).map_err(|it| it.why.into()) }
         }
         Piece::Line { at, was, is, stood, .. } => {
             let text = text_at(files, at)?;
@@ -553,8 +579,10 @@ fn copied(files: &mut dyn Files, item: &Item, to: &Place) -> Result<Listed, NotD
     let done = stopped.or(missing.first().map(|(_, why)| *why)).map_or(Ok(()), |why| Err(why.into()));
     match done.and_then(|()| files.keep(&copy)) {
         Ok(()) => Ok(list),
-        Err(not) => {
-            let _ = files.remove(&copy);
+        Err(mut not) => {
+            if files.remove(&copy).is_err() {
+                not.left = Some(is.at);
+            }
             Err(not)
         }
     }
@@ -571,14 +599,14 @@ fn away(files: &mut dyn Files, item: &Item, kept: &Place) -> Result<(), NotDone>
     }
 }
 /// Out of it, to where nothing is. The copy that another disk gets leaves it there.
-fn bring(files: &mut dyn Files, kept: &Place, to: &Place) -> Result<(), Refusal> {
-    let Found { real, is: Some(is) } = files.at(kept, Last::Itself)? else { return Err(not_kept(to)) };
+fn bring(files: &mut dyn Files, kept: &Place, to: &Place) -> Result<(), Broke> {
+    let Found { real, is: Some(is) } = files.at(kept, Last::Itself)? else { return Err(not_kept(to).into()) };
     let item = Item { at: real, is };
     let done = folders_above(files, to).1.and_then(|()| match moved(files, &item, to) {
         Err(NotDone { why: Hitch::OtherDisk, left: None }) => copied(files, &item, to).map(drop),
         done => done.map(drop),
     });
-    done.map_err(|not| refused(to, &not))
+    done.map_err(|not| Broke::of(to, &not))
 }
 /// What the change itself has put somewhere goes back to where it came `from`. Something new goes for good, and so does a copy.
 fn put_off(files: &mut dyn Files, ours: &Item, is: Image, from: Option<&Place>) -> Result<(), NotBack> {

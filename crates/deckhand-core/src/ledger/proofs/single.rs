@@ -1,6 +1,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use super::*;
+use crate::ledger::Stands;
 
 /// Every kind of part, there and back and there again. Whoever undoes an undo has the change again.
 #[test]
@@ -81,20 +82,48 @@ fn an_undo_of_a_line_leaves_the_rest() {
     assert_eq!(text(&desk, "/w/n"), "zero\nthree\n\ntwo\nfour");
 }
 
-/// Somebody edits it in the last moment. Theirs stays, and the rest of the change goes back.
+/// Somebody is there first, in the last moment. Theirs stays, all else goes back, and the change has nothing more to do with that place:
+/// it had never touched it.
 #[test]
 fn what_somebody_else_changed_stays_and_is_named() {
-    let mut desk = Desk::new();
-    let mut user = desk.window();
-    puts(&desk, "/w/a", "a");
-    puts(&desk, "/w/b", "b");
-    desk.runs(&mut user, "change /w/a:a>A & /w/b:b>B");
-    desk.works("Prepare");
-    puts(&desk, "/w/b", "theirs");
-    rests(&mut desk);
-    assert!(answered(&mut desk, &mut user).unwrap().is_err());
-    // (the part that was theirs was never written, so nothing of the change is left)
-    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["a", "theirs"]);
+    for (part, at, theirs) in [
+        ("/w/b:b>B", "/w/b", "theirs"),
+        ("/w/b:b>-", "/w/b", "theirs"),
+        ("/w/b:b>-", "/w/b", "-"),
+        ("/w/s:{x=x}>-", "/w/s", "theirs"),
+        ("/w/s:{x=x}>-", "/w/s/x", "theirs"),
+        ("/w/f/new:->N", "/w/f/new", "theirs"),
+        ("/w/f/new:->{x=x}", "/w/f/new", "theirs"),
+        ("/w/n~one>1", "/w/n", "theirs"),
+        ("/w/f/n~->1", "/w/f/n", "1"),
+        ("/w/s=>/w/f/s", "/w/f/s", "theirs"),
+        ("/w/s=>/w/f/s", "/w/s", "-"),
+    ] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        for (path, text) in [("/w/a", "a"), ("/w/b", "b"), ("/w/n", "one\n"), ("/w/s/x", "x")] {
+            puts(&desk, path, text);
+        }
+        desk.runs(&mut user, &format!("change /w/a:a>A & {part}"));
+        if part.contains("=>") {
+            desk.works("Sees");
+        }
+        desk.works("Prepare");
+        let files = desk.there.0.borrow().files.clone();
+        if files.thing(at).is_some() {
+            files.delete(at);
+        }
+        if theirs != "-" {
+            files.put(at, theirs);
+        }
+        let there = tree(&desk);
+        rests(&mut desk);
+        let told = answered(&mut desk, &mut user).unwrap().map(drop).unwrap_err();
+        assert!(matches!(told, ErrorCode::Stale | ErrorCode::AlreadyExists), "{part}, {at}: {told:?}");
+        assert_eq!((tree(&desk), changes(&desk).len()), (there, 0), "{part}, {at}");
+        is_at_rest(&desk);
+        assert!(!is_open(desk.model(), &Place::new(at).unwrap()), "{part}, {at}");
+    }
 }
 
 /// They write in every moment there is: while a change is made, while it goes back, and while it is undone. What they wrote is there
@@ -676,6 +705,61 @@ fn what_is_purged_is_kept_nowhere() {
     assert_eq!(text(&desk, "/w/n"), "one\n");
     rests(&mut desk);
     is_at_rest(&desk);
+}
+
+/// Somebody was in the ledger's own folder. An undo puts back only what was there before: if that isn't kept any more, it says so and changes
+/// nothing. What broke off says so, too, of a text. But a thing that was moved away comes back as it is by now, for there is no other.
+#[test]
+fn what_somebody_did_to_what_was_kept_is_seen() {
+    for (change, kept_as) in [("/w/a:a>A", "texts/0"), ("/w/n~one>1", "texts/0"), ("/w/s:{x=x}>-", "0/x"), ("/w/a:a>-", "0")] {
+        for (is_gone, breaks) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("{change}, gone: {is_gone}, breaks: {breaks}");
+            let mut desk = Desk::new();
+            let mut user = desk.window();
+            for (path, text) in [("/w/a", "a"), ("/w/n", "one\n"), ("/w/s/x", "x"), ("/w/z", "z")] {
+                puts(&desk, path, text);
+            }
+            let files = desk.there.0.borrow().files.clone();
+            desk.runs(&mut user, &format!("change {change} & /w/z:z>Z"));
+            desk.works("Prepare");
+            if breaks {
+                files.dies(1);
+                desk.works("Act");
+                files.is_well();
+            } else {
+                rests(&mut desk);
+            }
+            let (before, id) = (tree(&desk), last(&desk));
+            let at = format!("{HOME}/{KEEPING}/{}/{kept_as}", kept(&desk).first().unwrap());
+            assert!(files.get(&at).is_some(), "{at}");
+            if is_gone {
+                files.delete(&at)
+            } else {
+                files.put(&at, "other")
+            }
+
+            if !breaks {
+                assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap_err(), tree(&desk)), (ErrorCode::Gone, before), "{case}");
+                assert!(!changes(&desk)[0].1.is_under_way(), "{case}");
+                continue;
+            }
+            rests(&mut desk);
+            let comes_back = match kept_as {
+                "0" => (!is_gone).then_some(("/w/a", "other")),
+                "0/x" => Some(("/w/s/x", if is_gone { "-" } else { "other" })),
+                _ => None,
+            };
+            let left: Vec<_> = changes(&desk).into_iter().map(|(_, row)| row.stands).collect();
+            if let Some((path, is)) = comes_back {
+                assert_eq!((text(&desk, path), left.len()), (is.into(), 0), "{case}");
+                assert!(files.thing("/w/s").is_some(), "{case}");
+                is_at_rest(&desk);
+            } else {
+                assert_eq!(tree(&desk), before, "{case}");
+                assert!(matches!(&left[..], [Stands::UnderWay { left }] if left.len() == 1 && left[0].part == 0 && left[0].why.told().contains("isn't kept any more")), "{case}: {left:?}");
+            }
+        }
+    }
 }
 
 /// The ledger notes a change's folder before that is there. If the change doesn't come to be, the note goes, and a disk that was full just

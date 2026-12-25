@@ -239,10 +239,13 @@ impl Run {
         }
         rests(&mut self.desk);
         let told = told.or_else(|| answered(&mut self.desk, &mut self.user).filter(|_| !was_killed && !matches!(breaks, Breaks::Cancelled(_))));
-        self.judge(does, breaks, target, puts_back, told, &before, then);
+        self.judge(does, breaks, target.map(|made| (made, puts_back)), told, &before, then);
         came
     }
-    fn judge(&mut self, does: Does, breaks: Breaks, target: Option<Made>, puts_back: bool, told: Option<Result<Final, ErrorCode>>, before: &State, then: State) {
+    /// `of`: what is undone, and whether that only puts back what it had left.
+    fn judge(&mut self, does: Does, breaks: Breaks, of: Option<(Made, bool)>, told: Option<Result<Final, ErrorCode>>, before: &State, then: State) {
+        let puts_back = of.as_ref().is_some_and(|(_, puts_back)| *puts_back);
+        let target = of.map(|(made, _)| made);
         let there = State::is_on(&self.desk);
         let is = |state: &State| state.tree() == there;
         let rows = changes(&self.desk).iter().map(|(id, row)| format!("{id} {:?} {:?}", row.stands, row.parts)).collect::<Vec<_>>();

@@ -194,11 +194,15 @@ echo 'const OLD = "PI_DESK_HOME";' > window/defaults/old.js
 echo 'const OLD: &str = "workspace.json";' >> window/src/os.rs
 echo 'const OLD: &str = "workspace.json";' >> crates/deckhand-serve/src/import_v1/mod.rs # the importer may
 sed -i.bak '/^\[lints\]$/,/^workspace/d' crates/deckhand-os/Cargo.toml
+sed -i.bak 's/^deckhand-core\.workspace = true$/deckhand-core = { workspace = true, features = ["sim"] }/' crates/deckhand-serve/Cargo.toml
+sed -i.bak 's/^sim = \[\]$/&\ndefault = ["sim"]/' crates/deckhand-core/Cargo.toml
 cd "$ROOT"
 says "one of each" "\
 sqlite: deckhand-cli leads to it
 appkit: deckhand-cli leads to it
 host: deckhand-fake-app leads to it
+sim: crates/deckhand-core/Cargo.toml asks for it
+sim: crates/deckhand-serve/Cargo.toml asks for it
 gpui: Cargo.lock has gpui-fast@99.0.0
 engines: Cargo.lock has quickjs-jit@99.0.0
 engines: window/Cargo.lock has deckhand-plugin-host quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-stdlib quickjs-jit-sys rquickjs-sys

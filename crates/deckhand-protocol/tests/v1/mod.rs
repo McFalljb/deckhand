@@ -393,6 +393,16 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Tab], "started @own_session..linked_projects", "agent.resume", "§3.14 C: it goes on with a child of its own, as v1's skills taught with the harness's own tools"),
     ("more", &[Tab, Plugin], "@local", "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
     ("more", &[Atlas, Job, Tab, Script, Plugin], "@local", "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
+    (
+        "more",
+        &[Atlas, Script],
+        "@local",
+        "notice.post plugin.bar_set plugin.style_set",
+        "§3.8: `deckhand do` could, whoever but a job ran it, since `display` was among its three usual capabilities. Now they may themselves, and no more than that",
+    ),
+    ("more", &[Tab], "@own_session", "notice.post plugin.bar_set plugin.style_set", "the same, at its own session"),
+    ("more", &[Atlas, Tab, Script], "@local", "plugin.bar_remove plugin.style_clear", "the same, for what is its own"),
+    ("more", &[Atlas, Tab, Script], "@local", "agent.rule.set agent.rule.remove", "the same, with `--cap harness_overlay`"),
     // ---- more, for the user
     ("more", &[Elsewhere], "@local", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "§3.11, D10: from the window of a paired machine"),
     ("more", &[Here], "@paired_machines", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "the same, as this window sees it"),
@@ -402,7 +412,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Here, Browser], "", "agent.list agent.dismiss_banner request.cancel", "the user reads and closes what is theirs"),
     ("more", &[Elsewhere], "@local", "agent.list agent.dismiss_banner request.cancel", "the same"),
     ("more", &[Here], "@local", "holder.restart", "§3.4: the user may end the holder; v1 did it when it had to"),
-    ("more", &[Here], "@local", "plugin.report_error", "§3.10 B: a panel's code runs in the window, and reports as it"),
+    ("more", &[Here], "@local", "plugin.report", "§3.10 B: a panel's code runs in the window, and reports as it"),
     // ---- new
     ("new", &[Here, Browser], "", "request.outcome", "§3.4: what became of one's own request"),
     ("new", &[Elsewhere, Atlas, Job, Tab, Script, Plugin], "@local", "request.outcome", "the same"),

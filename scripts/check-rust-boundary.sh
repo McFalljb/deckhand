@@ -4,6 +4,7 @@
 #   tokio, sqlite, appkit, host, core
 #             a crate leads to one of these that isn't on its list below, in the workspace as it is built
 #             whole: a feature that one crate turns on is on for all
+#   sim       a manifest but deckhand-sim's asks for `sim`, the world that the tests make up: it would be in a program
 #   gpui      the root Cargo.lock has a GPUI crate
 #   engines   a lockfile has another JavaScript engine than its own: two copies of QuickJS export the same
 #             names. The root's is deckhand-plugin-host's, compiled from vendor/; the window's is quickjs-jit
@@ -43,6 +44,9 @@ only sqlite 'rusqlite|(lib)?sqlite.*' deckhand-files deckhand-core deckhand-serv
 only appkit 'cocoa.*|appkit.*|objc2-app-kit' deckhand-serve
 only host 'deckhand-plugin-host' deckhand-plugin-host
 only core 'deckhand-core' deckhand-core deckhand-serve deckhand-sim
+for manifest in Cargo.toml crates/*/Cargo.toml; do
+  [ "$manifest" = crates/deckhand-sim/Cargo.toml ] || ! grep -qE '"([^"]*/)?sim"' "$manifest" || fail sim "$manifest asks for it"
+done
 
 ENGINES='.*quickjs.*|boa_engine|deno_core|mozjs.*|(rusty_)?v8'
 found=$(locked Cargo.lock 'gpui.*' | paste -sd' ' -); [ -z "$found" ] || fail gpui "Cargo.lock has $found"

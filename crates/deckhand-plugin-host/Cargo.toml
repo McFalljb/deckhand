@@ -10,8 +10,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[test]]
+name = "real"
+path = "tests/real/main.rs"
+
 [dependencies]
-deckhand-os.workspace = true
+deckhand-client.workspace = true
 deckhand-protocol.workspace = true
 libc.workspace = true
 serde.workspace = true

@@ -603,8 +603,13 @@ fn its_boxes_are_what_it_draws() {
     let told: Vec<_> = link.events.iter().filter(|event| event["event"] == "tab.boxes").cloned().collect();
     assert_eq!(told, drawn.iter().map(as_told).collect::<Vec<_>>());
     engine.says("no slot");
-    link.call("tab.ping", "");
-    let log = link.events.iter().find(|event| event["event"] == "tab.log").expect("once a second");
+    // (it says so first, and tells the core after that)
+    let log = loop {
+        if let Some(log) = link.events.iter().find(|event| event["event"] == "tab.log") {
+            break log.clone();
+        }
+        link.call("tab.ping", "");
+    };
     assert_eq!((log["level"].as_str(), log["text"].as_str().map(|text| text.starts_with("tick "))), (Some("info"), Some(true)));
 }
 

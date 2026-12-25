@@ -20,9 +20,13 @@ use crate::{
     hello::{FirstMessage, read_hello},
     id::{DocId, HasIds, MachineId, StoreEpoch, TabId, addressed_to, told_by},
     json::{self, Json, Typed},
-    limits::{APP_LINE_BYTES_MAX, APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, IMAGE_SOURCE_BYTES_MAX},
-    message::{AppEnv, ClientMessage, CoreMessage, Event, Final, FromCore, Waits, WithReply, read_client, read_core, write},
+    limits::{
+        APP_LINE_BYTES_MAX, APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, GRID_MAX, HELLO_BYTES_MAX, HOST_SETTINGS_BYTES_MAX,
+        IMAGE_SOURCE_BYTES_MAX,
+    },
+    message::{AppEnv, ClientMessage, CoreMessage, Event, Final, FromCore, Waits, WithReply, read_client, read_command, read_core, write},
     number::Count,
+    plugin::HostSettings,
     sample::{Sample, Source},
     text::Secret,
     view::{AtlasView, AttentionView, HarnessChoice, JobsView, Mark, ProjectRow, SessionRow, SettingsView, StatusView, TabRow, ToolsView, UsageView},
@@ -206,6 +210,51 @@ fn a_bad_message_is_told_what_is_wrong() {
     assert_eq!(bad(b"{\"type\":\"state.subscribe\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"{\"type\":\"command\",\"type\":\"ping\"}").1, ErrorCode::BadMessage);
     assert_eq!(bad(b"not json").1, ErrorCode::BadMessage);
+}
+
+/// A command that a program of ours sends on is refused as the core would refuse it, good or bad.
+#[test]
+fn a_command_by_itself_is_read_as_the_core_reads_it() {
+    let id = "req_0000000000000003_00000000000000ff_3";
+    let deep = format!(r#"{{"type":"app.call","tab":"tab_1","method":"a","params":{}1{}}}"#, "[".repeat(80), "]".repeat(80));
+    let all = [
+        r#"{"type":"tab.close","tab":"tab_1"}"#,
+        r#"{"type":"tab.close"}"#,
+        r#"{"type":"tab.close","tab":"tab_1","x":1}"#,
+        r#"{"type":"tab.shut"}"#,
+        r#"{"type":"tab.close","tab":"tab_1","tab":"tab_2"}"#,
+        "{}",
+        &deep,
+    ];
+    for text in all {
+        let whole = read_client(format!(r#"{{"type":"command","id":"{id}","command":{text}}}"#).as_bytes());
+        match (read_command(text.as_bytes()), whole) {
+            (Ok(command), Ok(ClientMessage::Command(request))) => assert_eq!(command, request.command),
+            (Err(alone), Err(bad)) if text != "{}" => assert_eq!((alone.code(), alone.message()), (bad.refusal.code(), bad.refusal.message())),
+            (Err(alone), Err(_)) => assert_eq!(alone.code(), ErrorCode::UnknownCommand),
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+    assert_eq!(read_command(b"get it").unwrap_err().code(), ErrorCode::BadMessage);
+}
+
+/// Each token of a plugin host goes through its settings, and none into a sentence about them.
+#[test]
+fn a_plugin_hosts_settings_say_nothing_of_a_token() {
+    let worker = json!({ "plugin": "notes", "package": "05".repeat(32), "token": "hunter2", "source": "x", "actions": [], "budget": { "memory_bytes": 1, "steps": 1, "time_ms": 1 } });
+    let read = |json: Value| HostSettings::read(&write(&json));
+    let settings = read(json!({ "socket": "/x/core.sock", "workers": [worker] })).unwrap();
+    assert_eq!((settings.workers[0].token.reveal(), &settings.workers[0].events), ("hunter2", &None));
+    let sent = settings.write().unwrap();
+    assert_eq!(HostSettings::read(&sent[4..]), Ok(settings.clone()));
+    assert_eq!(sent[..4], (sent.len() as u32 - 4).to_le_bytes());
+    for bad in [json!({ "socket": "/x", "workers": [{ "token": ["hunter2"] }] }), json!({ "socket": "/x", "hunter2": 1 }), json!(["hunter2"])] {
+        assert!(!read(bad).unwrap_err().to_string().contains("hunter2"));
+    }
+    assert!(!HostSettings::read(br#"{"hunter2":1,"hunter2":1}"#).unwrap_err().to_string().contains("hunter2"));
+    let mut large = settings;
+    large.workers[0].source = "x".repeat(HOST_SETTINGS_BYTES_MAX as usize);
+    assert_eq!(large.write(), None);
 }
 
 /// Whoever waits for an answer is found, however bad the message is.
@@ -575,7 +624,7 @@ fn who_follows_a_setup_is_said() {
 /// Two rules for one part of a harness's setup are two, and one of them can be removed.
 #[test]
 fn a_rule_is_not_the_row_it_is_for() {
-    let rule = |rule: &str| json!({ "rule": rule, "harness": "pi", "row": "pi-subagents", "pending": false, "status": [] });
+    let rule = |rule: &str| json!({ "rule": rule, "harness": "pi", "row": "pi-subagents", "pending": false, "status": [], "by": { "kind": "user_here" } });
     assert_eq!(comes_back_as::<AgentRuleListReply>(&json!({ "rules": [rule("rule_1"), rule("rule_2")] })), Ok(()));
     let set = json!({ "type": "agent.rule.set", "harness": "pi", "row": "pi-subagents", "min_version": "1.2" });
     assert_eq!(taken(set), Ok(()));

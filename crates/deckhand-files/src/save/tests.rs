@@ -12,7 +12,10 @@ use rustix::{
 };
 
 use super::*;
-use crate::credentials::Places;
+use crate::{
+    credentials::Places,
+    write::{moved, take_and_rename},
+};
 
 const STEPS: [Step; 7] = [Step::Looked, Step::Syncing, Step::Written, Step::Again, Step::Swapped, Step::Other, Step::Back];
 
@@ -80,7 +83,7 @@ impl Disk for Shared {
         Ok(())
     }
     fn rename_new(&self, from: &Path, to: &Path) -> Moved {
-        if self.mode == Mode::GoneAndNoExclusiveRename { Moved::Unsupported } else { rename_new(from, to) }
+        if self.mode == Mode::GoneAndNoExclusiveRename { moved(take_and_rename((CWD, from.as_os_str()), (CWD, to.as_os_str()))) } else { rename_new(from, to) }
     }
 }
 
@@ -362,6 +365,82 @@ fn what_is_kept_beside_is_kept_by_the_disk() {
         // the text there, which its own program may not have waited for, and then its name
         let last = (!fails).then_some(Did::Sync(Sync::Kept));
         assert_eq!(take(), [Some(Did::Sync(Sync::InOrder)), Some(Did::Named), Some(Did::Sync(Sync::InOrder)), last].into_iter().flatten().collect::<Vec<_>>());
+    }
+}
+
+/// A program that rewrites every file in the folder has seen the temporary one. It renames its own over that name while the disk is
+/// asked to keep what was saved.
+#[test]
+fn what_gets_the_temporary_files_name_stays() {
+    struct Late(Shared, PathBuf);
+    impl Disk for Late {
+        fn step(&mut self, step: Step) {
+            if step == Step::Written {
+                self.1 = temporaries(&self.0.path).remove(0);
+            }
+        }
+        fn swap(&self, a: &Path, b: &Path) -> bool {
+            self.0.swap(a, b)
+        }
+        fn rename_new(&self, from: &Path, to: &Path) -> Moved {
+            self.0.rename_new(from, to)
+        }
+        fn sync(&self, _: &File) -> io::Result<()> {
+            Ok(())
+        }
+        fn keep(&self, _: &Path) -> io::Result<()> {
+            let new = self.1.with_extension("new");
+            fs::write(&new, THEIR_TEMPORARY).and_then(|()| fs::rename(&new, &self.1))
+        }
+    }
+    let modes = [Mode::Swaps, Mode::CannotSwap, Mode::Gone, Mode::GoneAndNoExclusiveRename];
+    let is_lost = |mode: &Mode| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        if matches!(mode, Mode::Swaps | Mode::CannotSwap) {
+            fs::write(&path, "base\n").unwrap();
+        }
+        let found = look(&path, &Credentials::new(&Places::default()), 100).unwrap();
+        let shared = Shared { mode: *mode, path: path.clone(), acts: vec![], next: 0, went_back: false, is_private: false, alive: Vec::new() };
+        let mut disk = Late(shared, PathBuf::new());
+        assert!(matches!(save_on(&mut disk, found, b"ours", 0o644), Saved::Saved(_)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ours");
+        fs::read_to_string(&disk.1).ok().as_deref() != Some(THEIR_TEMPORARY)
+    };
+    assert_eq!(modes.into_iter().filter(is_lost).collect::<Vec<_>>(), []);
+}
+
+/// The program is killed at a step, with nothing cleaned up. What another program wrote can be nowhere else then.
+#[test]
+fn what_a_killed_save_leaves_is_found() {
+    struct Killed(Shared, Step, PathBuf);
+    impl Disk for Killed {
+        fn step(&mut self, step: Step) {
+            self.0.step(step);
+            if step == self.1 {
+                let files = fs::read_dir(self.0.path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path());
+                files.for_each(|file| assert!(fs::copy(&file, self.2.join(file.file_name().unwrap())).is_ok()));
+            }
+        }
+    }
+    let names = ["f.txt".to_owned(), "ä".repeat(127)];
+    for (name, at) in names.iter().flat_map(|name| [Step::Syncing, Step::Written, Step::Swapped, Step::Other].map(|at| (name, at))) {
+        let (dir, after) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let path = dir.path().join(name);
+        fs::write(&path, "base\n").unwrap();
+        let found = look(&path, &Credentials::new(&Places::default()), 100).unwrap();
+        let shared = Shared { mode: Mode::Swaps, path: path.clone(), acts: vec![(Act::Write, Step::Again)], next: 0, went_back: false, is_private: false, alive: Vec::new() };
+        assert!(matches!(save_on(&mut Killed(shared, at, after.path().into()), found, b"ours", 0o644), Saved::Untouched(Why::Changed)));
+        assert_eq!(left_beside(&path).len(), 0, "it wasn't killed here");
+
+        let path = after.path().join(name);
+        let left = left_beside(&path);
+        let texts: Vec<_> = left.iter().chain([&path]).map(|path| fs::read_to_string(path).unwrap()).collect();
+        assert_eq!(texts, if at < Step::Swapped { ["ours", "base\n"] } else { ["another program's 1\n", "ours"] }, "{at:?}");
+        // it is nobody's litter, and no other file's
+        crate::write::sweep(&path, std::time::SystemTime::now() + std::time::Duration::from_secs(120), std::time::Duration::ZERO);
+        assert!(left[0].exists() && !crate::tree::is_unfinished(left[0].file_name().unwrap()));
+        assert_eq!(left_beside(&after.path().join("txt")).len() + left_beside(&after.path().join(format!("x{name}"))).len(), 0);
     }
 }
 

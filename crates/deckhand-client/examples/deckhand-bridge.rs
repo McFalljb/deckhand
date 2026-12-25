@@ -13,6 +13,7 @@
 //! > {"do":"plans","command":"tab.close","does":{"then":…}}      what each such command does from now on: the test isn't asked
 //! > {"do":"cuts"}                                              the link is lost now, and no side is told
 //! > {"do":"cuts","to_client":9}                                the same once so many more bytes went that way. Or `from_client`
+//! > {"do":"cuts","to_client":9,"then":{"to_client":0}}         and the next link after so many
 //! > {"do":"stops_before","message":"events.subscribe"}          the next such message, and what that client says after it, waits
 //! > {"do":"goes_on"}                                           no more
 //! < {"is":"opened","link":1}
@@ -52,6 +53,18 @@ use serde_json::{Value, json};
 struct Cuts {
     to_client: Option<usize>,
     from_client: Option<usize>,
+    /// Those of the link after it. They are in place before its client can know that it lost this one.
+    then: Option<Box<Cuts>>,
+}
+impl Cuts {
+    fn read(line: &Value) -> Self {
+        let after = |way: &str| line[way].as_u64().map(|bytes| bytes as usize);
+        Self { to_client: after("to_client"), from_client: after("from_client"), then: line["then"].is_object().then(|| Box::new(Self::read(&line["then"]))) }
+    }
+    /// One was made.
+    fn next(&mut self) {
+        *self = self.then.take().map_or_else(Self::default, |then| *then);
+    }
 }
 /// Of so many bytes, those that still go. Whether the link is cut then.
 fn passes(left: &mut Option<usize>, bytes: usize) -> (usize, bool) {
@@ -78,7 +91,8 @@ struct Bridge {
     sender: Sender<Came>,
     peer: Value,
     plans: BTreeMap<String, Value>,
-    links: BTreeMap<u64, UnixStream>,
+    /// `None`: it is cut, and what still goes there goes nowhere.
+    links: BTreeMap<u64, Option<UnixStream>>,
     last: u64,
     cuts: Arc<Mutex<Cuts>>,
     /// Before which message somebody is stopped, and who was, with what they have said since.
@@ -142,7 +156,7 @@ impl Bridge {
             Came::Client(client) => {
                 self.last += 1;
                 let (link, sender, cuts) = (self.last, self.sender.clone(), self.cuts.clone());
-                self.links.insert(link, client.try_clone().expect("a second handle"));
+                self.links.insert(link, Some(client.try_clone().expect("a second handle")));
                 says(&json!({ "is": "opened", "link": link }));
                 self.tells(&json!({ "do": "open", "link": link, "peer": self.peer }).to_string(), false);
                 thread::spawn(move || {
@@ -176,8 +190,7 @@ impl Bridge {
             Some("comes") => self.peer = line["peer"].clone(),
             Some("plans") => drop(self.plans.insert(line["command"].as_str().expect("a command").into(), line["does"].clone())),
             Some("cuts") => {
-                let after = |way: &str| line[way].as_u64().map(|bytes| bytes as usize);
-                let cuts = Cuts { to_client: after("to_client"), from_client: after("from_client") };
+                let cuts = Cuts::read(&line);
                 if cuts.to_client.or(cuts.from_client).is_none() {
                     self.links.keys().copied().collect::<Vec<_>>().into_iter().for_each(|link| self.cut(link, None));
                 }
@@ -191,7 +204,12 @@ impl Bridge {
     }
     fn cut(&mut self, link: u64, way: Option<&str>) {
         if let Some(client) = self.links.remove(&link) {
-            let _ = client.shutdown(Shutdown::Both);
+            if way == Some("from_client") {
+                self.cuts.lock().expect("nobody failed").next();
+            }
+            if let Some(client) = client {
+                let _ = client.shutdown(Shutdown::Both);
+            }
             says(&json!({ "is": "lost", "link": link, "way": way }));
             self.tells(&json!({ "do": "close", "link": link }).to_string(), false);
         }
@@ -223,7 +241,7 @@ impl Bridge {
                     cut.extend(self.sends(link, |out| Frame::Close { channel }.write(out)));
                 }
                 "ended" => {
-                    if let Some(client) = self.links.remove(&link) {
+                    if let Some(Some(client)) = self.links.remove(&link) {
                         let _ = client.shutdown(Shutdown::Both);
                     }
                 }
@@ -251,13 +269,16 @@ impl Bridge {
     }
     /// The link, if it is cut by this.
     fn sends(&mut self, link: u64, frame: impl FnOnce(&mut Vec<u8>)) -> Option<u64> {
-        let client = self.links.get_mut(&link)?;
+        let client = self.links.get_mut(&link)?.as_mut()?;
         let mut bytes = vec![];
         frame(&mut bytes);
-        let (most, is_cut) = passes(&mut self.cuts.lock().expect("nobody failed").to_client, bytes.len());
+        let mut cuts = self.cuts.lock().expect("nobody failed");
+        let (most, is_cut) = passes(&mut cuts.to_client, bytes.len());
         let _ = client.write_all(&bytes[..most]); // (if it hung up, that is told by itself)
         if is_cut {
+            cuts.next();
             let _ = client.shutdown(Shutdown::Both);
+            self.links.insert(link, None);
         }
         is_cut.then_some(link)
     }

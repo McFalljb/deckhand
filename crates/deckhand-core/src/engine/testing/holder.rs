@@ -258,6 +258,13 @@ impl Scripted {
         refused(key, code)
     }
 }
+/// Whom this frame has it start, and how.
+pub fn starts(frame: &[u8]) -> Option<(ChildKey, Launch)> {
+    match ToHolder::read(&Frame::parse(frame, false).ok()?).ok()? {
+        ToHolder::Spawn { key, launch } => Some((key, launch)),
+        _ => None,
+    }
+}
 fn refused(key: ChildKey, code: Code) -> Vec<u8> {
     frame(&ToCore::Refused { key: Some(key), code, wire: WIRE.newest, text: "no" })
 }

@@ -9,6 +9,7 @@
 
 use std::{borrow::Cow, time::Duration};
 
+use deckhand_files::acts::Over;
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
@@ -54,7 +55,7 @@ impl Work for Reads {
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Read, Refusal> {
-        let bytes = outside.read(&self.0, DOC_BYTES_MAX as usize)?;
+        let bytes = outside.files().read(&self.0, DOC_BYTES_MAX as usize, Over::Refuse)?.bytes;
         if !is_text(&bytes) {
             return Err(Refusal::new(ErrorCode::NotReadable, "This is a binary file. It isn't shown."));
         }

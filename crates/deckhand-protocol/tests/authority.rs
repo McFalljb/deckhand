@@ -698,6 +698,8 @@ fn nobody_gets_past_what_confines_them() {
         AtlasSetName,
         SettingSet,
         AgentConfigure,
+        AgentRuleSet,
+        AgentRuleRemove,
         MemoryNote,
         MemoryForget,
         MemoryPin,
@@ -892,6 +894,7 @@ fn what_is_about_the_caller_names_nothing_of_others() {
         (PanelSet, "the folders of its own subagents, to show in its own panel"),
         (LedgerCheck, "one of the files that Deckhand looks after: without it the answer is about all of them"),
         (PluginAction, "where the plugin's own code is to act, with the plugin's rights"),
+        (PluginBarRemove, "a line of its own, wherever that stands: it takes it away also where it doesn't reach any more"),
     ];
     let schema = schema();
     let of_somebody = ["FileArg", "HostPath", "ProjectId", "SessionId", "ConversationId", "TabId", "PaneId", "AgentId", "AgentRef"];
@@ -1034,7 +1037,7 @@ fn what_atlas_chooses_of_a_harness_and_what_the_user_is_always_asked() {
 #[test]
 fn a_plugin_has_its_own_without_a_capability() {
     let own: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).plugins == Plugins::Itself).collect();
-    assert_eq!(own, [ConfirmCancel, RequestCancel, RequestOutcome, PluginReportError, PluginStore]);
+    assert_eq!(own, [ConfirmCancel, RequestCancel, RequestOutcome, PluginReport, PluginStore]);
     for command in own {
         assert_eq!(decide(Asker::Plugin(&[]), command, &Target::ITSELF), Verdict::Allow, "{command}");
     }

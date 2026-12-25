@@ -68,6 +68,12 @@ pub const VIEWS_BYTES_MAX: u64 = 256 << 20;
 /// A `service.toml`. `ServiceSave::check`, and the core when it reads one.
 pub const SERVICE_TOML_BYTES_MAX: usize = 64 << 10;
 
+/// What a plugin host is given to begin with: the source of each of its workers among it. `HostSettings::write`, and the host.
+pub const HOST_SETTINGS_BYTES_MAX: u32 = 8 << 20;
+/// A `worker/main.js`, and a file for `deckhand do`. The plugin host, and the core when it reads a package.
+pub const WORKER_SOURCE_BYTES_MAX: usize = 256 << 10;
+pub const SCRIPT_BYTES_MAX: usize = 1 << 20;
+
 /// What `app.call` hands to an app. `AppCall::check`.
 pub const APP_PARAMS_BYTES_MAX: usize = 256 << 10;
 /// One line to an app's program or from it: the largest JSON of somebody else's, with room for what the protocol puts

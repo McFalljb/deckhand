@@ -340,9 +340,11 @@ impl Who {
 fn home() -> Place {
     Place::new(HOME).expect("it is one")
 }
-/// Everybody gets at the files that a test puts there. (Once `workspace` knows projects, it is one of those that says so.)
+/// Everybody gets at the files that a test puts there, a browser by the folder's handle. (Once `workspace` knows projects, it is one
+/// of those that says so.)
 fn lets_everybody_in(cx: &mut Cx<'_>) {
     cx.model.workspace.allow(home(), true, false);
+    cx.show_folder(&home());
 }
 pub struct StandIn {
     desk: Desk,

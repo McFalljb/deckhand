@@ -10,7 +10,7 @@ use deckhand_protocol::{
     command::{
         Command, CommandName,
         desk::{DocDecision, TabClose, UnsavedFate},
-        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocState, DocTarget, DocUndo, LineEnd},
+        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOfId, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocState, DocTarget, DocUndo, LineEnd},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, DocId, SessionId, TabId},
@@ -618,6 +618,38 @@ fn no_id_means_another_document_after_a_restart() {
         assert_eq!(is_refused(desk.answer(&mut window)), ErrorCode::NotFound, "{name}");
     }
     assert_eq!(text(&desk, again.doc), "other");
+}
+
+/// A tab shows another file by now. Whoever has something of the first one that isn't sent asks for it by its id, and gets that one or
+/// none.
+#[test]
+fn a_document_is_opened_again_by_its_id_whatever_its_tab_shows() {
+    let mut desk = desk_with("a.md", "a");
+    there_is(&mut desk, "b.md", "b");
+    desk.does(|cx| shows(cx, TabId::here(1), place("a.md")));
+    let who = desk.browser();
+    let mut page = Page::of(&mut desk, who, by_tab(1));
+    page.types(&mut desk, one(1, 0, "x"), None);
+    desk.does(|cx| shows(cx, TabId::here(1), place("b.md")));
+    let by_id = |doc| DocTarget::Doc(DocOfId { doc });
+    let (reply, copy) = asks_to_open(&mut desk, &mut page.who, by_id(page.doc), true);
+    assert_eq!((reply.doc, copy.as_str(), reply.mine), (page.doc, "ax", Some(count(1))));
+    let (other, copy) = asks_to_open(&mut desk, &mut page.who, by_tab(1), true);
+    assert_eq!((other.doc == page.doc, copy.as_str()), (false, "b"));
+    // it is told of both from now on
+    for name in ["a.md", "b.md"] {
+        Page::window(&mut desk, name).types(&mut desk, one(0, 0, "y"), None);
+    }
+    assert_eq!(told(&mut desk, &mut page.who).len(), 2);
+    // nobody gets at it by its id who couldn't by its path, and one that isn't there any more is no other one
+    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    desk.asks(&mut page.who, DocOpen { target: by_id(page.doc), attach: Some(true), interactive: None });
+    assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::OutsideProject);
+    desk.restart(Ends::Killed);
+    there_is(&mut desk, "b.md", "b");
+    let mut again = Page::window(&mut desk, "b.md");
+    desk.asks(&mut again.who, DocOpen { target: by_id(page.doc), attach: Some(true), interactive: None });
+    assert_eq!(is_refused(desk.answer(&mut again.who)), ErrorCode::NotFound);
 }
 
 /// The same by what they take.

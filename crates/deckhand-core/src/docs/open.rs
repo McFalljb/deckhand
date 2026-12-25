@@ -174,6 +174,7 @@ fn named(cx: &Cx<'_>, target: &DocTarget) -> Result<Place, Refusal> {
     match target {
         DocTarget::Path(it) => cx.place(&it.path, None),
         DocTarget::Tab(it) => cx.model.docs.shown.get(&it.tab).cloned().ok_or_else(|| Refusal::new(ErrorCode::NotFound, "This tab shows no document.")),
+        DocTarget::Doc(it) => cx.model.docs.doc(it.doc).map(|doc| doc.place.clone()),
     }
 }
 /// Whoever is told of every change. Nobody at another machine is.

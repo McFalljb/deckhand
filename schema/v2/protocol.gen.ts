@@ -1525,6 +1525,7 @@ export type DocImage = { doc: DocId, source: string, };
 export type DocImageReply = { kind: ImageKind, image: Streamed, };
 export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
+export type DocOfId = { doc: DocId, };
 /**
  * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
  * go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can
@@ -1602,7 +1603,11 @@ export type DocSyntax = { doc: DocId, rev: Count, runs?: Array<number>, splice?:
  * `compared_with`: what a `diff` compares the text with.
  */
 export type DocTab = { view: DocView, path: FileArg, doc?: DocId, compared_with?: CompareWith, };
-export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab;
+/**
+ * `path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a
+ * restart either. So whoever has something of a document that isn't sent asks by that.
+ */
+export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab | { "kind": "doc" } & DocOfId;
 export type DocUndo = { doc: DocId, };
 export type DocView = "editor" | "page" | "image" | "diff";
 export type DocViewSource = { tab: TabId, source: boolean, };

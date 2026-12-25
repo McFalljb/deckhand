@@ -264,7 +264,7 @@ fn documents_are_the_cores_own_once_there_are_files() {
         (files("/etc/a.txt"), &[r#"{"is":"wrong","why":"/etc/a.txt isn't in /home/ada"}"#, DONE]),
         (files("/home/ada/a.txt"), &[DONE]),
         (subscribe(1, &["docs"]), &[r#"…view.full…"#, DONE]),
-        (opens(1, 2), &[r#"…\"pending\"…"#, r#"…\"path\":\"a.txt\",\"rev\":0…\"tabs\":[\"tab_1\"]…"#, r#"…\"oldest_base\":0…"#, r#"{"is":"stream","link":1,"channel":1,"bytes":"YWI="}"#, DONE]),
+        (opens(1, 2), &[r#"…\"pending\"…"#, r#"…\"path\":\"@…/a.txt\",\"rev\":0…\"tabs\":[\"tab_1\"]…"#, r#"…\"oldest_base\":0…"#, r#"{"is":"stream","link":1,"channel":1,"bytes":"YWI="}"#, DONE]),
         (edit(1, 3, "x"), &[r#"…\"rev\":1…"#, r#"…\"reply\":{\"rev\":1,\"rebased\":false}…"#, DONE]),
         // A command that the core doesn't have yet is the test's.
         (command(1, 4, doc(json!({ "type": "doc.keep" }))), &[r#"{"is":"runs",…}"#]),

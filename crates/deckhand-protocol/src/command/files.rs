@@ -122,6 +122,7 @@ args! {
 
     pub struct DocAtPath { path: FileArg }
     pub struct DocInTab { tab: TabId }
+    pub struct DocOfId { doc: DocId }
     pub struct DiskHas { hash: Sha256 }
     pub struct DiskHasNothing {}
 }
@@ -133,9 +134,12 @@ choice! {
 }
 union! {
     "kind"
+    /// `path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a
+    /// restart either. So whoever has something of a document that isn't sent asks by that.
     pub enum DocTarget {
         Path(DocAtPath) = "path",
         Tab(DocInTab) = "tab",
+        Doc(DocOfId) = "doc",
     }
     "kind"
     /// What is where the document's file should be.

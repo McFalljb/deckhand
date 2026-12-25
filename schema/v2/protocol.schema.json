@@ -21754,6 +21754,7 @@
       "type": "object"
     },
     "DocTarget": {
+      "description": "`path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a\nrestart either. So whoever has something of a document that isn't sent asks by that.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -21786,6 +21787,23 @@
           "required": [
             "kind",
             "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "doc": {
+              "$ref": "#/$defs/DocId"
+            },
+            "kind": {
+              "const": "doc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "doc"
           ],
           "type": "object"
         }

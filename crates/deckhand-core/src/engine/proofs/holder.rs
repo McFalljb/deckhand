@@ -111,6 +111,21 @@ fn a_new_link_brings_all_that_there_is() {
     assert_eq!(heard(&desk), all.map(|news| format!("{news:?}")));
 }
 
+/// The disk was full, and what comes next is stored without a sync. That is enough for a command, and not for a start.
+#[test]
+fn a_start_waits_for_a_store_that_the_drive_has() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.attaches();
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.happens(|cx| cx.start_child(launch::Sole::of_a_test(), key(1), a_shell()).unwrap());
+    desk.there.0.borrow_mut().trouble = None;
+    desk.runs(&mut window, "set a 1");
+    assert_eq!((desk.answer(&mut window), desk.there.0.borrow().holder.on_its_way()), (Done, vec![]));
+    desk.later(crate::limits::WRITE_AGAIN);
+    assert_eq!(desk.there.0.borrow().holder.on_its_way(), [Asked::Spawn(key(1))]);
+}
+
 /// The world did something, and the disk is full. What only looks goes to the holder, and so does what is about another child.
 /// The rest waits, in its order, until the store has what led to it: else a core that is killed now would take it that the
 /// child never ran.

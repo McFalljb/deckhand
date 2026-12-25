@@ -204,6 +204,10 @@ pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
 pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
     cx.begin(on::work(a_new_file(to, text)), Rest::<Saved>(String::new(), PhantomData))
 }
+/// The same for a page that the window opens outside.
+pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refusal> {
+    cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(url).unwrap() })), Rest(then.into(), PhantomData))
+}
 fn a_new_file(to: &str, text: &str) -> Save {
     Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
 }
@@ -307,11 +311,11 @@ impl<C: Debug + 'static> Step for Rest<C> {
     type Came = C;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<C, Refusal>) -> Outcome<Done> {
-        // `or`: it goes on with this if it didn't come
+        // `or`: it goes on with this if it didn't come, where `WHY` is with which code
         match (came, self.0.split_once(" or ")) {
             (Ok(_), Some((rest, _))) => run(cx, rest),
             (Ok(_), None) => run(cx, &self.0),
-            (Err(_), Some((_, rest))) => run(cx, rest),
+            (Err(why), Some((_, rest))) => run(cx, &rest.replace("WHY", why.code().as_str())),
             (Err(refusal), None) => Err(refusal),
         }
     }

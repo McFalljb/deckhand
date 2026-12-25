@@ -450,18 +450,19 @@ fn only_the_user_arranges_atlas() {
 #[test]
 fn what_leaves_all_as_it_was_writes_nothing() {
     let mut hand = Hand::two();
-    let (three, line, session) = (hand.pane(3), hand.split(1), Some(hand.session));
-    assert_eq!(hand.hears(covers(three, Some(true))), Done);
+    hand.says(splits(None, Direction::Down, 5), Done, "across(500 [1 2*] down(500 [3 4*] @[5*]))");
+    let (three, five, line, session) = (hand.pane(3), hand.pane(5), hand.split(1), Some(hand.session));
+    assert_eq!(hand.hears(covers(five, Some(true))), Done);
     let now = hand.looks();
     let all: [Command; 8] = [
-        shows(4).into(),
+        shows(5).into(),
         TabKeep { tab: tab(4) }.into(),
-        to(three).into(),
+        to(five).into(),
         moves(4, three, Some(1)).into(),
-        moves(4, three, Some(1)).into(),
+        moves(5, five, None).into(),
         PaneResize { split: line, per_mille: 500 }.into(),
         PaneEqualize { session }.into(),
-        covers(three, Some(true)).into(),
+        covers(five, Some(true)).into(),
     ];
     for command in all {
         let text = format!("{command:?}");

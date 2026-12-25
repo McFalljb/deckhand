@@ -69,7 +69,7 @@ impl fmt::Display for Positive {
 }
 impl<'de> Deserialize<'de> for Positive {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        Self::new(u32::deserialize(from)?).ok_or_else(|| D::Error::custom("a whole number from 1 on"))
+        u32::deserialize(from).ok().and_then(Self::new).ok_or_else(|| D::Error::custom("a whole number from 1 to 4294967295"))
     }
 }
 export_as!(Positive, "Positive", "number", { "type": "integer", "minimum": 1, "maximum": u32::MAX });

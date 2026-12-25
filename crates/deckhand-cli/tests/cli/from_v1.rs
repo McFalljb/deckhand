@@ -168,8 +168,8 @@ fn what_v1_took_can_be_said() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Each of these v1 refused before it sent anything, and so does v2. What a value means is the core's to say, for whoever sends
-/// it: a message of nothing but spaces, a key that there isn't, line 0, a picture without a width.
+/// Each of these v1 refused before it sent anything, and so does v2: with 2, and nothing is sent. (What each is told is held
+/// with the types that refuse it, in `deckhand-protocol`: `what_makes_no_sense_is_refused_by_name`.)
 #[test]
 fn what_v1_refused_is_refused() {
     let mut core = Core::new();
@@ -191,9 +191,12 @@ fn what_v1_refused_is_refused() {
         "browser click tab_7 a --button side",
         "browser click tab_7 a --modifiers hyper",
         "browser type tab_7",
+        "browser press tab_7 Shift+",
+        "browser scroll tab_7",
         "browser select tab_7 s",
         "browser select tab_7 s --label a --value b",
         "browser upload tab_7 sel",
+        "browser screenshot tab_7 --rect 0,0,0,5",
         "browser screenshot tab_7 --rect 0,0,5",
         "browser tabs extra",
         "app",
@@ -201,6 +204,10 @@ fn what_v1_refused_is_refused() {
         "app call tab_9",
         "app call tab_9 m [1]",
         "app input tab_9 '{}'",
+        "app input tab_9 []",
+        "app input tab_9 '[{\"event\":\"key\",\"type\":\"x\"}]'",
+        "app input tab_9 '[{\"key\":\"w\"}]'",
+        "app open ' '",
         "app open",
         "app open a b",
         "app open a --argv x",
@@ -211,6 +218,10 @@ fn what_v1_refused_is_refused() {
         "tab close tab_9 --comments keep",
         "file show",
         "file show a b",
+        "file show ' '",
+        "file show a --line 0",
+        "file show a.md --line 1 --anchor x",
+        "file show a.md --anchor ' '",
         "file show a --line x",
         "file show a --line 1.5",
         "agent bogus",
@@ -220,10 +231,14 @@ fn what_v1_refused_is_refused() {
         "agent send tab_0 hi",
         "agent send tab_7",
         "agent send tab_7 hi extra",
+        "agent send tab_7 '   '",
+        "agent send tab_7 hi --expects-reply --expires-ms 0",
+        "agent reply mail_1 '   '",
         "agent reply mail_1",
         "agent mail-cancel",
         "wait --mail",
         "wait --mail mail_1 --timeout-ms -5",
+        "wait --mail mail_1 --timeout-ms 0",
         "wait --mail mail_1 --timeout-ms abc",
         "memory search foo --kind bogus",
         "memory open",
@@ -308,8 +323,8 @@ fn what_v1_showed_is_shown() {
         ),
         (
             "browser tabs",
-            json!({ "tabs": [{ "tab": "tab_4", "session": "ses_2", "title": "Shop \"x\"", "url": "https://s/", "loading": false, "page": "open", "on_screen": true, "comments": 1, "recording": false }] }),
-            vec!["tab_4", "ses_2", "on_screen", "comments 1", r#""Shop \"x\"""#, r#""https://s/""#],
+            json!({ "tabs": [{ "tab": "tab_4", "session": "ses_2", "title": "Shop \"x\"", "url": "https://s/", "loading": false, "page": "open", "on_screen": true, "comments": 1, "recording": ["console", "network"] }] }),
+            vec!["tab_4", "ses_2", "on_screen", "comments 1", "recording [console, network]", r#""Shop \"x\"""#, r#""https://s/""#],
         ),
         (
             "browser click tab_4 ref=e3 --double",

@@ -42,7 +42,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     frame::Channel,
     hello::Refused,
-    id::{AskId, ClientId, MachineId, RequestId, StoreEpoch},
+    id::{AskId, ClientId, Id, Kind, MachineId, RequestId, Seq, StoreEpoch},
     limits::FRAME_BYTES_MAX,
     message::{
         Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick, Waits,
@@ -1022,6 +1022,10 @@ impl Own {
         let next = self.ids.get(&kind.to_string()).copied().unwrap_or_default() + 1;
         self.ids.insert(kind.into(), next);
         next
+    }
+    /// Whether `Cx::new_id` has given it, or may have.
+    pub(crate) fn has_given<K: Kind<Local = Seq>>(&self, id: Id<K>) -> bool {
+        id.machine.is_none() && (1..=self.ids.get(&K::PREFIX.to_string()).copied().unwrap_or_default()).contains(&id.local.get())
     }
     fn setup(&self) -> &Setup {
         self.setup.get(&()).expect("a core was set up")

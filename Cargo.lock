@@ -518,9 +518,11 @@ dependencies = [
  "jiff 1.1.1",
  "p256",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "toml_edit",
  "trybuild",
 ]

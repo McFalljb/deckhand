@@ -2,7 +2,7 @@
 
 use std::{ffi::OsStr, path::Path};
 
-use super::{Acts, Done, Drive, Errno, Gate, Hitch, Kind, NotDone, Thing};
+use super::{Acts, Done, Drive, Errno, Gate, Hitch, Kind, NotDone, Open, Thing};
 
 /// What a folder that is removed may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,11 @@ impl<D: Drive, G: Gate> Acts<D, G> {
                     return Err(not);
                 }
                 it.drive.unlock(&folder, name)?;
-                it.rename(is, (&folder, name), (&folder, &aside), &aside_path)
+                it.rename(is, (&folder, name), (&folder, &aside), &aside_path).inspect_err(|_| {
+                    if let Ok(same) = it.drive.enter(&folder, name) {
+                        let _ = it.drive.set_mode(Open::Folder(&same), is.mode);
+                    }
+                })
             })?;
             it.clear(&folder, &aside, Stops::IfAsked).map_err(|why| NotDone { why, left: Some(aside_path) })
         })

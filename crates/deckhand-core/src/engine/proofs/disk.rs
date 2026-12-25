@@ -700,7 +700,7 @@ fn harms_nobody(steps: &[Does], reached: &mut Reached) -> Result<(), TestCaseErr
             };
             let is_theirs = paths.iter().any(|path| at_other(path));
             prop_assert!(new_text == text || is_theirs, "{:?} has another text after {:?}: {:?}", paths, act, said);
-            let was_unlocked = matches!(act, Act::Remove(..)) && is_named(&paths[0]);
+            let was_unlocked = matches!(act, Act::Remove(..)) && is_named(&paths[0]) && !undone;
             prop_assert!(new.mode == thing.mode || is_theirs || was_unlocked, "{:?} has other permissions after {:?}: {:?}", paths, act, said);
             for path in paths.iter().filter(|path| !new_paths.contains(path)) {
                 let may_move = matches!(act, Act::Move(..) | Act::Trash(_) | Act::BringBack(_) | Act::Remove(..)) && is_named(path) && !undone;

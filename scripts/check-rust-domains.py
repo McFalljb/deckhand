@@ -22,6 +22,7 @@ CORE = Path("crates/deckhand-core/src")
 PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
 PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
+PURE += ["deckhand_files::secrets::hidden", "deckhand_files::tree::is_unfinished"]  # they look at a text and at a name
 
 failed = False
 

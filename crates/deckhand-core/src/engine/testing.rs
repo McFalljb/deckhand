@@ -146,6 +146,8 @@ pub struct World {
     pub files: disk::Disk,
     /// The memory's databases, once a job has asked for them.
     pub index: Option<Index>,
+    /// Why they can't be opened. (No more fits into them as long as there is `trouble`.)
+    pub index_refuses: Option<Refusal>,
     /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
@@ -420,6 +422,7 @@ impl Log for There {
     }
 }
 struct Worker {
+    pool: Pool,
     there: There,
     cancelled: bool,
     disk: disk::Disk,
@@ -429,7 +432,7 @@ struct Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        if let Some(index) = self.index.take() {
+        if let Some(index) = self.index.take().filter(|index| !index.is_lost()) {
             self.there.0.borrow_mut().index = Some(index);
         }
     }
@@ -440,7 +443,17 @@ impl Outside for Worker {
     }
     /// The real one, in memory. The world keeps it, also when a core is killed.
     fn index(&mut self) -> Result<&mut Index, Refusal> {
-        Ok(self.index.get_or_insert_with(|| self.there.0.borrow_mut().index.take().unwrap_or_else(Index::in_memory)))
+        assert_eq!(self.pool, Pool::Index, "only one job at a time has the memory's databases");
+        if self.index.is_none() {
+            let mut world = self.there.0.borrow_mut();
+            if let Some(why) = &world.index_refuses {
+                return Err(why.clone());
+            }
+            let index = world.index.take().unwrap_or_else(Index::in_memory);
+            index.is_full(world.trouble.is_some());
+            self.index = Some(index);
+        }
+        Ok(self.index.as_mut().expect("just now"))
     }
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
@@ -461,7 +474,10 @@ impl Outside for Worker {
 /// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
 /// and programs as in a `Desk`.
 pub fn a_worker(files: impl files::Files + 'static) -> impl Outside {
-    Worker { there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)), index: None }
+    a_worker_in(Pool::Files, files)
+}
+pub fn a_worker_in(pool: Pool, files: impl files::Files + 'static) -> impl Outside {
+    Worker { pool, there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)), index: None }
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
@@ -631,6 +647,7 @@ impl Desk {
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
             (world.jobs, world.cancelled, world.links) = Default::default();
+            world.index = world.index.take().map(Index::opened_anew);
             world.was_killed = true;
             (world.lives, world.is_dead) = (None, false);
             world.marked = world.revision;
@@ -734,7 +751,7 @@ impl Desk {
             (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None, index: None }));
+        let made = disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), cancelled, disk: disk.clone(), files: None, index: None }));
         disk.works(false, false);
         let Some(made) = made else {
             self.restart(Ends::Killed);

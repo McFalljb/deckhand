@@ -303,7 +303,8 @@ pub trait Work: Debug + PartialEq + Send + 'static {
 pub trait Outside {
     /// The user's files and folders.
     fn files(&mut self) -> &mut dyn Files;
-    /// The memory's databases: only for work in `Pool::Index`, which does one thing at a time. An error if they can't be opened.
+    /// The memory's databases. An error if they can't be opened. Only work in `Pool::Index`, which does one thing at a time, may ask for
+    /// them: any other is a mistake of ours, and ends here.
     fn index(&mut self) -> Result<&mut Index, Refusal>;
     /// Runs a program that only looks, to its end. It is in a process group of its own, and all of that is killed when it has
     /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and

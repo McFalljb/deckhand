@@ -102,7 +102,7 @@ impl Workers {
         // (without a thread this closure is dropped, and what it owes is told)
         let _ = thread.spawn(move || {
             owed.says(Err(Refusal::new(ErrorCode::Interrupted, "It broke off, which is a mistake in Deckhand.")));
-            let mut worker = Worker::new(owed.shared.clone(), cancelled);
+            let mut worker = Worker::new(slot.pool, owed.shared.clone(), cancelled);
             if let Ok(made) = catch_unwind(AssertUnwindSafe(|| job.run(&mut worker))) {
                 owed.says(made);
             }
@@ -164,6 +164,7 @@ impl Drop for Owed {
 
 /// What a job has of the world.
 struct Worker {
+    pool: Pool,
     going: Going,
     /// Once it asks for them.
     files: Option<Acts<System, Going>>,
@@ -196,8 +197,8 @@ impl Gate for Going {
     }
 }
 impl Worker {
-    fn new(shared: Arc<Shared>, cancelled: Arc<AtomicBool>) -> Self {
-        Self { going: Going { shared, cancelled }, files: None, index: None }
+    fn new(pool: Pool, shared: Arc<Shared>, cancelled: Arc<AtomicBool>) -> Self {
+        Self { pool, going: Going { shared, cancelled }, files: None, index: None }
     }
     fn run(&self, launch: &Launch) -> Result<Looked, Refusal> {
         let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
@@ -211,6 +212,7 @@ impl Outside for Worker {
         self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
     }
     fn index(&mut self) -> Result<&mut Index, Refusal> {
+        assert_eq!(self.pool, Pool::Index, "only one job at a time has the memory's databases");
         if self.index.is_none() {
             self.index = Some(self.going.shared.memory.take()?);
         }

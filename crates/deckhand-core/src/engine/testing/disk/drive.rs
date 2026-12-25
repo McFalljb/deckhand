@@ -117,11 +117,12 @@ impl Drive for Disk {
         let (name, node) = tree.child(within.node, name, false)?;
         Ok(tree.thing(node, &within.path.join(name)))
     }
-    fn names(&mut self, folder: &Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno> {
+    fn names_after(&mut self, folder: &Folder, after: Option<&OsStr>, most: usize) -> Result<(Vec<OsString>, bool), Errno> {
         let tree = self.looks()?;
         tree.may(folder.node, READ | SEARCH)?;
         let Holds::Folder { names, .. } = &tree.nodes[&folder.node].holds else { return Err(Errno::NOTDIR) };
-        Ok((names.keys().take(most).cloned().collect(), names.len() > most))
+        let mut names = names.keys().filter(|name| after.is_none_or(|after| ***name > *after));
+        Ok((names.by_ref().take(most).cloned().collect(), names.next().is_some()))
     }
 
     fn path(&mut self, folder: &Folder) -> PathBuf {
@@ -283,12 +284,15 @@ impl Drive for Disk {
         };
         Ok(Whole { bytes: bytes.into(), cut, is: tree.thing(node, &real), real })
     }
-    fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError> {
+    fn chat(&mut self, path: &Path, root: &Path) -> Result<File, ReadError> {
+        let (path, node) = self.looks()?.open_chat(path, root)?;
+        Ok(File { node, path, at: 0 })
+    }
+    fn part(&mut self, file: &File, from: u64, most: usize) -> Result<Vec<u8>, ReadError> {
         let tree = self.looks()?;
-        let (real, node) = tree.open_chat(path, root)?;
-        let text = tree.text(node);
+        let text = tree.text(file.node);
         let from = text.len().min(from as usize);
-        Ok((text[from..text.len().min(from.saturating_add(most))].into(), tree.thing(node, &real)))
+        Ok(text[from..text.len().min(from.saturating_add(most))].into())
     }
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
         let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, most));

@@ -26,7 +26,11 @@ impl Memory {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner).take();
         open.map_or_else(|| Index::open(&self.folder, WAIT).map_err(|why| refusal(&why)), Ok)
     }
+    /// One that is lost isn't kept: the next job opens it anew.
     pub fn put_back(&self, index: Index) {
+        if index.is_lost() {
+            return;
+        }
         let before = self.open.lock().unwrap_or_else(PoisonError::into_inner).replace(index);
         assert!(before.is_none(), "one job at a time has the memory's databases");
     }

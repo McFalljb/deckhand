@@ -219,7 +219,7 @@ impl Drive for System {
     fn about(&mut self, within: &Folder, name: &OsStr) -> Result<Thing, Errno> {
         self.thing_at(within.fd.as_fd(), one(name)?, &within.path.join(name), Some(within.dev))
     }
-    fn names(&mut self, folder: &Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno> {
+    fn names_after(&mut self, folder: &Folder, after: Option<&OsStr>, most: usize) -> Result<(Vec<OsString>, bool), Errno> {
         let (mut names, mut more) = (vec![], false);
         let mut cut = |names: &mut Vec<OsString>| {
             names.sort();
@@ -228,7 +228,7 @@ impl Drive for System {
         };
         for entry in Dir::new(folder.to_read()?)? {
             let name = OsStr::from_bytes(entry?.file_name().to_bytes()).to_owned();
-            if is_name(&name) {
+            if is_name(&name) && after.is_none_or(|after| *name > *after) {
                 names.push(name);
             }
             // (a folder may have any number of them)
@@ -316,9 +316,12 @@ impl Drive for System {
         let read::Contents { bytes, cut } = file.read(most, over)?;
         Ok(Whole { bytes, cut, real, is })
     }
-    fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError> {
+    fn chat(&mut self, path: &Path, root: &Path) -> Result<OpenFile, ReadError> {
         let file = read::open(path, Links::Refuse, Of::Chat { root, credentials: &self.credentials })?;
-        Ok((file.part(from, most)?, self.thing_open(file.file(), file.real())?))
+        Ok(OpenFile { path: file.real().into(), file: file.into_file() })
+    }
+    fn part(&mut self, file: &OpenFile, from: u64, most: usize) -> Result<Vec<u8>, ReadError> {
+        read::part(&file.file, from, most)
     }
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
         match save::look(to, &self.credentials, most) {

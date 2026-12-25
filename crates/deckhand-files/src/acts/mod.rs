@@ -39,7 +39,7 @@ pub use rustix::io::Errno;
 pub use self::{
     copy::Copied,
     drive::{Bin, Drive, Open, Whole},
-    look::{Entry, Found, Inside, Item, Listed, Reach},
+    look::{Entry, Found, Inside, Item, Listed, Page, Reach},
     make::New,
     trash::InTrash,
 };
@@ -285,10 +285,6 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// All of a file, by the rules of [`crate::read`]: links are followed, and a sign-in is never read.
     pub fn read(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError> {
         self.drive.read_whole(path, most, over)
-    }
-    /// A part of a chat, which is in a harness's folder where [`Acts::read`] sees nothing.
-    pub fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError> {
-        self.drive.read_chat(path, root, from, most)
     }
     /// [`Drive::save`]. `None`: it is too late for it.
     pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Option<Saved> {

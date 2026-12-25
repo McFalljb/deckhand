@@ -20,7 +20,11 @@ pub trait Drive {
     fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno>;
     fn about(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Thing, Errno>;
     /// The first `most` names in a folder, in the order of their bytes, and whether there are more.
-    fn names(&mut self, folder: &Self::Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno>;
+    fn names(&mut self, folder: &Self::Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno> {
+        self.names_after(folder, None, most)
+    }
+    /// The same of those that come after this one.
+    fn names_after(&mut self, folder: &Self::Folder, after: Option<&OsStr>, most: usize) -> Result<(Vec<OsString>, bool), Errno>;
 
     /// Where an open folder is by now, whoever has moved it. If that can't be told: where it was when it was opened.
     fn path(&mut self, folder: &Self::Folder) -> PathBuf;
@@ -53,9 +57,10 @@ pub trait Drive {
     // ---- whole acts of its own
     /// A file, by the rules of [`crate::read`].
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError>;
-    /// So much of a chat from this byte on, by [`crate::read::Of::Chat`], and which file that is. `root`: the real folder of the
-    /// harness's chats.
-    fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError>;
+    /// Opens a chat, by [`crate::read::Of::Chat`]. `root`: the real folder of the harness's chats.
+    fn chat(&mut self, path: &Path, root: &Path) -> Result<Self::File, ReadError>;
+    /// So much of an open file from this byte on. Fewer only at its end.
+    fn part(&mut self, file: &Self::File, from: u64, most: usize) -> Result<Vec<u8>, ReadError>;
     /// [`crate::save`], if what is there has this SHA-256. `None`: if nothing is there. Neither may be larger than `most`.
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved;
     /// (Its folders stay, once they are made. `EXIST`: something else is in the place of one.)

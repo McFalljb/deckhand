@@ -245,22 +245,6 @@ impl Opened {
         Ok(Contents { bytes, cut: start > 0 || longer })
     }
 
-    /// At most `most` bytes from this one on. Fewer only at its end.
-    pub fn part(&self, from: u64, most: usize) -> Result<Vec<u8>, ReadError> {
-        let mut bytes = vec![0; most.min(usize::try_from(self.stamp.size.saturating_sub(from)).unwrap_or(most))];
-        let mut read = 0;
-        while read < bytes.len() {
-            match self.file.read_at(&mut bytes[read..], from + read as u64) {
-                Ok(0) => break,
-                Ok(n) => read += n,
-                Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
-                Err(why) => return Err(why.into()),
-            }
-        }
-        bytes.truncate(read);
-        Ok(bytes)
-    }
-
     /// Reads all of it, and fails if it changed meanwhile: for a file whose text is written back.
     pub fn read_unchanged(&mut self, most: usize) -> Result<Vec<u8>, ReadError> {
         let contents = self.read(most, Over::Refuse)?;
@@ -269,6 +253,22 @@ impl Opened {
         }
         Ok(contents.bytes)
     }
+}
+
+/// At most `most` bytes of an open file from this one on. Fewer only at its end.
+pub fn part(file: &File, from: u64, most: usize) -> Result<Vec<u8>, ReadError> {
+    let mut bytes = vec![0; most.min(usize::try_from(file.metadata()?.len().saturating_sub(from)).unwrap_or(most))];
+    let mut read = 0;
+    while read < bytes.len() {
+        match file.read_at(&mut bytes[read..], from + read as u64) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+            Err(why) => return Err(why.into()),
+        }
+    }
+    bytes.truncate(read);
+    Ok(bytes)
 }
 
 /// Deckhand's own file, whole. `None` if there is none.

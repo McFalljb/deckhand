@@ -331,7 +331,7 @@ fn no_program_that_looks_outlives_the_core() {
     let (shared, slot, looks) = (workers.0.clone(), slot(Pool::Programs, 0, 0), launch.clone());
     let does = move |_: &mut dyn Outside| {
         let cancelled = shared.state().running[&slot].clone();
-        Worker::new(shared, cancelled).run(&looks).map(|looked| Box::new(looked) as _)
+        Worker::new(slot.pool, shared, cancelled).run(&looks).map(|looked| Box::new(looked) as _)
     };
     workers.start(slot, job(does));
     let begun = Instant::now();
@@ -346,6 +346,6 @@ fn no_program_that_looks_outlives_the_core() {
     assert_eq!(code(&ends(&workers, &wakes, 1)[0].1), Some(ErrorCode::Cancelled));
     // one that comes to it later
     fs::remove_file(&file).unwrap();
-    let late = Worker::new(workers.0.clone(), Arc::default()).run(&launch);
+    let late = Worker::new(Pool::Programs, workers.0.clone(), Arc::default()).run(&launch);
     assert!(late.is_err_and(|why| why.code() == ErrorCode::Cancelled) && !file.exists());
 }

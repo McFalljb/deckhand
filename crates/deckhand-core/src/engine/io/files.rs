@@ -6,10 +6,11 @@
 //!
 //! | Act | Names | Broken off in the middle |
 //! |---|---|---|
-//! | [`read`](Files::read), [`read_chat`](Files::read_chat) | a place, and how much | nothing is said |
+//! | [`read`](Files::read), [`chat`](Files::chat) | a place, and how much | nothing is said |
 //! | [`save`](Files::save) | the text that it replaces, or that nothing is there | [`Saved`] |
 //! | [`at`](Files::at) | a place | nothing is said |
 //! | [`list`](Files::list) | a folder, how many entries, how deep | of each folder: whether all of it is here |
+//! | [`page`](Files::page) | a folder, after which name, and how many entries | nothing is said |
 //! | [`make`](Files::make) | a place where nothing is | nothing is there, or half of it is `left` |
 //! | [`move_to`](Files::move_to) | the item, and a place where nothing is | it is where it was, or `left` |
 //! | [`copy`](Files::copy) | the item, each thing in it, and a place where nothing is | how far it came, and each thing that wasn't copied and why; or as `make` |
@@ -46,7 +47,7 @@
 use std::{fmt, io, path::Path, sync::Arc};
 
 use deckhand_files::{
-    acts::{self, Acts, Drive, Errno, Gate, ReadError},
+    acts::{self, Acts, Drive, Errno, Gate, Open, ReadError},
     save::Why,
 };
 pub use deckhand_files::{
@@ -65,9 +66,9 @@ use crate::model::place::{Place, Way, Words};
 pub trait Files {
     /// A file, following links. It says which one it read, and where that really is. A sign-in is never read.
     fn read(&mut self, from: &Place, most: usize, over: Over) -> Result<Read, Refusal>;
-    /// So much of a chat from this byte on, and which file that is. Its harness keeps it where [`read`](Files::read) sees nothing.
-    /// `root` is the real folder of that harness's chats: nothing outside it is read, nothing through a link at its end, and no sign-in.
-    fn read_chat(&mut self, chat: &Place, root: &Place, from: u64, most: usize) -> Result<(Vec<u8>, Thing), Refusal>;
+    /// Opens a chat, to read it in parts. Its harness keeps it where [`read`](Files::read) sees nothing. `root` is the real folder of that
+    /// harness's chats: nothing outside it is read, nothing through a link at its end, and no sign-in.
+    fn chat<'a>(&'a mut self, chat: &Place, root: &Place) -> Result<Box<dyn Chat + 'a>, Refusal>;
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced. The one way to change a file, and to make
     /// a new one with the permissions that the user gives new files.
     fn save(&mut self, save: &Save) -> Saved;
@@ -75,6 +76,9 @@ pub trait Files {
     fn at(&mut self, place: &Place, last: Last) -> Result<Found, Refusal>;
     /// What is in a folder, and in those in it. An error if the folder itself can't be read, or isn't one.
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal>;
+    /// The first `most` things in one folder that come after this name: for whoever goes through a large one in small steps. The place is
+    /// the real one, and an error if there is a link in it by now.
+    fn page(&mut self, folder: &Place, after: Option<&Way>, most: usize) -> Result<Page, Refusal>;
 
     /// Makes this where nothing is, whole or not at all. Its folder has to be there: [`folders_above`]. A text is on the disk when
     /// this returns, as far as the disk can promise that.
@@ -96,6 +100,20 @@ pub trait Files {
     /// where. If others take the rest of it away meanwhile, it is removed. It never goes through a link: one in it goes itself, and
     /// what it leads to stays.
     fn remove(&mut self, what: &Listed) -> Result<(), NotDone>;
+}
+
+/// A chat's file that is open. Whatever has its name by now, it stays this one.
+pub trait Chat {
+    /// Which file it is, and how it is right now.
+    fn is(&mut self) -> Result<Thing, Refusal>;
+    /// So many bytes from this one on, and fewer only at its end.
+    fn part(&mut self, from: u64, most: usize) -> Result<Vec<u8>, Refusal>;
+}
+/// Some of what is in a folder, in the order of the names.
+pub struct Page {
+    pub entries: Vec<(Way, Thing)>,
+    /// There is more, and it comes after this name.
+    pub more: Option<Way>,
 }
 
 /// Something at a place, and not another that has its name.
@@ -207,8 +225,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let whole = Acts::read(self, from.path(), most, over).map_err(|why| unread(from, &why))?;
         Ok(Read { bytes: whole.bytes, cut: whole.cut, is: Item { at: place(&whole.real, from)?, is: whole.is } })
     }
-    fn read_chat(&mut self, chat: &Place, root: &Place, from: u64, most: usize) -> Result<(Vec<u8>, Thing), Refusal> {
-        Acts::read_chat(self, chat.path(), root.path(), from, most).map_err(|why| unread(chat, &why))
+    fn chat<'a>(&'a mut self, chat: &Place, root: &Place) -> Result<Box<dyn Chat + 'a>, Refusal> {
+        let file = self.drive.chat(chat.path(), root.path()).map_err(|why| unread(chat, &why))?;
+        Ok(Box::new(OpenChat { drive: &mut self.drive, file, at: chat.clone() }))
     }
     fn save(&mut self, save: &Save) -> Saved {
         let instead_of = match &save.instead_of {
@@ -228,6 +247,11 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let list = Acts::list(self, folder.path(), &acts::Reach { entries, depth, enters: &enters }).map_err(|why| refusal(folder, why))?;
         let entry = |it: acts::Entry| Entry { way: Way::new(it.way).expect("something in the folder"), is: it.is, inside: it.inside };
         Ok(Listed { item: Item { at: place(&list.item.at, folder)?, is: list.item.is }, inside: list.inside, entries: list.entries.into_iter().map(entry).collect() })
+    }
+    fn page(&mut self, folder: &Place, after: Option<&Way>, most: usize) -> Result<Page, Refusal> {
+        let way = |name: std::ffi::OsString| Way::new(name).expect("something in the folder");
+        let (entries, more) = Acts::page(self, folder.path(), after.map(|after| after.path().as_os_str()), most).map_err(|why| refusal(folder, why))?;
+        Ok(Page { entries: entries.into_iter().map(|(name, is)| (way(name), is)).collect(), more: more.map(way) })
     }
 
     fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone> {
@@ -263,6 +287,20 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     }
     fn remove(&mut self, what: &Listed) -> Result<(), NotDone> {
         Acts::remove(self, what).map_err(not_done)
+    }
+}
+
+struct OpenChat<'a, D: Drive> {
+    drive: &'a mut D,
+    file: D::File,
+    at: Place,
+}
+impl<D: Drive> Chat for OpenChat<'_, D> {
+    fn is(&mut self) -> Result<Thing, Refusal> {
+        self.drive.about_open(Open::File(&self.file)).map_err(|why| refusal(&self.at, why))
+    }
+    fn part(&mut self, from: u64, most: usize) -> Result<Vec<u8>, Refusal> {
+        self.drive.part(&self.file, from, most).map_err(|why| unread(&self.at, &why))
     }
 }
 

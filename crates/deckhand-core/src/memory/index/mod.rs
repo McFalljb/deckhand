@@ -9,19 +9,20 @@
 //! What is asked of the index is `deckhand_files::sqlite::memory::Index`, by work in `Pool::Index`. Only one such job runs at a time, and
 //! each step of building is one of its own: so a search waits for one step at most.
 //!
-//! The index itself knows which file isn't read as far as it goes. So nothing is stored here: a round begins by looking into the folders,
-//! and then takes one step after the other until there is nothing left.
+//! The index itself knows which file isn't read as far as it goes. So nothing is stored here: the next core begins by looking into the
+//! folders, and then takes one step after the other until there is nothing left.
 
 mod chat;
 mod joins;
+mod look;
 #[cfg(test)]
 mod proofs;
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use deckhand_files::{
-    sqlite::memory::{Error, Listed, Progress, Root, SignIn as Account, Stamp},
-    transcript::{Harness, antigravity},
+    sqlite::memory::{Error, Keeps, Progress, Root},
+    transcript::Harness,
 };
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -32,19 +33,14 @@ use deckhand_protocol::{
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked,
-        io::{
-            Effect, Outside, Pool, Work,
-            files::{Entry, Files, Inside, Kind, Last, Reach},
-        },
+        io::{Effect, Outside, Pool, Work},
         on,
     },
-    model::{
-        Model,
-        place::{Place, Way},
-    },
+    model::{Model, place::Place},
 };
 use chat::Homes;
 pub use joins::SignIn;
+use look::{ChatsIn, Look};
 
 /// After a sign that there is more, so that a few of them are one.
 const SOON: Duration = Duration::from_secs(2);
@@ -52,8 +48,9 @@ const SOON: Duration = Duration::from_secs(2);
 const APART: Duration = Duration::from_secs(30);
 /// Without any sign: somebody can have an agent outside of Deckhand. (As in v1.)
 const REGULARLY: Duration = Duration::from_secs(15 * 60);
-/// Things in one folder with chats, with all below it. v1 had 80,000.
-const ENTRIES_MAX: usize = 200_000;
+/// Pieces that can be searched in all, about a gigabyte. Of more than that those of the oldest chats go, as if they were too old. (v1 had
+/// 250,000, and cut each chat besides.)
+const PIECES_MAX: u64 = 1_000_000;
 const SECOND: i64 = 1_000_000_000;
 const DAY: i64 = 86_400;
 
@@ -61,10 +58,9 @@ const DAY: i64 = 86_400;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Builds {
     folders: Arc<[ChatsIn]>,
-    /// The rounds so far. A step of an earlier one counts for nothing any more.
-    round: u64,
+    owed: Owed,
     does: Does,
-    /// Something was said in a chat since the round began.
+    /// Somebody has to look into all the folders once more.
     has_more: bool,
     progress: Progress,
     told: joins::Told,
@@ -75,17 +71,61 @@ enum Does {
         since: Moment,
         until: Moment,
     },
-    /// A worker is at it, or it is in the queue for one. `anew`: this round began by throwing away what there was.
-    Round {
+    /// A worker is at it, or it is in the queue for one. `anew`: since it last rested the index was found damaged, and thrown away.
+    Works {
         anew: bool,
     },
 }
-/// A folder with chats, and by which sign-in they are.
+/// What is still to be done, in this order. **News only adds to it, and a part goes when it is done:** so whatever comes in between, and
+/// however often, nothing is left out.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Owed {
+    /// Throw the index away.
+    empties: bool,
+    looks: VecDeque<Look>,
+    /// Let go of what isn't to be there.
+    lets_go: bool,
+    reads: bool,
+    /// Something was read since the last time that it let go. (Only then somebody knows how old that is.)
+    has_read: bool,
+}
+/// Some of it, for one step of a worker.
 #[derive(Debug, Clone, PartialEq)]
-struct ChatsIn {
-    harness: Harness,
-    account: Option<Place>,
-    folder: Place,
+enum Part {
+    Empty,
+    Look(Box<Look>),
+    LetGo,
+    Read,
+}
+impl Owed {
+    fn looks_into(&mut self, folders: &[ChatsIn]) {
+        (self.looks, self.lets_go) = (folders.iter().map(Look::at).collect(), true);
+    }
+    /// The next one, which isn't owed from here on.
+    fn next(&mut self) -> Option<Part> {
+        use std::mem::take;
+        if take(&mut self.empties) {
+            return Some(Part::Empty);
+        }
+        if let Some(look) = self.looks.pop_front() {
+            return Some(Part::Look(Box::new(look)));
+        }
+        if take(&mut self.lets_go) {
+            return Some(Part::LetGo);
+        }
+        take(&mut self.reads).then_some(Part::Read)
+    }
+    /// It isn't done yet, or what is left of it isn't.
+    fn again(&mut self, part: Part, folders: &[ChatsIn]) {
+        match part {
+            Part::Empty => self.empties = true,
+            // (unless it is to be looked into from its start by now, or not at all)
+            Part::Look(look) if folders.contains(&look.of) && !self.looks.iter().any(|it| it.of == look.of) => self.looks.push_front(*look),
+            Part::Look(_) => {}
+            Part::LetGo => self.lets_go = true,
+            Part::Read => self.reads = true,
+        }
+    }
 }
 
 // ---- what others tell and ask
@@ -96,36 +136,35 @@ pub fn chats_are_in(cx: &mut Cx<'_>, folders: impl IntoIterator<Item = (SignIn, 
     let known = |(it, folder): (SignIn, Place)| Some(ChatsIn { harness: Harness::named(it.harness.as_str())?, account: it.folder, folder });
     let folders: Arc<[ChatsIn]> = folders.into_iter().filter_map(known).collect();
     let now = cx.now().mono;
-    match cx.model.memory.index.change(&()) {
+    let builds = Builds { folders: folders.clone(), owed: Owed::default(), does: Does::Rests { since: now, until: now }, has_more: false, progress: Progress::default(), told: joins::Told::default() };
+    match cx.model.memory.index.get(&()) {
         Some(builds) if builds.folders == folders => return,
-        Some(builds) => builds.folders = folders,
-        None => {
-            let builds = Builds { folders, round: 0, does: Does::Rests { since: now, until: now }, has_more: false, progress: Progress::default(), told: joins::Told::default() };
-            cx.model.memory.index.insert((), builds);
-        }
+        Some(_) => {}
+        None => drop(cx.model.memory.index.insert((), builds)),
     }
-    begin_round(cx, Do::Look(0));
+    owes(cx, |builds| {
+        builds.folders = folders;
+        builds.owed.looks_into(&builds.folders);
+    });
 }
 /// Something was said in a chat.
 pub fn has_more(cx: &mut Cx<'_>) {
     let soon = cx.now().mono.after(SOON);
     let Some(builds) = cx.model.memory.index.change(&()) else { return };
-    match &mut builds.does {
-        Does::Rests { since, until } => *until = (*until).min(soon.max(since.after(APART))),
-        Does::Round { .. } => builds.has_more = true,
+    builds.has_more = true;
+    if let Does::Rests { since, until } = &mut builds.does {
+        *until = (*until).min(soon.max(since.after(APART)));
     }
 }
 /// Chats are kept for another time than before: what is too old goes now, and what isn't any more is read. If the core is killed before
 /// that, the next one does it, since the index knows of each file whether its text is there.
 pub fn keeps_otherwise(cx: &mut Cx<'_>) {
-    if cx.model.memory.index.get(&()).is_some() {
-        begin_round(cx, Do::LetGo);
-    }
+    owes(cx, |builds| builds.owed.lets_go = true);
 }
 /// In thousandths, while there is something left to read.
 pub fn indexed(model: &Model) -> Option<u16> {
-    let Progress { read, all } = model.memory.index.get(&())?.progress;
-    (read < all).then(|| (read.saturating_mul(1000) / all) as u16)
+    let Progress { left, all } = model.memory.index.get(&())?.progress;
+    (left > 0).then(|| (all.saturating_sub(left).saturating_mul(1000) / all.max(1)) as u16)
 }
 
 impl Handle for MemoryRebuild {
@@ -134,108 +173,127 @@ impl Handle for MemoryRebuild {
         if cx.model.memory.index.get(&()).is_none() {
             return Err(Refusal::new(ErrorCode::Busy, "Deckhand is still finding out where the chats are."));
         }
-        begin_round(cx, if self.from_scratch == Some(true) { Do::Empty } else { Do::Look(0) });
+        owes(cx, |builds| {
+            builds.owed.empties |= self.from_scratch == Some(true);
+            builds.owed.looks_into(&builds.folders);
+        });
         Ok(Done {}.into())
     }
 }
 
-// ---- rounds
+// ---- one step after the other
 
 pub(super) fn next(model: &super::Memory) -> Option<Moment> {
     model.index.get(&()).and_then(|builds| if let Does::Rests { until, .. } = builds.does { Some(until) } else { None })
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
     if next(&cx.model.memory).is_some_and(|until| until <= cx.now().mono) {
-        begin_round(cx, Do::Look(0));
+        owes(cx, |builds| {
+            // (else it goes on with what it couldn't do)
+            if builds.has_more || builds.owed == Owed::default() {
+                builds.has_more = false;
+                builds.owed.looks_into(&builds.folders);
+            }
+        });
     }
 }
-fn begin_round(cx: &mut Cx<'_>, with: Do) {
-    let builds = cx.model.memory.index.change(&()).expect("whoever begins one has it");
-    builds.round += 1;
-    builds.has_more = false;
-    builds.does = Does::Round { anew: with == Do::Empty };
-    goes_on(cx, with);
+/// There is more to do, and somebody does it from now on. Not before it is known where there are chats.
+fn owes(cx: &mut Cx<'_>, what: impl FnOnce(&mut Builds)) {
+    let Some(builds) = cx.model.memory.index.change(&()) else { return };
+    what(builds);
+    if let Does::Rests { .. } = builds.does {
+        builds.does = Does::Works { anew: false };
+        goes_on(cx);
+    }
 }
-fn goes_on(cx: &mut Cx<'_>, with: Do) {
+fn goes_on(cx: &mut Cx<'_>) {
     let joins::Told { days, homes } = joins::told(cx.model);
     let since = if days == 0 { 0 } else { cx.now().wall.ms() / 1000 - i64::from(days) * DAY };
-    let builds = cx.model.memory.index.get(&()).expect("a round is under way");
-    let (step, folders) = (Built { round: builds.round }, builds.folders.clone());
-    if cx.begin(on::work(Build { with, folders, homes, since }), step).is_err() {
+    let builds = cx.model.memory.index.change(&()).expect("somebody is at it");
+    let Some(part) = builds.owed.next() else {
+        let so_long = if builds.has_more { APART } else { REGULARLY };
+        return rests(cx, so_long);
+    };
+    let folders = builds.folders.clone();
+    let work = Build { part: part.clone(), folders: folders.clone(), homes, keeps: Keeps { since, pieces: PIECES_MAX } };
+    if cx.begin(on::work(work), Built { part: part.clone() }).is_err() {
+        cx.model.memory.index.change(&()).expect("as before").owed.again(part, &folders);
         rests(cx, SOON);
     }
 }
 fn rests(cx: &mut Cx<'_>, so_long: Duration) {
     let since = cx.now().mono;
-    let builds = cx.model.memory.index.change(&()).expect("a round is under way");
+    let builds = cx.model.memory.index.change(&()).expect("somebody was at it");
     builds.does = Does::Rests { since, until: since.after(so_long) };
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Built {
-    round: u64,
+    part: Part,
 }
 impl Step for Built {
     type Came = Came;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Came, Refusal>) -> Outcome<Done> {
-        if !self.still(cx) {
-            return Ok(Done {}.into());
-        }
-        let builds = cx.model.memory.index.change(&()).expect("it is still wanted");
-        let anew = builds.does == Does::Round { anew: true };
+        let Some(builds) = cx.model.memory.index.change(&()) else { return Ok(Done {}.into()) };
+        let Builds { folders, owed, does, progress, .. } = builds;
         match came {
-            Ok(Came::More { with, progress }) => {
-                builds.progress = progress;
-                goes_on(cx, with);
+            Ok(Came::Done) => {}
+            Ok(Came::Left(part)) => owed.again(part, folders),
+            Ok(Came::ToRead(now)) => (*progress, owed.reads) = (now, true),
+            Ok(Came::Read(bytes)) => {
+                (owed.reads, owed.has_read) = (true, true);
+                progress.left = progress.left.saturating_sub(bytes);
             }
-            Ok(Came::All(progress)) => {
-                builds.progress = progress;
-                let so_long = if builds.has_more { APART } else { REGULARLY };
-                rests(cx, so_long);
+            Ok(Came::AllRead) => {
+                progress.left = 0;
+                owed.lets_go |= std::mem::take(&mut owed.has_read);
             }
-            // (once: a disk that breaks it each time isn't helped by one more)
-            Ok(Came::Broken) if !anew => begin_round(cx, Do::Empty),
+            Ok(Came::Broken) => {
+                owed.empties = true;
+                owed.looks_into(folders);
+                // (once: a disk that breaks it each time isn't helped by one more)
+                if std::mem::replace(does, Does::Works { anew: true }) == (Does::Works { anew: true }) {
+                    rests(cx, REGULARLY);
+                    return Ok(Done {}.into());
+                }
+            }
             // The disk is full, for example.
-            Ok(Came::Broken) | Err(_) => rests(cx, REGULARLY),
+            Err(_) => {
+                owed.again(self.part, folders);
+                builds.has_more = true;
+                rests(cx, REGULARLY);
+                return Ok(Done {}.into());
+            }
         }
+        goes_on(cx);
         Ok(Done {}.into())
     }
 }
 impl Unasked for Built {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.memory.index.get(&()).is_some_and(|builds| builds.round == self.round && matches!(builds.does, Does::Round { .. }))
+        cx.model.memory.index.get(&()).is_some_and(|builds| matches!(builds.does, Does::Works { .. }))
     }
 }
 
 // ---- a worker's part
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Do {
-    /// Begin with an empty index.
-    Empty,
-    /// See what is in this one of the folders.
-    Look(usize),
-    /// Let go of what is too old.
-    LetGo,
-    /// A step with one chat.
-    Read,
-}
 #[derive(Debug, PartialEq)]
 struct Build {
-    with: Do,
+    part: Part,
     folders: Arc<[ChatsIn]>,
     homes: Arc<Homes>,
-    /// What was said in older chats isn't kept. In seconds since 1970.
-    since: i64,
+    keeps: Keeps,
 }
 #[derive(Debug)]
 enum Came {
-    More {
-        with: Do,
-        progress: Progress,
-    },
-    All(Progress),
+    Done,
+    Left(Part),
+    /// Nothing is there that isn't to be. So much isn't read.
+    ToRead(Progress),
+    /// So many bytes more are.
+    Read(u64),
+    AllRead,
     /// The index is damaged.
     Broken,
 }
@@ -246,97 +304,27 @@ impl Work for Build {
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(120);
     fn work(self, outside: &mut dyn Outside) -> Result<Came, Refusal> {
-        let came = self.does(outside).and_then(|next| {
-            let progress = outside.index()?.progress()?;
-            Ok(next.map_or(Came::All(progress), |with| Came::More { with, progress }))
-        });
-        came.or_else(|why| match why {
+        self.does(outside).or_else(|why| match why {
             Failed::Broken => Ok(Came::Broken),
             Failed::Refused(why) => Err(why),
         })
     }
 }
 impl Build {
-    /// What comes next, if anything does.
-    fn does(&self, outside: &mut dyn Outside) -> Result<Option<Do>, Failed> {
-        Ok(match self.with {
-            Do::Empty => {
+    fn does(self, outside: &mut dyn Outside) -> Result<Came, Failed> {
+        let Self { part, folders, homes, keeps } = self;
+        Ok(match part {
+            Part::Empty => {
                 outside.index()?.begin_again().map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("The memory's index can't be made anew: {why}.")))?;
-                Some(Do::Look(0))
+                Came::Done
             }
-            Do::Look(n) => {
-                if n == 0 {
-                    self.lets_go_of_folders(outside)?;
-                }
-                if let Some(at) = self.folders.get(n) {
-                    look_into(outside, at)?;
-                }
-                Some(if n + 1 < self.folders.len() { Do::Look(n + 1) } else { Do::LetGo })
+            Part::Look(look) => look.step(outside, keeps.since, &homes)?.map_or(Came::Done, |left| Came::Left(Part::Look(Box::new(left)))),
+            Part::LetGo => {
+                let named: Vec<Root> = folders.iter().map(ChatsIn::root).collect();
+                outside.index()?.let_go(&named, &keeps)?.map_or(Came::Left(Part::LetGo), Came::ToRead)
             }
-            Do::LetGo => Some(if outside.index()?.keep_since(self.since)? { Do::LetGo } else { Do::Read }),
-            Do::Read => chat::step(outside, self.since, &self.homes)?.then_some(Do::Read),
+            Part::Read => chat::step(outside, keeps.since, &homes)?.map_or(Came::AllRead, Came::Read),
         })
-    }
-    /// What was found where nobody has chats any more goes: only if it can be told of each folder which it is.
-    fn lets_go_of_folders(&self, outside: &mut dyn Outside) -> Result<(), Failed> {
-        let files = outside.files();
-        let roots: Result<Vec<Root>, Refusal> = self.folders.iter().map(|it| Ok(it.root(&files.at(&it.folder, Last::Followed)?.real))).collect();
-        if let Ok(roots) = roots {
-            outside.index()?.roots(&roots)?;
-        }
-        Ok(())
-    }
-}
-impl ChatsIn {
-    fn root(&self, real: &Place) -> Root {
-        Root { sign_in: Account { harness: self.harness, folder: self.account.clone().map(String::from) }, folder: real.clone().into() }
-    }
-}
-
-/// What is in one of the folders, as far as it can be told. Nothing is gone because somebody couldn't look.
-fn look_into(outside: &mut dyn Outside, at: &ChatsIn) -> Result<(), Failed> {
-    let files = outside.files();
-    let Ok(found) = files.at(&at.folder, Last::Followed) else { return Ok(()) };
-    let root = at.root(&found.real);
-    let (listed, is_whole) = match found.is {
-        // Its harness has no chats, if the folder for them is all that is missing. Else a disk is, or the account.
-        None => (vec![], found.real.folder().is_some_and(|above| files.at(&above, Last::Followed).is_ok_and(|it| it.is.is_some()))),
-        Some(_) if at.harness == Harness::Antigravity => on_a_list(files, &root),
-        Some(_) => in_folders(files, &root, &found.real),
-    };
-    if outside.cancelled() {
-        return Err(Refusal::new(ErrorCode::Cancelled, "Looking for chats was stopped.").into());
-    }
-    Ok(outside.index()?.listed(&root, &listed, is_whole)?)
-}
-/// The chats in it, and whether these are all.
-fn in_folders(files: &mut dyn Files, root: &Root, folder: &Place) -> (Vec<Listed>, bool) {
-    let harness = root.sign_in.harness;
-    let enters = |way: &Way| way.text().and_then(|way| way.rsplit('/').next()).is_some_and(|name| harness.enters(name));
-    let Ok(list) = files.list(folder, &Reach { entries: ENTRIES_MAX, depth: harness.depth(), enters: &enters }) else { return (vec![], false) };
-    let is_cut = |inside: Inside| matches!(inside, Inside::More | Inside::Unreadable);
-    let is_whole = !is_cut(list.inside) && !list.entries.iter().any(|entry| entry.inside.is_some_and(is_cut));
-    let chat = |entry: &Entry| {
-        let named = harness.chat_at(entry.way.text()?).filter(|_| entry.is.kind == Kind::File)?;
-        let stamp = Stamp { disk: entry.is.id.dev, file: entry.is.id.ino, size: entry.is.size, written: entry.is.written };
-        Some(Listed { path: entry.way.from(folder)?.into(), stamp, conversation: named.conversation, parent: named.parent })
-    };
-    (list.entries.iter().filter_map(chat).collect(), is_whole)
-}
-/// The same of Antigravity, which has them all in one file.
-fn on_a_list(files: &mut dyn Files, root: &Root) -> (Vec<Listed>, bool) {
-    let path = format!("{}/{}", root.folder, antigravity::LIST);
-    match chat::summaries(files, root, &path) {
-        Ok((list, is)) => {
-            let listed = |it: antigravity::Summary| Listed {
-                path: format!("{path}/{}", it.conversation),
-                stamp: Stamp { disk: is.id.dev, file: is.id.ino, size: 0, written: it.written },
-                conversation: it.conversation,
-                parent: it.parent,
-            };
-            (list.into_iter().map(listed).collect(), true)
-        }
-        Err(why) => (vec![], why.code() == ErrorCode::NotFound),
     }
 }
 

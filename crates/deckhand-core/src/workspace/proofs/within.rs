@@ -26,9 +26,9 @@ fn may(who: &Caller, what: For) -> &'static str {
     let row: [&str; 7] = match who {
         //                             list      read       write      journal    change   reveal    take in
         Caller::UserHere {} =>        ["pslmao", "pslmaoe", "pslmaoe", "pslmaoe", "psmao", "pslmao", "pslmaoe"],
-        Caller::UserInBrowser { .. } => ["pslma", "pslma",  "pm",      "pm",      "pm",    "pslm",   "pm"],
-        Caller::UserElsewhere { .. } | Caller::Script {} | Caller::Plugin { .. } => ["psl", "ps", "ps", "ps", "ps", "psl", "ps"],
-        Caller::Agent { .. } =>       ["ps"; 7],
+        Caller::UserInBrowser { .. } => ["pslma", "pslma",  "pslm",    "pslm",    "pm",    "pslm",   "pm"],
+        Caller::Agent { role: AgentRole::TabAgent, .. } => ["ps"; 7],
+        Caller::UserElsewhere { .. } | Caller::Script {} | Caller::Plugin { .. } | Caller::Agent { .. } => ["psl", "ps", "ps", "ps", "ps", "psl", "ps"],
         Caller::Core {} =>            ["pslmaoe"; 7],
         Caller::Sandboxed { .. } | Caller::App { .. } | Caller::TabHost { .. } => [""; 7],
     };
@@ -46,6 +46,8 @@ fn everybody() -> Vec<Caller> {
         Caller::Core {},
         Caller::App { tab: "tab_1".parse().unwrap() },
         Caller::TabHost { tab: "tab_1".parse().unwrap() },
+        Caller::Agent { agent: AgentId::here(2), role: AgentRole::Atlas },
+        Caller::Agent { agent: AgentId::here(3), role: AgentRole::Job },
     ]
 }
 
@@ -313,7 +315,11 @@ fn another_checkout_is_read_only_from_the_top_of_its_repository() {
             assert!(!lists(who, folder), "{who:?} {folder}");
         }
         assert_eq!(lists(who, "/w/signed"), *who == callers[0], "{who:?}: a sign-in lies there");
-        assert!(looked(&desk, who, &place("/w/fix/new.txt"), For::Change).is_err(), "{who:?}: it is only read");
+        // Files makes, moves and removes nothing there. A document is edited and saved, by whoever could open it there.
+        assert!(looked(&desk, who, &place("/w/fix/new.txt"), For::Change).is_err(), "{who:?}");
+        for what in [For::Read, For::Write, For::Journal] {
+            assert_eq!(looked(&desk, who, &place("/w/fix/a.txt"), what).is_ok(), who.is_user() && !matches!(who, Caller::UserElsewhere { .. }), "{who:?} {what:?}");
+        }
     }
     assert!(!lists(&callers[5], "/w/fix"), "an agent gets none");
 }
@@ -457,11 +463,35 @@ fn settings_can_manage_prompts_without_making_the_agent_folder_a_project() {
     let prompts = format!("{agent}/prompts");
     let file = format!("{prompts}/review.md");
     files(&desk).put(&file, "Review");
-    desk.does(|cx| super::super::holds(cx, [(Held::Account, place(&agent))]));
+    // (whoever holds the account says which of its folders are these: v1 changes Pi's only, and shows Claude's and Codex's besides)
+    let skills = format!("{HOME}/.claude/skills");
+    let skill = format!("{skills}/review/SKILL.md");
+    files(&desk).put(&skill, "Review");
+    files(&desk).put(format!("{agent}/auth.json"), "{}");
+    files(&desk).put(format!("{prompts}/.env"), "K=V");
+    files(&desk).link(format!("{prompts}/out"), "/w");
+    let all = [(Held::Account, &agent), (Held::Prompts, &prompts), (Held::Shown, &skills)];
+    desk.does(|cx| super::super::holds(cx, all.map(|(of, folder)| (of, place(folder)))));
     let here = Caller::UserHere {};
     assert_eq!(looked(&desk, &here, &place(&file), For::Change), Ok(place(&file)));
     assert_eq!(looked(&desk, &here, &place(&prompts), For::Reveal), Ok(place(&prompts)));
     assert!(looked(&desk, &here, &place(&prompts), For::Change).is_err());
     assert!(looked(&desk, &here, &place(&format!("{agent}/auth.json")), For::Change).is_err());
     assert!(looked(&desk, &Caller::Script {}, &place(&file), For::Change).is_err());
+    let may = |who: &Caller, at: &str, what| looked(&desk, who, &place(at), what).is_ok();
+    for (at, changes, reveals) in [
+        (format!("{prompts}/new.md"), true, true),
+        (format!("{prompts}/.env"), false, false),
+        (format!("{prompts}/out/a.txt"), false, false),
+        (agent.clone(), false, true),
+        (format!("{agent}/sessions"), false, false),
+        (skills.clone(), false, true),
+        (skill.clone(), false, true),
+        (format!("{HOME}/.claude"), false, false),
+    ] {
+        assert_eq!([For::Change, For::Reveal].map(|what| may(&here, &at, what)), [changes, reveals], "{at}");
+        for who in &everybody()[1..6] {
+            assert!(!may(who, &at, For::Change) && !may(who, &at, For::Reveal), "{who:?} {at}");
+        }
+    }
 }

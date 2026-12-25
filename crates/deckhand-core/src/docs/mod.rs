@@ -41,7 +41,7 @@ use crate::{
     engine::{
         Cx, Now, Outcome, Step, Unasked, Warning,
         command::stubs,
-        io::{LinkId, Save},
+        io::{LinkId, Save, files::SignIn},
         links, on,
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX},
@@ -122,7 +122,7 @@ impl Doc {
     /// As it is in its file.
     fn new(place: Place, text: Text, rev: Count, line_end: LineEnd, disk: OnDisk) -> Self {
         let (undo, redo) = Default::default();
-        let opened = Opened { real: place.clone(), private: false };
+        let opened = Opened { real: place.clone(), sign_in: SignIn::No };
         Self { rev, oldest: rev, history_bytes: 0, place, opened, text, line_end, lossy: false, saved: Some(rev), disk, saving: None, undo, redo, left: None }
     }
     /// Whether this caller gets at it.

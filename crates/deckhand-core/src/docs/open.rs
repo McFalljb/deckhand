@@ -33,7 +33,7 @@ use crate::{
         Cx, Handle, Outcome, Step,
         io::{
             Effect, LinkId, Outside, Pool, Work,
-            files::{self, Found, SignIn},
+            files::{self, Found},
         },
         on,
     },
@@ -64,7 +64,7 @@ impl Work for Reads {
         let files::Read { bytes, is, .. } = files.read(&self.0, DOC_BYTES_MAX as usize, Over::Refuse)?;
         // (what was read, and not what was there a moment before)
         self.1.judge(files, &Found { real: is.at.clone(), is: Some(is.is.clone()) })?;
-        let opened = Opened { private: is.is.sign_in != SignIn::No, real: is.at };
+        let opened = Opened { sign_in: is.is.sign_in, real: is.at };
         if !is_text(&bytes) {
             return Err(Refusal::new(ErrorCode::NotReadable, "This is a binary file. It isn't shown."));
         }

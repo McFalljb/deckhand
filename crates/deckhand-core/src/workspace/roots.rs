@@ -52,7 +52,7 @@ impl For {
 }
 
 /// Places that count together. Each is a bit of [`places`].
-type Places = u8;
+type Places = u16;
 /// The folders of projects and of open sessions, and the checkout that somebody's Files tree shows instead.
 const WORK: Places = 1;
 /// The other checkouts of a project's repository, as the last list has them.
@@ -65,9 +65,17 @@ const ATLAS: Places = 8;
 const ALONE: Places = 16;
 /// Whatever is in none of these.
 const ELSE: Places = 32;
+/// Where the user's own prompts, skills, extensions and themes for Pi are: what is in there, and not such a folder itself.
+const PROMPTS: Places = 64;
+/// What Settings shows of a harness, and of the folders that Deckhand keeps things in.
+const SHOWN: Places = 128;
+/// Such a folder itself, and nothing in it.
+const ITSELF: Places = 256;
 
 const HERE: Places = WORK | MAIN | ATLAS | ALONE;
 const ALL: Places = HERE | LISTED | ELSE;
+/// What anybody else gets where, but for a tab's agent.
+const OTHERS: Places = WORK | LISTED;
 
 /// Where each may do what. Each line is a caller, and each of its cells has the line of v1 that says it.
 #[rustfmt::skip]
@@ -78,10 +86,10 @@ fn places(who: &Caller, what: For) -> Places {
         (C::UserHere {}, For::List) => HERE | LISTED,
         // doc_service:1231: the user opens and saves whatever they name. (A sign-in is refused where it is read)
         (C::UserHere {}, For::Read | For::Write | For::Journal) => ALL,
-        // fs_model:379 (fs_check_write), files_batch_test:356
-        (C::UserHere {}, For::Change) => HERE,
-        // fs_model:1309 (fs_reveal_path, wt_known_checkout)
-        (C::UserHere {}, For::Reveal) => HERE | LISTED,
+        // fs_model:472 (fs_check_write), files_batch_test:356, settings_files:1112 (settings_editable)
+        (C::UserHere {}, For::Change) => HERE | PROMPTS,
+        // fs_model:1319 (fs_reveal_path, wt_known_checkout), settings_files:1128 (settings_revealable)
+        (C::UserHere {}, For::Reveal) => HERE | LISTED | PROMPTS | SHOWN | ITSELF,
         // fs_copy:113 (fs_copy_outside_source): dropped on the tree
         (C::UserHere {}, For::TakeIn) => HERE | ELSE,
 
@@ -89,21 +97,21 @@ fn places(who: &Caller, what: For) -> Places {
         (C::UserInBrowser { .. }, For::List) => WORK | LISTED | MAIN | ATLAS,
         // doc_service:1234
         (C::UserInBrowser { .. }, For::Read) => WORK | LISTED | MAIN | ATLAS,
-        // fs_read:20 (writes keep fs_check), fs_model:240 (only a main folder that was chosen)
-        (C::UserInBrowser { .. }, For::Write | For::Journal | For::Change | For::TakeIn) => WORK | MAIN,
+        // doc_service:1235 (a document in a listed checkout is edited and saved), fs_model:240 (only a main folder that was chosen)
+        (C::UserInBrowser { .. }, For::Write | For::Journal) => WORK | LISTED | MAIN,
+        // fs_read:20 (Files' own acts keep fs_check: a listed checkout is only shown)
+        (C::UserInBrowser { .. }, For::Change | For::TakeIn) => WORK | MAIN,
         // fs_model:1309, without allow_home_read
         (C::UserInBrowser { .. }, For::Reveal) => WORK | LISTED | MAIN,
 
-        // fs_read:28 (every caller but a Pi tab's bridge), fs_model:226 (never the main folder)
-        (C::UserElsewhere { .. } | C::Script {} | C::Plugin { .. }, For::List) => WORK | LISTED,
-        // doc_service:1235, fs_model:379, fs_copy:86
-        (C::UserElsewhere { .. } | C::Script {} | C::Plugin { .. }, For::Read | For::Write | For::Journal | For::Change | For::TakeIn) => WORK,
-        // fs_model:1311
-        (C::UserElsewhere { .. } | C::Script {} | C::Plugin { .. }, For::Reveal) => WORK | LISTED,
+        // fs_read:15 (a tab's bridge, v1's `Panel`, gets no other checkout), doc_service:1235, fs_model:379. How far an agent gets among
+        // the projects is the policy's, by `Reached::at` (v1: fs_model:414, only its own)
+        (C::Agent { role: AgentRole::TabAgent, .. }, _) => WORK,
 
-        // fs_read:15 (a Pi tab's bridge gets no other checkout), doc_service:1235, fs_model:379. How far an agent gets among the
-        // projects is the policy's, by `Reached::at` (v1: fs_model:414, only its own)
-        (C::Agent { .. }, _) => WORK,
+        // fs_read:28 (every caller but that one; Atlas and a job are v1's `Control`), fs_model:226 (never the main folder), fs_model:1321
+        (C::UserElsewhere { .. } | C::Script {} | C::Plugin { .. } | C::Agent { .. }, For::List | For::Reveal) => OTHERS,
+        // doc_service:1236, fs_model:379, fs_copy:86
+        (C::UserElsewhere { .. } | C::Script {} | C::Plugin { .. } | C::Agent { .. }, _) => WORK,
 
         // (what the core does itself, it decides itself)
         (C::Core {}, _) => ALL,
@@ -159,22 +167,28 @@ impl Workspace {
                 folder: it.folder.clone(),
                 project: base.project,
                 is: if Some(&it.folder) == shown { WORK } else { LISTED },
-                checkout_of: self.looked(&base.folder).and_then(|it| it.repository.clone()),
+                checkout_of: self.looked(&base.folder).and_then(|it| it.git.of.as_ref()).map(|(_, common)| common.clone()),
             }));
         }
         let own = |of: Held, is| self.own.iter().filter(move |((it, _), ())| *it == of).map(move |((_, folder), ())| root(folder, None, is));
-        all.extend(own(Held::Main, MAIN).chain(own(Held::Atlas, ATLAS)));
+        all.extend(own(Held::Main, MAIN).chain(own(Held::Atlas, ATLAS)).chain(own(Held::Prompts, PROMPTS)).chain(own(Held::Shown, SHOWN)));
+        all.extend([Held::Account, Held::Chats, Held::Jobs].into_iter().flat_map(|of| own(of, ITSELF)));
         all.retain(|root| root.is & places != 0);
         all
     }
     /// The other checkouts that this project's or session's folder may show: **only if it is the top of its repository itself**, so
     /// that a package in a large repository, or a folder in a home folder that is one, gives nothing away of the rest. Never one at
-    /// or above the home folder.
+    /// or above the home folder, and none that the last look couldn't tell of.
     pub(super) fn others_of<'a>(&'a self, home: Option<&'a Place>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
+        let is_sure = self.looked(base).is_some_and(|it| it.sure);
+        self.on_record(home, base).filter(move |it| is_sure && it.sure)
+    }
+    /// The same with those: it can still be one.
+    pub(super) fn on_record<'a>(&'a self, home: Option<&'a Place>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
         let is_above_home = move |folder: &Place| home.is_none_or(|home| folder.way_to(home).is_some());
-        let repository = self.looked(base).filter(|it| it.top.as_ref() == Some(base) && !is_above_home(base)).and_then(|it| it.repository.as_ref());
-        let checkouts = repository.and_then(|common| self.repositories.get(common)).map_or(&[][..], |it| &it.checkouts);
-        checkouts.iter().filter(move |it| it.folder != *base && !it.missing && !is_above_home(&it.folder))
+        let of = self.looked(base).and_then(|it| it.git.of.as_ref()).filter(|(top, _)| top == base && !is_above_home(base));
+        let checkouts = of.and_then(|(_, common)| self.repositories.get(common)).map_or(&[][..], |it| &it.checkouts);
+        checkouts.iter().filter(move |it| it.folder != *base && it.is.is_some() && !is_above_home(&it.folder))
     }
     fn is_kept(&self, of: Held, place: &Place) -> bool {
         self.own.iter().any(|((it, folder), ())| *it == of && folder.way_to(place).is_some())
@@ -213,13 +227,12 @@ pub fn reach(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Re
 #[derive(Debug, Clone, PartialEq)]
 pub struct Opened {
     pub real: Place,
-    /// Only whoever sits here sees what it says, and it is kept nowhere else.
-    pub private: bool,
+    pub sign_in: SignIn,
 }
 /// The same as [`reach`], for what is open already: by the place that was named, and by the one that this led to.
 pub fn reach_opened(model: &Model, who: &Caller, named: &Place, opened: &Opened, what: For) -> Result<Reached, Refusal> {
     let by_name = reach(model, who, named, what)?;
-    if opened.private && what.is_about_text() && (!is_here(who) || what == For::Journal) {
+    if is_secret(opened.sign_in, is_here(who), what) {
         return Err(secret(named));
     }
     if opened.real == *named {
@@ -227,6 +240,18 @@ pub fn reach_opened(model: &Model, who: &Caller, named: &Place, opened: &Opened,
     }
     let it = reach(model, who, &opened.real, what)?;
     Ok(Reached { at: it.at.max(by_name.at), readonly: it.readonly || by_name.readonly, root: it.root })
+}
+/// Whether what a file is keeps somebody from this, wherever it is. Its name can be told: v1's fs_model:1564. (A sign-in itself is
+/// read by nobody.)
+fn is_secret(is: SignIn, here: bool, what: For) -> bool {
+    match is {
+        SignIn::No | SignIn::Holds => false,
+        // doc_service:1238 (fs_credential_place): the user's own prompt is theirs to bring back after a crash
+        SignIn::Agents => what.is_about_text() && !here,
+        // doc_journal:114 (doc_journal_sensitive)
+        SignIn::Private => what.is_about_text() && (!here || what == For::Journal),
+        SignIn::Is => what != For::List,
+    }
 }
 fn secret(place: &Place) -> Refusal {
     Refusal::new(ErrorCode::CredentialsFile, format!("{} can hold a key or a password.", place.name()))
@@ -237,8 +262,8 @@ fn own_project(model: &Model, who: &Caller) -> Option<ProjectId> {
 
 /// The rule itself: for a path as it is written, and again for the place where that leads.
 fn judge(roots: &[Root], everywhere: bool, here: bool, place: &Place, what: For) -> Result<Option<Root>, Refusal> {
-    let holds = |root: &&Root| root.folder.way_to(place).is_some();
-    let is_one = roots.iter().any(|root| root.folder == *place);
+    let holds = |root: &&Root| root.folder.way_to(place).is_some_and(|way| way.is_empty() || root.is != ITSELF);
+    let is_one = roots.iter().any(|root| root.folder == *place && root.is != PROMPTS);
     let is_inside = |root: &&Root| holds(root) && root.folder != *place;
     if matches!(what, For::Change | For::TakeIn) && is_one && !(here && roots.iter().any(|root| is_inside(&root))) {
         // fs_model:398 (a project in another one is a folder like any other for the user here: a session once ran there)
@@ -290,19 +315,13 @@ impl Bounds {
         }
         let sign_in = found.is.as_ref().map_or(SignIn::No, |is| is.sign_in);
         let is_file = found.is.as_ref().is_some_and(|is| is.kind != Kind::Folder);
-        // fs_read:41 (fs_credential_place), doc_service:1238 (doc_journal_sensitive)
-        let is_listed_elsewhere = !self.here && root.as_ref().is_some_and(|root| root.is == LISTED);
-        let is_secret = match sign_in {
-            SignIn::Is => is_file && self.what != For::List || is_listed_elsewhere,
-            SignIn::Private => self.what.is_about_text() && (!self.here || self.what == For::Journal) || is_listed_elsewhere,
-            SignIn::Holds => is_listed_elsewhere,
-            SignIn::No => false,
-        };
-        if is_secret {
+        // fs_read:41 (fs_credential_place: at, above or in one)
+        let is_in_a_place = || matches!(sign_in, SignIn::Is | SignIn::Holds | SignIn::Agents) && !self.here && root.as_ref().is_some_and(|root| root.is == LISTED);
+        if is_file && is_secret(sign_in, self.here, self.what) || is_in_a_place() {
             return Err(secret(&self.place));
         }
         if let Some(Root { folder, checkout_of: Some(common), .. }) = &root
-            && git::checkout_of(files, folder).as_ref() != Some(common)
+            && git::checkout_of(files, folder).ok().flatten().as_ref() != Some(common)
         {
             return Err(outside());
         }

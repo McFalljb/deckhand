@@ -81,11 +81,11 @@ fn a_late_discovery_does_not_bring_back_a_deleted_conversation() {
     assert!(super::super::project_at(desk.model(), &site).is_some());
 
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::super::seen(cx, vec![seen_at("/w/site", 6)], false).unwrap());
+    desk.does(|cx| seen(cx, vec![seen_at("/w/site", 6)], false).unwrap());
     let old = *desk.there.0.borrow().jobs.keys().next().unwrap();
 
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::super::seen(cx, vec![], true).unwrap());
+    desk.does(|cx| seen(cx, vec![], true).unwrap());
     let newer = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != old).unwrap();
     desk.works_in(newer, false);
     assert_eq!(super::super::project_at(desk.model(), &site), None);
@@ -111,7 +111,7 @@ fn a_partial_discovery_does_not_finish_a_rescan() {
     let scan = *desk.there.0.borrow().jobs.keys().next().unwrap();
 
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::super::seen(cx, vec![seen_at("/w/site", 7)], false).unwrap());
+    desk.does(|cx| seen(cx, vec![seen_at("/w/site", 7)], false).unwrap());
     let partial = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != scan).unwrap();
     desk.works_in(partial, false);
     assert!(desk.heard(&mut window).is_empty(), "the scan is still running");
@@ -127,6 +127,8 @@ fn resetting_a_tree_wins_over_an_earlier_pending_choice() {
     projects(&mut desk, ["/w/site"]);
     let mut window = desk.window();
     looks(&mut desk);
+    // (what was read less than two seconds ago is answered at once)
+    desk.later(Duration::from_secs(3));
     desk.hears(&mut window);
 
     let choose = |path: Option<&str>| FileTreeSetRoot {
@@ -180,23 +182,15 @@ fn a_new_repository_at_the_same_path_has_no_old_git_facts() {
     looks(&mut desk);
 
     desk.does(|cx| {
-        super::super::git_says(
-            cx,
-            &place("/w/site"),
-            Worked { dirty: true, ahead: Some(2_u32.into()), ..Worked::default() },
-        );
+        git_says(cx, "/w/site", 2);
     });
     let before = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
-    assert!(before.worktrees[0].dirty);
+    assert_eq!(before.worktrees[0].work, Some(changed(2)));
 
     disk.rename("/w/site", "/w/old");
     repository(&disk, "/w/site", &[]);
     desk.later(Duration::from_secs(3));
     let after = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
     assert_eq!(after.worktrees.len(), 1);
-    assert_eq!(
-        (after.worktrees[0].dirty, after.worktrees[0].ahead),
-        (false, None),
-        "nobody has reported Git facts for this repository yet"
-    );
+    assert_eq!(after.worktrees[0].work, None, "nobody has reported Git facts for this repository yet");
 }

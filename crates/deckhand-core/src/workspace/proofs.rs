@@ -16,10 +16,10 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         Command,
-        desk::{ConfirmAccept, FolderProject, NewProject, ProjectAdd, ProjectRename, ProjectRescan, ProjectSelect, WorkspaceForget, WorktreeList, WorktreeListReply},
+        desk::{ConfirmAccept, FolderProject, NewProject, ProjectAdd, ProjectRename, ProjectRescan, ProjectSelect, WorkspaceForget, WorktreeGit, WorktreeList, WorktreeListReply, WorktreeWork},
         files::FileTreeSetRoot,
     },
-    error::ErrorCode,
+    error::{ErrorCode, Refusal},
     id::{AgentId, DocId, ProjectId, SessionId, TabId},
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     policy::{Level, Reach},
@@ -27,9 +27,10 @@ use deckhand_protocol::{
     view::{ProjectRow, ViewName},
 };
 
-use super::{Held, OpenIn, Seen, Used, Worked, folders, tidy};
+use super::{GitSays, Held, OpenIn, Seen, Used, folders, tidy};
 use crate::{
     engine::{
+        Cx,
         testing::{Desk, Ends, HOME, Heard, Someone, disk::Disk, finished, for_agent, is_on, may, on_disk},
         tokens::Token,
     },
@@ -50,16 +51,22 @@ fn looks(desk: &mut Desk) {
         desk.works("Looks {");
     }
 }
-/// What a command came to, once the workers are through.
+/// What a command came to, once the workers are through. (What is looked at again so soon is put off.)
 fn does<C: deckhand_protocol::command::CommandArgs + Into<Command>>(desk: &mut Desk, who: &mut Someone, command: C) -> Result<C::Reply, ErrorCode> {
     desk.hears(who);
     desk.asks(who, command);
-    looks(desk);
-    let answers = desk.hears(who).into_iter().filter_map(|message| match message {
-        CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { answer, .. }) => Some(answer),
-        _ => None,
-    });
-    let answers: Vec<Final> = answers.collect();
+    let mut answers: Vec<Final> = vec![];
+    for _ in 0..3 {
+        looks(desk);
+        answers.extend(desk.hears(who).into_iter().filter_map(|message| match message {
+            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { answer, .. }) => Some(answer),
+            _ => None,
+        }));
+        if !answers.is_empty() {
+            break;
+        }
+        desk.later(Duration::from_secs(2));
+    }
     let [answer] = &answers[..] else { panic!("no answer, or two: {answers:?}") };
     answer.clone().read::<C>().map_err(|why| why.code())
 }
@@ -84,10 +91,23 @@ fn row(desk: &Desk, id: ProjectId) -> ProjectRow {
 fn seen_at(folder: &str, newest: i64) -> Seen {
     Seen { folder: place(folder), newest: Some(Wall::at(newest)), oldest: Some(Wall::at(newest)) }
 }
+/// The harnesses have conversations here, or in all of these folders and in no others. It is read at once.
+fn seen(cx: &mut Cx<'_>, all: Vec<Seen>, whole: bool) -> Result<(), Refusal> {
+    let reading = super::reads(cx);
+    if whole { super::seen_all(cx, reading, all, Ok(())) } else { super::seen(cx, all) }
+}
+/// Git says of the checkout that is there now how many files are changed.
+fn git_says(cx: &mut Cx<'_>, folder: &str, files: u32) {
+    let of = super::one_checkout(cx.model, &place(folder)).expect("it is known");
+    super::git_says(cx, &of, GitSays::Work(changed(files)));
+}
+fn changed(files: u32) -> WorktreeWork {
+    WorktreeWork { changed: files.into(), merged: false, upstream: None, ahead: None, behind: None }
+}
 /// The harnesses have conversations in exactly these folders.
 fn talked(desk: &mut Desk, all: &[&str]) {
     let all = all.iter().map(|folder| seen_at(folder, 5)).collect();
-    desk.does(|cx| super::seen(cx, all, true).unwrap());
+    desk.does(|cx| seen(cx, all, true).unwrap());
     looks(desk);
 }
 fn works(desk: &mut Desk, session: u64, folder: &str, project: Option<ProjectId>) {
@@ -257,7 +277,7 @@ fn what_is_found_is_listed_only_while_its_folder_is_there() {
     assert_eq!(super::project_at(desk.model(), &place("/w/found")), None);
     assert!(row(&desk, kept).missing);
     // A list that isn't whole says nothing of the others.
-    desk.does(|cx| super::seen(cx, vec![], false).unwrap());
+    desk.does(|cx| seen(cx, vec![], false).unwrap());
     looks(&mut desk);
     assert_eq!(names(&desk).len(), 2);
 }
@@ -274,7 +294,7 @@ fn however_many_are_found_at_once_each_is_a_project() {
     talked(&mut desk, &[]);
     assert_eq!(rows(&desk).len(), 0);
     for n in 0..20 {
-        desk.does(|cx| super::seen(cx, (0..100).map(|k| seen_at(&format!("/gone/{n}/{k}"), 1)).collect(), true).unwrap());
+        desk.does(|cx| seen(cx, (0..100).map(|k| seen_at(&format!("/gone/{n}/{k}"), 1)).collect(), true).unwrap());
         looks(&mut desk);
     }
     assert!(desk.model().workspace.looked.len() <= 256 + 100, "{}", desk.model().workspace.looked.len());
@@ -286,7 +306,7 @@ fn a_folder_with_two_names_is_one_project() {
     files(&desk).folder("/w/site");
     files(&desk).link("/w/link", "/w/site");
     let all = vec![seen_at("/w/link", 9), seen_at("/w/site", 4)];
-    desk.does(|cx| super::seen(cx, all, true).unwrap());
+    desk.does(|cx| seen(cx, all, true).unwrap());
     looks(&mut desk);
     let [row] = &rows(&desk)[..] else { panic!() };
     assert_eq!((row.folder.to_string(), row.used, row.created), ("/w/site".into(), Some(Wall::at(9)), Some(Wall::at(4))));
@@ -303,10 +323,10 @@ fn a_scan_takes_nothing_away_that_came_meanwhile() {
     let only = |desk: &Desk| *desk.there.0.borrow().jobs.keys().next().unwrap();
 
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::seen(cx, vec![seen_at("/w/busy", 6)], true).unwrap());
+    desk.does(|cx| seen(cx, vec![seen_at("/w/busy", 6)], true).unwrap());
     let whole = only(&desk);
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::seen(cx, ["/w/busy", "/w/old", "/w/late"].map(|folder| seen_at(folder, 7)).into(), false).unwrap());
+    desk.does(|cx| seen(cx, ["/w/busy", "/w/old", "/w/late"].map(|folder| seen_at(folder, 7)).into(), false).unwrap());
     let later = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != whole).unwrap();
     desk.works_in(later, false);
     desk.works_in(whole, false);
@@ -354,7 +374,7 @@ fn an_older_look_never_takes_the_place_of_a_newer_one() {
     let mut desk = Desk::new();
     let [site] = projects(&mut desk, ["/w/site"]);
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::seen(cx, vec![seen_at("/w/site", 5)], true).unwrap());
+    desk.does(|cx| seen(cx, vec![seen_at("/w/site", 5)], true).unwrap());
     let first = *desk.there.0.borrow().jobs.keys().next().unwrap();
     desk.later(Duration::from_secs(1));
     let it = OpenIn { folder: place("/w/site"), project: Some(site), alone: false };
@@ -406,8 +426,10 @@ fn only_what_is_gone_and_wanted_by_nobody_is_forgotten() {
     disk.delete("/w/gone");
     talked(&mut desk, &folders);
     assert_eq!(forgets(&mut desk, None), [gone]);
-    assert_eq!(adds(&mut desk, &mut window, "/w/gone"), Ok(gone), "it is known already");
-    assert!(row(&desk, gone).missing);
+    assert_eq!(adds(&mut desk, &mut window, "/w/gone"), Err(ErrorCode::NotFound), "it isn't in the list");
+    disk.folder("/w/gone");
+    assert_eq!(adds(&mut desk, &mut window, "/w/gone"), Ok(gone));
+    assert!(!row(&desk, gone).missing);
 }
 
 // ---- where they stand
@@ -621,44 +643,50 @@ fn lists(desk: &mut Desk, who: &mut Someone, path: Option<&str>) -> Result<Workt
 fn shows(desk: &mut Desk, who: &mut Someone, base: &str, path: Option<&str>) -> Result<(), ErrorCode> {
     does(desk, who, FileTreeSetRoot { base: Some(arg(base)), path: path.map(arg) }).map(drop)
 }
-/// v1's `wt_scan_lists_checkouts_and_branches`, as far as git's own files say it, and
-/// `worktree-list-leaves-out-what-it-does-not-know`.
+/// v1's `wt_scan_lists_checkouts_and_branches`, as far as git's own files say it: which there are. Everything else git says itself, and
+/// nobody says that there is nothing before it did.
 #[test]
 fn the_checkouts_of_a_repository_are_what_its_files_say() {
     let mut desk = Desk::new();
     let disk = files(&desk);
-    repository(&disk, "/w/site", &["/w/fix", "/w/gone", "/w/loose"]);
+    repository(&disk, "/w/site", &["/w/fix", "/w/gone"]);
     disk.delete("/w/gone");
-    disk.put("/w/site/.git/worktrees/loose/HEAD", format!("{}\n", "a1".repeat(20)));
-    disk.put("/w/site/.git/worktrees/loose/locked", "why");
     let [site, _] = projects(&mut desk, ["/w/site", "/w/plain"]);
     let mut window = desk.window();
     let reply = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
-    let mut said: Vec<_> = reply.worktrees.iter().map(|it| (it.path.as_str(), it.branch.as_str(), it.main, it.locked, it.missing, it.detached == Some(true), it.forgettable == Some(true))).collect();
-    said[1..].sort_unstable();
-    let expected = [
-        ("/w/site", "main", true, false, false, false, false),
-        ("/w/fix", "fix", false, false, false, false, false),
-        ("/w/gone", "gone", false, false, true, false, true),
-        ("/w/loose", "", false, true, false, true, false),
-    ];
-    assert_eq!(said, expected);
-    assert_eq!((reply.root.as_str(), reply.base.as_ref().map(|it| it.as_str())), ("/w/site", Some("/w/site")));
-    // What only git knows isn't said to be nothing, and nothing says that it could be removed.
-    assert!(reply.worktrees.iter().all(|it| !it.can_remove && it.ahead.is_none() && it.behind.is_none() && it.upstream.is_none()));
+    let said: Vec<_> = reply.worktrees.iter().map(|it| (it.path.as_str(), it.main)).collect();
+    assert_eq!(said, [("/w/site", true), ("/w/fix", false), ("/w/gone", false)]);
+    assert_eq!((reply.root.as_str(), reply.base.as_ref().map(|it| it.as_str()), reply.problem), ("/w/site", Some("/w/site"), None));
+    assert!(reply.worktrees.iter().all(|it| !it.can_remove && it.git.is_none() && it.work.is_none()));
     assert!(reply.branches.is_empty() && reply.default_branch.is_none());
-    assert_eq!((row(&desk, site).branch.unwrap().to_string(), row(&desk, site).repository), ("main".into(), true));
+    assert_eq!((row(&desk, site).branch, row(&desk, site).repository), (None, true));
     // Once it is told, it is there, for as long as the checkout is.
-    let worked = Worked { dirty: true, ahead: Some(2_u32.into()), ..Worked::default() };
-    desk.does(|cx| ["/w/fix", "/w/nowhere"].iter().for_each(|folder| super::git_says(cx, &place(folder), worked.clone())));
-    let reply = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
-    let fix = reply.worktrees.iter().find(|it| it.path.as_str() == "/w/fix").unwrap();
-    assert!(fix.dirty && fix.ahead == Some(2_u32.into()));
-    assert_eq!(desk.model().workspace.worked.len(), 1);
+    let on = |branch: &str| WorktreeGit { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: Line::new(branch).ok(), commit: Line::new("a1".repeat(20)).ok() };
+    desk.does(|cx| {
+        git_says(cx, "/w/fix", 2);
+        for (folder, branch) in [("/w/site", "main"), ("/w/fix", "topic")] {
+            let of = super::one_checkout(cx.model, &place(folder)).unwrap();
+            super::git_says(cx, &of, GitSays::Git(on(branch)));
+        }
+        assert_eq!(super::one_checkout(cx.model, &place("/w/plain")), None);
+    });
+    assert_eq!(row(&desk, site).branch.unwrap().as_str(), "main");
+    let fix = |desk: &mut Desk, window: &mut Someone| {
+        desk.later(Duration::from_secs(3));
+        lists(desk, window, Some("/w/site")).unwrap().worktrees.into_iter().find(|it| it.path.as_str() == "/w/fix")
+    };
+    let is = fix(&mut desk, &mut window).unwrap();
+    assert_eq!((is.git, is.work), (Some(on("topic")), Some(changed(2))), "a new list doesn't take it away");
+    let before = super::one_checkout(desk.model(), &place("/w/fix")).unwrap();
     disk.delete("/w/site/.git/worktrees/fix");
-    desk.later(Duration::from_secs(3));
-    lists(&mut desk, &mut window, Some("/w/site")).unwrap();
-    assert_eq!(desk.model().workspace.worked.len(), 0);
+    assert_eq!(fix(&mut desk, &mut window), None);
+    // Another one has its place, and its name: nobody has said anything of that. What git said of the first comes late.
+    disk.delete("/w/fix");
+    checkout(&disk, "/w/site", "/w/fix", "fix");
+    assert!(fix(&mut desk, &mut window).is_some());
+    desk.does(|cx| super::git_says(cx, &before, GitSays::Work(changed(9))));
+    let is = fix(&mut desk, &mut window).unwrap();
+    assert_eq!((is.git, is.work), (None, None));
     assert_eq!(lists(&mut desk, &mut window, Some("/w/plain")), Err(ErrorCode::NotFound), "it is in no repository");
 }
 /// `worktree-list-that-went-stale-is-shown`. A repository is read once at a time, and not again right away.
@@ -689,6 +717,8 @@ fn a_list_is_read_again_only_when_somebody_asks_and_something_changed() {
     assert_eq!(known(&desk), [2]);
     let mut browser = desk.browser();
     looks(&mut desk);
+    desk.later(Duration::from_secs(3));
+    assert!(!desk.is_at_work("Looks {"));
     assert_eq!(asks(&mut desk, &mut window), (true, vec![Heard::Pending]));
     desk.does(|cx| cx.show_folder(&place("/w/site")));
     let handle = desk.model().engine.handle(&place("/w/site")).unwrap();
@@ -705,7 +735,7 @@ fn a_list_is_read_again_only_when_somebody_asks_and_something_changed() {
     let reply = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
     assert!(reply.worktrees.len() == 3 && reply.problem.unwrap().as_str().contains("out of date"));
     disk.mode("/w", 0o755);
-    assert_eq!(lists(&mut desk, &mut window, Some("/w/site")).unwrap().problem, None);
+    assert_eq!(lists(&mut desk, &mut window, Some("/w/site")).unwrap().problem, None, "after two seconds");
 }
 /// v1's `wt_list_from_a_pi_tab_is_its_own_project`, and what everybody else's is.
 #[test]
@@ -769,6 +799,9 @@ fn a_tree_shows_only_another_checkout_of_its_own_repository() {
     disk.delete("/w/site/.git/worktrees/fix");
     looks(&mut desk);
     does(&mut desk, &mut window, ProjectRescan {}).unwrap();
+    // (its repository was read a moment ago)
+    desk.later(Duration::from_secs(2));
+    looks(&mut desk);
     assert_eq!(root(&desk, &Caller::UserHere {}, "/w/site"), place("/w/site"));
     // Its own folder, or none, takes the choice back.
     checkout(&disk, "/w/site", "/w/fix", "fix");

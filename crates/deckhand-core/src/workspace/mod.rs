@@ -4,8 +4,10 @@
 //! - **Whether somebody gets at a file** is `reach` alone, for each of `For`. A worker gets `bounds` along and looks where the path
 //!   really leads, before it reads or changes anything. Whoever keeps it open asks `reach_opened` for everybody who comes later.
 //! - **What `sessions` knows is told beforehand:** which folders its sessions are in (`works_in`), what the user pinned, and where work
-//!   waits (`uses`), and which folders the harnesses have conversations of (`seen`).
+//!   waits (`uses`), and which folders the harnesses have conversations of: as it hears of one (`seen`), and of all of them, whenever
+//!   `Above::reads_again` asks (`seen_all`).
 //! - **What `harness` knows, too:** which folders are Deckhand's own or an account's (`holds`).
+//! - **What git says of a checkout** is of that very one: `one_checkout` before it runs, and `git_says` with that.
 //! - What stands above this domain and is asked by it: `Above`.
 //!
 //! `projects` has the list, `tidy` how it is nested, `folders` what a worker finds of a folder, `git` which repository that belongs
@@ -23,20 +25,22 @@ mod tidy;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
+    command::desk::{WorktreeGit, WorktreeWork},
     error::Refusal,
     id::{DeviceId, ProjectId, SessionId},
     number::Count,
     table::Table,
-    text::{Line, Wall},
+    text::Wall,
     view::{FileTreeView, ProjectRow, WorkspacesView},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    engine::{Cx, Warning, command::stubs, links},
+    engine::{Cx, Now, UnitNo, Warning, command::stubs, io::files::Id, links},
     model::{self, Domain, Model, place::Place, rows::state},
     views::See,
 };
+pub use checkouts::OneCheckout;
 use projects::Project;
 pub use roots::{Bounds, For, Opened, Reached, Root, bounds, reach, reach_opened};
 
@@ -62,16 +66,16 @@ state! {
 
         /// Seen: what is at a folder that somebody asked about, by its real place.
         looked: Live<Place, Looked>,
-        /// Seen: another way to write such a folder, which leads there.
-        names: Live<Place, Place>,
-        /// Seen: each repository that one of them belongs to, by the folder that its checkouts share.
+        /// Seen: another way to write such a folder, which leads there, and when the worker was sent.
+        names: Live<Place, (Place, UnitNo)>,
+        /// Seen: each repository that one of them belongs to, by the folder that its checkouts share. Told: what git says of these.
         repositories: Live<Place, checkouts::Known>,
-        /// Told: what only git can say of a checkout, by its folder. Whoever changes one takes their turn at this row.
-        worked: Live<Place, Worked>,
-        /// The folders that a worker looks at just now for whoever asks.
-        looking: Live<Place, Moment>,
-        /// The last time that all of them were looked at.
+        /// The checkout that a viewer wants to see for a folder, until it is known whether it is one: their last wish.
+        wishes: Live<(Option<DeviceId>, Place), UnitNo>,
+        /// The last time that all folders were looked at.
         scan: Live<(), folders::Scan>,
+        /// The last reading of all conversations that counts. What was read earlier says nothing any more, also of what is gone since.
+        read: Live<(), Reading>,
     }
 }
 
@@ -92,6 +96,12 @@ pub enum Held {
     Jobs,
     /// Nobody changes anything there: it came with Deckhand, or a harness makes it anew.
     ReadOnly,
+    /// The user's own prompts, skills, extensions and themes for Pi, each such folder: Settings makes, renames and deletes what is in it,
+    /// for whoever sits here.
+    Prompts,
+    /// What Settings shows of a harness's folder besides, or keeps for the user: whoever sits here can have it shown in the system's own
+    /// file manager, with all that is in it. (Never a sign-in.)
+    Shown,
 }
 /// The folder that a session is in. `alone`: it was opened by itself, and belongs to no project.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,33 +123,31 @@ pub struct Seen {
     pub newest: Option<Wall>,
     pub oldest: Option<Wall>,
 }
+/// When somebody began to read which conversations there are: `reads`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reading(UnitNo);
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Talked {
     newest: Option<Wall>,
     oldest: Option<Wall>,
-    /// When the worker was sent that looked at the folders of these conversations.
-    at: Moment,
+    at: Reading,
 }
-/// What a worker found where a folder was named. (Never as if nothing were there, if it couldn't tell.)
+/// What is known of a folder: the last that a worker saw.
 #[derive(Debug, Clone, PartialEq)]
 struct Looked {
-    /// It is a folder.
-    there: bool,
-    has_git: bool,
-    /// The top of the checkout that it is in, and the repository of that.
-    top: Option<Place>,
-    repository: Option<Place>,
-    /// When the worker was sent.
-    at: Moment,
+    /// The very folder. `None`: there is none.
+    is: Option<Id>,
+    git: folders::Git,
+    /// The last look could tell. If not, this is what was known before, and nobody gets anywhere by it.
+    sure: bool,
+    /// When that worker was sent.
+    at: UnitNo,
 }
-/// What only git can say of a checkout. `ahead` and `behind`: of its upstream, or of the default branch.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Worked {
-    pub dirty: bool,
-    pub merged: bool,
-    pub upstream: Option<Line>,
-    pub ahead: Option<Count>,
-    pub behind: Option<Count>,
+/// Each comes from a git of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GitSays {
+    Git(WorktreeGit),
+    Work(WorktreeWork),
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Shown {
@@ -167,6 +175,13 @@ impl Domain for Workspace {
             glance(cx);
         }
     }
+    /// A repository that somebody wants to have looked at again so soon has to wait.
+    fn next(&self, _: Now) -> Option<Moment> {
+        checkouts::next(self)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        checkouts::begin(cx);
+    }
     fn check(model: &Model) {
         model.workspace.check();
     }
@@ -174,8 +189,9 @@ impl Domain for Workspace {
 
 /// What stands above this domain and knows something of its folders. `tables::ABOVE_FOLDERS` names each.
 pub trait Above: Sync {
-    /// Reads anew which conversations there are, and tells `seen` of all in the end. `false`: it has none.
-    fn reads_again(&self, _: &mut Cx<'_>) -> bool {
+    /// Reads anew which conversations there are, of all harnesses, and tells `seen_all` in the end, also if it couldn't. `false`: that
+    /// isn't for this one to do.
+    fn reads_again(&self, _: &mut Cx<'_>, _: Reading) -> bool {
         false
     }
     /// Whether something is kept for this project by its id.
@@ -218,12 +234,23 @@ pub fn holds(cx: &mut Cx<'_>, all: impl IntoIterator<Item = (Held, Place)>) {
         own.insert(it, ());
     }
 }
-/// The folders in which there are conversations. `whole`: of all harnesses, so whatever isn't among them has none. It finds projects,
-/// and changes nothing that somebody decided. An error: there is no room, and it has to be told again.
-pub fn seen(cx: &mut Cx<'_>, found: Vec<Seen>, whole: bool) -> Result<(), Refusal> {
-    folders::seen(cx, found, whole)
+/// Somebody begins to read all conversations. Only for one who does it unasked: `Above::reads_again` is given one.
+pub fn reads(cx: &Cx<'_>) -> Reading {
+    Reading(cx.unit())
 }
-/// Somebody comes back to Deckhand. All folders are looked at again, if that is long ago.
+/// Somebody talked in these folders, or a conversation was found there. It says nothing of others. It finds projects, and changes nothing
+/// that somebody decided. An error, here and below: there is no room, and it has to be told again.
+pub fn seen(cx: &mut Cx<'_>, found: Vec<Seen>) -> Result<(), Refusal> {
+    let talk = folders::Talk { found, at: reads(cx), whole: false };
+    projects::talk_there(cx, &talk);
+    folders::looks_where(cx, talk, None)
+}
+/// The folders of all conversations of all harnesses, as this reading had them: whatever isn't among them had none when it began. What was
+/// told since counts more. `whole`: or why they aren't all, which is the answer to whoever asked for them.
+pub fn seen_all(cx: &mut Cx<'_>, reading: Reading, found: Vec<Seen>, whole: Result<(), Refusal>) -> Result<(), Refusal> {
+    folders::looks_where(cx, folders::Talk { found, at: reading, whole: whole.is_ok() }, Some(whole))
+}
+/// Somebody comes back to Deckhand: a client comes, or its window comes to the front. All is looked at again, if that is long ago.
 pub fn glance(cx: &mut Cx<'_>) {
     folders::glance(cx);
 }
@@ -231,10 +258,13 @@ pub fn glance(cx: &mut Cx<'_>) {
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     checkouts::changed(cx, place);
 }
-/// What git said of this checkout. It counts for as long as the repository has that one on record.
-pub fn git_says(cx: &mut Cx<'_>, checkout: &Place, worked: Worked) {
-    if cx.model.workspace.repositories.iter().any(|(_, known)| known.checkouts.iter().any(|it| it.folder == *checkout)) {
-        cx.model.workspace.worked.insert(checkout.clone(), worked);
+/// What git said of this checkout, and of no other one that has its place meanwhile. It counts for as long as it is that one.
+pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {
+    if let Some(it) = cx.model.workspace.still(of) {
+        match says {
+            GitSays::Git(says) => it.git = Some(says),
+            GitSays::Work(says) => it.work = Some(says),
+        }
     }
 }
 /// Somebody opened this folder by itself: it is the first of the recent ones. It must be a real one. In a project it is none.
@@ -261,13 +291,18 @@ pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
 pub fn project_at(model: &Model, folder: &Place) -> Option<ProjectId> {
     model.workspace.project_at(folder)
 }
-/// The one that this viewer has chosen.
+/// The one that this viewer has chosen, or the first of the list.
 pub fn selected(model: &Model, who: &Caller) -> Option<ProjectId> {
-    model.workspace.selected.get(&roots::viewer(who)).copied().filter(|id| model.workspace.projects.get(id).is_some())
+    let chosen = model.workspace.selected.get(&roots::viewer(who)).copied();
+    chosen.filter(|id| model.workspace.listed(*id).is_ok()).or_else(|| model.workspace.first_listed())
 }
 /// What this viewer's Files tree shows for a project's or a session's folder.
 pub fn tree_root<'a>(model: &'a Model, who: &Caller, base: &'a Place) -> &'a Place {
     model.workspace.tree_root(roots::viewer(who), base).unwrap_or(base)
+}
+/// The checkout that this folder is the top of, for whoever has git look at it. `None`: none is known there.
+pub fn one_checkout(model: &Model, folder: &Place) -> Option<OneCheckout> {
+    model.workspace.one_checkout(folder)
 }
 /// What would be lost with a folder that is taken off a list, for the question to the user.
 pub fn unsaved_in(cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
@@ -277,7 +312,7 @@ pub fn unsaved_in(cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
 impl Workspace {
     /// The place that this one leads to, as far as somebody has looked: its folder can have been named by a link.
     fn real_name(&self, place: &Place) -> Place {
-        let leads = |(name, real): (&Place, &Place)| Some((name.path().as_os_str().len(), real.inside(name.way_to(place)?)?));
+        let leads = |(name, (real, _)): (&Place, &(Place, UnitNo))| Some((name.path().as_os_str().len(), real.inside(name.way_to(place)?)?));
         self.names.iter().filter_map(leads).max_by_key(|(length, _)| *length).map_or_else(|| place.clone(), |(_, real)| real)
     }
     fn looked(&self, folder: &Place) -> Option<&Looked> {
@@ -285,7 +320,7 @@ impl Workspace {
     }
     /// `None`: nobody has looked yet.
     fn is_there(&self, folder: &Place) -> Option<bool> {
-        self.looked(folder).map(|it| it.there)
+        self.looked(folder).map(|it| it.is.is_some())
     }
     fn tree_root(&self, viewer: Option<DeviceId>, base: &Place) -> Option<&Place> {
         self.trees.get(&(viewer, base.clone())).map(|it| &it.folder)
@@ -302,10 +337,9 @@ impl Workspace {
         assert!(self.used.iter().all(|(id, _)| is_one(id)) && self.talked.iter().all(|(id, _)| is_one(id)), "something is known of a project that isn't there");
         assert!(self.trees.iter().all(|((_, base), it)| *base != it.folder), "a tree shows its own folder instead of itself");
         assert!(self.recent.len() <= crate::limits::RECENT_FOLDERS_MAX, "too many recent folders");
-        let on_record = |folder: &Place| self.repositories.iter().any(|(_, known)| known.checkouts.iter().any(|it| it.folder == *folder));
-        assert!(self.worked.iter().all(|(folder, _)| on_record(folder)), "git said something of a checkout that no repository has");
         for (common, known) in self.repositories.iter() {
             assert!(known.checkouts.len() <= crate::limits::CHECKOUTS_MAX, "too many checkouts of {common:?}");
+            assert!(known.is.is_some() || known.checkouts.is_empty(), "{common:?} has checkouts, and nobody has read it");
         }
     }
 }

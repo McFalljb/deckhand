@@ -79,7 +79,7 @@ fn duplicate_conversation_folders_do_not_make_a_complete_scan_partial() {
     talked(&mut desk, &["/w/a", "/w/b"]);
     desk.later(Duration::from_secs(1));
     let found = vec![seen_at("/w/a", 5), seen_at("/w/a", 8), seen_at("/w/a", 3)];
-    desk.does(|cx| super::super::seen(cx, found, true).unwrap());
+    desk.does(|cx| seen(cx, found, true).unwrap());
     looks(&mut desk);
     assert_eq!(super::super::project_at(desk.model(), &place("/w/b")), None);
     let [only] = &rows(&desk)[..] else { panic!() };
@@ -98,7 +98,7 @@ fn a_partial_update_does_not_answer_a_manual_rescan() {
     assert_eq!(desk.answer(&mut window), Heard::Pending);
     let whole = *desk.there.0.borrow().jobs.keys().next().unwrap();
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::super::seen(cx, vec![seen_at("/w/late", 7)], false).unwrap());
+    desk.does(|cx| seen(cx, vec![seen_at("/w/late", 7)], false).unwrap());
     let partial = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != whole).unwrap();
     desk.works_in(partial, false);
     assert!(desk.heard(&mut window).is_empty(), "the requested scan is still running");
@@ -112,10 +112,10 @@ fn an_old_positive_scan_cannot_undo_a_newer_complete_removal() {
     files(&desk).folder("/w/site");
     talked(&mut desk, &["/w/site"]);
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::super::seen(cx, vec![seen_at("/w/site", 5)], true).unwrap());
+    desk.does(|cx| seen(cx, vec![seen_at("/w/site", 5)], true).unwrap());
     let old = *desk.there.0.borrow().jobs.keys().next().unwrap();
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::super::seen(cx, vec![], true).unwrap());
+    desk.does(|cx| seen(cx, vec![], true).unwrap());
     let new = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != old).unwrap();
     desk.works_in(new, false);
     assert!(rows(&desk).is_empty());
@@ -189,41 +189,6 @@ fn the_first_external_conversation_can_be_discovered_on_attach() {
     desk.later(Duration::from_secs(181));
     desk.browser();
     assert!(desk.is_at_work("Looks {"), "even with no known folders the scan must start");
-}
-
-#[test]
-fn an_attached_checkout_has_a_branch_and_a_commit() {
-    let mut desk = Desk::new();
-    let disk = files(&desk);
-    repository(&disk, "/w/site", &[]);
-    let commit = "ab".repeat(20);
-    disk.put("/w/site/.git/refs/heads/main", format!("{commit}\n"));
-    projects(&mut desk, ["/w/site"]);
-    let mut window = desk.window();
-    let reply = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
-    let main = &reply.worktrees[0];
-    assert_eq!(main.branch.as_str(), "main");
-    assert_eq!(main.head.as_ref().map(Line::as_str), Some(commit.as_str()));
-}
-
-#[test]
-fn a_linked_checkout_lists_its_bare_repository_too() {
-    let mut desk = Desk::new();
-    let disk = files(&desk);
-    disk.put("/w/repo.git/config", "[core]\n\tbare = true\n");
-    disk.put("/w/repo.git/HEAD", "ref: refs/heads/main\n");
-    disk.put("/w/repo.git/worktrees/fix/gitdir", "/w/fix/.git\n");
-    disk.put("/w/repo.git/worktrees/fix/commondir", "../..\n");
-    disk.put("/w/repo.git/worktrees/fix/HEAD", "ref: refs/heads/fix\n");
-    disk.put("/w/fix/.git", "gitdir: /w/repo.git/worktrees/fix\n");
-    projects(&mut desk, ["/w/fix"]);
-    let mut window = desk.window();
-    let reply = lists(&mut desk, &mut window, Some("/w/fix")).unwrap();
-    assert_eq!(reply.worktrees.len(), 2);
-    let main = &reply.worktrees[0];
-    assert!(main.main && main.bare == Some(true));
-    assert_eq!(main.path.as_str(), "/w/repo.git");
-    assert_eq!(reply.worktrees[1].path.as_str(), "/w/fix");
 }
 
 #[test]

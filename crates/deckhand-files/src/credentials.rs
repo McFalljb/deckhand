@@ -288,7 +288,7 @@ impl Credentials {
     }
 
     /// Whether what a file says is only for whoever sits here, and kept nowhere else, such as in a crash journal: by its name, or as
-    /// it is in an agent's folder or beside Deckhand's own keys. Its name can be told: a project's `.env` is one.
+    /// it is beside Deckhand's own keys. Its name can be told: a project's `.env` is one.
     pub fn is_private(&self, path: &Path) -> bool {
         let whole = lower(&clean(path));
         let name = whole.rsplit('/').next().unwrap_or_default();
@@ -298,8 +298,12 @@ impl Credentials {
             || name.starts_with("id_")
             || name.contains(".keychain")
             || self.is_secret_place(path)
-            || self.homes.iter().any(|home| is_in_or_at(&whole, &home.dir))
             || in_data()
+    }
+    /// Whether it is an agent's own folder, or in one. What the user wrote there is only for whoever sits here, too.
+    pub fn is_an_agents(&self, path: &Path) -> bool {
+        let whole = lower(&clean(path));
+        self.homes.iter().any(|home| is_in_or_at(&whole, &home.dir))
     }
 
     /// An account that nobody listed is told by its files: a copy of an agent's folder in a backup.

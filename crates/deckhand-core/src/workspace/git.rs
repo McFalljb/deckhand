@@ -1,14 +1,22 @@
-//! Which repository a folder belongs to, by git's own files. Git itself doesn't run here.
+//! Which repository a folder belongs to, by git's own files. Git itself doesn't run here, and what is shown of a checkout is what git
+//! says (`super::git_says`).
 //!
 //! **A folder can say anything of itself.** Whoever can write a `.git` file can name another repository in it. So a checkout
 //! is one only if its repository says so, too ([`checkout_of`]): it has the `.git` folder itself, or the repository has a record of
 //! this very `.git` file. A link counts as neither.
+//!
+//! **Each answers as `Ok(Some)`, `Ok(None)` or an error:** it is so, it surely isn't, or nobody could tell.
+
+use std::collections::BTreeSet;
 
 use deckhand_files::{acts::Over, credentials::SIGN_INS};
-use deckhand_protocol::text::Line;
+use deckhand_protocol::{
+    command::desk::{WorktreeGit, WorktreeWork},
+    error::{ErrorCode, Refusal},
+};
 
 use crate::{
-    engine::io::files::{Files, Found, Inside, Kind, Last, Reach, SignIn, Thing},
+    engine::io::files::{Files, Id, Inside, Kind, Last, Reach, SignIn, Thing},
     limits::CHECKOUTS_MAX,
     model::place::Place,
 };
@@ -16,147 +24,198 @@ use crate::{
 /// Git's own small files are never larger.
 const SMALL: usize = 64 * 1024;
 
-/// A repository, as its files have it. What only git can say is `super::Worked`.
+/// What a repository has on record. Its folder with the objects, which all of its checkouts share, tells it from another.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Repository {
-    /// Its folder with the objects, which all of its checkouts share. It is what tells one repository from another.
-    pub common: Place,
+    pub is: Id,
     /// The first is the main one, if there is any.
     pub checkouts: Vec<Checkout>,
-    /// It has no more than those.
-    pub whole: bool,
+    /// Those that are on record, and nobody could tell what they are.
+    unread: BTreeSet<Record>,
+    /// Whether it has other records, too.
+    more: Option<Lacks>,
 }
+/// Why a list may lack something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lacks {
+    /// There are more than Deckhand shows.
+    More,
+    /// Not all could be read.
+    Unread,
+}
+/// The name that git gave a checkout's record. The main one has none.
+type Record = Option<String>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checkout {
     /// The real one, where its `.git` is.
     pub folder: Place,
-    pub main: bool,
-    pub head: Head,
-    pub locked: bool,
-    /// Its folder isn't there. Git still has its record.
-    pub missing: bool,
-    /// It is in an agent's folder, or where a key is: only whoever sits here sees it.
+    record: Record,
+    /// This very folder. `None`: it isn't there, or something else is. Git still has its record.
+    pub is: Option<Id>,
+    /// It is in an agent's folder, or holds a sign-in: only whoever sits here sees it.
     pub guarded: bool,
+    /// The last look saw it. Nobody gets at one that the last look couldn't tell of.
+    pub sure: bool,
+    /// What git said of this very checkout. `None`: nothing yet.
+    pub git: Option<WorktreeGit>,
+    pub work: Option<WorktreeWork>,
 }
-#[derive(Debug, Clone, PartialEq)]
-pub enum Head {
-    Branch(Line),
-    /// At this commit.
-    Detached(Line),
-    Unknown,
+impl Checkout {
+    pub fn is_main(&self) -> bool {
+        self.record.is_none()
+    }
+}
+impl Repository {
+    pub fn lacks(&self) -> Option<Lacks> {
+        self.more.or((!self.unread.is_empty()).then_some(Lacks::Unread))
+    }
+    /// Takes over from what was known of the same repository: what git said of a checkout that is still the same, and those that nobody
+    /// could tell of now.
+    pub fn after(mut self, known: Vec<Checkout>) -> Self {
+        for was in known {
+            match self.checkouts.iter_mut().find(|it| it.record == was.record) {
+                Some(it) if it.is == was.is && it.folder == was.folder => (it.git, it.work) = (was.git, was.work),
+                Some(_) => {}
+                None if self.more.is_some() || self.unread.contains(&was.record) => self.checkouts.push(Checkout { sure: false, ..was }),
+                None => {}
+            }
+        }
+        self.checkouts.sort_by_key(|it| it.record.is_some());
+        self.checkouts.truncate(CHECKOUTS_MAX);
+        self
+    }
 }
 
-fn text(files: &mut dyn Files, at: &Place) -> Option<String> {
-    let read = files.read(at, SMALL, Over::Refuse).ok()?;
-    String::from_utf8(read.bytes).ok().map(|text| text.trim().into())
+fn text(files: &mut dyn Files, at: &Place) -> Result<Option<String>, Refusal> {
+    match files.read(at, SMALL, Over::Refuse) {
+        Ok(read) => Ok(String::from_utf8(read.bytes).ok().map(|text| text.trim().into())),
+        Err(why) if why.code() == ErrorCode::NotFound => Ok(None),
+        Err(why) => Err(why),
+    }
 }
-fn there(files: &mut dyn Files, at: &Place, last: Last) -> Option<(Place, Thing)> {
-    let Found { real, is } = files.at(at, last).ok()?;
-    is.map(|is| (real, is))
+fn there(files: &mut dyn Files, at: &Place, last: Last) -> Result<Option<(Place, Thing)>, Refusal> {
+    files.at(at, last).map(|found| found.is.map(|is| (found.real, is)))
 }
 /// Where `path` leads from this folder: git writes whole paths, and with `worktree.useRelativePaths` others.
-fn from(folder: &Place, path: &str) -> Option<Place> {
+pub fn from(folder: &Place, path: &str) -> Option<Place> {
     if path.starts_with('/') { Place::new(path).ok() } else { Place::new(&format!("{}/{path}", folder.path().to_str()?)).ok() }
+}
+fn within(folder: &Place, name: &str) -> Place {
+    folder.inside(name).expect("a name of git's own")
+}
+/// Where this leads that git wrote down, seen from there.
+fn leads(files: &mut dyn Files, folder: &Place, path: &str) -> Result<Option<Place>, Refusal> {
+    let Some(to) = from(folder, path) else { return Ok(None) };
+    Ok(there(files, &to, Last::Followed)?.map(|(real, _)| real))
 }
 
 /// What the `.git` of this folder names: the folder with a checkout's own things, and the one that all of them share.
-fn named(files: &mut dyn Files, top: &Place) -> Option<(Place, Place)> {
-    let git = top.inside(".git")?;
-    let (real, is) = there(files, &git, Last::Followed)?;
+fn named(files: &mut dyn Files, top: &Place) -> Result<Option<(Place, Place)>, Refusal> {
+    let git = within(top, ".git");
+    let Some((real, is)) = there(files, &git, Last::Followed)? else { return Ok(None) };
     if is.kind == Kind::Folder {
-        return Some((real.clone(), real));
+        return Ok(Some((real.clone(), real)));
     }
-    let own = from(top, text(files, &git)?.strip_prefix("gitdir:")?.trim())?;
-    let own = there(files, &own, Last::Followed)?.0;
+    let said = text(files, &git)?;
+    let Some(to) = said.as_deref().and_then(|text| text.strip_prefix("gitdir:")) else { return Ok(None) };
+    let Some(own) = leads(files, top, to.trim())? else { return Ok(None) };
     // (a submodule's has none, and is a repository of its own)
-    let shared = match own.inside("commondir").and_then(|file| text(files, &file)) {
-        Some(to) => there(files, &from(&own, &to)?, Last::Followed)?.0,
-        None => own.clone(),
+    let shared = match text(files, &within(&own, "commondir"))? {
+        Some(to) => leads(files, &own, &to)?,
+        None => Some(own.clone()),
     };
-    Some((own, shared))
+    Ok(shared.map(|shared| (own, shared)))
 }
 
 /// The nearest folder at or above this real one that has a `.git`, and the repository of that, if both sides say so.
-pub fn belongs(files: &mut dyn Files, folder: &Place) -> Option<(Place, Place)> {
+pub fn belongs(files: &mut dyn Files, folder: &Place) -> Result<Option<(Place, Place)>, Refusal> {
     let mut top = Some(folder.clone());
     while let Some(at) = top {
-        if there(files, &at.inside(".git")?, Last::Itself).is_some() {
-            return checkout_of(files, &at).map(|common| (at, common));
+        if there(files, &within(&at, ".git"), Last::Itself)?.is_some() {
+            return Ok(checkout_of(files, &at)?.map(|common| (at, common)));
         }
         top = at.folder();
     }
-    None
+    Ok(None)
 }
 
 /// The folder of a repository's main checkout: where its `.git` is, or as its settings have it, which a submodule's do. A bare one has
 /// none.
-fn main_of(files: &mut dyn Files, common: &Place) -> Option<Place> {
+fn main_of(files: &mut dyn Files, common: &Place) -> Result<Option<Place>, Refusal> {
     if common.name() == ".git" {
-        return common.folder();
+        return Ok(common.folder());
     }
-    let settings = text(files, &common.inside("config")?)?;
-    let folder = settings.lines().find_map(|line| line.trim().strip_prefix("worktree")?.trim_start().strip_prefix('='))?;
-    there(files, &from(common, folder.trim())?, Last::Followed).map(|(real, _)| real)
+    let settings = text(files, &within(common, "config"))?.unwrap_or_default();
+    match settings.lines().find_map(|line| line.trim().strip_prefix("worktree")?.trim_start().strip_prefix('=')) {
+        Some(folder) => leads(files, common, folder.trim()),
+        None => Ok(None),
+    }
 }
 
 /// The repository that this real folder is a checkout of, if both sides say so.
-pub fn checkout_of(files: &mut dyn Files, top: &Place) -> Option<Place> {
-    let git = top.inside(".git")?;
-    let (real, is) = there(files, &git, Last::Itself)?;
+pub fn checkout_of(files: &mut dyn Files, top: &Place) -> Result<Option<Place>, Refusal> {
+    let git = within(top, ".git");
+    let Some((real, is)) = there(files, &git, Last::Itself)? else { return Ok(None) };
     match is.kind {
-        Kind::Folder => (real == git).then_some(git),
+        Kind::Folder => Ok((real == git).then_some(git)),
         Kind::File => {
-            let (own, common) = named(files, top)?;
+            let Some((own, common)) = named(files, top)? else { return Ok(None) };
             if own == common {
-                return (main_of(files, &common)? == *top).then_some(common);
+                return Ok((main_of(files, &common)?.as_ref() == Some(top)).then_some(common));
             }
-            let is_record = common.inside("worktrees").is_some_and(|all| own.folder() == Some(all));
-            let back = is_record.then(|| text(files, &own.inside("gitdir")?)).flatten()?;
-            let back = there(files, &from(&own, &back)?, Last::Itself)?;
-            (back.0 == git && back.1.id == is.id).then_some(common)
+            if own.folder() != Some(within(&common, "worktrees")) {
+                return Ok(None);
+            }
+            let Some(back) = text(files, &within(&own, "gitdir"))?.and_then(|back| from(&own, &back)) else { return Ok(None) };
+            let back = there(files, &back, Last::Itself)?;
+            Ok(back.is_some_and(|(at, it)| at == git && it.id == is.id).then_some(common))
         }
-        Kind::Link | Kind::Other => None,
+        Kind::Link | Kind::Other => Ok(None),
     }
 }
 
 /// All of its checkouts, as the repository itself has them on record. `common`: as `belongs` says it.
-pub fn read(files: &mut dyn Files, common: &Place) -> Repository {
-    let mut checkouts = vec![];
-    if let Some(folder) = main_of(files, common) {
-        checkouts.push(checkout(files, folder, common, common, true));
-    }
+pub fn read(files: &mut dyn Files, common: &Place) -> Result<Option<Repository>, Refusal> {
+    let Some((_, is)) = there(files, common, Last::Itself)?.filter(|(_, is)| is.kind == Kind::Folder) else { return Ok(None) };
+    let mut found = Repository { is: is.id, checkouts: vec![], unread: BTreeSet::new(), more: None };
+    let mut add = |record: Record, one: Result<Option<Checkout>, Refusal>| match one {
+        Ok(one) => found.checkouts.extend(one),
+        Err(_) => drop(found.unread.insert(record)),
+    };
+    let main = main_of(files, common).and_then(|folder| folder.map(|folder| checkout(files, folder, common, None)).transpose());
+    add(None, main);
     let nowhere = Reach { entries: CHECKOUTS_MAX, depth: 0, enters: &|_| false };
-    let records = common.inside("worktrees").and_then(|all| files.list(&all, &nowhere).ok());
-    for record in records.iter().flat_map(|list| &list.entries) {
-        let own = records.as_ref().and_then(|list| record.way.from(&list.item.at)).filter(|_| record.is.kind == Kind::Folder);
-        let folder = own.as_ref().and_then(|own| from(own, &text(files, &own.inside("gitdir")?)?)?.folder());
-        if let (Some(own), Some(folder)) = (own, folder) {
-            checkouts.push(checkout(files, folder, &own, common, false));
+    let more = match files.list(&within(common, "worktrees"), &nowhere) {
+        Ok(list) => {
+            for record in list.entries.iter().filter(|record| record.is.kind == Kind::Folder) {
+                let Some((own, name)) = record.way.from(&list.item.at).zip(record.way.text()) else { continue };
+                add(Some(name.into()), on_record(files, &own, common, name));
+            }
+            (list.inside != Inside::All).then_some(Lacks::More)
         }
-    }
-    let is_cut = checkouts.len() > CHECKOUTS_MAX || records.as_ref().is_some_and(|list| list.inside != Inside::All);
-    checkouts.truncate(CHECKOUTS_MAX);
-    // (a repository that never had another one has no such folder)
-    let mut has_records = || common.inside("worktrees").is_some_and(|all| there(files, &all, Last::Itself).is_some());
-    let whole = !is_cut && (records.is_some() || !has_records());
-    Repository { common: common.clone(), checkouts, whole }
+        // (a repository that never had another one has no such folder)
+        Err(why) if why.code() == ErrorCode::NotFound => None,
+        Err(_) => Some(Lacks::Unread),
+    };
+    found.more = more.or((found.checkouts.len() > CHECKOUTS_MAX).then_some(Lacks::More));
+    Ok(Some(found))
 }
-fn checkout(files: &mut dyn Files, folder: Place, own: &Place, common: &Place, main: bool) -> Checkout {
-    let found = there(files, &folder, Last::Followed).filter(|(_, is)| is.kind == Kind::Folder);
-    let (folder, sign_in) = found.map_or((folder, None), |(real, is)| (real, Some(is.sign_in)));
+/// `own`: the folder with this checkout's own things.
+fn on_record(files: &mut dyn Files, own: &Place, common: &Place, name: &str) -> Result<Option<Checkout>, Refusal> {
+    let git = text(files, &within(own, "gitdir"))?.and_then(|git| from(own, &git));
+    git.and_then(|git| git.folder()).map(|folder| checkout(files, folder, common, Some(name.into()))).transpose()
+}
+fn checkout(files: &mut dyn Files, folder: Place, common: &Place, record: Record) -> Result<Checkout, Refusal> {
+    let found = there(files, &folder, Last::Followed)?.filter(|(_, is)| is.kind == Kind::Folder);
+    let mut it = Checkout { folder, record, is: None, guarded: false, sure: true, git: None, work: None };
+    let Some((real, is)) = found else { return Ok(it) };
+    it.folder = real;
     // (another folder can have been put in its place)
+    it.is = (checkout_of(files, &it.folder)?.as_ref() == Some(common)).then_some(is.id);
+    it.guarded = matches!(is.sign_in, SignIn::Is | SignIn::Holds | SignIn::Agents);
     // (an account that nobody listed: v1's `fs_credential_holder`)
-    let holds_one = SIGN_INS.iter().any(|name| folder.inside(name).is_some_and(|file| there(files, &file, Last::Itself).is_some()));
-    let missing = sign_in.is_none() || checkout_of(files, &folder).as_ref() != Some(common);
-    let is_locked = own.inside("locked").is_some_and(|file| there(files, &file, Last::Itself).is_some());
-    Checkout { main, head: head(files, own), locked: !main && is_locked, missing, guarded: holds_one || sign_in.is_some_and(|it| it != SignIn::No), folder }
-}
-/// `own`: the folder with a checkout's own things.
-fn head(files: &mut dyn Files, own: &Place) -> Head {
-    let Some(text) = own.inside("HEAD").and_then(|file| text(files, &file)) else { return Head::Unknown };
-    match text.strip_prefix("ref:").map(|to| to.trim().strip_prefix("refs/heads/")) {
-        Some(Some(branch)) => Head::Branch(Line::cleaned(branch)),
-        None if text.len() >= 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) => Head::Detached(Line::cleaned(&text)),
-        _ => Head::Unknown,
+    for name in SIGN_INS {
+        it.guarded |= there(files, &within(&it.folder, name), Last::Itself)?.is_some();
     }
+    Ok(it)
 }

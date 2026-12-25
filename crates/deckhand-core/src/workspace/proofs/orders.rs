@@ -79,7 +79,8 @@ fn step(desk: &mut Desk, window: &mut Someone, should: &mut Should, last_id: &mu
         }
         Does::Add => {
             let added = adds(desk, window, FOLDER);
-            if !should.there && should.row.is_none() {
+            // (one that is forgotten, too)
+            if !should.there && !should.is_listed() {
                 assert_eq!(added, Err(ErrorCode::NotFound));
                 return;
             }
@@ -88,9 +89,12 @@ fn step(desk: &mut Desk, window: &mut Someone, should: &mut Should, last_id: &mu
             should.row = Some(Row { by_hand: true, hidden: false, forgotten: false, ..before });
         }
         Does::Rename => {
+            // (nobody names one that isn't in the list)
+            let is_listed = should.is_listed();
             if let Some(row) = &mut should.row {
-                does(desk, window, ProjectRename { project: row.id, name: Line::new("Shop").unwrap() }).unwrap();
-                row.named = true;
+                let named = does(desk, window, ProjectRename { project: row.id, name: Line::new("Shop").unwrap() });
+                assert_eq!(named.is_ok(), is_listed);
+                row.named |= is_listed;
             }
         }
         Does::Hide => {

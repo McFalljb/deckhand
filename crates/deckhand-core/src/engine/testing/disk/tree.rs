@@ -203,6 +203,7 @@ impl Tree {
             _ if is_one(path, node) || leads() => SignIn::Is,
             Kind::Folder if self.credentials.is_above_one(path) => SignIn::Holds,
             _ if self.credentials.is_private(path) => SignIn::Private,
+            _ if self.credentials.is_an_agents(path) => SignIn::Agents,
             _ => SignIn::No,
         };
         Thing { sign_in, ..about.clone() }

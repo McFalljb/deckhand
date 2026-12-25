@@ -366,13 +366,16 @@ fn what_is_private_is_told_by_name_and_place() {
         site.join("server.pem"),
         site.join("login.keychain-db"),
         home.join(".ssh/config"),
-        home.join(".claude/settings.json"),
         data.join("control-token"),
         data.join("recovery/a.md"),
     ] {
         assert!(credentials.is_private(&path), "{}", path.display());
     }
     for path in [site.join("env"), site.join("a.env.md"), site.join("notes.md"), site.join("token.rs"), site.join("recovery/a.md"), data.join("atlas/notes.md")] {
-        assert!(!credentials.is_private(&path), "{}", path.display());
+        assert!(!credentials.is_private(&path) && !credentials.is_an_agents(&path), "{}", path.display());
+    }
+    // What the user wrote for an agent can be brought back after a crash. A key among it can't.
+    for (path, is_private) in [(home.join(".claude/settings.json"), false), (home.join(".pi/agent/prompts/review.md"), false), (home.join(".pi/agent/.env"), true)] {
+        assert!(credentials.is_an_agents(&path) && credentials.is_private(&path) == is_private, "{}", path.display());
     }
 }

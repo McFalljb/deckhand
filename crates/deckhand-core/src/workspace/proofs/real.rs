@@ -5,7 +5,7 @@ use std::{fs, path::Path, process::Command as Program};
 use super::*;
 use crate::{
     engine::testing::disk::{Steps, real},
-    workspace::git::{self, Head},
+    workspace::git,
 };
 
 /// In a folder of its own, with nothing of this user's settings.
@@ -17,26 +17,18 @@ fn git(home: &Path, folder: &Path, args: &[&str]) -> String {
     assert!(did.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&did.stderr));
     String::from_utf8(did.stdout).unwrap()
 }
-/// `git worktree list --porcelain`, each as `folder branch-or-commit locked missing`.
+/// `git worktree list --porcelain`: each folder, and whether that is there.
 fn as_git_says(text: &str) -> Vec<String> {
     let one = |of: &str| {
-        let has = |key: &str| of.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
-        let head = has("branch refs/heads/").or_else(|| has("HEAD ")).unwrap_or_default();
-        format!("{} {head} locked={} missing={}", has("worktree ").unwrap(), has("locked").is_some(), has("prunable").is_some())
+        let folder = of.lines().find_map(|line| line.strip_prefix("worktree ")).unwrap();
+        format!("{folder} missing={}", of.lines().any(|line| line.starts_with("prunable")))
     };
     let mut all: Vec<_> = text.split("\n\n").filter(|of| !of.trim().is_empty()).map(one).collect();
     all[1..].sort();
     all
 }
 fn as_we_read(found: &git::Repository) -> Vec<String> {
-    let one = |it: &git::Checkout| {
-        let head = match &it.head {
-            Head::Branch(name) | Head::Detached(name) => name.as_str(),
-            Head::Unknown => "?",
-        };
-        format!("{} {head} locked={} missing={}", it.folder.path().display(), it.locked, it.missing)
-    };
-    let mut all: Vec<_> = found.checkouts.iter().map(one).collect();
+    let mut all: Vec<_> = found.checkouts.iter().map(|it| format!("{} missing={}", it.folder.path().display(), it.is.is_none())).collect();
     all[1..].sort();
     all
 }
@@ -65,23 +57,23 @@ fn what_we_read_of_a_repository_is_what_git_says() {
         let at = |path: &Path| place(path.to_str().unwrap());
         let common = at(&site.join(".git"));
         for (inside, top) in [("site", "site"), ("site/src/deep", "site"), ("fix", "fix"), ("loose", "loose")] {
-            assert_eq!(git::belongs(&mut files, &at(&root.join(inside))), Some((at(&root.join(top)), common.clone())), "{inside}");
+            assert_eq!(git::belongs(&mut files, &at(&root.join(inside))).unwrap(), Some((at(&root.join(top)), common.clone())), "{inside}");
         }
         for (folder, is_one) in [("site", true), ("fix", true), ("site/src", false), ("home", false)] {
-            assert_eq!(git::checkout_of(&mut files, &at(&root.join(folder))).is_some(), is_one, "{folder}");
+            assert_eq!(git::checkout_of(&mut files, &at(&root.join(folder))).unwrap().is_some(), is_one, "{folder}");
         }
         let said = as_git_says(&git(&["worktree", "list", "--porcelain"]));
-        assert_eq!(as_we_read(&git::read(&mut files, &common)), said);
+        assert_eq!(as_we_read(&git::read(&mut files, &common).unwrap().unwrap()), said);
         assert_eq!(said.len(), 5);
 
         // One that lies, beside those that git made.
         let fake = root.join("fake");
         fs::create_dir(&fake).unwrap();
         fs::copy(root.join("fix/.git"), fake.join(".git")).unwrap();
-        assert_eq!(git::checkout_of(&mut files, &at(&fake)), None);
+        assert_eq!(git::checkout_of(&mut files, &at(&fake)).unwrap(), None);
         // One that was moved by hand: git's record still says the old place, so neither of the two is one.
         fs::rename(root.join("fix"), root.join("moved")).unwrap();
-        assert_eq!(git::checkout_of(&mut files, &at(&root.join("moved"))), None);
-        assert_eq!(as_we_read(&git::read(&mut files, &common)), as_git_says(&git(&["worktree", "list", "--porcelain"])));
+        assert_eq!(git::checkout_of(&mut files, &at(&root.join("moved"))).unwrap(), None);
+        assert_eq!(as_we_read(&git::read(&mut files, &common).unwrap().unwrap()), as_git_says(&git(&["worktree", "list", "--porcelain"])));
     }
 }

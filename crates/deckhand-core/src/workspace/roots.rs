@@ -63,10 +63,11 @@ const MAIN: Places = 4;
 const ATLAS: Places = 8;
 /// A folder that was opened by itself.
 const ALONE: Places = 16;
-/// Everything on this machine.
-const ALL: Places = 32;
+/// Whatever is in none of these.
+const ELSE: Places = 32;
 
 const HERE: Places = WORK | MAIN | ATLAS | ALONE;
+const ALL: Places = HERE | LISTED | ELSE;
 
 /// Where each may do what. Each line is a caller, and each of its cells has the line of v1 that says it.
 #[rustfmt::skip]
@@ -82,7 +83,7 @@ fn places(who: &Caller, what: For) -> Places {
         // fs_model:1309 (fs_reveal_path, wt_known_checkout)
         (C::UserHere {}, For::Reveal) => HERE | LISTED,
         // fs_copy:113 (fs_copy_outside_source): dropped on the tree
-        (C::UserHere {}, For::TakeIn) => ALL,
+        (C::UserHere {}, For::TakeIn) => HERE | ELSE,
 
         // fs_read:28 with allow_home_read, fs_model:240
         (C::UserInBrowser { .. }, For::List) => WORK | LISTED | MAIN | ATLAS,
@@ -192,7 +193,7 @@ pub fn reach(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Re
     let roots = it.roots(home, who, what);
     let own = own_project(model, who);
     let is_own = |root: &Root| own.is_some() && root.project == own;
-    judge(&roots, places(who, what) & ALL != 0, is_here(who), &place, what).and_then(|root| {
+    judge(&roots, places(who, what) & ELSE != 0, is_here(who), &place, what).and_then(|root| {
         // (a project in its own one is its own, too)
         let is_near = roots.iter().any(|root| is_own(root) && root.folder.way_to(&place).is_some());
         let changes = matches!(what, For::Write | For::Change);
@@ -207,6 +208,28 @@ pub fn reach(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Re
         let at = if is_near { Reach::SameProject } else { Reach::AllLocal };
         Ok(Reached { at, readonly: it.is_kept(Held::ReadOnly, &place), root })
     })
+}
+/// What somebody opened at a place, for as long as others can ask for it: its name says neither.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opened {
+    pub real: Place,
+    /// Only whoever sits here sees what it says, and it is kept nowhere else.
+    pub private: bool,
+}
+/// The same as [`reach`], for what is open already: by the place that was named, and by the one that this led to.
+pub fn reach_opened(model: &Model, who: &Caller, named: &Place, opened: &Opened, what: For) -> Result<Reached, Refusal> {
+    let by_name = reach(model, who, named, what)?;
+    if opened.private && what.is_about_text() && (!is_here(who) || what == For::Journal) {
+        return Err(secret(named));
+    }
+    if opened.real == *named {
+        return Ok(by_name);
+    }
+    let it = reach(model, who, &opened.real, what)?;
+    Ok(Reached { at: it.at.max(by_name.at), readonly: it.readonly || by_name.readonly, root: it.root })
+}
+fn secret(place: &Place) -> Refusal {
+    Refusal::new(ErrorCode::CredentialsFile, format!("{} can hold a key or a password.", place.name()))
 }
 fn own_project(model: &Model, who: &Caller) -> Option<ProjectId> {
     if let Caller::Agent { agent, .. } = who { policy::project_of(model, agent) } else { None }
@@ -247,7 +270,7 @@ pub struct Bounds {
 pub fn bounds(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Bounds, Refusal> {
     let at = reach(model, who, place, what)?.at;
     let roots = model.workspace.roots(model.engine.home(), who, what);
-    Ok(Bounds { place: place.clone(), what, roots, everywhere: places(who, what) & ALL != 0, here: is_here(who), own: own_project(model, who), at })
+    Ok(Bounds { place: place.clone(), what, roots, everywhere: places(who, what) & ELSE != 0, here: is_here(who), own: own_project(model, who), at })
 }
 impl Bounds {
     /// Looks where the path leads. Refused, and nothing of what is there was read. Whoever acts then names `Found`: its real place,
@@ -259,7 +282,12 @@ impl Bounds {
     }
     /// The same for what was just opened there. Something else can have been put in its place since.
     pub fn judge(&self, files: &mut dyn Files, found: &Found) -> Result<(), Refusal> {
-        let root = judge(&self.roots, self.everywhere, self.here, &found.real, self.what)?;
+        let real = self.root_at(files, found).unwrap_or(&found.real);
+        let root = judge(&self.roots, self.everywhere, self.here, real, self.what)?;
+        // fs_copy:134 (nothing is taken from outside through a project's link)
+        if self.what == For::TakeIn && root.is_none() && self.roots.iter().any(|root| root.folder.way_to(&self.place).is_some()) {
+            return Err(outside());
+        }
         let sign_in = found.is.as_ref().map_or(SignIn::No, |is| is.sign_in);
         let is_file = found.is.as_ref().is_some_and(|is| is.kind != Kind::Folder);
         // fs_read:41 (fs_credential_place), doc_service:1238 (doc_journal_sensitive)
@@ -271,7 +299,7 @@ impl Bounds {
             SignIn::No => false,
         };
         if is_secret {
-            return Err(Refusal::new(ErrorCode::CredentialsFile, format!("{} can hold a key or a password.", self.place.name())));
+            return Err(secret(&self.place));
         }
         if let Some(Root { folder, checkout_of: Some(common), .. }) = &root
             && git::checkout_of(files, folder).as_ref() != Some(common)
@@ -279,10 +307,19 @@ impl Bounds {
             return Err(outside());
         }
         // An agent named something near, and it leads farther away: the policy hasn't decided about that.
-        let is_near = self.own.is_some() && self.roots.iter().any(|root| root.project == self.own && root.folder.way_to(&found.real).is_some());
+        let is_near = self.own.is_some() && self.roots.iter().any(|root| root.project == self.own && root.folder.way_to(real).is_some());
         if self.at < Reach::AllLocal && !is_near {
             return Err(Refusal::new(ErrorCode::OutsideProject, format!("{} leads to another project. Name it by its own path.", self.place.name())));
         }
         Ok(())
+    }
+    /// The folder where somebody works that this very thing is, if it was named in another way: a disk that ignores case takes `SITE` for
+    /// `site`. (v1: fs_model:423, `fs_root_at`)
+    fn root_at(&self, files: &mut dyn Files, found: &Found) -> Option<&Place> {
+        let is = found.is.as_ref().filter(|is| is.kind == Kind::Folder)?;
+        let is_alike = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase() || !a.is_ascii() && !b.is_ascii();
+        let alike = self.roots.iter().map(|root| &root.folder).filter(|root| root.folder() == found.real.folder() && is_alike(root.name(), found.real.name()));
+        let mut alike = alike.filter(|root| **root != found.real);
+        alike.find(|root| files.at(root, Last::Itself).is_ok_and(|root| root.is.is_some_and(|root| root.id == is.id)))
     }
 }

@@ -21,7 +21,7 @@ use crate::acts::Id;
 /// Pi's sign-ins at the top of its folder, besides `cursor-sdk*.json` and `intercom/`.
 const PI_SIGN_INS: [&str; 4] = ["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"];
 /// Sign-in files that are one wherever they are.
-const SIGN_INS: [&str; 5] = [".credentials.json", ".claude.json", "acp_token.json", "oauth_creds.json", "google_accounts.json"];
+pub const SIGN_INS: [&str; 5] = [".credentials.json", ".claude.json", "acp_token.json", "oauth_creds.json", "google_accounts.json"];
 const ANTIGRAVITY_SIGN_IN: &str = "antigravity-acp/acp_token.json";
 /// In the data folder: the key and the browsers of Web Push.
 const WEB_PUSH: [&str; 2] = ["web_push_vapid.json", "web_push_subscriptions.json"];

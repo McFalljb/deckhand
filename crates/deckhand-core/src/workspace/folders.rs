@@ -8,17 +8,15 @@ use std::{
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    authority::{Is, Target},
     command::desk::{Done, ProjectRescan, WorkspaceForget},
     error::{ErrorCode, Refusal},
     id::ProjectId,
     number::Count,
-    policy::Reach,
     text::Line,
     view::RecentFolder,
 };
 
-use super::{Bounds, Held, Looked, Seen, Workspace, checkouts, git, projects, unsaved_in};
+use super::{Held, Looked, Seen, Workspace, checkouts, git, projects, unsaved_in};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked, Warning,
@@ -34,12 +32,11 @@ use crate::{
     views::See,
 };
 
-/// Looks at folders. Nothing in them is read but git's own files.
+/// Looks at folders. Nothing in them is read but git's own files. What it finds are facts for the core: whoever is told of them gets
+/// at the real place, too.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Looks {
     pub folders: Vec<Place>,
-    /// If somebody named it who doesn't get everywhere: of the only one.
-    pub bounds: Option<Bounds>,
 }
 pub struct Found {
     looks: Vec<Look>,
@@ -78,8 +75,7 @@ impl Work for Looks {
                 break;
             }
             let files = outside.files();
-            let at = if let Some(bounds) = &self.bounds { bounds.look(files) } else { files.at(&folder, Last::Followed) };
-            let is = at.map(|at| {
+            let is = files.at(&folder, Last::Followed).map(|at| {
                 let mut there = There { real: at.real, kind: at.is.as_ref().map(|is| is.kind), guarded: false, has_git: false, top: None, repository: None };
                 if there.is_folder() {
                     there.guarded = at.is.is_some_and(|is| is.sign_in == SignIn::Is);
@@ -110,7 +106,7 @@ pub fn note(cx: &mut Cx<'_>, found: Found, began: Moment) {
     let it = &mut cx.model.workspace;
     for (common, repository) in found.repositories {
         if it.repositories.get(&common).is_none_or(|known| known.at <= began) {
-            it.repositories.insert(common, checkouts::Known { checkouts: repository.checkouts, at: began, changed: false });
+            it.repositories.insert(common, checkouts::Known { checkouts: repository.checkouts, whole: repository.whole, at: began, changed: false });
         }
     }
     for Look { asked, is } in found.looks {
@@ -189,7 +185,7 @@ pub fn glance(cx: &mut Cx<'_>) {
 }
 pub fn seen(cx: &mut Cx<'_>, found: Vec<Seen>, whole: bool) -> Result<(), Refusal> {
     let folders: BTreeSet<Place> = found.iter().map(|it| it.folder.clone()).chain(known(&cx.model.workspace)).collect();
-    let work = Looks { folders: folders.into_iter().collect(), bounds: None };
+    let work = Looks { folders: folders.into_iter().collect() };
     let last = cx.model.workspace.projects.iter().last().map(|(id, _)| *id);
     let step = Scanned { found, whole, began: cx.now().mono, last };
     cx.begin(on::work(work), step)
@@ -243,14 +239,13 @@ impl Step for Rescans {
 
 // ---- one of them
 
-/// Begins to look at this folder, if nobody does just now. What is found is a fact, and whoever waits for it goes on. `bounds`: of
-/// whoever named it.
-pub fn look_at(cx: &mut Cx<'_>, folder: &Place, bounds: Option<Bounds>) -> Result<(), Refusal> {
+/// Begins to look at this folder, if nobody does just now. What is found is a fact, and whoever waits for it goes on.
+pub fn look_at(cx: &mut Cx<'_>, folder: &Place) -> Result<(), Refusal> {
     let now = cx.now().mono;
     if cx.model.workspace.looking.get(folder).is_some_and(|began| now.since(*began) < Looks::AT_MOST * 2) {
         return Ok(());
     }
-    let work = Looks { folders: vec![folder.clone()], bounds };
+    let work = Looks { folders: vec![folder.clone()] };
     cx.begin(on::work(work), LooksAt { folder: folder.clone(), began: now })?;
     cx.model.workspace.looking.insert(folder.clone(), now);
     Ok(())
@@ -282,7 +277,7 @@ impl Unasked for LooksAt {
 
 pub fn opened_alone(cx: &mut Cx<'_>, folder: &Place) {
     // (without room, the next look at everything finds it)
-    let _ = look_at(cx, folder, None);
+    let _ = look_at(cx, folder);
     let it = &mut cx.model.workspace;
     if it.projects.iter().any(|(_, project)| !project.forgotten && project.folder.way_to(folder).is_some()) {
         return;
@@ -305,10 +300,6 @@ pub fn recent(see: &See<'_>) -> Vec<RecentFolder> {
     all.into_iter().map(|(folder, _)| RecentFolder { folder: see.file(folder), name: Line::cleaned(folder.name()), missing: it.is_there(folder) == Some(false) }).collect()
 }
 impl Handle for WorkspaceForget {
-    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        cx.place(&self.path, None)?;
-        Ok(Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }))
-    }
     /// Its texts stay open. Only whoever sits here can still save them then.
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         let folder = cx.model.workspace.real_name(&cx.place(&self.path, None).ok()?);

@@ -174,7 +174,7 @@ impl Handle for ProjectAdd {
             FileKind::Relative(_) => None,
         };
         let folder = folder.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Name the folder by its whole path: `/…` or `~/…`."))?;
-        cx.wait(on::work(folders::Looks { folders: vec![folder], bounds: None }), Adds { began: cx.now().mono })
+        cx.wait(on::work(folders::Looks { folders: vec![folder] }), Adds { began: cx.now().mono })
     }
 }
 #[derive(Debug, Clone, PartialEq)]

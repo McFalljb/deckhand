@@ -2,7 +2,7 @@
 //!
 //! **What others use** is in this file.
 //! - **Whether somebody gets at a file** is `reach` alone, for each of `For`. A worker gets `bounds` along and looks where the path
-//!   really leads, before it reads or changes anything.
+//!   really leads, before it reads or changes anything. Whoever keeps it open asks `reach_opened` for everybody who comes later.
 //! - **What `sessions` knows is told beforehand:** which folders its sessions are in (`works_in`), what the user pinned, and where work
 //!   waits (`uses`), and which folders the harnesses have conversations of (`seen`).
 //! - **What `harness` knows, too:** which folders are Deckhand's own or an account's (`holds`).
@@ -38,7 +38,7 @@ use crate::{
     views::See,
 };
 use projects::Project;
-pub use roots::{Bounds, For, Reached, Root, bounds, reach};
+pub use roots::{Bounds, For, Opened, Reached, Root, bounds, reach, reach_opened};
 
 state! {
     pub struct Workspace {
@@ -188,7 +188,7 @@ pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: Option<OpenIn>) {
     match folder {
         Some(it) => {
             // (without room, the next look at everything finds it)
-            let _ = folders::look_at(cx, &it.folder, None);
+            let _ = folders::look_at(cx, &it.folder);
             cx.model.workspace.open.insert(session, it);
         }
         None => {
@@ -253,7 +253,7 @@ pub fn project_at(model: &Model, folder: &Place) -> Option<ProjectId> {
 }
 /// The one that this viewer has chosen.
 pub fn selected(model: &Model, who: &Caller) -> Option<ProjectId> {
-    model.workspace.selected.get(&roots::viewer(who)).copied()
+    model.workspace.selected.get(&roots::viewer(who)).copied().filter(|id| model.workspace.projects.get(id).is_some())
 }
 /// What this viewer's Files tree shows for a project's or a session's folder.
 pub fn tree_root<'a>(model: &'a Model, who: &Caller, base: &'a Place) -> &'a Place {
@@ -286,7 +286,8 @@ impl Workspace {
         for (id, project) in self.projects.iter() {
             assert!(folders.insert(&project.folder), "{id} has the folder of another one");
         }
-        let is_one = |id: &ProjectId| self.projects.get(id).is_some();
+        // (one whose row this core can't read is still one)
+        let is_one = |id: &ProjectId| self.projects.get(id).is_some() || self.projects.has_unread();
         assert!(self.selected.iter().all(|(_, id)| is_one(id)), "a project is chosen that isn't there");
         assert!(self.used.iter().all(|(id, _)| is_one(id)) && self.talked.iter().all(|(id, _)| is_one(id)), "something is known of a project that isn't there");
         assert!(self.trees.iter().all(|((_, base), it)| *base != it.folder), "a tree shows its own folder instead of itself");

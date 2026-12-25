@@ -17,7 +17,7 @@ use deckhand_protocol::{
     text::{FileArg, Line},
 };
 
-use super::{For, Shown, Worked, bounds, folders, git, reach, roots::viewer};
+use super::{For, Shown, Worked, folders, git, reach, roots::viewer};
 use crate::{
     engine::{Cx, Handle, Outcome, Step, on},
     limits::TREE_ROOTS_MAX,
@@ -29,6 +29,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct Known {
     pub checkouts: Vec<git::Checkout>,
+    pub whole: bool,
     /// When the worker was sent.
     pub at: Moment,
     /// Something in it has changed since. It is still shown, and read again for the next one who asks.
@@ -81,15 +82,17 @@ impl Handle for WorktreeList {
         if repository_of(cx, &base).is_some_and(is_fresh) {
             return reply(cx, &base).map(Into::into);
         }
-        let bounds = bounds(cx.model, cx.caller, &base, For::List)?;
-        folders::look_at(cx, &base, Some(bounds))?;
-        cx.wait(on::word(LIST_WAIT), Lists { base })
+        folders::look_at(cx, &base)?;
+        let known = repository_of(cx, &base).map(|known| known.at);
+        cx.wait(on::word(LIST_WAIT), Lists { base, known })
     }
 }
 /// `folders::look_at` has ended for this folder. (If a link led there, `about` has asked anew for the place that it really is.)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lists {
     pub base: Place,
+    /// How old the list was that there was.
+    known: Option<Moment>,
 }
 impl Step for Lists {
     type Came = ();
@@ -98,7 +101,12 @@ impl Step for Lists {
         came?;
         let base = cx.model.workspace.real_name(&self.base);
         reach(cx.model, cx.caller, &base, For::List)?;
-        reply(cx, &base).map(Into::into)
+        let is_old = repository_of(cx, &base).is_some_and(|known| Some(known.at) == self.known);
+        let mut reply = reply(cx, &base)?;
+        if is_old {
+            reply.problem = Some(Line::cleaned("It couldn't be read again just now, so this can be out of date."));
+        }
+        Ok(reply.into())
     }
 }
 fn repository_of<'a>(cx: &'a Cx<'_>, base: &Place) -> Option<&'a Known> {
@@ -106,7 +114,13 @@ fn repository_of<'a>(cx: &'a Cx<'_>, base: &Place) -> Option<&'a Known> {
     it.looked(base).and_then(|it| it.repository.as_ref()).and_then(|common| it.repositories.get(common))
 }
 fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
-    let known = repository_of(cx, base).cloned().ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("{} is in no git repository.", cx.see().named(base))))?;
+    let Some(known) = repository_of(cx, base).cloned() else {
+        let named = cx.see().named(base);
+        return Err(match cx.model.workspace.is_there(base) {
+            Some(_) => Refusal::new(ErrorCode::NotFound, format!("{named} is in no git repository.")),
+            None => Refusal::new(ErrorCode::NotReadable, format!("Nobody could look at {named} just now.")),
+        });
+    };
     let is_elsewhere = cx.see().is_elsewhere();
     // (a browser can name one of those that a project may show, and gets no others)
     let others: Vec<Place> = cx.model.workspace.others_of(cx.model.engine.home(), base).filter(|it| !it.guarded).map(|it| it.folder.clone()).collect();
@@ -124,7 +138,7 @@ fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
         branches: vec![],
         base: Some(see.file(base)),
         default_branch: None,
-        problem: None,
+        problem: (!known.whole).then(|| Line::cleaned("This repository has more checkouts than are shown.")),
     })
 }
 fn row(see: &See<'_>, it: &git::Checkout, worked: Option<&Worked>) -> WorktreeRow {
@@ -172,8 +186,7 @@ impl Handle for FileTreeSetRoot {
             cx.model.workspace.trees.remove(&(viewer(cx.caller), base));
             return Ok(Done {}.into());
         };
-        let bounds = bounds(cx.model, cx.caller, &base, For::List)?;
-        let work = folders::Looks { folders: vec![base.clone()], bounds: Some(bounds) };
+        let work = folders::Looks { folders: vec![base.clone()] };
         cx.wait(on::work(work), Shows { base, path, began: cx.now().mono })
     }
 }

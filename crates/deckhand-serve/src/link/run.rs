@@ -1,6 +1,9 @@
 //! The loop that the core lives in, and one life of a core around it: from its lock to the last thing that it takes away.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use deckhand_core::engine::{Broken, Core, Event, Io, Setup, tokens};
 use deckhand_holder_wire::Moment;
@@ -11,7 +14,7 @@ use deckhand_os::{
 };
 use deckhand_protocol::text::{Secret, Sha256};
 
-use super::{Links, token::Ours};
+use super::{LAST_WORDS, Links, token::Ours};
 
 /// So many ends of jobs are told in one round.
 const JOBS_A_ROUND: usize = 32;
@@ -68,9 +71,9 @@ pub struct Parts {
     /// `window`: what the token of its window becomes when it is hashed.
     pub setup: Box<dyn FnOnce(Sha256) -> Setup>,
     pub around: Around,
-    /// The last thing that this core does, however it ended. Whether nothing of it does anything any more: then there can be
-    /// another one, else only once this process has ended.
-    pub last: Box<dyn FnOnce() -> bool>,
+    /// However this core ended: from here on nothing of it begins anything, and what is in the middle of something has so long.
+    /// Whether nothing of it does anything any more: then there can be another one, else only once this process has ended.
+    pub last: Box<dyn Fn(Duration) -> bool>,
 }
 
 /// How a core ended that did nothing wrong.
@@ -102,15 +105,20 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
         drop(starts);
         let lived = live(&mut core, &links, &mut around);
         links.listen(None);
-        match lock::be_the_one(run) {
+        // (nobody waits for another one that is just starting there)
+        match lock::take(run, Instant::now()) {
             Ok(Some(_lock)) => drop(ours),
             _ => ours.leave(),
         }
-        lived.and(links.part().map_err(|e| format!("not everybody heard the end: {e}")))
+        lived
     };
     let lived = lives(starts, ours);
-    if !last() {
+    // The next core waits for this one: who still reads, and who still writes, have the same time.
+    let until = Instant::now() + LAST_WORDS;
+    last(Duration::ZERO);
+    let parted = links.part().map_err(|e| format!("not everybody heard the end: {e}"));
+    if !last(until.saturating_duration_since(Instant::now())) {
         std::mem::forget(lock);
     }
-    lived.map(|()| End::Over)
+    lived.and(parted).map(|()| End::Over)
 }

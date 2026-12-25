@@ -153,11 +153,21 @@ struct Home {
     notes: Arc<Mutex<Vec<String>>>,
     /// How long its core needs for its store.
     starts_in: Duration,
+    /// How long its core gave to what was in the middle of something, at its end.
+    lasts: Arc<Mutex<Vec<Duration>>>,
 }
 impl Home {
     /// The same place.
     fn copy(&self) -> Self {
-        Self { root: tempfile::tempdir().unwrap(), run: self.run.clone(), data: self.data.clone(), rows: self.rows.clone(), notes: self.notes.clone(), starts_in: self.starts_in }
+        Self {
+            root: tempfile::tempdir().unwrap(),
+            run: self.run.clone(),
+            data: self.data.clone(),
+            rows: self.rows.clone(),
+            notes: self.notes.clone(),
+            starts_in: self.starts_in,
+            lasts: self.lasts.clone(),
+        }
     }
     fn new() -> Self {
         // SAFETY: a system call without conditions. Whatever breaks here, this program ends: no test takes so long.
@@ -166,7 +176,7 @@ impl Home {
         let root = tempfile::Builder::new().prefix("dh").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let [run, data] = ["run", "data"].map(|name| root.path().join(name));
         fs::create_dir(&data).unwrap();
-        Self { root, run, data, rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO }
+        Self { root, run, data, rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO, lasts: Arc::default() }
     }
     /// Before the core starts, a program was given this.
     fn gives(&self, caller: Caller, gets: Gets, good: Good) -> Secret {
@@ -203,7 +213,7 @@ impl Home {
             begun(links);
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
-            let ended = Box::new(|| None);
+            let (ended, lasts) = (Box::new(|| None), self.lasts.clone());
             Ok(Parts {
                 io: Box::new(World { links: links.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
                 setup: Box::new(move |window| Setup {
@@ -220,7 +230,10 @@ impl Home {
                     large_view: FRAME_BYTES_MAX as usize,
                 }),
                 around: Around { now: mono, ended, is_over },
-                last: Box::new(|| true),
+                last: Box::new(move |within| {
+                    lasts.lock().unwrap().push(within);
+                    true
+                }),
             })
         })
     }
@@ -465,7 +478,7 @@ fn played() {
             until_over();
         }
         "core" => {
-            let home = Home { root: tempfile::tempdir().unwrap(), run: path("run"), data: path("data"), rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO };
+            let home = Home { root: tempfile::tempdir().unwrap(), run: path("run"), data: path("data"), rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO, lasts: Arc::default() };
             let over = Arc::new(AtomicBool::new(false));
             let is_over = over.clone();
             let ended = home.lives(
@@ -1006,6 +1019,33 @@ fn a_second_core_touches_nothing_of_the_first() {
     sock::accept(&somebody).unwrap();
 }
 
+/// The next core waits for this one, but not for long. So whoever doesn't read, and what still writes a file, have the same two
+/// seconds, and not one after the other.
+#[test]
+fn a_core_ends_in_time_for_the_next_one() {
+    let home = Home::new();
+    let token = home.script();
+    let core = home.core();
+    assert_eq!(core.ends(), Ok(End::Over));
+    let lasts = std::mem::take(&mut *home.lasts.lock().unwrap());
+    assert!(lasts.len() == 2 && lasts[0].is_zero() && !lasts[1].is_zero(), "nothing begins any more, and then there is time: {lasts:?}");
+
+    let core = home.core();
+    let (here, there) = sock::pair().unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(&here, 4096).unwrap();
+    assert!(core.door.open(ByteStream::socket(here).unwrap(), Peer::Program { line: vec![this_process()], ours: None }));
+    let mut silent = Client::new(there.try_clone().unwrap().into(), there.into(), true);
+    silent.hello(program(&token)).unwrap();
+    let mut pings = vec![];
+    (0..4000).for_each(|n| silent.put(&write(&ping(n)), &mut pings));
+    silent.write(&pings);
+    let mut other = Client::at(&home, true);
+    other.hello(program(&token)).unwrap();
+    (0..4000).for_each(|n| other.is_there(n));
+    assert_eq!(core.ends(), Ok(End::Over));
+    assert_eq!(*home.lasts.lock().unwrap(), [Duration::ZERO; 2], "whoever doesn't read has taken all of it");
+}
+
 /// Another one begins in the same runtime folder just when this one ends. Whose the names there are by then, nobody can say.
 #[test]
 fn whoever_ends_while_another_one_starts_takes_nothing_away() {
@@ -1013,7 +1053,9 @@ fn whoever_ends_while_another_one_starts_takes_nothing_away() {
     let core = home.core();
     let of_window = home.window_token();
     let starts = lock::be_the_one(&home.run).unwrap().expect("a core that serves has it no more");
+    let begin = Instant::now();
     drop(core);
+    assert!(begin.elapsed() < lock::OTHER_ENDS, "it doesn't wait for that");
     assert!(home.socket().exists() && home.window_token() == of_window);
     drop(starts);
     // Whoever comes next replaces them, and takes its own away.

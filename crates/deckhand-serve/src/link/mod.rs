@@ -37,6 +37,7 @@ use deckhand_core::{
     limits::LINKS_MAX,
 };
 use deckhand_os::{
+    lock,
     poll::{self, Want},
     process, sock,
     wake::{self, Waker, Wakes},
@@ -57,8 +58,12 @@ use wire::{Reading, Writing};
 /// So many links are held at once: those that the core has, and some that are told why they can't be let in. With more, nobody
 /// is let in for a while, and whoever connects waits.
 const HELD_MOST: usize = LINKS_MAX + 64;
-/// From the end of a link for the core until it is closed: for its last words to be sent and read. As in v1.
+/// From the end of a link for the core until it is closed: for its last words to be sent and read. As in v1. It is a courtesy:
+/// whoever is slower than that asks again on their next link, and hears there how things stand.
+///
+/// It is all the time that the end of a core takes, too, and the next one waits for it no longer than that.
 const LAST_WORDS: Duration = Duration::from_secs(2);
+const _: () = assert!(LAST_WORDS.as_millis() < lock::OTHER_ENDS.as_millis());
 /// One read, and about as much is written to a link in one round.
 const AT_ONCE: usize = 64 << 10;
 /// So many wait at the door, and of so many the signature is looked at, at once.

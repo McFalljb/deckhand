@@ -35,9 +35,7 @@ use crate::{
     versions::VERSION,
 };
 
-/// So long the end of this core waits for a job that is writing a file of the user's.
-const WRITES_ENDS: Duration = Duration::from_secs(2);
-/// And so long its beginning waits for systemd's word on what a logout ends.
+/// So long the beginning of a core waits for systemd's word on what a logout ends.
 const LINGER_WAIT: Duration = Duration::from_secs(1);
 
 /// One life of a core, in this process. It ends with `End::Over` once something tells it to: as yet, nothing does but a signal,
@@ -57,7 +55,7 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
             around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take()), is_over: Box::new(|| false) },
-            last: Box::new(move || ends.end(WRITES_ENDS)),
+            last: Box::new(move |within| ends.end(within)),
         })
     })
 }

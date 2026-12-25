@@ -122,6 +122,24 @@ fn moved(ours: &[Edit], theirs: &[Edit], ours_first: bool, mut deletes: impl FnM
     out
 }
 
+/// Whether both make the same text of every text. (One deletion can be written as two that touch.)
+pub fn do_the_same(a: &[Edit], b: &[Edit]) -> bool {
+    let merged = |edits: &[Edit]| {
+        let mut out: Vec<(usize, usize, String)> = vec![];
+        for edit in edits {
+            match out.last_mut() {
+                Some((at, delete, insert)) if *at + *delete == edit.at => {
+                    *delete += edit.delete;
+                    insert.push_str(&edit.insert);
+                }
+                _ => out.push((edit.at, edit.delete, edit.insert.to_string())),
+            }
+        }
+        out
+    };
+    a == b || merged(a) == merged(b)
+}
+
 /// One batch that does what `first` does and then `then`, which is of the text after `first`.
 pub fn joined(first: &[Edit], then: &[Edit]) -> Vec<Edit> {
     let mut on = Joining { first: first.iter(), next: None, put: "", at: 0, open: None, out: vec![] };

@@ -14,7 +14,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    about,
+    Doc, about,
     edit::{self, Edit, transform},
     open, patch,
     undo::{self, Batch, Group, Revs, Whose, taken_back},
@@ -111,8 +111,8 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
 }
 
 fn may_write(cx: &Cx<'_>, id: DocId) -> Result<(), Refusal> {
-    let place = &cx.model.docs.doc(id)?.place;
-    if workspace::reach(cx.model, cx.caller, place, For::Write)?.readonly {
+    let Doc { place, lossy, .. } = cx.model.docs.doc(id)?;
+    if workspace::reach(cx.model, cx.caller, place, For::Write)?.readonly || *lossy {
         return Err(Refusal::new(ErrorCode::NoAccess, format!("{} can only be read here.", cx.see().named(place))));
     }
     Ok(())

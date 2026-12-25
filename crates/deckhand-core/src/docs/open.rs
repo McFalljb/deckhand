@@ -7,7 +7,7 @@
 //! | it is saved, and the last one closed it | it goes |
 //! | it is saved, somebody changed it, and the last link was lost | it stays as long as that client can come back (`CLIENT_WAIT`): it finds its undo, and whether its last edit was taken. All such documents together have a bound, and the first that was left goes first |
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use deckhand_protocol::{
     authority::Target,
@@ -41,6 +41,7 @@ pub struct Read {
     place: Place,
     text: Text,
     line_end: LineEnd,
+    lossy: bool,
     hash: Sha256,
 }
 impl Work for Reads {
@@ -50,16 +51,24 @@ impl Work for Reads {
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Read, Refusal> {
         let bytes = outside.read(&self.0, DOC_BYTES_MAX as usize)?;
-        let text = if is_text(&bytes) { str::from_utf8(&bytes).ok() } else { None };
-        let text = text.ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "This isn't a text in UTF-8."))?;
-        Ok(Read { place: self.0, text: Text::new(text), line_end: line_end(text), hash: Sha256(sha2::Sha256::digest(&bytes).into()) })
+        if !is_text(&bytes) {
+            return Err(Refusal::new(ErrorCode::NotReadable, "This is a binary file. It isn't shown."));
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        if text.len() as u64 > DOC_BYTES_MAX {
+            return Err(Refusal::new(ErrorCode::TooLarge, "The document would be too large."));
+        }
+        let hash = Sha256(sha2::Sha256::digest(&bytes).into());
+        Ok(Read { place: self.0, text: Text::new(&text), line_end: line_end(&text), lossy: matches!(text, Cow::Owned(_)), hash })
     }
 }
-/// v1's rule (`looks_binary`): by its beginning, no zero, and few other bytes that no text has.
+/// v1's rule (`looks_binary`): by its beginning, no zero, and few other bytes that no text has. (A letter that is cut in two
+/// there counts, too: up to three bytes, of over 800 that it takes.)
 fn is_text(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(8192)];
     let odd = head.iter().filter(|byte| **byte < b' ' && !matches!(byte, b'\n' | b'\r' | b'\t' | 0x1b | 0x0c | 0x08)).count();
-    !head.contains(&0) && odd * 10 <= head.len()
+    let invalid = head.utf8_chunks().map(|chunk| chunk.invalid().len()).sum::<usize>();
+    !head.contains(&0) && (odd + invalid) * 10 <= head.len()
 }
 /// Its first line says it for all of them.
 fn line_end(text: &str) -> LineEnd {
@@ -211,7 +220,8 @@ impl Step for Opening {
             return self.0.run(cx);
         }
         let id = cx.new_id();
-        cx.model.docs.open.insert(id, Doc::new(place, read.text, Count::default(), read.line_end, OnDisk::File(DiskHas { hash: read.hash })));
+        let doc = Doc::new(place, read.text, Count::default(), read.line_end, OnDisk::File(DiskHas { hash: read.hash }));
+        cx.model.docs.open.insert(id, Doc { lossy: read.lossy, ..doc });
         let reply = opened(cx, id, &self.0);
         // (nobody has it if it was only read)
         seen(cx, id);
@@ -230,7 +240,7 @@ fn opened(cx: &mut Cx<'_>, id: DocId, ask: &DocOpen) -> DocOpenReply {
     let docs = &cx.model.docs;
     let doc = docs.open.get(&id).expect("it is open");
     let mine = docs.since(id, doc.oldest).into_iter().rev().find(|(_, batch)| batch.by == serial).and_then(|(rev, _)| Count::new(rev));
-    let readonly = super::is_readonly(&cx.see(), &doc.place);
+    let readonly = super::is_readonly(&cx.see(), doc);
     let (rev, line_end, oldest_base, saved, bytes) = (doc.rev, doc.line_end, doc.oldest, doc.saved, doc.text.bytes());
     DocOpenReply { doc: id, rev, line_end, readonly, text: cx.stream(link, bytes), serial, oldest_base, saved, mine }
 }

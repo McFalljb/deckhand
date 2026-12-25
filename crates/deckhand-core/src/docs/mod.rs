@@ -96,6 +96,8 @@ pub struct Doc {
     place: Place,
     text: Text,
     line_end: LineEnd,
+    /// Its file isn't all UTF-8. What isn't is shown as `\u{fffd}`, so nobody changes this text or writes it anywhere.
+    lossy: bool,
     saved: Option<Count>,
     /// What its text began from, or what was saved last. Only that is ever replaced.
     disk: OnDisk,
@@ -118,7 +120,7 @@ impl Doc {
     /// As it is in its file.
     fn new(place: Place, text: Text, rev: Count, line_end: LineEnd, disk: OnDisk) -> Self {
         let (undo, redo) = Default::default();
-        Self { rev, oldest: rev, history_bytes: 0, place, text, line_end, saved: Some(rev), disk, saving: None, tabs: vec![], undo, redo, left: None }
+        Self { rev, oldest: rev, history_bytes: 0, place, text, line_end, lossy: false, saved: Some(rev), disk, saving: None, tabs: vec![], undo, redo, left: None }
     }
     fn is_unsaved(&self) -> bool {
         unsaved(self.rev, self.saved)
@@ -170,6 +172,7 @@ impl Docs {
             assert!(doc.undo.len() <= GROUPS_MAX && doc.redo.len() <= GROUPS_MAX, "{id} has too much to undo");
             assert_eq!(doc.left.is_none(), self.is_had(*id), "{id} doesn't know whether anybody has it open");
             assert!(doc.saved.is_none_or(|saved| saved <= doc.rev), "{id} was saved before it was written");
+            assert!(!doc.lossy || doc.rev == doc.oldest, "{id} was changed, and its text isn't what its file has");
             assert!(doc.left.is_none() || doc.is_unsaved() || batches > 0, "{id} is there for nobody");
             history += batches as usize;
             left += if doc.left.is_some() && !doc.is_unsaved() { self.bytes(*id) } else { 0 };
@@ -203,8 +206,8 @@ fn about_place(cx: &Cx<'_>, place: &Place, what: For) -> Result<Target, Refusal>
 fn about(cx: &Cx<'_>, id: DocId, what: For) -> Result<Target, Refusal> {
     about_place(cx, &cx.model.docs.doc(id)?.place, what)
 }
-fn is_readonly(see: &See<'_>, place: &Place) -> bool {
-    workspace::reach(see.model, see.who, place, For::Write).map_or(true, |it| it.readonly)
+fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
+    doc.lossy || workspace::reach(see.model, see.who, &doc.place, For::Write).map_or(true, |it| it.readonly)
 }
 
 /// What the user decided about a document's unsaved text. Only for the very text they saw.
@@ -220,6 +223,9 @@ pub const SAVE_WAIT: Duration = Duration::from_secs(120);
 /// Writes its text to its file. `News::Saved` follows, maybe of an older revision that is being saved already.
 pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
     let Some(doc) = cx.model.docs.open.get(&id).filter(|doc| doc.saving.is_none()) else { return Ok(()) };
+    if doc.lossy {
+        return Err(Refusal::new(ErrorCode::NoAccess, format!("{} isn't all UTF-8, so it can only be read here.", cx.see().named(&doc.place))));
+    }
     let (rev, text) = (doc.rev, doc.text.bytes());
     let hash = Sha256(sha2::Sha256::digest(&text).into());
     let work = Save { to: doc.place.clone(), text, instead_of: doc.disk.clone() };
@@ -291,7 +297,7 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
     let row = |(id, doc): (&DocId, &Doc)| {
         // (whoever may not read it doesn't hear of it)
         workspace::reach(see.model, see.who, &doc.place, For::Read).ok()?;
-        let readonly = is_readonly(see, &doc.place);
+        let readonly = is_readonly(see, doc);
         let row = DocRow {
             doc: *id,
             path: see.file(&doc.place),

@@ -6,12 +6,15 @@
 //! and what others wrote in between is moved to where it would be without them. That is done only where it comes to exactly
 //! what was done then, and only as long as it takes no more than `STEPS_MAX`. Else both count like any other batch. So the
 //! batches that are left always lead from the old text to the new one.
+//!
+//! What it can't do: several people type at the very same place, and the only letter that told the order of their texts is
+//! taken back. Then a text that was deleted and brought back there can stay when the rest is undone. Nobody else's is touched.
 
 use std::sync::Arc;
 
 use deckhand_protocol::{caller::Caller, id::TabId, number::Serial};
 
-use super::edit::{Edit, joined, transform, transform_both};
+use super::edit::{Edit, do_the_same, joined, transform, transform_both};
 
 /// What made one revision of a text.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,12 +120,12 @@ pub fn taken_back(history: &[(u64, &Batch)], which: &Revs, by: Serial) -> Vec<Ed
     for (rev, batch) in history {
         let as_if_neither = batch.undoes.as_ref().and_then(|undoes| {
             let from = way.iter().position(|it| undoes.has(it.rev))?;
-            steps += way.len() - from;
-            if steps > STEPS_MAX {
-                return None;
-            }
-            let (others, back) = without(&way[from..], undoes, batch.by)?;
-            (back[..] == batch.edits[..]).then_some((from, others))
+            // (what stood between two texts and told their order can be taken back by now. Then it is one of the other two)
+            [batch.by, Serial::from(0), Serial::MAX].into_iter().find_map(|by| {
+                steps += way.len() - from;
+                let (others, back) = if steps > STEPS_MAX { None } else { without(&way[from..], undoes, by) }?;
+                do_the_same(&back, &batch.edits).then_some((from, others))
+            })
         });
         match as_if_neither {
             Some((from, others)) => {

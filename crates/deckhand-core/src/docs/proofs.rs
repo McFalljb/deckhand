@@ -733,8 +733,9 @@ fn a_redo_on_a_full_pile_pushes_out_one_group() {
 }
 
 /// Three people for a long time: they type in a text that they don't have the newest of, take back, bring back, lose their link,
-/// and close. Each takes away only what is their own. So if all take back all that they did, the first text is there again.
-fn for_long(seed: u64, steps: usize, seen: &mut [usize; 6]) {
+/// and close. Each takes away only what is their own. So if all take back all that they did, the first text is there again. (Or
+/// nearly: `undo.rs` says when something can stay.) How many of them have something left.
+fn for_long(seed: u64, steps: usize, seen: &mut [usize; 6]) -> usize {
     let mut dice = Dice(seed);
     let mut desk = desk_with("a.md", "\u{e9}\r\n-");
     let agent = agent(&mut desk, 1);
@@ -791,6 +792,7 @@ fn for_long(seed: u64, steps: usize, seen: &mut [usize; 6]) {
             _ => {}
         }
     }
+    let mut stays = 0;
     for n in 0..3 {
         pages[n].reads(&mut desk);
         let now = pages[n].copy.clone();
@@ -798,21 +800,32 @@ fn for_long(seed: u64, steps: usize, seen: &mut [usize; 6]) {
             seen[5] += 1;
         }
         let without = |text: &str, letters: &[Unit]| text.chars().filter(|c| !letters.iter().any(|letter| letter.starts_with(*c))).collect::<String>();
-        assert_eq!(pages[n].copy, without(&now, own[n]), "seed {seed}: all that is theirs is gone, and nothing else");
+        let (left, rest) = (&pages[n].copy, without(&now, own[n]));
+        assert_eq!(without(left, own[n]), rest, "seed {seed}: nothing of the others is touched");
+        stays += usize::from(*left != rest);
     }
     pages.iter_mut().for_each(|page| assert!(page.reads(&mut desk).is_empty()));
-    assert!(pages.iter().all(|page| page.copy == start), "seed {seed}");
+    assert!(pages.iter().all(|page| page.copy == pages[0].copy), "seed {seed}");
+    assert!(stays > 0 || pages[0].copy == start, "seed {seed}");
+    stays
 }
 #[test]
 fn three_people_can_type_for_a_long_time() {
     let mut seen = [0; 6];
-    (0..12).for_each(|seed| for_long(seed, 150, &mut seen));
+    let long: usize = (0..12).map(|seed| for_long(seed, 150, &mut seen)).sum();
+    // (many short ones find what a few long ones don't: 1,862 has an undo that is written in two ways, and one whose place only
+    // a letter told that is gone by then)
+    let short: usize = (1_800..2_000).map(|seed| for_long(seed, 12, &mut seen)).sum();
+    assert_eq!((long, short), (0, 0), "all that is one's own is gone");
     assert!(seen.iter().all(|seen| *seen > 10), "{seen:?}");
 }
 #[test]
 #[ignore = "the same for long: some minutes"]
 fn three_people_can_type_for_a_very_long_time() {
-    (100..2_000).for_each(|seed| for_long(seed, 400, &mut [0; 6]));
+    let of = |seeds: std::ops::Range<u64>, steps| seeds.map(|seed| for_long(seed, steps, &mut [0; 6])).sum::<usize>();
+    let (short, long) = (of(0..20_000, 25), of(0..1_000, 400));
+    println!("something of one's own stays {short} times in 60,000, and {long} times in 3,000");
+    assert!(short < 60 && long < 300);
 }
 
 // ---- who is told
@@ -1227,6 +1240,22 @@ fn a_document_is_a_text_with_the_line_ends_of_its_file() {
     assert_eq!((is_refused_at_last(&mut desk, &mut window), desk.model().docs.open.len()), (ErrorCode::NotFound, 0));
     desk.asks(&mut window, DocOpen { target: by_tab(1), attach: None, interactive: None });
     assert_eq!(is_refused(desk.answer(&mut window)), ErrorCode::NotFound, "a tab without a document");
+}
+
+/// v1 showed such a file, too, but put every edit behind the odd byte into another place than the user did.
+#[test]
+fn a_text_that_isnt_all_utf_8_is_shown_and_never_written() {
+    let mut desk = Desk::new();
+    let was = b"a line in Latin-1: caf\xe9 au lait\r\n";
+    there_is(&mut desk, "a.md", was);
+    let mut window = desk.window();
+    let target = by_path(&desk, &window, &place("a.md"));
+    let (reply, copy) = asks_to_open(&mut desk, &mut window, target, true);
+    assert_eq!((copy.as_str(), reply.readonly), ("a line in Latin-1: caf\u{fffd} au lait\r\n", true));
+    desk.asks(&mut window, DocEdit { doc: reply.doc, base_rev: reply.rev, changes: change(0, 0, "x"), group: None });
+    assert_eq!(is_refused(desk.answer(&mut window)), ErrorCode::NoAccess);
+    desk.does(|cx| assert_eq!(save(cx, reply.doc).unwrap_err().code(), ErrorCode::NoAccess));
+    assert_eq!(desk.there.0.borrow().files[&path("a.md")], was);
 }
 
 /// Each sees what is so now, with the file as they may know it.

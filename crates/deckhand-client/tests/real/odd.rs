@@ -468,7 +468,7 @@ fn silence_ends_when_it_was_said_to() {
 /// Whatever a client waits for, and also when it only looks at what is there.
 #[test]
 fn a_core_that_never_stops_talking_holds_nobody_up() {
-    const LONG: Duration = Duration::from_secs(12);
+    const LONG: Duration = Duration::from_secs(30);
     /// Until the client hangs up.
     fn floods(peer: &mut Peer, message: &Value) {
         let mut bytes = vec![];
@@ -510,7 +510,9 @@ fn a_core_that_never_stops_talking_holds_nobody_up() {
     let mut client = sends.client();
     was_told.recv_timeout(SOON).unwrap();
     let before = Instant::now();
-    assert_eq!(client.call(close(1), soon()).unwrap_err(), Unanswered { fate: Fate::NotRun, why: Why::Lost });
+    // (macOS lets one send, and throws it away. So there this is one more wait that has to end)
+    let (until, fate, why) = if cfg!(target_os = "macos") { (in_ms(50), Fate::Unknown, Why::Late) } else { (soon(), Fate::NotRun, Why::Lost) };
+    assert_eq!(client.call(close(1), until).unwrap_err(), Unanswered { fate, why });
     is_soon(before);
 }
 

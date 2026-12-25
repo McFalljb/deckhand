@@ -82,8 +82,8 @@ fn those_that_found_no_room_come_before_what_happened_since() {
     let mut closes = |n| assert!(matches!(agent.call(close(n), soon()), Ok(Answer::Done(_))));
     for n in 1..=ROOM + 2 {
         closes(n);
-        if n % 100 == 0 || n > ROOM {
-            // (they are read in the middle of a call)
+        if n % 16 == 0 || n > ROOM {
+            // (they are read in the middle of a call, and a socket on macOS has room for some 30 of them)
             assert!(matches!(client.call(close(9999), soon()), Ok(Answer::Done(_))));
         }
     }

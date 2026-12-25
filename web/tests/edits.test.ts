@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import fc from "fast-check";
-import type { DocChange, Serial } from "../src/net/protocol.ts";
+import type { DocChange, LineEnd, Serial } from "../src/net/protocol.ts";
 import { difference, lineDifference, typedIn } from "../src/page/doc/difference.ts";
 import { after, composed, isFirst, moved, transform, type Edit } from "../src/page/doc/edits.ts";
 import { bytesIn, CRLF, given, heard, isBorder, shown, taken, told, typed } from "../src/page/doc/text.ts";
@@ -90,12 +90,24 @@ test("the core's places and texts come back as they were, and one that can't be 
 
 test("a text field shows one letter for each line end, and what is typed gets those of the file", () => {
   assert.equal(shown(taken("a\r\nb\rc\nd🐍")), "a\nb\nc\nd🐍");
-  assert.equal(given(typed("a\nb\r\nc\r", "crlf")), "a\r\nb\r\nc\r\n");
-  assert.equal(typed("a\nb\r\nc\r", "lf"), "a\nb\nc\n");
-  assert.equal(typed("🐍\ud83d", "lf"), "🐍\ufffd", "half a letter is none");
+  const puts = (insert: string, end: LineEnd) => typed({ at: 0, delete: 0, insert }, "x", end).insert;
+  assert.equal(given(puts("a\nb\r\nc\r", "crlf")), "a\r\nb\r\nc\r\n");
+  assert.equal(puts("a\nb\r\nc\r", "lf"), "a\nb\nc\n");
+  assert.equal(puts("🐍\ud83d", "lf"), "🐍\ufffd", "half a letter is none");
   // (the end of 🐍 is the unit that stands for a line end)
   assert.ok("🐍".endsWith(CRLF));
   assert.equal(given(`🐍${CRLF}`), "🐍\r\n");
+});
+
+test("a \\r that stands alone never takes a line end that is typed, or comes, right behind it into itself", () => {
+  holds(fc.tuple(withBatch, fc.constantFrom("lf" as const, "crlf" as const)), ([{ of, a }, end]) => {
+    if (a.length !== 1) return;
+    const [raw] = a, edit = typed({ ...raw, insert: shown(raw.insert) }, of, end), to = after(of, [edit]);
+    assert.equal(shown(to), after(shown(of), [{ ...raw, insert: shown(raw.insert) }]), "what the user sees is what they did");
+    if (taken(of) === of) assert.equal(taken(to), to, "and all of it is still there when the text comes back");
+  });
+  assert.deepEqual(typed({ at: 2, delete: 0, insert: "\n" }, "a\rb", "lf"), { at: 1, delete: 1, insert: "\n\n" });
+  assert.deepEqual(typed({ at: 2, delete: 1, insert: "" }, "a\rb\n", "lf"), { at: 1, delete: 2, insert: "\n" });
 });
 
 test("a place stays beside the letters that it stood beside", () => {

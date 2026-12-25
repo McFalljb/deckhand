@@ -44,7 +44,7 @@ export function transform(ours: Edits, theirs: Edits, oursFirst: boolean): Edit[
   }
   return out;
 }
-const grows = (edit: Edit): number => edit.insert.length - edit.delete;
+export const grows = (edit: Edit): number => edit.insert.length - edit.delete;
 const isBefore = ({ at, delete: gone }: Edit, place: number): boolean => at + gone < place || (gone > 0 && at + gone === place);
 function insertAt(our: number, theirs: Edits, next: number, oursFirst: boolean): number {
   let at = our;

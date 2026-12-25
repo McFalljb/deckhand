@@ -316,4 +316,18 @@ mod tests {
             assert_eq!(patience(&command, entry.does), Duration::from_secs(seconds), "{line}");
         }
     }
+
+    #[test]
+    fn default_page_and_app_waits_include_five_seconds_for_transport() {
+        for line in ["browser wait tab_7 --loaded", "app call tab_9 game.pause"] {
+            let words = given::split(line).unwrap();
+            let Some((Named::Command(name), rest)) = given::find(&words) else {
+                panic!("{line}");
+            };
+            let entry = name.entry().unwrap();
+            let args = given::words(entry.args, rest, &Here).unwrap();
+            let command = given::command(name, args, &Here).unwrap();
+            assert_eq!(patience(&command, entry.does), Duration::from_secs(15), "{line}");
+        }
+    }
 }

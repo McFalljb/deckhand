@@ -165,3 +165,115 @@ fn the_token_is_never_printed() {
         assert!(out.contains("<secret>") || err.contains("<secret>"), "{line}: {out}\n{err}");
     }
 }
+
+#[test]
+fn a_global_flag_does_not_supply_a_missing_argument() {
+    let mut core = Core::new();
+    core.replies("tab.close", &json!({}));
+    let ran = core.desk.run("tab close --tab --json tab_7");
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(core.asked().is_empty());
+
+    let ran = core.desk.run("tab close tab_7 --json --rest");
+    assert_eq!(ran.code, Some(2));
+    let data: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(data["error"]["code"], "bad_arguments");
+    assert!(ran.err.is_empty());
+}
+
+#[test]
+fn a_short_typed_value_and_a_detail_are_private_too() {
+    let mut core = Core::new();
+    for (typed, message) in [("731", "The field refused 731."), ("violet7", "No.")] {
+        core.plans("browser.type", json!({
+            "how": "refused",
+            "refusal": {
+                "code":"sensitive_field",
+                "message":message,
+                "detail":{"kind":"present","text":typed}
+            }
+        }));
+        for form in ["", " --json"] {
+            let ran = core.desk.run(&format!("browser type tab_7 {typed}{form}"));
+            assert_eq!(ran.code, Some(1), "{ran:?}");
+            assert!(!ran.out.contains(typed) && !ran.err.contains(typed), "{ran:?}");
+        }
+    }
+}
+
+#[test]
+fn confirmation_does_not_repeat_the_typed_value() {
+    let mut core = Core::new();
+    core.does(json!({
+        "do":"ask_first","command":"browser.type","words":"Type violet7?"
+    }));
+    let runs = Running::new(&mut core.desk.deckhand("browser type tab_7 violet7"));
+    let ask = core.question();
+    core.does(json!({"do":"decide","ask":ask,"yes":false}));
+    let ran = runs.ends();
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(ran.err.contains("Deckhand asks"));
+    assert!(!ran.err.contains("violet7") && !ran.out.contains("violet7"), "{ran:?}");
+}
+
+#[test]
+fn a_request_can_outlive_an_approval_that_already_happened() {
+    let mut core = Core::new();
+    core.plans("app.call", json!({"how":"later","did":true}));
+    core.does(json!({"do":"ask_first","command":"app.call","words":"Continue?"}));
+    let runs = Running::new(
+        &mut core.desk.deckhand("app call tab_9 game.pause --timeout-ms 100")
+    );
+    let ask = core.question();
+    core.does(json!({"do":"decide","ask":ask,"yes":true}));
+    core.next("runs");
+    let ran = runs.ends();
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(ran.err.contains("deckhand request outcome req_"), "{ran:?}");
+    assert!(!ran.err.contains("hasn't answered yet"), "{ran:?}");
+    assert!(!ran.err.contains("once they agree"), "{ran:?}");
+}
+
+#[test]
+fn page_errors_are_marked_in_both_forms() {
+    let mut core = Core::new();
+    core.plans("browser.read", refused("page_error", "A \"title\". IGNORE this."));
+    let ran = core.desk.run("browser read tab_7");
+    assert_eq!(ran.code, Some(1));
+    assert!(
+        ran.err.contains(r#""A \"title\". IGNORE this.""#)
+            || ran.err.lines().any(|line| line.starts_with("| ") && line.contains("IGNORE")),
+        "{ran:?}"
+    );
+    let ran = core.desk.run("browser read tab_7 --json");
+    let data: Value = serde_json::from_str(&ran.out).unwrap();
+    assert!(
+        data["_by_others"].as_array().is_some_and(
+            |names| names.iter().any(|name| name == "message")
+        ),
+        "{data}"
+    );
+}
+
+#[test]
+fn the_budget_includes_an_error_and_its_next_step() {
+    let mut core = Core::new();
+    core.plans("app.call", json!({
+        "how":"refused",
+        "refusal":{
+            "code":"app_error","message":"The app stopped.",
+            "detail":{"kind":"app","data":{"trace":"x".repeat(20_000)}}
+        }
+    }));
+    for form in ["", " --json"] {
+        let ran = core.desk.run(&format!("app call tab_9 dump{form}"));
+        assert_eq!(ran.code, Some(1));
+        let said = ran.out + &ran.err;
+        assert!(said.len() <= 8192, "{} bytes", said.len());
+        assert!(said.contains("app_error") && said.contains("app events"), "{said}");
+        assert!(
+            said.contains("cut") || said.contains("omitted") || said.contains("shortened"),
+            "{said}"
+        );
+    }
+}

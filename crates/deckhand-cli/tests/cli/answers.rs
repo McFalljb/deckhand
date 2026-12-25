@@ -106,3 +106,104 @@ fn a_very_long_text_is_read_and_cut() {
     let next = more(&ran).unwrap();
     assert!(core.desk.shell(&next).out.contains(" of 100000):"), "{next}");
 }
+
+#[test]
+fn a_token_is_removed_before_a_page_can_split_it() {
+    let mut core = Core::new();
+    let reply = |text: &str| json!({
+        "mode":"text","url":"u","title":"t","text":text,
+        "chars":text.len(),"truncated":false,"frames":1
+    });
+    let line = "deckhand browser read tab_7 --json";
+    let mut body = "a".repeat(40_000);
+    core.replies("browser.read", &reply(&body));
+    let first = all(&core, line);
+    let length = first.iter().find_map(|raw| {
+        let data: Value = serde_json::from_str(raw).unwrap();
+        data["text"].as_str().filter(|s| !s.is_empty()).map(str::len)
+    }).unwrap();
+    assert!(length > 10 && length < body.len() - 10);
+
+    let token = crate::rig::TOKEN;
+    body.replace_range(length - 3..length - 3 + token.len(), token);
+    core.replies("browser.read", &reply(&body));
+    let pages = all(&core, line);
+    let joined: String = pages.iter().map(|raw| {
+        let data: Value = serde_json::from_str(raw).unwrap();
+        data["text"].as_str().unwrap_or_default().to_owned()
+    }).collect();
+    assert!(!joined.contains(token));
+    assert!(joined.contains("<secret>"));
+}
+
+#[test]
+fn a_notice_cursor_gives_an_executable_next_command() {
+    let mut core = Core::new();
+    core.replies("notice.list", &json!({
+        "unread":1,
+        "notices":[{
+            "notice":"ntc_3","kind":"finished","title":"Finished",
+            "at":1_798_000_000_000_i64,"read":false
+        }],
+        "next":"ntc_3"
+    }));
+    let first = core.desk.run("notice list --limit 1");
+    let command = more(&first).expect("a notice is waiting on the next page");
+    core.replies("notice.list", &json!({"unread":0,"notices":[]}));
+    let last = core.desk.shell(&command);
+    assert_eq!(last.code, Some(0), "{last:?}");
+    assert!(more(&last).is_none());
+    let asked = core.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["after"], "ntc_3");
+    assert_eq!(asked[1]["limit"], 1);
+}
+
+#[test]
+fn an_opaque_cursor_can_begin_with_two_dashes() {
+    let mut core = Core::new();
+    core.replies("memory.search", &json!({"hits":[],"after":"--next"}));
+    let first = core.desk.run("memory search login");
+    let command = more(&first).unwrap();
+    core.replies("memory.search", &json!({"hits":[]}));
+    let last = core.desk.shell(&command);
+    assert_eq!(last.code, Some(0), "{command}: {last:?}");
+    let asked = core.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["after"], "--next");
+    assert_eq!(asked[1]["words"], "login");
+}
+
+#[test]
+fn a_multiline_argument_survives_the_next_command() {
+    let mut core = Core::new();
+    let problems: Vec<_> = (0..100).map(|i| format!("{i}: {}", "a".repeat(120))).collect();
+    core.replies("skill.lint", &json!({"problems":problems}));
+    let line = "deckhand skill lint 'first line\nsecond line' --json";
+    let pages = all(&core, line);
+    assert!(pages.len() > 1);
+    let asked = core.asked();
+    assert_eq!(asked.len(), pages.len());
+    assert!(asked.iter().all(|command| command["text"] == "first line\nsecond line"));
+}
+
+#[test]
+fn an_equals_stdin_argument_is_not_replayed_as_empty_input() {
+    let mut core = Core::new();
+    let problems: Vec<_> = (0..100).map(|i| format!("{i}: {}", "a".repeat(120))).collect();
+    core.replies("skill.lint", &json!({"problems":problems}));
+    let first = crate::rig::Running::new(
+        &mut core.desk.deckhand("skill lint --text=- --json")
+    ).feed("original input\n").ends();
+    let next = more(&first).unwrap();
+    if next.starts_with("deckhand ") {
+        let ran = core.desk.shell(&next);
+        let asked = core.asked();
+        assert!(
+            asked.iter().all(|command| command["text"] == "original input"),
+            "{ran:?}: {asked:?}"
+        );
+    } else {
+        assert!(next.contains("input") || next.contains("stdin"), "{next}");
+    }
+}

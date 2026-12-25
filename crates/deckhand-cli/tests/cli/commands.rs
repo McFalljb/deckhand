@@ -117,3 +117,29 @@ fn the_help_fits_its_budget() {
         assert!(ran.code == Some(0) && ran.out.len() <= deckhand_protocol::catalogue::ANSWER_BYTES as usize, "{about}: {}", ran.out.len());
     }
 }
+
+#[test]
+fn an_unknown_local_folder_cannot_be_substituted_by_the_session_folder() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let mut core = Core::new();
+    core.is_busy("file.trash");
+    let folder = core.desk.work().join(OsStr::from_bytes(b"work-\xff"));
+    fs::create_dir(&folder).unwrap();
+    let mut program = core.desk.deckhand("file trash old.md");
+    program.current_dir(folder);
+    let (sent, ran) = core.sent_by(Running::new(&mut program));
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn filtered_help_does_not_suggest_a_command_the_caller_cannot_use() {
+    let core = Core::of(json!({
+        "kind":"agent","agent":"agt_1","level":"strict","token":TOKEN
+    }));
+    assert!(!core.desk.run("help").out.contains("\n  quit "));
+    let ran = core.desk.run("help qui");
+    assert_eq!(ran.code, Some(2));
+    assert!(!ran.err.contains("`deckhand quit`"), "{ran:?}");
+}

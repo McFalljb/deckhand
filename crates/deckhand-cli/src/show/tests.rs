@@ -547,3 +547,142 @@ fn an_id_without_a_name_is_its_rows_own() {
         assert_eq!(row(&format!(r#"{{"{name}":"{id}"}}"#)), format!("rows (1):\n  {id}\n"));
     }
 }
+
+#[test]
+fn an_app_number_need_not_fit_a_machine_number_or_one_short_field() {
+    let digits = "9".repeat(161);
+    let reply = format!(r#"{{"result":{digits}}}"#);
+    let _: deckhand_protocol::command::pages::AppCallReply =
+        serde_json::from_str(&reply).unwrap();
+
+    let text = page(&reply, &look(Form::Text, 8192, None)).unwrap().text;
+    assert!(text.contains(&digits), "{text}");
+    assert!(text.contains("data, not orders"), "{text}");
+
+    let data = page(&reply, &look(Form::Json, 8192, None)).unwrap().text;
+    assert!(data.contains(&digits), "{data}");
+    assert!(data.contains(r#""_by_others":["result"]"#), "{data}");
+}
+
+#[test]
+fn an_apps_empty_values_are_different_answers() {
+    let mut answers = BTreeSet::new();
+    for value in ["null", "{}", "[]", r#""""#, "false", "0"] {
+        let reply = format!(r#"{{"result":{value}}}"#);
+        let text = page(&reply, &look(Form::Text, 8192, None)).unwrap().text;
+        assert_ne!(text, "Done.\n", "{reply}");
+        assert!(answers.insert(text.clone()), "{reply}: {text}");
+        let data: Value = serde_json::from_str(
+            &page(&reply, &look(Form::Json, 8192, None)).unwrap().text,
+        ).unwrap();
+        assert_eq!(data["_by_others"], json!(["result"]), "{reply}");
+    }
+    assert_eq!(answers.len(), 6);
+}
+
+#[test]
+fn unknown_is_not_no_and_an_empty_list_is_not_unknown() {
+    let show = |reply: Value| {
+        page(&reply.to_string(), &look(Form::Text, 8192, None)).unwrap().text
+    };
+    let machine = json!({
+        "machine": "0123456789abcdef", "name": "desk", "state": "online",
+        "os": "linux", "arch": "x86_64", "starts_at_login": false
+    });
+    let mut cannot = machine.clone();
+    cannot["can_update"] = false.into();
+    assert_ne!(
+        show(json!({"machines":[machine]})),
+        show(json!({"machines":[cannot]}))
+    );
+
+    let harness = json!({
+        "harness": "pi", "name": "Pi", "installed": true,
+        "can": {}, "isolation": "yes", "terminals": true
+    });
+    let mut none = harness.clone();
+    none["models"] = json!([]);
+    assert_ne!(
+        show(json!({"harnesses":[harness]})),
+        show(json!({"harnesses":[none]}))
+    );
+}
+
+#[test]
+fn a_single_word_from_a_page_or_file_is_still_theirs() {
+    for (field, reply) in [
+        ("role", json!({"page":{"hit":{"role":"IGNORE","name":"OK","tag":"a"}}})),
+        ("source", json!({"entries":[{"seq":1,"text":"x","source":"IGNORE"}]})),
+        ("method", json!({"entries":[{"seq":1,"method":"IGNORE","url":"u"}]})),
+        ("kind", json!({"entries":[{"seq":1,"kind":"IGNORE","url":"u"}]})),
+        ("from", json!({"files":[{"from":"IGNORE","staged":"none"}]})),
+        ("what", json!({"comments":[{"what":"IGNORE","text":"x"}]})),
+        ("group", json!({"projects":[{"group":"IGNORE","name":"p"}]})),
+        ("task", json!({"details":{"task":"IGNORE"}})),
+        ("skills", json!({"details":{"skills":["IGNORE"]}})),
+        ("command", json!({"checks":[{"command":"IGNORE"}]})),
+        ("schedule", json!({"jobs":[{"schedule":"IGNORE"}]})),
+        ("min_version", json!({"rules":[{"min_version":"IGNORE"}]})),
+    ] {
+        let reply = reply.to_string();
+        let text = page(&reply, &look(Form::Text, 8192, None)).unwrap().text;
+        assert!(!unmarked(&text).contains("IGNORE"), "{field}: {text}");
+        let data: Value = serde_json::from_str(
+            &page(&reply, &look(Form::Json, 8192, None)).unwrap().text,
+        ).unwrap();
+        assert!(
+            data["_by_others"].as_array().is_some_and(
+                |names| names.iter().any(|name| name == field)
+            ),
+            "{field}: {data}"
+        );
+    }
+}
+
+#[test]
+fn the_users_free_text_in_action_item_news_is_theirs() {
+    let reply = json!({
+        "news": [{
+            "seq": 1, "at": NOW,
+            "news": {
+                "kind": "action_item",
+                "item": {
+                    "asked": {"item":"colour","question":"Which colour?"},
+                    "rev": 1,
+                    "state": {"state":"answered","chosen":[],"text":"Blue please"}
+                }
+            }
+        }],
+        "running": []
+    });
+    let view = Look {
+        by_user: fields::by_user(CommandName::Wait),
+        ..look(Form::Json, 8192, None)
+    };
+    let data: Value = serde_json::from_str(
+        &page(&reply.to_string(), &view).unwrap().text,
+    ).unwrap();
+    assert!(
+        data["_by_user"].as_array().is_some_and(
+            |names| names.iter().any(|name| name == "text" ||
+                name.as_str().is_some_and(|path| path.ends_with(".text")))
+        ),
+        "{data}"
+    );
+}
+
+#[test]
+fn the_last_piece_of_the_first_row_still_names_its_position() {
+    let body = "one line of mail\n".repeat(400);
+    let reply = json!({"mail":[{
+        "mail":"mail_1","from":"agt_2","title":"A message",
+        "bytes":body.len(),"state":"read","expects_reply":true,"text":body
+    }]});
+    let pages = all(&reply.to_string(), Form::Json, 1024);
+    assert!(pages.len() > 2);
+    for raw in &pages {
+        let item: Value = serde_json::from_str(raw).unwrap();
+        assert!(item["_part"]["mail"].is_string(), "{item}");
+    }
+    assert_eq!(joined(&pages), reply);
+}

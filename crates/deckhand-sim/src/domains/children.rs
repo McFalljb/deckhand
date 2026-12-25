@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use deckhand_core::{
-    engine::testing::{self, Ends, What},
+    engine::testing::{self, Ends, What, holder::Asked},
     launch,
     probe::{AGENT, a_script},
 };
@@ -145,7 +145,8 @@ impl Children {
         Some(())
     }
     fn turns_away(&mut self, run: &mut Run, _: &mut Dice) -> Did {
-        if run.desk.there.0.borrow().holder.unread() == 0 {
+        let is_a_start = matches!(run.desk.there.0.borrow().holder.on_its_way().first(), Some(Asked::Spawn(_)));
+        if !is_a_start {
             return None;
         }
         run.holder_says(|holder| holder.turns_away(Code::NoRoom));

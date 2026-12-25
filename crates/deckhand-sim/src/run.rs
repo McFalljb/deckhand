@@ -87,6 +87,13 @@ struct Dies {
     they_hear: bool,
 }
 
+/// Which request's, as the how manieth thing that this does, and since the how manieth time that it began.
+struct Out {
+    n: usize,
+    nth: usize,
+    time: usize,
+}
+
 pub struct Run {
     pub desk: Desk,
     pub people: Vec<Person>,
@@ -96,8 +103,8 @@ pub struct Run {
     rows: BTreeMap<(String, String), Vec<(usize, usize)>>,
     /// What the world has seen stored so far.
     store: Store,
-    /// What has left and isn't over: whose it is, if it is a request's.
-    out: BTreeMap<At, Option<(usize, usize)>>,
+    /// What has left for a request, and isn't over.
+    out: BTreeMap<At, Out>,
     /// How many things have left, or come back.
     moves: u64,
     /// Every answer of this core, by its client and its number.
@@ -207,11 +214,6 @@ impl Run {
     }
     fn is_sent(&mut self, n: usize) {
         let who = self.book[n].who;
-        // (the same again is one question, for the later one)
-        let command = self.book[n].command.clone();
-        for other in self.book[..n].iter_mut().filter(|other| other.who == who && other.command == command && other.may_ask()) {
-            other.reaches(ErrorCode::Cancelled);
-        }
         // (what a level doesn't allow is `decide`'s to say, and proved there)
         let may_all = self.people[who].level == Some(Level::Free) && matches!(self.people[who].kind, Kind::Window | Kind::Agent(_));
         let (since, about) = (self.moves(), self.book[n].about.clone());
@@ -225,13 +227,23 @@ impl Run {
             [ErrorCode::NotFound, ErrorCode::AlreadyAnswered].into_iter().for_each(|code| asked.because(code));
         }
         asked.at_first = if may_all { vec![] } else { NOT_ALLOWED.to_vec() };
-        asked.since = since;
-        asked.is_sent(&self.troubles);
+        asked.is_sent(&self.troubles, since);
+        // (the same twice is one question, for the one that comes to it later)
+        let command = asked.command.clone();
+        let same: Vec<_> = (0..self.book.len()).filter(|n| self.book[*n].who == who && self.book[*n].may_ask() && self.book[*n].command == command).collect();
+        if same.len() > 1 {
+            same.into_iter().for_each(|n| self.book[n].reaches(ErrorCode::Cancelled));
+        }
     }
     /// Now, and which thing of all that have happened this is.
     fn moves(&mut self) -> (u64, u64) {
         self.moves += 1;
         (self.now(), self.moves)
+    }
+    /// Something that has no answer.
+    pub fn says(&mut self, who: usize, message: &ClientMessage) {
+        self.sees();
+        self.desk.says(&self.people[who].it, message);
     }
     /// The holder does something, and says so if somebody is linked to it.
     pub fn holder_says(&mut self, does: impl FnOnce(&mut Scripted) -> Vec<u8>) {
@@ -331,13 +343,8 @@ impl Run {
         for asked in &mut self.book {
             let key = ("requests".to_string(), json(&asked.id));
             asked.notes(Was::CoreEnded { older, lacks: self.store.get(&key) != next.get(&key) });
-            for nth in 0..asked.does.len() {
-                if matches!(asked.does[nth].what, What::Row { shared: false, .. }) {
-                    let is_there = asked.does[nth].is_in(&next) == Some(true);
-                    if is_there != asked.has_made(nth) {
-                        asked.notes(Was::Came(nth, is_there));
-                    }
-                }
+            if older {
+                asked.has_rows(&next);
             }
         }
         let rights = |store: &Store| store.iter().filter(|((table, _), _)| ["policy", "agent_origins"].contains(&table.as_str())).map(|(_, row)| row.clone()).collect::<Vec<_>>();
@@ -410,13 +417,17 @@ impl Run {
     }
     /// Something that had left is over. `in_time`: the core hadn't given it up.
     fn came(&mut self, at: At, is_done: bool, in_time: bool) -> Option<usize> {
-        let (n, nth) = self.out.remove(&at)??;
+        let Out { n, nth, time } = self.out.remove(&at)?;
         let since = self.moves();
         let is_done = match &self.book[n].does[nth].what {
             What::File { at, text } => self.desk.there.0.borrow().files.get(at).is_some_and(|file| file == text.as_bytes()),
             _ => is_done,
         };
         let asked = &mut self.book[n];
+        if asked.times() != time {
+            // (only a look: it was given up, and the same was asked anew)
+            return None;
+        }
         asked.notes(Was::Came(nth, is_done));
         asked.since = since;
         if in_time {
@@ -493,7 +504,7 @@ impl Run {
             Err(_) if self.is_dead() => return Some(()),
             Err(refusal) => {
                 // (its token went with an older store, or can't be stored)
-                assert_eq!(refusal.code(), ErrorCode::UnknownToken, "{who} may not come back: {refusal:?}");
+                assert!(matches!(refusal.code(), ErrorCode::UnknownToken | ErrorCode::NotAccepting), "{who} may not come back: {refusal:?}");
                 self.people[who].is = Is::Over;
                 return None;
             }
@@ -578,7 +589,9 @@ impl Run {
     pub fn may_now(&mut self, who: usize, level: Level) -> Did {
         let (n, _) = self.agent(who).filter(|_| self.people[who].level != Some(level))?;
         self.does(|cx| may(cx, n, level));
-        if !self.troubles.contains(&ErrorCode::DiskFull) {
+        if self.is_dead() {
+            self.people[who].level = None;
+        } else if !self.troubles.contains(&ErrorCode::DiskFull) {
             self.people[who].level = Some(level);
         }
         // (what this unit itself brought is judged after this)
@@ -726,8 +739,8 @@ impl Run {
             Leaves::Start(_) => "start",
             Leaves::Job(_) => "job",
         };
-        // (of two that want the same it is the one that has waited longer)
-        let wants = self.book.iter().enumerate().filter_map(|(n, asked)| Some((asked.since.1, n, asked.wants(&what)?)));
+        // (of two that want the same it is one that is known to run, and that has waited longer)
+        let wants = self.book.iter().enumerate().filter_map(|(n, asked)| Some(((!running.contains(&asked.id), asked.since.1), n, asked.wants(&what)?)));
         let whose = wants.min().map(|(_, n, nth)| (n, nth));
         if effect == Effect::Acts && !is_on_drive {
             breaks("whatever acts leaves once the drive has what led to it", kind, format!("{what:?} leaves before that"));
@@ -762,7 +775,7 @@ impl Run {
         self.book[n].notes(Was::Left(nth));
         self.moves += 1;
         self.book[n].since = (when, self.moves);
-        self.out.insert(at, Some((n, nth)));
+        self.out.insert(at, Out { n, nth, time: self.book[n].times() });
     }
     fn commit(&mut self, changes: Vec<Change>, stored: bool) {
         if self.is_loud {
@@ -815,13 +828,13 @@ impl Run {
             self.store.insert(at, row);
         }
     }
-    /// A row that a request was to write. If others change it too, it is of the one that this commit speaks of.
+    /// A row that a request was to write. If others change it too, it is of one that this commit speaks of.
     fn is_written(&mut self, at: &(String, String), row: &str, is_said: impl Fn(usize) -> bool) {
         let whose = self.rows.get(at).into_iter().flatten().copied();
-        let mut whose: Vec<_> = whose.filter(|(n, nth)| self.book[*n].does[*nth].fits(row)).collect();
+        let whose = whose.filter(|(n, nth)| self.book[*n].does[*nth].fits(row));
+        let whose = whose.filter(|(n, nth)| is_said(*n) || !matches!(self.book[*n].does[*nth].what, What::Row { shared: true, .. }));
         // (the same can have been asked twice)
-        whose.sort_by_key(|(n, _)| !self.book[*n].lives());
-        let Some((n, nth)) = whose.into_iter().find(|(n, nth)| is_said(*n) || !matches!(self.book[*n].does[*nth].what, What::Row { shared: true, .. })) else { return };
+        let Some((n, nth)) = whose.min_by_key(|(n, _)| (!is_said(*n), !self.book[*n].lives())) else { return };
         if !self.book[n].has_made(nth) {
             self.book[n].begins(nth, &self.store).unwrap_or_else(|breach| std::panic::panic_any(breach));
             self.book[n].notes(Was::Came(nth, true));
@@ -857,7 +870,10 @@ impl Run {
     /// Somebody says how a request ended, and what that means for another one.
     fn is_over(&mut self, n: usize, answer: &Final) {
         let end = End::from(answer);
-        if end.code() == Some(ErrorCode::QueueFull) && self.has_too_many(n) {
+        if end.code() == Some(ErrorCode::QueueFull)
+            && let Some(what) = self.has_too_many(n)
+        {
+            self.reached(what);
             self.book[n].reaches(ErrorCode::QueueFull);
         }
         let (is_done, is_first) = (matches!(end, End::Done(_)), self.is_said(n, Says::End(end)));
@@ -882,6 +898,7 @@ impl Run {
             Some(About::Unwants(other, code)) => self.book[other].is_not(code),
             Some(About::Agrees(other, words)) if is_done => {
                 self.reached("the user said yes");
+                self.book[other].since = self.moves();
                 self.book[other].notes(Was::Agreed(words));
             }
             _ => {}
@@ -902,11 +919,15 @@ impl Run {
         true
     }
     /// Its caller has as many questions open as they may, or its client as many requests: counted as the core counts them.
-    fn has_too_many(&self, n: usize) -> bool {
+    fn has_too_many(&self, n: usize) -> Option<&'static str> {
         let Asked { who, id, .. } = &self.book[n];
         let others = |which: &dyn Fn(&Asked) -> bool| self.book.iter().filter(|asked| asked.id != *id && which(asked)).count();
         let is_user = matches!(self.people[*who].kind, Kind::Window | Kind::Browser);
-        !is_user && others(&|asked| asked.who == *who && asked.may_ask()) >= ASKS_PER_CALLER_MAX || others(&|asked| asked.id.client == id.client && asked.lives()) >= PENDING_PER_CLIENT_MAX
+        match () {
+            () if !is_user && others(&|asked| asked.who == *who && asked.may_ask()) >= ASKS_PER_CALLER_MAX => Some("somebody had too many questions open"),
+            () if others(&|asked| asked.id.client == id.client && asked.lives()) >= PENDING_PER_CLIENT_MAX => Some("a client had too many requests open"),
+            () => None,
+        }
     }
 
     // ---- what they read
@@ -993,6 +1014,8 @@ impl Run {
     }
     /// What holds then: everybody ends on the newest view, hears the same as before, and is served at once.
     pub fn at_rest(&mut self) {
+        // (what is due just now is done, too)
+        self.later(Duration::ZERO);
         self.look();
         for who in 0..self.people.len() {
             let before = json(self.people[who].it.views.views());

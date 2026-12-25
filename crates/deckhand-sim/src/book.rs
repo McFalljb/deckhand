@@ -201,7 +201,7 @@ impl Asked {
         self.record.push(was);
     }
     /// It is sent, for the first time or once more.
-    pub fn is_sent(&mut self, reasons: &[ErrorCode]) {
+    pub fn is_sent(&mut self, reasons: &[ErrorCode], since: (u64, u64)) {
         let (lives, runs) = (!self.record.is_empty() && self.lives(), !self.record.is_empty() && self.surely_lives());
         let anew = !runs && !self.did();
         if !runs {
@@ -214,7 +214,7 @@ impl Asked {
             if is_said {
                 self.reasons.clear();
             }
-            (self.is_heard, self.is_alone) = (false, false);
+            (self.is_heard, self.is_alone, self.since) = (false, false, since);
             reasons.iter().for_each(|code| self.may_be(*code));
         }
         self.record.push(Was::Sent { anew });
@@ -222,6 +222,10 @@ impl Asked {
     /// From the last time on that it was sent and could begin.
     fn now(&self) -> &[Was] {
         &self.record[self.began()..]
+    }
+    /// How often it could begin.
+    pub fn times(&self) -> usize {
+        self.record.iter().filter(|it| **it == Was::Sent { anew: true }).count()
     }
     fn began(&self) -> usize {
         self.record.iter().rposition(|it| *it == Was::Sent { anew: true }).expect("it is sent before anything else")
@@ -248,6 +252,15 @@ impl Asked {
     pub fn has_made(&self, nth: usize) -> bool {
         has_made(self.now(), nth)
     }
+    /// The rows that it wrote once are there again, or aren't.
+    pub fn has_rows(&mut self, store: &Store) {
+        for nth in 0..self.does.len() {
+            let is_there = self.does[nth].is_in(store) == Some(true);
+            if self.record.contains(&Was::Came(nth, true)) && matches!(self.does[nth].what, What::Row { shared: false, .. }) && is_there != self.has_made(nth) {
+                self.record.push(Was::Came(nth, is_there));
+            }
+        }
+    }
     /// Something was done that only this request does, whenever that was.
     pub fn did(&self) -> bool {
         self.did_in(&self.record)
@@ -256,13 +269,14 @@ impl Asked {
         record.iter().any(|it| match it {
             Was::Left(nth) => self.acts(*nth),
             Was::Came(nth, done) => *done && (self.acts(*nth) || matches!(self.does[*nth].what, What::Row { .. })),
-            Was::End(End::Done(_)) => matches!(self.about, Some(About::Unwants(..) | About::Agrees(..))),
+            // (a no counts also if the disk is full. Then only this core knows of it.)
+            Was::End(End::Done(_)) => matches!(self.about, Some(About::Unwants(..) | About::Agrees(..))) && record.contains(&Was::Written),
             _ => false,
         })
     }
     /// A commit had something of it, so it can be let go of.
     pub fn has_a_record(&self) -> bool {
-        self.now().iter().any(|it| matches!(it, Was::Written | Was::NotWritten))
+        self.record.iter().any(|it| matches!(it, Was::Written | Was::NotWritten))
     }
     /// The first of the things that it does which had still to come by then.
     fn next(&self, now: &[Was]) -> Option<usize> {
@@ -275,7 +289,7 @@ impl Asked {
     pub fn waits_for_a_worker(&self) -> bool {
         self.next(self.now()).is_some_and(|nth| !self.has_begun(nth) && matches!(self.does[nth].what, What::Acts(Left::Job(_)) | What::Looks(Left::Job(_)) | What::File { .. }))
     }
-    /// Since when nobody wants it any more, and whether something of it was acting then: what that brings still counts.
+    /// Nobody wants it any more, since before it was over. Whether something of it was acting then: what that brings still counts.
     fn unwanted(&self) -> Option<bool> {
         let now = self.now();
         let (at, by_rights) = now.iter().enumerate().find_map(|(at, it)| match it {
@@ -283,6 +297,9 @@ impl Asked {
             Was::LetGo => Some((at, false)),
             _ => None,
         })?;
+        if self.over_at(now).is_some_and(|over| over < at) {
+            return None;
+        }
         let is_out = |nth: &usize| self.acts(*nth) && now[..at].contains(&Was::Left(*nth)) && !now[..at].iter().any(|it| matches!(it, Was::Came(of, _) if of == nth));
         Some(!by_rights && (0..self.does.len()).any(|nth| is_out(&nth)))
     }
@@ -421,10 +438,9 @@ impl Asked {
     fn is_lost<'a>(&self, now: &'a [Was]) -> Option<&'a Was> {
         let said = now.iter().position(|it| matches!(it, Was::End(_)));
         let over = self.over_at(now);
-        let is_kept = now.iter().any(|it| matches!(it, Was::Written | Was::NotWritten));
         let reasons = now.iter().enumerate().skip(said.unwrap_or_default());
         reasons.filter(|(at, it)| match it {
-            Was::Has | Was::LetGo => is_kept,
+            Was::Has | Was::LetGo => self.has_a_record(),
             Was::CoreEnded { lacks, .. } if over.is_some_and(|over| over < *at) => *lacks || now[..*at].contains(&Was::Written) && owes(&now[..*at], &Was::NotWritten),
             Was::CoreEnded { .. } => self.was_under_way(&now[..*at]),
             _ => false,
@@ -445,7 +461,7 @@ impl Asked {
     /// after that.)
     fn over_at(&self, now: &[Was]) -> Option<usize> {
         let last = self.does.len() - 1;
-        let is_whole = self.says.is_empty() && self.does[last].must && matches!(self.does[last].what, What::Row { shared: false, .. });
+        let is_whole = self.says.is_empty() && self.does[last].must && matches!(self.does[last].what, What::Row { .. });
         let stored = now.iter().position(|it| *it == Was::Came(last, true)).filter(|_| is_whole);
         let said = now.iter().position(|it| matches!(it, Was::End(_)));
         stored.into_iter().chain(said).min()
@@ -453,7 +469,7 @@ impl Asked {
     fn is_made(&self, store: &Store) -> bool {
         self.does.iter().enumerate().all(|(nth, does)| {
             // (what others can take away is as it should be then, too)
-            let is_so = if let What::Row { shared: true, .. } = does.what { does.is_in(store).unwrap_or(true) } else { self.has_made(nth) };
+            let is_so = if let What::Row { shared, .. } = does.what { does.is_in(store).unwrap_or(shared) } else { self.has_made(nth) };
             is_so || !does.must
         })
     }

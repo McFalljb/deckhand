@@ -5,16 +5,18 @@ use std::collections::BTreeMap;
 
 use deckhand_core::{
     engine::testing::{Ends, What as Leaves},
+    limits::{ASKS_PER_CALLER_MAX, PENDING_PER_CLIENT_MAX},
     probe::{self, a_script},
 };
 use deckhand_protocol::{
     error::ErrorCode,
-    message::{CallWhat, CopyText, OpenOutside},
+    message::{CallWhat, ClientMessage, CopyText, CoreMessage, Event, EventName, EventPlace, EventsSubscribe, Happened, OpenOutside},
     text::{Line, Text},
 };
 use serde_json::json;
 
 use crate::{
+    book::End,
     lane::{Dice, Did, Does, Lane, Step},
     run::Run,
 };
@@ -56,6 +58,10 @@ const CALLS: &[&str] = &["open https://o#.example; set k# 1", "do (open https://
 #[derive(Default)]
 pub struct Scripts {
     asked: BTreeMap<usize, String>,
+    /// Of two that asked the user the same: the first, and the one that took its place.
+    pairs: Vec<(usize, usize)>,
+    /// The last event that somebody heard of.
+    events: BTreeMap<usize, EventPlace>,
     /// What they are all about isn't there any more: now, and before this step.
     is_gone: (bool, bool),
 }
@@ -67,15 +73,32 @@ impl Lane for Scripts {
         ("asks", 30, Self::asks),
         ("calls", 10, Self::calls),
         ("breaks_off", 1, Self::breaks_off),
+        ("asks_the_same", 3, Self::asks_the_same),
+        ("asks_too_much", 1, Self::asks_too_much),
+        ("listens", 2, Self::listens),
         ("gone", 2, Self::gone),
         ("is_back", 10, Self::is_back),
         ("loses", 3, Self::loses),
         ("word", 3, Self::word),
     ];
-    const SOMETIMES: &[&str] = &["it was done", "it was refused"];
+    const SOMETIMES: &[&str] =
+        &["it was done", "it was refused", "a question took the place of an older one", "somebody had too many questions open", "a client had too many requests open", "somebody heard of what another did"];
 
-    /// Nothing is done to what is gone.
+    /// Nothing is done to what is gone. Whoever listens hears of each thing once, in its order, and not of what they did.
     fn always(&mut self, run: &mut Run) {
+        for (who, message) in &run.heard {
+            let CoreMessage::Event(Event { place, what: Happened::Command(it), .. }) = message else { continue };
+            let last = self.events.insert(*who, *place);
+            assert!(last.is_none_or(|last| last.epoch != place.epoch || last < *place), "{who} hears of {place:?} after {last:?}");
+            assert_ne!(Some(&it.by), run.desk.caller(&run.people[*who].it).as_ref(), "{who} hears of what they did themselves");
+        }
+        if !run.heard.is_empty() {
+            run.reached("somebody heard of what another did");
+        }
+        let taken = |(older, _): &(usize, usize)| run.book[*older].end().and_then(End::code) == Some(ErrorCode::Cancelled);
+        if self.pairs.extract_if(.., |pair| taken(pair)).count() > 0 {
+            run.reached("a question took the place of an older one");
+        }
         // (a full disk or a kill can have undone it, and an older store has what it had)
         self.is_gone = (run.rows("probe").contains_key("\"gone\""), self.is_gone.0);
         if self.is_gone.0 {
@@ -109,8 +132,13 @@ impl Scripts {
         self.asks_one_of(QUICK, run, dice)
     }
     fn asks_one_of(&mut self, scripts: &[&str], run: &mut Run, dice: &mut Dice) -> Did {
-        let (who, n) = (run.somebody(dice)?, run.next_request());
-        let script = dice.one_of(scripts)?.replace('#', &n.to_string());
+        let who = run.somebody(dice)?;
+        self.asks_for(who, dice.one_of(scripts)?, run);
+        Some(())
+    }
+    fn asks_for(&mut self, who: usize, script: &str, run: &mut Run) {
+        let n = run.next_request();
+        let script = script.replace('#', &n.to_string());
         if script.contains("of q") {
             run.does(|cx| probe::does(cx, &format!("set lost.q{n} npm")));
         }
@@ -125,6 +153,29 @@ impl Scripts {
             asked.says.push(ErrorCode::NotNow);
         }
         self.asked.insert(n, script);
+    }
+    /// Once more, with an id of its own, while the user hasn't answered the first.
+    fn asks_the_same(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let older = *dice.one_of(self.asked.keys().filter(|n| run.book[**n].may_ask() && run.is_here(run.book[**n].who)))?;
+        let script = self.asked[&older].clone();
+        // (if both are done after all, the second finds the rows as they should be)
+        let does = does(&script).into_iter().map(Does::with_others).collect();
+        self.pairs.push((older, run.next_request()));
+        self.asked.insert(run.next_request(), script.clone());
+        run.asks(run.book[older].who, a_script(&script), does);
+        Some(())
+    }
+    /// More questions than an agent may have open, or more requests than one client may.
+    fn asks_too_much(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let who = dice.one_of([1, 2].into_iter().filter(|who| run.is_here(*who)))?;
+        let (many, script) = dice.one_of([(ASKS_PER_CALLER_MAX, "of q#; act a#"), (PENDING_PER_CLIENT_MAX, "wait w#; look w#z")])?;
+        (0..=many).for_each(|_| self.asks_for(who, script, run));
+        Some(())
+    }
+    fn listens(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let who = run.somebody(dice)?;
+        let all = EventsSubscribe { only: Some(vec![EventName::Command]), session: None, project: None, harness: None, since: None };
+        run.says(who, &ClientMessage::EventsSubscribe(all));
         Some(())
     }
     /// What all of them are about goes.

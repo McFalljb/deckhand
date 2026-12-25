@@ -69,7 +69,7 @@ impl Faults {
     }
     /// Jobs and calls run out of their time, and whoever is away for an hour is forgotten.
     fn later(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let ms = dice.one_of([1, 1_000, 4_999, 5_000, 10_000, 20_000, 60_000, 60_001, 3_600_000])?;
+        let ms = dice.one_of([1, 1_000, 4_999, 5_000, 10_000, 20_000, 60_000, 3_599_999, 3_600_000])?;
         let is_full = run.desk.there.0.borrow().trouble.is_some();
         run.later(Duration::from_millis(ms));
         if is_full && ms == 3_600_000 {

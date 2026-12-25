@@ -89,6 +89,13 @@ impl Does {
         assert!(!why.is_empty(), "why?");
         vec![Self::of(What::Nothing).perhaps()]
     }
+    /// Somebody else can have done the same.
+    pub fn with_others(mut self) -> Self {
+        if let What::Row { shared, .. } = &mut self.what {
+            *shared = true;
+        }
+        self
+    }
     pub fn perhaps(self) -> Self {
         Self { must: false, ..self }
     }

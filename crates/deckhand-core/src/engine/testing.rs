@@ -963,7 +963,9 @@ impl Desk {
                 return others;
             }
         }
-        assert!(client.held.is_empty() || self.there.0.borrow().is_dead, "the views of an answer never came: {:?}", client.held);
+        // (if the link is over, they come with the next one)
+        let is_over = |world: &World| world.is_dead || world.dropped.contains(&client.link);
+        assert!(client.held.is_empty() || is_over(&self.there.0.borrow()), "the views of an answer never came: {:?}", client.held);
         others
     }
     fn is_newer(&self, client: &mut Someone, at: ViewRev) {

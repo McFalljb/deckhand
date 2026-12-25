@@ -91,7 +91,7 @@ fn last(desk: &Desk) -> (Secret, ProcessId) {
 /// Whoever has this token connects. `line`: they, and whoever started them.
 fn comes(desk: &mut Desk, token: &Secret, line: &[ProcessId]) -> Result<Someone, ErrorCode> {
     let hello = Client::Program(ProgramHello { token: token.clone() });
-    desk.opens(Peer::Program { line: line.into(), ours: false }, hello).map_err(|why| why.code())
+    desk.opens(Peer::Program { line: line.into(), ours: None }, hello).map_err(|why| why.code())
 }
 fn gets_in(desk: &mut Desk, token: &Secret, line: &[ProcessId]) -> Result<Caller, ErrorCode> {
     comes(desk, token, line).map(|it| it.welcome.caller)

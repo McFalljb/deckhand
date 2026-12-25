@@ -48,7 +48,7 @@ use deckhand_protocol::{
     },
     number::{Count, Serial},
     text::{Line, Sha256},
-    version::PROTOCOL,
+    version::{PROTOCOL, WindowFloor},
     view::{AskedToConfirm, Selector, ViewRev},
 };
 use serde::{Deserialize, Serialize};
@@ -99,6 +99,8 @@ state! {
         folders: Kept<String, Place> = "folders",
         asks: Live<AskId, Question>,
         links: Live<LinkId, Link>,
+        /// The newest window that these sessions were used in.
+        window_floor: Kept<(), WindowFloor> = "window_floor",
         /// The program that was the window last.
         window_is: Live<(), io::ProcessId>,
         setup: Live<(), Setup>,
@@ -320,6 +322,11 @@ impl Core {
                 Ok(())
             }
         }
+    }
+
+    /// A line for the core's log, from whoever has it live.
+    pub fn note(&mut self, line: &str) {
+        self.io.note(line);
     }
 
     // ---- time

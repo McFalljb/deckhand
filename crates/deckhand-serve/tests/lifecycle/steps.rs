@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{fs, io};
 
+use deckhand_core::engine::io::{Lasts, Storage};
+use deckhand_core::model::rows::Change;
 use deckhand_os::places;
+use deckhand_serve::io::store::Store;
 use deckhand_serve::versions::{Users, check, install, remove_unused, use_previous};
 use rustix::process::Pid;
 
@@ -19,6 +22,7 @@ use crate::stand_in::system;
 pub const TESTS: &[(&str, fn())] = &[
     ("whatever_is_killed_the_next_one_does_the_right_thing", whatever_is_killed_the_next_one_does_the_right_thing),
     ("a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way", a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way),
+    ("a_core_that_is_killed_at_any_step_has_stored_what_it_said", a_core_that_is_killed_at_any_step_has_stored_what_it_said),
 ];
 
 /// Whether a call changes something that others see. (What a program it starts does isn't its own step.)
@@ -26,6 +30,7 @@ fn is_a_step(call: libc::c_long, flags: u64) -> bool {
     match call {
         libc::SYS_openat => flags & (libc::O_CREAT as u64) != 0,
         libc::SYS_write | libc::SYS_mkdirat | libc::SYS_unlinkat | libc::SYS_symlinkat | libc::SYS_renameat | libc::SYS_renameat2 | libc::SYS_fchmod | libc::SYS_fsync => true,
+        libc::SYS_pwrite64 | libc::SYS_ftruncate | libc::SYS_fdatasync => true,
         libc::SYS_clone | libc::SYS_clone3 | libc::SYS_vfork | libc::SYS_kill | libc::SYS_flock | libc::SYS_sendmsg => true,
         #[cfg(target_arch = "x86_64")]
         libc::SYS_open | libc::SYS_mkdir | libc::SYS_unlink | libc::SYS_rmdir | libc::SYS_symlink | libc::SYS_rename | libc::SYS_chmod => true,
@@ -94,6 +99,12 @@ fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
     }
 }
 
+/// In memory, where there is such a place: what the disk is asked for is seen in the calls.
+fn in_memory() -> Rig {
+    let memory = Some(PathBuf::from("/dev/shm")).filter(|memory| memory.is_dir());
+    Rig::within(memory.unwrap_or_else(std::env::temp_dir), |root| (root.join("data"), root.join("data/run")))
+}
+
 // ---- every order of installs, choices, damage and removals, and a kill at any step of the last one
 
 /// What became of a version.
@@ -158,10 +169,8 @@ struct Orders {
 }
 
 impl Orders {
-    /// In memory, where there is such a place: what the disk is asked for is seen in the calls.
     fn new() -> Self {
-        let memory = Some(PathBuf::from("/dev/shm")).filter(|memory| memory.is_dir());
-        let rig = Rig::within(memory.unwrap_or_else(std::env::temp_dir), |root| (root.join("data"), root.join("data/run")));
+        let rig = in_memory();
         let packages = ["one", "two", "three"].map(|name| small(&rig, name));
         let names = packages.each_ref().map(|package| put(&rig, package).unwrap());
         Self { rig, packages, names }
@@ -397,4 +406,59 @@ fn a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way() {
 fn end(rig: &Rig, holder: Pid) {
     rig.kill(holder);
     rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
+}
+
+// ---- the core's store
+
+const COMMITS: usize = 6;
+/// Two rows that always say the same, and one that is only there after every other commit.
+fn changes(n: usize) -> [Change; 3] {
+    let row = |key: &str, row| Change { table: "tabs", key: key.into(), row };
+    let text = Some(format!("{n} {}", "x".repeat(6000)));
+    [row("a", text.clone()), row("b", text), row("c", n.is_multiple_of(2).then(String::new))]
+}
+/// This is the program that is killed.
+pub fn store(data: &Path) {
+    let mut store = Store::of(data);
+    let found = store.load().unwrap();
+    let last = found.rows.first().map_or(0, |row| row.row.split(' ').next().unwrap().parse().unwrap());
+    for n in last + 1..=last + COMMITS {
+        store.commit(&changes(n), if n.is_multiple_of(3) { Lasts::PowerCut } else { Lasts::Crash }).unwrap();
+        fs::write(data.join("said"), n.to_string()).unwrap();
+    }
+}
+
+fn a_core_that_is_killed_at_any_step_has_stored_what_it_said() {
+    let rig = in_memory();
+    let v2 = places::data_v2(&rig.data);
+    fs::create_dir(&v2).unwrap();
+    let mut kills = 0;
+    // a new one, and one that is there
+    for before in [0, COMMITS] {
+        for step in 0.. {
+            let _ = fs::remove_dir_all(&v2);
+            fs::create_dir(&v2).unwrap();
+            fs::write(rig.data.join("said"), before.to_string()).unwrap();
+            let mut command = rig.command(&std::env::current_exe().unwrap(), &["store"]);
+            if before > 0 {
+                assert!(command.status().unwrap().success());
+            }
+            let is_through = kill_before(&mut command, step).is_some();
+            let said: usize = fs::read_to_string(rig.data.join("said")).unwrap().parse().unwrap_or(0);
+            let mut store = Store::of(&rig.data);
+            let found = store.load().unwrap();
+            let stored = found.rows.first().map_or(0, |row| row.row.split(' ').next().unwrap().parse().unwrap());
+            let wanted: Vec<_> = changes(stored).into_iter().filter_map(|it| it.row).collect();
+            assert!(stored == 0 && found.rows.is_empty() || found.rows.iter().map(|it| &it.row).eq(&wanted), "killed before step {step}: there is a part of {stored}");
+            // (`said` is empty for a moment while it is written)
+            assert!(stored >= said && stored <= before + COMMITS && !found.may_lack, "killed before step {step}: {said} was said, and {stored} is there");
+            store.commit(&changes(stored + 1), Lasts::Crash).unwrap();
+            if is_through {
+                assert!(step > 3 * COMMITS && said == before + COMMITS, "{step} steps, and {said} was said");
+                break;
+            }
+            kills += 1;
+        }
+    }
+    println!("{kills} kills");
 }

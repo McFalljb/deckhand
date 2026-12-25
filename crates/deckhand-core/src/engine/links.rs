@@ -24,7 +24,7 @@ use deckhand_protocol::{
 use super::{
     By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
     command::Told,
-    io::{LinkId, Peer, ProcessId},
+    io::{LinkId, Peer, ProcessId, Signed},
     on,
     requests::new_epoch,
     tokens::{self, Gets, Given},
@@ -95,8 +95,8 @@ fn who(cx: &mut Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sh
         (Kind::Window(window), Peer::Program { ours, .. }) => {
             let known = cx.model.engine.setup.get(&()).is_some_and(|setup| setup.window == tokens::hash(&window.token));
             return match (known, ours) {
-                (true, true) => Ok((Caller::UserHere {}, None)),
-                (true, false) => refuse(ErrorCode::NotDeckhand, "Only Deckhand's own window can be its window."),
+                (true, Some(_)) => Ok((Caller::UserHere {}, None)),
+                (true, None) => refuse(ErrorCode::NotDeckhand, "Only Deckhand's own window can be its window."),
                 _ => refuse(ErrorCode::UnknownToken, "This isn't the token of this Deckhand's window."),
             };
         }
@@ -147,9 +147,15 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
             return exists("This client has opened another link since.");
         }
     }
-    if let (Caller::UserHere {}, Peer::Program { line, .. }) = (&caller, &peer) {
+    if let (Caller::UserHere {}, Peer::Program { line, ours: Some(signed) }) = (&caller, &peer) {
         let this = line.first().ok_or_else(|| Refusal::new(ErrorCode::NotDeckhand, "Nobody can tell which program this is."))?;
+        is_new_enough(cx, *signed)?;
+        let is_its = |it: &Link| it.caller.as_ref() == Some(&caller) && matches!(&it.peer, Peer::Program { line, .. } if line.first() == Some(this));
+        if cx.model.engine.links().any(|(id, it)| *id > link && is_its(it)) {
+            return exists("This client has opened another link since.");
+        }
         is_the_window(cx, *this)?;
+        raise_floor(cx, *signed);
     }
     let own = &mut cx.model.engine;
     // One window, and one link for each run of a client.
@@ -164,6 +170,22 @@ fn accept(cx: &mut Cx<'_>, link: LinkId, hello: &Hello, back: Option<&Back>) -> 
     let why = Refusal::new(ErrorCode::AlreadyExists, "This client has opened another link since.");
     older.into_iter().for_each(|link| cx.end_link(link, why.clone()));
     Ok(())
+}
+
+/// An older window may not understand what a newer one has stored.
+fn is_new_enough(cx: &Cx<'_>, signed: Signed) -> Result<(), Refusal> {
+    let own = &cx.model.engine;
+    let floor = own.window_floor.get(&()).copied().unwrap_or_default();
+    // (one that only a later Deckhand can read is above every window that this one knows)
+    let is_unread = own.window_floor.unread().next().is_some();
+    if floor.allows(signed.version) && !is_unread { Ok(()) } else { Err(Refusal::new(ErrorCode::WindowTooOld, "This Deckhand is older than the one last used with these sessions.")) }
+}
+fn raise_floor(cx: &mut Cx<'_>, signed: Signed) {
+    let own = &mut cx.model.engine;
+    let floor = own.window_floor.get(&()).copied().unwrap_or_default();
+    if floor.raised(signed.version) != floor {
+        own.window_floor.insert((), floor.raised(signed.version));
+    }
 }
 
 /// There is one window, and it is the newer one. The older is told to close, and can't come back to push the newer one out
@@ -212,9 +234,8 @@ impl Core {
         }
         self.news(None, |cx| {
             let (until, own) = (cx.now().mono.after(HELLO_WAIT), &mut cx.model.engine);
-            assert!(own.links.iter().next_back().is_none_or(|(last, _)| *last < link), "a link that opens later has a higher number");
             let epoch = own.epoch();
-            own.links.insert(link, Link::new(peer, epoch, until));
+            assert!(own.links.insert(link, Link::new(peer, epoch, until)).is_none(), "no number is used again");
         })
     }
     pub(super) fn end_link(&mut self, link: LinkId, why: Refusal) -> Ran {

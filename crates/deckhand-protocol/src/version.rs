@@ -105,7 +105,7 @@ impl Protocol {
 }
 
 /// A release, `2.3.1`. A development build has none, and is never compared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Release {
     pub major: u32,
     pub minor: u32,
@@ -126,7 +126,7 @@ impl Release {
 
 /// The newest window that used these sessions. An older one is refused, since it may not understand what
 /// the newer one stored, unless the user lowers the floor from an attached window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct WindowFloor(pub Option<Release>);
 
 impl WindowFloor {

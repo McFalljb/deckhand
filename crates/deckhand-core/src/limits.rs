@@ -56,7 +56,7 @@ macro_rules! limits {
 limits! {
     /// Links at once, those included that haven't said hello.
     LINKS_MAX: usize = 512, Wire Refuse;
-    /// Messages of one link that the core hasn't looked at yet.
+    /// Messages of one link that the core hasn't looked at yet. What the read that fills it brought still goes in.
     INBOX_MESSAGES_MAX: usize = 256, Wire StopReading;
     /// The same in bytes. One message always fits.
     INBOX_BYTES_MAX: usize = client::FRAME_BYTES_MAX as usize, Wire StopReading;

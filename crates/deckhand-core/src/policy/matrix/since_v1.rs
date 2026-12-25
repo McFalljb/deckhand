@@ -1,0 +1,223 @@
+//! Every command, from everybody who had one in v1, near and far, about everything that it can be about. What is right is v1's
+//! own list, with the differences that are named beside it.
+
+use deckhand_protocol::{
+    authority::{Is, v1::Settings},
+    policy::{Decision, Level, Reach},
+};
+
+use super::{
+    super::import,
+    v1::{EVERYBODY, NAMED, V1, Who1, all_facts, all_settings, before, fact, saved, v1},
+    *,
+};
+
+/// The word that a difference from v1 is named with, if there is one for this.
+fn named(who: Who1, command: CommandName, target: &Target) -> Option<&'static str> {
+    let is_it = |all: &[Who1], place: &str, commands: &str| all.contains(&who) && commands.split(' ').any(|it| it == command.as_str()) && covers(place, target.at, fact(&target.is));
+    NAMED.iter().find(|(_, all, place, commands, _)| is_it(all, place, commands)).map(|(word, ..)| *word)
+}
+/// `foreign muted @own_session..linked_projects, atlas @local`: some facts, and how far away. Without a word: all of them.
+fn covers(place: &str, at: Reach, fact: &str) -> bool {
+    let reach = |word: &str| serde_json::from_value::<Reach>(word.into()).unwrap();
+    let is_there = |far: &str| match far.trim_start_matches('@').split_once("..") {
+        _ if far == "@local" => at <= Reach::AllLocal,
+        Some((first, last)) => (reach(first)..=reach(last)).contains(&at),
+        None => reach(&far[1..]) == at,
+    };
+    place.split(", ").any(|one| {
+        let (far, facts): (Vec<_>, Vec<_>) = one.split_whitespace().partition(|word| word.starts_with('@'));
+        (facts.is_empty() || facts.contains(&fact)) && far.first().is_none_or(|far| is_there(far))
+    })
+}
+
+/// What a named difference comes to on a preset, where that isn't what its word says by itself: `new` and `more` that it is done,
+/// `part` that it is done like the easiest of v1's, `less` that it is refused. By hand, and why.
+type ByHand = (&'static [Level], &'static [Who1], &'static str, &'static str, Decision, &'static str);
+const BY_HAND: &[ByHand] = {
+    use {Decision::*, Level::*, Who1::*};
+    &[
+        (Level::ALL, &[Atlas, Script], "atlas foreign muted", "agent.stop", Ask, "it ends in a tab of the user's: closing one asks on every preset, as in v1"),
+        (&[Strict, Balanced], &[Atlas], "", "doc.save", Ask, "as v1's doc_save, outside the agent's own project"),
+        (&[Free], &[Atlas, Job], "", "doc.save", Allow, "the same: on Free that didn't ask"),
+        (Level::ALL, &[Script, Plugin], "", "doc.save", Ask, "a script asks for every kind of change, whatever the preset, and so does a plugin"),
+        (&[Strict, Balanced], &[Atlas, Script], "beyond_author", "job.create job.save", Ask, "D19: outside its author's limits it asks"),
+        (&[Free], &[Atlas, Script], "beyond_author", "job.create job.save", Allow, "D19: except on Free"),
+        (Level::ALL, &[Plugin], "beyond_author", "job.create", Ask, "no preset is about plugins, so none lets one do it without a yes"),
+        (&[Balanced], &[Atlas, Tab], "", "memory.pin", Ask, "§3.16 B: asks, except on Free"),
+        (&[Balanced], &[Job], "", "memory.pin", Deny, "§3.16 B, and nobody is there to say yes to a job"),
+        (&[Strict], &[Atlas, Job, Tab], "", "memory.pin memory.forget", Deny, "§3.13: on Strict agents can't write notes"),
+        // (v1 asked for these two, and they aren't in its list of differences, which only names what is less on Balanced)
+        (&[Strict], &[Atlas], "", "memory.move", Deny, "the same"),
+        (&[Strict], &[Atlas, Script], "foreign", "agent.send", Ask, "§3.7: on Strict each of the three asks"),
+        (&[Strict], &[Job], "foreign", "agent.send", Deny, "the same, and nobody is there to say yes to a job"),
+        (&[Strict], &[Atlas, Job], "atlas", "agent.send", Deny, "§3.13: on Strict no agent can message Atlas"),
+        (&[Strict], &[Script], "atlas", "agent.send", Ask, "a script is no agent"),
+        (Level::ALL, &[Plugin], "atlas foreign", "agent.send", Ask, "no preset is about plugins, so none lets one do it without a yes"),
+    ]
+};
+
+struct Case<'a> {
+    settings: &'a Settings,
+    command: CommandName,
+    about: Target,
+    who: Who1,
+}
+impl Case<'_> {
+    /// `who`: this one, or somebody who could answer for them.
+    fn right(&self, v1: &V1, who: Who1) -> Right {
+        let olds = v1.of.get(&self.command).map_or(&[][..], Vec::as_slice);
+        let then = || olds.iter().map(|old| before(v1, old, who, &self.about, self.settings));
+        let (most, least) = (then().max().unwrap_or(Decision::Deny), then().min().unwrap_or(Decision::Deny));
+        let word = named(who, self.command, &self.about);
+        let at_most = match word {
+            Some("new" | "more") => Decision::Allow,
+            Some("part") => most,
+            _ => least,
+        };
+        if *self.settings != Settings::level(self.settings.level) {
+            // (what v1 let nobody do by hand, nobody may now. That it lets them do no less was only promised for the presets.)
+            return Right::AtMost(at_most);
+        }
+        let by_hand = |(levels, all, place, commands, ..): &&ByHand| {
+            levels.contains(&self.settings.level) && all.contains(&who) && commands.split(' ').any(|it| it == self.command.as_str()) && covers(place, self.about.at, fact(&self.about.is))
+        };
+        // (one that is refused in any case, like a note far away, isn't more by that)
+        let by_hand = BY_HAND.iter().find(by_hand).filter(|_| word.is_some() || least > Decision::Deny).map(|it| it.4);
+        Right::Just(by_hand.unwrap_or(if word == Some("less") { Decision::Deny } else { at_most }))
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Right {
+    Just(Decision),
+    AtMost(Decision),
+}
+
+/// Every way it can end for each. (What can't come up is as wrong as what is missing.)
+const ENDS: [(Who1, &str); 8] = [
+    (Who1::Here, "done user_only"),
+    (Who1::Browser, "asked done user_only"),
+    (Who1::Elsewhere, "done user_only"),
+    (Who1::Atlas, "asked done muted not_found not_permitted taken_over user_only"),
+    (Who1::Job, "done muted not_found not_permitted out_of_reach taken_over unattended user_only"),
+    (Who1::Tab, "asked done muted not_found not_permitted out_of_reach taken_over user_only"),
+    (Who1::Script, "asked done muted not_found not_permitted taken_over user_only"),
+    (Who1::Plugin, "asked done muted not_found taken_over user_only"),
+];
+
+fn what() -> Vec<(CommandName, Is)> {
+    CommandName::ALL.iter().flat_map(|command| all_facts(*command).into_iter().map(move |is| (*command, is))).collect()
+}
+fn presets() -> Vec<Settings> {
+    Level::ALL.iter().map(|level| Settings::level(*level)).collect()
+}
+/// Each by its place in: what, who, how far, and which settings.
+fn each(what: &str, settings: &[Settings], mut cases: Vec<[usize; 4]>) -> Counts {
+    let (v1, commands, about) = (v1(), commands::one_of_each(), self::what());
+    let mut counts = Counts::default();
+    cases.sort_by_key(|case| case[3]);
+    for some in cases.chunk_by(|a, b| a[3] == b[3]).flat_map(|same| same.chunks(500)) {
+        let settings = &settings[some[0][3]];
+        // (as a user of v1 has them: from their file)
+        let mut room = Room::new(&import(&saved(settings)));
+        room.desk.does(|cx| {
+            for (n, role) in (1..).zip(AgentRole::ALL) {
+                begins(cx, agent(n), Origin::new(StartedBy::User { role: *role }, Some(project(1)), Confinement::None, true)).unwrap();
+            }
+        });
+        let senders = ENDS.map(|(who, _)| match who {
+            Who1::Here => WINDOW,
+            Who1::Browser => BROWSER,
+            Who1::Elsewhere => MACHINE,
+            Who1::Script => room.comes(Caller::Script {}, Gets::Nothing),
+            Who1::Plugin => room.plugin(),
+            Who1::Atlas => room.agent(1, AgentRole::Atlas),
+            Who1::Tab => room.agent(2, AgentRole::TabAgent),
+            Who1::Job => room.agent(3, AgentRole::Job),
+            Who1::Content | Who1::AtlasAway => unreachable!("they send nothing here"),
+        });
+        for [it, who, at, _] in some {
+            let ((command, is), at) = (about[*it], Reach::ALL[*at]);
+            let case = Case { settings, command, about: Target::new(at, is), who: ENDS[*who].0 };
+            let end = room.sends(senders[*who], &commands[&command], case.about);
+            counts.add(&case.who, &end);
+            let now = match end {
+                End::Refused(_) => Decision::Deny,
+                End::Asked => Decision::Ask,
+                End::Done => Decision::Allow,
+            };
+            let right = match case.right(&v1, case.who) {
+                Right::Just(it) => now == it,
+                Right::AtMost(it) => now <= it,
+            };
+            assert!(right, "{command}, {:?}, {}, {at:?}, {settings:?}: {end:?}, and right is {:?}", case.who, fact(&is), case.right(&v1, case.who));
+            if end == End::Asked {
+                // Whoever could have done it themselves can say yes, and nobody else is told what that takes.
+                let may = |who: &Who| matches!(case.right(&v1, ENDS[*who].0), Right::Just(Decision::Allow) | Right::AtMost(Decision::Allow));
+                room.is_answered(senders[*who], &commands[&command], &USERS.into_iter().filter(may).collect::<Vec<_>>());
+            }
+        }
+    }
+    counts.say(what);
+    counts
+}
+/// Each number below the product of `sizes`, as a place on every axis.
+fn place<const N: usize>(mut n: usize, sizes: [usize; N]) -> [usize; N] {
+    sizes.map(|size| (n % size, n /= size).0)
+}
+
+/// In these any two of a command with what it is about, a caller, how far away it is, and a preset come together.
+#[test]
+fn what_v1_let_each_caller_do_is_what_happens() {
+    let settings = presets();
+    let (what, script) = (what(), ENDS.iter().position(|(who, _)| *who == Who1::Script).expect("it is there"));
+    let mut cases = every_pair([what.len(), ENDS.len(), Reach::ALL.len(), settings.len()]);
+    // (a script is refused by a setting for one command only, on Strict, and no pair says that)
+    cases.push([what.iter().position(|(command, _)| *command == CommandName::SkillWrite).expect("it is there"), script, 0, 0]);
+    let counts = each("since v1", &settings, cases);
+    for (who, ends) in ENDS {
+        assert_eq!(counts.of(&who).keys().copied().collect::<Vec<_>>().join(" "), ends, "{who:?}");
+    }
+}
+#[test]
+#[ignore = "all of them: half a minute"]
+fn all_of_it_on_strict() {
+    all_of_it(0);
+}
+#[test]
+#[ignore = "all of them: half a minute"]
+fn all_of_it_on_balanced() {
+    all_of_it(1);
+}
+#[test]
+#[ignore = "all of them: half a minute"]
+fn all_of_it_on_free() {
+    all_of_it(2);
+}
+fn all_of_it(level: usize) {
+    let sizes = [what().len(), ENDS.len(), Reach::ALL.len()];
+    let cases = (0..sizes.iter().product()).map(|n| place(n, sizes)).map(|[what, who, at]| [what, who, at, level]);
+    each("since v1, all", &presets(), cases.collect());
+}
+/// Every command with each of the settings that v1 could have: 144 that make a difference somewhere.
+#[test]
+#[ignore = "90,000 cases: a minute"]
+fn no_setting_of_v1s_gives_anybody_more() {
+    let settings = all_settings();
+    each("since v1, by hand", &settings, every_pair([what().len(), ENDS.len(), Reach::ALL.len(), settings.len()]));
+}
+
+/// The last of v1's callers: what a tab shows, and the program that shows it. They reported what is internal now, and had none of
+/// what is a command. Here they can't even say hello as somebody who sends one.
+#[test]
+fn what_a_tab_shows_sends_nothing() {
+    let v1 = v1();
+    assert_eq!(EVERYBODY.into_iter().filter(|who| !ENDS.iter().any(|(it, _)| it == who)).collect::<Vec<_>>(), [Who1::Content]);
+    let theirs: Vec<_> = v1.may.iter().filter(|(_, may)| may.contains(&Who1::Content)).map(|(command, _)| command).collect();
+    assert!(!theirs.is_empty() && !v1.of.values().flatten().any(|old| theirs.contains(&old)), "{theirs:?}");
+    let mut room = Room::new(&[]);
+    for caller in [Caller::App { tab: "tab_1".parse().unwrap() }, Caller::TabHost { tab: "tab_1".parse().unwrap() }] {
+        let refused = room.tries(caller.clone(), Gets::Nothing).map(|it| it.run).unwrap_err();
+        assert_eq!(refused.code(), deckhand_protocol::error::ErrorCode::UnknownToken, "{caller:?}");
+    }
+}

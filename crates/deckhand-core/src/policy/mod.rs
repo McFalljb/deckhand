@@ -21,6 +21,8 @@
 //! when that ends: then its token is gone, and with it all that it could do. It goes on with the rights that follow by then.
 
 mod choice;
+#[cfg(test)]
+mod matrix;
 mod origin;
 #[cfg(test)]
 mod proofs;

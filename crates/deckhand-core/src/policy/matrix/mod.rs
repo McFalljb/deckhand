@@ -1,0 +1,296 @@
+//! Who may do what, as it comes out of the core. A message goes in over a link, and what comes back is a refusal, a question to
+//! the user or an answer. **Nothing here asks what decides** (`authority::decide`) for what is right:
+//!
+//! | Part | What goes in | What is right comes from |
+//! |---|---|---|
+//! | `since_v1` | every command, from everybody | v1's own list, and the differences that are named with their reasons |
+//! | `rules` | each kind of command, from agents with every setting | rows written by hand from the plan, §3.13 |
+//! | `compound` | what is two things in one | what v1 asked for the two |
+//! | `chains` | agents that agents started, while everything around them changes | what the one above can do itself, at that moment |
+//! | `formal` | the files that the proofs read | what the core says to the same |
+//!
+//! Most domains are half built. So what a command is about is said by the test, and a stand-in notes whether it was done.
+//! Everything before and after that is the core's own: the link, the token, the policy, the gate, the question and its answer.
+
+mod commands;
+mod since_v1;
+#[path = "../../../../deckhand-protocol/tests/v1/mod.rs"]
+#[allow(dead_code, reason = "the protocol's tests read the rest")]
+mod v1;
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+use deckhand_protocol::{
+    agent::Confinement,
+    authority::{AcceptToken, Target},
+    caller::{AgentRole, Caller},
+    command::{Command, CommandName, desk::ConfirmAccept},
+    error::Refusal,
+    hello::{Client, PluginHello, ProgramHello},
+    id::{AgentId, AskId, ProjectId},
+    message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
+    plugin::PluginCapability,
+    text::Sha256,
+    view::{Asked, ViewName},
+};
+
+use super::{Origin, StartedBy, begins};
+use crate::{
+    engine::{
+        Cx, Warning,
+        command::{AnyCommand, Told},
+        io::{Lasts, Peer, Storage as _},
+        testing::{Desk, Ends, Someone, a_machine, done, program, setup},
+        tokens::{self, Gets, Good, Token},
+    },
+    model::rows::Change,
+    tables,
+};
+
+// ---- the stand-in
+/// What a command is about, and what became of it.
+#[derive(Debug, Clone)]
+struct Play {
+    about: Target,
+    /// What would be lost with it.
+    lost: Option<&'static str>,
+    ran: usize,
+    /// It ran because a grant of the user's answered.
+    granted: bool,
+}
+impl From<Target> for Play {
+    fn from(about: Target) -> Self {
+        Self { about, lost: None, ran: 0, granted: false }
+    }
+}
+thread_local! {
+    // (a handler has nothing but the core)
+    static PLAYS: RefCell<BTreeMap<CommandName, Play>> = const { RefCell::new(BTreeMap::new()) };
+}
+/// What the test says of a command, for as long as it says something. Every other is the core's own.
+fn handlers(command: &Command) -> &dyn AnyCommand {
+    if PLAYS.with_borrow(|plays| plays.contains_key(&command.name())) { command } else { tables::handlers(command) }
+}
+fn play<T>(command: &Command, look: impl FnOnce(&mut Play) -> T) -> T {
+    PLAYS.with_borrow_mut(|plays| look(plays.get_mut(&command.name()).expect("it is played")))
+}
+impl AnyCommand for Command {
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(play(self, |it| it.about))
+    }
+    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
+        play(self, |it| it.lost).map(|lost| Warning::new(&lost, lost))
+    }
+    fn asks(&self, _: &Cx<'_>) -> String {
+        self.name().about().into()
+    }
+    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
+        play(self, |it| (it.ran, it.granted) = (it.ran + 1, cx.granted()));
+        Ok(Told::Reply(done()))
+    }
+}
+
+// ---- those who ask
+/// How a command ends for whoever sent it.
+#[derive(Debug, Clone, PartialEq)]
+enum End {
+    Refused(Refusal),
+    Asked,
+    Done,
+}
+/// A core, and everybody who is connected to it.
+struct Room {
+    desk: Desk,
+    all: Vec<Someone>,
+    /// So that each of those who can say yes does now and then.
+    turn: usize,
+}
+/// Somebody in the room.
+type Who = usize;
+const WINDOW: Who = 0;
+const BROWSER: Who = 1;
+const MACHINE: Who = 2;
+const USERS: [Who; 3] = [WINDOW, BROWSER, MACHINE];
+
+fn agent(n: u64) -> AgentId {
+    AgentId::here(n)
+}
+fn project(n: u64) -> ProjectId {
+    ProjectId::here(n)
+}
+
+impl Room {
+    /// `store`: what a core before it left.
+    fn new(store: &[Change]) -> Self {
+        PLAYS.take();
+        let mut desk = Desk::of(setup(), handlers);
+        if !store.is_empty() {
+            desk.there.0.borrow_mut().store.clear();
+            desk.there.commit(store, Lasts::PowerCut).unwrap();
+            desk.restart(Ends::Killed);
+        }
+        let mut all = vec![desk.window(), desk.browser(), desk.pairs(a_machine()).unwrap()];
+        all.iter_mut().for_each(|it| desk.watch(it, &[ViewName::Confirmations]));
+        Self { desk, all, turn: 0 }
+    }
+    fn comes(&mut self, caller: Caller, gets: Gets) -> Who {
+        let mut it = self.tries(caller, gets).unwrap();
+        self.desk.watch(&mut it, &[ViewName::Confirmations]);
+        self.all.push(it);
+        self.all.len() - 1
+    }
+    /// Says hello with a token that is good.
+    fn tries(&mut self, caller: Caller, gets: Gets) -> Result<Someone, Refusal> {
+        let (peer, mut kind) = (Peer::Program { line: vec![program(200)], ours: None }, None);
+        self.desk.does(|cx| {
+            let package = if let Gets::Plugin { package, .. } = &gets { Some(*package) } else { None };
+            let token = tokens::give(cx, Token { caller, gets, tab: None, session: None, good: Good::Anywhere });
+            kind = Some(package.map_or_else(|| Client::Program(ProgramHello { token: token.clone() }), |package| Client::Plugin(PluginHello { token: token.clone(), package })));
+        });
+        self.desk.opens(peer, kind.expect("just made"))
+    }
+    /// Whoever has begun already comes in.
+    fn agent(&mut self, n: u64, role: AgentRole) -> Who {
+        self.comes(Caller::Agent { agent: agent(n), role }, Gets::Nothing)
+    }
+    fn plugin(&mut self) -> Who {
+        self.comes(Caller::Plugin { plugin: "clock".parse().unwrap() }, Gets::Plugin { package: Sha256([7; 32]), may: PluginCapability::ALL.into() })
+    }
+
+    /// Somebody sends a command that is about this.
+    fn sends(&mut self, who: Who, command: &Command, play: impl Into<Play>) -> End {
+        let name = command.name();
+        PLAYS.with_borrow_mut(|plays| {
+            plays.clear();
+            plays.insert(name, play.into());
+        });
+        self.desk.asks(&mut self.all[who], command.clone());
+        let end = match &mut self.desk.hears(&mut self.all[who])[..] {
+            [CoreMessage::Result(ResultMessage { result, .. })] => match result {
+                Said::Final(Finally { answer: Final::Ok(_) }) => End::Done,
+                Said::Final(Finally { answer: Final::Refused(refused) }) => End::Refused(refused.refusal.clone()),
+                Said::NeedsConfirmation(_) => End::Asked,
+                other => panic!("{name}: {other:?}"),
+            },
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(self.ran(command), usize::from(end == End::Done), "{name} was done, and {end:?} is said, or the other way round");
+        end
+    }
+    fn ran(&self, command: &Command) -> usize {
+        play(command, |it| it.ran)
+    }
+    /// The question that is there, and which of its readers can say yes to it.
+    fn question(&mut self) -> (AskId, BTreeMap<Who, AcceptToken>) {
+        let (mut asks, mut tokens) = (vec![], BTreeMap::new());
+        for who in 0..self.all.len() {
+            assert_eq!(self.desk.hears(&mut self.all[who]), [], "nobody hears of it but by their view");
+            let views = self.all[who].views.views();
+            let rows = views.confirmations.as_ref().into_iter().flat_map(|all| &all.0);
+            for (ask, row) in rows {
+                let Asked::Confirm(it) = &row.asked else { panic!("{row:?}") };
+                asks.push(*ask);
+                tokens.extend(it.token.clone().map(|token| (who, token)));
+            }
+        }
+        asks.dedup();
+        let [ask] = asks[..] else { panic!("one question is there for each who sees any: {asks:?}") };
+        (ask, tokens)
+    }
+    /// The question that this command has led to can be answered by these, and by nobody else. One of them says yes, and it is done.
+    fn is_answered(&mut self, sender: Who, command: &Command, by: &[Who]) {
+        let (ask, tokens) = self.question();
+        assert_eq!(tokens.keys().copied().collect::<Vec<_>>(), by, "{}: who can say yes", command.name());
+        let token = tokens.values().next().unwrap_or_else(|| panic!("{}: nobody can say yes", command.name())).clone();
+        if let Some(other) = (0..self.all.len()).find(|it| !by.contains(it)) {
+            assert_eq!((self.says_yes(other, ask, token.clone(), sender), self.ran(command)), (None, 0), "{}: whoever isn't asked says yes with a token of another", command.name());
+        }
+        let by = by[self.turn % by.len()];
+        self.turn += 1;
+        assert_eq!((self.says_yes(by, ask, token, sender), self.ran(command)), (Some(End::Done), 1), "{}: after a yes", command.name());
+    }
+    /// Somebody says yes with this. What the sender hears of it then: nothing, if it doesn't count.
+    fn says_yes(&mut self, by: Who, ask: AskId, token: AcceptToken, sender: Who) -> Option<End> {
+        self.desk.asks(&mut self.all[by], ConfirmAccept { ask, token });
+        let mut heard = self.desk.hears(&mut self.all[by]);
+        if by != sender {
+            heard.extend(self.desk.hears(&mut self.all[sender]));
+        }
+        heard.into_iter().find_map(|it| match it {
+            CoreMessage::Finished(Finished { answer: Final::Ok(_), .. }) => Some(End::Done),
+            CoreMessage::Finished(Finished { answer: Final::Refused(refused), .. }) => Some(End::Refused(refused.refusal)),
+            _ => None,
+        })
+    }
+}
+
+// ---- which cases
+/// So few cases that any two things on two axes come together in one of them. Each is said by its place on every axis.
+fn every_pair<const N: usize>(sizes: [usize; N]) -> Vec<[usize; N]> {
+    let mut seen: Vec<Vec<bool>> = (0..N * N).map(|at| if at / N < at % N { vec![false; sizes[at / N] * sizes[at % N]] } else { vec![] }).collect();
+    let place = |a: usize, x: usize, b: usize, y: usize| if a < b { (a * N + b, x * sizes[b] + y) } else { (b * N + a, y * sizes[a] + x) };
+    let mut all: Vec<[usize; N]> = vec![];
+    for (a, b) in (0..N).flat_map(|a| (a + 1..N).map(move |b| (a, b))) {
+        for (x, y) in (0..sizes[a]).flat_map(|x| (0..sizes[b]).map(move |y| (x, y))) {
+            if seen[a * N + b][x * sizes[b] + y] {
+                continue;
+            }
+            let mut case = [None; N];
+            (case[a], case[b]) = (Some(x), Some(y));
+            for c in 0..N {
+                if case[c].is_none() {
+                    let new = |z: usize| {
+                        (0..N)
+                            .filter(|d| {
+                                case[*d].is_some_and(|w| {
+                                    let (of, at) = place(c, z, *d, w);
+                                    !seen[of][at]
+                                })
+                            })
+                            .count()
+                    };
+                    // (of those that are as good, another one each time)
+                    let turned = (0..sizes[c]).map(|z| (z + all.len()) % sizes[c]);
+                    case[c] = turned.max_by_key(|z| new(*z));
+                }
+            }
+            let case = case.map(|it| it.expect("each axis has something on it"));
+            for (a, b) in (0..N).flat_map(|a| (a + 1..N).map(move |b| (a, b))) {
+                let (of, at) = place(a, case[a], b, case[b]);
+                seen[of][at] = true;
+            }
+            all.push(case);
+        }
+    }
+    all
+}
+
+/// How many cases ended how, for whoever reads the test's output.
+#[derive(Default)]
+struct Counts(BTreeMap<(String, String), usize>);
+impl Counts {
+    fn add(&mut self, who: &impl fmt::Debug, end: &End) {
+        let how = match end {
+            End::Refused(refusal) => format!("{}", refusal.code()),
+            End::Asked => "asked".into(),
+            End::Done => "done".into(),
+        };
+        *self.0.entry((format!("{who:?}"), how)).or_default() += 1;
+    }
+    fn of(&self, who: &impl fmt::Debug) -> BTreeMap<&str, usize> {
+        let who = format!("{who:?}");
+        self.0.iter().filter(|((of, _), _)| *of == who).map(|((_, how), n)| (&**how, *n)).collect()
+    }
+    fn say(&self, what: &str) {
+        println!("{what}: {} cases", self.0.values().sum::<usize>());
+        let all: BTreeSet<_> = self.0.keys().map(|(who, _)| who).collect();
+        for who in all {
+            let ends: Vec<_> = self.0.iter().filter(|((of, _), _)| of == who).map(|((_, how), n)| format!("{how} {n}")).collect();
+            println!("  {who}: {}", ends.join(", "));
+        }
+    }
+}

@@ -42,6 +42,13 @@ fn every_excuse_has_its_entry() {
         ("nobody knew, and the store never heard why", row(), vec![sent(), Passed, Unknown, NotLetGo, killed()], anew(), NotLetGo),
         ("it was sent again, and nothing came of that", act(), vec![sent(), Written, killed(), sent()], interrupted(), killed()),
         ("they heard that, and sent it once more", act(), vec![sent(), Written, End(refused(ErrorCode::NotNow)), Has, sent(), End(refused(ErrorCode::Interrupted)), sent()], interrupted(), Has),
+        (
+            "it got the same refusal twice, and that was never stored",
+            act(),
+            vec![sent(), Written, NotWritten, End(refused(ErrorCode::DiskFull)), sent(), End(refused(ErrorCode::DiskFull)), killed()],
+            unknown(),
+            NotWritten,
+        ),
     ];
     for (name, does, record, says, reason) in cases {
         let store = Store::default();
@@ -93,6 +100,17 @@ fn an_older_store_can_know_what_nobody_knew() {
     let no = || Says::End(refused(ErrorCode::Declined));
     assert!(asked(row(), &said_no).may(&no(), &Store::default()).is_err());
     assert_eq!(asked(row(), &[&said_no[..], &[lacks]].concat()).may(&no(), &Store::default()), Ok(()));
+}
+/// They heard that nobody knows. The next core has a reason of its own to say so: the one that ended while it acted.
+#[test]
+fn whoever_heard_that_nobody_knows_can_hear_it_in_other_words() {
+    use Was::*;
+    let (sent, again, killed) = (Sent { anew: true }, Sent { anew: false }, CoreEnded { older: false, lacks: false });
+    let heard = End(refused(ErrorCode::Interrupted));
+    let does = || vec![Does::acts(Leaves::Job("a".into()))];
+    let record = [sent, Written, Left(0), killed.clone(), Written, LetGo, NotLetGo, Unknown, again.clone(), heard, killed, again];
+    let said = Says::End(super::End::Refused(Refusal::new(ErrorCode::Interrupted, "In other words.")));
+    assert_eq!(asked(does(), &record).may(&said, &Store::default()), Ok(()));
 }
 #[test]
 fn what_was_all_done_before_the_cancel_is_done() {

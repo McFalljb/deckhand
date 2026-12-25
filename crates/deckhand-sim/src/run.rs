@@ -234,8 +234,12 @@ impl Run {
         }
         asked.at_first = if may_all { vec![] } else { NOT_ALLOWED.to_vec() };
         asked.is_sent(&self.troubles, since);
+        // (it can be refused for that and stored, and then the core ends before it says so)
+        if self.has_too_many(n).is_some() {
+            self.book[n].reaches(ErrorCode::QueueFull);
+        }
         // (the same twice is one question, for the one that comes to it later)
-        let command = asked.command.clone();
+        let command = self.book[n].command.clone();
         let same: Vec<_> = (0..self.book.len()).filter(|n| self.book[*n].who == who && self.may_ask(*n) && self.book[*n].command == command).collect();
         if same.len() > 1 {
             same.into_iter().for_each(|n| self.book[n].reaches(ErrorCode::Cancelled));

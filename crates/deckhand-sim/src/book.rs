@@ -443,23 +443,28 @@ impl Asked {
     /// The entry that says why nobody can tell what became of it. If nothing has come of the last time that it was sent, what
     /// was before that counts still.
     pub fn nobody_knows(&self) -> Option<&Was> {
-        let mut record = &self.record[..];
-        while let Some(from) = record.iter().rposition(|it| *it == Was::Sent { anew: true }) {
-            let now = &record[from..];
-            if let Some(reason) = self.is_lost(now) {
+        let mut until = self.record.len();
+        while let Some(from) = self.record[..until].iter().rposition(|it| *it == Was::Sent { anew: true }) {
+            if let Some(reason) = self.is_lost(&self.record[from..]) {
                 return Some(reason);
             }
-            if now.iter().any(|it| matches!(it, Was::Left(_) | Was::Came(..) | Was::Written | Was::NotWritten | Was::NeverRan) || matches!(it, Was::End(end) if !is_unknown(end))) {
+            // (the same refusal once more is nothing new, nor is what a later core writes of the time before)
+            let is_new = |it: &Was| match it {
+                Was::Left(_) | Was::Came(..) | Was::Written | Was::NotWritten | Was::NeverRan => true,
+                Was::End(end) => !is_unknown(end) && !self.record[..from].contains(it),
+                _ => false,
+            };
+            if self.record[from..until].iter().take_while(|it| !matches!(it, Was::CoreEnded { .. })).any(is_new) {
                 break;
             }
-            record = &record[..from];
+            until = from;
         }
         let of_any = |it: &&Was| matches!(it, Was::Passed | Was::CoreEnded { older: true, .. });
         if self.did() { None } else { self.record.iter().find(of_any) }
     }
-    /// The same, of one time that it was sent. (What was so before its end was said is no reason: somebody knew then.)
+    /// The same, from one time on that it was sent. (What was so before its end was known and said is no reason.)
     fn is_lost<'a>(&self, now: &'a [Was]) -> Option<&'a Was> {
-        let said = now.iter().position(|it| matches!(it, Was::End(_)));
+        let said = now.iter().rposition(|it| matches!(it, Was::End(end) if !is_unknown(end)));
         let over = self.over_at(now);
         let reasons = now.iter().enumerate().skip(said.unwrap_or_default());
         reasons

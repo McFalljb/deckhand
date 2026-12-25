@@ -119,9 +119,10 @@ impl Changes {
     fn asks(&mut self, run: &mut Run, who: usize, command: impl Into<Command>) -> Did {
         use ErrorCode::*;
         // (which one it begins, nobody can say: another one each time that it is sent again)
-        let asked = run.asks(who, command, vec![Does::acts(Left::Job("a change, which `claims` knows".into())).beside()]);
+        let asked = run.asks(who, command, vec![Does::looks(Left::Job("a change, which `claims` knows".into())).beside()]);
         // (`at_rest` looks whether that is true)
-        asked.in_own_words([Busy, Stale, Interrupted, AlreadyDone, Gone, NotFound, DiskFull, NoAccess, QueueFull, Timeout]);
+        asked.in_own_words([Busy, Stale, Interrupted, AlreadyDone, Gone, NotFound, DiskFull, NoAccess, QueueFull]);
+        asked.because(Timeout);
         Some(())
     }
     fn edits(&mut self, run: &mut Run, dice: &mut Dice) -> Did {

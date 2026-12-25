@@ -33,7 +33,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use env::{Env, For, SOCKET, TOKEN, UsersOwn};
-pub use plan::{LaunchPlan, Look, Looked, Speaker, Speaks, Spec};
+pub use plan::{LaunchPlan, Look, Looked, Program, Run, Speaker, Speaks, Spec, ToRun, UsersGit};
 
 use crate::{
     engine::{
@@ -196,6 +196,15 @@ pub fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
 /// For `cx.wait(on::work(launch::look(cx, spec)?), …)`: a worker runs a program that only looks.
 pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
     spec.launch(&*users(cx)?, BTreeMap::new(), Role::Stdio, String::new()).map(Look)
+}
+
+/// For a job that runs a program which changes something: `Outside::run`.
+pub fn run(cx: &Cx<'_>, it: ToRun) -> Result<Run, Refusal> {
+    it.run(&*users(cx)?)
+}
+/// For a job that asks git: `Outside::git`.
+pub fn git(cx: &Cx<'_>) -> Result<UsersGit, Refusal> {
+    Ok(UsersGit(Arc::new(env::of(&*users(cx)?, Env { is_for: For::User, sets: BTreeMap::new() }, BTreeMap::new()))))
 }
 
 /// Who it is when it asks for something. An agent that may nothing now is nobody.

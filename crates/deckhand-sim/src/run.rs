@@ -482,7 +482,10 @@ impl Run {
         let old = self.people[who].it.clone();
         let said = self.desk.last_words(old.link);
         let is_told = |message: &CoreMessage| matches!(message, CoreMessage::Call(call) if matches!(call.what, CallWhat::CloseWindow(_)));
-        assert!(said.iter().any(is_told), "the older window isn't told to close: {said:?}");
+        // (one that didn't read, until no more had room, lost its link for that, and hears of the newer one if it comes back)
+        let is_full = |message: &CoreMessage| matches!(message, CoreMessage::Refused(it) if it.refusal.code() == ErrorCode::QueueFull);
+        let was_full = self.people[who].reads != Reads::All && said.last().is_some_and(is_full);
+        assert!(was_full || said.iter().any(is_told), "the older window isn't told to close: {said:?}");
         // (what it had asked for can be over by now, for nobody else did what it was to do)
         self.loses_link(who, false);
         self.desk.leaves(&old);

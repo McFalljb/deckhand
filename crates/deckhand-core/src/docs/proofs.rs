@@ -658,6 +658,24 @@ fn an_undo_takes_back_ones_own_and_leaves_the_others() {
     assert_eq!(b.copy, "hello, world!");
 }
 
+/// The agent brings back a piece of a text that was taken back meanwhile. So its edit and its undo aren't as if neither had been,
+/// and whoever goes by that takes the wrong letter.
+#[test]
+fn an_undo_finds_its_own_text_behind_what_somebody_brought_back() {
+    let mut desk = desk_with("a.md", "");
+    let agent = agent(&mut desk, 1);
+    let (mut window, mut page, mut agent) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"), Page::at(&mut desk, agent, "a.md"));
+    page.types(&mut desk, one(0, 0, "b"), None);
+    window.reads(&mut desk);
+    window.types(&mut desk, one(0, 0, "aaa"), None);
+    agent.reads(&mut desk);
+    agent.types(&mut desk, one(1, 1, ""), None);
+    assert!(window.undoes(&mut desk, false) && window.copy == "b");
+    assert!(agent.undoes(&mut desk, false) && agent.copy == "ab");
+    assert!(page.undoes(&mut desk, false));
+    assert_eq!(page.copy, "a");
+}
+
 /// Groups join only if one follows the other: no edit of somebody else is between them in the pile.
 #[test]
 fn an_edit_joins_only_the_last_group_of_all() {

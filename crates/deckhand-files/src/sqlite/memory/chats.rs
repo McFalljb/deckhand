@@ -432,7 +432,7 @@ fn put_pieces(change: &Connection, id: i64, tag: Tag, owner: Tag, step: &Step) -
             Said::ByAgent => ("speech", "agent"),
             Said::Call => ("tool", ""),
         };
-        put.execute(params![id, kind, owner, tag, it.turn, author, it.at, it.text])?;
+        put.execute(params![id, kind, owner, tag, it.turn, author, it.at, &*it.text])?;
     }
     Ok(())
 }

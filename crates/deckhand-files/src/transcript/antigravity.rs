@@ -1,14 +1,14 @@
 //! Antigravity: `<its folder>/antigravity-cli/conversation_summaries.db`, a list of its chats with their titles, times and folders.
 //! What was said in them is in files of a form that nobody describes, so that isn't read.
 
-use super::Harness;
+use super::{Clean, Harness, key};
 
 /// A chat on the list.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Summary {
     pub conversation: String,
-    pub title: Option<String>,
-    /// The first of its folders.
+    pub title: Option<Clean>,
+    /// The first of its folders. `None` also if that has a secret in its name.
     pub folder: Option<String>,
     pub parent: Option<String>,
     /// When it was changed last, in nanoseconds since 1970.
@@ -34,7 +34,8 @@ fn folder(uri: &str) -> Option<String> {
     String::from_utf8(path).ok().filter(|path| path.starts_with('/'))
 }
 
-/// All that are on the list in the file with these bytes. What its program hasn't moved into the file yet (its `-wal`) is missing.
+/// All that are on the list in the file with these bytes, but for one with a secret in its id, or in that of
+/// the one that started it: nobody could ask for it. What its program hasn't moved into the file yet (its `-wal`) is missing.
 #[cfg(feature = "sqlite")]
 pub fn chats(file: Vec<u8>) -> Result<Vec<Summary>, rusqlite::Error> {
     let list = crate::sqlite::of_bytes(file)?;
@@ -43,13 +44,11 @@ pub fn chats(file: Vec<u8>) -> Result<Vec<Summary>, rusqlite::Error> {
         let text = |at| row.get::<_, Option<String>>(at).map(|text| text.filter(|text| !text.is_empty()));
         let time = text(2)?.and_then(|time| jiff::tz::TimeZone::UTC.to_timestamp(time.parse().ok()?).ok());
         let folders: Vec<String> = text(3)?.and_then(|all| serde_json::from_str(&all).ok()).unwrap_or_default();
-        Ok(Summary {
-            conversation: text(0)?.unwrap_or_default(),
-            title: text(1)?,
-            folder: folders.first().and_then(|uri| folder(uri)),
-            parent: text(4)?,
-            written: time.map_or(0, |time| i64::try_from(time.as_nanosecond()).unwrap_or(0)),
-        })
+        let folder = folders.first().and_then(|uri| folder(uri)).and_then(|folder| key(&folder));
+        let (id, parent) = (text(0)?, text(4)?);
+        let Some(conversation) = id.filter(|id| [Some(id), parent.as_ref()].into_iter().flatten().all(|id| key(id).is_some())) else { return Ok(None) };
+        let written = time.map_or(0, |time| i64::try_from(time.as_nanosecond()).unwrap_or(0));
+        Ok(Some(Summary { conversation, title: text(1)?.map(Clean::from), folder, parent, written }))
     })?;
-    Ok(chats.collect::<Result<Vec<_>, _>>()?.into_iter().filter(|chat| !chat.conversation.is_empty()).collect())
+    chats.filter_map(Result::transpose).collect()
 }

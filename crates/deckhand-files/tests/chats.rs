@@ -1,6 +1,6 @@
 //! A chat of any harness, as all others read it: which file it is in, its turns, its title, and what of it is found by its words.
 
-use deckhand_files::transcript::{Harness, Indexer, PIECE, Piece, Said, antigravity, copilot, unpacked};
+use deckhand_files::transcript::{Harness, Indexer, LinesError, PIECE, Piece, Said, antigravity, copilot, unpacked};
 use serde_json::{Value, json};
 
 const TIME: &str = "2026-12-01T10:00:00Z";
@@ -13,9 +13,10 @@ const ADDRESS: &str = "ada.lovelace@mail-canary.example";
 fn a_file_is_a_chat_by_its_way() {
     use Harness::{Antigravity, Claude, Codex, Copilot, Pi};
     let id = "6f1c2a5e-8d0b-4c1e-9a7f-1b2c3d4e5f60";
-    let is = |harness: Harness, way: &str, chat: &str, parent: Option<&str>| {
+    // (of a helper, the file with the chat that started it)
+    let is = |harness: Harness, way: &str, chat: &str, of: Option<&str>| {
         let named = harness.chat_at(&way.replace("ID", id)).unwrap_or_else(|| panic!("{way}"));
-        assert_eq!((&*named.conversation, named.parent.as_deref()), (&*chat.replace("ID", id), parent.map(|_| id)), "{way}");
+        assert_eq!((named.conversation, named.helper.map(|helper| helper.of)), (chat.replace("ID", id), of.map(|of| of.replace("ID", id))), "{way}");
     };
     is(Claude, "-work-app/ID.jsonl", "ID", None);
     is(Codex, "2026/12/01/rollout-2026-12-01T10-00-00-ID.jsonl", "ID", None);
@@ -25,11 +26,13 @@ fn a_file_is_a_chat_by_its_way() {
     is(Pi, "--work-app--/2026-12-01T10-00-00-000Z_ID.jsonl", "ID", None);
     // (Atlas's are in one folder)
     is(Pi, "2026-12-01T10-00-00-000Z_ID.jsonl", "ID", None);
-    is(Pi, "--work-app--/2026-12-01T10-00-00-000Z_ID/abc/run-0/session.jsonl", "abc/run-0", Some("ID"));
+    is(Pi, "--work-app--/2026-12-01T10-00-00-000Z_ID/abc/run-0/session.jsonl", "abc/run-0", Some("--work-app--/2026-12-01T10-00-00-000Z_ID.jsonl"));
+    is(Claude, "-work-app/ID/subagents/agent-1.jsonl", "ID/agent-1", Some("-work-app/ID.jsonl"));
     is(Antigravity, "conversation_summaries.db/ID", "ID", None);
     for (harness, way) in [
         (Claude, "-work-app/agent-1.jsonl"),
-        (Claude, "-work-app/ID/subagents/agent-1.jsonl"),
+        (Claude, "-work-app/ID/subagents/other.jsonl"),
+        (Claude, "-work-app/ID/tool-results/1.jsonl"),
         (Claude, "-work-app/notes.txt"),
         (Claude, "ID.jsonl"),
         (Codex, "2026/12/01/other.jsonl"),
@@ -44,7 +47,7 @@ fn a_file_is_a_chat_by_its_way() {
 // ---- made-up chats
 
 fn read(harness: Harness, lines: &[Value]) -> (Indexer, Vec<Piece>) {
-    let (mut indexer, mut pieces) = (Indexer::new(harness, 1), vec![]);
+    let (mut indexer, mut pieces) = (Indexer::new(harness, 1, None), vec![]);
     lines.iter().for_each(|line| indexer.line(line.to_string().as_bytes(), &mut pieces));
     (indexer, pieces)
 }
@@ -61,7 +64,7 @@ fn found(name: &str, arguments: &Value, failed: Option<bool>, output: &str) -> O
     failed.iter().for_each(|failed| result["is_error"] = json!(failed));
     let (_, mut pieces) = read(Harness::Claude, &[call, claude("user", &json!([result]))]);
     assert!(pieces.len() <= 1 && pieces.iter().all(|piece| piece.what == Said::Call));
-    pieces.pop().map(|piece| piece.text)
+    pieces.pop().map(|piece| piece.text.to_string())
 }
 fn ran(command: &str, failed: Option<bool>, output: &str) -> Option<String> {
     found("Bash", &json!({"command": command}), failed, output)
@@ -135,7 +138,11 @@ fn a_chat_is_the_same_whoever_wrote_it() {
         ];
         assert_eq!(seen, wanted, "{harness:?}");
         let about = indexer.reader().about();
-        assert_eq!((indexer.reader().title(), about.folder.as_deref(), about.turns, indexer.failed_calls()), (Some("Why does it stop?"), Some("/work/app"), 3, 1), "{harness:?}");
+        assert_eq!(
+            (indexer.reader().title().map(|title| &**title), about.folder.as_deref(), about.turns, about.work.failed_calls),
+            (Some("Why does it stop?"), Some("/work/app"), 3, Some(1)),
+            "{harness:?}"
+        );
         assert_eq!((about.started, about.ended, indexer.reader().is_a_persons()), (Some(AT), Some(AT), Some(true)), "{harness:?}");
         assert_eq!(about.conversation.as_deref(), (harness != Harness::Claude).then_some("own"), "{harness:?}");
     }
@@ -160,7 +167,7 @@ fn a_chat_goes_on_after_any_line() {
 
 #[test]
 fn a_chat_has_the_title_that_says_most() {
-    let title = |harness, lines: &[Value]| read(harness, lines).0.reader().title().map(str::to_owned);
+    let title = |harness, lines: &[Value]| read(harness, lines).0.reader().title().map(ToString::to_string);
     let (own, made, summary) = (json!({"type": "custom-title", "customTitle": "Mine"}), json!({"type": "ai-title", "aiTitle": "Made"}), json!({"type": "summary", "summary": "Sum"}));
     let asked = claude("user", &json!("  Fix\tthe login \nand more"));
     assert_eq!(title(Harness::Claude, std::slice::from_ref(&summary)).as_deref(), Some("Sum"));
@@ -184,7 +191,9 @@ fn a_chat_has_the_title_that_says_most() {
 fn a_programs_chat_is_nobodys() {
     let is = |harness, lines: &[Value]| read(harness, lines).0.reader().is_a_persons();
     let start = |source: Value| json!({"type": "session_meta", "payload": {"id": "1", "cwd": "/w", "source": source}});
-    assert_eq!(is(Harness::Codex, &[start(json!("cli"))]), Some(true));
+    let said = codex(&json!({"type": "message", "role": "user", "content": "x"}));
+    // (nothing is said in it so far)
+    assert_eq!((is(Harness::Codex, &[start(json!("cli"))]), is(Harness::Codex, &[start(json!("cli")), said])), (None, Some(true)));
     assert_eq!(is(Harness::Codex, &[start(json!({"subagent": "review"}))]), Some(false));
     assert_eq!(is(Harness::Codex, &[codex(&json!({"type": "message", "role": "user", "content": "x"}))]), None, "no chat of Codex's begins like that");
     assert_eq!(is(Harness::Claude, &[json!({"type": "user", "isSidechain": true, "message": {"role": "user", "content": "x"}})]), Some(false));
@@ -213,7 +222,7 @@ fn what_failed_was_built_or_was_changed_is_found() {
     is(found("Fetch", &json!({"url": "https://a.b"}), Some(true), "Error: 500"), "Fetch: url=https://a.b -> [error] Error: 500");
     // a change: which file, and not a word of its text, which an error can say again
     is(found("Edit", &json!({"file_path": "src/bill.rs", "old_string": "old", "new_string": "body"}), Some(false), "Edited"), "Edit: src/bill.rs");
-    is(found("Edit", &json!({"file_path": "src/bill.rs", "old_string": "fail!()"}), Some(true), "String not found.\nString: fail!()"), "Edit: src/bill.rs -> [error] String not found.");
+    is(found("Edit", &json!({"file_path": "src/bill.rs", "old_string": "fail!()"}), Some(true), "String not found.\nString: fail!()"), "Edit: src/bill.rs -> [error] not found");
     let patch = "*** Begin Patch\n*** Update File: a.rs\n-body\n*** Add File: b.rs\n+body\n*** End Patch";
     is(found("apply_patch", &json!(patch), Some(false), "Done"), "apply_patch: a.rs, b.rs");
     is(ran(&format!("apply_patch <<'EOF'\n{patch}\nEOF"), Some(false), "Done"), "Bash: a.rs, b.rs");
@@ -234,7 +243,7 @@ fn what_was_only_shown_or_did_well_is_not_found() {
     // nobody knows what it was
     let alone = |name: &str| {
         let line = json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "9", "toolName": name, "isError": true, "content": "Error: canary"}});
-        read(Harness::Pi, &[line]).1.pop().map(|piece| piece.text)
+        read(Harness::Pi, &[line]).1.pop().map(|piece| piece.text.to_string())
     };
     assert_eq!((alone("bash"), alone("read"), alone("")), (None, None, None));
     assert_eq!(alone("fetch").as_deref(), Some("fetch -> [error] Error: canary"));
@@ -347,7 +356,7 @@ fn antigravitys_list_is_read_as_its_program_writes_it() {
 
 #[test]
 fn an_old_copilot_says_its_folder_beside_the_chat() {
-    let folder = |line: &str| copilot::folder_of_workspace(&format!("id: 1\n{line}\nbranch: main\n")).map(str::to_owned);
+    let folder = |line: &str| copilot::folder_of_workspace(&format!("id: 1\n{line}\nbranch: main\n"));
     for line in ["cwd: /work/app", "cwd: \"/work/app\"", "cwd:   '/work/app'  "] {
         assert_eq!(folder(line).as_deref(), Some("/work/app"), "{line}");
     }
@@ -364,8 +373,160 @@ fn a_packed_text_is_read_from_any_place() {
         let wanted = &text[from.min(text.len())..(from + most).min(text.len())];
         assert_eq!(unpacked(&packed, from as u64, most).unwrap(), wanted, "{from} {most}");
     }
-    // cut off: what was good
-    let cut = unpacked(&packed[..packed.len() / 2], 0, text.len()).unwrap();
-    assert!(!cut.is_empty() && text.starts_with(&cut));
-    assert!(unpacked(b"no zstd at all", 0, 10).is_err() && unpacked(b"", 0, 10).unwrap().is_empty());
+    // cut off: what is there can be read, and its end says so
+    let cut = &packed[..packed.len() / 2];
+    assert_eq!(unpacked(cut, 0, 1000).unwrap(), text[..1000]);
+    assert!(matches!(unpacked(cut, 0, text.len()), Err(LinesError::CutOff)));
+    assert!(matches!(unpacked(b"no zstd at all", 0, 10), Err(LinesError::Damaged)) && unpacked(b"", 0, 10).unwrap().is_empty());
+}
+
+// ---- the reviews' tests
+
+#[test]
+fn a_checkpoint_holds_no_secret_from_metadata_or_call_ids() {
+    let mut start = json!({"type": "session", "id": "one", "cwd": "/work"});
+    start["cwd"] = json!(format!("/work/{SECRET}"));
+    let message = json!({"type": "message", "message": {
+        "role": "assistant", "model": SECRET,
+        "content": [{"type": "toolCall", "id": SECRET, "name": "bash", "arguments": {"command": "cargo test"}}]
+    }});
+    let (indexer, _) = read(Harness::Pi, &[start, message]);
+    assert!(!indexer.state().contains(SECRET));
+}
+
+#[test]
+fn an_error_keeps_the_context_that_identifies_a_password() {
+    let marker = "orchidCanary735";
+    let output = json!({"password": marker}).to_string();
+    let answer = ran("./job", Some(true), &output).unwrap();
+    assert!(answer.contains("[error]"));
+    assert!(!answer.contains(marker));
+}
+
+#[test]
+fn antigravity_titles_are_cleaned_too() {
+    let mut bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/agy-sqlite/summaries.db")).unwrap();
+    let old = b"Fix the login bug";
+    let replacement = b"ada@canary.test  ";
+    let at = bytes.windows(old.len()).position(|w| w == old).unwrap();
+    bytes[at..at + old.len()].copy_from_slice(replacement);
+    let chats = antigravity::chats(bytes).unwrap();
+    assert!(chats.iter().all(|c| !c.title.as_deref().unwrap_or("").contains("ada@")));
+}
+
+#[test]
+fn the_useful_result_survives_but_not_arbitrary_stdout() {
+    let sql = ran("psql billing -f migrations.sql", Some(false), "starting\nALTER TABLE quotes RENAME COLUMN prc TO prc_v2\nfinished").unwrap();
+    assert!(sql.contains("prc_v2"), "{sql}");
+}
+
+#[test]
+fn of_a_build_the_summary_is_kept_and_not_its_last_line() {
+    let build = ran("cargo test", Some(false), "compiling\n42 tests passed\nlocal_footer_marker").unwrap();
+    assert!(build.contains("42 tests passed") && !build.contains("local_footer_marker"), "{build}");
+}
+
+#[test]
+fn what_ran_out_of_memory_says_so() {
+    let failure = ran("./runner", Some(true), "starting\nOOM killed").unwrap();
+    assert!(failure.contains("OOM killed"), "{failure}");
+}
+
+#[test]
+fn a_wrapper_does_not_cancel_a_suppression() {
+    let argv = json!({"command": ["bash", "-lc", "cat README.md"]});
+    assert_eq!(found("shell", &argv, Some(true), "Error: readmarker"), None);
+}
+
+#[test]
+fn a_patch_does_not_cancel_a_suppression() {
+    let mixed = "printenv\napply_patch <<'EOF'\n*** Begin Patch\n*** Update File: a.rs\n*** End Patch\nEOF";
+    assert_eq!(ran(mixed, Some(true), "Error: refusedmarker"), None);
+}
+
+#[test]
+fn a_failed_edit_says_nothing_of_its_text() {
+    let edit = found("Edit", &json!({"file_path": "a.rs", "old_string": "editbodymarker"}), Some(true), "String not found: editbodymarker").unwrap();
+    assert!(!edit.contains("editbodymarker"), "{edit}");
+}
+
+#[test]
+fn the_outer_model_of_claude_counts() {
+    let mut line = claude("assistant", &json!("finished"));
+    line["model"] = json!("claude-sonnet-4-5");
+    let (indexer, _) = read(Harness::Claude, &[line]);
+    assert_eq!(indexer.reader().about().model.as_deref(), Some("claude-sonnet-4-5"));
+}
+
+#[test]
+fn a_time_in_seconds_or_milliseconds_is_the_same() {
+    for number in [AT, AT * 1000] {
+        let line = json!({"type": "message", "message": {"role": "user", "timestamp": number, "content": "dated"}});
+        let (indexer, pieces) = read(Harness::Pi, &[line]);
+        assert_eq!(indexer.reader().about().ended, Some(AT));
+        assert_eq!(pieces[0].at, AT);
+    }
+}
+
+#[test]
+fn the_latest_date_of_a_line_counts() {
+    let line = json!({"type": "message", "timestamp": TIME, "message": {"role": "assistant", "timestamp": (AT + 60) * 1000, "content": "later"}});
+    let (indexer, _) = read(Harness::Pi, &[line]);
+    assert_eq!(indexer.reader().about().ended, Some(AT + 60));
+}
+
+#[test]
+fn names_that_v1_passed_over_are_not_pi_chats() {
+    for name in [".hidden", "private_key", "project-credentials"] {
+        assert_eq!(Harness::Pi.chat_at(&format!("--w--/{name}.jsonl")), None, "{name}");
+    }
+    assert!(Harness::Pi.chat_at("--w--/ordinary.jsonl").is_some());
+}
+
+#[test]
+fn a_file_that_does_not_begin_as_one_of_codex_is_none() {
+    let start = json!({"type": "session_meta", "payload": {"id": "1", "cwd": "/w", "source": "cli"}}).to_string();
+    let (mut indexer, mut pieces) = (Indexer::new(Harness::Codex, 1, None), vec![]);
+    for line in ["not json", &start] {
+        indexer.line(line.as_bytes(), &mut pieces);
+    }
+    assert_eq!(indexer.reader().is_a_persons(), Some(false));
+}
+
+#[test]
+fn a_packed_chat_that_is_cut_off_says_so() {
+    let whole = zstd::encode_all(&b"one\ntwo\nthree\n"[..], 3).unwrap();
+    assert!(unpacked(&whole[..whole.len() - 8], 0, 100).is_err());
+}
+
+/// The first that its chat says, else what the folder is named for.
+#[test]
+fn a_helper_has_the_role_that_says_most() {
+    let role = |folder: &str, lines: &[Value]| {
+        let helper = Harness::Pi.chat_at(&format!("--w--/1_p1/{folder}/run-0/session.jsonl")).unwrap().helper;
+        let mut indexer = Indexer::new(Harness::Pi, 1, helper.as_ref());
+        lines.iter().for_each(|line| indexer.line(line.to_string().as_bytes(), &mut vec![]));
+        indexer.reader().about().role.as_deref().map(str::to_owned)
+    };
+    let header = json!({"type": "session", "id": "r1", "cwd": "/w", "agentRole": "deckhand.reviewer"});
+    let custom = json!({"type": "custom", "customType": "subagent", "data": {"agent": "scout"}});
+    let told = json!({"type": "message", "message": {"role": "system", "content": "<active_agent name=\"planner\"/>"}});
+    for (folder, lines, wanted) in [
+        ("x", vec![header.clone(), custom.clone(), told.clone()], Some("deckhand.reviewer")),
+        ("deckhand.worker", vec![custom.clone(), told.clone(), header], Some("scout")),
+        ("deckhand.worker", vec![told], Some("planner")),
+        ("deckhand.worker", vec![], Some("deckhand.worker")),
+        ("check-deckhand.reviewer", vec![], Some("deckhand.reviewer")),
+        ("worker", vec![], Some("deckhand.worker")),
+        ("notes", vec![], None),
+    ] {
+        assert_eq!(role(folder, &lines).as_deref(), wanted, "{folder} {lines:?}");
+    }
+    // a chat of the user's own can speak of a role
+    assert_eq!(read(Harness::Pi, &[custom]).0.reader().about().role, None);
+}
+
+#[test]
+fn claudes_helpers_are_helpers() {
+    assert!(Harness::Claude.chat_at("one/c1/subagents/agent-1.jsonl").is_some_and(|named| named.helper.is_some()));
 }

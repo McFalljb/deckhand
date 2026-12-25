@@ -312,14 +312,16 @@ fn look_into(outside: &mut dyn Outside, at: &ChatsIn) -> Result<(), Failed> {
 /// The chats in it, and whether these are all.
 fn in_folders(files: &mut dyn Files, root: &Root, folder: &Place) -> (Vec<Listed>, bool) {
     let harness = root.sign_in.harness;
-    let enters = |way: &Way| way.text().and_then(|way| way.rsplit('/').next()).is_some_and(|name| harness.enters(name));
+    let enters = |way: &Way| way.text().is_some_and(|way| harness.enters(way));
     let Ok(list) = files.list(folder, &Reach { entries: ENTRIES_MAX, depth: harness.depth(), enters: &enters }) else { return (vec![], false) };
     let is_cut = |inside: Inside| matches!(inside, Inside::More | Inside::Unreadable);
     let is_whole = !is_cut(list.inside) && !list.entries.iter().any(|entry| entry.inside.is_some_and(is_cut));
     let chat = |entry: &Entry| {
         let named = harness.chat_at(entry.way.text()?).filter(|_| entry.is.kind == Kind::File)?;
         let stamp = Stamp { disk: entry.is.id.dev, file: entry.is.id.ino, size: entry.is.size, written: entry.is.written };
-        Some(Listed { path: entry.way.from(folder)?.into(), stamp, conversation: named.conversation, parent: named.parent })
+        // (as the name of its file has it, which is not always what that file says)
+        let parent = named.helper.and_then(|helper| harness.chat_at(&helper.of)).map(|starter| starter.conversation);
+        Some(Listed { path: entry.way.from(folder)?.into(), stamp, conversation: named.conversation, parent })
     };
     (list.entries.iter().filter_map(chat).collect(), is_whole)
 }

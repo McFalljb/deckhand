@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use deckhand_files::{
     sqlite::memory::{Behind, Chat, Listed, Other, Owner, Root, SoFar, Step},
-    transcript::{Before, Harness, Indexer, antigravity, copilot, unpacked},
+    transcript::{Before, Harness, Helper, Indexer, antigravity, copilot, unpacked},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
@@ -96,7 +96,7 @@ fn look(files: &mut dyn Files, behind: &Behind, homes: &Homes) -> Result<Found, 
     if folder.is_none() && behind.root.sign_in.harness == Harness::Copilot {
         let beside = behind.is.path.replace("/events.jsonl", "/workspace.yaml");
         let said = text(files, &behind.root, &beside, 0, BEGINNING).ok().and_then(|(said, _)| String::from_utf8(said).ok());
-        folder = said.as_deref().and_then(copilot::folder_of_workspace).map(str::to_owned);
+        folder = said.as_deref().and_then(copilot::folder_of_workspace);
     }
     let owner = folder.and_then(|folder| whose(files, &folder, homes));
     Ok(Found::Step(Box::new(part.into_step(behind, same.into_iter().skip(1).collect(), owner))))
@@ -183,7 +183,7 @@ impl Part {
     fn read(files: &mut dyn Files, behind: &Behind, from: Option<(Before, Indexer)>) -> Result<Option<Self>, Refusal> {
         let begins = from.is_none();
         let written = behind.is.stamp.written / SECOND;
-        let (before, mut indexer) = from.unwrap_or_else(|| (Before::nothing(), Indexer::new(behind.root.sign_in.harness, written)));
+        let (before, mut indexer) = from.unwrap_or_else(|| (Before::nothing(), Indexer::new(behind.root.sign_in.harness, written, helper(behind).as_ref())));
         let rest = (before.at() - before.from()) as usize;
         let mut most = STEP;
         let (text, is, is_all) = loop {
@@ -214,14 +214,14 @@ impl Part {
         let chat = Chat {
             conversation: behind.is.conversation.clone(),
             owner,
-            title: reader.title().map(str::to_owned),
-            model: about.model.clone().unwrap_or_default(),
-            role: about.role.clone().unwrap_or_default(),
+            title: reader.title().map(ToString::to_string),
+            model: about.model.as_deref().unwrap_or_default().to_owned(),
+            role: about.role.as_deref().unwrap_or_default().to_owned(),
             parent: behind.is.parent.clone(),
             started: about.started.unwrap_or(written),
             ended: about.ended.filter(|_| is_all).unwrap_or(written),
             turns: counts(about.turns),
-            failed_calls: counts(indexer.failed_calls()),
+            failed_calls: counts(about.work.failed_calls.unwrap_or(0) as u32),
         };
         let so_far = is_kept.then(|| SoFar { size: is.size, written: is.written, at: before.at(), before: before.bytes(), reader: indexer.state() });
         let pieces = if is_kept { pieces } else { vec![] };
@@ -233,7 +233,7 @@ impl Part {
 fn ends_as_a_persons(files: &mut dyn Files, behind: &Behind) -> Result<bool, Refusal> {
     let from = behind.is.stamp.size.saturating_sub(STEP as u64);
     let (end, _) = text(files, &behind.root, &behind.is.path, from, STEP)?;
-    let mut indexer = Indexer::new(behind.root.sign_in.harness, 0);
+    let mut indexer = Indexer::new(behind.root.sign_in.harness, 0, helper(behind).as_ref());
     end.split(|byte| *byte == b'\n').for_each(|line| indexer.line(line, &mut vec![]));
     Ok(indexer.reader().about().turns > 0 && indexer.reader().is_a_persons() == Some(true))
 }
@@ -250,7 +250,7 @@ fn of_a_list(files: &mut dyn Files, behind: &Behind, homes: &Homes) -> Result<Fo
     let its = Chat {
         conversation: chat.conversation.clone(),
         owner: chat.folder.as_deref().and_then(|folder| whose(files, folder, homes)),
-        title: chat.title.clone(),
+        title: chat.title.as_ref().map(ToString::to_string),
         model: String::new(),
         role: String::new(),
         parent: chat.parent.clone(),
@@ -268,6 +268,12 @@ pub fn summaries(files: &mut dyn Files, root: &Root, list: &str) -> Result<(Vec<
     let (bytes, is) = files.read_chat(&place(list)?, &place(&root.folder)?, 0, WHOLE_MAX)?;
     let list = antigravity::chats(bytes).map_err(|_| Refusal::new(ErrorCode::NotReadable, "Antigravity's list of chats can't be read."))?;
     Ok((list, is))
+}
+
+/// What its place says of a helper's chat.
+fn helper(behind: &Behind) -> Option<Helper> {
+    let way = behind.is.path.strip_prefix(&*behind.root.folder)?.strip_prefix('/')?;
+    behind.root.sign_in.harness.chat_at(way)?.helper
 }
 
 /// Whose a chat is that was begun in this folder. `None`: nobody can say.

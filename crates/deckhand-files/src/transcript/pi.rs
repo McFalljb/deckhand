@@ -1,6 +1,6 @@
 //! Pi: `<its folder>/sessions/<folder>/<time>_<chat>.jsonl`.
 
-use super::{Call, Object, Outcome, Usage, as_count, cost, count, filled, joined, object, objects, output, text, texts};
+use super::{Call, Object, Outcome, Usage, as_count, cost, count, filled, joined, milliseconds, object, objects, output, text, texts};
 use serde_json::Value;
 
 /// What a line is.
@@ -37,6 +37,9 @@ pub enum Line<'a> {
     Outcome {
         tool: &'a str,
         outcome: Outcome<'a>,
+        /// Milliseconds since 1970.
+        time: Option<u64>,
+        /// How long it took.
         milliseconds: Option<u64>,
     },
     Other,
@@ -118,11 +121,12 @@ fn message(message: &Object) -> Option<Line<'_>> {
         "assistant" => false,
         "system" | "developer" => return Some(Line::Instructions { role: texts(content, &[]).find_map(active_agent) }),
         "toolResult" => {
-            let milliseconds = |of: &Object| of.get("durationMs").filter(|value| value.as_f64().is_some_and(|n| n >= 0.0)).and_then(as_count);
+            let took = |of: &Object| of.get("durationMs").filter(|value| value.as_f64().is_some_and(|n| n >= 0.0)).and_then(as_count);
             return Some(Line::Outcome {
                 tool: named("toolName").unwrap_or_default(),
                 outcome: Outcome { id: named("toolCallId").unwrap_or_default(), is_error: message.get("isError").and_then(Value::as_bool), text: output(content) },
-                milliseconds: milliseconds(message).or_else(|| milliseconds(object(message, "details")?)),
+                time: milliseconds(message, "timestamp"),
+                milliseconds: took(message).or_else(|| took(object(message, "details")?)),
             });
         }
         _ => return None,
@@ -137,7 +141,7 @@ fn message(message: &Object) -> Option<Line<'_>> {
         model: named("model"),
         stop_reason: named("stopReason"),
         error: named("errorMessage"),
-        time: message.get("timestamp").and_then(as_count),
+        time: milliseconds(message, "timestamp"),
         usage,
         content,
     }))
@@ -179,6 +183,14 @@ fn usage(of: &Object) -> Usage {
         cache_write: read("cacheWrite", "cache_creation_input_tokens"),
         cost: if total > 0.0 { total } else { cost(of, "costUSD") },
     }
+}
+
+/// The role of a helper agent, from the header of its chat or from what an extension wrote down: by its name, or by its instructions.
+pub fn role_of(it: &Object) -> Option<String> {
+    const NAMES: [&str; 7] = ["agentRole", "agent_role", "subagentRole", "subagent_role", "subagent", "agent", "role"];
+    const INSTRUCTIONS: [&str; 4] = ["systemPrompt", "system_prompt", "customPrompt", "prompt"];
+    let named = NAMES.iter().find_map(|key| role(text(it, key)?));
+    named.or_else(|| INSTRUCTIONS.iter().find_map(|key| active_agent(text(it, key)?)))
 }
 
 /// The role of a helper agent, such as `deckhand.worker`, from the `<active_agent name="…"/>` in its instructions.

@@ -39,7 +39,7 @@ fn chat(conversation: &str, owner: Option<Owner>, ended: i64) -> Chat {
     }
 }
 fn piece(what: Said, turn: u32, at: i64, text: &str) -> Piece {
-    Piece { what, turn, at, text: text.into() }
+    Piece { what, turn, at, text: text.into(), is_open: false }
 }
 fn project(name: &str) -> Owner {
     Owner::Project(format!("/{name}"))

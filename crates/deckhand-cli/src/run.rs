@@ -123,9 +123,14 @@ fn no_command(words: &[String], form: Form) -> u8 {
     }
 }
 
+/// How the command is typed, with these words behind its own.
+fn typed(command: CommandName, rest: &str) -> String {
+    format!("`{}`", names::line(Named::Command(command), rest))
+}
+
 /// Nothing was sent. `about`: what the help has more on.
 fn refused(refusal: &Refusal, about: &str, form: Form) -> u8 {
-    let says = |command| Some(format!("`{}`", names::line(Named::Command(command), if command == CommandName::Help { about } else { "" })));
+    let says = |command| Some(typed(command, if command == CommandName::Help { about } else { "" }));
     fail(&Failed::refused(refusal, &says), form);
     USAGE
 }
@@ -202,9 +207,11 @@ fn ask(command: Command, reads: bool, patience: Duration) -> Result<Typed, Faile
     let mut core = connect(begun + HELLO.min(patience)).map_err(|why| Failed::unanswered(&not_run(why), reads, &failed::says(Reader::Line, &|_| true)))?;
     let commands = core.welcome().clone();
     let may = |command| commands.has(command);
-    let says = failed::says(Reader::Line, &may);
+    let others = failed::says(Reader::Line, &may);
+    let about = command.name().words();
+    let says = |command| if command == CommandName::Help { Some(typed(command, &about)) } else { others(command) };
     let until = begun + patience;
-    let typed = if let Command::BrowserType(it) = &command { it.text.to_string() } else { String::new() };
+    let secret = if let Command::BrowserType(it) = &command { it.text.to_string() } else { String::new() };
     let mut answer = core.call_any(command, until);
     if let Ok(Answer::Asks(question)) = answer {
         edge::complain(&failed::asked(&question));
@@ -212,10 +219,9 @@ fn ask(command: Command, reads: bool, patience: Duration) -> Result<Typed, Faile
     }
     match answer {
         Ok(Answer::Done(done)) => Done::whole(done).ok_or_else(|| Failed::unanswered(&Unanswered { fate: Fate::Done, why: Why::Lost }, reads, &says)),
-        Ok(Answer::Refused(refusal)) => Err(Failed::refused(&refusal, &says).without(&typed)),
+        Ok(Answer::Refused(refusal)) => Err(Failed::refused(&refusal, &says).without(&secret)),
         Ok(Answer::Asks(question)) => {
-            let line = |command, id: String| format!("`{}`", names::line(Named::Command(command), &id));
-            Err(Failed::still_asked(&question, &line(CommandName::RequestOutcome, question.request.to_string()), &line(CommandName::ConfirmCancel, question.ask.to_string())))
+            Err(Failed::still_asked(&question, &typed(CommandName::RequestOutcome, &question.request.to_string()), &typed(CommandName::ConfirmCancel, &question.ask.to_string())))
         }
         Err(end) => Err(Failed::unanswered(&end, reads, &says)),
     }

@@ -67,10 +67,10 @@ impl Text {
             self.block(name, value, if inner { indent + 2 } else { indent }, row);
         }
     }
-    /// The first field of a record says what it is about. If that is an id, or which kind it is, it needs no name.
+    /// The first field of a record says what it is about. If that is its id, or which kind it is, it needs no name.
     fn first(&mut self, name: &str, value: &Data, row: bool) -> Option<String> {
         match value {
-            Data::Text(text) if shown(name, text) == Shown::Bare && (KINDS.contains(&name) || is_id(text)) => Some(text.clone()),
+            Data::Text(text) if shown(name, text) == Shown::Bare && (KINDS.contains(&name) || is_id_of(name, text)) => Some(text.clone()),
             _ => self.short(name, value, true, row),
         }
     }
@@ -186,9 +186,13 @@ pub fn in_order(reply: Data) -> Data {
     Data::Record(short.into_iter().chain(long).collect())
 }
 
-/// `tab_7`, `note_k3x9#9f3c01aa`: it says itself of what it is one.
-fn is_id(word: &str) -> bool {
-    word.split_once('_').is_some_and(|(kind, rest)| kind.bytes().all(|b| b.is_ascii_lowercase()) && rest.contains(|c: char| c.is_ascii_digit()))
+/// `tab` with `tab_7`, `agent` with `agt_5`: the id says itself of what it is one. In `active`, `tab_7` doesn't.
+fn is_id_of(name: &str, word: &str) -> bool {
+    let is_short_for = |kind: &str| {
+        let mut letters = name.chars();
+        name.starts_with(&kind[..kind.len().min(1)]) && kind.chars().all(|of| letters.any(|c| c == of))
+    };
+    word.split_once('_').is_some_and(|(kind, rest)| !kind.is_empty() && rest.contains(|c: char| c.is_ascii_digit()) && is_short_for(kind))
 }
 
 /// The name of a field. Where a reply has names of somebody else's instead, they are marked like all their words.

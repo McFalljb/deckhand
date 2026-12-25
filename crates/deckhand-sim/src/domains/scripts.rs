@@ -39,7 +39,7 @@ const SCRIPTS: &[&str] = &[
     "of q#; act a#; set k# 1",
     "do (of q#; act a#); set k# 1",
     "act a#; do (of q#; act b#); set k# 1",
-    "save /w/s#.md text; set k# 1",
+    "save /w/#/notes.md text; set k# 1",
     "wait w#; look w#z; act a#; set k# 1",
     "act a#; refuse no",
     "act a#; look l#; refuse no",
@@ -81,8 +81,14 @@ impl Lane for Scripts {
         ("loses", 3, Self::loses),
         ("word", 3, Self::word),
     ];
-    const SOMETIMES: &[&str] =
-        &["it was done", "it was refused", "a question took the place of an older one", "somebody had too many questions open", "a client had too many requests open", "somebody heard of what another did"];
+    const SOMETIMES: &[&str] = &[
+        "it was done",
+        "it was refused",
+        "a question took the place of an older one",
+        "somebody had too many questions open",
+        "a client had too many requests open",
+        "somebody heard of what another did",
+    ];
 
     /// Nothing is done to what is gone. Whoever listens hears of each thing once, in its order, and not of what they did.
     fn always(&mut self, run: &mut Run) {

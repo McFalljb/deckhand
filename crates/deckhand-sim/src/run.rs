@@ -156,8 +156,7 @@ impl Run {
         }
         let (book, ids, rows, out, moves, told, away, owed, expected, troubles) = Default::default();
         let (calls, old_calls, just_left, heard, dies, windows, reached) = Default::default();
-        let mut run =
-            Self { desk, people, book, ids, rows, store, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, is_loud, reached };
+        let mut run = Self { desk, people, book, ids, rows, store, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, is_loud, reached };
         run.sees();
         run
     }

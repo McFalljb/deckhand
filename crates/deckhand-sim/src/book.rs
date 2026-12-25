@@ -36,7 +36,9 @@ pub type Store = BTreeMap<(String, String), String>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Was {
     /// Its client sent it. `anew`: it wasn't running, and nothing of it had ever been done, so it may begin with this.
-    Sent { anew: bool },
+    Sent {
+        anew: bool,
+    },
     /// So much of what it does left the core: the nth thing.
     Left(usize),
     /// That is over, and all of it was done, or not. Of a row: the store has it, or hasn't any more.
@@ -45,7 +47,9 @@ pub enum Was {
     Asks,
     Agreed(String),
     /// A cancel or a no was accepted, or whoever asked may do nothing any more.
-    Unwanted { by_rights: bool },
+    Unwanted {
+        by_rights: bool,
+    },
     /// The first time that somebody said how it ended.
     End(End),
     /// They were told that nobody knows, or that it never ran.
@@ -64,7 +68,10 @@ pub enum Was {
     Written,
     NotOwed,
     /// `older`: the next one has an older store. `lacks`: what that one says of this request is older, too.
-    CoreEnded { older: bool, lacks: bool },
+    CoreEnded {
+        older: bool,
+        lacks: bool,
+    },
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum End {
@@ -439,12 +446,15 @@ impl Asked {
         let said = now.iter().position(|it| matches!(it, Was::End(_)));
         let over = self.over_at(now);
         let reasons = now.iter().enumerate().skip(said.unwrap_or_default());
-        reasons.filter(|(at, it)| match it {
-            Was::Has | Was::LetGo => self.has_a_record(),
-            Was::CoreEnded { lacks, .. } if over.is_some_and(|over| over < *at) => *lacks || now[..*at].contains(&Was::Written) && owes(&now[..*at], &Was::NotWritten),
-            Was::CoreEnded { .. } => self.was_under_way(&now[..*at]),
-            _ => false,
-        }).map(|(_, it)| it).next()
+        reasons
+            .filter(|(at, it)| match it {
+                Was::Has | Was::LetGo => self.has_a_record(),
+                Was::CoreEnded { lacks, .. } if over.is_some_and(|over| over < *at) => *lacks || now[..*at].contains(&Was::Written) && owes(&now[..*at], &Was::NotWritten),
+                Was::CoreEnded { .. } => self.was_under_way(&now[..*at]),
+                _ => false,
+            })
+            .map(|(_, it)| it)
+            .next()
     }
     pub fn owes(&self, which: &Was) -> bool {
         owes(&self.record, which)
@@ -474,7 +484,18 @@ impl Asked {
         })
     }
     fn breach(&self, rule: &'static str, about: &'static str) -> Breach {
-        Breach { rule, about, why: format!("{self}: {rule} ({about}). It does {:?}, reasons {:?} {:?} {:?}, and this happened: {:?}", self.does.iter().map(|it| &it.what).collect::<Vec<_>>(), self.always, self.at_first, self.reasons, self.record) }
+        Breach {
+            rule,
+            about,
+            why: format!(
+                "{self}: {rule} ({about}). It does {:?}, reasons {:?} {:?} {:?}, and this happened: {:?}",
+                self.does.iter().map(|it| &it.what).collect::<Vec<_>>(),
+                self.always,
+                self.at_first,
+                self.reasons,
+                self.record
+            ),
+        }
     }
     /// How it stands, without its name: for the count of different situations.
     pub fn shape(&self) -> impl Iterator<Item = u8> {
@@ -497,7 +518,18 @@ fn owes(until: &[Was], which: &Was) -> bool {
     until.iter().rposition(|it| it == which).is_some_and(|last| !until[last..].iter().any(|it| matches!(it, Was::Written | Was::NotOwed)))
 }
 fn has_made(now: &[Was], nth: usize) -> bool {
-    now.iter().rev().find_map(|it| if let Was::Came(of, done) = it && *of == nth { Some(*done) } else { None }).unwrap_or(false)
+    now.iter()
+        .rev()
+        .find_map(|it| {
+            if let Was::Came(of, done) = it
+                && *of == nth
+            {
+                Some(*done)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
 }
 fn is_unknown(end: &End) -> bool {
     end.code() == Some(ErrorCode::Interrupted)

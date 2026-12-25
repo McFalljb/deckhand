@@ -800,7 +800,22 @@ impl Desk {
         let link = self.connects(&peer);
         let run = 0x1000 + link.0;
         let welcome = self.is_let_in(link, &kind, ClientRun { id: ClientId(run), received: Count::default() })?;
-        Ok(Someone { link, run, epoch: welcome.store_epoch, welcome, peer, kind, seq: 0, serial: Count::default(), views: Replica::default(), watches: vec![], has_views: false, at: None, needs: None, held: vec![] })
+        Ok(Someone {
+            link,
+            run,
+            epoch: welcome.store_epoch,
+            welcome,
+            peer,
+            kind,
+            seq: 0,
+            serial: Count::default(),
+            views: Replica::default(),
+            watches: vec![],
+            has_views: false,
+            at: None,
+            needs: None,
+            held: vec![],
+        })
     }
     /// The same client on a new link, with the answers that it has.
     pub fn comes_back(&mut self, client: &mut Someone) {

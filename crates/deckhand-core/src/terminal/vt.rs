@@ -35,7 +35,7 @@ pub const SCROLLBACK_MAX: usize = 20 << 20;
 /// The longest beginning of a sequence that a picture can be taken in: the library reads an OSC of 8 MiB, and there is room
 /// for what comes before it. In a longer one (only an image sent whole can be that) there is no picture until it ends.
 pub const CONTINUATION_MAX: usize = 9 << 20;
-/// The library keeps the memory that the longest sequence took. After so many bytes it is given back.
+/// The library keeps the memory that a long sequence took. After so many bytes it is given back.
 const TRIM_EVERY: usize = 1 << 20;
 /// Answers to one `feed`. More are left out, each of them whole: only a program that never reads them asks so much at once.
 const ANSWERS_MAX: usize = PIECE_MAX;
@@ -104,7 +104,9 @@ impl Vt {
         let ((), heard) = self.listen(read, now, |terminal| terminal.write(bytes));
         self.untrimmed += bytes.len();
         if self.untrimmed >= TRIM_EVERY && self.terminal.at_ground() {
-            // (nothing is unfinished here, so nothing is forgotten)
+            // (nothing is unfinished here, so nothing is forgotten. The empty OSC does nothing but take the last one's place,
+            // whose text the library keeps until then: 8 MiB after a large copy to the clipboard)
+            self.terminal.write(b"\x1b]\x07");
             self.terminal.set_continuation_max(0);
             self.terminal.set_continuation_max(CONTINUATION_MAX);
             self.untrimmed = 0;

@@ -115,9 +115,11 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
     let made = |texts: &[&str]| texts.concat().into_bytes();
     let mut unicode = String::new();
     let mut links = String::new();
+    let mut wraps = String::new();
     for n in 0..30 {
         write!(unicode, "日本語 中文 한국어 👨‍👩‍👧 🇯🇵 👍🏽 ❤️ e\u{301} \x1b[3{}m{n}\x1b[0m\r\n", n % 8).unwrap();
         write!(links, "see \x1b]8;id=l{n};https://example.com/{n}\x1b\\link\x1b]8;;\x1b\\ \x1b]8;;file:///tmp/f{n}\x07\x1b[4mfile\x1b[24m\x1b]8;;\x07\r\n").unwrap();
+        write!(wraps, "\x1b[3{}mline {n} \x1b[0m{}\r\n", n % 8, "text that wraps ".repeat(1 + n % 12)).unwrap();
     }
     let state = [
         "shell\r\n\x1b]7;file://host/tmp/proj\x1b\\\x1b]4;1;rgb:12/34/56\x1b\\\x1b]10;rgb:ee/dd/cc\x1b\\\x1b]12;rgb:ff/00/ff\x1b\\",
@@ -134,6 +136,7 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
         ("zsh", include_bytes!("../../../../../tests/vt-corpus/programs/zsh.bin").to_vec()),
         ("unicode", made(&[&unicode, "\x1b[5;40H漢字\x1b[8;79H😀😀"])),
         ("links", made(&[&links, "\x1b]8;;https://open.example/\x1b\\open"])),
+        ("wraps", made(&[&wraps, "$ "])),
         ("state", made(&state)),
         ("questions", ASKED.map(|(asked, _)| asked).concat().into_bytes()),
         (
@@ -149,12 +152,16 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 /// Feeds a text in pieces, and says what the program was answered. `through`: before this piece it goes through a picture.
+/// Memory is given back after each piece that ends at ground, and never of a text in one.
 fn feed(vt: &mut Vt, text: &[u8], pieces: &[usize], through: Option<usize>) -> Vec<u8> {
     let (mut rest, mut answers) = (text, Vec::new());
     for at in 0.. {
         if through == Some(at) {
             let look = Look::of("deckhand", false);
             *vt = Vt::of(copy(vt.terminal()), vt.marks().clone(), &look);
+        }
+        if !pieces.is_empty() {
+            vt.untrimmed = TRIM_EVERY;
         }
         let (piece, after) = rest.split_at(pieces.get(at).map_or(rest.len(), |piece| *piece.min(&rest.len())));
         answers.extend(vt.feed(piece, Read::First, now()).answers);
@@ -188,7 +195,7 @@ fn a_text_byte_by_byte_and_cut_once_is_the_same() {
     }
 }
 #[test]
-#[ignore = "a minute in a release build"]
+#[ignore = "two minutes in a release build"]
 fn a_text_cut_at_every_byte_is_the_same() {
     std::thread::scope(|threads| {
         for (name, text) in corpus() {
@@ -208,6 +215,28 @@ fn a_text_in_any_pieces_is_the_same() {
     proptest!(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(300) }, |((which, pieces, through) in any)| {
         let (name, uncut, text) = &corpus[which];
         assert_cut(name, text, uncut, &pieces, through.filter(|through| *through <= pieces.len()));
+    });
+}
+/// A new size counts from the byte that it comes after, also in the middle of a sequence and for one that was restored.
+#[test]
+fn a_text_with_new_sizes_is_the_same() {
+    let corpus = corpus();
+    let size = (2..160u16, 1..60u16).prop_map(|(columns, rows)| Size { columns, rows, width: columns * 9, height: rows * 18 });
+    let any = (0..corpus.len(), any::<prop::sample::Index>(), size, prop::collection::vec(1..4096usize, 1..20), prop::option::of(0..10usize));
+    proptest!(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(200) }, |((which, at, size, pieces, through) in any)| {
+        let (name, text) = &corpus[which];
+        let (before, after) = text.split_at(at.index(text.len()));
+        let play = |pieces: &[usize], through| {
+            let mut vt = new();
+            let mut answers = feed(&mut vt, before, pieces, through);
+            answers.extend(vt.resize(size, Read::First).unwrap());
+            answers.extend(feed(&mut vt, after, pieces, None));
+            answers.extend(vt.resize(SIZE, Read::First).unwrap());
+            (vt, answers)
+        };
+        let ((whole, answers), (cut, others)) = (play(&[], None), play(&pieces, through));
+        assert_eq!(answers, others, "{name}");
+        assert_same(cut.terminal(), whole.terminal(), name);
     });
 }
 
@@ -406,6 +435,23 @@ fn a_long_sequence_can_be_pictured_in_its_middle_and_costs_nothing_after_it() {
     assert_eq!(vt.terminal().continuation().unwrap(), b"\x1b[3");
 }
 #[test]
+#[cfg(target_os = "linux")]
+fn the_memory_of_a_long_sequence_is_given_back() {
+    let resident = || std::fs::read_to_string("/proc/self/statm").unwrap().split(' ').nth(1).unwrap().parse::<usize>().unwrap() * 4096;
+    let before = resident();
+    let all: Vec<_> = (0..30)
+        .map(|_| {
+            let mut vt = new();
+            ask(&mut vt, b"\x1b]52;c;");
+            (0..127).for_each(|_| drop(ask(&mut vt, &[b'A'; PIECE_MAX])));
+            ask(&mut vt, b"\x07");
+            vt
+        })
+        .collect();
+    let kept = resident() - before;
+    assert!(kept < 60 << 20, "{} terminals keep {kept} bytes", all.len());
+}
+#[test]
 fn a_sequence_without_an_end_only_delays_the_picture() {
     let mut vt = new();
     ask(&mut vt, b"before\x1b_Ga=t,f=24,s=9,v=9,i=1;");
@@ -437,4 +483,41 @@ fn a_family_is_one_character() {
     let mut vt = new();
     ask(&mut vt, "👩‍👩‍👧".as_bytes());
     assert_eq!(vt.terminal().cursor().x, 2);
+}
+
+// ---- what it costs
+
+/// `cargo test --release -p deckhand-core --lib -- --ignored --nocapture what_a_text_costs`
+/// Beside the bare library with v1's bounds and its pieces of up to 4 MiB: v1 has the same library.
+#[test]
+#[ignore = "it measures, and says nothing in a debug build"]
+fn what_a_text_costs() {
+    let many = |line: &dyn Fn(usize) -> String| (0..).map(line).scan(0, |all, line| (*all < MUCH).then(|| *all += line.len()).map(|()| line)).collect::<String>().into_bytes();
+    const MUCH: usize = 64 << 20;
+    let top = include_bytes!("../../../../../tests/vt-corpus/programs/top.bin");
+    let texts = [
+        ("plain text", many(&|n| format!("{n:08} the quick brown fox jumps over the lazy dog and goes back to sleep\r\n"))),
+        ("colours", many(&|n| format!("\x1b[3{}m{n:08}\x1b[0m \x1b[1mbold\x1b[22m text \x1b[38;5;{}mcolour\x1b[0m\r\n", n % 8, n % 256))),
+        ("full screen", top.repeat(MUCH / top.len())),
+    ];
+    for (name, text) in texts {
+        let rate = |start: std::time::Instant| (text.len() as f64 / start.elapsed().as_secs_f64() / 1e6) as u64;
+        let mut rates = [const { vec![] }; 2];
+        for _ in 0..9 {
+            let mut vt = new();
+            let start = std::time::Instant::now();
+            text.chunks(PIECE_MAX).for_each(|piece| assert_eq!(vt.feed(piece, Read::First, now()).answers, b""));
+            rates[0].push(rate(start));
+            let mut bare = Terminal::new(SIZE.columns, SIZE.rows).unwrap();
+            bare.set_scrollback_max(SCROLLBACK_MAX);
+            bare.set_continuation_max(CONTINUATION_MAX);
+            bare.set_dec_mode(2027, true);
+            let start = std::time::Instant::now();
+            text.chunks(4 << 20).for_each(|piece| bare.write(piece));
+            rates[1].push(rate(start));
+        }
+        rates.iter_mut().for_each(|rates| rates.sort_unstable());
+        let [ours, bare] = rates.map(|rates| format!("{} MB/s (of 9 runs: {} to {})", rates[4], rates[0], rates[8]));
+        println!("{name}: {ours}, the bare library {bare}");
+    }
 }

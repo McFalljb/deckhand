@@ -23205,7 +23205,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.",
+          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.\n`output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.",
           "properties": {
             "exit": {
               "anyOf": [
@@ -23241,6 +23241,16 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
                 },
                 {
                   "type": "null"
@@ -25816,6 +25826,19 @@
       "type": "string"
     },
     "Idle": {
+      "description": "`after`: how its last turn ended, if somebody said so. With a question or an error the user has to look, though nothing\nwaits for them.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "ImageData": {

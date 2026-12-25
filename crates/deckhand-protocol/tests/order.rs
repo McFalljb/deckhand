@@ -412,6 +412,34 @@ fn world(steps: &[(u8, u8)], twice: bool) -> Vec<(u64, Said)> {
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 100, ..ProptestConfig::default() })]
+    /// New cores in between, wherever they come: what runs keeps its id, each end is told once, and in the end all is as it would
+    /// be without them. (Each hook comes at once: what was on its way when a core ended is lost.)
+    #[test]
+    fn a_new_core_loses_nothing_that_runs(steps in vec((0..16u8, any::<u8>()), 1..200), restarts in vec(0..8u8, 200)) {
+        // (a list that still has what has just ended is one that only the core before could know better)
+        let all = world(&steps.iter().map(|(what, which)| (*what, if *what == 7 && which % 4 == 1 { which + 1 } else { *which })).collect::<Vec<_>>(), false);
+        let run = |restarts: Option<&[u8]>| {
+            let (mut activity, mut l) = (one(), Listener::default());
+            for (i, (ms, said)) in all.iter().enumerate() {
+                let odd = l.hears(&mut activity, *ms, 0, said).err();
+                assert!(odd.is_none() || odd == Some(Odd::Started), "{odd:?} at {}", said.fact);
+                l.looks(&mut activity, Wall::at(*ms as i64));
+                if restarts.is_some_and(|restarts| i > 0 && restarts[i - 1] == 0) {
+                    activity = Activity::again(activity.kept(), now(*ms));
+                }
+            }
+            // (a hook that says nothing of all this: the hooks work)
+            let last = hook(json!({ "fact": "context", "used": 1, "window": 2 }));
+            l.hears(&mut activity, all[all.len() - 1].0, 0, &last).unwrap();
+            let state = activity.state(Wall::at(9_000_000));
+            (format!("{state:?}"), l.runs, l.told)
+        };
+        let (with, without) = (run(Some(&restarts)), run(None));
+        prop_assert_eq!(with.0, without.0);
+        prop_assert_eq!(with.1, without.1);
+        prop_assert_eq!(with.2, without.2);
+    }
+
     /// The same over a long time. On the way nothing is told twice, neither an end nor a stall, and nothing is lost.
     #[test]
     fn who_listens_knows_the_same(steps in vec((0..16u8, any::<u8>()), 1..600), late in vec((0..90u64, any::<bool>()), 600), twice in any::<bool>()) {

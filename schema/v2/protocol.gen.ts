@@ -1383,6 +1383,10 @@ export type ContextUse = { used: Count, window: Count, estimated: boolean, at: W
  * What an agent may handle. In order: each includes those before it.
  */
 export type Control = "own_work" | "workspace" | "deckhand";
+/**
+ * `resumed`: said when one begins or goes on, and whether it had been there before. **Then it is another stretch for its
+ * agent, also with the id it had:** a `/clear` can keep that. Left out, it only says once more which one it is.
+ */
 export type ConversationFact = { conversation: ConversationId, file?: HostPath, folder?: HostPath, resumed?: boolean, permission_mode?: Line, };
 export type ConversationId = `conv_${string}` | `conv_${string}@${string}`;
 export type ConversationInfo = { conversation: ConversationId, copy?: boolean, };
@@ -1843,7 +1847,11 @@ export type HolderReplace = { stop: boolean, };
 export type HolderRestart = Record<symbol, never>;
 export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
 export type HostPath = string;
-export type Idle = Record<symbol, never>;
+/**
+ * `after`: how its last turn ended, if somebody said so. With a question or an error the user has to look, though nothing
+ * waits for them.
+ */
+export type Idle = { after?: TurnEnd, };
 /**
  * The picture's bytes in base64.
  */
@@ -3204,8 +3212,9 @@ export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?:
 /**
  * `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
  * `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
+ * `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
  */
-export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, warnings?: Array<Line>, file?: HostPath, };
+export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, output?: Text, warnings?: Array<Line>, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;
 export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
 export type TaskNews = { task: TaskRow, };

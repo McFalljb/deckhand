@@ -26,6 +26,26 @@ pub(super) struct Tasks {
     asked_for: VecDeque<Asked>,
 }
 
+/// A task that runs, as it is stored: what nobody would say again.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct KeptTask {
+    task: TaskId,
+    name: Name,
+    kind: TaskKind,
+    title: Line,
+    started: Wall,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    began: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_type: Option<Line>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<Wall>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    elsewhere: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    told: Option<Wall>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Task {
     name: Name,
@@ -45,7 +65,8 @@ struct Task {
     told: Option<Wall>,
 }
 /// The harness's own names and the core's agents can't be taken for each other.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Name {
     Own(Line),
     Agent(AgentId),
@@ -78,6 +99,34 @@ impl At {
 impl Tasks {
     pub fn rows(&self) -> impl Iterator<Item = &TaskRow> {
         self.all.iter().map(|task| &task.row)
+    }
+    pub fn child(&self, agent: AgentId) -> Option<TaskId> {
+        self.all.iter().find(|task| task.name == Name::Agent(agent) && task.ended.is_none()).map(|task| task.row.task)
+    }
+
+    /// All that runs. How it stands is asked anew.
+    pub fn kept(&self) -> Vec<KeptTask> {
+        let running = self.all.iter().filter(|task| task.ended.is_none());
+        running
+            .map(|Task { name, row, began, agent_type, until, elsewhere, told, .. }| {
+                let (name, agent_type) = (name.clone(), agent_type.clone());
+                KeptTask { task: row.task, name, kind: row.kind, title: row.title.clone(), started: row.started, began: *began, agent_type, until: *until, elsewhere: *elsewhere, told: *told }
+            })
+            .collect()
+    }
+    /// The same tasks go on, as of `now`: nobody saw whether something happened in them meanwhile.
+    pub fn again(kept: Vec<KeptTask>, now: At) -> Self {
+        let mut again = Self::default();
+        for KeptTask { task, name, kind, title, started, began, agent_type, until, elsewhere, told } in kept {
+            // (what can't be is left out, whoever wrote it)
+            if again.all.len() < RUNNING_MAX && !again.all.iter().any(|there| there.name == name || there.row.task == task) {
+                let row = TaskRow { task, kind, title, started, ended: None, exit: None, outcome: None, last_output: None };
+                // (a stall that was told isn't told again for the core's sake)
+                let active = told.unwrap_or(now.wall);
+                again.all.push(Task { name, row, began: began.map(|began| began.min(now.clock)), again: None, ended: None, agent_type, until, elsewhere, active, told });
+            }
+        }
+        again
     }
 
     pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> Option<Wall> {

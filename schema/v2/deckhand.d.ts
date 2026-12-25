@@ -340,7 +340,11 @@ declare module "deckhand" {
   export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
   export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
   export type HostPath = string;
-  export type Idle = Record<symbol, never>;
+  /**
+   * `after`: how its last turn ended, if somebody said so. With a question or an error the user has to look, though nothing
+   * waits for them.
+   */
+  export type Idle = { after?: TurnEnd, };
   export type Inherited = "inherit" | "on" | "off";
   /**
    * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.

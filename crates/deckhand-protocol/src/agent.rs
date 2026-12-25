@@ -123,6 +123,8 @@ args! {
     /// Deckhand counts on (`Integration::fit`).
     pub struct Integration { harness: HarnessId, version: Line, tools: Vec<Line>, abilities: Vec<IntegrationAbility> ; failed: Vec<Line> }
 
+    /// `resumed`: said when one begins or goes on, and whether it had been there before. **Then it is another stretch for its
+    /// agent, also with the id it had:** a `/clear` can keep that. Left out, it only says once more which one it is.
     pub struct ConversationFact { conversation: ConversationId ; file: HostPath, folder: HostPath, resumed: bool, permission_mode: Line }
     pub struct ModelFact { model: Line ; provider: Line, thinking: Line }
     pub struct TurnBeganFact { ; prompt: Line }
@@ -139,7 +141,8 @@ args! {
     pub struct TaskOutputFact { task: Line ; tool: Line }
     /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
     /// `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
-    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, warnings: Vec<Line>, file: HostPath }
+    /// `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
+    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, output: Text, warnings: Vec<Line>, file: HostPath }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     pub struct TasksFact { running: Vec<TaskBeganFact> }
     /// Everything as it is now. An integration with a link says it first, each time the link is made: until then

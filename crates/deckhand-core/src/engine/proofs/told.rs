@@ -52,7 +52,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     let work = Place::new("/home/ada/work").unwrap();
     desk.does(|cx| cx.show_folder(&work));
     let (here, there) = (Caller::UserHere {}, Caller::UserInBrowser { device: "dev_a1".parse().unwrap() });
-    let see = |who| See { model: &desk.core.model, who };
+    let see = |who| See { model: &desk.core.model, who, client: None };
     let file = work.inside("src/b.md").unwrap();
     let handle = see(&there).file(&file);
     assert!(handle.as_str().starts_with('@') && handle.as_str().ends_with("/src/b.md"));

@@ -186,7 +186,7 @@ struct Page {
 }
 /// How this client names a file: its path, or its handle for whoever isn't at this machine.
 fn by_path(desk: &Desk, who: &Someone, file: &Place) -> DocTarget {
-    let see = See { model: desk.model(), who: &desk.caller(who).unwrap() };
+    let see = See { model: desk.model(), who: &desk.caller(who).unwrap(), client: None };
     DocTarget::Path(DocAtPath { path: see.file(file) })
 }
 fn by_tab(tab: u64) -> DocTarget {

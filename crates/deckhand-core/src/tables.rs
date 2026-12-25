@@ -4,6 +4,7 @@
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{Command, CommandName},
+    id::ClientId,
     view::{ViewName, Views},
 };
 
@@ -63,6 +64,10 @@ macro_rules! domains {
             pub(crate) fn keeps_awake(&self, now: Now) -> bool {
                 $( $(#[$m])* if self.$name.keeps_awake(now) { return true; } )*
                 self.engine.keeps_awake(now)
+            }
+            pub(crate) fn keeps_for(&self, client: ClientId) -> bool {
+                $( $(#[$m])* if self.$name.keeps_for(client) { return true; } )*
+                false
             }
             pub(crate) fn check(&self) {
                 $( $(#[$m])* <crate::$name::$state as Domain>::check(self); )*

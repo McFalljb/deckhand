@@ -241,17 +241,19 @@ fn what_failed_was_built_or_was_changed_is_found() {
 /// v1's `memory_pr2_short_db_sql_cli_secret_redaction`: a short password that only its place tells is hidden, and the call is found.
 #[test]
 fn a_call_with_a_password_is_found_without_it() {
+    // (put in place of `$P`: this file is to have no password)
+    let with = |text: &str| text.replace("$P", "canary1");
     for (command, failed, output) in [
-        ("PGPASSWORD=canary1 psql -c \"SELECT 1\"", false, "1 row"),
-        ("MYSQL_PWD=canary1 mysql -e \"SHOW TABLES\"", false, "tables"),
-        ("mysql -uroot -pcanary1 -e \"SHOW TABLES\"", false, "tables"),
-        ("curl -u admin:canary1 https://api.example.com/health", true, "Error: 401 unauthorized"),
-        ("psql postgres://app:canary1@db/prod -c \"SELECT 1\"", false, "1 row"),
-        ("sqlite3 app.db \"UPDATE users SET password='canary1'\"", false, "1 row"),
-        ("pytest tests/suite.py --token canary1", true, "{\"exit_code\": 1, \"stderr\": \"AssertionError: DB_PASS=canary1\"}"),
-        ("bash -c 'set -euo pipefail; DB_PASS=canary1 ./build.sh test'", true, "Error: it failed with DB_PASS=canary1"),
+        ("PGPASSWORD=$P psql -c \"SELECT 1\"", false, "1 row"),
+        ("MYSQL_PWD=$P mysql -e \"SHOW TABLES\"", false, "tables"),
+        ("mysql -uroot -p$P -e \"SHOW TABLES\"", false, "tables"),
+        ("curl -u admin:$P https://api.example.com/health", true, "Error: 401 unauthorized"),
+        ("psql postgres://app:$P@db/prod -c \"SELECT 1\"", false, "1 row"),
+        ("sqlite3 app.db \"UPDATE users SET password='$P'\"", false, "1 row"),
+        ("pytest tests/suite.py --token $P", true, "{\"exit_code\": 1, \"stderr\": \"AssertionError: DB_PASS=$P\"}"),
+        ("bash -c 'set -euo pipefail; DB_PASS=$P ./build.sh test'", true, "Error: it failed with DB_PASS=$P"),
     ] {
-        let found = ran(command, Some(failed), output).unwrap_or_else(|| panic!("{command}"));
+        let found = ran(&with(command), Some(failed), &with(output)).unwrap_or_else(|| panic!("{command}"));
         assert!(!found.contains("canary1") && found.contains(" -> "), "{found}");
     }
 }
@@ -777,7 +779,8 @@ fn an_error_keeps_the_context_that_identifies_a_password() {
         assert!(output.is_array() || answer.contains("it is invalid"), "{answer}");
     }
     // and so is what a tool was given
-    for arguments in [json!({"password": "orchid canary words"}), json!({"body": json!({"password": "orchid canary words"}).to_string()})] {
+    let password = json!({"password": marker});
+    for arguments in [password.clone(), json!({"body": password.to_string()})] {
         let answer = found("fetch", &arguments, Some(true), "Error: 500").unwrap();
         assert!(answer.starts_with("fetch: ") && !answer.contains("canary"), "{answer}");
     }

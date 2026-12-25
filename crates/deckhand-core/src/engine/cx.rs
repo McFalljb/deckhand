@@ -12,7 +12,7 @@ use deckhand_protocol::{
     command::Wire,
     error::{ErrorCode, Refusal},
     frame::Channel,
-    id::{Id, Kind, RequestId, Seq, SessionId, TabId},
+    id::{ClientId, Id, Kind, RequestId, Seq, SessionId, TabId},
     message::{CallWhat, CoreMessage, Happened},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
@@ -200,6 +200,10 @@ impl Cx<'_> {
     /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
+    }
+    /// Which run of a client that is. It is the same over every link that it has.
+    pub fn client(&self) -> Option<ClientId> {
+        self.asked.map(|asked| ClientId(asked.id.client))
     }
     #[cfg(any(test, feature = "sim"))]
     pub(crate) fn command_text(&self) -> String {

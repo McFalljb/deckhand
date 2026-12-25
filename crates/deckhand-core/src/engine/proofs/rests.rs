@@ -8,12 +8,13 @@ use deckhand_protocol::{
         files::{DiskHasNothing, OnDisk},
     },
     id::{DocId, TabId},
-    message::{Call, CallWhat},
+    message::{Call, CallWhat, Ping},
     settings::Setting,
 };
 
 use super::*;
 use crate::{
+    docs,
     engine::{ends, testing::holder::Asked},
     launch,
 };
@@ -45,8 +46,11 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
         desk.there.0.borrow_mut().trouble = Some(full());
         desk.happens(|cx| cx.model.probe.set("a", "1"));
     };
-    let of_a_domain: Does = |desk| desk.does(|cx| cx.model.probe.set("awake", "a schedule"));
-    let ends: [(&str, Does, Does); 5] = [
+    let text: Does = |desk| {
+        desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
+    };
+    let of_a_domain: Does = Desk::is_needed;
+    let ends: [(&str, Does, Does); 6] = [
         ("a client", window, |desk| {
             let link = desk.model().engine.window().unwrap();
             desk.turn(Event::Closed { link, by_them: true });
@@ -57,6 +61,10 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
             desk.attaches();
         }),
         ("what isn't stored", owed, |desk| desk.there.0.borrow_mut().trouble = None),
+        ("text that isn't saved", text, |desk| {
+            desk.does(|cx| docs::save(cx, DocId::here(1)).unwrap());
+            desk.works("Save");
+        }),
         ("a domain", of_a_domain, |desk| desk.does(|cx| cx.model.probe.unset("awake"))),
     ];
     for (what, begins, is_over) in ends {
@@ -92,6 +100,51 @@ fn each_end_is_told_to_those_it_is_for() {
         assert_eq!((said.len(), said.iter().position(closes)), if matches!(how, Ending::Quit | Ending::StopAll) { (2, Some(1)) } else { (1, None) }, "{how:?}: {said:?}");
         assert_eq!(desk.hears(&mut agent), [], "{how:?}");
     }
+}
+
+/// What comes in the same round after that. Whoever asks for something hears nothing, and the next core says that none of it ran.
+/// What has happened counts, and whoever waited for it is told.
+#[test]
+fn an_end_is_an_end() {
+    let mut desk = Desk::new();
+    let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+    desk.attaches();
+    let mut child = None;
+    desk.does(|cx| {
+        launch::users_environment(cx, [("HOME".to_string(), HOME.to_string())].into());
+        child = Some(probe::launch(cx, "child.1", launch::LaunchPlan { speaks: None, ..probe::plan(launch::Speaker::Script) }).unwrap());
+    });
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.starts(child.unwrap())]);
+    let acts = desk.runs(&mut agent, "act x; set a 1");
+    assert_eq!(desk.heard(&mut agent), [Pending]);
+    desk.does(|cx| {
+        cx.model.probe.set("due", "set b 1");
+        cx.caller = &Caller::UserHere {};
+        ends::quit(cx, &[]).unwrap();
+    });
+
+    desk.turn(Event::Deadline);
+    assert_eq!(row(&desk, "b"), None, "nothing is begun");
+    let too_late = desk.runs(&mut window, "set c 1");
+    desk.says(&window, &ClientMessage::Ping(Ping { n: 1.into() }));
+    assert_eq!((desk.hears(&mut window), row(&desk, "c")), (vec![], None));
+    let another = desk.connects(&a_browser().0);
+    assert!(desk.model().engine.links.get(&another).is_none(), "nobody new comes in");
+
+    desk.works("x");
+    assert_eq!((desk.heard(&mut agent), row(&desk, "a").as_deref()), (vec![finished(Done)], Some("1")));
+    desk.holder(|holder| vec![holder.ends(child.unwrap(), Some(0))]);
+    assert_eq!(row(&desk, "child.1"), None, "it has ended");
+    desk.leaves(&agent);
+    assert!(desk.model().engine.links.get(&agent.link).is_none());
+    assert_eq!(desk.core.ending(), Some(Ending::Quit));
+
+    desk.restart(Ends::Killed);
+    desk.comes_back(&mut agent);
+    desk.comes_back(&mut window);
+    assert_eq!((outcome(&mut desk, &mut agent, acts), outcome(&mut desk, &mut window, too_late)), ("done", "not run"));
+    assert_eq!(row(&desk, "a").as_deref(), Some("1"));
 }
 
 /// The two commands' own part. It says nothing of a document that isn't saved only if the user has let go of that very text.

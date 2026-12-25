@@ -482,6 +482,11 @@ impl Desk {
         panic!("something is due again and again: {:?}", self.core.next_deadline());
     }
 
+    /// Something needs this core from now on, also with nobody there. Else it ends after `REST`, and hears nobody any more.
+    pub fn is_needed(&mut self) {
+        self.does(|cx| cx.model.probe.set("awake", "a schedule"));
+    }
+
     // ---- workers
     /// Ends the job whose text has this in it.
     pub fn works(&mut self, job: &str) {

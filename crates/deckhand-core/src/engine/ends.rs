@@ -11,6 +11,8 @@
 //! Whoever else is connected is told nothing: a link that ends without a word says that the core has stopped
 //! (`deckhand_protocol::message`, 6).
 //!
+//! From the commit on that says so, this core takes no message any more ([`Core::turn`]), whatever comes in the same round.
+//!
 //! **Whether something is to be kept, the holder knows** (`terminal::says_whether_to_keep`), and that is all that it goes by. That
 //! something couldn't be stored lets go of no program.
 

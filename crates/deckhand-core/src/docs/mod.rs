@@ -78,6 +78,10 @@ impl Domain for Docs {
     fn next(&self, _: Now) -> Option<Moment> {
         self.open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT))
     }
+    /// What isn't in its file is nowhere else.
+    fn keeps_awake(&self, _: Now) -> bool {
+        self.unsaved().next().is_some()
+    }
     fn due(cx: &mut Cx<'_>) {
         open::sweep(cx);
     }

@@ -293,6 +293,11 @@ impl Core {
         }
     }
     fn take(&mut self, event: Event) -> Ran {
+        // Once it is stored that this core ends, it begins nothing any more. Whoever asks for something hears nothing, and asks the
+        // next one. What has happened counts still, and is told to whoever waits for it.
+        if self.ending.is_some() && matches!(event, Event::Opened { .. } | Event::Said { .. } | Event::Deadline) {
+            return Ok(());
+        }
         match event {
             Event::Opened { link, peer } => self.opened(link, peer),
             Event::Said { link, bytes } => self.said(link, &bytes),
@@ -342,15 +347,18 @@ impl Core {
     }
 
     // ---- time
-    /// When something is due. `Event::Deadline` comes then.
+    /// When something is due. `Event::Deadline` comes then. Nothing is any more once this core ends.
     pub fn next_deadline(&self) -> Option<Moment> {
+        if self.ending.is_some() {
+            return None;
+        }
         let now = self.io.now();
         if self.life.has_line() {
             return Some(now.mono);
         }
         let by_itself = self.model.next(now).map(|at| at.max(self.not_before));
         let owed = self.is_owed_something().then_some(self.not_before);
-        let rested = self.rests.filter(|_| self.ending.is_none()).map(|since| since.after(REST));
+        let rested = self.rests.map(|since| since.after(REST));
         let clients = self.clients.0.values().filter_map(|client| client.until);
         self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).min()
     }
@@ -363,7 +371,8 @@ impl Core {
         // (all in one unit: one commit. If they are too many, the next turn goes on at once.)
         self.forget(gone.take(UNITS_PER_TURN_MAX).collect())?;
         if self.has_rested() {
-            self.ending.get_or_insert(Ending::Rest);
+            self.ending = Some(Ending::Rest);
+            return Ok(());
         }
         if now.mono < self.not_before {
             return Ok(());

@@ -950,6 +950,8 @@ fn a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing() {
     rig.wait_until("it serves", || answers(&rig));
     assert_eq!(running(&rig), BTreeSet::from([1]));
     process::signal(core.pid(), libc::SIGTERM).unwrap();
+    // (or it can still attach as a core that goes on, and say it then)
+    rig.wait_until("it is at its end", || !places::run_v2(&rig.run).join(places::CORE_SOCKET).exists());
     process::signal(holder, libc::SIGCONT).unwrap();
     assert!(core.told_to_end().success());
     all_children(&rig, &[]);

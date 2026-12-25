@@ -1,7 +1,7 @@
 //! Losses, restarts and late answers in random orders. **Each request ends once, or is said to be unknown, and is never done
 //! twice.** The judge reads what went over the wire and the engine's own list of what was done.
 
-use std::{cell::RefCell, collections::BTreeMap, thread, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, mem, thread, time::Duration};
 
 use deckhand_client::{Answer, Fate, Unanswered, Why};
 use deckhand_protocol::{command::desk::Done, error::ErrorCode};
@@ -79,12 +79,12 @@ enum Lost {
     TheRun,
     TheStore,
 }
-/// Of the lines from `from` on.
-fn losses(said: &[Value], from: usize) -> Vec<Lost> {
+/// Of the lines from `from` on. `known`: which core the client knew then. (A welcome before that can have been cut off.)
+fn losses(said: &[Value], from: usize, known: &[Value; 2]) -> Vec<Lost> {
     let message = |it: &Value, kind: &str| (it["is"] == "message").then(|| serde_json::from_str::<Value>(it["text"].as_str().unwrap()).unwrap()).filter(|it| it["type"] == kind);
     let is_refused = |link: &Value| said.iter().any(|it| it["link"] == *link && message(it, "refused").is_some());
     let core = |it: &Value| message(it, "welcome").map(|it| [&it["core"]["machine"], &it["core"]["epoch"]].map(Value::clone));
-    let mut last = said[..from].iter().rev().find_map(core);
+    let mut last = known.clone();
     let loss = |it: &Value| match (it["is"].as_str()?, it["way"].as_str()) {
         ("lost", Some("from_client")) => Some(Lost::OnTheWay),
         ("lost", Some("to_client")) => Some(Lost::OnTheWayBack),
@@ -92,8 +92,8 @@ fn losses(said: &[Value], from: usize) -> Vec<Lost> {
         ("ended", _) => Some(Lost::WithTheCore),
         _ => {
             let new = core(it)?;
-            let old = last.replace(new.clone()).filter(|old| *old != new)?;
-            Some(if old[0] == new[0] { Lost::TheRun } else { Lost::TheStore })
+            let old = mem::replace(&mut last, new.clone());
+            (old != new).then_some(if old[0] == new[0] { Lost::TheRun } else { Lost::TheStore })
         }
     };
     said[from..].iter().filter_map(loss).collect()
@@ -124,7 +124,8 @@ fn plays(steps: &[Step]) -> (Core, Vec<(Ended, Vec<Lost>)>) {
             next = losses.next();
         }
         core.does(json!({ "do": "time", "now": 0 }));
-        began.push(core.said.len());
+        let known = serde_json::to_value(&client.welcome().core).unwrap();
+        began.push((core.said.len(), [&known["machine"], &known["epoch"]].map(Value::clone)));
         let until = if matches!(step.does, Does::Later { ends: false, .. }) { in_ms(60) } else { in_ms(5000) };
         let ended = thread::scope(|scope| {
             let call = scope.spawn(|| client.call(close(tab), until));
@@ -147,8 +148,8 @@ fn plays(steps: &[Step]) -> (Core, Vec<(Ended, Vec<Lost>)>) {
         }
         all.push(ended);
     }
-    let end = core.all().len();
-    let lost: Vec<_> = began.iter().zip(began.iter().skip(1).chain([&end])).map(|(from, to)| losses(&core.said[..*to], *from)).collect();
+    let ends = began.iter().skip(1).map(|(to, _)| *to).chain([core.all().len()]);
+    let lost: Vec<_> = began.iter().zip(ends).map(|((from, known), to)| losses(&core.said[..to], *from, known)).collect();
     (core, all.into_iter().zip(lost).collect())
 }
 

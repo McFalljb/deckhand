@@ -1,0 +1,737 @@
+//! However the files change and whenever the core is killed: in the end the index has what one has that was built just now. And it is
+//! built when somebody has a reason, one small step at a time.
+
+use std::{collections::BTreeMap, path::Path, time::Duration};
+
+use deckhand_files::sqlite::{
+    memory::{ChatRef, Filter, Index, Listing, Owner, Sees, Those},
+    query::QueryLimits,
+};
+use deckhand_protocol::{text::HarnessId, view::ViewName};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::engine::testing::{Desk, Ends, Heard, disk::Disk};
+
+/// (In two parts: nobody is to find one here.)
+const SECRET: &str = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
+const LIMITS: QueryLimits = QueryLimits { sql_bytes: 4096, value_bytes: 8192, columns: 32, depth: 24, selects: 4, steps: 50_000_000, rows: 100_000, bytes: 1 << 26, memory: 256 << 20 };
+
+fn at(path: &str) -> Place {
+    Place::new(path).unwrap()
+}
+/// `/a` is an account of Claude Code's, and so on. Pi has one alone.
+fn sign_in(harness: Harness, account: &str) -> SignIn {
+    SignIn { harness: HarnessId::new(harness.name()).unwrap(), folder: Some(account).filter(|it| !it.is_empty()).map(at) }
+}
+fn chats_in(harness: Harness, account: &str) -> (SignIn, Place) {
+    (sign_in(harness, account), at(&format!("{account}/{}", harness.chats_in())))
+}
+fn sees(harness: Harness, account: &str) -> Sees {
+    let folder = Some(account.to_owned()).filter(|it| !it.is_empty());
+    Sees { sign_ins: Those::These(vec![Account { harness, folder }]), ..Sees::everything() }
+}
+fn project(path: &str) -> Option<Owner> {
+    Some(Owner::Project(path.into()))
+}
+
+fn claude_in(folder: &str, by_user: bool, text: &str) -> Value {
+    let role = if by_user { "user" } else { "assistant" };
+    json!({"type": role, "cwd": folder, "timestamp": "2026-12-01T10:00:00Z", "message": {"role": role, "content": text}})
+}
+fn claude(text: &str) -> Value {
+    claude_in("/w/site", true, text)
+}
+fn pi(id: &str, folder: &str, texts: &[&str]) -> Vec<Value> {
+    let said = |text: &&str| json!({"type": "message", "timestamp": "2026-12-01T10:00:00Z", "message": {"role": "user", "content": text}});
+    [json!({"type": "session", "id": id, "cwd": folder, "timestamp": "2026-12-01T09:00:00Z"})].into_iter().chain(texts.iter().map(said)).collect()
+}
+fn lines(all: &[Value]) -> String {
+    all.iter().map(|line| format!("{line}\n")).collect()
+}
+/// As zstd writes what it can't make smaller: a window of 2 MiB, and blocks with their length and whether each is the last.
+fn packed(text: &[u8]) -> Vec<u8> {
+    let parts: Vec<&[u8]> = if text.is_empty() { vec![text] } else { text.chunks(1 << 17).collect() };
+    let block = |(n, part): (usize, &&[u8])| [&(part.len() << 3 | usize::from(n + 1 == parts.len())).to_le_bytes()[..3], part].concat();
+    let blocks = parts.iter().enumerate().flat_map(block);
+    [0x28, 0xb5, 0x2f, 0xfd, 0, 11 << 3].into_iter().chain(blocks).collect()
+}
+
+// ---- the world
+
+fn disk(desk: &Desk) -> Disk {
+    desk.there.0.borrow().files.clone()
+}
+fn knows(desk: &mut Desk, folders: &[(SignIn, Place)]) {
+    let folders = folders.to_vec();
+    desk.does(|cx| chats_are_in(cx, folders));
+}
+fn knows_all(desk: &mut Desk) {
+    use Harness::{Claude, Codex, Pi};
+    knows(desk, &[chats_in(Claude, "/a"), chats_in(Claude, "/b"), chats_in(Codex, "/x"), (sign_in(Pi, ""), at("/pi/sessions"))]);
+}
+/// So many steps, or until it rests.
+fn steps(desk: &mut Desk, most: usize) -> usize {
+    (0..most).take_while(|_| desk.is_at_work("Build") && (desk.works("Build"), true).1).count()
+}
+fn builds(desk: &mut Desk) -> usize {
+    let taken = steps(desk, 100_000);
+    look(desk, |index| index.check().unwrap());
+    taken
+}
+/// Somebody says that there is more, and all of it is read.
+fn builds_more(desk: &mut Desk) -> usize {
+    builds(desk);
+    desk.does(has_more);
+    desk.later(APART);
+    builds(desk)
+}
+fn look<T>(desk: &Desk, what: impl FnOnce(&Index) -> T) -> T {
+    what(desk.there.0.borrow().index.as_ref().expect("a step has had it"))
+}
+fn listed(index: &Index, sees: &Sees) -> Vec<Listing> {
+    index.chats(sees, &Filter::default(), 0, 1000).unwrap()
+}
+fn names(desk: &Desk, sees: &Sees) -> Vec<String> {
+    let mut names = look(desk, |index| listed(index, sees).into_iter().map(|it| it.conversation).collect::<Vec<_>>());
+    names.sort();
+    names
+}
+fn finds(desk: &Desk, sees: &Sees, word: &str) -> Vec<(String, u32)> {
+    let hits = look(desk, |index| index.search(sees, &[word], &Filter::default(), 0, 100).unwrap());
+    let mut found: Vec<_> = hits.into_iter().map(|hit| (hit.chat.unwrap().conversation, hit.turn)).collect();
+    found.sort();
+    found
+}
+fn only(desk: &Desk) -> Listing {
+    let mut all = look(desk, |index| listed(index, &Sees::everything()));
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+/// All that is in an index, by account.
+fn all_in(desk: &Desk) -> Vec<(Vec<Listing>, String)> {
+    look(desk, |index| {
+        let accounts = [(Harness::Claude, "/a"), (Harness::Claude, "/b"), (Harness::Codex, "/x"), (Harness::Pi, "")];
+        accounts.map(|(harness, account)| {
+            let sees = sees(harness, account);
+            let mut chats = listed(index, &sees);
+            chats.sort_by(|a, b| a.conversation.cmp(&b.conversation));
+            let events = index.snapshot(&sees, None, 1000, LIMITS).unwrap().0.query("SELECT * FROM events ORDER BY 1, 3, 6", || false).unwrap();
+            (chats, format!("{:?}", events.rows))
+        })
+    })
+    .into()
+}
+/// The same, of one that is built now, with nothing known from before.
+fn all_anew(desk: &Desk) -> Vec<(Vec<Listing>, String)> {
+    let mut anew = Desk::new();
+    anew.there.0.borrow_mut().files = disk(desk);
+    knows_all(&mut anew);
+    builds(&mut anew);
+    all_in(&anew)
+}
+
+// ---- in the end it is all there, once
+
+/// Somebody does something to one of the files, or to the core.
+#[derive(Clone, Debug)]
+enum Does {
+    /// Adds to it, with so many long lines that nobody finds anything in.
+    Grows {
+        file: usize,
+        words: Vec<usize>,
+        long: usize,
+    },
+    /// Has begun to write a line.
+    Half(usize),
+    /// Another text under this name. `anew`: in another file, as most programs save.
+    Replaced {
+        file: usize,
+        words: Vec<usize>,
+        long: usize,
+        anew: bool,
+    },
+    Cut {
+        file: usize,
+        lines: usize,
+    },
+    /// One word for another, as long as it was: nobody sees that by its size.
+    ChangedWithin {
+        file: usize,
+        line: usize,
+    },
+    Gone(usize),
+    /// The same text there, too.
+    Copied {
+        from: usize,
+        to: usize,
+    },
+    Moved {
+        from: usize,
+        to: usize,
+    },
+    Steps(usize),
+    Looks,
+    /// The core is killed, and the next one begins.
+    Killed,
+    Rebuilt {
+        anew: bool,
+    },
+}
+/// Two chats of Claude Code's, each in two folders of two accounts; one of Codex's, plain and packed; one of Pi's under two names.
+const FILES: [&str; 12] = [
+    "/a/projects/one/c1.jsonl",
+    "/a/projects/two/c1.jsonl",
+    "/b/projects/one/c1.jsonl",
+    "/b/projects/two/c1.jsonl",
+    "/a/projects/one/c2.jsonl",
+    "/a/projects/two/c2.jsonl",
+    "/b/projects/one/c2.jsonl",
+    "/b/projects/two/c2.jsonl",
+    "/x/sessions/2026/12/01/rollout-2026-12-01T10-00-00-x1.jsonl",
+    "/x/sessions/2026/12/01/rollout-2026-12-01T10-00-00-x1.jsonl.zst",
+    "/pi/sessions/--w--/2026-12-01T10_p1.jsonl",
+    "/pi/sessions/--w--/2026-12-01T10_copy.jsonl",
+];
+const WORDS: [&str; 4] = ["alpha", "gamma", "delta", "omega"];
+fn does() -> impl Strategy<Value = Does> {
+    let file = || 0..FILES.len();
+    let words = || prop::collection::vec(0..WORDS.len(), 1..4);
+    let long = || prop_oneof![4 => Just(0usize), 1 => 1..8usize];
+    prop_oneof![
+        5 => (file(), words(), long()).prop_map(|(file, words, long)| Does::Grows { file, words, long }),
+        1 => file().prop_map(Does::Half),
+        2 => (file(), words(), long(), any::<bool>()).prop_map(|(file, words, long, anew)| Does::Replaced { file, words, long, anew }),
+        1 => (file(), 0..4usize).prop_map(|(file, lines)| Does::Cut { file, lines }),
+        1 => (file(), 0..6usize).prop_map(|(file, line)| Does::ChangedWithin { file, line }),
+        1 => file().prop_map(Does::Gone),
+        2 => (file(), file()).prop_map(|(from, to)| Does::Copied { from, to }),
+        1 => (file(), file()).prop_map(|(from, to)| Does::Moved { from, to }),
+        6 => (1..12usize).prop_map(Does::Steps),
+        2 => Just(Does::Looks),
+        1 => Just(Does::Killed),
+        1 => any::<bool>().prop_map(|anew| Does::Rebuilt { anew }),
+    ]
+}
+/// What the files say, as whoever wrote them knows it: whole lines, and what is behind the last.
+#[derive(Default)]
+struct Written(BTreeMap<usize, String>);
+impl Written {
+    /// Of the same harness, so that a text is one of its.
+    fn alike(a: usize, b: usize) -> bool {
+        FILES[a][..2] == FILES[b][..2] || a < 8 && b < 8
+    }
+    fn more(file: usize, words: &[usize], long: usize, begins: bool) -> String {
+        let long = std::iter::repeat_n(json!({"type": "nothing", "data": "x".repeat(50_000)}), long);
+        let said = words.iter().map(|word| WORDS[*word]).map(|word| match file {
+            ..8 => claude(word),
+            8 | 9 => json!({"type": "response_item", "timestamp": "2026-12-01T10:00:00Z", "payload": {"type": "message", "role": "user", "content": word}}),
+            _ => pi("", "", &[word]).remove(1),
+        });
+        let first = match file {
+            _ if !begins => None,
+            ..8 => None,
+            8 | 9 => Some(json!({"type": "session_meta", "payload": {"id": "x1", "cwd": "/w/site", "source": "cli"}})),
+            _ => Some(pi("p1", "/w/site", &[]).remove(0)),
+        };
+        lines(&first.into_iter().chain(long).chain(said).collect::<Vec<_>>())
+    }
+    /// `None`: nothing is to be done.
+    fn does(&mut self, does: &Does) -> Option<(usize, bool)> {
+        let Self(all) = self;
+        Some(match does {
+            Does::Grows { file, words, long } => {
+                let text = all.entry(*file).or_default();
+                let half = text.rfind('\n').map_or(0, |at| at + 1);
+                if half < text.len() {
+                    // (it goes on with that line, unless somebody has changed it)
+                    let line = Self::more(*file, &[3], 0, false);
+                    let rest = line.strip_prefix(&text[half..]).unwrap_or("\n").to_owned();
+                    text.push_str(&rest);
+                }
+                text.push_str(&Self::more(*file, words, *long, text.is_empty()));
+                (*file, false)
+            }
+            Does::Half(file) => {
+                let text = all.get_mut(file).filter(|text| text.ends_with('\n'))?;
+                let line = Self::more(*file, &[3], 0, false);
+                text.push_str(&line[..line.len() * 2 / 3]);
+                (*file, false)
+            }
+            Does::Replaced { file, words, long, anew } => {
+                all.insert(*file, Self::more(*file, words, *long, true));
+                (*file, *anew)
+            }
+            Does::Cut { file, lines } => {
+                let text = all.get_mut(file)?;
+                *text = text.split_inclusive('\n').take(*lines).collect();
+                (*file, false)
+            }
+            Does::ChangedWithin { file, line } => {
+                let text = all.get_mut(file)?;
+                *text = text.split_inclusive('\n').enumerate().map(|(n, it)| if n == *line { WORDS.iter().fold(it.to_owned(), |it, word| it.replace(word, "kappa")) } else { it.into() }).collect();
+                (*file, false)
+            }
+            Does::Copied { from, to } if Self::alike(*from, *to) => {
+                all.insert(*to, all.get(from)?.clone());
+                (*to, true)
+            }
+            _ => return None,
+        })
+    }
+}
+fn happens(desk: &mut Desk, written: &mut Written, does: &Does) {
+    let disk = disk(desk);
+    if let Some((file, anew)) = written.does(does) {
+        let text = written.0[&file].clone().into_bytes();
+        let text = if FILES[file].ends_with(".zst") { packed(&text) } else { text };
+        if anew {
+            disk.put_anew(FILES[file], text)
+        } else {
+            disk.put(FILES[file], text)
+        }
+        return;
+    }
+    match does {
+        Does::Gone(file) if written.0.remove(file).is_some() => disk.delete(FILES[*file]),
+        // (a packed one is another text under a plain name)
+        Does::Moved { from, to } if from != to && Written::alike(*from, *to) && *from != 9 && *to != 9 => {
+            if let Some(text) = written.0.remove(from) {
+                disk.rename(FILES[*from], FILES[*to]);
+                written.0.insert(*to, text);
+            }
+        }
+        Does::Steps(most) => drop(steps(desk, *most)),
+        Does::Looks => {
+            desk.does(has_more);
+            desk.later(APART);
+        }
+        Does::Killed => {
+            desk.restart(Ends::Killed);
+            knows_all(desk);
+        }
+        Does::Rebuilt { anew } => desk.does(|cx| begin_round(cx, if *anew { Do::Empty } else { Do::Look(0) })),
+        _ => {}
+    }
+}
+fn a_world() -> Desk {
+    let mut desk = Desk::new();
+    let disk = disk(&desk);
+    ["/w/site", "/a/projects/one", "/a/projects/two", "/b/projects/one", "/b/projects/two", "/x/sessions/2026/12/01", "/pi/sessions/--w--"].iter().for_each(|folder| disk.folder(folder));
+    knows_all(&mut desk);
+    desk
+}
+/// Judged by the files alone: a chat is found with all that was said in one of the files under its name, and in its order, by each account
+/// that has such a file, and by no other.
+fn is_what_was_written(desk: &Desk, written: &Written) -> Result<(), TestCaseError> {
+    let said = |file: usize| -> Vec<&str> {
+        let whole = written.0.get(&file).map_or("", |text| &text[..text.rfind('\n').map_or(0, |at| at + 1)]);
+        let word = |line: &str| [&WORDS[..], &["kappa"]].concat().into_iter().find(|word| line.contains(&format!("\"{word}\"")));
+        // (without its first line one of Codex's is none)
+        let is_one = !(8..10).contains(&file) || whole.starts_with("{\"payload\":{\"cwd\"");
+        whole.lines().filter(|line| is_one && serde_json::from_str::<Value>(line).is_ok()).filter_map(word).collect()
+    };
+    let chats =
+        [("/a", Harness::Claude, "c1", 0..2), ("/b", Harness::Claude, "c1", 2..4), ("/a", Harness::Claude, "c2", 4..6), ("/b", Harness::Claude, "c2", 6..8), ("/x", Harness::Codex, "x1", 8..10)];
+    for (account, harness, name, own) in chats {
+        let is = look(desk, |index| {
+            let mut found = index.snapshot(&sees(harness, account), Some((harness, name)), 9, LIMITS).unwrap().0;
+            found.query("SELECT body FROM events ORDER BY seq", || false).unwrap().rows
+        });
+        let is: Vec<String> = is.iter().map(|row| format!("{:?}", row[0])).collect();
+        let under_its_name = if harness == Harness::Claude { own.start / 4 * 4..own.start / 4 * 4 + 4 } else { own.clone() };
+        let is_one = |file: usize| is.len() == said(file).len() && said(file).iter().zip(&is).all(|(word, is)| is.contains(word));
+        prop_assert!(under_its_name.clone().any(is_one), "{account} {name}: {is:?}");
+        prop_assert_eq!(is.is_empty(), own.clone().all(|file| said(file).is_empty()), "{} {}: {:?}", account, name, is);
+    }
+    Ok(())
+}
+fn comes_to_the_same(all: &[Does]) -> Result<(), TestCaseError> {
+    let (mut desk, mut written) = (a_world(), Written::default());
+    all.iter().for_each(|does| happens(&mut desk, &mut written, does));
+    builds_more(&mut desk);
+    let (is, anew) = (all_in(&desk), all_anew(&desk));
+    is_what_was_written(&desk, &written)?;
+    prop_assert_eq!(is, anew);
+    // and then there is nothing left to do but to look
+    let folders = 4;
+    prop_assert_eq!(builds_more(&mut desk), folders + 2);
+    Ok(())
+}
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(150) })]
+    #[test]
+    fn by_steps_in_any_order_it_comes_to_the_same_as_at_once(all in prop::collection::vec(does(), 1..40)) {
+        comes_to_the_same(&all)?;
+    }
+}
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    #[ignore = "as many as PROPTEST_CASES says"]
+    fn the_same_many_times(all in prop::collection::vec(does(), 1..80)) {
+        comes_to_the_same(&all)?;
+    }
+}
+
+/// So many steps are killed, one after the other, and in the middle: what a step did is there, or nothing of it.
+#[test]
+fn killed_after_every_step_it_goes_on_where_it_was() {
+    let mut desk = a_world();
+    let long: Vec<_> = (0..12).flat_map(|n| [json!({"type": "nothing", "data": "x".repeat(50_000)}), claude(&format!("alpha number{n}"))]).collect();
+    disk(&desk).put(FILES[0], lines(&long));
+    let mut taken = 0;
+    // (the first steps of a round look into the folders)
+    while steps(&mut desk, 6) == 6 && indexed(desk.model()).is_some() {
+        desk.restart(Ends::Killed);
+        knows_all(&mut desk);
+        taken += 1;
+        assert!(taken < 20, "it begins anew each time");
+    }
+    assert!(taken > 3, "this chat takes a few steps");
+    assert_eq!(all_in(&desk), all_anew(&desk));
+    assert_eq!((only(&desk).turns, finds(&desk, &Sees::everything(), "number11").len()), (12, 1));
+}
+
+// ---- whose it is
+
+#[test]
+fn one_chat_by_three_ways_is_there_once_and_keeps_its_project() {
+    let mut desk = a_world();
+    let disk = disk(&desk);
+    // a worktree of the site, and in it a part of it
+    disk.folder("/w/site/.git/worktrees/fix");
+    disk.put("/w/site/.git/worktrees/fix/gitdir", "/w/fix/.git\n");
+    disk.put("/w/fix/.git", "gitdir: /w/site/.git/worktrees/fix\n");
+    disk.folder("/w/fix/shop");
+    let text = lines(&[claude_in("/w/fix/shop", true, "alpha"), claude_in("/w/fix/shop", false, "gamma")]);
+    // two files, and a link to all of an account
+    disk.put(FILES[0], text.clone());
+    disk.put(FILES[2], text);
+    disk.link("/c", "/a");
+    let folders = [chats_in(Harness::Claude, "/a"), chats_in(Harness::Claude, "/b"), chats_in(Harness::Claude, "/c")];
+    knows(&mut desk, &folders);
+    builds(&mut desk);
+    let chat = only(&desk);
+    assert_eq!((&chat.owner, chat.turns, finds(&desk, &Sees::everything(), "gamma")), (&project("/w/site/shop"), 2, vec![("c1".into(), 2)]));
+    ["/a", "/b", "/c"].iter().for_each(|account| assert_eq!(names(&desk, &sees(Harness::Claude, account)), ["c1"], "{account}"));
+    // the worktree goes, and then the file that was read
+    disk.delete("/w/fix");
+    disk.delete(FILES[0]);
+    builds_more(&mut desk);
+    assert_eq!((only(&desk).owner, names(&desk, &sees(Harness::Claude, "/a")).len()), (project("/w/site/shop"), 0));
+    // and also when it is all built anew
+    desk.does(|cx| begin_round(cx, Do::Empty));
+    builds(&mut desk);
+    assert_eq!(only(&desk).owner, project("/w/site/shop"));
+}
+
+#[test]
+fn a_worktree_that_was_gone_before_is_known_by_who_worked_there_and_a_lie_is_not_believed() {
+    let mut desk = a_world();
+    let disk = disk(&desk);
+    disk.folder("/w/site/.git/worktrees");
+    // it says that it is one of the site's, and the site doesn't
+    disk.put("/w/liar/.git", "gitdir: /w/site/.git/worktrees/liar\n");
+    for (n, (folder, name)) in [("/w/gone", "c1"), ("/w/never", "c2"), ("/w/liar", "c3")].into_iter().enumerate() {
+        disk.put(format!("/a/projects/{n}/{name}.jsonl"), lines(&[claude_in(folder, true, "alpha")]));
+    }
+    desk.does(|cx| cx.model.memory.index.change(&()).unwrap().told.homes = Arc::new([(at("/w/gone"), at("/w/site"))].into()));
+    desk.does(|cx| begin_round(cx, Do::Look(0)));
+    builds(&mut desk);
+    let owners = look(&desk, |index| listed(index, &Sees::everything()).into_iter().map(|it| (it.conversation, it.owner)).collect::<BTreeMap<_, _>>());
+    assert_eq!(owners, [("c1".into(), project("/w/site")), ("c2".into(), Some(Owner::Unknown)), ("c3".into(), project("/w/liar"))].into());
+}
+
+#[test]
+fn two_accounts_with_other_chats_under_one_name_never_see_each_others() {
+    let mut desk = a_world();
+    disk(&desk).put(FILES[0], lines(&[claude("alpha of the first")]));
+    disk(&desk).put(FILES[2], lines(&[claude("alpha of the second")]));
+    for anew in [false, true] {
+        desk.does(|cx| begin_round(cx, if anew { Do::Empty } else { Do::Look(0) }));
+        builds(&mut desk);
+        for (account, own, other) in [("/a", "first", "second"), ("/b", "second", "first")] {
+            let sees = sees(Harness::Claude, account);
+            assert_eq!((names(&desk, &sees).len(), finds(&desk, &sees, own).len(), finds(&desk, &sees, other).len()), (1, 1, 0), "{account} {anew}");
+        }
+        assert_eq!(finds(&desk, &Sees::everything(), "alpha").len(), 2);
+    }
+}
+
+// ---- what counts as a chat
+
+#[test]
+fn every_harness_has_its_chats_and_helpers_hang_below_the_one_that_started_them() {
+    use Harness::{Antigravity, Claude, Codex, Copilot, Pi};
+    let mut desk = Desk::new();
+    let disk = disk(&desk);
+    disk.folder("/w/site");
+    disk.put(FILES[0], lines(&[claude("alpha")]));
+    let codex = Written::more(9, &[0], 0, true);
+    disk.put(FILES[9], packed(codex.as_bytes()));
+    let event = |kind: &str, data: Value| json!({"type": kind, "timestamp": "2026-12-01T10:00:00Z", "data": data});
+    disk.put("/o/session-state/o1/events.jsonl", lines(&[event("session.start", json!({"sessionId": "o1"})), event("user.message", json!({"content": "alpha"}))]));
+    disk.put("/o/session-state/o1/workspace.yaml", "id: o1\ncwd: /w/site\n");
+    disk.put(FILES[10], lines(&pi("p1", "/w/site", &["alpha"])));
+    disk.put("/pi/sessions/--w--/2026-12-01T10_p1/abc/run-0/session.jsonl", lines(&pi("helper", "/w/site", &["alpha delta"])));
+    disk.put("/data/home/2026-12-01T11_h1.jsonl", lines(&pi("h1", "/w/site", &["alpha"])));
+    let list = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/agy-sqlite/summaries.db")).unwrap();
+    disk.put("/g/antigravity-cli/conversation_summaries.db", list);
+    let folders = [chats_in(Claude, "/a"), chats_in(Codex, "/x"), chats_in(Copilot, "/o"), (sign_in(Pi, ""), at("/pi/sessions")), (sign_in(Pi, ""), at("/data/home")), chats_in(Antigravity, "/g")];
+    knows(&mut desk, &folders);
+    builds(&mut desk);
+    let found: Vec<_> = finds(&desk, &Sees::everything(), "alpha").into_iter().map(|it| it.0).collect();
+    assert_eq!(found, ["c1", "h1", "o1", "p1", "x1"]);
+    assert_eq!(finds(&desk, &Sees::everything(), "delta"), []);
+    let all = look(&desk, |index| listed(index, &Sees::everything()));
+    assert!(all.iter().filter(|it| it.harness != Antigravity).all(|it| it.owner == project("/w/site")), "{all:?}");
+    assert!(all.iter().any(|it| it.harness == Antigravity && it.title.is_some()), "{all:?}");
+    let helpers = look(&desk, |index| index.helpers(&Sees::everything(), Pi, "p1").unwrap());
+    assert_eq!(helpers.iter().map(|it| &*it.conversation).collect::<Vec<_>>(), ["helper"]);
+    // and nobody reads any of them again
+    assert_eq!(builds_more(&mut desk), folders.len() + 2);
+}
+
+#[test]
+fn a_programs_chats_are_none_until_a_person_goes_on_with_one() {
+    let mut desk = a_world();
+    let disk = disk(&desk);
+    let by_program = |text: &str| json!({"type": "user", "entrypoint": "sdk-ts", "cwd": "/w/site", "message": {"role": "user", "content": text}});
+    let long: Vec<_> = (0..200).map(|n| by_program(&format!("alpha {n} {}", "x".repeat(1000)))).collect();
+    disk.put(FILES[0], lines(&long));
+    disk.put(FILES[4], lines(&[by_program("alpha")]));
+    // (and one that nobody has said anything in)
+    disk.put(FILES[10], lines(&pi("p1", "/w/site", &[])));
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), [""; 0]);
+    let mut by_person = claude("gamma");
+    by_person["entrypoint"] = json!("cli");
+    disk.put(FILES[0], lines(&[long, vec![by_person.clone()]].concat()));
+    disk.put(FILES[4], lines(&[by_program("alpha"), by_person]));
+    builds_more(&mut desk);
+    assert_eq!((names(&desk, &Sees::everything()), finds(&desk, &Sees::everything(), "gamma").len()), (vec!["c1".to_owned(), "c2".into()], 2));
+}
+
+/// What can't be read now was read before, and that stays.
+#[test]
+fn nothing_is_gone_because_nobody_could_look() {
+    let mut desk = a_world();
+    let disk = disk(&desk);
+    disk.put(FILES[0], lines(&[claude("alpha")]));
+    disk.put(FILES[5], lines(&[claude("alpha")]));
+    builds(&mut desk);
+    let both = ["c1", "c2"];
+    let still = |desk: &mut Desk, wanted: &[&str], what: &str| {
+        builds_more(desk);
+        assert_eq!(names(desk, &Sees::everything()), wanted, "{what}");
+        assert_eq!(finds(desk, &Sees::everything(), "alpha").len(), wanted.len(), "{what}");
+    };
+    disk.mode("/a/projects/one", 0);
+    still(&mut desk, &both, "one folder can't be read");
+    disk.mode("/a/projects/one", 0o755);
+    disk.put(FILES[0], lines(&[claude("alpha"), claude("gamma")]));
+    disk.mode(FILES[0], 0);
+    still(&mut desk, &both, "a file can't be read");
+    disk.mode(FILES[0], 0o644);
+    still(&mut desk, &both, "it can be read again");
+    assert_eq!(finds(&desk, &Sees::everything(), "gamma").len(), 1, "what was written meanwhile is read");
+    disk.rename("/a", "/elsewhere");
+    still(&mut desk, &both, "the disk with the account isn't there");
+    disk.rename("/elsewhere", "/a");
+    disk.rename("/a/projects", "/a/other");
+    still(&mut desk, &[], "the account is there and has no chats any more");
+    disk.rename("/a/other", "/a/projects");
+    still(&mut desk, &both, "they are back");
+    // nobody has this account any more
+    knows(&mut desk, &[chats_in(Harness::Claude, "/b")]);
+    still(&mut desk, &[], "its folder is nobody's");
+}
+
+/// Nothing is read again that was read, and what is too old has its title.
+#[test]
+fn how_long_chats_are_kept_holds_with_the_next_round_whoever_was_killed() {
+    let mut desk = a_world();
+    let disk = disk(&desk);
+    disk.put(FILES[0], lines(&[claude("a title"), claude("alpha")]));
+    // (the disk's own clock stays where it is)
+    desk.there.0.borrow_mut().wall += 400 * DAY * 1000;
+    let keeps = |desk: &mut Desk, days: u32| {
+        desk.does(|cx| {
+            cx.model.memory.index.change(&()).unwrap().told.days = days;
+            keeps_otherwise(cx);
+        });
+        builds(desk);
+        let everything = Sees::everything();
+        (names(desk, &everything).len(), finds(desk, &everything, "title").len(), finds(desk, &everything, "alpha").len())
+    };
+    assert_eq!(keeps(&mut desk, 365), (1, 1, 0));
+    assert_eq!(keeps(&mut desk, 0), (1, 1, 1));
+    assert_eq!(keeps(&mut desk, 500), (1, 1, 1));
+    assert_eq!(keeps(&mut desk, 365), (1, 1, 0));
+    // the user keeps more, and the core is killed before anybody could do anything about it: nobody says so to the next one
+    desk.restart(Ends::Killed);
+    desk.does(|cx| {
+        chats_are_in(cx, [chats_in(Harness::Claude, "/a")]);
+        cx.model.memory.index.change(&()).unwrap().told.days = 0;
+    });
+    builds(&mut desk);
+    assert_eq!(finds(&desk, &Sees::everything(), "alpha").len(), 1);
+}
+
+// ---- when, and how much at a time
+
+#[test]
+fn it_is_built_when_there_is_a_reason() {
+    let mut desk = Desk::new();
+    desk.is_needed();
+    desk.later(REGULARLY * 2);
+    assert!(!desk.is_at_work("Build"), "nobody has said where there are chats");
+    desk.does(has_more);
+    assert_eq!(indexed(desk.model()), None);
+    disk(&desk).put(FILES[0], lines(&[claude("alpha")]));
+    knows_all(&mut desk);
+    builds(&mut desk);
+    // the same folders once more are no reason
+    knows_all(&mut desk);
+    assert!(!desk.is_at_work("Build"));
+    // two signs are one round, half a minute after the last one
+    desk.does(has_more);
+    desk.later(APART / 2);
+    desk.does(has_more);
+    assert!(!desk.is_at_work("Build"));
+    desk.later(APART / 2);
+    assert!(desk.is_at_work("Build"));
+    // one during a round is a reason for the next one
+    desk.does(has_more);
+    builds(&mut desk);
+    desk.later(APART);
+    assert!(desk.is_at_work("Build"));
+    builds(&mut desk);
+    // and a while after the last one it is soon
+    desk.later(APART * 3);
+    desk.does(has_more);
+    desk.later(SOON);
+    assert!(desk.is_at_work("Build"));
+    builds(&mut desk);
+    desk.later(REGULARLY - SOON);
+    assert!(!desk.is_at_work("Build"));
+    desk.later(SOON);
+    assert!(desk.is_at_work("Build"));
+}
+
+#[derive(Debug, PartialEq)]
+struct Search;
+impl Work for Search {
+    type Made = ();
+    const POOL: Pool = Pool::Index;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(5);
+    fn work(self, _: &mut dyn Outside) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Searched;
+impl Step for Searched {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, _: Result<(), Refusal>) -> Outcome<Done> {
+        Ok(Done {}.into())
+    }
+}
+impl Unasked for Searched {
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_search_waits_for_one_step_and_hears_how_far_it_is() {
+    let mut desk = a_world();
+    let long: Vec<_> = (0..20).map(|n| json!({"type": "user", "cwd": "/w/site", "message": {"role": "user", "content": format!("alpha{n} {}", "x".repeat(50_000))}})).collect();
+    disk(&desk).put(FILES[0], lines(&long));
+    steps(&mut desk, 6);
+    let mut before = 0;
+    for _ in 0..3 {
+        desk.does(|cx| cx.begin(on::work(Search), Searched).unwrap());
+        desk.works("Build");
+        assert!(desk.is_at_work("Search"));
+        desk.works("Search");
+        let now = indexed(desk.model()).expect("there is more");
+        assert!(before < now && now < 1000, "{before} {now}");
+        assert_eq!(finds(&desk, &Sees::everything(), "alpha0").len(), 1);
+        before = now;
+    }
+    builds(&mut desk);
+    assert_eq!(indexed(desk.model()), None);
+}
+
+#[test]
+fn the_user_can_have_it_built_anew() {
+    let mut desk = a_world();
+    disk(&desk).put(FILES[0], lines(&[claude("alpha")]));
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::Settings]);
+    let asks = |desk: &mut Desk, window: &mut _, from_scratch| {
+        desk.asks(window, MemoryRebuild { from_scratch });
+        desk.answer(window)
+    };
+    for from_scratch in [None, Some(false), Some(true)] {
+        builds(&mut desk);
+        assert_eq!(asks(&mut desk, &mut window, from_scratch), Heard::Done);
+        assert_eq!(desk.is_at_work("Empty"), from_scratch == Some(true));
+    }
+    // once more, while it is at it: what the first one was about to do counts for nothing
+    assert_eq!(asks(&mut desk, &mut window, Some(true)), Heard::Done);
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), ["c1"]);
+}
+
+#[test]
+fn a_broken_index_is_made_anew_once() {
+    let mut desk = a_world();
+    disk(&desk).put(FILES[0], lines(&[claude("alpha")]));
+    let breaks = |desk: &mut Desk| {
+        let round = desk.model().memory.index.get(&()).unwrap().round;
+        desk.there.0.borrow_mut().jobs.clear();
+        desk.does(|cx| assert!(Built { round }.go_on(cx, Ok(Came::Broken)).is_ok()));
+    };
+    let does = |desk: &Desk| desk.model().memory.index.get(&()).unwrap().does;
+    breaks(&mut desk);
+    assert_eq!(does(&desk), super::Does::Round { anew: true });
+    breaks(&mut desk);
+    assert!(matches!(does(&desk), super::Does::Rests { .. }));
+}
+
+// ---- secrets
+
+/// Not a byte of one is in either file, and not in their logs.
+#[test]
+fn no_secret_is_in_the_databases() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut desk = a_world();
+    desk.there.0.borrow_mut().index = Some(Index::open(folder.path(), Duration::ZERO).unwrap());
+    let cut = |by: usize| format!("{}{SECRET} zeta", "x ".repeat(by));
+    let call = json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": format!("curl -H {SECRET} zeta")}}]}});
+    let came = json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "is_error": true, "content": format!("error: {SECRET} zeta")}]}});
+    let title = json!({"type": "custom-title", "customTitle": format!("zeta {SECRET}")});
+    // (at the end of a title, and where a piece is cut)
+    let said = [claude(&cut(30)), claude(&cut(990)), claude(&cut(995)), claude(&cut(998)), call, came, title];
+    disk(&desk).put(FILES[0], lines(&said));
+    disk(&desk).put(FILES[10], lines(&pi("p1", "/w/site", &[&cut(30)])));
+    // a line that isn't whole yet: a stored state that knew it would have it
+    disk(&desk).put(FILES[4], format!("{}{}", lines(&[claude("zeta")]), claude(&cut(3))));
+    builds(&mut desk);
+    assert_eq!(finds(&desk, &Sees::everything(), "zeta").len(), 3);
+    let has = |file: &Path| std::fs::read(file).unwrap().windows(12).any(|part| part == &SECRET.as_bytes()[4..16]);
+    let files: Vec<_> = std::fs::read_dir(folder.path()).unwrap().map(|it| it.unwrap().path()).collect();
+    assert!(files.len() >= 4, "{files:?}");
+    files.iter().for_each(|file| assert!(!has(file), "{file:?}"));
+    // (and it would be found if it were there)
+    std::fs::write(folder.path().join("own"), SECRET).unwrap();
+    assert!(has(&folder.path().join("own")));
+    let files = look(&desk, |index| index.files_of(&Sees::everything(), &ChatRef::Named { harness: Harness::Pi, conversation: "p1".into() }).unwrap());
+    assert_eq!(files[0].1.path, FILES[10]);
+}

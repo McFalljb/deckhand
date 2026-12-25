@@ -155,8 +155,8 @@ CREATE TABLE owner (
 CREATE UNIQUE INDEX owner_without_path ON owner (kind) WHERE path IS NULL;
 INSERT INTO owner (kind, file) VALUES ('everyone', 'everyone'), ('unknown', 'unknown');
 
--- A chat by its harness's own name for it. Written when it is first seen, and kept when the index is built again
--- or its worktree is gone. Two accounts with different texts under one name are two chats.
+-- A chat by its harness's own name for it, for each account that has it. Written when it is first seen, and kept when
+-- the index is built again or its worktree is gone. Two accounts can have different texts under one name.
 CREATE TABLE chat (
   tag          BLOB PRIMARY KEY DEFAULT (randomblob(8)) CHECK (length(tag) = 8), -- its name in the index
   harness      TEXT NOT NULL CHECK (harness IN ('claude', 'codex', 'copilot', 'pi', 'antigravity')),
@@ -214,6 +214,7 @@ CREATE TABLE source (
   v1_name      TEXT, -- what v1 called it, after `sess_`
   chat         BLOB REFERENCES chat (tag) ON UPDATE CASCADE ON DELETE SET NULL,
   is_behind    INTEGER NOT NULL DEFAULT 1 CHECK (is_behind IN (0, 1)), -- somebody has to look at it
+  is_nobodys   INTEGER NOT NULL DEFAULT 0 CHECK (is_nobodys IN (0, 1)), -- as it was when somebody looked, there is no chat in it
   has_text     INTEGER NOT NULL DEFAULT 0 CHECK (has_text IN (0, 1)), -- what is said in it is in `piece`
   -- up to which byte it was read, how it was then, hashes of what stood before that byte, and what the reader knew
   read_to      INTEGER NOT NULL DEFAULT 0 CHECK (read_to >= 0),
@@ -249,6 +250,10 @@ CREATE TABLE chat (
 CREATE INDEX chat_newest ON chat (ended);
 CREATE INDEX chat_conversation ON chat (conversation, harness);
 CREATE INDEX chat_parent ON chat (parent, harness) WHERE parent IS NOT NULL;
+-- its file is read for it alone
+CREATE TRIGGER chat_removed AFTER DELETE ON chat BEGIN
+  UPDATE source SET has_text = 0, read_to = 0 WHERE id = old.source;
+END;
 
 -- What a search finds. Each has all that decides who may see it, so the query asks and nothing is filtered after it.
 CREATE TABLE piece (

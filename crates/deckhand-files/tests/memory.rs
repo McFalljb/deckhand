@@ -57,6 +57,13 @@ fn takes_all(index: &mut Index, since: i64, mut with: impl FnMut(&str, &Root) ->
         index.check().unwrap();
     }
 }
+/// Whatever is behind has the same chat as this one.
+fn follow(index: &mut Index, leads: i64) {
+    while let Some(behind) = index.next(0).unwrap() {
+        index.pass_over(behind.id, Some(leads)).unwrap();
+        index.check().unwrap();
+    }
+}
 fn found(index: &Index, sees: &Sees, words: &[&str], filter: &Filter) -> Vec<(String, u32)> {
     index.search(sees, words, filter, 0, 100).unwrap().into_iter().map(|hit| (hit.chat.unwrap().conversation, hit.turn)).collect()
 }
@@ -143,6 +150,10 @@ fn a_chat_in_three_places_is_there_once_and_keeps_its_project() {
     let step = |id, same, owner| Step { same, ..whole(id, chat("one", owner, 10), vec![piece(Said::ByUser, 1, 10, "word")]) };
     index.take_in(&step(first.id, same, Some(project("p")))).unwrap();
     index.check().unwrap();
+    // the others have it once somebody has looked at them, too
+    let sees_of = |account: &str| Sees { sign_ins: Those::These(vec![sign_in(Harness::Claude, account)]), ..Sees::everything() };
+    assert_eq!(["/a", "/b"].iter().filter(|account| !listed(&index, &sees_of(account), &Filter::default()).is_empty()).count(), 1);
+    follow(&mut index, first.id);
     assert_eq!((index.next(0).unwrap(), found(&index, &Sees::everything(), &["word"], &Filter::default()).len()), (None, 1));
     for account in ["/a", "/b"] {
         let sees = Sees { sign_ins: Those::These(vec![sign_in(Harness::Claude, account)]), ..Sees::everything() };
@@ -155,7 +166,7 @@ fn a_chat_in_three_places_is_there_once_and_keeps_its_project() {
     let next = index.next(0).unwrap().unwrap();
     let same = next.others.iter().map(|it| it.id).collect();
     index.take_in(&step(next.id, same, None)).unwrap();
-    index.check().unwrap();
+    follow(&mut index, next.id);
     let hits = index.search(&Sees::everything(), &["word"], &Filter::default(), 0, 9).unwrap();
     assert_eq!((hits.len(), &hits[0].owner), (1, &Some(project("p"))));
     // The user's agents no longer have an account in one of the folders. Whichever file is read then, it is the same chat.

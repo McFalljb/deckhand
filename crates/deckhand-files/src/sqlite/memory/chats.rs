@@ -4,7 +4,7 @@
 
 use super::{Error, Index, Owner, Sees, SignIn, Tag, ask::Where};
 use crate::transcript::{Harness, Piece, Said};
-use rusqlite::{Connection, OptionalExtension, Row, params, types::ToSql};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,7 +56,7 @@ pub struct Behind {
     pub whole: bool,
     /// `None`: from its start.
     pub so_far: Option<SoFar>,
-    /// Other files with a chat of this name.
+    /// Other files with a chat of this name, but for those of which somebody knows that there is none in them.
     pub others: Vec<Other>,
 }
 /// How far a file was read, and what the reader knew by then.
@@ -89,7 +89,7 @@ pub struct Step {
     pub is_end: bool,
     /// It is the first of this file: whatever the chat had from there, or from another file, goes.
     pub begins: bool,
-    /// The other files that are the same chat. They aren't read.
+    /// The other files that are the same chat. They aren't read. Each has it once somebody has looked at it, too: [`Index::pass_over`].
     pub same: Vec<i64>,
     pub chat: Chat,
     pub pieces: Vec<Piece>,
@@ -132,9 +132,9 @@ impl Index {
             let mut known = known.collect::<Result<BTreeMap<_, _>, _>>()?;
             let mut put = change.prepare_cached(
                 "INSERT INTO source (path, account, disk, file, size, modified, root, harness, conversation, parent, v1_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT (path, account) DO UPDATE SET (disk, file, size, modified, root) = (?3, ?4, ?5, ?6, ?7) RETURNING conversation",
+                 ON CONFLICT (path, account) DO UPDATE SET (disk, file, size, modified, root, is_nobodys) = (?3, ?4, ?5, ?6, ?7, 0) RETURNING conversation",
             )?;
-            let mut look = change.prepare_cached("UPDATE source SET is_behind = 1 WHERE conversation = ?1 AND harness = ?2")?;
+            let mut look = change.prepare_cached("UPDATE source SET is_behind = 1 WHERE conversation = ?1 AND harness = ?2 AND NOT is_nobodys")?;
             for it in files {
                 let Stamp { disk, file, size, written } = it.stamp;
                 if known.remove(&it.path).is_some_and(|before| before.is.stamp == it.stamp) {
@@ -169,7 +169,7 @@ impl Index {
     pub fn keep_since(&mut self, since: i64) -> Result<bool, Error> {
         let since = since.saturating_mul(NANOS);
         let change = self.index.transaction()?;
-        change.execute("UPDATE source SET is_behind = 1, read_to = 0 WHERE has_text = 0 AND is_behind = 0 AND modified >= ?1 AND id IN (SELECT source FROM chat)", [since])?;
+        change.execute("UPDATE source SET is_behind = 1, read_to = 0 WHERE has_text = 0 AND is_behind = 0 AND modified >= ?1 AND id IN (SELECT source FROM chat WHERE parent IS NULL)", [since])?;
         let old: Option<i64> = change.prepare_cached("SELECT id FROM source WHERE has_text = 1 AND modified < ?1 LIMIT 1")?.query_row([since], |row| row.get(0)).optional()?;
         if let Some(old) = old {
             change.execute("DELETE FROM piece WHERE source = ?1 AND turn > 0", [old])?;
@@ -198,25 +198,43 @@ impl Index {
             Ok(Behind { id, root, is, whole, so_far: (at > 0).then(so_far).transpose()?, others: vec![] })
         });
         let Some(mut behind) = behind.optional()? else { return Ok(None) };
-        let mut others = self.index.prepare_cached(&format!("SELECT {FILE} FROM source WHERE conversation = ?1 AND harness = ?2 AND id <> ?3 ORDER BY id"))?;
+        let mut others = self.index.prepare_cached(&format!("SELECT {FILE} FROM source WHERE conversation = ?1 AND harness = ?2 AND id <> ?3 AND NOT is_nobodys ORDER BY id"))?;
         behind.others = others.query_map(params![behind.is.conversation, behind.root.sign_in.harness.name(), behind.id], file)?.collect::<Result<_, _>>()?;
         Ok(Some(behind))
     }
 
-    /// The file says another name for its chat than its own name does. It is to be looked at once more.
+    /// The file says another name for its chat than its own name does. It is to be looked at once more, with all that have either name.
     pub fn is_named(&mut self, id: i64, conversation: &str) -> Result<(), Error> {
         let change = self.index.transaction()?;
+        look_at_all_of(&change, id)?;
         change.execute("UPDATE source SET conversation = ?2 WHERE id = ?1", params![id, conversation])?;
-        change.execute("UPDATE source SET is_behind = 1 WHERE conversation = ?2 AND harness = (SELECT harness FROM source WHERE id = ?1)", params![id, conversation])?;
+        look_at_all_of(&change, id)?;
         Ok(change.commit()?)
     }
 
-    /// It can't be read, or it is no chat of a person's, or the same chat as another file, `leads`, which is the one that is read. Nobody
+    /// It can't be read now. What was read of it before stays, and it is looked at again after the next list with it.
+    pub fn leave(&mut self, id: i64) -> Result<(), Error> {
+        self.index.execute("UPDATE source SET is_behind = 0, size = 0, modified = 0 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// It is no chat of a person's, or the same chat as another file, `leads`, which is the one that is read. Nobody
     /// looks at it again before something becomes of one of them.
     pub fn pass_over(&mut self, id: i64, leads: Option<i64>) -> Result<(), Error> {
+        let chat = "SELECT chat.harness, chat.conversation, source.account, chat.owner FROM chat, source WHERE chat.source = ?1 AND source.id = ?2";
+        let chat = self.index.query_row(chat, params![leads, id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Tag>(3)?)));
+        if let Some((harness, conversation, account, owner)) = chat.optional()? {
+            let owner = self.store.query_row("SELECT id FROM owner WHERE tag = ?1", [owner], |row| row.get(0)).optional()?;
+            owner.map_or(Ok(()), |owner| belongs_to(&self.store, (&harness, &conversation, &account), owner))?;
+        }
         let change = self.index.transaction()?;
         change.execute("DELETE FROM chat WHERE source = ?1", [id])?;
-        change.execute("UPDATE source SET is_behind = 0, has_text = 0, read_to = 0, chat = (SELECT tag FROM chat WHERE source = ?2) WHERE id = ?1", params![id, leads])?;
+        if leads.is_none() {
+            // (another one may have followed it)
+            change.execute("UPDATE source SET is_nobodys = 1 WHERE id = ?1", [id])?;
+            look_at_all_of(&change, id)?;
+        }
+        change.execute("UPDATE source SET is_behind = 0, chat = (SELECT tag FROM chat WHERE source = ?2) WHERE id = ?1", params![id, leads])?;
         Ok(change.commit()?)
     }
 
@@ -224,10 +242,13 @@ impl Index {
         let Step { id, chat, .. } = step;
         let (name, accounts) = {
             let mut its = self.index.prepare_cached("SELECT harness, account FROM source WHERE id = ?1")?;
-            let mut its = |id: i64| its.query_row([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)));
-            let (name, own) = its(*id)?;
-            let others = step.same.iter().map(|id| Ok(its(*id)?.1)).collect::<Result<Vec<_>, Error>>()?;
-            (name, [vec![own], others].concat())
+            let (name, own) = its.query_row([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            let mut accounts = vec![own];
+            for id in &step.same {
+                let was_seen = "SELECT account FROM source WHERE id = ?1 AND NOT is_behind";
+                accounts.extend(self.index.prepare_cached(was_seen)?.query_row([id], |row| row.get(0)).optional()?);
+            }
+            (name, accounts)
         };
         // (first the store: a chat that it knows and the index doesn't harms nothing)
         let (tag, owner) = tag_of(&mut self.store, &name, &accounts, chat)?;
@@ -244,7 +265,7 @@ impl Index {
              ON CONFLICT (tag) DO UPDATE SET (owner, parent, model, role, title, started, ended, turns, failed_calls) = (?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![tag, id, name, chat.conversation, owner, chat.parent, chat.model, chat.role, chat.title, chat.started, chat.ended, chat.turns, chat.failed_calls],
         )?;
-        change.execute(&format!("UPDATE source SET chat = ?1, is_behind = 0, has_text = 0, read_to = 0 WHERE id IN ({same})"), [tag])?;
+        change.execute(&format!("UPDATE source SET chat = ?1 WHERE id IN ({same}) AND NOT is_behind"), [tag])?;
         let so_far = step.so_far.as_ref();
         change.execute(
             "UPDATE source SET chat = ?2, is_behind = ?3, has_text = ?4, read_to = ?5, read_size = ?6, read_modified = ?7, before = ?8, reader = ?9 WHERE id = ?1",
@@ -309,6 +330,7 @@ impl Index {
             ("the text of a chat is there and nobody knows", "SELECT 1 FROM piece JOIN source ON source.id = piece.source WHERE turn > 0 AND NOT has_text"),
             ("a piece is in another file than its chat", "SELECT 1 FROM piece JOIN chat ON chat.tag = piece.chat WHERE piece.source <> chat.source"),
             ("a helper is searched", "SELECT 1 FROM piece JOIN chat ON chat.tag = piece.chat WHERE parent IS NOT NULL"),
+            ("somebody is to look again at a file that has no chat", "SELECT 1 FROM source WHERE is_nobodys AND (is_behind OR chat IS NOT NULL)"),
             ("a chat has two titles", "SELECT 1 FROM piece WHERE turn = 0 AND kind = 'speech' GROUP BY chat HAVING count(*) > 1"),
         ] {
             assert!(!self.index.prepare(sql)?.exists([])?, "{what}");
@@ -353,35 +375,36 @@ fn v1_name(path: &str) -> String {
     })
 }
 
-/// The chat's names in the index: its own, and that of whose it is. The store knows them, or does from now on.
+/// The chat's names in the index: its own, by the first of these accounts, and that of whose it is. The store knows them, or does from
+/// now on, for all of the accounts: whichever copy is left then, it is known whose it is.
 fn tag_of(store: &mut Connection, harness: &str, accounts: &[String], chat: &Chat) -> Result<(Tag, Tag), Error> {
     let change = store.transaction()?;
-    let of: Vec<&dyn ToSql> = [&harness as &dyn ToSql, &chat.conversation].into_iter().chain(accounts.iter().map(|it| it as _)).collect();
-    let marks = vec!["?"; accounts.len()].join(", ");
-    let sql =
-        format!("SELECT chat.tag, owner.tag, owner.kind FROM chat JOIN owner ON owner.id = chat.owner WHERE harness = ? AND conversation = ? AND account IN ({marks}) ORDER BY chat.rowid LIMIT 1");
-    let known: Option<(Tag, Tag, String)> = change.prepare_cached(&sql)?.query_row(&*of, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-    let is_known = |kind: &str| kind != "unknown" || chat.owner.is_none();
-    let found = match known {
-        Some((tag, owner, kind)) if is_known(&kind) => (tag, owner),
-        known => {
-            let (id, owner) = owner(&change, chat.owner.as_ref().unwrap_or(&Owner::Unknown))?;
-            let tag = match known {
-                Some((tag, ..)) => {
-                    change.execute("UPDATE chat SET owner = ?2 WHERE tag = ?1", params![tag, id])?;
-                    tag
-                }
-                None => change.query_row(
-                    "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES (?1, ?2, ?3, ?4, unixepoch()) RETURNING tag",
-                    params![harness, chat.conversation, accounts[0], id],
-                    |row| row.get(0),
-                )?,
-            };
-            (tag, owner)
-        }
+    let known = {
+        let mut known =
+            change.prepare_cached("SELECT owner.id, owner.tag FROM chat JOIN owner ON owner.id = chat.owner WHERE harness = ?1 AND conversation = ?2 AND account = ?3 AND owner.kind <> 'unknown'")?;
+        let known = accounts.iter().map(|account| known.query_row(params![harness, chat.conversation, account], |row| Ok((row.get(0)?, row.get(1)?))).optional());
+        known.filter_map(Result::transpose).next().transpose()?
     };
+    let (id, owner) = known.map_or_else(|| owner(&change, chat.owner.as_ref().unwrap_or(&Owner::Unknown)), Ok)?;
+    for account in accounts {
+        belongs_to(&change, (harness, &chat.conversation, account), id)?;
+    }
+    let tag = change.query_row("SELECT tag FROM chat WHERE harness = ?1 AND conversation = ?2 AND account = ?3", params![harness, chat.conversation, accounts[0]], |row| row.get(0))?;
     change.commit()?;
-    Ok(found)
+    Ok((tag, owner))
+}
+/// Whose an account's chat is, by the number of the owner. What is known of it stays.
+fn belongs_to(store: &Connection, (harness, conversation, account): (&str, &str, &str), owner: i64) -> Result<(), Error> {
+    let sql = "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES (?1, ?2, ?3, ?4, unixepoch())
+        ON CONFLICT (harness, conversation, account) DO UPDATE SET owner = ?4 WHERE owner <> ?4 AND owner IN (SELECT id FROM owner WHERE kind = 'unknown')";
+    store.prepare_cached(sql)?.execute(params![harness, conversation, account, owner])?;
+    Ok(())
+}
+/// All files under the name that this one has are to be looked at: which of them is read can be another matter now. But for those that are
+/// known to have no chat: that follows from their text alone, and they would take the lead from others once more.
+fn look_at_all_of(change: &Connection, id: i64) -> Result<(), Error> {
+    change.execute("UPDATE source SET is_behind = 1 WHERE (conversation, harness) = (SELECT conversation, harness FROM source WHERE id = ?1) AND NOT is_nobodys", [id])?;
+    Ok(())
 }
 /// Its number in the store and its name in the index. It is made if it isn't there.
 fn owner(store: &Connection, owner: &Owner) -> Result<(i64, Tag), Error> {

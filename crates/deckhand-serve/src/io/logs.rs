@@ -118,10 +118,17 @@ pub fn say(line: &str) {
     OUTPUT.lock().unwrap_or_else(PoisonError::into_inner).say(std::io::stderr().as_fd(), line);
 }
 
-/// It isn't this process's alone, so whether it blocks can't be changed. It is asked instead whether it has room. For a pipe
-/// that is a promise for so many bytes at once (`PIPE_BUF`, which is 512 or more). A terminal of Linux has its room in pieces of
-/// 256 bytes and promises only one, and the end of a line is a piece of its own there.
-const PIECE: usize = 256;
+/// The output isn't this process's alone, so whether it blocks can't be changed. It is asked instead whether it has room, and
+/// that is a promise for so many bytes at once. For a pipe: `PIPE_BUF`, which is 512 or more. A terminal of Linux has its room in
+/// pieces of 256 bytes and promises only one, and the end of a line is a piece of its own there. One of macOS says so as long as
+/// no more than 256 bytes wait in it, and takes 768 then, or 200 if it is a slow one (measured on macOS 27).
+fn at_once(to: BorrowedFd<'_>) -> usize {
+    match rustix::termios::tcgetattr(to) {
+        Ok(slow) if cfg!(target_os = "macos") && slow.output_speed() < 9600 => 200,
+        Ok(_) if cfg!(target_os = "macos") => 768,
+        _ => 256,
+    }
+}
 
 struct Output {
     missing: u64,
@@ -142,7 +149,7 @@ impl Output {
         if self.is_broken_off && !self.piece(to, b"\n") {
             return false;
         }
-        let is_there = line.as_bytes().chunks(PIECE).all(|piece| self.piece(to, piece));
+        let is_there = line.as_bytes().chunks(at_once(to)).all(|piece| self.piece(to, piece));
         if is_there {
             self.piece(to, b"\n");
         }
@@ -171,9 +178,19 @@ mod tests {
     /// Whatever can be somebody's error output: our end, and theirs.
     fn outputs() -> Vec<(&'static str, std::os::fd::OwnedFd, File)> {
         let size = pty::Size { columns: 80, rows: 24, width: 0, height: 0 };
-        let ((read, write), (ours, theirs), terminal, stopped) = (fd::pipe().unwrap(), sock::pair().unwrap(), pty::open(size).unwrap(), pty::open(size).unwrap());
+        let ((read, write), (ours, theirs)) = (fd::pipe().unwrap(), sock::pair().unwrap());
+        let [terminal, stopped, slow] = [(); 3].map(|()| pty::open(size).unwrap());
+        let mut about = rustix::termios::tcgetattr(&slow.theirs).unwrap();
+        about.set_speed(300).unwrap();
+        rustix::termios::tcsetattr(&slow.theirs, rustix::termios::OptionalActions::Now, &about).unwrap();
         rustix::termios::tcflow(&stopped.theirs, rustix::termios::Action::OOff).unwrap();
-        let all = [("a pipe", write, read), ("a socket", ours, theirs), ("a terminal", terminal.theirs, terminal.ours), ("a terminal that was stopped", stopped.theirs, stopped.ours)];
+        let all = [
+            ("a pipe", write, read),
+            ("a socket", ours, theirs),
+            ("a slow terminal", slow.theirs, slow.ours),
+            ("a terminal", terminal.theirs, terminal.ours),
+            ("a terminal that was stopped", stopped.theirs, stopped.ours),
+        ];
         // (whoever started this core gave it one that waits)
         all.into_iter()
             .inspect(|(_, ours, theirs)| [(ours, false), (theirs, true)].iter().for_each(|(end, not)| rustix::io::ioctl_fionbio(end, *not).unwrap()))
@@ -222,7 +239,9 @@ mod tests {
                         assert!((next..next + 2).any(|next| line(next).starts_with(text)) && !n.is_empty(), "{name}, {long}: {text:?} after {next}");
                     }
                 }
-                assert_eq!(next, ALL + 1, "{name}, {long}");
+                assert_eq!(next + output.missing as usize, ALL + 1, "{name}, {long}");
+                // (a slow one of macOS has no room for a line behind the one that says how many are missing)
+                assert!(output.missing == 0 || cfg!(target_os = "macos") && name == "a slow terminal", "{name}, {long}: somebody reads again, and it is still cut off");
             }
         }
     }

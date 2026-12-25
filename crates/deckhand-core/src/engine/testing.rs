@@ -932,7 +932,8 @@ impl Desk {
         incoming.done().unwrap()
     }
     /// What a client was sent, but for its views, which it takes in. It holds an answer until it has the view that this
-    /// speaks of, as every client does. Only on a new link can one come before its view, and none is lost.
+    /// speaks of, as every client does. Only on a new link can one come before its view, or on one that is over, where nothing is
+    /// shown any more. None is lost.
     pub fn hears(&mut self, client: &mut Someone) -> Vec<CoreMessage> {
         self.hears_until(client, |_| false)
     }
@@ -942,7 +943,9 @@ impl Desk {
     /// its links, for as long as it is the same core.
     pub fn hears_until(&mut self, client: &mut Someone, last: impl Fn(&CoreMessage) -> bool) -> Vec<CoreMessage> {
         let mut others = vec![];
-        while let Some(message) = self.next(client.link) {
+        let link = client.link;
+        let is_over = |world: &World| world.is_dead || world.dropped.contains(&link);
+        while let Some(message) = self.next(link) {
             let is_last = last(&message);
             let views = client.has_views;
             match message {
@@ -967,7 +970,7 @@ impl Desk {
                     let before = client.needs.replace((self.cores, needs));
                     assert!(before.is_none_or(|(core, before)| core != self.cores || before <= needs), "an answer speaks of an older view than the last: {before:?}, and then {message:?}");
                     let has_it = client.watches.is_empty() || client.views.covers(needs);
-                    assert!(has_it || !client.has_views, "it came before its view: {message:?}");
+                    assert!(has_it || !client.has_views || is_over(&self.there.0.borrow()), "it came before its view: {message:?}");
                     if has_it { others.push(message) } else { client.held.push((needs, message)) }
                 }
                 other => others.push(other),
@@ -981,7 +984,6 @@ impl Desk {
             }
         }
         // (if the link is over, they come with the next one)
-        let is_over = |world: &World| world.is_dead || world.dropped.contains(&client.link);
         assert!(client.held.is_empty() || is_over(&self.there.0.borrow()), "the views of an answer never came: {:?}", client.held);
         others
     }

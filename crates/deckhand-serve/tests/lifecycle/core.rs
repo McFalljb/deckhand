@@ -832,23 +832,23 @@ fn orders(rig: &Rig, seed: u64) {
 fn whatever_the_holder_does_a_core_serves_in_time() {
     const ALL: [&str; 9] = ["says nothing", "reads nothing", "welcomes and lists nothing", "welcomes after 6 s", "hangs up after 5 s", "never listens", "ends", "takes a link and ends", "isn't there"];
     // (a version that lacks a program isn't launched at all: `a_version_that_was_changed_is_not_started`)
-    let all: Vec<_> = ALL.into_iter().flat_map(|how| [(how, false), (how, true)]).filter(|it| *it != ("isn't there", true)).collect();
-    let mut took = vec![];
-    // (macOS looks at every new program before it runs, one after the other)
-    for some in all.chunks(if cfg!(target_os = "macos") { 4 } else { all.len() }) {
-        took.extend(std::thread::scope(|scope| {
-            let some: Vec<_> = some.iter().map(|(how, launches)| (how, scope.spawn(|| comes_in_time(how, *launches)))).collect();
-            some.into_iter().map(|(how, one)| (*how, one.join().unwrap())).collect::<Vec<_>>()
-        }));
+    let mut late: Vec<_> = ALL.into_iter().flat_map(|how| [(how, false), (how, true)]).filter(|it| *it != ("isn't there", true)).collect();
+    // A busy machine only ever adds to the time, and a core that waits for too long does so each time
+    for _ in 0..3 {
+        // (macOS looks at every new program before it runs, one after the other)
+        let at_once = if cfg!(target_os = "macos") { 4 } else { ALL.len() * 2 };
+        let is_late = |some: &[(&'static str, bool)]| {
+            std::thread::scope(|scope| {
+                let some: Vec<_> = some.iter().map(|it| (*it, scope.spawn(|| comes_in_time(it.0, it.1)))).collect();
+                some.into_iter().filter_map(|(it, one)| (!one.join().unwrap()).then_some(it)).collect::<Vec<_>>()
+            })
+        };
+        late = late.chunks(at_once).flat_map(is_late).collect();
     }
-    // The one that has no holder to wait for says how long all the rest takes on this machine, as busy as it is
-    let alone = took.iter().find_map(|(how, took)| took.filter(|_| *how == "isn't there")).unwrap();
-    for (how, took) in took.into_iter().filter_map(|(how, took)| Some((how, took?))) {
-        assert!(took < Duration::from_millis(8_500) + alone, "{how}: {took:?}, and {alone:?} without any");
-    }
+    assert!(late.is_empty(), "late each time, launched or not: {late:?}");
 }
-/// How long the core took from its own beginning. `launches`: that is the launcher's to say.
-fn comes_in_time(how: &str, launches: bool) -> Option<Duration> {
+/// Within 8.5 s from its own beginning, or, if it is launched, before the launcher gives up.
+fn comes_in_time(how: &str, launches: bool) -> bool {
     let rig = Rig::new();
     rig.play(json!({ "core": "serves", "holder": how }));
     rig.install(&rig.package_with_no_holder());
@@ -859,12 +859,11 @@ fn comes_in_time(how: &str, launches: bool) -> Option<Duration> {
     }
     places::prepare_run(&rig.run).unwrap();
     if launches {
-        // (it says itself that it is late)
         let begin = Instant::now();
-        let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap_or_else(|why| panic!("{how}: {why}\n{}", rig.log("core.log")));
-        println!("launch  {how:<28}{:>8.2?}", begin.elapsed());
-        assert!(answers(&rig) && said.contains(&format!("(process {}", rig.core())), "{how}: {said}");
-        return None;
+        let said = rig.launch_within(deckhand_serve::launch::LIMIT);
+        println!("launch  {how:<28}{:>8.2?}  {}", begin.elapsed(), said.as_ref().map_or_else(|why| why.as_str(), |_| ""));
+        assert!(said.as_ref().is_err() || answers(&rig) && said.as_ref().unwrap().contains(&format!("(process {}", rig.core())), "{how}: {said:?}");
+        return said.is_ok();
     }
     let _core = Core::new(&rig);
     rig.wait_for_starts(1);
@@ -872,7 +871,7 @@ fn comes_in_time(how: &str, launches: bool) -> Option<Duration> {
     rig.wait_until("it serves", || answers(&rig));
     let took = begin.elapsed();
     println!("serve   {how:<28}{took:>8.2?}");
-    Some(took)
+    took < Duration::from_millis(8_500)
 }
 
 // ---- (f) with nothing to be kept

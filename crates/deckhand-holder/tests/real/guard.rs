@@ -1,8 +1,7 @@
 //! What a test starts ends with it, whatever becomes of the test: also if it is killed. Everything that is started for a place has
 //! the place's name in its arguments, and each place has a guard that goes by that. It is a program of its own, in a group of its
 //! own: so it is there also if the test is killed with all that it had started.
-//!
-//! For the test programs that start real holders: here `real`, and `lifecycle` in deckhand-serve.
+//! (`lifecycle` in deckhand-serve has one like it: `rig.rs`.)
 
 use std::{
     fs,

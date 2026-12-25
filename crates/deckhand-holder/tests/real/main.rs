@@ -8,7 +8,6 @@
 mod agent;
 mod children;
 mod core;
-#[path = "../guard/mod.rs"]
 mod guard;
 mod kills;
 mod life;

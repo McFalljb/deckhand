@@ -1,5 +1,5 @@
 //! A real holder in a folder of its own, and everything it started ends with the test. If the test's program itself is killed, the
-//! place's guard sees to that (`tests/guard`). Besides, the holder has an alarm set that goes along through its upgrades, a child
+//! place's guard sees to that (`guard.rs`). Besides, the holder has an alarm set that goes along through its upgrades, a child
 //! that is this program again has one too, and a keeper that went on ends with the children.
 
 use std::os::fd::AsFd;

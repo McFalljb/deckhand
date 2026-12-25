@@ -527,6 +527,40 @@ fn an_end_that_was_faster_than_the_cancel_counts() {
     assert!(matches!(server.client().call(close(1), in_ms(300)), Ok(Answer::Done(_))));
 }
 
+/// Whoever is impatient stops the same wait twice, and not the next one, too.
+#[test]
+fn a_second_stop_is_for_the_same_wait() {
+    let (is_asked, was_asked) = channel();
+    let (may_end, ends) = channel();
+    let server = server(move |next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let asked = peer.hears().unwrap();
+        is_asked.send(()).unwrap();
+        let _cancel = peer.hears().unwrap();
+        is_asked.send(()).unwrap();
+        ends.recv_timeout(SOON).unwrap();
+        peer.answers(&asked, json!({ "state": "final", "answer": { "end": "refused", "refusal": { "code": "cancelled", "message": "x" } } }));
+        let next = [peer.hears().unwrap(), peer.hears().unwrap()].into_iter().find(|it| it["type"] == "command").unwrap();
+        peer.is_done(&next, json!({}));
+        peer.hears()
+    });
+    let mut client = server.client();
+    let stopper = client.stopper();
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| client.call(close(1), soon()));
+        for _ in 0..2 {
+            was_asked.recv_timeout(SOON).unwrap();
+            stopper.stop();
+        }
+        // (so that it is heard while the end of the cancelled one is waited for)
+        thread::sleep(Duration::from_millis(50));
+        may_end.send(()).unwrap();
+        assert_eq!(waits.join().unwrap().unwrap_err(), Unanswered { fate: Fate::Stopped, why: Why::Stopped });
+    });
+    assert!(matches!(client.call(close(2), soon()), Ok(Answer::Done(_))));
+}
+
 /// Whoever listens late, or is asked for something, or hears what it knows already.
 #[test]
 fn what_isnt_for_this_program_does_no_harm() {

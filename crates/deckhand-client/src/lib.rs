@@ -43,9 +43,11 @@ mod client;
 mod events;
 mod place;
 mod run;
+mod stop;
 mod wire;
 
 pub use answer::{Answer, Done, Fate, LongText, Question, Unanswered, Why};
 pub use client::Client;
 pub use events::Heard;
 pub use place::{Place, SOCKET, TOKEN, Who};
+pub use stop::Stopper;

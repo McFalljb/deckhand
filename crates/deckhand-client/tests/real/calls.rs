@@ -1,6 +1,9 @@
 //! What a call gives back, and to whom.
 
-use std::{thread, time::Duration};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 use deckhand_client::{Answer, Client, Fate, LongText, Unanswered, Who, Why};
 use deckhand_protocol::{
@@ -11,7 +14,7 @@ use deckhand_protocol::{
 };
 use serde_json::json;
 
-use crate::rig::{CLOSE, COMPARE, Core, close, compare, done, in_ms, later, soon, text};
+use crate::rig::{CLOSE, COMPARE, Core, SOON, close, compare, done, in_ms, later, soon, text};
 
 #[test]
 fn a_reply_a_refusal_and_a_question_are_three_things() {
@@ -151,4 +154,54 @@ fn each_of_our_programs_is_who_it_says() {
     let said: Vec<_> = core.all().iter().filter(|it| it["is"] == "said").map(|it| it["text"].as_str().unwrap().to_owned()).collect();
     assert_eq!(said.len(), 5, "three hellos and two messages: {said:#?}");
     assert_eq!(said[3], r#"{"type":"news.seen","seq":3}"#);
+}
+
+/// By another thread: its user has cancelled, or the program is to end. It is as if the time were over.
+#[test]
+fn a_wait_can_be_stopped_from_outside() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    let stopper = client.stopper();
+    let before = Instant::now();
+    core.plans(CLOSE, later());
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| client.call(close(1), soon()));
+        core.next("runs");
+        stopper.stop();
+        let stopped = waits.join().unwrap().unwrap_err();
+        assert_eq!(stopped, Unanswered { fate: Fate::Stopped, why: Why::Stopped });
+        assert_eq!(stopped.to_string(), "this program waits no longer: it was stopped, and part of it may have been done");
+    });
+    // If nobody waits, it is for whoever is the next, and for nobody after that.
+    core.plans(CLOSE, done());
+    stopper.stop();
+    assert_eq!(client.call(close(2), soon()).unwrap_err(), Unanswered { fate: Fate::NotRun, why: Why::Stopped });
+    assert!(matches!(client.call(close(3), soon()), Ok(Answer::Done(_))));
+    let asked: Vec<_> = core.asked().into_iter().map(|(_, name)| name).collect();
+    assert_eq!(asked, [CLOSE, "request.cancel", CLOSE]);
+
+    // A question stays open, and an event comes the next time.
+    core.does(json!({ "do": "ask_first", "command": CLOSE, "words": "x" }));
+    let Ok(Answer::Asks(question)) = client.call(close(4), soon()) else { panic!() };
+    let question = thread::scope(|scope| {
+        let waits = scope.spawn(|| client.wait_on(question, soon()));
+        thread::sleep(Duration::from_millis(30));
+        stopper.clone().stop();
+        let Ok(Answer::Asks(question)) = waits.join().unwrap() else { panic!() };
+        question
+    });
+    core.does(json!({ "do": "decide", "ask": question.ask, "yes": true }));
+    assert!(matches!(client.wait_on(question, soon()), Ok(Answer::Done(_))));
+    stopper.stop();
+    assert_eq!(client.next_event(soon()), Ok(None));
+
+    // Also while there is no core.
+    drop(core);
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| client.call(close(5), soon()));
+        thread::sleep(Duration::from_millis(100));
+        stopper.stop();
+        assert_eq!(waits.join().unwrap().unwrap_err(), Unanswered { fate: Fate::NotRun, why: Why::Stopped });
+    });
+    assert!(before.elapsed() < SOON / 2, "{:?}", before.elapsed());
 }

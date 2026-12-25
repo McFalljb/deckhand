@@ -2,6 +2,7 @@
 
 use std::{
     marker::PhantomData,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -24,7 +25,8 @@ use crate::{
     answer::typed,
     events::Events,
     run::{End, Run, is_unknown},
-    wire::{self, Wire},
+    stop::{Stopper, Stops},
+    wire::Wire,
 };
 
 /// For the core to answer a hello, however much time the call has.
@@ -44,6 +46,7 @@ const PAUSE_MAX: Duration = Duration::from_secs(1);
 /// only waited for ends with it.
 pub struct Client {
     place: Place,
+    stops: Arc<Stops>,
     link: Option<Wire>,
     /// The last one.
     welcome: Welcome,
@@ -76,18 +79,22 @@ impl Why {
         match self {
             Self::Lost | Self::NotThere(_) => true,
             Self::Refused(refusal) => after(refusal.code()) == After::ComeBack,
-            Self::NoToken | Self::Late | Self::Nonsense(_) | Self::Stranger(_) => false,
+            Self::NoToken | Self::Late | Self::Stopped | Self::Nonsense(_) | Self::Stranger(_) => false,
         }
+    }
+    /// The wait is over, and not the link.
+    fn is_time(&self) -> bool {
+        matches!(self, Self::Late | Self::Stopped)
     }
 }
 
 impl Client {
     /// Connects and says hello. If no core is there, that is said at once.
     pub fn connect(place: Place, until: Instant) -> Result<Self, Why> {
-        let run = Run::new();
-        let (link, welcome) = enter(&place, &run, until)?;
+        let (run, stops) = (Run::new(), Arc::new(Stops::new().map_err(|e| Why::NotThere(e.to_string()))?));
+        let (link, welcome) = enter(&place, &run, &stops, until)?;
         let events = Events::new(matches!(place.who, Who::Plugin { .. }));
-        let mut client = Self { place, link: Some(link), welcome, run, events, over: None, pings: (0, 0) };
+        let mut client = Self { place, stops, link: Some(link), welcome, run, events, over: None, pings: (0, 0) };
         client.run.came(&client.welcome);
         Ok(client)
     }
@@ -96,6 +103,11 @@ impl Client {
     /// as of the last link.
     pub fn welcome(&self) -> &Welcome {
         &self.welcome
+    }
+
+    /// For another thread, to end a wait of this one: when its user has cancelled, or this program is to end.
+    pub fn stopper(&self) -> Stopper {
+        self.stops.stopper.clone()
     }
 
     /// Sends a command, and waits until it is over or the user is asked.
@@ -128,7 +140,7 @@ impl Client {
         let (id, question) = (question.request, question.of());
         self.run.take_up(id, question.command);
         match self.ready(Some(id), until) {
-            Err(Why::Late) => typed(Answer::Asks(question)),
+            Err(why) if why.is_time() => typed(Answer::Asks(question)),
             Err(why) => typed(self.leave(id, why)?),
             Ok(()) => typed(self.wait(id, Some(question), until)?),
         }
@@ -141,7 +153,7 @@ impl Client {
         self.events.ask(to.clone(), self.pings.0 + 1);
         self.tell(&ClientMessage::EventsSubscribe(to), until)
     }
-    /// The next one. `None`: the time is up. Without any time it is one that is here already.
+    /// The next one. `None`: the time is up, or it was stopped. Without any time it is one that is here already.
     pub fn next_event(&mut self, until: Instant) -> Result<Option<Heard>, Why> {
         if let Some(heard) = self.events.take() {
             return Ok(Some(heard));
@@ -153,7 +165,7 @@ impl Client {
             }
             more = match more {
                 Ok(()) => self.hear_more(until),
-                Err(Why::Late) => return Ok(None),
+                Err(why) if why.is_time() => return Ok(None),
                 Err(why) if why.passes() && !was_lost => {
                     was_lost = true;
                     self.come_back(Some(&why), until)
@@ -217,10 +229,10 @@ impl Client {
                 Err(last) => break last,
             }
         };
-        if why == Why::Late && !self.run.has_end(id) {
+        if why.is_time() && !self.run.has_end(id) {
             match asked {
                 Some(question) => return Ok(Answer::Asks(question)),
-                None => why = self.stop(id),
+                None => why = self.cancel(id, why),
             }
         }
         self.leave(id, why)
@@ -238,7 +250,7 @@ impl Client {
         }
         let (fate, why) = match self.run.end(id) {
             Some(End::Done(reply, text)) => return Ok(Answer::Done(Done { reply, text })),
-            Some(End::Refused(refusal)) if refusal.code() == ErrorCode::Cancelled && why == Why::Late => (Fate::Stopped, why),
+            Some(End::Refused(refusal)) if refusal.code() == ErrorCode::Cancelled && why.is_time() => (Fate::Stopped, why),
             Some(End::Refused(refusal)) if is_unknown(&refusal) => (Fate::Unknown, Why::Refused(refusal)),
             Some(End::Refused(refusal)) => return Ok(Answer::Refused(refusal)),
             Some(End::Nobody(fate)) => (fate, why),
@@ -259,17 +271,22 @@ impl Client {
         }
         self.step(Some(until))
     }
-    /// It took too long. It may be over before the core hears that, and then that counts. Why it has no end, if it has none.
-    fn stop(&mut self, id: RequestId) -> Why {
+    /// Its time is over (`why`). It may be over itself before the core hears that, and then that counts. Why it has no end, if
+    /// it has none.
+    fn cancel(&mut self, id: RequestId, why: Why) -> Why {
         let until = Instant::now() + CANCEL_WAIT;
         let cancel = self.run.next(RequestCancel { request: id }.into());
         let mut heard = self.send(&[&write(&ClientMessage::Command(cancel))], until);
         while heard.is_ok() && !self.is_over(id) {
-            heard = self.step(Some(until));
+            heard = match self.step(Some(until)) {
+                // (that was for this same wait)
+                Err(Why::Stopped) => Ok(()),
+                heard => heard,
+            }
         }
         match heard {
-            Ok(()) | Err(Why::Late | Why::Lost) => Why::Late,
-            Err(why) => why,
+            Ok(()) | Err(Why::Late | Why::Lost | Why::Stopped) => why,
+            Err(ended) => ended,
         }
     }
 
@@ -279,13 +296,14 @@ impl Client {
     /// is here, and nobody needs one: it can have come with the last words of a link.
     fn ready(&mut self, id: Option<RequestId>, until: Instant) -> Result<(), Why> {
         let ended = self.look().err();
-        match ended {
-            _ if id.is_some_and(|id| self.run.has_end(id)) => Ok(()),
-            Some(why) if !why.passes() => Err(why),
-            _ if Instant::now() >= until => Err(Why::Late),
-            None if self.link.is_some() => Ok(()),
-            why => self.come_back(why.as_ref(), until),
+        if id.is_some_and(|id| self.run.has_end(id)) {
+            return Ok(());
         }
+        if let Some(why) = ended.as_ref().filter(|why| !why.passes()) {
+            return Err(why.clone());
+        }
+        self.stops.left(until)?;
+        if self.link.is_some() { Ok(()) } else { self.come_back(ended.as_ref(), until) }
     }
     /// Takes in what came while nobody looked, and waits for nothing. An error: that was the end of the link.
     fn look(&mut self) -> Result<(), Why> {
@@ -293,7 +311,7 @@ impl Client {
         let enough = reads(self).unwrap_or_default() + LOOK_MAX;
         while reads(self).is_some_and(|reads| reads < enough) {
             match self.step(None) {
-                Err(Why::Late) => break,
+                Err(why) if why.is_time() => break,
                 heard => heard?,
             }
         }
@@ -308,7 +326,7 @@ impl Client {
         // (a core that ended the link by itself needs a moment)
         let mut pause = if matches!(why, Some(Why::Refused(_))) { PAUSE_MIN } else { Duration::ZERO };
         loop {
-            wire::pause(pause);
+            self.stops.pause(pause)?;
             let why = match self.enter_again(until) {
                 Ok(()) => return Ok(()),
                 Err(why) => why,
@@ -320,7 +338,7 @@ impl Client {
         }
     }
     fn enter_again(&mut self, until: Instant) -> Result<(), Why> {
-        let (link, welcome) = enter(&self.place, &self.run, until).inspect_err(|why| self.ended(why))?;
+        let (link, welcome) = enter(&self.place, &self.run, &self.stops, until).inspect_err(|why| self.ended(why))?;
         if welcome.caller != self.welcome.caller {
             return Err(Why::Stranger(Box::new(welcome.caller)));
         }
@@ -340,7 +358,7 @@ impl Client {
             },
             // The core would send the same again to the same run.
             Why::Nonsense(_) => self.run.begins_anew(),
-            Why::NoToken | Why::NotThere(_) | Why::Lost | Why::Late | Why::Stranger(_) => {}
+            Why::NoToken | Why::NotThere(_) | Why::Lost | Why::Late | Why::Stopped | Why::Stranger(_) => {}
         }
     }
 
@@ -362,10 +380,10 @@ impl Client {
 
     // ---- what comes
 
-    /// The next thing that comes, or that is here already (`Wire::next`). After every error but `Late` the link is gone.
+    /// The next thing that comes, or that is here already (`Wire::next`). After every error that isn't the time's the link is gone.
     fn step(&mut self, until: Option<Instant>) -> Result<(), Why> {
         self.hears(until).inspect_err(|why| {
-            if *why != Why::Late {
+            if !why.is_time() {
                 self.ended(why);
             }
         })
@@ -414,8 +432,8 @@ impl Client {
 }
 
 /// Opens a link, and looks at who the core takes this program for before anything is asked.
-fn enter(place: &Place, run: &Run, until: Instant) -> Result<(Wire, Welcome), Why> {
-    let mut link = Wire::connect(&place.socket, until)?;
+fn enter(place: &Place, run: &Run, stops: &Arc<Stops>, until: Instant) -> Result<(Wire, Welcome), Why> {
+    let mut link = Wire::connect(&place.socket, stops, until)?;
     let until = until.min(Instant::now() + HELLO_WAIT);
     let hello = Hello { protocol: PROTOCOL, client: place.who.hello(), version: place.version.clone(), run: Some(run.in_hello()) };
     match link.send(&[&write_hello(&hello)], until) {

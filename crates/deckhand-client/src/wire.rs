@@ -2,22 +2,20 @@
 //! messages.
 
 use std::{
-    io::{self, ErrorKind},
+    io::ErrorKind,
     os::fd::{AsFd, OwnedFd},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use deckhand_os::{
-    poll::{self, Want},
-    sock,
-};
+use deckhand_os::sock;
 use deckhand_protocol::{
     frame::{BadFrame, Frame},
     limits::FRAME_BYTES_MAX,
 };
 
-use crate::Why;
+use crate::{Why, stop::Stops};
 
 /// So much is read at once.
 const PIECE: usize = 64 << 10;
@@ -30,6 +28,7 @@ const REFUSED_TRIES: u32 = if cfg!(target_os = "macos") { 5 } else { 0 };
 
 pub(crate) struct Wire {
     socket: OwnedFd,
+    stops: Arc<Stops>,
     /// How often something was read from it.
     pub reads: u64,
     came: Vec<u8>,
@@ -39,17 +38,17 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
-    pub fn connect(path: &Path, until: Instant) -> Result<Self, Why> {
+    pub fn connect(path: &Path, stops: &Arc<Stops>, until: Instant) -> Result<Self, Why> {
         let mut refused = 0;
         loop {
-            left(until)?;
+            stops.left(until)?;
             match sock::connect(path) {
-                Ok(socket) => return Ok(Self { socket, reads: 0, came: vec![], start: 0, piece: vec![0; PIECE] }),
+                Ok(socket) => return Ok(Self { socket, stops: stops.clone(), reads: 0, came: vec![], start: 0, piece: vec![0; PIECE] }),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) if e.kind() == ErrorKind::ConnectionRefused && refused != REFUSED_TRIES => refused += 1,
                 Err(e) => return Err(Why::NotThere(format!("{}: {e}", path.display()))),
             }
-            pause(LET_IN_PAUSE);
+            stops.pause(LET_IN_PAUSE)?;
         }
     }
 
@@ -65,7 +64,7 @@ impl Wire {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     // (the core may be waiting for us to read, before it reads itself)
                     let has_room = self.came.len() - self.start <= FRAME_BYTES_MAX as usize;
-                    if self.waits(has_room, true, until)? {
+                    if self.stops.wait(Some((self.socket.as_fd(), has_room, true)), until)? {
                         self.read()?;
                     }
                 }
@@ -85,12 +84,12 @@ impl Wire {
         };
         // (only the head of the frame is looked at until all of it is here, so a long one costs no more for its length)
         let length = loop {
-            until.map_or(Ok(Duration::ZERO), left)?;
+            until.map(|until| self.stops.left(until)).transpose()?;
             if let Some((_, length)) = Frame::split(&self.came[self.start..], FRAME_BYTES_MAX).map_err(bad)? {
                 break length;
             }
             if !self.read()? {
-                self.waits(true, false, until.ok_or(Why::Late)?)?;
+                self.stops.wait(Some((self.socket.as_fd(), true, false)), until.ok_or(Why::Late)?)?;
             }
         };
         let start = self.start;
@@ -119,17 +118,4 @@ impl Wire {
             Err(_) => Err(Why::Lost),
         }
     }
-    /// Until there is something to read, or room to write. Whether there is something to read.
-    fn waits(&self, read: bool, write: bool, until: Instant) -> Result<bool, Why> {
-        let ready = poll::wait(&[Want { name: (), fd: self.socket.as_fd(), read, write }], Some(left(until)?)).map_err(|_: io::Error| Why::Lost)?;
-        Ok(ready.iter().any(|ready| ready.read))
-    }
-}
-
-/// How much time there is. None: that is an error.
-fn left(until: Instant) -> Result<Duration, Why> {
-    Some(until.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero()).ok_or(Why::Late)
-}
-pub(crate) fn pause(time: Duration) {
-    let _ = poll::wait::<()>(&[], Some(time)); // (a signal ends it early, which does no harm)
 }

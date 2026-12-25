@@ -86,7 +86,7 @@ pub struct Unanswered {
 pub enum Fate {
     /// It did nothing and never will, so it can be sent again. Nothing else can.
     NotRun,
-    /// It took too long and was cancelled. Something of it may have been done.
+    /// It took too long or was stopped, and was cancelled. Something of it may have been done.
     Stopped,
     /// It was done, and what it answered is lost.
     Done,
@@ -105,6 +105,8 @@ pub enum Why {
     /// The link ended without a word: the core was stopped, or is being updated.
     Lost,
     Late,
+    /// Another thread of this program ended the wait ([`crate::Stopper`]).
+    Stopped,
     /// Something came that isn't of the protocol: one of the two has a mistake in it.
     Nonsense(String),
     /// The core takes this program for somebody else than who it is.
@@ -119,6 +121,7 @@ impl fmt::Display for Why {
             Self::Refused(refusal) => f.write_str(refusal.message()),
             Self::Lost => f.write_str("Deckhand closed the connection"),
             Self::Late => f.write_str("no answer from Deckhand in time"),
+            Self::Stopped => f.write_str("this program waits no longer"),
             Self::Nonsense(why) => write!(f, "Deckhand sent something that this program cannot read ({why})"),
             Self::Stranger(caller) => write!(f, "Deckhand takes this program for somebody else ({caller:?})"),
         }

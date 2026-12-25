@@ -46,7 +46,8 @@ pub(super) struct Living {
     pub cancelled: Option<Refusal>,
     /// It has had its `result`. What comes next of it is `finished`.
     pub told: bool,
-    /// Something of it was stored, or has left and acts. From then on nobody may say that nothing was done.
+    /// Something of it was stored, or has left and acts, or was begun beside it. From then on nobody may say that nothing was
+    /// done.
     did: bool,
     /// The last reason that the engine itself had for not doing what was wanted. Its step may pass that on as it is.
     why: Option<Refusal>,
@@ -156,12 +157,18 @@ pub(super) struct Life {
     waits: BTreeMap<u64, Wait>,
     workers: BTreeMap<Pool, Workers>,
     line: VecDeque<Next>,
-    /// Counts waits and jobs of this run of the core.
+    /// Counts waits and jobs of this run of the core. A call has the number of its wait.
     last: u64,
 }
 
 // ---- requests
 impl Life {
+    /// It counts from anywhere, by random bits. So no two runs of the core give a call the same number, and an answer to the run
+    /// before isn't taken for one to this run, whatever became of the clock and the store.
+    pub fn of(random: [u8; 32]) -> Self {
+        let from = u64::from_be_bytes(random[..8].try_into().expect("eight bytes"));
+        Self { last: from & (Count::MAX.get() >> 1), ..Self::default() }
+    }
     /// It is done at once, before what stands in the line.
     pub fn let_in(&mut self, asked: Asked) {
         let id = asked.id;
@@ -198,7 +205,7 @@ impl Life {
     pub fn has_result_now(&mut self, id: RequestId) -> bool {
         !std::mem::replace(&mut self.change(id).told, true)
     }
-    /// A unit of it changed something that is stored.
+    /// A unit of it changed something that is stored, or began something beside it that acts.
     pub fn did(&mut self, id: RequestId) {
         let request = self.change(id);
         request.did = true;
@@ -330,7 +337,12 @@ impl Life {
         if let Some(Wait { on: Held::Call { link: of, read }, .. }) = self.waits.get(&call.get())
             && *of == link
         {
-            self.came(call.get(), read(answer));
+            let is_done = matches!(answer, Final::Ok(_));
+            match read(answer) {
+                // (they did it, and it is the engine that can't read what they say of it)
+                Err(why) if is_done => self.refused(call.get(), why),
+                came => self.came(call.get(), came),
+            }
         }
     }
     /// It isn't waited for any longer. A job that runs is cancelled, and gets a moment to say how far it was.

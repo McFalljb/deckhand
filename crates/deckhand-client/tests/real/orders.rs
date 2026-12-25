@@ -1,7 +1,15 @@
 //! Losses, restarts and late answers in random orders. **Each request ends once, or is said to be unknown, and is never done
 //! twice.** The judge reads what went over the wire and the engine's own list of what was done.
 
-use std::{cell::RefCell, collections::BTreeMap, mem, thread, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    iter::{self, Peekable},
+    mem,
+    slice::Iter,
+    thread,
+    time::Duration,
+};
 
 use deckhand_client::{Answer, Fate, Unanswered, Why};
 use deckhand_protocol::{command::desk::Done, error::ErrorCode};
@@ -54,17 +62,34 @@ fn step() -> impl Strategy<Value = Step> {
     (does, prop::collection::vec(loss, 0..3)).prop_map(|(does, losses)| Step { does, losses })
 }
 
-fn happens(core: &mut Core, loss: Option<Loss>) {
-    match loss {
-        Some(Loss::OnTheWay(bytes)) => core.says(&json!({ "do": "cuts", "from_client": bytes })),
-        Some(Loss::OnTheWayBack(bytes)) => core.says(&json!({ "do": "cuts", "to_client": bytes })),
+/// Those that are left of a step.
+type Left<'a> = Peekable<Iter<'a, Loss>>;
+/// A cut waits for its bytes. (A core is started anew, or ends a link, while it does something.)
+fn is_cut(loss: &Loss) -> bool {
+    matches!(loss, Loss::OnTheWay(_) | Loss::OnTheWayBack(_))
+}
+/// The next one happens. Cuts that follow each other are said at once: a client can be back before the test hears of the first.
+/// How many links are cut by that.
+fn happens(core: &mut Core, losses: &mut Left<'_>) -> usize {
+    let cuts: Vec<_> = iter::from_fn(|| losses.next_if(|loss| is_cut(loss))).collect();
+    if !cuts.is_empty() {
+        let all = cuts.iter().rfold(Value::Null, |then, loss| match loss {
+            Loss::OnTheWay(bytes) => json!({ "do": "cuts", "from_client": bytes, "then": then }),
+            Loss::OnTheWayBack(bytes) => json!({ "do": "cuts", "to_client": bytes, "then": then }),
+            other => unreachable!("{other:?} is no cut"),
+        });
+        core.says(&all);
+        return cuts.len();
+    }
+    match losses.next() {
         Some(Loss::Ended) => {
             let link = core.said.iter().filter(|it| it["is"] == "opened").count();
             core.says(&json!({ "do": "end_link", "link": link, "why": { "code": "queue_full", "message": "x" } }));
         }
         Some(Loss::Restart { keeps_store }) => core.says(&json!({ "do": "restart", "keeps_store": keeps_store })),
-        None => {}
+        _ => {}
     }
+    0
 }
 type Ended = Result<Answer<Done>, Unanswered>;
 
@@ -107,8 +132,8 @@ struct Played {
     /// It was done, and to its end: a core that is started anew before that knows of none.
     is_over: bool,
 }
-/// How each command ended.
-fn plays(steps: &[Step]) -> (Core, Vec<Played>) {
+/// How each command ended. `gives_up`: when its caller does so with one that never ends, in ms.
+fn plays(steps: &[Step], gives_up: u64) -> (Core, Vec<Played>) {
     let mut core = Core::new();
     core.is_wild = true;
     let mut client = core.client();
@@ -123,27 +148,21 @@ fn plays(steps: &[Step]) -> (Core, Vec<Played>) {
         core.does(json!({ "do": "plans", "command": CLOSE, "does": { "views": views, "then": then } }));
         // (a cut that the last command had too few bytes for isn't this one's)
         core.says(&json!({ "do": "cuts", "to_client": u32::MAX }));
-        let mut losses = step.losses.iter().copied();
-        // (a core is started anew, or ends a link, while it does something. A cut waits for its bytes)
-        let is_cut = |loss: &Loss| matches!(loss, Loss::OnTheWay(_) | Loss::OnTheWayBack(_));
-        let mut next = losses.next();
-        if next.as_ref().is_some_and(is_cut) {
-            happens(&mut core, next.take());
-            next = losses.next();
-        }
+        let mut losses = step.losses.iter().peekable();
+        let mut cuts = if losses.peek().is_some_and(|loss| is_cut(loss)) { happens(&mut core, &mut losses) } else { 0 };
         core.does(json!({ "do": "time", "now": 0 }));
         let known = serde_json::to_value(&client.welcome().core).unwrap();
         began.push((core.said.len(), [&known["machine"], &known["epoch"]].map(Value::clone)));
         let mut finish = None;
-        let until = if matches!(step.does, Does::Later { ends: false, .. }) { in_ms(60) } else { in_ms(5000) };
+        let until = if matches!(step.does, Does::Later { ends: false, .. }) { in_ms(gives_up) } else { in_ms(5000) };
         let ended = thread::scope(|scope| {
             let call = scope.spawn(|| client.call(close(tab), until));
             while !call.is_finished() {
                 let Some(line) = core.hears_within(Duration::from_millis(5)) else { continue };
                 let is = line["is"].as_str().unwrap();
-                if is == "runs" && !next.as_ref().is_some_and(is_cut) || matches!(is, "lost" | "ended") {
-                    happens(&mut core, next.take());
-                    next = losses.next();
+                cuts = cuts.saturating_sub(usize::from(is == "lost"));
+                if cuts == 0 && (matches!(is, "lost" | "ended") || is == "runs" && !losses.peek().is_some_and(|loss| is_cut(loss))) {
+                    cuts = happens(&mut core, &mut losses);
                 }
                 if is == "runs" && matches!(step.does, Does::Later { ends: true, .. }) {
                     finish = Some(core.told);
@@ -195,8 +214,8 @@ fn judge(step: &Step, Played { ended, lost, is_over }: &Played, sent: usize, ran
 }
 
 /// What it says of each command.
-fn check(steps: &[Step]) -> Result<Vec<(&'static str, Vec<Lost>)>, String> {
-    let (mut core, all) = plays(steps);
+fn check(steps: &[Step], gives_up: u64) -> Result<Vec<(&'static str, Vec<Lost>)>, String> {
+    let (mut core, all) = plays(steps, gives_up);
     let tab = |command: &Value| command["tab"].as_str().map(str::to_owned);
     let said: Vec<Value> = core.all().iter().filter(|it| it["is"] == "said").map(|it| serde_json::from_str(it["text"].as_str().unwrap()).unwrap()).collect();
     let sent: Vec<_> = said.iter().filter_map(|it| tab(&it["command"])).collect();
@@ -231,7 +250,8 @@ fn whatever_is_lost_it_ends_as_it_has_to() {
     ];
     for (does, losses, what, lost) in cases {
         let step = Step { does, losses };
-        assert_eq!(check(std::slice::from_ref(&step)).unwrap_or_else(|why| panic!("{why}")), [(what, lost)], "{step:?}");
+        // (time enough that it surely left, on a busy machine too)
+        assert_eq!(check(std::slice::from_ref(&step), 2000).unwrap_or_else(|why| panic!("{why}")), [(what, lost)], "{step:?}");
     }
 }
 
@@ -240,7 +260,7 @@ fn each_ends_once_and_nothing_is_done_twice() {
     let seen = RefCell::new(BTreeMap::<String, u32>::new());
     let mut runner = TestRunner::new(Config { cases: 150, max_shrink_iters: 60, failure_persistence: None, ..Config::default() });
     let checked = runner.run(&prop::collection::vec(step(), 1..6), |steps| {
-        for (what, lost) in check(&steps).map_err(TestCaseError::fail)? {
+        for (what, lost) in check(&steps, 60).map_err(TestCaseError::fail)? {
             lost.iter().map(|it| format!("{it:?}")).chain([what.into()]).for_each(|it| *seen.borrow_mut().entry(it).or_default() += 1);
         }
         Ok(())

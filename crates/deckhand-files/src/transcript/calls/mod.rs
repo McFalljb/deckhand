@@ -104,18 +104,20 @@ fn of_a_shell(command: &str) -> Option<(String, Kind)> {
 }
 /// The command that a shell was given: as it is, or as its words, and then what they hand to a shell.
 fn command(arguments: &Value) -> Option<String> {
-    let said = match arguments {
-        Value::Object(fields) => ["command", "cmd", "CommandLine"].iter().find_map(|key| fields.get(*key))?,
-        other => other,
+    let of_one = |said: &Value| {
+        let command = match said {
+            Value::Array(words) => match &*words.iter().filter_map(Value::as_str).collect::<Vec<_>>() {
+                [command] | [_, "-c" | "-lc" | "-cl", command] => (*command).to_owned(),
+                words => words.iter().map(|word| shell::quote_for_reading(word)).collect::<Vec<_>>().join(" "),
+            },
+            other => other.as_str()?.to_owned(),
+        };
+        (!command.trim().is_empty()).then_some(command)
     };
-    let command = match said {
-        Value::Array(words) => match &*words.iter().filter_map(Value::as_str).collect::<Vec<_>>() {
-            [command] | [_, "-c" | "-lc" | "-cl", command] => (*command).to_owned(),
-            words => words.iter().map(|word| shell::quote_for_reading(word)).collect::<Vec<_>>().join(" "),
-        },
-        other => other.as_str()?.to_owned(),
-    };
-    (!command.trim().is_empty()).then_some(command)
+    match arguments {
+        Value::Object(fields) => ["command", "cmd", "CommandLine"].iter().filter_map(|key| fields.get(*key)).find_map(of_one),
+        other => of_one(other),
+    }
 }
 
 // ---- a change of files

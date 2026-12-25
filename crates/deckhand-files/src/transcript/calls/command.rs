@@ -1,7 +1,8 @@
 //! What a shell command does, by the programs that it starts, and whether it can show a secret.
 //!
-//! Whether it can show one is asked of all its words, in quotes and inner commands too, and it isn't taken apart for that. So nothing gets
-//! by in some nesting that nobody thought of, and now and then one that only speaks of a secret is left out, too.
+//! A program that shows secrets has to be started for that: `git commit -m "Export the table"` only speaks of one. But there are more ways
+//! to start one than are followed here. So of what is handed to a program that starts others, every word can be one. And a place where
+//! secrets are is one wherever a command names it.
 
 use super::Kind;
 use crate::{
@@ -27,9 +28,19 @@ const SEARCHES: [(&str, &[&str]); 12] = [
     ("git", &["grep", "--quiet", "-q", "--exit-code"]),
 ];
 /// What stands beside a search and can't fail in its place, besides [`SHOWS`].
-const BESIDE: [(&str, &[&str]); 7] = [("cd", &[]), ("sort", &[]), ("uniq", &[]), ("wc", &[]), ("cut", &[]), ("sed", &["-n"]), ("git", &["diff", "log", "show", "status"])];
-/// Programs that start another: their options that have a value of their own, and how many words stand before it.
-const STARTS: [(&str, &[&str], usize); 23] = [
+const BESIDE: [(&str, &[&str]); 8] = [("cd", &[]), ("awk", &[]), ("sort", &[]), ("uniq", &[]), ("wc", &[]), ("cut", &[]), ("sed", &["-n"]), ("git", &["diff", "log", "show", "status"])];
+/// Programs that start another, and what a shell has before one: their options that have a value of their own, and how many words stand
+/// before it.
+const STARTS: [(&str, &[&str], usize); 32] = [
+    ("if", &[], 0),
+    ("then", &[], 0),
+    ("elif", &[], 0),
+    ("else", &[], 0),
+    ("while", &[], 0),
+    ("until", &[], 0),
+    ("do", &[], 0),
+    ("{", &[], 0),
+    ("!", &[], 0),
     ("sudo", &["-u", "-g", "-h", "-p", "-C"], 0),
     ("doas", &["-u", "-C"], 0),
     ("su", &[], 0),
@@ -54,6 +65,8 @@ const STARTS: [(&str, &[&str], usize); 23] = [
     ("python", &["-W", "-X"], 0),
     ("python3", &["-W", "-X"], 0),
 ];
+/// Programs that can start another somewhere in their words.
+const RUNS: [&str; 16] = ["docker", "podman", "kubectl", "oc", "find", "watch", "parallel", "nix", "nix-shell", "tmux", "screen", "script", "perl", "node", "ruby", "ksh"];
 /// Programs whose calls are kept, with the word that has to follow (none: any).
 const WORTH: [(&str, Kind, &[&str]); 45] = [
     ("git", Kind::Git, &[]),
@@ -104,7 +117,8 @@ const WORTH: [(&str, Kind, &[&str]); 45] = [
 ];
 /// Words of a command that asks a database, whichever program has it.
 const SQL: [&str; 8] = ["select ", "create table", "alter table", "drop table", "create index", "insert into", "pragma ", ".schema"];
-/// What shows secrets, or the environment, which has some: a program, and how a later word of the command begins (none: any).
+/// What shows secrets, or the environment, which has some: a program, and how a later one of its words begins (none: any). And `set`, if it
+/// is alone.
 const TELLS: [(&str, &[&str]); 19] = [
     ("env", &[]),
     ("printenv", &[]),
@@ -215,22 +229,30 @@ fn after(words: &[String], with_value: &[&str], mut before: usize) -> Option<usi
 
 /// Whether anything of it can show one.
 pub fn shows_a_secret(command: &str) -> bool {
-    // (`e""nv` and `e\nv` are `env` to a shell)
-    says_a_secret(command) || says_a_secret(&command.replace(['"', '\'', '\\'], ""))
-}
-fn says_a_secret(command: &str) -> bool {
-    let all: Vec<&str> = words(command).collect();
-    let tells = |at: usize| {
-        let program = program(all[at]);
-        // (`-qd` is `-d`, too)
-        let is = |word: &str, then: &str| word.starts_with(then) || then == "-d" && word.starts_with('-') && !word.starts_with("--") && word.contains('d');
-        TELLS.iter().any(|(name, then)| *name == program && (then.is_empty() || all[at + 1..].iter().any(|word| then.iter().any(|then| is(&word.to_lowercase(), then)))))
-    };
+    // (`.e""nv` and `.e\nv` are `.env` to a shell)
+    let names_a_place = |command: &str| words(command).any(is_secret_path);
     ["process.env", "os.environ", "getenv", "ENV["].iter().any(|it| command.contains(it))
-        // `set` alone shows all variables
-        || command.split([';', '|', '&', '\n', '(', ')', '`', '"', '\'']).any(|part| part.trim() == "set")
-        || all.iter().any(|word| is_secret_path(word))
-        || (0..all.len()).any(tells)
+        || names_a_place(command)
+        || names_a_place(&command.replace(['"', '\'', '\\'], ""))
+        || shell::commands(command, Mode::Secrets).iter().any(|one| starts_what_tells(one))
+}
+fn starts_what_tells(command: &str) -> bool {
+    let its = programs(command, 0);
+    if its.iter().any(|it| tells(&it.name, &it.words)) {
+        return true;
+    }
+    // (what is only said to git, a build or a database starts nothing)
+    let given = shell::words(command, Mode::Secrets);
+    let all: Vec<String> = given.iter().flat_map(|word| words(&word.text)).map(str::to_owned).collect();
+    let first = given.iter().find(|word| !is_a_variable(&word.text)).and_then(|word| words(&word.text).next()).map(program).unwrap_or_default();
+    let runs = RUNS.contains(&&*first) || STARTS.iter().any(|(name, ..)| *name == first);
+    runs && its.iter().any(|it| it.kind() == Kind::Other) && (0..all.len()).any(|at| tells(&program(&all[at]), &all[at + 1..]))
+}
+fn tells(program: &str, its: &[String]) -> bool {
+    // (`-qd` is `-d`, too)
+    let is = |word: &str, then: &str| word.starts_with(then) || then == "-d" && word.starts_with('-') && !word.starts_with("--") && word.contains('d');
+    let has = |then: &[&str]| its.iter().flat_map(|word| words(word)).any(|word| then.iter().any(|then| is(&word.to_lowercase(), then)));
+    program == "set" && its.is_empty() || TELLS.iter().any(|(name, then)| *name == program && (then.is_empty() || has(then)))
 }
 
 /// What stands between all that a shell gives a meaning. So `--key=~/.ssh/id_rsa` and `user@host:.env` are taken apart, too.

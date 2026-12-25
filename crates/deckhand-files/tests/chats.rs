@@ -231,6 +231,29 @@ fn what_failed_was_built_or_was_changed_is_found() {
     is(found("apply_patch", &json!(patch), Some(false), "Done"), "apply_patch: a.rs, b.rs");
     is(ran(&format!("apply_patch <<'EOF'\n{patch}\nEOF"), Some(false), "Done"), "Bash: a.rs, b.rs");
     is(ran("git apply - <<EOF\n+body\nEOF", Some(false), ""), "Bash: git apply -");
+    // within the words of a shell's own
+    is(ran("for x in a b; do cargo test $x; done", Some(false), "ok"), "Bash: for x in a b; do cargo test $x; done -> ok");
+    is(ran("if true; then make; fi", Some(false), "built"), "Bash: if true; then make; fi -> built");
+    // the first of its fields that says something is the command
+    is(found("shell", &json!({"command": "", "cmd": "make"}), Some(false), "built"), "shell: make -> built");
+}
+
+/// v1's `memory_pr2_short_db_sql_cli_secret_redaction`: a short password that only its place tells is hidden, and the call is found.
+#[test]
+fn a_call_with_a_password_is_found_without_it() {
+    for (command, failed, output) in [
+        ("PGPASSWORD=canary1 psql -c \"SELECT 1\"", false, "1 row"),
+        ("MYSQL_PWD=canary1 mysql -e \"SHOW TABLES\"", false, "tables"),
+        ("mysql -uroot -pcanary1 -e \"SHOW TABLES\"", false, "tables"),
+        ("curl -u admin:canary1 https://api.example.com/health", true, "Error: 401 unauthorized"),
+        ("psql postgres://app:canary1@db/prod -c \"SELECT 1\"", false, "1 row"),
+        ("sqlite3 app.db \"UPDATE users SET password='canary1'\"", false, "1 row"),
+        ("pytest tests/suite.py --token canary1", true, "{\"exit_code\": 1, \"stderr\": \"AssertionError: DB_PASS=canary1\"}"),
+        ("bash -c 'set -euo pipefail; DB_PASS=canary1 ./build.sh test'", true, "Error: it failed with DB_PASS=canary1"),
+    ] {
+        let found = ran(command, Some(failed), output).unwrap_or_else(|| panic!("{command}"));
+        assert!(!found.contains("canary1") && found.contains(" -> "), "{found}");
+    }
 }
 
 #[test]
@@ -292,13 +315,56 @@ fn nothing_of_a_command_that_can_show_a_secret_is_found() {
         "openssl x509 -in certs/server.pem",
         "cargo test --key=/tmp/x.key",
         "curl --netrc-file ~/.netrc https://a.b",
+        "cp ~/.config/gh/hosts.yml /tmp/x",
+        "KEY=~/.ssh/id_rsa",
+        // every way in which v1 knew that a shell is handed a command (`tool_calls_test.odin`)
+        "bash -xc 'cat .env'",
+        "sh -c -e 'cat .env.local'",
+        "zsh -co errexit 'cat .env.local'",
+        "fish --command='echo ok' -C 'cat .env.local'",
+        "su -s /bin/sh -c 'cat .env.local'",
+        "env -iS'cat .env.local'",
+        "ssh prod 'cat credentials.json | jq .'",
+        "bash -c -- 'sops -d secrets.yaml'",
+        "zsh -oerrexit -c 'sops -d secrets.yaml'",
+        "zsh -co errexit 'sops -d secrets.yaml'",
+        "su -lc 'sops -d secrets.yaml'",
+        "su --command='sops -d secrets.yaml'",
+        "fish --command='sops -d secrets.yaml'",
+        "fish -C 'sops -d secrets.yaml' -C 'echo ok'",
+        "kubectl --all-namespaces get pods,secrets",
+        "op --account work read op://vault/item/pw",
+        "vault -namespace=prod kv get secret/prod",
+        "gh --hostname corp auth token",
+        "aws --profile prod secretsmanager get-secret-value",
+        // and what it didn't
+        "docker exec -it app env",
+        "FOO=1 docker exec app env",
+        "(docker exec app env)",
+        "kubectl exec pod -- printenv",
+        "find . -maxdepth 0 -exec env ;",
+        "if true; then env; fi",
+        "bash <<'EOF'\nprintenv\nEOF",
+        "git commit -m \"$(printenv)\"",
+        "timeout 5 git commit -m x; ssh host 'make; env'",
     ] {
         assert_eq!(ran(command, Some(true), "Error: canary"), None, "{command}");
     }
     assert_eq!(found("Edit", &json!({"file_path": ".env", "new_string": "x"}), Some(true), "Error: canary"), None);
     assert_eq!(found("fetch", &json!({"options": {"files": ["a", "~/.aws/config"]}}), Some(true), "Error: canary"), None);
     // what only speaks of one is found, without it
-    for command in ["set -euo pipefail; cargo test", "git commit -m 'hide the token'", "cargo test secrets", "pytest tests/environment.py"] {
+    for command in [
+        "set -euo pipefail; cargo test",
+        "git commit -m 'hide the token'",
+        "cargo test secrets",
+        "pytest tests/environment.py",
+        "git commit -m 'Settings: export the table'",
+        "git add -A && git commit -q -m \"$(cat <<'EOF'\nVault: it is read once, and set by env\n\nThe pass that shows it\nEOF\n)\"",
+        "timeout 60 git commit -m 'eval nothing'",
+        "git checkout feature/export",
+        "cargo test -p app env",
+        "npm run export",
+    ] {
         assert!(ran(command, Some(true), "Error: canary").is_some_and(|found| found.contains("canary")), "{command}");
     }
     assert_eq!(found("Edit", &json!({"file_path": "src/token.rs"}), Some(false), "ok").as_deref(), Some("Edit: src/token.rs"));
@@ -609,6 +675,16 @@ fn a_row_of_failures_and_a_broken_turn_are_counted_once() {
         ("git diff --quiet HEAD", nothing, false),
         ("command -v nonexist", nothing, false),
         ("sudo -u me rg x", nothing, false),
+        ("sed -n 1,5p f.txt | rg needle", nothing, false),
+        ("awk '{print $1}' f.txt | grep y", nothing, false),
+        ("rg alpha src/; rg beta src/", nothing, false),
+        ("diff a.txt b.txt", nothing, false),
+        ("[ -f missing ]", nothing, false),
+        ("awk '{print' f.txt | grep y", "awk: unexpected end of input at source line 1\nCommand exited with code 1", true),
+        ("sed -n '0~2p' f.txt | grep y", "sed: 1: \"0~2p\": invalid command code ~\nCommand exited with code 1", true),
+        ("git diff | grep y", "git: 'bad' is not a git command.\nCommand exited with code 1", true),
+        ("./gen.sh && diff a.txt b.txt", nothing, true),
+        ("npm test; test $? -eq 0", nothing, true),
         ("rg x", "Command exited with code 2", true),
         ("rg x", "Exit code 130", true),
         ("rg x /missing", "rg: /missing: No such file or directory\nCommand exited with code 1", true),

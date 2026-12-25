@@ -1478,9 +1478,13 @@ export type DocAnew = { doc: DocId, rev: Count, };
 export type DocAtPath = { path: FileArg, };
 export type DocChange = { at: Count, delete: Count, insert: string, };
 /**
- * `all`: every view of it that this client has. Nobody else's.
+ * `all`: every view of it that this client has. Nobody else's, and a tab that shows it still does. `losing`: the unsaved
+ * revision that may go if nobody has it open then. Only the user may say so, and whoever wrote all that is unsaved.
  */
 export type DocClose = { doc: DocId, which: OrAll<OneTab>, losing?: Count, };
+/**
+ * `closed`: the core doesn't have it any more.
+ */
 export type DocCloseReply = { closed: boolean, };
 export type DocCompare = { doc: DocId, with: CompareWith, };
 export type DocCompareReply = { with: CompareWith, text: Streamed, };
@@ -1512,7 +1516,8 @@ export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
 /**
  * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
- * go with `doc.close`. `interactive`: the one of its views that the user types in.
+ * go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can
+ * come before its text is there: keep them. Apply the patches after its `rev`, and after a `doc.anew` with a later one open it again.**
  */
 export type DocOpen = { target: DocTarget, attach?: boolean, interactive?: boolean, };
 /**
@@ -1528,7 +1533,8 @@ export type DocOpenReply = { doc: DocId, rev: Count, line_end: LineEnd, readonly
 /**
  * A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of
  * the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
- * unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
+ * unsent edits over the batch, and at one place the text of the lower serial comes first. **With the same serial what
+ * is in the text already comes first:** one's own undo, before what one typed until it came back. Nobody gets their
  * own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
  * `saved`: `command::files::unsaved`.
  */

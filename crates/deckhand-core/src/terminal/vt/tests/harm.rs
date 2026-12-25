@@ -1,6 +1,8 @@
 //! Output that means harm: numbers at their limits and beyond, sequences inside one another, bytes that aren't text. Whatever it
 //! is, a picture of it comes back, memory and time are bounded, and nothing that a shell could run comes back as an answer.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 /// In every free text here. No answer has it, but the one that is known to.
@@ -332,7 +334,7 @@ fn what_a_piece_can_cost() {
         read(&mut vt, before, Read::First);
         let many = one.repeat((PIECE_MAX / one.len()).min(50));
         let start = worked();
-        vt.feed(many.as_bytes(), Read::First, now());
+        let _ = vt.feed(many.as_bytes(), Read::First, now());
         all.push(((worked() - start) / many.len() as u64, one.len(), what));
     };
     let full = "a line of text that is there\r\n".repeat(200_000);
@@ -427,11 +429,10 @@ fn harm(seed: u64, sequences: usize, each: usize, corpus: &[(&str, Vec<u8>)]) ->
 /// Takes a picture, and gives what comes back from it. `None`: nothing does.
 fn pictured(vt: &Vt, look: &Look, met: &mut Met, piece: &[u8]) -> Option<Vt> {
     let unfinished = vt.terminal().continuation().unwrap();
-    let Ok(copy) = comes_back(vt.terminal()) else {
+    let Ok(copy) = vt.terminal().snapshot().and_then(|picture| Vt::of(picture, vt.size(), vt.marks().clone(), look)) else {
         met.refused += 1;
         return None;
     };
-    let copy = Vt::of(copy, vt.size(), vt.marks().clone(), look).unwrap();
     copy.check();
     met.pictures += 1;
     met.in_a_sequence += usize::from(!unfinished.is_empty());
@@ -470,6 +471,40 @@ fn a_wider_window_leaves_a_picture_that_comes_back() {
     comes_back(vt.terminal()).unwrap();
     vt.resize(Size { columns: 200, ..SIZE }, Read::First).unwrap();
     comes_back(vt.terminal()).unwrap();
+}
+/// The same place. When some rows found room in the page before and the next didn't, whatever pointed at those that did went on
+/// pointing at their old page, which is gone.
+#[test]
+fn a_wider_window_leaves_every_image_where_it_is() {
+    /// Where images stand, in lines from the first.
+    fn stand(terminal: &Terminal) -> BTreeSet<(u32, i64, i32)> {
+        let mut copy = comes_back(terminal).unwrap();
+        let (rows, all) = (usize::from(copy.rows()), copy.total_rows());
+        let mut drawn = RenderState::new().unwrap();
+        let mut seen = BTreeSet::new();
+        for top in (0..all).step_by(rows) {
+            copy.scroll_to_row(top);
+            let first = copy.scrollbar().offset as i64;
+            drawn.update(&mut copy).unwrap();
+            seen.extend(drawn.images().iter().map(|it| (it.image_id, first + i64::from(it.row), it.col)));
+        }
+        seen
+    }
+    let mut vt = new();
+    read(&mut vt, b"\x1b_Ga=t,f=24,s=1,v=1,i=1,q=2;AAAA\x1b\\", Read::First);
+    read(&mut vt, "plain\r\n".repeat(400).as_bytes(), Read::First);
+    for n in 1..=300 {
+        let link = if n > 100 { format!("x\u{301}\x1b]8;;https://example.com/{n}\x07{}\x1b]8;;\x07", "l".repeat(35)) } else { "plain".into() };
+        read(&mut vt, format!("\x1b_Ga=p,i=1,p={n},C=1,q=2\x1b\\{link}\r\n").as_bytes(), Read::First);
+    }
+    read(&mut vt, b"\x1b[?7l", Read::First);
+    let before = stand(vt.terminal());
+    assert_eq!(before.len(), 300);
+    vt.resize(Size { columns: 200, ..SIZE }, Read::First).unwrap();
+    assert_eq!(stand(vt.terminal()), before, "wider");
+    read(&mut vt, b"\x1b[?7h", Read::First);
+    vt.resize(SIZE, Read::First).unwrap();
+    assert_eq!(stand(vt.terminal()).len(), 300, "and back");
 }
 #[test]
 fn whatever_is_printed_it_holds() {

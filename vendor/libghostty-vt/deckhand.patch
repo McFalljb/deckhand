@@ -1,26 +1,52 @@
 What Deckhand changes in Ghostty 1.4.0 before scripts/build-ghostty.sh builds libghostty-vt from it.
 
 When a terminal gets wider and its lines aren't wrapped anew, each row is copied into the page before it as long as it
-fits. One that doesn't is taken back, but only by the count of rows: the combined characters, links and styles that its
-first cells already have stay in that page's tables, for cells that no row has any more. The page is then wrong for good.
-Its snapshot is refused when it is read back, and the next row that comes there can end the process.
+fits. Two things go wrong there at the first that doesn't fit:
 
-Held by `a_wider_window_leaves_a_picture_that_comes_back` and `whatever_is_printed_it_holds_for_long`
-(crates/deckhand-core/src/terminal/vt/tests/harm.rs): both fail with the library as it was.
-When a new Ghostty comes: build it without this first. If the two pass, delete this file and what the script does with it.
+1. It is taken back, but only by the count of rows: the combined characters, links and styles that its first cells already
+   have stay in that page's tables, for cells that no row has any more. The page is then wrong for good. Its snapshot is
+   refused when it is read back, and the next row that comes there can end the process.
+2. The rows before it stay where they were copied to, but whatever points at them (an image, a selection, the cursor) isn't
+   told: it goes on pointing at their old page, whose memory is given back a moment later.
+
+Held by `a_wider_window_leaves_a_picture_that_comes_back` (1), `a_wider_window_leaves_every_image_where_it_is` (2) and
+`whatever_is_printed_it_holds_for_long` (crates/deckhand-core/src/terminal/vt/tests/harm.rs): each fails with the library
+as it was. When a new Ghostty comes: build it without this first. If they pass, delete this file and what the script does
+with it.
 
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -3063,6 +3063,8 @@
+@@ -3063,21 +3063,25 @@
              ) catch {
                  // If an error happens, we undo our row copy and break out
                  // into creating a new page.
-+                // DECKHAND: with the memory that its cells already have
++                // DECKHAND: with the memory that its cells already have, and
++                // the rows before it stay: their pins go with them, below
 +                prev_page.resetRow(dst_row);
                  prev_page.size.rows -= 1;
                  copied -= 1;
-                 break :prev;
-@@ -3137,6 +3139,8 @@
+-                break :prev;
++                break;
+             };
+         }
+ 
+-        assert(copied == len);
++        // DECKHAND: copied, and not len
++        assert(copied <= len);
+         assert(prev_page.size.rows <= prev_page.capacity.rows);
+ 
+         // Remap any tracked pins that pointed to rows we just copied to prev.
+         const pin_keys = self.tracked_pins.keys();
+         for (pin_keys) |p| {
+-            if (p.node != chunk.node or p.y >= len) continue;
++            if (p.node != chunk.node or p.y >= copied) continue;
+             p.node = prev_node;
+-            p.y += prev_page.size.rows - len;
++            p.y += prev_page.size.rows - copied;
+         }
+     }
+ 
+@@ -3137,6 +3141,8 @@
  
                  // We can actually safely handle this though by exiting
                  // this loop early and cutting our copy short.

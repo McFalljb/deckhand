@@ -5,12 +5,12 @@
 //! let mut vt = Vt::new(size, &Look::of("deckhand", false))?;
 //! vt.feed(sent_to_a_core_before, Read::Again, now);  // it was answered then, or never will be
 //! let heard = vt.feed(bytes, Read::First, now);
-//! input(child, &heard.answers);                      // one piece at most, before anything that is typed after it
+//! input(child, &heard.answers);                      // all of it, before anything that is typed after it
 //! if heard.marks { show(vt.marks().loudest(), vt.marks().prompt()) }
 //! input(child, &vt.resize(size, Read::First)?);      // some programs ask to be told of a new size
 //! input(child, vt.wear(&Look::of("warm", true)));    // and of new colours
 //! let picture = vt.terminal().snapshot()?;           // at any byte, also in the middle of a sequence
-//! let mut vt = Vt::of(Terminal::restore(picture, CONTINUATION_MAX)?, vt.size(), vt.marks().clone(), &look)?;
+//! let mut vt = Vt::of(picture, vt.size(), vt.marks().clone(), &look)?;
 //! input(child, &vt.resize(size_of_now, Read::First)?); // nothing happens if it is the same
 //! ```
 #![cfg_attr(not(test), expect(dead_code, reason = "`viewers` and `child` are its users"))]
@@ -48,6 +48,7 @@ pub enum Read {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
+#[must_use = "the program waits for its answers"]
 pub struct Heard {
     /// For the program's input, all of it. It can be long: 30 bytes for each that asked, and a list of questions that is up to
     /// 1 MiB long is answered at its end. What the program doesn't take in time is refused where it goes in, never left out here.
@@ -75,14 +76,22 @@ impl Vt {
         terminal.set_dec_mode(2027, true);
         let [width, height] = cell(size);
         terminal.resize(size.columns, size.rows, width, height)?;
-        Self::of(terminal, size, Marks::default(), look)
+        Ok(Self::with(terminal, size, Marks::default(), look))
     }
-    /// One from a picture, with the size and the marks that it had then: they are kept beside the picture. Refused if the two
-    /// don't belong together. (80 and 132 columns can be the program's own doing: see `resize`.)
-    pub fn of(mut terminal: Terminal, size: Size, marks: Marks, look: &Look) -> Result<Self, Error> {
-        if !size.fits() || terminal.rows() != size.rows || ![size.columns, 80, 132].contains(&terminal.cols()) {
+    /// One from a picture, with the size and the marks that it had then: they are kept beside the picture. Refused if picture
+    /// and size don't belong together. (80 and 132 columns can be the program's own doing, and leave the pixels as they were:
+    /// see `resize`.) The program isn't told of colours that are others by now: `wear` says what it is to hear.
+    pub fn of(picture: Vec<u8>, size: Size, marks: Marks, look: &Look) -> Result<Self, Error> {
+        if !size.fits() {
             return Err(Error::InvalidValue);
         }
+        let mut terminal = Terminal::restore(picture, CONTINUATION_MAX)?;
+        // (first there is only the screen. What has scrolled away and the images come one by one)
+        while terminal.restore_history()? {}
+        let is_its_own = terminal.rows() == size.rows && [size.columns, 80, 132].contains(&terminal.cols()) && terminal.pixel_size() == whole(size);
+        if is_its_own { Ok(Self::with(terminal, size, marks, look)) } else { Err(Error::InvalidValue) }
+    }
+    fn with(mut terminal: Terminal, size: Size, marks: Marks, look: &Look) -> Self {
         terminal.set_scrollback_max(SCROLLBACK_MAX);
         terminal.set_continuation_max(CONTINUATION_MAX);
         // a program can't have the core read a file for it (the library's own default, too)
@@ -99,8 +108,8 @@ impl Vt {
             unsafe { ghostty_terminal_set(terminal.as_raw(), option, call) };
         }
         let mut vt = Self { terminal, marks, light: look.light, size, untrimmed: 0 };
-        vt.wear(look);
-        Ok(vt)
+        let _ = vt.wear(look);
+        vt
     }
 
     /// What the program printed next, at most a piece of the holder's.
@@ -123,12 +132,11 @@ impl Vt {
     /// modes 40 and 3. Then the size of before is a new one.)
     pub fn resize(&mut self, size: Size, read: Read) -> Result<Vec<u8>, Error> {
         assert!(size.fits(), "whoever reads a size asks it that");
-        let [width, height] = cell(size);
-        let whole = (u32::from(size.columns) * width, u32::from(size.rows) * height);
-        if (self.terminal.cols(), self.terminal.rows(), self.terminal.pixel_size()) == (size.columns, size.rows, whole) {
+        if (self.terminal.cols(), self.terminal.rows(), self.terminal.pixel_size()) == (size.columns, size.rows, whole(size)) {
             self.size = size;
             return Ok(Vec::new());
         }
+        let [width, height] = cell(size);
         // (no mark is made here, so no time is needed)
         let (done, heard) = self.listen(read, Wall::at(0), |terminal| terminal.resize(size.columns, size.rows, width, height));
         done?;
@@ -137,6 +145,7 @@ impl Vt {
     }
     /// The colours from now on. Those that the program has set stay. What comes back is for the program, if it asked to be told
     /// (mode 2031), also when it is as light as before: it then asks for the colours again.
+    #[must_use = "the program asked to be told"]
     pub fn wear(&mut self, look: &Look) -> &'static [u8] {
         self.light = look.light;
         self.terminal.set_default_colors(look.fg, look.bg, look.cursor, &look.palette);
@@ -186,6 +195,11 @@ impl Vt {
 /// How large a cell is, in whole pixels, and 0 where nobody knows.
 fn cell(size: Size) -> [u32; 2] {
     [size.width / size.columns, size.height / size.rows].map(u32::from)
+}
+/// How large all of them are together. That can be less than what there is: a cell is whole pixels.
+fn whole(size: Size) -> (u32, u32) {
+    let [width, height] = cell(size);
+    (u32::from(size.columns) * width, u32::from(size.rows) * height)
 }
 
 // ---- what the library calls while it reads. A panic in here ends the core, since it can't pass through C
@@ -300,6 +314,7 @@ impl Vt {
         assert_eq!((self.terminal.continuation_max(), self.terminal.scrollback_max()), (CONTINUATION_MAX, Some(SCROLLBACK_MAX)));
         assert!(self.untrimmed < TRIM_EVERY || !self.terminal.at_ground());
         assert!(self.size.fits() && self.terminal.rows() == self.size.rows && [self.size.columns, 80, 132].contains(&self.terminal.cols()));
+        assert_eq!(self.terminal.pixel_size(), whole(self.size));
         self.marks.check();
     }
 }

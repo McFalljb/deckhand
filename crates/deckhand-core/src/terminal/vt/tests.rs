@@ -25,9 +25,12 @@ fn read(vt: &mut Vt, bytes: &[u8], read: Read) -> Vec<u8> {
 fn ask(vt: &mut Vt, bytes: &[u8]) -> String {
     String::from_utf8(read(vt, bytes, Read::First)).unwrap()
 }
+fn picture(vt: &Vt) -> Vec<u8> {
+    vt.terminal().snapshot().unwrap()
+}
 /// As after a restart: from a picture, and then it is told the size of now.
 fn back(vt: &Vt) -> Vt {
-    let mut back = Vt::of(copy(vt.terminal()), vt.size(), vt.marks().clone(), &Look::of("deckhand", false)).unwrap();
+    let mut back = Vt::of(picture(vt), vt.size(), vt.marks().clone(), &Look::of("deckhand", false)).unwrap();
     assert_eq!(back.resize(vt.size(), Read::First).unwrap(), b"");
     back
 }
@@ -255,7 +258,7 @@ fn a_text_cut_at_every_byte_is_the_same() {
 fn pictures(text: &[u8]) -> usize {
     let mut vt = new();
     let lose = text.iter().enumerate().filter(|(at, byte)| {
-        vt.feed(&[**byte], Read::First, now());
+        let _ = vt.feed(&[**byte], Read::First, now());
         let copy = copy(vt.terminal());
         let same = copy.snapshot().unwrap() == vt.terminal().snapshot().unwrap() || screen(&copy) == screen(vt.terminal());
         assert_ne!(same, a_picture_loses(vt.terminal()), "after byte {at}, {:?}", String::from_utf8_lossy(&text[at.saturating_sub(20)..=*at]));
@@ -403,7 +406,7 @@ fn a_program_that_sets_the_columns_is_put_right() {
     let mut vt = Vt::new(Size { columns: 100, ..SIZE }, &Look::of("deckhand", false)).unwrap();
     ask(&mut vt, b"\x1b[?40h\x1b[?3h");
     assert_eq!((vt.terminal().cols(), vt.size().columns), (132, 100));
-    let mut other = Vt::of(copy(vt.terminal()), vt.size(), Marks::default(), &Look::of("deckhand", false)).unwrap();
+    let mut other = Vt::of(picture(&vt), vt.size(), Marks::default(), &Look::of("deckhand", false)).unwrap();
     for vt in [&mut vt, &mut other] {
         vt.resize(vt.size(), Read::First).unwrap();
         assert_eq!(vt.terminal().cols(), 100);
@@ -411,15 +414,34 @@ fn a_program_that_sets_the_columns_is_put_right() {
 }
 #[test]
 fn a_picture_and_a_size_that_dont_belong_together_are_refused() {
-    let of = |size| Vt::of(copy(new().terminal()), size, Marks::default(), &Look::of("deckhand", false)).map(|_| ());
-    assert_eq!(of(SIZE), Ok(()));
-    for size in [Size { columns: 81, ..SIZE }, Size { rows: 25, ..SIZE }, Size { columns: 0, ..SIZE }, Size { rows: 0, ..SIZE }] {
-        // (a picture of 80 columns can be one that a program has made so)
-        let refused = size.columns != 81;
-        assert_eq!(of(size).is_err(), refused, "{size:?}");
+    let of = |vt: &Vt, size| Vt::of(picture(vt), size, Marks::default(), &Look::of("deckhand", false)).map(|_| ());
+    // (what is less than a pixel for each cell makes no difference)
+    for size in [SIZE, Size { width: 645, ..SIZE }] {
+        assert_eq!(of(&new(), size), Ok(()), "{size:?}");
     }
-    let wide = Vt::new(Size { columns: 81, ..SIZE }, &Look::of("deckhand", false)).unwrap();
-    assert!(Vt::of(copy(wide.terminal()), SIZE, Marks::default(), &Look::of("deckhand", false)).is_err());
+    let others = [(81, 24, 640, 384), (80, 25, 640, 384), (0, 24, 640, 384), (80, 0, 640, 384), (80, 24, 1600, 384), (80, 24, 640, 960), (80, 24, 0, 0)];
+    for (columns, rows, width, height) in others {
+        assert_eq!(of(&new(), Size { columns, rows, width, height }), Err(Error::InvalidValue), "{columns} {rows} {width} {height}");
+    }
+    // without pixels nobody knows whether a program made these 80 columns itself
+    let (small, large) = (Size { width: 0, height: 0, ..SIZE }, Size { columns: 81, rows: 24, width: 0, height: 0 });
+    assert_eq!(of(&Vt::new(small, &Look::of("deckhand", false)).unwrap(), large), Ok(()));
+    assert_eq!(of(&Vt::new(large, &Look::of("deckhand", false)).unwrap(), small), Err(Error::InvalidValue));
+}
+/// The library gives only the screen at first, and takes output for it already then.
+#[test]
+fn from_a_picture_everything_comes_back() {
+    let mut vt = new();
+    ask(&mut vt, b"\x1b_Ga=t,f=24,s=1,v=1,i=7,q=2;AAAA\x1b\\");
+    ask(&mut vt, "line\r\n".repeat(5_000).as_bytes());
+    let half = Terminal::restore(picture(&vt), CONTINUATION_MAX).unwrap();
+    assert!(half.restoring() && half.scrollback_rows() < vt.terminal().scrollback_rows() && half.kitty_image(7).is_none(), "or this proves nothing");
+    let back = back(&vt);
+    assert!(!back.terminal().restoring() && back.terminal().kitty_image(7).is_some());
+    assert_same(back.terminal(), vt.terminal(), "from a picture");
+    let mut cut = picture(&vt);
+    cut.truncate(cut.len() - 1);
+    assert!(Vt::of(cut, SIZE, Marks::default(), &Look::of("deckhand", false)).is_err());
 }
 #[test]
 fn a_look_changes_what_the_program_didnt() {
@@ -439,7 +461,7 @@ fn a_look_changes_what_the_program_didnt() {
     let ghostty = Look::of("ghostty", false);
     assert_eq!((vt.terminal().background(), vt.terminal().palette()[1]), (Some(ghostty.bg), ghostty.palette[1]), "until it gives them back");
     // one that comes back from a picture has the colours of now, not those that it was taken in
-    let mut back = Vt::of(copy(vt.terminal()), SIZE, Marks::default(), &light).unwrap();
+    let mut back = Vt::of(picture(&vt), SIZE, Marks::default(), &light).unwrap();
     assert_eq!(ask(&mut back, b"\x1b[?996n\x1b]11;?\x07"), "\x1b[?997;2n\x1b]11;rgb:fbfb/f8f8/f3f3\x07");
 }
 
@@ -534,7 +556,7 @@ fn an_image_is_sent_and_never_read_from_a_file() {
     let read = reads.kitty_image(8).is_some();
     reads.write(b"\x1b_Ga=d,d=I,i=8,q=2\x1b\\");
     let gone = reads.kitty_image(8).is_none();
-    let mut vt = Vt::of(reads, Size { width: 0, height: 0, ..SIZE }, Marks::default(), &Look::of("deckhand", false)).unwrap();
+    let mut vt = Vt::with(reads, Size { width: 0, height: 0, ..SIZE }, Marks::default(), &Look::of("deckhand", false));
     ask(&mut vt, named.as_bytes());
     ask(&mut vt, b"\x1b_Ga=t,f=24,s=1,v=1,i=7,q=2;AAAA\x1b\\");
     std::fs::remove_file(&file).unwrap();

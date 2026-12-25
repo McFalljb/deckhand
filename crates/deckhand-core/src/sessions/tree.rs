@@ -263,33 +263,25 @@ impl Tree {
             PaneStep::Down => (false, true),
             PaneStep::Next | PaneStep::Previous => return None,
         };
-        let splits = self.each_split();
-        // (how far along the line its middle is, of all that is in the node)
-        let (mut at, mut middle) = (self.place(from)?, 0.5);
-        let share = |split: &Split| f64::from(split.per_mille) / 1000.;
+        // (the spans: where each node begins along the line, and how long it is)
+        let (splits, mut spans) = (self.each_split(), vec![(0., 1.); self.0.len()]);
+        for (at, split, one, other) in &splits {
+            let ((begins, long), first) = (spans[*at], spans[*at].1 * f64::from(split.per_mille) / 1000.);
+            (spans[*one], spans[*other]) = if split.side_by_side == across { (spans[*at], spans[*at]) } else { ((begins, first), (begins + first, long - first)) };
+        }
+        let mut at = self.place(from)?;
+        let middle = spans[at].0 + spans[at].1 / 2.;
         at = splits.iter().rev().find_map(|(node, split, one, other)| {
-            let is_first = at == *one;
-            if !is_first && at != *other {
-                return None;
-            }
-            if split.side_by_side == across && is_first == is_ahead {
-                return Some(if is_first { *other } else { *one });
-            }
-            if split.side_by_side != across {
-                middle = if is_first { middle * share(split) } else { share(split) + middle * (1. - share(split)) };
-            }
-            at = *node;
-            None
+            let (here, beyond) = if is_ahead { (*one, *other) } else { (*other, *one) };
+            let is_crossed = split.side_by_side == across && at == here;
+            at = if [here, beyond].contains(&at) { *node } else { at };
+            is_crossed.then_some(beyond)
         })?;
         for (node, split, one, other) in &splits {
-            if *node != at {
-                continue;
+            if *node == at {
+                let is_first = if split.side_by_side == across { is_ahead } else { middle <= spans[*other].0 };
+                at = if is_first { *one } else { *other };
             }
-            let is_first = if split.side_by_side == across { is_ahead } else { middle <= share(split) };
-            if split.side_by_side != across {
-                middle = if is_first { middle / share(split) } else { (middle - share(split)) / (1. - share(split)) };
-            }
-            at = if is_first { *one } else { *other };
         }
         if let Node::Pane(leaf) = &self.0[at] { Some(leaf.id) } else { None }
     }

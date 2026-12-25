@@ -2,7 +2,7 @@
 
 use std::{ffi::OsStr, path::Path};
 
-use super::{Acts, Done, Drive, Errno, Gate, Hitch, Kind, NotDone, Open, Thing};
+use super::{Acts, Done, Drive, Errno, Gate, Hitch, Kind, NotDone, Thing};
 
 /// What a folder that is removed may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,18 +32,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
             it.has_no_mount(&folder, name)?;
             let aside = it.aside();
             let aside_path = at.with_file_name(&aside);
-            it.rename(is, (&folder, name), (&folder, &aside), &aside_path).or_else(|not| {
-                // (a Mac doesn't rename a folder that can't be written to)
-                if not.why != Hitch::NoAccess || is.kind != Kind::Folder || is.mode & 0o200 != 0 {
-                    return Err(not);
-                }
-                it.drive.unlock(&folder, name)?;
-                it.rename(is, (&folder, name), (&folder, &aside), &aside_path).inspect_err(|_| {
-                    if let Ok(same) = it.drive.enter(&folder, name) {
-                        let _ = it.drive.set_mode(Open::Folder(&same), is.mode);
-                    }
-                })
-            })?;
+            it.rename(is, (&folder, name), (&folder, &aside), &aside_path)?;
             it.clear(&folder, &aside, Stops::IfAsked).map_err(|why| NotDone { why, left: Some(aside_path) })
         })
     }

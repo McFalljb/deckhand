@@ -89,7 +89,8 @@ pub struct Folder {
 }
 impl Folder {
     fn new(fd: OwnedFd, path: PathBuf) -> Result<Self, Errno> {
-        let dev = stat_open(&fd)?.id.dev;
+        // (by a name in it: Linux opens one that the user can't search, too)
+        let dev = stat(fd.as_fd(), ".".as_ref(), AtFlags::empty())?.id.dev;
         Ok(Self { fd, path, dev })
     }
     /// Open to be read, too: its names, and to sync it.

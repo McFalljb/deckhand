@@ -188,7 +188,7 @@ pub trait Drive {
     type Folder;
     type File;
 
-    /// The folder at exactly this path. One that is reached through a link is `LOOP`.
+    /// The folder at exactly this path. One that is reached through a link is `LOOP`, and one that can't be searched `ACCESS`.
     fn open(&mut self, path: &Path) -> Result<Self::Folder, Errno>;
     fn enter(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Self::Folder, Errno>;
     /// Where a path leads, and the thing there. Links are followed.

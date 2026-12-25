@@ -197,11 +197,12 @@ impl Disk {
         let node = there.unwrap_or_else(|_| tree.new_at(path.as_ref(), Holds::File(vec![]), 0o644, None));
         tree.set_text(node, text);
     }
-    /// As most programs save: another file with that name.
+    /// As most programs save: another file with that name, which stays as it was written.
     pub fn put_anew(&self, path: impl AsRef<Path>, text: impl Into<Vec<u8>>) {
         let tree = &mut *self.tree.borrow_mut();
+        let (folder, name) = tree.above(path.as_ref());
         tree.drop_at(path.as_ref());
-        let node = tree.new_at(path.as_ref(), Holds::File(vec![]), 0o644, None);
+        let node = tree.new_in(folder, name, Holds::File(vec![]), 0o644, None);
         tree.set_text(node, text.into());
     }
     pub fn folder(&self, path: impl AsRef<Path>) {
@@ -237,8 +238,8 @@ impl Disk {
         let tree = &mut *self.tree.borrow_mut();
         let ((old, name), node) = (tree.above(from.as_ref()), tree.there(from.as_ref()));
         tree.names_of(old).remove(&name);
-        tree.drop_at(to.as_ref());
         let (new, name) = tree.above(to.as_ref());
+        tree.drop_at(to.as_ref());
         tree.names_of(new).insert(name, node);
         tree.changes(old);
         tree.changes(new);
@@ -284,6 +285,10 @@ impl Disk {
     /// Where a path leads, without a link on the way.
     pub fn real(&self, path: impl AsRef<Path>) -> Option<PathBuf> {
         self.tree.borrow().walk(path.as_ref(), true, true).ok().map(|(real, _)| real)
+    }
+    /// The same for a link itself. With [`Disk::ignores_case`]: as its name is written there.
+    pub fn itself(&self, path: impl AsRef<Path>) -> Option<PathBuf> {
+        self.tree.borrow().walk(path.as_ref(), false, true).ok().map(|(real, _)| real)
     }
     /// What is there, and not what it leads to.
     pub fn thing(&self, path: impl AsRef<Path>) -> Option<Thing> {
@@ -424,8 +429,10 @@ impl Tree {
     fn there(&self, path: &Path) -> u64 {
         self.walk(path, false, true).unwrap_or_else(|_| panic!("nothing is at {}", path.display())).1
     }
+    /// Its folder, and its name: as it is written there, if something has it.
     fn above(&mut self, path: &Path) -> (u64, OsString) {
-        (self.folder_at(path.parent().expect("in a folder")), path.file_name().expect("a name").into())
+        let (folder, name) = (self.folder_at(path.parent().expect("in a folder")), path.file_name().expect("a name"));
+        (folder, self.child(folder, name, true).map_or(name.into(), |(name, _)| name))
     }
     fn folder_at(&mut self, path: &Path) -> u64 {
         if let Ok((_, node)) = self.walk(path, true, true) {
@@ -606,7 +613,7 @@ impl Tree {
     fn enter(&self, within: &Folder, name: &OsStr) -> Result<Folder, Errno> {
         let (name, node) = self.child(within.node, name, false)?;
         match self.nodes[&node].about.kind {
-            Kind::Folder => Ok(Folder { node, path: within.path.join(name) }),
+            Kind::Folder => self.may(node, SEARCH).map(|()| Folder { node, path: within.path.join(name) }),
             Kind::Link => Err(Errno::LOOP),
             _ => Err(Errno::NOTDIR),
         }

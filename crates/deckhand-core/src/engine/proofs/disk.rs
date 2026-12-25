@@ -5,9 +5,8 @@
 //! - The numbers of things, and all times. (Here each number of one side has to be the same one of the other, always.)
 //! - Linux gives a new thing the number of one that is gone. If that is so in one tick of its clock (up to 4 ms), a folder or a
 //!   link is taken for the one before it. The made-up disk gives each number once.
-//! - A Mac doesn't rename a folder that the user can't write to, wherever it goes. Linux and the made-up disk refuse that only if
-//!   it gets into another folder.
 //! - A Mac lets whoever has a folder open go on in it when it is locked meanwhile. Linux and the made-up disk ask each time.
+//! - On a Mac, who gives a file a time before its birth changes that, too. Then it is taken for another one.
 //! - A disk of a Mac takes only names that are text.
 //! - An account of an agent's that nobody listed is told by the files in it on this machine alone.
 //! - Room, other disks and what a power cut leaves: this shows nothing of them. Those are the made-up disk's word, or have a test
@@ -188,7 +187,8 @@ fn histories() -> impl Strategy<Value = Vec<Does>> {
 
 /// What they do as it is done: by a path without links, where it can be done. `None`: it can't.
 fn as_done(disk: &Disk, other: &Other) -> Option<Other> {
-    let at = |path: &Path| Some(disk.real(path.parent()?).filter(|folder| disk.thing(folder).unwrap().kind == Kind::Folder)?.join(path.file_name()?));
+    let new = |path: &Path| Some(disk.real(path.parent()?).filter(|folder| disk.thing(folder).unwrap().kind == Kind::Folder)?.join(path.file_name()?));
+    let at = |path: &Path| disk.itself(path).or_else(|| new(path));
     let kind = |path: &Path| disk.thing(path).map(|is| is.kind);
     let free = |path: &Path| at(path).filter(|path| kind(path).is_none());
     Some(match other {
@@ -224,12 +224,12 @@ fn on_made(disk: &Disk, other: &Other) {
 fn on_real(root: &Path, other: &Other) {
     let in_root = |path: &Path| root.join(path.strip_prefix("/").unwrap());
     a_tick();
-    // (nobody else's file has such a time, so that two that are as long always differ)
+    // (nobody else's file has such a time, so that two that are as long always differ, and none is born after it)
     let put = |at: &Path, text: &str| {
         fs::write(at, text).unwrap();
         thread_local!(static TIMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
         TIMES.set(TIMES.get() + 1);
-        fs::File::options().write(true).open(at).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + TIMES.get())).unwrap();
+        fs::File::options().write(true).open(at).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000 + TIMES.get())).unwrap();
     };
     let with = |at: &PathBuf, does: &dyn Fn(&Path)| {
         let at = in_root(at);
@@ -254,7 +254,7 @@ fn on_real(root: &Path, other: &Other) {
         Other::Rename(from, to) => with(from, &|from| {
             with(to, &|to| {
                 remove(to);
-                // (a Mac's needs it, and a folder that gets another one above it)
+                // (a folder that gets another one above it needs it)
                 let mode = from.symlink_metadata().unwrap();
                 if mode.is_dir() {
                     set_mode(from, 0o700);
@@ -1069,6 +1069,12 @@ fn a_name_can_be_written_in_another_way() {
     disk.steps().is_cancelled(false);
     files.move_to(&notes, &place("/w/Notes.md")).unwrap();
     assert_eq!(disk.tree("/w"), ["Notes.md 644: text"]);
+    // somebody else's hands take it for the same, too
+    disk.put_anew("/w/NOTES.md", "new");
+    assert_eq!(disk.tree("/w"), ["Notes.md 644: new"]);
+    disk.rename("/w/notes.md", "/w/a.md");
+    disk.rename("/w/A.md", "/w/Notes.md");
+    assert_eq!(disk.tree("/w"), ["Notes.md 644: new"]);
     // but another name of the same file is a name
     disk.name("/w/Notes.md", "/w/b");
     let not = files.move_to(&item(&disk, "/w/Notes.md"), &place("/w/B")).unwrap_err();

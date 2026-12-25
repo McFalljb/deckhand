@@ -224,12 +224,27 @@ fn a_program_is_told_of_less_than_the_user() {
     assert_eq!(desk.answer(&mut clock), Heard::Done);
 }
 
+/// Whoever isn't shown that agent isn't told what it says to the user either, nor that there is something unread.
+#[test]
+fn what_an_agent_posted_is_told_to_those_who_are_shown_the_agent() {
+    let mut desk = Desk::new();
+    let (mut window, mut its, mut other, mut script, mut notes) = (desk.window(), desk.agent(1, Level::Free), desk.agent(2, Level::Free), script(&mut desk), plugin(&mut desk, "notes"));
+    desk.does(|cx| (1..3).for_each(|n| may(cx, n, Level::Free, Some(Reach::AllLocal))));
+    rings(&mut desk, Notice { by: Some(its.welcome.caller.clone()), ..Notice::new(NoticeKind::Finished, "of the agent") });
+    rings(&mut desk, Notice { by: Some(Caller::Script {}), ..Notice::new(NoticeKind::Finished, "of a script") });
+    for (it, is_told) in [(&mut window, true), (&mut its, true), (&mut other, false), (&mut script, true), (&mut notes, true)] {
+        let reply = list(&mut desk, it);
+        assert_eq!((reply.unread.get(), reply.notices.len()), if is_told { (2, 2) } else { (1, 1) }, "{:?}", it.welcome.caller);
+        assert!(reply.notices.iter().all(|row| row.by.is_some()));
+    }
+}
+
 #[test]
 fn a_text_is_one_line_and_not_too_long() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     for (said, told) in [
-        ("two\nlines\tand \u{1b}[31mred".to_string(), None),
+        ("two\nlines\tand \u{1b}[31mred, turned \u{202e}round".to_string(), None),
         ("x".repeat(200), Some("x".repeat(200))),
         ("x".repeat(201), Some(format!("{}…", "x".repeat(197)))),
         ("ü".repeat(150), Some(format!("{}…", "ü".repeat(98)))),
@@ -239,7 +254,7 @@ fn a_text_is_one_line_and_not_too_long() {
         desk.hears(&mut window);
         let row = window.views.views().notifications.as_ref().unwrap().rows[0].clone();
         assert_eq!(row.summary.as_ref(), Some(&row.title));
-        assert!(row.title.as_str().len() <= 200 && !row.title.as_str().contains(['\n', '\t', '\u{1b}']), "{}", row.title);
+        assert!(row.title.as_str().len() <= 200 && !row.title.as_str().contains(['\n', '\t', '\u{1b}', '\u{202e}']), "{}", row.title);
         assert!(told.is_none_or(|told| told == row.title.as_str()), "{}", row.title);
     }
 }

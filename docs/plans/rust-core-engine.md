@@ -21,12 +21,13 @@ What a lane does, in ten lines:
 state! { pub struct Activity { notices: Kept<NoticeId, Notice> = "notices" } }
 
 pub fn bell(see: &See<'_>) -> NotificationsView {
-    let activity = &see.model.activity;
-    NotificationsView { unread: activity.unread(), rows: activity.newest_first().collect() }
+    let theirs = see.model.activity.notices.iter().rev().filter(|(_, it)| is_for(see, it));
+    let rows: Vec<_> = theirs.map(|(id, it)| row(see, *id, it)).collect();
+    NotificationsView { unread: …, rows }
 }
-impl Handle for NoticeMarkRead {
+impl Handle for NoticeClear {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        cx.model.activity.notices.change_each(|id, notice| notice.read |= match &self.which { … });
+        cx.model.activity.notices.remove_each(|_, _| true);
         Ok(Done {}.into())
     }
 }
@@ -182,6 +183,14 @@ The list, and the four rules for two that seem to need each other, are in plan �
 9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project. `policy::import(&settings)` gives the rows that a new store gets for v1's settings, before there is a core.
 10. A test gives an agent its rights with `may(cx, n, level, reach)`, or with `Desk::agent(n, level)`, which gives it a token and a link too.
 
+**What the user hears of, and what a caller is offered.** What it takes to use the bell (`activity`), `help` and `state.get` (`toolset`):
+
+1. **Whoever has something for the user** calls `ring(cx, Notice { session, tab, conversation, …, ..Notice::new(kind, title) })`, or `post` for a title and a session. All else is the bell's: no entry for what the user looks at, the newest of a session or job in place of its last one within 10 s, one line of 200 bytes, the event for programs. `News::Rang` tells who shows a banner or plays a sound; `again` is a kind that the same thing rang for a moment ago.
+2. **Whoever knows what the user looks at** says `in_front(cx, tabs)` with every tab that they see now in any window or browser, each time that changes and before anything else of that turn; none, if no window is in front. What the bell had of those is read by that.
+3. **Whoever sees an agent do something else** asks `kind_of(&from, &to, Turn { ended, asks, is_anothers })`, and rings if it names a kind. Not for Atlas's own agent. That a program ended is said by whoever has the program.
+4. **Whoever adds a command** has nothing to do for `help`: it is made of the catalogue, and lists what `authority::offers` lets its reader do now. **Whoever adds rows that `state.get` should have** gives them a place in `At` and an `Of`, which says what a row is of (`toolset/state.rs`): each is asked of the policy by that. The view itself says who is shown what of a row.
+5. **Whoever has a command with an `after` of its own** builds it in `toolset` with `Page`: rows in the order of their ids, and it stops where the next one doesn't fit the command's budget. Every other command just answers: whoever shows the answer cuts it, by `Entry::budget`.
+
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 
 1. **Name a domain only if it is on your line:** `crate::docs`, `cx.model.docs`, `News::Docs`. One that comes before you in `domains!` you can add to your line, and a review sees it. One that comes after you can't be added: the four rules of plan §3.1 say what to do instead.
@@ -242,6 +251,8 @@ Every one is in `limits.rs`, with its class and what happens when it is full. Wh
 | Questions of one caller to the user | 12, unless it is the user | `queue_full` |
 | Answers kept for a client | 256, 4 MiB; those of an earlier run count among the 256 | the oldest goes, and its outcome is `unknown` |
 | Events kept | 1,024, 4 MiB | the oldest goes, and whoever asks for it is told |
+| Entries of the bell | 200 | the oldest goes |
+| Notices that a plugin, an agent or all scripts post | one in 5 s | `rate_limited` |
 | Units in one turn | 1,000 | the next turn goes on at once |
 | Clients without a link that can come back | 4,096 | the oldest goes, as after its hour |
 | Clients remembered | 20,000 | a new epoch. Whoever can still come back stays |

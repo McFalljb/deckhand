@@ -8,7 +8,13 @@ use std::{
 use deckhand_protocol::{
     agent::Confinement,
     caller::{AgentRole, Caller},
-    catalogue::{given::Named, help},
+    catalogue::{
+        Does,
+        given::{Named, Nowhere},
+        help,
+        names::Reader,
+        tools::{self, Tool},
+    },
     command::{
         Command, CommandArgs, CommandName,
         desk::{Help, HelpReply, NoticeKind, NoticeList, NoticeMarkRead, PolicySet, StateGet, StateGetReply, StateSelect},
@@ -19,7 +25,7 @@ use deckhand_protocol::{
     json::Typed,
     message::{CoreMessage, Final, Finally, ResultMessage, Said, write},
     plugin::PluginCapability,
-    policy::{Level, PolicyChange, PolicyPreset, Reach},
+    policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, Reach},
     text::{Line, Sha256},
     version::OrNew,
     view::{ViewName, Views},
@@ -552,6 +558,51 @@ fn a_command_alone_comes_with_all_that_there_is_to_know_of_it() {
     assert!(helps(&mut desk, &mut agent, "do").commands.is_empty());
     desk.asks(&mut agent, Help { command: Some(Line::new("agent fly").unwrap()) });
     assert_eq!(desk.answer(&mut agent), Heard::Refused(ErrorCode::UnknownCommand));
+}
+
+/// `deckhand_read` and `deckhand_run` are its command line: a line of `help` goes through one of them, and what starts a program
+/// isn't in there.
+#[test]
+fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
+    use CommandName::*;
+    let mut desk = Desk::new();
+    desk.does(|cx| {
+        is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, [PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Workspace })]);
+        policy::forgotten(cx, &AgentId::here(1));
+        policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role: AgentRole::TabAgent }, Some(ProjectId::here(1)), Confinement::None, false)).unwrap();
+    });
+    let mut agent = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let told = names(&helps(&mut desk, &mut agent, ""));
+    for name in [
+        StateGet,
+        NoticeList,
+        BrowserRead,
+        BrowserClick,
+        AppCall,
+        AppScreenshot,
+        CommentList,
+        FileShow,
+        MemorySearch,
+        MemoryNote,
+        AgentList,
+        AgentInbox,
+        ActionItemSet,
+        AgentWatch,
+        SkillList,
+        LibraryInstructions,
+        Help,
+    ] {
+        assert!(told.contains(&name), "{name}");
+    }
+    // (another agent it may start: that one has what its harness gives it)
+    let programs: Vec<_> = [AppOpen, ServiceStart, JobRun].into_iter().filter(|name| told.contains(name)).collect();
+    assert_eq!(programs, []);
+    for name in told {
+        let (tool, named) = (if name.entry().unwrap().does == Does::Reads { Tool::Read } else { Tool::Run }, Named::Command(name));
+        let line = format!("{} {}", named.words(), name.entry().unwrap().example);
+        let sent = tools::line(tool, &line, Some("the text"), &Nowhere(Reader::Line)).unwrap_or_else(|why| panic!("{line}: {why:?}"));
+        assert_eq!(sent.name(), name);
+    }
 }
 
 #[test]

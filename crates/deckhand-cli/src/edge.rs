@@ -85,7 +85,7 @@ impl Edge for Here {
     fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
         let root = at(path)?;
         let mut files = BTreeMap::new();
-        let too_many = || format!("{path} has more than {FILES_MAX} files or {MOST} bytes. Name the folder that has only what is meant.");
+        let too_many = || format!("{path} has more than {FILES_MAX} files and folders, or {MOST} bytes. Name the folder that has only what is meant.");
         let (mut folders, mut bytes, mut seen) = (vec![root.clone()], 0, 0);
         while let Some(folder) = folders.pop() {
             let unread = |why: io::Error| format!("{} can't be read: {why}.", folder.display());

@@ -51,7 +51,7 @@ fn what_a_line_names_is_read() {
     fs::write(work.join("word-count/src/main.js"), "count()").unwrap();
     fs::write(work.join("word-count/src/.git/config"), "hidden").unwrap();
     fs::write(work.join("shot.png"), b"\x89PNG\r\n\x1a\n1234").unwrap();
-    for command in ["agent.reply", "agent.send", "plugin.propose", "file.trash"] {
+    for command in ["agent.reply", "agent.send", "plugin.propose", "file.trash", "skill.write"] {
         core.is_busy(command);
     }
     let mut sent = |line: &str, input: &str| {
@@ -59,6 +59,9 @@ fn what_a_line_names_is_read() {
         core.sent_by(runs).0.remove(0)
     };
     assert_eq!(sent("agent reply mail_3 -", "Port 3000.\nOr 3001.\n")["text"], "Port 3000.\nOr 3001.");
+    // (a file's text is that text to its last line end)
+    assert_eq!(sent("skill write update deploy --version 3 --body -", "# Deploy\n")["body"], "# Deploy\n");
+    assert_eq!(sent("agent reply --args -", r#"{"mail": "mail_3", "text": "Port 3000.\n"}"#), json!({ "type": "agent.reply", "mail": "mail_3", "text": "Port 3000.\n" }));
     assert_eq!(sent("plugin propose word-count word-count", "")["files"], json!({ "plugin.toml": "name = \"Words\"\n", "src/main.js": "count()" }));
     assert_eq!(sent("agent send agt_5 Look --images shot.png", "")["images"], json!([{ "mime": "image/png", "data": "iVBORw0KGgoxMjM0" }]));
     assert_eq!(
@@ -68,12 +71,14 @@ fn what_a_line_names_is_read() {
     // What can't be read is said before anything is sent.
     fs::write(work.join("latin1.txt"), b"\xe4").unwrap();
     std::os::unix::fs::symlink("/etc/passwd", work.join("word-count/link")).unwrap();
+    (0..1001).for_each(|i| fs::create_dir_all(work.join(format!("many/{i}"))).unwrap());
     for (line, why) in [
         ("agent send agt_5 Look --images none.png", "none.png can't be read: "),
         ("agent send agt_5 Look --images latin1.txt", "latin1.txt isn't a picture."),
         ("agent send agt_5 Look --images /dev/zero", "/dev/zero isn't a plain file."),
         ("plugin propose word-count word-count", "/link isn't a plain file."),
         ("plugin propose word-count none", "none can't be read: "),
+        ("plugin propose word-count many", "many has more than 1000 files and folders"),
     ] {
         let ran = core.desk.run(line);
         assert!(ran.code == Some(2) && ran.err.contains(why), "{line}: {ran:?}");

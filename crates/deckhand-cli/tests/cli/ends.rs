@@ -102,6 +102,10 @@ fn what_takes_too_long_is_stopped() {
     assert!(ran.code == Some(1) && ran.err.contains("in time: it was stopped") && ran.err.contains("Look before trying again"), "{ran:?}");
     let asked = core.asked();
     assert_eq!(asked.iter().map(|it| it["type"].as_str().unwrap()).collect::<Vec<_>>(), ["app.call", "request.cancel"]);
+    // Or as long as whoever asks says.
+    core.plans("tab.close", json!({ "how": "later" }));
+    let ran = core.desk.run("tab close tab_7 --wait-ms 100");
+    assert!(ran.code == Some(1) && ran.err.contains("in time: it was stopped"), "{ran:?}");
 }
 
 #[test]

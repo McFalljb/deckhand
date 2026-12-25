@@ -173,6 +173,22 @@ fn a_notice_cursor_gives_an_executable_next_command() {
     assert_eq!(asked[1]["limit"], 1);
 }
 
+/// A page's log is empty when it begins, and an agent would take that for a page without errors.
+#[test]
+fn an_answer_can_end_with_what_to_do_next() {
+    let mut core = Core::new();
+    let log = |began: bool| json!({ "entries": [], "next": 7, "recording": { "on": true, "began_now": began, "seconds": 600 } });
+    for (began, form) in [(true, ""), (false, ""), (true, " --json"), (false, " --json")] {
+        core.replies("browser.console", &log(began));
+        let ran = core.desk.run(&format!("browser console tab_7{form}"));
+        assert_eq!(ran.out.contains("Recording begins with this call") && ran.out.contains("call again with this `next` as `--after`."), began, "{ran:?}");
+        // (later, and there is nothing more now)
+        assert!(more(&ran).is_none(), "{ran:?}");
+    }
+    core.replies("browser.console", &json!({ "entries": [], "next": 9, "after": 7, "recording": { "on": true, "began_now": false, "seconds": 600 } }));
+    assert_eq!(more(&core.desk.run("browser console tab_7 --limit 1")).unwrap(), "deckhand browser console tab_7 --limit 1 --after 7");
+}
+
 #[test]
 fn an_opaque_cursor_can_begin_with_two_dashes() {
     let mut core = Core::new();

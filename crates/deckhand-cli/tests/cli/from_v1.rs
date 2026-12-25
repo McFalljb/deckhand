@@ -119,6 +119,18 @@ fn lines() -> Vec<(&'static str, &'static str, Value)> {
         ),
         ("skill lint --content '# a'", "skill lint '# a'", json!({ "type": "skill.lint", "text": "# a" })),
         ("skill graduate deploy --expected-version 1 --pinned", "skill graduate deploy --version 1 --pinned", json!({ "type": "skill.graduate", "skill": "deploy", "version": 1, "pinned": true })),
+        // (which harness it was, the core knows of whoever asks)
+        (
+            "skill use deploy --trigger user --harness pi --version 3",
+            "skill record-use deploy --version 3 --asked-by-user",
+            json!({ "type": "skill.record_use", "skill": "deploy", "version": 3, "asked_by_user": true }),
+        ),
+        ("skill use deploy --trigger agent --harness pi", "skill record-use deploy", json!({ "type": "skill.record_use", "skill": "deploy" })),
+        (
+            "api call editor_goto '{\"tab_id\":7,\"line\":40}' --timeout 5",
+            "doc goto --args '{\"tab\":\"tab_7\",\"line\":40}' --wait-ms 5000",
+            json!({ "type": "doc.goto", "tab": "tab_7", "line": 40 }),
+        ),
         (
             "memory search fts5 bm25 --limit 5 --kind transcript --harness pi --since 2026-11-01",
             "memory search fts5 bm25 --limit 5 --chats --harness pi --since 2026-11-01",
@@ -246,6 +258,8 @@ fn what_v1_refused_is_refused() {
         "memory sql 'SELECT 1' --limit many",
         "skill write bogus x",
         "skill list --status bogus",
+        // (this one it took: §3.16 A)
+        "skill recall how to deploy --limit 3 --project-id 2",
         "plugin propose",
         "plugin bogus",
     ];
@@ -348,6 +362,13 @@ fn what_v1_showed_is_shown() {
             vec!["What others wrote is in", "3", r#""text":"hi""#, "next 3"],
         ),
         ("app open fake", json!({ "tab": "tab_12", "session": "ses_2" }), vec!["tab_12", "ses_2"]),
+        ("app restart tab_12", json!({}), vec!["Done."]),
+        (
+            "app list",
+            json!({ "session": "ses_2", "apps": [{ "name": "fake", "argv": ["build/fake-app"], "folder": "/p" }] }),
+            vec!["What others wrote is in", "ses_2", "apps (1):", r#"name "fake""#, r#"argv ["build/fake-app"]"#, r#"folder "/p""#],
+        ),
+        ("app list", json!({ "session": "ses_2", "apps": [] }), vec!["no apps"]),
         (
             "file show README.md --anchor setup",
             json!({ "tab": "tab_14", "session": "ses_2", "path": "/p/README.md", "shown_as": "page", "already_open": false }),
@@ -378,6 +399,12 @@ fn what_v1_showed_is_shown() {
         if !missing.is_empty() || ran.code != Some(0) {
             wrong.push(format!("{line}: {missing:?} isn't in\n{}{}", ran.out, ran.err));
         }
+    }
+    // An app that there isn't, or that doesn't start: which there are, or why, is said as it came.
+    for (code, why) in [("not_found", r#"no app "x" in the session's .deckhand/apps.json (declared: "fake")"#), ("not_now", "The app could not start: no build/fake-app.")] {
+        core.plans("app.open", json!({ "how": "refused", "refusal": { "code": code, "message": why } }));
+        let ran = core.desk.run("app open x");
+        assert!(ran.code == Some(1) && ran.out.is_empty() && ran.err.contains(&format!("deckhand: {code}\nmessage {}\n", json!(why))), "{ran:?}");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

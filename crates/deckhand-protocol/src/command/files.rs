@@ -85,8 +85,8 @@ impl DocImage {
 }
 args! {
     /// `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
-    /// go with `doc.close`. `interactive`: the one of its views that the user types in. **Patches of a document can come before
-    /// its text is there: keep them, and apply those after its `rev`.**
+    /// go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can
+    /// come before its text is there: keep them. Apply the patches after its `rev`, and after a `doc.anew` with a later one open it again.**
     pub struct DocOpen { target: DocTarget ; attach: bool, interactive: bool }
     pub struct DocChange { at: Count, delete: Count, insert: String }
     /// `replacing`: what is on disk, as the user saw it when they chose to write over it.

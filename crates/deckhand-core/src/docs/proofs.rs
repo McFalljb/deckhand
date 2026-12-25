@@ -1,40 +1,47 @@
 //! What a document promises to everybody who has it open.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
         Command, CommandName,
-        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocTarget, DocUndo, LineEnd},
+        desk::{DocDecision, TabClose, UnsavedFate},
+        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocState, DocTarget, DocUndo, LineEnd},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, DocId, TabId},
+    id::{AgentId, DocId, SessionId, TabId},
     limits::{DOC_BYTES_MAX, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX},
     message::{ClientMessage, CoreMessage, DocPatch, Final, Finally, Finished, FromCore, ResultMessage, Said, read_core, write},
     number::{Count, Serial},
     policy::{Level, Reach},
-    text::FileArg,
+    text::{FileArg, Line},
     view::ViewName,
     which::{OneTab, OrAll},
 };
+use serde_json::json;
 
 use super::{
-    change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX, How, take},
+    change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX, How, take, takes_back},
     edit::{self, Edit, transform},
     edit_cases::{Dice, Marks, Unit, after, in_bytes, is_a_place},
-    save, shows,
-    undo::{GROUPS_MAX, Revs, Whose},
+    let_go, save, shows,
+    undo::{GROUPS_MAX, Revs, Stack, Whose},
 };
 use crate::{
     engine::{
+        Cx,
         io::Event,
         outbox::{Next, Sending},
-        testing::{Desk, Ends, HOME, Heard, Someone, a_machine, finished, may},
+        testing::{Desk, Ends, HOME, Heard, Someone, a_machine, finished, may, on_disk},
         tokens::{Gets, Good, Token},
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX, OUTBOX_BYTES_MAX},
     model::place::Place,
+    sessions::Tab,
     views::See,
 };
 
@@ -800,6 +807,221 @@ fn undo_and_redo_go_through_the_very_same_texts() {
     assert!(undone > 100 && redone > 50, "{undone}, {redone}");
 }
 
+/// What somebody does in the text as it is then. Places are letters of it.
+#[derive(Debug, Clone, Copy)]
+enum Does {
+    Types {
+        at: usize,
+        delete: usize,
+        letters: usize,
+        group: u32,
+    },
+    Undo,
+    Redo,
+    /// Nobody: from now on the history begins behind what was done so many steps ago.
+    Forgets(usize),
+}
+/// Somebody's group, as this test knows it: the letters that they typed in it, and those that they deleted. Every letter that is
+/// typed is another one.
+struct Mine {
+    who: u32,
+    group: u32,
+    typed: String,
+    deleted: String,
+}
+fn some_steps(dice: &mut Dice, people: usize, steps: usize, forgets: bool) -> Vec<(u32, Does)> {
+    let does = |dice: &mut Dice| match dice.below(if forgets { 21 } else { 20 }) {
+        0..8 => {
+            let delete = [0, 1, 1, 2, 9][dice.below(5)];
+            Does::Types { at: dice.below(4), delete, letters: usize::from(delete == 0) + dice.below(2), group: dice.below(3) as u32 }
+        }
+        8..15 => Does::Undo,
+        15..20 => Does::Redo,
+        _ => Does::Forgets(dice.below(6)),
+    };
+    (0..steps).map(|_| (1 + dice.below(people) as u32, does(dice))).collect()
+}
+/// Does it all in a document of its own, and says how the text was after each step. `far`: what others do at its end after each step.
+fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], seen: &mut [usize; 5]) -> Vec<String> {
+    const TAB: u64 = 50;
+    let doc = cx.new_id();
+    cx.model.docs.put(doc, place("a.md"), "mn|", 0, on_disk(None), TabId::here(TAB));
+    let whole = |cx: &Cx<'_>| String::from_utf8(cx.model.docs.doc(doc).unwrap().text.bytes().to_vec()).unwrap();
+    let near = |cx: &Cx<'_>| whole(cx).split('|').next().unwrap().to_string();
+    let author = |who: u32| Author { whose: Whose { caller: Caller::Script {}, tab: Some(TabId::here(u64::from(who))) }, by: who.into() };
+    let mut letters = (0x100..).map(|n| char::from_u32(n).unwrap());
+    // every letter that there ever was, in its order
+    let mut all: Vec<char> = "mn".chars().collect();
+    let (mut undo, mut redo): (Vec<Mine>, Vec<Mine>) = (vec![], vec![]);
+    // the revision after each step
+    let mut revs = vec![Count::default()];
+    let (mut texts, mut forgot) = (vec![], false);
+    for ((who, does), far) in steps.iter().copied().zip(far) {
+        let before = near(cx);
+        match does {
+            Does::Forgets(ago) => {
+                let docs = &mut cx.model.docs;
+                let row = docs.open.change(&doc).unwrap();
+                let oldest = row.oldest.max(revs[revs.len().saturating_sub(1 + ago)]);
+                for rev in row.oldest.get() + 1..=oldest.get() {
+                    row.history_bytes -= docs.history.remove(&(doc, Count::new(rev).unwrap())).unwrap().bytes();
+                    forgot = true;
+                }
+                row.oldest = oldest;
+            }
+            Does::Types { at, delete, letters: n, group } => {
+                let was: Vec<char> = before.chars().collect();
+                let at = at.min(was.len());
+                let end = (at + delete).min(was.len());
+                let typed: String = letters.by_ref().take(n.max(usize::from(at == end))).collect();
+                let bytes = |n: usize| was[..n].iter().map(|c| c.len_utf8()).sum::<usize>();
+                take(cx, doc, author(who), one(bytes(at), bytes(end) - bytes(at), &typed), How::Edit((group > 0).then(|| group.into()))).unwrap();
+                let behind = end.checked_sub(1).map_or(0, |last| 1 + all.iter().position(|c| *c == was[last]).unwrap());
+                all.splice(behind..behind, typed.chars());
+                let deleted: String = was[at..end].iter().collect();
+                redo.retain(|it| it.who != who);
+                match undo.last_mut().filter(|it| group > 0 && (it.who, it.group) == (who, group)) {
+                    Some(it) => {
+                        it.typed += &typed;
+                        it.deleted += &deleted;
+                    }
+                    None => undo.push(Mine { who, group, typed, deleted }),
+                }
+            }
+            Does::Undo | Does::Redo => {
+                let is_redo = matches!(does, Does::Redo);
+                let row = cx.model.docs.doc(doc).unwrap();
+                let theirs = |stack: &Stack| stack.iter().rev().find(|it| it.whose == author(who).whose).map(|it| it.revs.first() > row.oldest.get());
+                let (can, rev) = (theirs(if is_redo { &row.redo } else { &row.undo }), row.rev);
+                let from = if is_redo { &mut redo } else { &mut undo };
+                let last = from.iter().rposition(|it| it.who == who);
+                assert_eq!(can.is_some(), last.is_some());
+                assert_eq!(takes_back(cx, doc, author(who), is_redo).is_ok(), can == Some(true));
+                if can == Some(true) {
+                    let it = from.remove(last.unwrap());
+                    let after = near(cx);
+                    let (came, went) = (more(&after, &before), more(&before, &after));
+                    let (shows, hides) = if is_redo { (&it.typed, &it.deleted) } else { (&it.deleted, &it.typed) };
+                    assert!(more(&came, shows).is_empty() && more(&went, hides).is_empty(), "what is somebody else's stays as it is: {before} -> {after}");
+                    assert!(forgot || more(hides, &after) == *hides, "all of it goes: {before} -> {after}");
+                    seen[usize::from(is_redo)] += usize::from(before != after);
+                    seen[2] += usize::from(cx.model.docs.doc(doc).unwrap().rev == rev);
+                    if cx.model.docs.doc(doc).unwrap().rev > rev {
+                        (if is_redo { &mut undo } else { &mut redo }).push(Mine { group: 0, ..it });
+                    }
+                }
+            }
+        }
+        revs.push(cx.model.docs.doc(doc).unwrap().rev);
+        for (who, does) in far.iter().copied() {
+            match does {
+                Does::Undo | Does::Redo => seen[3] += usize::from(takes_back(cx, doc, author(who), matches!(does, Does::Redo)).is_ok()),
+                _ => {
+                    let len = whole(cx).len();
+                    take(cx, doc, author(who), one(len, 0, "z"), How::Edit(None)).unwrap();
+                    seen[4] += 1;
+                }
+            }
+            // (on top of the pile they would keep an edit from joining the one before it, as is meant)
+            let pile = &mut cx.model.docs.open.change(&doc).unwrap().undo;
+            Arc::make_mut(pile).sort_by_key(|it| it.by != who.into());
+        }
+        let now = near(cx);
+        let mut order = all.iter();
+        assert!(forgot || now.chars().all(|c| order.any(|other| *other == c)), "always in the same order: {before} -> {now}");
+        assert!(now.char_indices().all(|(at, c)| !now[..at].contains(c)), "each once: {before} -> {now}");
+        texts.push(now);
+    }
+    let_go(cx, TabId::here(TAB));
+    texts
+}
+/// The letters of the one that the other hasn't.
+fn more(text: &str, than: &str) -> String {
+    text.chars().filter(|c| !than.contains(*c)).collect()
+}
+/// Three people in a few letters, who take back and bring back more than they type. What a group did is gone after its undo, and
+/// nothing of anybody else. And nobody notices whether others do something elsewhere in the meantime.
+fn undo_is_the_same_whoever_does_something_elsewhere(seeds: std::ops::Range<u64>, steps: usize) -> [usize; 5] {
+    let mut desk = desk_with("a.md", "");
+    let mut seen = [0; 5];
+    desk.does(|cx| {
+        for seed in seeds {
+            let mut dice = Dice(seed);
+            let steps = some_steps(&mut dice, 3, 2 + seed as usize % steps, seed % 4 == 0);
+            let nobody = vec![vec![]; steps.len()];
+            let some: Vec<_> = steps
+                .iter()
+                .map(|_| {
+                    let n = dice.below(3);
+                    some_steps(&mut dice, 1, n, false).into_iter().map(|(_, does)| (9, does)).collect()
+                })
+                .collect();
+            let both = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| [&nobody, &some].map(|far| each_text(cx, &steps, far, &mut seen))));
+            let [alone, others] = both.unwrap_or_else(|_| panic!("seed {seed}: {steps:#?}, elsewhere {some:?}"));
+            // (what is older than the history counts as a text of its own, and which texts are is decided by all that is written)
+            let reaches = !steps.iter().any(|(_, does)| matches!(does, Does::Forgets(_)));
+            assert!(!reaches || alone == others, "seed {seed}: {alone:?}, {others:?}: {steps:#?}, elsewhere {some:?}");
+        }
+    });
+    seen
+}
+/// Two type and delete the same letters. After an undo of a redo all of a group is gone, also what the redo didn't have to bring.
+/// Each of these left something there, or took the wrong letter: as the undo was, by `{redo, and what that brings back}` alone, and
+/// if two that undo each other were always passed over.
+#[test]
+fn a_redo_stands_for_what_was_done_at_first() {
+    let (types, deletes) = (Does::Types { at: 0, delete: 0, letters: 2, group: 0 }, Does::Types { at: 0, delete: 1, letters: 0, group: 0 });
+    let orders: [(&[_], &[&str]); 2] = [
+        (&[(1, types), (2, deletes), (1, Does::Undo), (1, Does::Redo), (2, Does::Undo), (1, Does::Undo)], &["xymn", "ymn", "mn", "ymn", "xymn", "mn"]),
+        (&[(1, types), (2, deletes), (1, Does::Undo), (2, Does::Undo), (1, Does::Redo), (1, Does::Undo), (2, Does::Redo), (1, Does::Redo)], &["xymn", "ymn", "mn", "xmn", "xymn", "mn", "mn", "xymn"]),
+    ];
+    desk_with("a.md", "").does(|cx| {
+        for (steps, want) in orders {
+            for between in 0..=steps.len() {
+                let far: Vec<_> = (0..steps.len()).map(|n| if n == between { vec![(9, types)] } else { vec![] }).collect();
+                let texts = each_text(cx, steps, &far, &mut [0; 5]);
+                assert_eq!(texts.iter().map(|it| it.replace('\u{100}', "x").replace('\u{101}', "y")).collect::<Vec<_>>(), want, "something elsewhere after {between}");
+            }
+        }
+    });
+}
+/// The second one takes back and brings back a deletion whose first undo is forgotten in between. By then nobody knows how that text
+/// stood to a third one's. (The shortest that was found in which its letters came twice.)
+#[test]
+fn nothing_comes_twice_if_its_beginning_is_forgotten() {
+    let types = |at, delete, letters| Does::Types { at, delete, letters, group: 0 };
+    let steps = [
+        (1, types(2, 0, 1)),
+        (2, types(1, 2, 1)),
+        (3, types(1, 1, 1)),
+        (2, Does::Undo),
+        (1, types(3, 1, 0)),
+        (2, Does::Redo),
+        (1, Does::Undo),
+        (2, Does::Undo),
+        (1, Does::Undo),
+        (3, types(2, 2, 0)),
+        (3, Does::Forgets(5)),
+        (2, Does::Redo),
+        (2, Does::Undo),
+    ];
+    desk_with("a.md", "").does(|cx| {
+        let texts = each_text(cx, &steps, &vec![vec![]; steps.len()], &mut [0; 5]);
+        assert_eq!(texts[9..], ["mn", "mn", "m", "mn"]);
+    });
+}
+#[test]
+fn an_undo_is_the_same_whoever_does_something_elsewhere() {
+    let seen = undo_is_the_same_whoever_does_something_elsewhere(0..3_000, 12);
+    assert!(seen.iter().all(|seen| *seen > 100), "{seen:?}");
+}
+#[test]
+#[ignore = "the same for long: some minutes"]
+fn an_undo_is_the_same_for_very_long() {
+    println!("seen: {:?}", undo_is_the_same_whoever_does_something_elsewhere(0..1_000_000, 12));
+    println!("seen: {:?}", undo_is_the_same_whoever_does_something_elsewhere(0..60_000, 60));
+}
+
 /// v1's `doc_undo_keeps_the_other_clients_edits`.
 #[test]
 fn an_undo_takes_back_ones_own_and_leaves_the_others() {
@@ -896,7 +1118,7 @@ fn an_undo_that_would_take_too_long_is_refused_and_changes_nothing() {
                 let author = Author { whose: Whose { caller: Caller::Script {}, tab: None }, by: 9.into() };
                 take(cx, page.doc, author, edits, how).unwrap().get()
             };
-            for _ in 0..8 {
+            for _ in 0..20 {
                 writes((0..1_000).flat_map(|_| one(1, 0, "z")).collect(), How::Edit(None));
                 writes(one(1, 1_000, ""), How::Edit(None));
             }
@@ -933,6 +1155,21 @@ fn a_replace_in_a_whole_file_is_taken_back_in_one_step() {
     page.reads(&mut desk);
     assert!(page.undoes(&mut desk, false));
     assert_eq!((page.copy.replace('z', ""), page.copy.len()), (whole, 160_100));
+}
+
+/// Somebody with two carets, at both ends of a long text that was changed everywhere: what lies between is passed over.
+#[test]
+fn edits_all_over_a_text_dont_stand_in_the_way_of_an_undo() {
+    let whole = "a ".repeat(20_000);
+    let mut desk = desk_with("a.md", &whole);
+    let mut page = Page::window(&mut desk, "a.md");
+    for batch in 0..20 {
+        page.types(&mut desk, (0..1_000).map(|n| Edit { at: (batch * 1_000 + n) * 2, delete: 1, insert: "b".into() }).collect(), Some(1));
+    }
+    writes(&mut desk, page.doc, 9, 180, |n| [one(0, 0, "z"), one(40_000 + 2 * n, 0, "z")].concat());
+    page.reads(&mut desk);
+    assert!(page.undoes(&mut desk, false));
+    assert_eq!(page.copy.replace('z', ""), whole);
 }
 
 /// Both ask before either has heard of the other.
@@ -1135,7 +1372,8 @@ fn three_people_can_type_for_a_very_long_time() {
 // ---- who is told
 
 /// A long text goes in pieces, and messages go between them, so that nobody waits for all of it. So a patch can come before the
-/// text that it is of, and even one that the text has already. Whoever keeps them all and takes the later ones has everything.
+/// text that it is of, and even one that the text has already. Whoever keeps them all and takes the later ones has everything. So
+/// can the word that a patch is missing: then they open it again.
 #[test]
 fn a_patch_can_come_before_its_text() {
     let mut desk = desk_with("a.md", &"text ".repeat(50_000));
@@ -1163,6 +1401,20 @@ fn a_patch_can_come_before_its_text() {
     kept.into_iter().filter(|patch| patch.rev > reply.rev).for_each(|patch| page.takes(patch));
     page.reads(&mut desk);
     assert!(page.copy == window.copy && page.copy.starts_with("bactext"));
+    // (the file is closed to it for a moment)
+    let mut who = desk.browser();
+    let target = by_path(&desk, &who, &place("a.md"));
+    desk.asks(&mut who, DocOpen { target, attach: Some(true), interactive: Some(true) });
+    desk.hears_until(&mut who, is_final);
+    let next = |desk: &Desk| desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take();
+    assert!(matches!(next(&desk), Next::Send(Sending::Stream(..))));
+    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    window.types(&mut desk, one(0, 0, "d"), None);
+    let message = desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take_between().unwrap();
+    let Ok(FromCore::Message(CoreMessage::DocAnew(anew))) = read_core(&message) else { panic!() };
+    assert_eq!((anew.doc, anew.rev), (reply.doc, count(4)));
+    desk.does(|cx| cx.model.workspace.allow(place(""), true, false));
+    assert_eq!(Page::at(&mut desk, who, "a.md").copy, window.copy);
 }
 
 /// The batches that somebody was told of: the revision, and whose it was.
@@ -1465,6 +1717,24 @@ fn whoever_opens_a_file_at_the_same_moment_gets_the_same_document() {
     assert_eq!(desk.model().docs.views.len(), 2);
 }
 
+/// Whoever only reads a file leaves nothing open, also if a tab shows it whose window hasn't opened it yet.
+#[test]
+fn reading_a_file_opens_nothing() {
+    for is_shown in [false, true] {
+        let mut desk = desk_with("a.md", "text");
+        if is_shown {
+            desk.does(|cx| shows(cx, TabId::here(1), place("a.md")));
+        }
+        let mut looks = agent(&mut desk, 1);
+        let target = by_path(&desk, &looks, &place("a.md"));
+        let (reply, copy) = asks_to_open(&mut desk, &mut looks, target, false);
+        assert_eq!((copy.as_str(), is_open(&desk, reply.doc), desk.model().docs.is_shown_in(TabId::here(1))), ("text", false, false));
+        // The next one gets what is in the file then.
+        desk.there.0.borrow_mut().files.insert(path("a.md"), b"new".into());
+        assert_eq!(Page::window(&mut desk, "a.md").copy, "new");
+    }
+}
+
 /// v1's `doc_wire_tab_views_one_document`: the tab shows another file by now, and each client goes over to it by itself.
 #[test]
 fn a_tab_that_shows_another_file_takes_only_that_clients_view_along() {
@@ -1587,16 +1857,65 @@ fn an_agent_loses_no_text_whose_writer_isnt_known_any_more() {
     let mut desk = desk_with("a.md", "text");
     let who = agent(&mut desk, 1);
     let mut agent = Page::at(&mut desk, who, "a.md");
-    let author = agent.serial;
+    let (author, caller) = (agent.serial, desk.caller(&agent.who).unwrap());
     desk.does(|cx| {
         for _ in 0..=HISTORY_MAX {
-            let whose = Whose { caller: Caller::Script {}, tab: None };
+            let whose = Whose { caller: caller.clone(), tab: None };
             take(cx, agent.doc, Author { whose, by: author }, one(0, 0, "x"), How::Edit(None)).unwrap();
         }
     });
     agent.reads(&mut desk);
     let now = agent.rev;
     assert!(matches!(agent.closes(&mut desk, OrAll::ALL, Some(now)), Final::Refused(it) if it.refusal.code() == ErrorCode::NoAccess));
+}
+
+/// Closing a tab asks no less than closing the document. Whoever may only read the file neither throws the text away nor has it
+/// written, and whoever may not even do that isn't told which file it is.
+#[test]
+fn whoever_closes_a_tab_decides_only_about_what_they_may_write() {
+    let tab = TabId::here(1);
+    let cases = [(true, None, ErrorCode::UnsavedChanges), (true, Some(UnsavedFate::Discard), ErrorCode::NoAccess), (true, Some(UnsavedFate::Save), ErrorCode::NoAccess)];
+    for (reads, then, says) in cases.into_iter().chain([None, Some(UnsavedFate::Discard)].map(|then| (false, then, ErrorCode::OutsideProject))) {
+        let mut desk = desk_with("a.md", "text");
+        desk.does(|cx| {
+            cx.model.sessions.put(tab, Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None });
+            shows(cx, tab, place("a.md"));
+        });
+        let who = desk.window();
+        let mut window = Page::of(&mut desk, who, by_tab(1));
+        window.types(&mut desk, one(0, 0, "x"), None);
+        desk.does(|cx| cx.model.workspace.allow(place(""), reads, true));
+        let mut browser = desk.browser();
+        desk.asks(&mut browser, TabClose { tab, comments: None, unsaved: then.map(|then| vec![DocDecision { doc: window.doc, rev: count(1), then }]) });
+        assert_eq!(desk.answer(&mut browser), Heard::Pending);
+        let [Heard::Called(call)] = desk.heard(&mut window.who)[..] else { panic!("it is asked for what isn't here yet") };
+        let state = json!({ "doc": window.doc, "path": path("a.md"), "rev": 1, "line_end": "lf", "readonly": true, "disk": "same", "lines": 1, "bytes": 5 });
+        desk.answers(&window.who, call, Final::ok::<DocState>(&serde_json::from_value(state).unwrap()));
+        let said = desk.hears(&mut browser);
+        assert_eq!(format!("{said:?}").contains("a.md"), reads, "{said:?}");
+        assert_eq!(said.into_iter().map(Heard::of).map(is_refused).collect::<Vec<_>>(), [says], "{then:?}");
+        assert!(text(&desk, window.doc) == "xtext" && desk.there.0.borrow().jobs.is_empty());
+    }
+}
+/// Every call of `deckhand` is another client, and the agent behind it is the same. All scripts have one name, so there each is
+/// only itself.
+#[test]
+fn an_agent_gives_up_its_own_text_whatever_link_it_has() {
+    let script = |desk: &mut Desk| desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let first: fn(&mut Desk) -> Someone = |desk| agent(desk, 1);
+    let second: fn(&mut Desk) -> Someone = |desk| agent(desk, 2);
+    for (writer, closer, may) in [(first, first, true), (first, second, false), (script, script, false), (script, first, false)] {
+        let mut desk = desk_with("a.md", "text");
+        let who = writer(&mut desk);
+        let mut page = Page::at(&mut desk, who, "a.md");
+        page.types(&mut desk, one(0, 0, "draft "), None);
+        desk.hangs_up(&page.who);
+        let mut who = closer(&mut desk);
+        desk.asks(&mut who, DocClose { doc: page.doc, which: OrAll::ALL, losing: Some(count(1)) });
+        let answer = desk.answer(&mut who);
+        assert!(if may { answer == Heard::Done } else { is_refused(answer) == ErrorCode::NoAccess });
+        assert_eq!(is_open(&desk, page.doc), !may);
+    }
 }
 
 /// While its file is being written, whoever closes it still has it: it is judged when that is over.
@@ -1763,24 +2082,60 @@ fn how_long_a_key_takes() {
     }
 }
 
+/// A text that was deleted and brought back many times, and then cut into thousands of pieces: each of them can be deleted again by
+/// each of those redos. That counts, too.
+#[test]
+#[ignore = "it says something only for an optimized build on a quiet machine"]
+fn how_long_an_undo_takes_in_what_was_brought_back_often() {
+    const SOME: usize = 16 << 10;
+    for (times, says) in [(100, Heard::Done), (500, Heard::Done), (1_800, Heard::Refused(ErrorCode::NotNow))] {
+        let block = "a".repeat(SOME);
+        let mut desk = desk_with("a.md", &block);
+        let mut page = Page::window(&mut desk, "a.md");
+        page.types(&mut desk, one(0, 0, "x"), None);
+        page.closes(&mut desk, OrAll::ALL, None);
+        desk.does(|cx| {
+            let mut writes = |edits: Vec<Edit>, how: How| {
+                let author = Author { whose: Whose { caller: Caller::Script {}, tab: None }, by: 9.into() };
+                take(cx, page.doc, author, edits, how).unwrap().get()
+            };
+            for _ in 0..times {
+                let last = writes(one(1, SOME, ""), How::Edit(Some(1.into())));
+                writes(one(1, 0, &block), How::Undoes(Revs::one(last)));
+            }
+            (0..16).for_each(|batch| _ = writes((0..1_000).flat_map(|n| one(1 + n * (16 + batch), 0, "z")).collect(), How::Edit(Some(1.into()))));
+        });
+        let (link, bytes) = (page.who.link, write(&ClientMessage::Command(page.who.request(DocUndo { doc: page.doc }))));
+        let began = Instant::now();
+        desk.core.turn(Event::Said { link, bytes }).unwrap();
+        let took = began.elapsed().as_millis();
+        println!("brought back {times} times: {took} ms");
+        assert_eq!(desk.answer(&mut page.who), says);
+        assert!(took < 100);
+    }
+}
+
 /// The longest that an undo can take, and what makes it long: every one of these is a history that clients can make.
 #[test]
 #[ignore = "it says something only for an optimized build on a quiet machine"]
 fn how_long_the_worst_undo_takes() {
     let replaced = |batch: usize, edits: usize| (0..edits).map(|n| Edit { at: (batch * edits + n) * 2, delete: 1, insert: "b".into() }).collect();
-    // how many batches of how many edits, all one group (or each its own, of one letter), what somebody else wrote since, and what an
-    // undo says. A large one is brought back, and taken back again, as often as the history has room for.
+    // how many batches of how many edits, all one group (or each its own, of one letter), the same of what somebody else wrote since,
+    // all over the text, and what an undo says. A large one is brought back, and taken back again, as often as the history has room for.
     let cases = [
-        (GROUPS_MAX - 1, 0, HISTORY_MAX as usize - 2 * GROUPS_MAX, Heard::Done),
-        (100, 1_000, 0, Heard::Done),
-        (100, 1_000, 500, Heard::Done),
-        (1_000, 100, 0, Heard::Done),
-        (1_000, 100, 500, Heard::Done),
-        (200, 1_000, 0, Heard::Done),
-        (200, 1_000, 3_000, Heard::Done),
-        (1_000, 900, 500, Heard::Refused(ErrorCode::NotNow)),
+        (GROUPS_MAX - 1, 0, (HISTORY_MAX as usize - 2 * GROUPS_MAX, 1), Heard::Done),
+        (100, 1_000, (0, 1), Heard::Done),
+        (100, 1_000, (500, 1), Heard::Done),
+        (1_000, 100, (0, 1), Heard::Done),
+        (1_000, 100, (500, 1), Heard::Done),
+        (200, 1_000, (0, 1), Heard::Done),
+        (200, 1_000, (3_000, 1), Heard::Done),
+        (20, 1_000, (200, 2), Heard::Done),
+        (20, 1_000, (200, 20), Heard::Done),
+        (100, 1_000, (500, 20), Heard::Done),
+        (1_000, 900, (500, 1), Heard::Refused(ErrorCode::NotNow)),
     ];
-    for (batches, edits, others, says) in cases {
+    for (batches, edits, (others, each), says) in cases {
         let mut desk = desk_with("a.md", &"a ".repeat(batches * edits.max(1)));
         let mut page = Page::window(&mut desk, "a.md");
         // (nobody is told of anything: this world reads each message, and that takes longer than all that the core does)
@@ -1795,7 +2150,8 @@ fn how_long_the_worst_undo_takes() {
                 writes(Caller::UserHere {}, page.serial, edits, group);
             }
             // (all of it one group, or it would push the first ones out)
-            (0..others).for_each(|n| writes(Caller::Script {}, 9.into(), one(n, 0, "z"), Some(1.into())));
+            let all_over = |n: usize| (0..each).flat_map(|k| one(n + k * 2 * batches * edits / each, 0, "z")).collect();
+            (0..others).for_each(|n| writes(Caller::Script {}, 9.into(), all_over(n), Some(1.into())));
         });
         let mut took = vec![];
         for n in 0..if edits == 0 { batches } else { 25 } {
@@ -1807,7 +2163,7 @@ fn how_long_the_worst_undo_takes() {
             assert_eq!(desk.answer(&mut page.who), says);
         }
         let longest = *took.iter().max().unwrap();
-        println!("{batches} batches of {edits}, {others} others: the first {} ms, the last {} ms, the longest {longest} ms", took[0], took.last().unwrap());
+        println!("{batches} batches of {edits}, {others} of {each} by others: the first {} ms, the last {} ms, the longest {longest} ms", took[0], took.last().unwrap());
         assert!(longest < if batches * edits > 100_000 { 150 } else { 100 });
         assert!(says != Heard::Done || !text(&desk, page.doc).contains(['b', 'x']), "all of it was taken back");
     }

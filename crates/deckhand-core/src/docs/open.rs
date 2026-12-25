@@ -12,7 +12,10 @@ use std::{borrow::Cow, time::Duration};
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
-    command::files::{DiskHas, DocClose, DocCloseReply, DocOpen, DocOpenReply, DocTarget, LineEnd, OnDisk},
+    command::{
+        desk::UnsavedFate,
+        files::{DiskHas, DocClose, DocCloseReply, DocOpen, DocOpenReply, DocTarget, LineEnd, OnDisk},
+    },
     error::{ErrorCode, Refusal},
     id::{DocId, TabId},
     limits::DOC_BYTES_MAX,
@@ -23,12 +26,7 @@ use deckhand_protocol::{
 };
 use sha2::Digest as _;
 
-use super::{
-    Doc, SAVE_WAIT, View, about, about_place,
-    change::{Author, may_write},
-    discard, may_lose,
-    text::Text,
-};
+use super::{Doc, SAVE_WAIT, View, about, about_place, change::Author, discard, may_decide, text::Text};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step,
@@ -221,9 +219,10 @@ impl Step for Opening {
         let doc = Doc::new(place, read.text, Count::default(), read.line_end, OnDisk::File(DiskHas { hash: read.hash }));
         cx.model.docs.open.insert(id, Doc { lossy: read.lossy, ..doc });
         let reply = opened(cx, id, &self.0);
-        // (nobody has it if it was only read)
-        seen(cx, id);
-        close_if_done(cx, id);
+        // (it was only read, and that a tab shows this file doesn't open it)
+        if !cx.model.docs.views.iter().any(|((of, ..), _)| *of == id) {
+            close(cx, id);
+        }
         Ok(reply.into())
     }
 }
@@ -259,8 +258,7 @@ impl Handle for DocClose {
         let stays = docs.who_has(self.doc).any(|(of, tab)| !of.is_some_and(|of| goes(of, tab)));
         let losing = self.losing.filter(|_| doc.is_unsaved());
         if let Some(losing) = losing {
-            may_write(cx, self.doc)?;
-            may_lose(cx, self.doc)?;
+            may_decide(cx, self.doc, Some(UnsavedFate::Discard))?;
             if !stays && losing != doc.rev {
                 return Err(Refusal::new(ErrorCode::UnsavedChanges, format!("{} has been changed since.", cx.see().named(&doc.place))));
             }

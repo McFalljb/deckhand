@@ -1516,8 +1516,8 @@ export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
 /**
  * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
- * go with `doc.close`. `interactive`: the one of its views that the user types in. **Patches of a document can come before
- * its text is there: keep them, and apply those after its `rev`.**
+ * go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can
+ * come before its text is there: keep them. Apply the patches after its `rev`, and after a `doc.anew` with a later one open it again.**
  */
 export type DocOpen = { target: DocTarget, attach?: boolean, interactive?: boolean, };
 /**
@@ -1533,7 +1533,8 @@ export type DocOpenReply = { doc: DocId, rev: Count, line_end: LineEnd, readonly
 /**
  * A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of
  * the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
- * unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
+ * unsent edits over the batch, and at one place the text of the lower serial comes first. **With the same serial what
+ * is in the text already comes first:** one's own undo, before what one typed until it came back. Nobody gets their
  * own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
  * `saved`: `command::files::unsaved`.
  */

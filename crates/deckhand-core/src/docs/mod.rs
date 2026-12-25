@@ -21,6 +21,7 @@ use deckhand_files::save::{Saved, Why};
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     authority::{Is, Target},
+    caller::Caller,
     command::{
         desk::{DocDecision, Done, UnsavedFate},
         files::{DiskHas, DiskState, LineEnd, OnDisk, unsaved},
@@ -219,22 +220,27 @@ fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
     doc.lossy || workspace::reach(see.model, see.who, &doc.place, For::Write).map_or(true, |it| it.readonly)
 }
 
-/// What was decided about a document's unsaved text. Only for the very text they saw, and only by whoever may lose it.
+/// What was decided about a document's unsaved text. Only for the very text they saw, and only by whoever `may_decide`.
 pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate, Refusal> {
-    let doc = cx.model.docs.open.get(&id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "This document isn't open."))?;
-    let decision = by.iter().find(|it| it.doc == id && it.rev == doc.rev);
-    let then = decision.map(|it| it.then).ok_or_else(|| Refusal::new(ErrorCode::UnsavedChanges, format!("{} has changes that aren't saved.", cx.see().named(&doc.place))))?;
-    if then == UnsavedFate::Discard {
-        may_lose(cx, id)?;
-    }
-    Ok(then)
-}
-/// Whether the caller may throw away what isn't saved: the user may, and whoever wrote all of it.
-fn may_lose(cx: &Cx<'_>, id: DocId) -> Result<(), Refusal> {
     let doc = cx.model.docs.doc(id)?;
-    let by = Author::of(cx).by;
-    let is_theirs = |saved: Count| saved >= doc.oldest && cx.model.docs.since(id, saved).iter().all(|(_, batch)| batch.by == by);
-    if cx.caller.is_user() || doc.saved.is_some_and(is_theirs) {
+    let then = by.iter().find(|it| it.doc == id && it.rev == doc.rev).map(|it| it.then);
+    may_decide(cx, id, then)?;
+    then.ok_or_else(|| Refusal::new(ErrorCode::UnsavedChanges, format!("{} has changes that aren't saved.", cx.see().named(&doc.place))))
+}
+/// Whether the caller may do that with its unsaved text. Whoever may not even read it is told no name. To save it is to write its file,
+/// and to throw it away is to change the text, so they have to be somebody who may. And only the user throws away what somebody else
+/// wrote.
+fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), Refusal> {
+    let doc = cx.model.docs.doc(id)?;
+    about(cx, id, For::Read)?;
+    if then.is_some() {
+        change::may_write(cx, id)?;
+    }
+    // (a link is another client each time, and an agent is still the same one. All scripts have one name)
+    let run = matches!(cx.caller, Caller::Script {}).then(|| Author::of(cx).by);
+    let is_theirs = |batch: &Batch| batch.caller == *cx.caller && run.is_none_or(|run| batch.by == run);
+    let wrote_all = |saved: Count| saved >= doc.oldest && cx.model.docs.since(id, saved).iter().all(|(_, batch)| is_theirs(batch));
+    if then != Some(UnsavedFate::Discard) || cx.caller.is_user() || doc.saved.is_some_and(wrote_all) {
         return Ok(());
     }
     Err(Refusal::new(ErrorCode::NoAccess, format!("{} has changes of somebody else that aren't saved. Only the user can give them up.", cx.see().named(&doc.place))))

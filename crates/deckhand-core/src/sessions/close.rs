@@ -193,7 +193,10 @@ mod tests {
     /// Its text began from what is in the file.
     fn types(desk: &mut Desk, text: &str, rev: u32) {
         let disk = on_disk(desk.there.0.borrow().files.get(FILE).map(|file| &**file));
-        desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new(FILE).unwrap(), text, rev, disk, TabId::here(TAB)));
+        desk.does(|cx| {
+            cx.model.workspace.allow(Place::new("/w").unwrap(), true, false);
+            cx.model.docs.put(DocId::here(1), Place::new(FILE).unwrap(), text, rev, disk, TabId::here(TAB));
+        });
     }
     fn file(desk: &Desk) -> String {
         String::from_utf8(desk.there.0.borrow().files[FILE].clone()).unwrap()

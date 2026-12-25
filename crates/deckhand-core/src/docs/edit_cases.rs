@@ -3,7 +3,9 @@
 //!
 //! An example is a text, two batches of that text by two clients with their serials, and the text at the end. That comes out on
 //! both sides: whoever has `a` takes `b` moved over `a`, and whoever has `b` takes `a` moved over `b`. At one place the text of
-//! the lower serial comes first. The places are bytes of UTF-8, as on the wire.
+//! the lower serial comes first. If both have one serial, both are the same client's: `a` is in the core's text already, an undo of
+//! theirs that comes back, and `b` was typed before they heard of it. Then `a` comes first. The places are bytes of UTF-8, as on
+//! the wire.
 
 use std::{fs, path::Path};
 
@@ -157,7 +159,7 @@ fn some(dice: &mut Dice, units: &[Unit], text: usize, near: usize) -> Vec<(usize
 fn the_web_client_is_tested_by_what_this_transform_does() {
     // (the last ones make one letter with what is before them, and an edit can still be between)
     let units: [Unit; 11] = ["a", "b", " ", "é", "€", "𝄞", "\r\n", "\t", "👩", "\u{200d}", "\u{301}"];
-    let (mut dice, mut cases, mut seen) = (Dice(11), vec![], [0; 10]);
+    let (mut dice, mut cases, mut seen) = (Dice(11), vec![], [0; 11]);
     for n in 0..CASES {
         let length = dice.below(12);
         let text = dice.units(&units, length);
@@ -174,10 +176,10 @@ fn the_web_client_is_tested_by_what_this_transform_does() {
         if n % 4 == 0 {
             [a_serial, b_serial] = [1 + n / 4 % 2, 2 - n / 4 % 2].map(|run| Serial::new(2 << 60 | run as u64).unwrap());
         }
-        if a_serial == b_serial {
-            continue;
+        if n % 4 == 2 {
+            b_serial = a_serial;
         }
-        let a_first = a_serial < b_serial;
+        let a_first = a_serial <= b_serial;
         let (a_marks, b_marks) = (Marks::of(text.len(), &a), Marks::of(text.len(), &b));
         let (a, b, whole) = (in_bytes(&text, &a), in_bytes(&text, &b), text.concat());
         let (a_moved, b_moved) = (transform(&a, &b, a_first), transform(&b, &a, !a_first));
@@ -193,6 +195,7 @@ fn the_web_client_is_tested_by_what_this_transform_does() {
             a_moved.len() > a.len(),
             wrong != end,
             n % 4 == 0 && wrong != end,
+            a_serial == b_serial && wrong != end,
             a_moved.len() < a.len(),
             whole.is_empty(),
         ];

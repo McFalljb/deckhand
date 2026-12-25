@@ -80,6 +80,7 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
     doc.text = text;
     doc.rev = Count::new(doc.rev.get() + 1).expect("nobody types so much");
     let (rev, new) = (doc.rev, Revs::one(doc.rev.get()));
+    let caller = whose.caller.clone();
     let undoes = match how {
         How::Edit(group) => {
             if doc.redo.iter().any(|it| it.whose == whose) {
@@ -99,7 +100,7 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
             Some(revs)
         }
     };
-    let batch = Batch { by, edits: edits.clone(), back, undoes };
+    let batch = Batch { caller, by, edits: edits.clone(), back, undoes };
     doc.history_bytes += batch.bytes();
     docs.history.insert((id, rev), batch);
     while rev.get() - doc.oldest.get() > HISTORY_MAX || doc.history_bytes > HISTORY_BYTES_MAX && doc.oldest.get() + 1 < rev.get() {
@@ -153,11 +154,11 @@ impl Handle for DocEdit {
     }
 }
 
-/// Takes back the caller's last group, or what they took back last. All of it or nothing, as one batch.
-fn takes_back(cx: &mut Cx<'_>, id: DocId, redo: bool) -> Outcome<DocRevReply> {
+/// Takes back somebody's last group, or what they took back last. All of it or nothing, as one batch.
+pub fn takes_back(cx: &mut Cx<'_>, id: DocId, author: Author, redo: bool) -> Outcome<DocRevReply> {
     let refuse = |why: &str| Refusal::new(ErrorCode::NotNow, why);
     may_write(cx, id)?;
-    let (doc, author) = (cx.model.docs.doc(id)?, Author::of(cx));
+    let doc = cx.model.docs.doc(id)?;
     let stack = if redo { &doc.redo } else { &doc.undo };
     let at = stack.iter().rposition(|it| it.whose == author.whose);
     let at = at.ok_or_else(|| refuse(if redo { "There is nothing to redo." } else { "There is nothing to undo." }))?;
@@ -181,7 +182,7 @@ impl Handle for DocUndo {
         about(cx, self.doc, For::Write)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocRevReply> {
-        takes_back(cx, self.doc, false)
+        takes_back(cx, self.doc, Author::of(cx), false)
     }
 }
 impl Handle for DocRedo {
@@ -189,6 +190,6 @@ impl Handle for DocRedo {
         about(cx, self.doc, For::Write)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocRevReply> {
-        takes_back(cx, self.doc, true)
+        takes_back(cx, self.doc, Author::of(cx), true)
     }
 }

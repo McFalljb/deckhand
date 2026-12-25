@@ -1050,6 +1050,28 @@ fn a_question_is_answered_where_the_command_could_have_come_from() {
     assert!(!may_answer(Asker::Core, Quit, &service));
 }
 
+/// Whatever somebody is asked about, the user can say yes to it at the window. Otherwise it waits for nothing.
+#[test]
+fn a_question_is_one_that_somebody_can_answer() {
+    let asks = Level::ALL.iter().map(|level| same_everywhere(*level, Decision::Ask, Decision::Ask, Control::Deckhand, Reach::PairedMachines));
+    let asks: Vec<_> = asks.collect();
+    let agents: Vec<_> = asks.iter().flat_map(|asks| AgentRole::ALL.iter().map(|role| started(asks, *role))).collect();
+    let (mut asked, mut nobody) = (0, BTreeSet::new());
+    for command in CommandName::ALL.iter().copied() {
+        for target in targets(command, Reach::ALL) {
+            let others = [Asker::Plugin(PluginCapability::ALL), Asker::UserInBrowser, Asker::UserElsewhere];
+            let mut askers = agents.iter().map(Asker::Agent).chain(asks.iter().map(Asker::Script)).chain(others);
+            if askers.any(|asker| decide(asker, command, &target) == Verdict::Ask) {
+                asked += 1;
+                if !may_answer(Asker::UserHere, command, &target) {
+                    nobody.insert(format!("{command} {:?}", target.at));
+                }
+            }
+        }
+    }
+    assert!(nobody.is_empty() && asked > 1000, "{asked}, and nobody can answer {nobody:?}");
+}
+
 /// The token of a question goes to those places of the user that may say yes, and to nobody else, whatever it is about
 /// and whatever they were given.
 #[test]

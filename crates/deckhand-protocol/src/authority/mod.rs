@@ -440,8 +440,11 @@ pub fn offers(asker: Asker<'_>, command: CommandName) -> bool {
 }
 
 /// Whether this place of the user may say yes to a question about `command`: only one that could have sent
-/// it. So a browser can't agree to what is for this machine's window.
+/// it. So a browser can't agree to what is for this machine's window. What only agents send, that window answers.
 pub fn may_answer(user: Asker<'_>, command: CommandName, target: &Target) -> bool {
+    if row(command).users == table::NOBODY {
+        return user == Asker::UserHere;
+    }
     matches!(user, Asker::UserHere | Asker::UserInBrowser | Asker::UserElsewhere) && decide(user, command, target) == Verdict::Allow
 }
 

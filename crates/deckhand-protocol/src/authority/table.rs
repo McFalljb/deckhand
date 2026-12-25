@@ -31,7 +31,7 @@ const OWNER: Users = Users { here: true, browser: InBrowser::May, elsewhere: fal
 const WINDOWS: Users = Users { here: true, browser: InBrowser::Never, elsewhere: true };
 /// For the core of the machine whose window the user is at: it sends this for them.
 const THROUGH_A_MACHINE: Users = Users { here: false, browser: InBrowser::Never, elsewhere: true };
-const NOBODY: Users = Users { here: false, browser: InBrowser::Never, elsewhere: false };
+pub(super) const NOBODY: Users = Users { here: false, browser: InBrowser::Never, elsewhere: false };
 
 const fn row(users: Users, about: About, agents: Agents) -> Row {
     Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, scripts: false, plugins: Plugins::Never }

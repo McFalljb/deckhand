@@ -14,11 +14,20 @@ fn now() -> Wall {
 fn new() -> Vt {
     Vt::new(SIZE, &Look::of("deckhand", false)).unwrap()
 }
-/// What the program is answered.
-fn ask(vt: &mut Vt, bytes: &[u8]) -> String {
-    let heard = vt.feed(bytes, Read::First, now());
+/// In the holder's pieces. What the program is answered.
+fn read(vt: &mut Vt, bytes: &[u8], read: Read) -> Vec<u8> {
+    let answers = bytes.chunks(PIECE_MAX).flat_map(|piece| vt.feed(piece, read, now()).answers).collect();
     vt.check();
-    String::from_utf8(heard.answers).unwrap()
+    answers
+}
+fn ask(vt: &mut Vt, bytes: &[u8]) -> String {
+    String::from_utf8(read(vt, bytes, Read::First)).unwrap()
+}
+/// As after a restart: from a picture, and then it is told the size of now.
+fn back(vt: &Vt) -> Vt {
+    let mut back = Vt::of(copy(vt.terminal()), vt.size(), vt.marks().clone(), &Look::of("deckhand", false)).unwrap();
+    assert_eq!(back.resize(vt.size(), Read::First).unwrap(), b"");
+    back
 }
 
 // ---- the same screen
@@ -96,8 +105,9 @@ fn assert_same(one: &Terminal, other: &Terminal, what: &str) {
 
 // ---- what programs print
 
-/// What nearly every program asks, with the answers of a dark `deckhand`.
-const ASKED: [(&str, &str); 17] = [
+/// One question of each kind that the library answers, with the answers of a dark `deckhand`. (What it can answer is read in its
+/// source: each call of `writePty` in stream_terminal.zig. Those that a callback of ours would have to say are silent.)
+const ASKED: &[(&str, &str)] = &[
     ("\x1b[c", "\x1b[?62;22c"),
     ("\x1b[>c", "\x1b[>1;0;0c"),
     ("\x1b[5n", "\x1b[0n"),
@@ -114,8 +124,30 @@ const ASKED: [(&str, &str); 17] = [
     ("\x1b[14t", "\x1b[4;384;640t"),
     ("\x1b[16t", "\x1b[6;16;8t"),
     ("\x1b[18t", "\x1b[8;24;80t"),
+    ("\x1b[19t", "\x1b[9;24;80t"),
+    ("\x1b[=c", "\x1bP!|00000000\x1b\\"),
+    ("\x1b[?6n", "\x1b[?1;1;1R"),
+    ("\x1b[?998n", "\x1b[?999;1n"),
+    ("\x1b[4$p", "\x1b[4;2$y"),
+    ("\x1b[?65535$p", "\x1b[?65535;0$y"),
+    ("\x1b[>q", "\x1bP>|libghostty\x1b\\"),
     ("\x1bP$qm\x1b\\", "\x1bP1$r0m\x1b\\"),
+    ("\x1bP$q q\x1b\\", "\x1bP1$r2 q\x1b\\"),
+    ("\x1bP$qr\x1b\\", "\x1bP1$r1;24r\x1b\\"),
+    ("\x1bP$qZq\x1b\\", "\x1bP0$r\x1b\\"),
+    ("\x1bP+q5463;5A71\x1b\\", "\x1bP1+r5463\x1b\\"),
+    ("\x1b]21;foreground=?;1=?;Zq=?\x07", "\x1b]21;foreground=rgb:dd/e3/ec;1=rgb:e5/73/7a\x07"),
+    ("\x1b]7501;?\x07", "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x07"),
+    ("\x1b]5522;type=read:id=Zq;Lg==\x07", "\x1b]5522;type=read:status=EPERM:id=Zq\x07"),
+    ("\x1b]72;t=q:i=5\x07", "\x1b]72;t=q:i=5\x07"),
+    ("\x1b]72;t=r:x=7\x07", "\x1b]72;t=R:x=7:m=0;ENOENT:no drop data available\x07"),
+    ("\x1b_Gi=31,s=1,v=1,a=q,f=24;AAAA\x1b\\", "\x1b_Gi=31;OK\x1b\\"),
+    ("\x1b_Ga=p,i=9\x1b\\", "\x1b_Gi=9;ENOENT: image not found\x1b\\"),
+    ("\x1b_25a1;s\x1b\\", "\x1b_25a1;s;fmt=glyf\x1b\\"),
+    ("\x1b_25a1;q;cp=5a71\x1b\\", "\x1b_25a1;q;cp=5a71;status=\x1b\\"),
 ];
+/// The question that brings the most for its length: how a style is set, as a terminfo entry says it.
+const LONGEST: (&str, usize) = ("736772;", 204);
 
 fn corpus() -> Vec<(&'static str, Vec<u8>)> {
     let made = |texts: &[&str]| texts.concat().into_bytes();
@@ -144,7 +176,7 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
         ("links", made(&[&links, "\x1b]8;;https://open.example/\x1b\\open"])),
         ("wraps", made(&[&wraps, "$ "])),
         ("state", made(&state)),
-        ("questions", ASKED.map(|(asked, _)| asked).concat().into_bytes()),
+        ("questions", ASKED.iter().map(|(asked, _)| *asked).collect::<String>().into_bytes()),
         (
             "status",
             made(&[
@@ -163,13 +195,12 @@ fn feed(vt: &mut Vt, text: &[u8], pieces: &[usize], through: Option<usize>) -> V
     let (mut rest, mut answers) = (text, Vec::new());
     for at in 0.. {
         if through == Some(at) && !a_picture_loses(vt.terminal()) {
-            let look = Look::of("deckhand", false);
-            *vt = Vt::of(copy(vt.terminal()), vt.marks().clone(), &look);
+            *vt = back(vt);
         }
         if !pieces.is_empty() {
             vt.untrimmed = TRIM_EVERY;
         }
-        let (piece, after) = rest.split_at(pieces.get(at).map_or(rest.len(), |piece| *piece.min(&rest.len())));
+        let (piece, after) = rest.split_at(*pieces.get(at).unwrap_or(&PIECE_MAX).min(&rest.len()));
         answers.extend(vt.feed(piece, Read::First, now()).answers);
         rest = after;
         if rest.is_empty() && through.is_none_or(|through| at >= through) {
@@ -178,6 +209,7 @@ fn feed(vt: &mut Vt, text: &[u8], pieces: &[usize], through: Option<usize>) -> V
     }
     answers
 }
+/// In as few pieces as there can be.
 fn whole(text: &[u8]) -> (Vt, Vec<u8>) {
     let mut vt = new();
     let answers = feed(&mut vt, text, &[], None);
@@ -277,11 +309,9 @@ fn a_text_with_new_sizes_is_the_same() {
 #[test]
 fn a_program_is_answered_what_it_asks() {
     for (asked, answer) in ASKED {
-        assert_eq!(ask(&mut new(), asked.as_bytes()), answer, "{asked:?}");
+        assert_eq!(ask(&mut new(), asked.as_bytes()), *answer, "{asked:?}");
     }
     let mut vt = new();
-    assert!(ask(&mut vt, b"\x1b]7501;?\x1b\\").starts_with("\x1b]7501;?:states="), "it is told that it may report");
-    assert!(ask(&mut vt, b"\x1b[>q").starts_with("\x1bP>|libghostty"), "what reads it, as before");
     // nobody reads the user's clipboard or a title that somebody else chose, and there is no other machine to name
     for asked in ["\x1b]52;c;?\x07", "\x1b[21t", "\x05"] {
         assert_eq!(ask(&mut vt, asked.as_bytes()), "", "{asked:?}");
@@ -294,23 +324,39 @@ fn what_is_read_again_isnt_answered_again() {
     for (name, text) in corpus() {
         let (uncut, answered) = whole(&text);
         for seen in (0..=text.len()).step_by(1 + text.len() / 100) {
-            let before = new().feed(&text[..seen], Read::First, now()).answers;
+            let before = read(&mut new(), &text[..seen], Read::First);
             let mut vt = new();
-            assert_eq!(vt.feed(&text[..seen], Read::Again, now()).answers, b"", "{name} {seen}");
-            let after = vt.feed(&text[seen..], Read::First, now()).answers;
+            assert_eq!(read(&mut vt, &text[..seen], Read::Again), b"", "{name} {seen}");
+            let after = read(&mut vt, &text[seen..], Read::First);
             assert_eq!([before, after].concat(), answered, "{name}, seen up to {seen}");
             assert_eq!(vt.marks(), uncut.marks());
             assert_same(vt.terminal(), uncut.terminal(), name);
         }
     }
 }
+/// Nothing is left out, however much was asked at once. What bounds it is what was read.
 #[test]
-fn answers_have_a_bound_and_are_whole() {
+fn all_that_was_asked_is_answered() {
+    let text = b"\x1b]7501;?\x07".repeat(1200);
+    let uncut = whole(&text);
+    assert_eq!(uncut.1.len(), 1200 * 79);
+    for piece in [1, 7, 4096, 7470] {
+        assert_cut("1200 questions", &text, &uncut, &vec![piece; text.len() / piece], None);
+    }
+    // no kind brings more for each byte than the one that is known to
+    let most = |asked: usize, answered: usize| assert!(answered * LONGEST.0.len() <= LONGEST.1 * asked, "{answered} bytes for {asked}");
+    for (asked, _) in ASKED {
+        let many = asked.repeat(PIECE_MAX / asked.len());
+        most(many.len(), read(&mut new(), many.as_bytes(), Read::First).len());
+    }
+    // and the library collects 1 MiB of those before it answers
     let mut vt = new();
-    let answers = ask(&mut vt, &b"\x1b[6n".repeat(ANSWERS_MAX));
-    assert!(answers.len() <= ANSWERS_MAX && answers.len() > ANSWERS_MAX - 6);
-    assert_eq!(answers.replace("\x1b[1;1R", ""), "");
-    assert_eq!(ask(&mut vt, b"\x1b[6n"), "\x1b[1;1R", "the next one is heard again");
+    ask(&mut vt, b"\x1bP+q");
+    let list = LONGEST.0.repeat((1 << 20) / LONGEST.0.len());
+    assert_eq!(ask(&mut vt, list.as_bytes()), "");
+    let answers = ask(&mut vt, b"\x1b\\");
+    assert_eq!(answers.len(), (1 << 20) / LONGEST.0.len() * LONGEST.1);
+    most(list.len(), answers.len());
 }
 #[test]
 fn a_size_is_told_where_it_is_known() {
@@ -324,6 +370,48 @@ fn a_size_is_told_where_it_is_known() {
     // nobody has shown it yet, so nobody knows how large a cell is. (Only for these news a 0 says that)
     assert_eq!(vt.resize(Size { width: 0, height: 0, ..SIZE }, Read::First).unwrap(), b"\x1b[48;24;80;0;0t");
     assert_eq!(ask(&mut vt, b"\x1b[14t\x1b[16t\x1b[18t"), "");
+}
+/// The same size isn't a new one: a program that draws in one go (mode 2026) isn't interrupted, and nothing it has set changes.
+#[test]
+fn the_size_of_before_changes_nothing() {
+    let modes = (0..0x8000).filter(|mode| new().terminal().dec_mode(*mode).is_some());
+    for (mode, on) in modes.flat_map(|mode| [(mode, 'h'), (mode, 'l')]) {
+        let mut vt = new();
+        read(&mut vt, format!("\x1b[?69h\x1b[5;60s\x1b[3;9r\x1b[3g\x1b[1;5H\x1bH\x1b[4hx\x1b[?{mode}{on}").as_bytes(), Read::First);
+        let before = screen(vt.terminal());
+        assert_eq!((vt.resize(SIZE, Read::First).unwrap(), screen(vt.terminal())), (vec![], before.clone()), "{mode}{on}");
+        // (a picture loses no mode by itself)
+        assert_eq!(screen(back(&vt).terminal()), before, "{mode}{on}, from a picture");
+    }
+    // whole pixels that make no other cells aren't news, and are kept
+    let mut vt = new();
+    ask(&mut vt, b"\x1b[?2048h\x1b[?2026h");
+    assert_eq!(vt.resize(Size { width: 645, ..SIZE }, Read::First).unwrap(), b"");
+    assert_eq!((vt.size().width, vt.terminal().dec_mode(2026)), (645, Some(true)));
+}
+/// A program can set 80 or 132 columns itself. The size that the terminal has on the screen puts it right, also after a restart.
+#[test]
+fn a_program_that_sets_the_columns_is_put_right() {
+    let mut vt = Vt::new(Size { columns: 100, ..SIZE }, &Look::of("deckhand", false)).unwrap();
+    ask(&mut vt, b"\x1b[?40h\x1b[?3h");
+    assert_eq!((vt.terminal().cols(), vt.size().columns), (132, 100));
+    let mut other = Vt::of(copy(vt.terminal()), vt.size(), Marks::default(), &Look::of("deckhand", false)).unwrap();
+    for vt in [&mut vt, &mut other] {
+        vt.resize(vt.size(), Read::First).unwrap();
+        assert_eq!(vt.terminal().cols(), 100);
+    }
+}
+#[test]
+fn a_picture_and_a_size_that_dont_belong_together_are_refused() {
+    let of = |size| Vt::of(copy(new().terminal()), size, Marks::default(), &Look::of("deckhand", false)).map(|_| ());
+    assert_eq!(of(SIZE), Ok(()));
+    for size in [Size { columns: 81, ..SIZE }, Size { rows: 25, ..SIZE }, Size { columns: 0, ..SIZE }, Size { rows: 0, ..SIZE }] {
+        // (a picture of 80 columns can be one that a program has made so)
+        let refused = size.columns != 81;
+        assert_eq!(of(size).is_err(), refused, "{size:?}");
+    }
+    let wide = Vt::new(Size { columns: 81, ..SIZE }, &Look::of("deckhand", false)).unwrap();
+    assert!(Vt::of(copy(wide.terminal()), SIZE, Marks::default(), &Look::of("deckhand", false)).is_err());
 }
 #[test]
 fn a_look_changes_what_the_program_didnt() {
@@ -343,7 +431,7 @@ fn a_look_changes_what_the_program_didnt() {
     let ghostty = Look::of("ghostty", false);
     assert_eq!((vt.terminal().background(), vt.terminal().palette()[1]), (Some(ghostty.bg), ghostty.palette[1]), "until it gives them back");
     // one that comes back from a picture has the colours of now, not those that it was taken in
-    let mut back = Vt::of(copy(vt.terminal()), Marks::default(), &light);
+    let mut back = Vt::of(copy(vt.terminal()), SIZE, Marks::default(), &light).unwrap();
     assert_eq!(ask(&mut back, b"\x1b[?996n\x1b]11;?\x07"), "\x1b[?997;2n\x1b]11;rgb:fbfb/f8f8/f3f3\x07");
 }
 
@@ -438,7 +526,7 @@ fn an_image_is_sent_and_never_read_from_a_file() {
     let read = reads.kitty_image(8).is_some();
     reads.write(b"\x1b_Ga=d,d=I,i=8,q=2\x1b\\");
     let gone = reads.kitty_image(8).is_none();
-    let mut vt = Vt::of(reads, Marks::default(), &Look::of("deckhand", false));
+    let mut vt = Vt::of(reads, Size { width: 0, height: 0, ..SIZE }, Marks::default(), &Look::of("deckhand", false)).unwrap();
     ask(&mut vt, named.as_bytes());
     ask(&mut vt, b"\x1b_Ga=t,f=24,s=1,v=1,i=7,q=2;AAAA\x1b\\");
     std::fs::remove_file(&file).unwrap();
@@ -459,7 +547,7 @@ fn a_long_sequence_can_be_pictured_in_its_middle_and_costs_nothing_after_it() {
     assert!(vt.untrimmed > TRIM_EVERY && !vt.terminal().at_ground());
     let begun = vt.terminal().continuation().unwrap();
     assert_eq!(begun.len(), 7 + 127 * PIECE_MAX, "all of it is there");
-    let mut other = Vt::of(copy(vt.terminal()), vt.marks().clone(), &Look::of("deckhand", false));
+    let mut other = back(&vt);
     assert_eq!(other.terminal().continuation().unwrap(), begun, "and isn't forgotten when it is taken over");
     for vt in [&mut vt, &mut other] {
         ask(vt, b"\x07after \x1b[3");

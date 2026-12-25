@@ -10,7 +10,8 @@
 //! input(child, &vt.resize(size, Read::First)?);      // some programs ask to be told of a new size
 //! input(child, vt.wear(&Look::of("warm", true)));    // and of new colours
 //! let picture = vt.terminal().snapshot()?;           // at any byte, also in the middle of a sequence
-//! let vt = Vt::of(Terminal::restore(picture, CONTINUATION_MAX)?, marks, &look);
+//! let mut vt = Vt::of(Terminal::restore(picture, CONTINUATION_MAX)?, vt.size(), vt.marks().clone(), &look)?;
+//! input(child, &vt.resize(size_of_now, Read::First)?); // nothing happens if it is the same
 //! ```
 #![cfg_attr(not(test), expect(dead_code, reason = "`viewers` and `child` are its users"))]
 
@@ -37,8 +38,6 @@ pub const SCROLLBACK_MAX: usize = 20 << 20;
 pub const CONTINUATION_MAX: usize = 9 << 20;
 /// The library keeps the memory that a long sequence took. After so many bytes it is given back.
 const TRIM_EVERY: usize = 1 << 20;
-/// Answers to one `feed`. More are left out, each of them whole: only a program that never reads them asks so much at once.
-const ANSWERS_MAX: usize = PIECE_MAX;
 
 /// Whether what is read is read for the first time. What a program asked in what a core had already been sent isn't answered
 /// again: it would take the answer for something typed.
@@ -50,7 +49,8 @@ pub enum Read {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Heard {
-    /// For the program's input.
+    /// For the program's input, all of it. It can be long: 30 bytes for each that asked, and a list of questions that is up to
+    /// 1 MiB long is answered at its end. What the program doesn't take in time is refused where it goes in, never left out here.
     pub answers: Vec<u8>,
     /// What `marks` says has changed.
     pub marks: bool,
@@ -60,6 +60,8 @@ pub struct Vt {
     terminal: Terminal,
     marks: Marks,
     light: bool,
+    /// As it was said last, in whole pixels: the library knows whole cells.
+    size: Size,
     /// Bytes since the last trim.
     untrimmed: usize,
 }
@@ -67,15 +69,20 @@ pub struct Vt {
 impl Vt {
     /// A new program's.
     pub fn new(size: Size, look: &Look) -> Result<Self, Error> {
+        assert!(size.fits(), "whoever reads a size asks it that");
         let mut terminal = Terminal::new(size.columns, size.rows)?;
         // a family of emoji is one character, as in Ghostty
         terminal.set_dec_mode(2027, true);
-        let mut vt = Self::of(terminal, Marks::default(), look);
-        vt.resize(size, Read::Again)?;
-        Ok(vt)
+        let [width, height] = cell(size);
+        terminal.resize(size.columns, size.rows, width, height)?;
+        Self::of(terminal, size, Marks::default(), look)
     }
-    /// One from a picture, with the marks it had. To be told its size and colours again, since either may have changed.
-    pub fn of(mut terminal: Terminal, marks: Marks, look: &Look) -> Self {
+    /// One from a picture, with the size and the marks that it had then: they are kept beside the picture. Refused if the two
+    /// don't belong together. (80 and 132 columns can be the program's own doing: see `resize`.)
+    pub fn of(mut terminal: Terminal, size: Size, marks: Marks, look: &Look) -> Result<Self, Error> {
+        if !size.fits() || terminal.rows() != size.rows || ![size.columns, 80, 132].contains(&terminal.cols()) {
+            return Err(Error::InvalidValue);
+        }
         terminal.set_scrollback_max(SCROLLBACK_MAX);
         terminal.set_continuation_max(CONTINUATION_MAX);
         // a program can't have the core read a file for it (the library's own default, too)
@@ -91,13 +98,14 @@ impl Vt {
             // SAFETY: a live terminal, and each function has the type that the header names for its option.
             unsafe { ghostty_terminal_set(terminal.as_raw(), option, call) };
         }
-        let mut vt = Self { terminal, marks, light: look.light, untrimmed: 0 };
+        let mut vt = Self { terminal, marks, light: look.light, size, untrimmed: 0 };
         vt.wear(look);
-        vt
+        Ok(vt)
     }
 
-    /// What the program printed next. At most a piece of the holder's at a time, or the answers may not fit.
+    /// What the program printed next, at most a piece of the holder's.
     pub fn feed(&mut self, bytes: &[u8], read: Read, now: Wall) -> Heard {
+        assert!(bytes.len() <= PIECE_MAX, "the holder sends no more at once");
         let ((), heard) = self.listen(read, now, |terminal| terminal.write(bytes));
         self.untrimmed += bytes.len();
         if self.untrimmed >= TRIM_EVERY && self.terminal.at_ground() {
@@ -110,13 +118,22 @@ impl Vt {
         }
         heard
     }
-    /// What comes back is for the program, if it asked to be told of a new size (mode 2048).
+    /// What comes back is for the program, if it asked to be told of a new size (mode 2048). Where the terminal has it already
+    /// nothing happens: the library would end a program's synchronized output. (A program can have set other columns itself, by
+    /// modes 40 and 3. Then the size of before is a new one.)
     pub fn resize(&mut self, size: Size, read: Read) -> Result<Vec<u8>, Error> {
         assert!(size.fits(), "whoever reads a size asks it that");
-        let cell = [size.width / size.columns, size.height / size.rows].map(u32::from);
+        let [width, height] = cell(size);
+        let whole = (u32::from(size.columns) * width, u32::from(size.rows) * height);
+        if (self.terminal.cols(), self.terminal.rows(), self.terminal.pixel_size()) == (size.columns, size.rows, whole) {
+            self.size = size;
+            return Ok(Vec::new());
+        }
         // (no mark is made here, so no time is needed)
-        let (done, heard) = self.listen(read, Wall::at(0), |terminal| terminal.resize(size.columns, size.rows, cell[0], cell[1]));
-        done.map(|()| heard.answers)
+        let (done, heard) = self.listen(read, Wall::at(0), |terminal| terminal.resize(size.columns, size.rows, width, height));
+        done?;
+        self.size = size;
+        Ok(heard.answers)
     }
     /// The colours from now on. Those that the program has set stay. What comes back is for the program, if it asked to be told
     /// (mode 2031), also when it is as light as before: it then asks for the colours again.
@@ -133,6 +150,10 @@ impl Vt {
     /// The screen, to look at and to take a picture of.
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+    /// As it was said last.
+    pub fn size(&self) -> Size {
+        self.size
     }
     pub fn title(&self) -> Line {
         Line::cleaned(&self.terminal.title())
@@ -151,7 +172,7 @@ impl Vt {
 
     /// Does something with the terminal, and hears what the library calls back meanwhile. At any other time nobody listens.
     fn listen<T>(&mut self, read: Read, now: Wall, act: impl FnOnce(&mut Terminal) -> T) -> (T, Heard) {
-        let mut ear = Ear { marks: &mut self.marks, light: self.light, read, now, heard: Heard::default() };
+        let mut ear = Ear { marks: &mut self.marks, light: self.light, cell: cell(self.size), read, now, heard: Heard::default() };
         let raw = self.terminal.as_raw();
         // SAFETY: a live terminal. It is told of `ear` only for as long as `act` takes, and nothing else touches `ear` then.
         unsafe { ghostty_terminal_set(raw, GHOSTTY_TERMINAL_OPT_USERDATA, (&raw mut ear).cast()) };
@@ -162,11 +183,17 @@ impl Vt {
     }
 }
 
+/// How large a cell is, in whole pixels, and 0 where nobody knows.
+fn cell(size: Size) -> [u32; 2] {
+    [size.width / size.columns, size.height / size.rows].map(u32::from)
+}
+
 // ---- what the library calls while it reads. A panic in here ends the core, since it can't pass through C
 
 struct Ear<'a> {
     marks: &'a mut Marks,
     light: bool,
+    cell: [u32; 2],
     read: Read,
     now: Wall,
     heard: Heard,
@@ -190,34 +217,28 @@ unsafe fn lent<'a>(text: GhosttyString) -> &'a [u8] {
 unsafe extern "C" fn on_answer(_: GhosttyTerminal, userdata: *mut c_void, data: *const u8, len: usize) {
     // SAFETY: as `ear` and `lent` ask.
     let (Some(ear), answer) = (unsafe { ear(userdata) }, unsafe { lent(GhosttyString { ptr: data, len }) }) else { return };
-    let answers = &mut ear.heard.answers;
-    if ear.read == Read::First && answers.len() + answer.len() <= ANSWERS_MAX {
-        answers.extend_from_slice(answer);
+    if ear.read == Read::First {
+        ear.heard.answers.extend_from_slice(answer);
     }
 }
 
-/// How large it is, in cells and pixels. Where nobody knows a cell's size there is no answer: a size of 0 is one that programs
-/// divide by.
-unsafe extern "C" fn on_size(terminal: GhosttyTerminal, _: *mut c_void, size: *mut GhosttySizeReportSize) -> bool {
-    let get = |key| {
-        let mut it = 0u32;
-        // SAFETY: a live terminal, which may be read in a call. Both keys give a `u32`.
-        unsafe { ghostty_terminal_get(terminal, key, (&raw mut it).cast()) };
-        it
-    };
-    let (width, height) = (get(GHOSTTY_TERMINAL_DATA_WIDTH_PX), get(GHOSTTY_TERMINAL_DATA_HEIGHT_PX));
-    // SAFETY: as above, for two that give a `u16`.
-    let cells = [GHOSTTY_TERMINAL_DATA_COLS, GHOSTTY_TERMINAL_DATA_ROWS].map(|key| unsafe {
-        let mut it = 0u16;
-        ghostty_terminal_get(terminal, key, (&raw mut it).cast());
-        it
-    });
-    let [columns, rows] = cells;
-    if width == 0 || height == 0 {
+/// How large it is. Where nobody knows a cell's size there is no answer: a size of 0 is one that programs divide by.
+/// CSI 14 t is then answered as cells times a cell's size, as in Ghostty, so it fits 16 t and 18 t. The exact pixels are the PTY's to tell.
+unsafe extern "C" fn on_size(terminal: GhosttyTerminal, userdata: *mut c_void, size: *mut GhosttySizeReportSize) -> bool {
+    // SAFETY: as `ear` asks.
+    let Some(ear) = (unsafe { ear(userdata) }) else { return false };
+    let [cell_width, cell_height] = ear.cell;
+    if cell_width == 0 || cell_height == 0 {
         return false;
     }
+    let [columns, rows] = [GHOSTTY_TERMINAL_DATA_COLS, GHOSTTY_TERMINAL_DATA_ROWS].map(|key| {
+        let mut it = 0u16;
+        // SAFETY: a live terminal, which may be read in a call. Both keys give a `u16`.
+        unsafe { ghostty_terminal_get(terminal, key, (&raw mut it).cast()) };
+        it
+    });
     // SAFETY: the library's, to be written.
-    unsafe { *size = GhosttySizeReportSize { rows, columns, cell_width: width / u32::from(columns), cell_height: height / u32::from(rows) } };
+    unsafe { *size = GhosttySizeReportSize { rows, columns, cell_width, cell_height } };
     true
 }
 
@@ -278,6 +299,7 @@ impl Vt {
     pub(super) fn check(&self) {
         assert_eq!((self.terminal.continuation_max(), self.terminal.scrollback_max()), (CONTINUATION_MAX, Some(SCROLLBACK_MAX)));
         assert!(self.untrimmed < TRIM_EVERY || !self.terminal.at_ground());
+        assert!(self.size.fits() && self.terminal.rows() == self.size.rows && [self.size.columns, 80, 132].contains(&self.terminal.cols()));
         self.marks.check();
     }
 }

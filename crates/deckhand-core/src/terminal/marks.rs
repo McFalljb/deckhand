@@ -64,6 +64,10 @@ impl Marks {
         }
         Some(it)
     }
+    /// How many things it is at. A tab's status says so beside the loudest of them.
+    pub fn count(&self) -> usize {
+        self.records.len()
+    }
     /// `None`: it never said a thing about one.
     pub fn prompt(&self) -> Option<Prompt> {
         self.prompt
@@ -154,7 +158,10 @@ pub(super) fn folder(said: &str, host: &str) -> Option<HostPath> {
     let path = match said.split_at_checked("file://".len()) {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file://") => {
             let (whose, path) = rest.split_at(rest.find('/')?);
-            let plain = |name: &str| name.to_ascii_lowercase().trim_end_matches(".local").to_owned();
+            let plain = |name: &str| {
+                let name = name.to_ascii_lowercase();
+                name.strip_suffix(".local").map(str::to_owned).unwrap_or(name)
+            };
             if !whose.is_empty() && !whose.eq_ignore_ascii_case("localhost") && (host.is_empty() || plain(whose) != plain(host)) {
                 return None;
             }
@@ -217,10 +224,16 @@ mod tests {
         say(&mut marks, Working, "");
         assert_eq!(marks.loudest().unwrap().id.as_str(), "");
         assert_eq!(marks.loudest().unwrap().app.as_str(), "");
+        // the nearest one above that has an app
+        let mut nested = Marks::default();
+        for (state, id, app) in [(Working, "", "root"), (Working, "a", "middle"), (Working, "a/b", ""), (Waiting, "a/b/c", "")] {
+            tell(&mut nested, state, id, app, "");
+        }
+        assert_eq!(nested.loudest().unwrap().app.as_str(), "middle");
         // a parent takes its parts along, and nobody who is only called alike
         say(&mut marks, Done, "us-eastern");
         assert!(marks.clear(b"us-east") && !marks.clear(b"us-east"));
-        assert_eq!(ids(&marks), ["", "us-eastern"]);
+        assert_eq!((ids(&marks), marks.count()), (vec!["", "us-eastern"], 2));
         assert!(marks.clear(b""));
         assert_eq!(marks.loudest(), None);
     }
@@ -285,7 +298,7 @@ mod tests {
         assert_eq!(is("file:///%E6%97%A5").as_deref(), Some("/日"));
         assert_eq!(is("/networks").as_deref(), Some("/networks"));
         assert_eq!(folder("file://boat/srv", "boat").map(HostPath::into_string).as_deref(), Some("/srv"));
-        let elsewhere = ["file://ship/srv", "file://boat@ship/srv", "file://boat:80/srv", "https://boat/srv"];
+        let elsewhere = ["file://boat.local.local/srv", "file://ship/srv", "file://boat@ship/srv", "file://boat:80/srv", "https://boat/srv"];
         let no_path = ["", "srv", "file://", "file://boat", "file:///a%2", "file:///a%zz", "file:///%ff", "file:///a%00", "file:///a%0Ab", "/a\nb"];
         let slow = ["/net/x", "//net/x", "file:///Volumes/disk", "/dev", "file:///dev/fd/3", "/System/Volumes/Data/net/x", "/srv/../net/x"];
         for said in elsewhere.iter().chain(&no_path).chain(&slow) {

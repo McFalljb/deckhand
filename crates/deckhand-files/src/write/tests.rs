@@ -165,3 +165,52 @@ fn a_long_name_has_room_for_a_temporary_one() {
     write_atomic(&path, b"x", 0o600, Lasts::Crash).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"x");
 }
+
+/// No disk of ours needs it, so it is asked directly.
+#[test]
+fn a_disk_that_cant_rename_without_replacing_takes_the_name_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let rename = |from: &str, to: &str| take_and_rename((CWD, at(from).as_os_str()), (CWD, at(to).as_os_str()));
+    let make = |name: &str| match name {
+        "file" => fs::write(at(name), "ours").unwrap(),
+        "link" => std::os::unix::fs::symlink("nowhere", at(name)).unwrap(),
+        _ => fs::create_dir(at(name)).and_then(|()| fs::write(at(name).join("in it"), "ours")).unwrap(),
+    };
+    for from in ["file", "link", "folder"] {
+        make(from);
+        let was = number(&at(from));
+        rename(from, "new").unwrap();
+        assert_eq!((names(dir.path()), number(&at("new"))), (vec!["new".into()], was), "{from}");
+        // whatever has the name keeps it, an empty file and an empty folder too
+        make(from);
+        for theirs in ["file", "empty file", "folder", "empty folder", "link"] {
+            fs::rename(at("new"), at("aside")).unwrap();
+            match theirs {
+                "file" | "empty file" => fs::write(at("new"), if theirs == "file" { "theirs" } else { "" }).unwrap(),
+                "link" => std::os::unix::fs::symlink("nowhere", at("new")).unwrap(),
+                _ => fs::create_dir(at("new")).unwrap(),
+            }
+            if theirs == "folder" {
+                fs::write(at("new/theirs"), "").unwrap();
+            }
+            let there = number(&at("new"));
+            assert_eq!(rename(from, "new"), Err(Errno::EXIST), "{from} over {theirs}");
+            assert_eq!((number(&at("new")), names(dir.path())), (there, vec!["aside".into(), from.into(), "new".into()]));
+            clear(&at("new"));
+            fs::rename(at("aside"), at("new")).unwrap();
+        }
+        // and if it can't be done, nothing stays that has the name
+        [from, "new"].iter().for_each(|name| clear(&at(name)));
+        assert_eq!(rename(from, "new"), Err(Errno::NOENT));
+    }
+    make("folder");
+    assert_eq!(rename("folder", "folder/new"), Err(Errno::INVAL));
+    assert_eq!((names(dir.path()), names(&at("folder"))), (vec!["folder".into()], vec!["in it".into()]));
+}
+fn number(path: &Path) -> u64 {
+    path.symlink_metadata().unwrap().ino()
+}
+fn clear(path: &Path) {
+    if path.symlink_metadata().unwrap().is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }.unwrap();
+}

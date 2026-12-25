@@ -12,10 +12,17 @@
 //! | [`list`](Files::list) | a folder, how many entries, how deep | of each folder: whether all of it is here |
 //! | [`make`](Files::make) | a place where nothing is | nothing is there; at most what is `left`, and where |
 //! | [`move_to`](Files::move_to) | the item, and a place where nothing is | it is where it was, or that says where |
-//! | [`copy`](Files::copy) | the item, each thing in it, and a place where nothing is | how far it came, and each thing that wasn't copied and why |
+//! | [`copy`](Files::copy) | the item, each thing in it, and a place where nothing is | how far it came, and each thing that wasn't copied and why; or nothing is there |
 //! | [`trash`](Files::trash) | the item | it is where it was, or that says where |
 //! | [`bring_back`](Files::bring_back) | the item in the Trash, and where it was | it is in the Trash, or that says where |
-//! | [`remove`](Files::remove) | the item, and whether it may hold anything | it has another name, and that says which |
+//! | [`remove`](Files::remove) | the item, and each thing in it | it has another name, and that says which |
+//!
+//! **An act names no place where the thing isn't.** It looks there once it is done, and if a folder on the way has been moved
+//! meanwhile, it undoes that: [`Hitch::Changed`].
+//!
+//! **If the core is killed in the middle,** nothing of the user's is lost, or under a name that nobody is shown. What was there
+//! before is where it was, or where it was to go, or beside that as `Notes.md.removing-…` or `….moving-…`. What an act was making is
+//! under a name like `.tmp-0123456789abcdef` until it is whole, and can be thrown away: `deckhand_files::tree::is_unfinished`.
 //!
 //! **Places are real ones** in all acts that change something but `save`: [`Found::real`]. A folder on the way that has become a
 //! link is refused.
@@ -33,7 +40,7 @@ use deckhand_files::{
     save::Why,
 };
 pub use deckhand_files::{
-    acts::{Hitch, Holding, Id, Inside, Kind, Over, SignIn, Thing},
+    acts::{DEPTH_MAX, Hitch, Id, Inside, Kind, Over, SignIn, Thing},
     save::Saved,
 };
 use deckhand_protocol::{
@@ -62,21 +69,19 @@ pub trait Files {
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
     /// Copies it there, where nothing is. Of a folder it copies `holds`, what [`Files::list`] said was in it, without what the
-    /// domain took out of that, and nothing else. Links stay links. What can't be copied is said, and the rest goes on.
-    fn copy(&mut self, item: &Item, holds: &[Entry], to: &Place) -> Copied;
+    /// domain took out of that, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
+    /// full disk ends it, and what was copied by then stays. It gets its name last.
+    fn copy(&mut self, item: &Item, holds: &[Entry], to: &Place) -> Result<Copied, NotDone>;
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone>;
     /// To where it was, if nothing is there now, and it is still that one.
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone>;
-    /// For good. Only for what Deckhand made itself: all that is a user's goes into the Trash.
+    /// For good: the item and exactly what it `holds`, as [`Files::list`] said. Only for what Deckhand made itself: all that is a
+    /// user's goes into the [`trash`](Files::trash).
     ///
-    /// `Anything` is the one act here that can lose something of the user's, as it asks nothing about what is in the folder. So
-    /// whoever says it has looked before, in the same job: that Deckhand made this very folder (its [`Id`] is on record, or it was
-    /// made just now), and that a [`Files::list`] of it, all of it, has nothing that somebody else put there or changed since. When
-    /// in doubt, it is [`trash`](Files::trash).
-    ///
-    /// It never goes through a link: one in it goes itself, and what it leads to stays. A folder in which another disk or folder is
-    /// mounted stays as it is.
-    fn remove(&mut self, item: &Item, holding: Holding) -> Result<(), NotDone>;
+    /// The list has to be whole, with no other disk in it. If anything is more than on it, or was changed since, nothing goes
+    /// ([`Hitch::Changed`]). An empty list means an empty folder. What comes into it once it is being removed stays, and `left` says
+    /// where. It never goes through a link: one in it goes itself, and what it leads to stays.
+    fn remove(&mut self, item: &Item, holds: &[Entry]) -> Result<(), NotDone>;
 }
 
 /// Something at a place, and not another that has its name.
@@ -113,25 +118,20 @@ pub struct Found {
 pub struct Reach<'a> {
     /// How many entries, in all folders together. A folder's own come before those of the folders in it.
     pub entries: usize,
-    /// Folders within folders: 0 for one folder alone.
+    /// Folders within folders: 0 for one folder alone. Never more than [`DEPTH_MAX`].
     pub depth: usize,
     /// Whether to go into one.
     pub enters: &'a dyn Fn(&Way) -> bool,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Listed {
     pub folder: Item,
     pub inside: Inside,
     /// Sorted by their names, and right after each folder what is in it.
     pub entries: Vec<Entry>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub way: Way,
-    pub is: Thing,
-    /// Of a folder.
-    pub inside: Option<Inside>,
-}
+/// `deckhand_files::acts::Entry`: a way, the thing there, and of a folder whether all of it is on the list.
+pub type Entry = acts::Entry<Way>;
 pub enum New {
     Folder(NewFolder),
     File(NewFile),
@@ -152,11 +152,10 @@ pub struct NewFile {
     pub mode: u32,
 }
 
-/// What came of a copy.
+/// There is a copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Copied {
-    /// The copy, as far as it came. `None`: nothing is there.
-    pub is: Option<Item>,
+    pub is: Item,
     /// So many of what the item holds were looked at. What comes after them wasn't begun.
     pub reached: usize,
     /// Those of them that aren't in the copy. (All in a folder that isn't is missing, too.)
@@ -165,17 +164,17 @@ pub struct Copied {
     pub stopped: Option<Hitch>,
 }
 
-/// Something in the Trash.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Something in the Trash. It can be stored: bringing it back can be another core's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Trashed {
     pub was: Place,
     /// `None`: the system doesn't say where it is now, so only the user can bring it back.
     pub now: Option<InTrash>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InTrash {
     pub item: Item,
-    /// What the Trash of Linux has beside it. It goes with it.
+    /// What the Trash of Linux has beside it. It goes with it, if nobody has changed it since.
     pub note: Option<Item>,
 }
 
@@ -195,7 +194,7 @@ pub fn folders_above(files: &mut dyn Files, place: &Place) -> (Vec<Item>, Result
     for at in missing.iter().rev() {
         match files.make(at, &New::Folder(NewFolder { mode: 0o777, files: vec![] })) {
             Ok(item) => made.push(item),
-            Err(not) if not.why == Hitch::Taken => {} // somebody else needs it, too
+            Err(NotDone { why: Hitch::Taken, left: None }) => {} // somebody else needs it, too
             Err(not) => return (made, Err(not)),
         }
     }
@@ -242,18 +241,13 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         Ok(Item { at: at.clone(), is: made.map_err(not_done)? })
     }
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone> {
-        Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;
-        Ok(Item { at: to.clone(), is: item.is.clone() })
+        let is = Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;
+        Ok(Item { at: to.clone(), is })
     }
-    fn copy(&mut self, item: &Item, holds: &[Entry], to: &Place) -> Copied {
-        let parts: Vec<_> = holds.iter().map(|entry| (entry.way.path(), &entry.is)).collect();
-        let copied = Acts::copy(self, item.at.path(), &item.is, &parts, to.path());
-        Copied {
-            is: copied.is.map(|is| Item { at: to.clone(), is }),
-            reached: copied.reached,
-            missing: copied.missing.into_iter().map(|(way, why)| (Way::new(way).expect("it came from one"), why)).collect(),
-            stopped: copied.stopped,
-        }
+    fn copy(&mut self, item: &Item, holds: &[Entry], to: &Place) -> Result<Copied, NotDone> {
+        let acts::Copied { is, reached, missing, stopped } = Acts::copy(self, item.at.path(), &item.is, holds, to.path()).map_err(not_done)?;
+        let missing = missing.into_iter().map(|(way, why)| (Way::new(way).expect("it came from one"), why)).collect();
+        Ok(Copied { is: Item { at: to.clone(), is }, reached, missing, stopped })
     }
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone> {
         let trashed = Acts::trash(self, item.at.path(), &item.is).map_err(not_done)?;
@@ -267,11 +261,11 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone> {
         let Some(InTrash { item, note }) = &trashed.now else { return Err(Hitch::Missing.into()) };
         let now = acts::InTrash { at: item.at.path().into(), is: item.is.clone(), note: note.as_ref().map(|note| (note.at.path().into(), note.is.clone())) };
-        Acts::bring_back(self, trashed.was.path(), &now).map_err(not_done)?;
-        Ok(Item { at: trashed.was.clone(), is: item.is.clone() })
+        let is = Acts::bring_back(self, trashed.was.path(), &now).map_err(not_done)?;
+        Ok(Item { at: trashed.was.clone(), is })
     }
-    fn remove(&mut self, item: &Item, holding: Holding) -> Result<(), NotDone> {
-        Acts::remove(self, item.at.path(), &item.is, holding).map_err(not_done)
+    fn remove(&mut self, item: &Item, holds: &[Entry]) -> Result<(), NotDone> {
+        Acts::remove(self, item.at.path(), &item.is, holds).map_err(not_done)
     }
 }
 
@@ -280,9 +274,9 @@ fn place(path: &Path, asked: &Place) -> Result<Place, Refusal> {
     let place = path.to_str().and_then(|path| Place::new(path).ok());
     place.ok_or_else(|| Refusal::new(ErrorCode::NotReadable, format!("{} is in a folder whose name isn't text.", asked.name())))
 }
-/// (what is left has a name of ours, in a folder that a place named)
+/// (Somebody can have moved it into a folder whose name isn't text. Then this is for the user to read, who finds it.)
 fn not_done(not: acts::NotDone) -> NotDone {
-    NotDone { why: not.why, left: not.left.and_then(|path| Place::new(path.to_str()?).ok()) }
+    NotDone { why: not.why, left: not.left.and_then(|path| Place::new(&path.to_string_lossy()).ok()) }
 }
 fn refusal(at: &Place, why: Errno) -> Refusal {
     let name = at.name();

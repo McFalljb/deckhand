@@ -1,6 +1,13 @@
 //! What the other two don't show: how a domain uses the acts, and single cases.
 
-use std::{fs, os::unix::fs::MetadataExt, time::Duration};
+use std::{
+    ffi::OsStr,
+    fs,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    time::Duration,
+};
+
+use deckhand_files::acts::{Id, Sync};
 
 use deckhand_protocol::{
     command::desk::Done,
@@ -109,8 +116,8 @@ fn a_full_disk_ends_an_act_and_is_no_half_of_it() {
     }
     let from = item(&disk, "/w/from");
     disk.has_room(Some(10)); // the folder, `a` and a part of `b`
-    let copied = disk.files().copy(&from, &holds(&disk, "/w/from"), &place("/w/to"));
-    assert_eq!((copied.reached, &copied.missing[..], copied.stopped, copied.is.is_some()), (1, &[][..], Some(Hitch::Full), true));
+    let copied = disk.files().copy(&from, &holds(&disk, "/w/from"), &place("/w/to")).unwrap();
+    assert_eq!((copied.reached, &copied.missing[..], copied.stopped), (1, &[][..], Some(Hitch::Full)));
     assert_eq!(disk.tree("/w/to"), ["a 644: 123"]);
 
     let was = disk.tree("/");
@@ -123,7 +130,7 @@ fn a_full_disk_ends_an_act_and_is_no_half_of_it() {
     assert_eq!(disk.tree("/"), was);
     // what was taken away left its room
     disk.has_room(Some(0));
-    disk.files().remove(&item(&disk, "/w/to"), Holding::Anything).unwrap();
+    disk.files().remove(&item(&disk, "/w/to"), &holds(&disk, "/w/to")).unwrap();
     assert!(disk.files().make(&place("/w/d"), &New::File(NewFile { text: b"1234".to_vec().into(), mode: 0o666 })).is_ok());
 }
 
@@ -142,11 +149,11 @@ fn another_disk_is_another_disk() {
     let other = Err((Hitch::OtherDisk, None));
     assert_eq!(not(files.move_to(&item(&disk, "/w/a"), &place("/w/disk/usb/a")).map(drop)), other);
     assert_eq!(not(files.trash(&item(&disk, "/w/disk/usb/b")).map(drop)), other);
-    assert_eq!(not(files.remove(&item(&disk, "/w/disk"), Holding::Anything)), other);
-    assert_eq!(not(files.remove(&item(&disk, "/w/disk/usb"), Holding::Anything)), other);
+    assert_eq!(not(files.remove(&item(&disk, "/w/disk"), &holds(&disk, "/w/disk"))), other);
+    assert_eq!(not(files.remove(&item(&disk, "/w/disk/usb"), &holds(&disk, "/w/disk/usb"))), other);
     disk.delete("/home/ada/.local"); // (the Trash, which was made)
     assert_eq!(disk.tree("/"), was);
-    assert!(files.copy(&item(&disk, "/w/a"), &[], &place("/w/disk/usb/a")).stopped.is_none());
+    assert!(files.copy(&item(&disk, "/w/a"), &[], &place("/w/disk/usb/a")).is_ok());
     assert_eq!(disk.get("/w/disk/usb/a").unwrap(), b"text");
 }
 /// The same on this machine, where it has two disks that a test may use.
@@ -168,7 +175,7 @@ fn another_disk_is_another_disk_here_too() {
     let item = Item { is: files.at(&theirs, Last::Itself).unwrap().is.unwrap(), at: theirs };
     assert_eq!(files.move_to(&item, &at(&folder.1.join("w/a"))).unwrap_err().why, Hitch::OtherDisk);
     assert_eq!(files.trash(&item).unwrap_err().why, Hitch::OtherDisk);
-    assert!(files.copy(&item, &[], &at(&folder.1.join("w/a"))).stopped.is_none() && item.at.path().exists());
+    assert!(files.copy(&item, &[], &at(&folder.1.join("w/a"))).is_ok() && item.at.path().exists());
 }
 
 /// Then only the user can bring it back, and nobody says that Deckhand could.
@@ -186,17 +193,25 @@ fn a_trash_can_keep_to_itself_where_something_is() {
 /// On most disks of a Mac, `Notes.md` is there if `notes.md` is. (The random steps show it on a Mac's own.)
 #[test]
 fn a_name_can_be_written_in_another_way() {
+    // (a disk that has to do it in two steps goes back in the middle)
+    for (respells, last) in [(true, 0), (false, 2)] {
+        let disk = Disk::default();
+        disk.ignores_case(respells);
+        disk.put("/w/notes.md", "text");
+        let notes = item(&disk, "/w/notes.md");
+        let mut files = disk.files();
+        disk.steps().stops(last);
+        let not = files.move_to(&notes, &place("/w/Notes.md")).unwrap_err();
+        assert_eq!((not.why, not.left, disk.tree("/w")), (Hitch::Stopped, None, vec!["notes.md 644: text".into()]), "it goes back");
+        disk.steps().is_cancelled(false);
+        disk.steps().stops(last + 1);
+        files.move_to(&notes, &place("/w/Notes.md")).unwrap();
+        assert_eq!((disk.tree("/w"), disk.steps().all_happened()), (vec!["Notes.md 644: text".into()], false), "{respells}: so many steps, and no more");
+    }
     let disk = Disk::default();
-    disk.ignores_case();
-    disk.put("/w/notes.md", "text");
+    disk.ignores_case(true);
+    disk.put("/w/Notes.md", "text");
     let mut files = disk.files();
-    let notes = item(&disk, "/w/notes.md");
-    disk.steps().stops(1);
-    let not = files.move_to(&notes, &place("/w/Notes.md")).unwrap_err();
-    assert_eq!((not.why, not.left, disk.tree("/w")), (Hitch::Stopped, None, vec!["notes.md 644: text".into()]), "it goes back");
-    disk.steps().is_cancelled(false);
-    files.move_to(&notes, &place("/w/Notes.md")).unwrap();
-    assert_eq!(disk.tree("/w"), ["Notes.md 644: text"]);
     // somebody else's hands take it for the same, too
     disk.put_anew("/w/NOTES.md", "new");
     assert_eq!(disk.tree("/w"), ["Notes.md 644: new"]);
@@ -222,17 +237,133 @@ fn a_large_file_can_be_stopped() {
         let mut said = vec![];
         for after in [1, 2, 4, 9] {
             steps.stops(after);
-            let Copied { is, stopped, .. } = files.copy(&Item { at: at("a"), is: is.clone() }, &[], &at("b"));
-            said.push((is.map(|it| it.is.size), stopped));
+            let copied = files.copy(&Item { at: at("a"), is: is.clone() }, &[], &at("b"));
+            said.push(copied.map(|copied| copied.is.is.size).map_err(|not| (not.why, not.left)));
             steps.forget();
         }
         said
     };
-    let stopped = (None, Some(Hitch::Stopped));
-    let wanted = [stopped, stopped, stopped, (Some(text.len() as u64), None)];
+    let stopped = Err((Hitch::Stopped, None));
+    let wanted = [stopped.clone(), stopped.clone(), stopped, Ok(text.len() as u64)];
     assert_eq!(one(&mut disk.files(), disk.steps(), "/".as_ref()), wanted);
     assert_eq!(one(&mut real(&folder.1.join("home/ada"), &steps), &steps, &folder.1), wanted);
     assert!(disk.get("/w/b").unwrap() == text.as_bytes() && fs::read(folder.1.join("w/b")).unwrap() == text.as_bytes());
+}
+
+/// A text is on the disk before its name is, and whatever it is, one full sync is enough for it.
+#[test]
+fn what_was_made_is_on_the_disk_before_it_has_its_name() {
+    let text = || NewFile { text: b"text".to_vec().into(), mode: 0o666 };
+    let files = ["a", "b/c", "b/d/e"].map(|way| (Way::new(way).unwrap(), text())).to_vec();
+    let given = vec![Sync::Given; 5]; // (three files, and the two folders in it)
+    for (what, first) in [(New::Folder(NewFolder { mode: 0o777, files }), given), (New::File(text()), vec![])] {
+        let disk = Disk::default();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        for step in 0..20 {
+            let seen = seen.clone();
+            disk.meanwhile(step, move |disk| seen.borrow_mut().push(disk.unsynced("/w")));
+        }
+        disk.files().make(&place("/w/new"), &what).unwrap();
+        assert_eq!(seen.borrow().last(), Some(&vec!["/w".into()]), "right before it gets its name");
+        assert_eq!((disk.unsynced("/w"), disk.syncs()), (vec![], [first, vec![Sync::InOrder, Sync::Kept]].concat()));
+    }
+}
+
+/// By hand, as others read it: <https://specifications.freedesktop.org/trash-spec/>.
+#[test]
+fn the_note_in_the_trash_says_where_it_was() {
+    let disk = Disk::default();
+    let was = "/w/my notes/100%\nÜ.md";
+    disk.put(was, "text");
+    let trashed = disk.files().trash(&item(&disk, was)).unwrap();
+    let now = trashed.now.unwrap();
+    assert_eq!(now.item.at, place("/home/ada/.local/share/Trash/files/100%\nÜ.md"));
+    let note = now.note.unwrap().at;
+    assert_eq!(note, place("/home/ada/.local/share/Trash/info/100%\nÜ.md.trashinfo"));
+    let text = String::from_utf8(disk.get(note.path()).unwrap()).unwrap();
+    assert_eq!(text, "[Trash Info]\nPath=/w/my%20notes/100%25%0A%C3%9C.md\nDeletionDate=2026-01-02T03:04:05\n");
+}
+
+/// Undo goes through a core's end, and a copy can be another core's than the list for it.
+#[test]
+fn what_an_act_said_can_be_stored() {
+    fn is_stored<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(it: &T, as_text: &str) {
+        assert_eq!(serde_json::to_string(it).unwrap(), as_text.split_whitespace().collect::<String>());
+        assert_eq!(&serde_json::from_str::<T>(as_text).unwrap(), it);
+    }
+    let id = |ino| Id { dev: 1, ino, born: 1_700_000_000_000_000_001 };
+    let file = Thing { id: id(7), kind: Kind::File, size: 4, written: 9, mode: 0o644, names: 1, link: None, is_mount: false, sign_in: SignIn::No };
+    let folder = Thing { id: id(8), kind: Kind::Folder, size: 0, mode: 0o755, ..file.clone() };
+    let link = Thing { id: id(9), kind: Kind::Link, mode: 0, link: Some("a".into()), sign_in: SignIn::Is, ..folder.clone() };
+    let now = InTrash { item: Item { at: place("/t/files/a"), is: file.clone() }, note: Some(Item { at: place("/t/info/a.trashinfo"), is: Thing { id: id(10), mode: 0o600, ..file } }) };
+    is_stored(
+        &Trashed { was: place("/w/a"), now: Some(now) },
+        r#"{"was":"/w/a","now":{
+            "item":{"at":"/t/files/a","is":{"id":{"dev":1,"ino":7,"born":1700000000000000001},"kind":"File","size":4,"written":9,"mode":420,"names":1,"link":null,"is_mount":false,"sign_in":"No"}},
+            "note":{"at":"/t/info/a.trashinfo","is":{"id":{"dev":1,"ino":10,"born":1700000000000000001},"kind":"File","size":4,"written":9,"mode":384,"names":1,"link":null,"is_mount":false,"sign_in":"No"}}}}"#,
+    );
+    let way = |bytes: &[u8]| Way::new(OsStr::from_bytes(bytes)).unwrap();
+    let entries = vec![Entry { way: way(b"b"), is: folder.clone(), inside: Some(Inside::More) }, Entry { way: way(b"b/\xff"), is: link, inside: None }];
+    is_stored(
+        &Listed { folder: Item { at: place("/w"), is: folder }, inside: Inside::All, entries },
+        r#"{"folder":{"at":"/w","is":{"id":{"dev":1,"ino":8,"born":1700000000000000001},"kind":"Folder","size":0,"written":9,"mode":493,"names":1,"link":null,"is_mount":false,"sign_in":"No"}},
+            "inside":"all","entries":[
+            {"way":"b","is":{"id":{"dev":1,"ino":8,"born":1700000000000000001},"kind":"Folder","size":0,"written":9,"mode":493,"names":1,"link":null,"is_mount":false,"sign_in":"No"},"inside":"more"},
+            {"way":[98,47,255],"is":{"id":{"dev":1,"ino":9,"born":1700000000000000001},"kind":"Link","size":0,"written":9,"mode":0,"names":1,"link":{"Unix":[97]},"is_mount":false,"sign_in":"Is"},"inside":null}]}"#,
+    );
+    assert!(serde_json::from_str::<Way>("\"../a\"").is_err(), "it leads out of the folder");
+}
+
+/// Of each folder a list says whether all of it is there: one that comes later says nothing of one before it.
+#[test]
+fn a_list_says_of_each_folder_whether_it_is_all() {
+    let disk = Disk::default();
+    ["a/1", "a/2", "a/3"].iter().for_each(|way| disk.put(format!("/w/{way}"), ""));
+    disk.folder("/w/b");
+    let mut files = disk.files();
+    let listed = files.list(&place("/w"), &Reach { entries: 4, ..WHOLE }).unwrap();
+    let said: Vec<_> = listed.entries.iter().map(|entry| (entry.way.text().unwrap(), entry.inside)).collect();
+    assert_eq!((listed.inside, said), (Inside::All, vec![("a", Some(Inside::More)), ("a/1", None), ("a/2", None), ("b", Some(Inside::All))]));
+    // so nothing is begun with it
+    let not = [files.copy(&listed.folder, &listed.entries, &place("/home/ada/w")).map(drop), files.remove(&listed.folder, &listed.entries)];
+    assert!(not.iter().all(|not| *not == Err(Hitch::Unlisted.into())), "{not:?}");
+    assert_eq!(disk.tree("/home/ada"), [""; 0]);
+}
+#[test]
+fn folders_go_as_deep_as_anybody_may_have_them_open() {
+    let disk = Disk::default();
+    let deep = |levels: usize| "/w/d".to_owned() + &"/d".repeat(levels);
+    let holds = |path: &str| disk.files().list(&place(path), &Reach { depth: usize::MAX, ..WHOLE }).unwrap().entries;
+    disk.folder(deep(DEPTH_MAX));
+    let was = disk.tree("/w");
+    let (item, all) = (item(&disk, "/w/d"), holds("/w/d"));
+    assert!(all.len() == DEPTH_MAX && all.iter().all(|entry| entry.inside == Some(Inside::All)));
+    let mut files = disk.files();
+    files.copy(&item, &all, &place("/w/e")).unwrap();
+    files.remove(&Item { at: place("/w/e"), is: disk.thing("/w/e").unwrap() }, &holds("/w/e")).unwrap();
+    assert_eq!(disk.tree("/w"), was);
+
+    disk.folder(deep(DEPTH_MAX + 1));
+    let was = disk.tree("/");
+    let more = holds("/w/d");
+    assert_eq!((more.len(), more.last().unwrap().inside), (DEPTH_MAX + 1, Some(Inside::More)));
+    let not = [files.copy(&item, &more, &place("/w/e")).map(drop), files.remove(&item, &more)];
+    assert!(not.iter().all(|not| *not == Err(Hitch::Unlisted.into())), "{not:?}");
+    assert_eq!(disk.tree("/"), was);
+}
+
+/// Each by its own way, also those in a folder that isn't in the copy.
+#[test]
+fn a_copy_says_all_that_isnt_in_it() {
+    let disk = Disk::default();
+    ["a", "b/c/d", "b/e", "f"].iter().for_each(|way| disk.put(format!("/w/from/{way}"), way.as_bytes()));
+    let (from, all) = (item(&disk, "/w/from"), holds(&disk, "/w/from"));
+    disk.delete("/w/from/b");
+    disk.put("/w/from/f", "changed");
+    let copied = disk.files().copy(&from, &all, &place("/w/to")).unwrap();
+    let missing: Vec<_> = copied.missing.iter().map(|(way, why)| (way.text().unwrap(), *why)).collect();
+    assert_eq!(missing, [("b", Hitch::Missing), ("b/c", Hitch::NoFolder), ("b/c/d", Hitch::NoFolder), ("b/e", Hitch::NoFolder), ("f", Hitch::Changed)]);
+    assert_eq!((copied.reached, copied.stopped, disk.tree("/w/to")), (all.len(), None, vec!["a 644: a".into()]));
 }
 
 /// However many there are, a list has the first ones, and says that there are more.

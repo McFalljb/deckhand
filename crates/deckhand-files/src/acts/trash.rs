@@ -2,33 +2,31 @@
 
 use std::{
     ffi::OsString,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
-use super::{Acts, Bin, Done, Drive, Errno, Found, Gate, Hitch, Kind, NotDone, Thing};
+use super::{Acts, At, Bin, Done, Drive, Errno, Found, Gate, Hitch, Kind, NotDone, OWNERS, Thing, cut};
 
 /// So many things of one name the Trash holds.
 const NAMES: usize = 1000;
-/// Of a name, so that the number and the end of the note's name fit after it.
-const NAME: usize = 200;
-const PRIVATE: u32 = 0o700;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Trashed<P = PathBuf> {
-    pub was: P,
+pub struct Trashed {
+    pub was: PathBuf,
     /// `None`: the system doesn't say where it is now, so only the user can bring it back.
-    pub now: Option<InTrash<P>>,
+    pub now: Option<InTrash>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InTrash<P = PathBuf> {
-    pub at: P,
+pub struct InTrash {
+    pub at: PathBuf,
     pub is: Thing,
     /// The note beside it in a [`Bin::Folder`], which says where it was. It goes with it.
-    pub note: Option<(P, Thing)>,
+    pub note: Option<(PathBuf, Thing)>,
 }
 
 impl<D: Drive, G: Gate> Acts<D, G> {
+    /// (The folders of the Trash stay, once they are made.)
     pub fn trash(&mut self, at: &Path, is: &Thing) -> Done<Trashed> {
         self.act(|it| {
             let now = match it.drive.bin() {
@@ -40,24 +38,21 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     }
 
     /// To where it was, if nothing is there now and it is still that one.
-    pub fn bring_back(&mut self, was: &Path, now: &InTrash) -> Done<()> {
+    pub fn bring_back(&mut self, was: &Path, now: &InTrash) -> Done<Thing> {
         self.act(|it| {
-            if let Some((path, note)) = &now.note {
-                let (folder, name) = it.above(path)?;
-                it.look((&folder, name), note)?;
-            }
-            it.shift(&now.at, &now.is, was)?;
-            if let Some((path, _)) = &now.note
+            let is = it.shift(&now.at, &now.is, was)?;
+            // (without the thing it says nothing any more. If it stays, the thing is back all the same)
+            if let Some((path, note)) = &now.note
                 && let Ok((folder, name)) = it.above(path)
             {
-                // (without the thing it says nothing any more)
-                let _ = it.drive.unlink(&folder, name);
+                let _ = it.clear_note((&folder, name), note);
             }
-            Ok(())
+            Ok(is)
         })
     }
 
-    /// It goes by its name alone, so what went is looked at afterwards. If nobody may look there, it is where the user finds it.
+    /// It goes by its name alone, so what went is looked at afterwards. If nobody may look there, it is where the user finds it, and so
+    /// is what somebody put in its place in the last moment.
     fn trash_by_system(&mut self, at: &Path, is: &Thing) -> Done<Option<InTrash>> {
         let (folder, name) = self.above(at)?;
         self.look((&folder, name), is)?;
@@ -67,11 +62,13 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         if is.is_it(&now) {
             return Ok(Some(InTrash { at: real, is: now, note: None }));
         }
-        let is_back = self.above(&real).is_ok_and(|(bin, its_name)| self.drive.rename((&bin, its_name), (&folder, name)).is_ok());
-        Err(NotDone { why: Hitch::Changed, left: (!is_back).then_some(real) })
+        let left = match self.above(&real) {
+            Ok((bin, its_name)) => self.back((&bin, its_name), (&folder, name)),
+            Err(_) => Some(real),
+        };
+        Err(NotDone { why: Hitch::Changed, left })
     }
 
-    /// The note is made first, and only if it isn't there: so nobody else gets the name.
     fn trash_into(&mut self, at: &Path, is: &Thing, bin: &Path) -> Done<InTrash> {
         let (folder, name) = self.above(at)?;
         self.look((&folder, name), is)?;
@@ -83,26 +80,24 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         let (files, info) = (self.drive.open(&files_path)?, self.drive.open(&info_path)?);
         let text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", escaped(at), self.drive.local_time());
         for n in 1..NAMES {
-            let new_name = numbered(name.as_bytes(), n);
-            let note = OsString::from_iter([&*new_name, ".trashinfo".as_ref()]);
-            self.step()?;
-            let mut file = match self.drive.new_file(&info, &note, 0o600) {
-                Err(Errno::EXIST) => continue,
-                file => file?,
-            };
-            let path = files_path.join(&new_name);
-            let done = self.drive.write(&mut file, text.as_bytes()).map_err(NotDone::from).and_then(|()| {
-                self.is_free(&files, &new_name)?;
-                self.look((&folder, name), is)?;
-                self.rename(is, (&folder, name), (&files, &new_name), &path)?;
-                Ok(InTrash { at: path, is: self.drive.about(&files, &new_name)?, note: Some((info_path.join(&note), self.drive.about(&info, &note)?)) })
-            });
-            match done {
-                Ok(done) => return Ok(done),
-                Err(not) => {
-                    let _ = self.drive.unlink(&info, &note);
-                    if not.why != Hitch::Taken {
-                        return Err(not);
+            let new_name = if n == 1 { cut(name) } else { OsString::from_iter([cut(name), format!(".{n}").into()]) };
+            let note_name = OsString::from_iter([&*new_name, ".trashinfo".as_ref()]);
+            let (path, note_path) = (files_path.join(&new_name), info_path.join(&note_name));
+            // (the note comes first, and only where none is: so nobody else gets the name)
+            let Some(note) = self.new_note((&info, &note_name), &note_path, &text)? else { continue };
+            let done = self.is_free((&files, &new_name)).and_then(|()| self.step()).map_err(NotDone::from);
+            match done.and_then(|()| self.rename(is, (&folder, name), (&files, &new_name), &path)) {
+                Ok(now) => {
+                    // (one that can't be seen now is still ours, and it is looked at again before it goes)
+                    let is_ours = self.above(&note_path).and_then(|at| self.look((&at.0, at.1), &note)).map_or_else(|why| !is_others(why), |_| true);
+                    return Ok(InTrash { at: path, is: now, note: is_ours.then_some((note_path, note)) });
+                }
+                // (what stays in the Trash keeps its note)
+                Err(not) if not.left.is_some() => return Err(not),
+                Err(NotDone { why, .. }) => {
+                    let left = self.clear_note((&info, &note_name), &note);
+                    if why != Hitch::Taken || left.is_some() {
+                        return Err(NotDone { why, left });
                     }
                 }
             }
@@ -120,25 +115,43 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         let (above, _) = self.bin_folder(above)?;
         let above = self.drive.open(&above)?;
         self.step()?;
-        match self.drive.new_folder(&above, name, PRIVATE) {
+        match self.drive.new_folder(&above, name, OWNERS) {
             Err(Errno::EXIST) => {}
             made => made?,
         }
         Ok(self.drive.real(path)?)
     }
+
+    /// `None`: there is one with this name.
+    fn new_note(&mut self, at: At<'_, D::Folder>, path: &Path, text: &str) -> Done<Option<Thing>> {
+        self.step()?;
+        let mut file = match self.drive.new_file(at.0, at.1, 0o600) {
+            Err(Errno::EXIST) => return Ok(None),
+            file => file?,
+        };
+        let written = self.drive.write(&mut file, text.as_bytes());
+        // (as it was written, so that what somebody else writes into it shows)
+        let note = self.drive.about_file(&file).map_err(|why| NotDone { why: why.into(), left: self.left(at) })?;
+        let is_there = written.map_err(Hitch::from).and_then(|()| self.found(path, &note).ok_or(Hitch::Changed));
+        is_there.map_err(|why| NotDone { why, left: self.clear_note(at, &note) })?;
+        Ok(Some(note))
+    }
+    /// Takes a note away that says nothing any more, if it is still ours. What is left if that can't be.
+    fn clear_note(&mut self, at: At<'_, D::Folder>, note: &Thing) -> Option<PathBuf> {
+        let _ = self.step();
+        match self.look(at, note) {
+            Err(why) if is_others(why) => None,
+            Ok(_) if self.drive.unlink(at.0, at.1).is_ok() => None,
+            _ => self.left(at),
+        }
+    }
 }
 
-/// `name`, `name.2`, and so on. A long one is cut.
-fn numbered(name: &[u8], n: usize) -> OsString {
-    let mut name = match str::from_utf8(name) {
-        Ok(text) => text[..text.floor_char_boundary(NAME)].into(),
-        Err(_) => name[..name.len().min(NAME)].to_vec(),
-    };
-    if n > 1 {
-        name.extend(format!(".{n}").bytes());
-    }
-    OsString::from_vec(name)
+/// Whether what was ours is gone, or somebody else's by now.
+fn is_others(why: Hitch) -> bool {
+    matches!(why, Hitch::Missing | Hitch::Changed)
 }
+
 /// As a note has it: each byte that isn't a letter, a digit or one of these as `%` and two digits.
 fn escaped(path: &Path) -> String {
     let one = |byte: &u8| match byte {

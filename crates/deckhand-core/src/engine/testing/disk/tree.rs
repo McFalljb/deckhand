@@ -1,7 +1,7 @@
 //! What is on the made-up disk: a tree of things, each known by its number.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     io,
     os::unix::ffi::OsStrExt,
@@ -9,14 +9,14 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Errno, Id, Kind, ReadError, SignIn, Thing},
+    acts::{Errno, Id, Kind, ReadError, SignIn, Sync, Thing},
     credentials::{Credentials, Sees},
     read::Stamp,
     save::{Saved, Why},
 };
 use sha2::Digest as _;
 
-use super::drive::Folder;
+use super::{Locked, drive::Folder};
 
 /// A folder that somebody has open is known by its number, as a real one is.
 pub(super) struct Tree {
@@ -29,7 +29,14 @@ pub(super) struct Tree {
     pub is_full: bool,
     /// As most disks of a Mac do.
     pub ignores_case: bool,
+    /// A plain rename writes a name in another way. If not, it does nothing.
+    pub respells: bool,
+    pub locked: Locked,
     pub trash: Trashes,
+    /// Files with another text, and folders with other names, than the disk was given.
+    pub unsynced: BTreeSet<u64>,
+    /// How far each sync went.
+    pub syncs: Vec<Sync>,
     /// Goes on with each change.
     now: i64,
     /// As it was when the job began.
@@ -75,7 +82,20 @@ impl Tree {
         let id = Id { dev: 1, ino: ROOT, born: 0 };
         let about = Thing { id, kind: Kind::Folder, size: 0, written: 0, mode: 0o755, names: 1, link: None, is_mount: true, sign_in: SignIn::No };
         let nodes = [(ROOT, Node { about, holds: Holds::folder() })].into();
-        Self { nodes, last: ROOT, room: None, is_full: false, ignores_case: false, trash: Trashes::Folder, now: 0, credentials: Credentials::default() }
+        Self {
+            nodes,
+            last: ROOT,
+            room: None,
+            is_full: false,
+            ignores_case: false,
+            respells: true,
+            locked: Locked::default(),
+            trash: Trashes::Folder,
+            unsynced: BTreeSet::new(),
+            syncs: vec![],
+            now: 0,
+            credentials: Credentials::default(),
+        }
     }
     pub fn node(&mut self, node: u64) -> &mut Node {
         self.nodes.get_mut(&node).expect("nothing is forgotten")
@@ -90,6 +110,7 @@ impl Tree {
     }
     /// Something in this folder has.
     pub fn changes(&mut self, folder: u64) {
+        self.unsynced.insert(folder);
         self.node(folder).about.written = self.tick();
     }
     pub fn may(&self, node: u64, what: u32) -> Result<(), Errno> {
@@ -155,6 +176,16 @@ impl Tree {
         if self.nodes[&node].about.kind == Kind::Folder { Ok(()) } else { Err(Errno::NOTDIR) }
     }
 
+    /// Where a folder is by now. `None`: it was removed.
+    pub fn path_of(&self, folder: u64) -> Option<PathBuf> {
+        if folder == ROOT {
+            return Some("/".into());
+        }
+        let name_in = |holds: &Holds| if let Holds::Folder { names, .. } = holds { names.iter().find(|(_, node)| **node == folder).map(|(name, _)| name.clone()) } else { None };
+        let (above, name) = self.nodes.iter().find_map(|(above, it)| Some((*above, name_in(&it.holds)?)))?;
+        Some(self.path_of(above)?.join(name))
+    }
+
     pub fn is_sign_in(&self, node: u64) -> bool {
         self.credentials.is_sign_in(self.nodes[&node].about.id)
     }
@@ -213,9 +244,13 @@ impl Tree {
         self.nodes.insert(ino, Node { about, holds });
         self.names_of(folder).insert(name, ino);
         self.changes(folder);
+        if matches!(kind, Kind::File | Kind::Folder) {
+            self.unsynced.insert(ino);
+        }
         ino
     }
     pub fn set_text(&mut self, node: u64, text: Vec<u8>) {
+        self.unsynced.insert(node);
         let now = self.tick();
         let node = self.node(node);
         let Holds::File(was) = &mut node.holds else { panic!("it isn't a file") };

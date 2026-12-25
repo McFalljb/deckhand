@@ -28,7 +28,7 @@
 //! SQLite has no checksums in the file. Damage that leaves a text a text isn't seen here.
 
 use super::{OpenError, Schema, begin, beside, connect, is_full, open_foreign, remove, without_links};
-use crate::write::{Lasts, Moved, rename, rename_new};
+use crate::write::{Lasts, Moved, rename_new};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params};
 use std::{
     fs::File,
@@ -260,8 +260,6 @@ fn make(path: &Path, start: &str) -> Result<(), OpenError> {
     match rename_new(&new, path) {
         Moved::Done => Ok(()),
         Moved::Failed(error) => Err(error.into()),
-        // a disk that can't: a look, then a rename
-        Moved::Unsupported if length(path)?.is_none() => Ok(rename(&new, path)?),
         _ => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
     }
 }

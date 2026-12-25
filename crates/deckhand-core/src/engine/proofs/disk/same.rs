@@ -7,6 +7,8 @@
 //!   link is taken for the one before it. The made-up disk gives each number once.
 //! - A Mac lets whoever has a folder open go on in it when it is locked meanwhile. Linux and the made-up disk ask each time.
 //! - On a Mac, who gives a file a time before its birth changes that, too. Then it is taken for another one.
+//! - A folder that its owner can't write to: macOS 15 gives it no other name (`NoAccess`). Linux and macOS 27 do, but only in the same
+//!   folder. The made-up disk is told what this machine does with one ([`locked`]), and by itself plays the older Mac.
 //! - A disk of a Mac takes only names that are text.
 //! - An account of an agent's that nobody listed is told by the files in it on this machine alone.
 //! - Room, other disks and what a power cut leaves: this shows nothing of them. Those are the made-up disk's word, and
@@ -21,7 +23,7 @@ use std::{
 use rustix::fs::{CWD, Mode, mkfifoat};
 
 use super::*;
-use crate::engine::testing::disk::{Steps, real};
+use crate::engine::testing::disk::{Locked, Steps, real};
 
 /// Histories, on each of the threads. (Most of the time each waits for the next tick of a clock: `a_tick`.)
 const HISTORIES: u32 = 260;
@@ -75,7 +77,7 @@ fn on_real(root: &Path, other: &Other) {
         }),
         Other::Delete(at) => with(at, &remove),
         Other::Mode(at, mode) => with(at, &|at| set_mode(at, *mode)),
-        Other::Edit(_) | Other::Mount(_) | Other::Room(_) => unreachable!("not here"),
+        Other::Edit(_) | Other::Mount(_) | Other::Room(_) | Other::Within(_) => unreachable!("not here"),
     }
 }
 fn a_socket(at: &Path) {
@@ -204,15 +206,16 @@ fn here_in(root: &Path, folder: &Path, lines: &mut Vec<Line>, aside: &mut Vec<Pa
 // ---- one history, on both
 
 /// What can come of an act, and each has to come of one.
-const WORDS: [&str; 12] = ["Changed", "Taken", "NoFolder", "IntoItself", "NotEmpty", "Refused", "NoAccess", "Missing", "Stopped", "credentials", "More", "Passed"];
+const WORDS: [&str; 11] = ["Changed", "Taken", "NoFolder", "IntoItself", "Refused", "NoAccess", "Missing", "Stopped", "credentials", "More", "Passed"];
 
 fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
     let folder = Root::new();
     let root = &folder.1;
     let disk = Disk::default();
     if root.join("W").exists() {
-        disk.ignores_case();
+        disk.ignores_case(true);
     }
+    disk.locked(locked(root));
     let steps = Steps::default();
     let (on_disk, on_system) = (|| Box::new(disk.files()) as Box<dyn Files>, || Box::new(real(&root.join("home/ada"), &steps)) as Box<dyn Files>);
     let (mut made, mut system) = (Side::new("/".as_ref(), &on_disk), Side::new(root, &on_system));
@@ -259,6 +262,24 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
         sweep(&disk);
     }
     Ok(())
+}
+/// What this machine does with a folder that its owner can't write to.
+fn locked(root: &Path) -> Locked {
+    static DOES: std::sync::OnceLock<Locked> = std::sync::OnceLock::new();
+    *DOES.get_or_init(|| {
+        let [folder, new] = ["locked", "renamed"].map(|name| root.join(name));
+        let lock = || {
+            fs::create_dir(&folder).unwrap();
+            set_mode(&folder, 0o500);
+        };
+        lock();
+        let removes = fs::remove_dir(&folder).is_ok();
+        remove(&folder);
+        lock();
+        let renames = fs::rename(&folder, &new).is_ok();
+        [folder, new].iter().for_each(|it| remove(it));
+        Locked { renames, removes }
+    })
 }
 /// What somebody can do then, the made-up disk says, whose act is done first.
 fn in_both(disk: &Disk, (root, steps): (&Path, &Steps), after: usize, what: &Meanwhile) {
@@ -333,7 +354,7 @@ fn whatever_happens_in_the_middle_of_an_act_the_two_say_the_same() {
         for after in 0.. {
             let does = |act, meanwhile| Does { before: vec![], looks: looks.into(), act, meanwhile };
             let before = matches!(act, Act::BringBack(_)).then(|| does(Act::Trash(None), vec![]));
-            let all = History { ignores_case: false, systems_trash: None, steps: before.into_iter().chain([does(act.clone(), vec![(after, (*what).clone())])]).collect() };
+            let all = History { ignores_case: None, systems_trash: None, steps: before.into_iter().chain([does(act.clone(), vec![(after, (*what).clone())])]).collect() };
             let was = reached.get(&name(what)).copied();
             history(&all, reached).unwrap_or_else(|why| panic!("{why}\n{all:#?}"));
             if reached.get(&name(what)).copied() == was {

@@ -5,7 +5,7 @@
 //! text it was told to replace ([`look`]), and what another program wrote is there afterwards.
 //!
 //! Two things no save by rename can see. On a disk that can't swap, what is written between the last look and
-//! the rename is lost. So is what a program writes through a handle it opened before the save: it has the old
+//! the rename is lost (over a file that is there: for a new one see [`rename_new`]). So is what a program writes through a handle it opened before the save: it has the old
 //! file open.
 
 use std::{
@@ -231,9 +231,8 @@ fn commit(disk: &mut impl Disk, beside: &Path, target: &Path, was: Option<Versio
         return match disk.rename_new(beside, target) {
             Moved::Done => End::Saved,
             Moved::Taken => CHANGED,
-            // a disk that can't: a look, then a rename
-            _ if target.symlink_metadata().is_ok() => CHANGED,
-            _ => rename(),
+            Moved::OtherDisk | Moved::Unsupported => End::Untouched(Why::Failed(io::ErrorKind::Unsupported.into())),
+            Moved::Failed(error) => End::Untouched(Why::Failed(error)),
         };
     };
     if !holds(target, &was, false) {

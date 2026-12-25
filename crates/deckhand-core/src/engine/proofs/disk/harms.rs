@@ -46,6 +46,11 @@ impl World {
         }
         Self { all, ignores_case }
     }
+    /// Whether these are the same names. (What goes back has its name as the caller wrote it.)
+    fn is_same(&self, one: &BTreeSet<(u64, OsString)>, two: &BTreeSet<(u64, OsString)>) -> bool {
+        let folded = |all: &BTreeSet<(u64, OsString)>| all.iter().map(|(folder, name)| (*folder, name.to_str().map_or(name.clone(), |name| name.to_lowercase().into()))).collect::<BTreeSet<_>>();
+        one == two || (self.ignores_case && folded(one) == folded(two))
+    }
     /// What this path leads to, without following a link.
     fn at(&self, path: &Path) -> Option<u64> {
         let folded = |name: &OsStr| name.to_str().filter(|_| self.ignores_case).map(str::to_lowercase);
@@ -124,18 +129,21 @@ impl Case<'_> {
         let Some(said) = &self.said else { return Ok(()) };
         for (path, n) in &said.there {
             // (or it was, and then others took it away)
-            let is_there = |world: &World| world.at(path) == Some(*n) && world.all[n].at.iter().any(|(_, name)| Some(&**name) == path.file_name());
+            let is_spelled = |world: &World| world.all[n].at.iter().any(|(_, name)| Some(&**name) == path.file_name());
+            let is_there = |world: &World| world.at(path) == Some(*n) && (is_spelled(world) || !matches!(self.act, Act::Move(..)));
             ensure!([&self.now].into_iter().chain(self.others.iter().map(|(before, _)| before)).any(is_there), "it says that {path:?} is there, and it isn't");
         }
         if let Some(left) = &said.left {
-            let n = self.now.at(left);
-            ensure!(n.is_some(), "it says that something is left at {left:?}, and nothing is");
+            let n = self.left();
+            // (others took it away, and the disk doesn't say so any more)
+            let was_there = self.broke && self.others.iter().any(|(before, _)| before.at(left).is_some());
+            ensure!(n.is_some() || was_there, "it says that something is left at {left:?}, and nothing is");
             let is_named = n == self.item();
             note(
                 reached,
                 if is_named {
                     "left: what it was about"
-                } else if wanted.all.contains_key(&n.unwrap()) {
+                } else if n.is_some_and(|n| wanted.all.contains_key(&n)) {
                     "left: what somebody else put there"
                 } else {
                     "left: what it made"
@@ -148,6 +156,12 @@ impl Case<'_> {
             ensure!(self.now.at(item.0.at.path()) != self.item(), "it says that it is removed, and it is there");
         }
         Ok(())
+    }
+    /// What is left. (The way there may not be text by now. Then the answer has it as it can be read.)
+    fn left(&self) -> Option<u64> {
+        let left = self.said.as_ref()?.left.as_ref()?;
+        let reads = |n: &&u64| self.now.paths(**n).iter().any(|path| path.to_string_lossy() == left.to_string_lossy());
+        self.now.at(left).or_else(|| self.now.all.keys().find(reads).copied())
     }
     fn item(&self) -> Option<u64> {
         self.named.as_ref().map(|(item, _)| item.is.id.ino)
@@ -181,11 +195,16 @@ impl Case<'_> {
         // (whoever removes a locked folder opens it. If that breaks off for good, nobody can lock it again)
         let was_opened = was_named && matches!(self.act, Act::Remove(..)) && it.is.kind == Kind::Folder && (self.said.is_none() || self.broke);
         ensure!(here.is.mode == it.is.mode || was_opened, "{:?} has other permissions: {:o}", its(), here.is.mode);
-        if here.at == it.at || self.said.is_none() {
+        if self.now.is_same(&here.at, &it.at) || self.said.is_none() {
             return Ok(());
         }
         let said = self.said.as_ref().expect("an answer");
-        if said.left.as_ref().is_some_and(|left| self.now.at(left) == Some(n)) {
+        if self.left() == Some(n) {
+            return Ok(());
+        }
+        // (nobody can tell what went, as the system doesn't say: it is where the user finds it)
+        let is_silent = matches!(self.act, Act::Trash(_)) && said.is_done && said.there.is_empty() && self.now.paths(n)[0].starts_with("/home/ada/.Trash");
+        if is_silent && !is_named {
             return Ok(());
         }
         note(reached, "something has another place");
@@ -199,20 +218,31 @@ impl Case<'_> {
         Ok(())
     }
 
+    /// Where it was when somebody first saw it.
+    fn first(&self, n: u64) -> PathBuf {
+        let mut worlds = self.others.iter().flat_map(|(before, after)| [before, after]).chain([&self.now]);
+        worlds.find_map(|world| world.paths(n).pop()).expect("it is there now")
+    }
     fn nothing_is_new(&self, wanted: &World, reached: &mut Reached) -> Checked {
         let mut hidden = BTreeSet::new();
-        for (n, it) in self.now.all.iter().filter(|(n, _)| !wanted.all.contains_key(n)) {
+        // (what somebody else has changed is theirs)
+        let is_theirs = |n: &u64| self.others.iter().any(|(before, after)| before.all.get(n).zip(after.all.get(n)).is_some_and(|(was, is)| (&was.text, was.is.mode) != (&is.text, is.is.mode)));
+        for (n, it) in self.now.all.iter().filter(|(n, _)| !wanted.all.contains_key(n) && !is_theirs(n)) {
             let path = &self.now.paths(*n)[0];
-            // (its folders stay)
-            let is_trash = matches!(self.act, Act::Trash(_)) && it.is.kind == Kind::Folder && (path.starts_with("/home/ada/.local") || path.starts_with("/home/ada/.Trash"));
-            if is_trash {
+            // (the folders of the Trash stay, and a note that somebody took elsewhere is theirs)
+            let was_in_trash = |n: u64| ["/home/ada/.local", "/home/ada/.Trash"].iter().any(|trash| self.first(n).starts_with(trash));
+            let is_trash = match it.is.kind {
+                Kind::Folder => was_in_trash(*n) || it.at.iter().any(|(above, _)| was_in_trash(*above)),
+                _ => was_in_trash(*n) && self.first(*n) != *path,
+            };
+            if matches!(self.act, Act::Trash(_)) && is_trash {
                 continue;
             }
             if let Some(said) = &self.said {
                 let is_said = said.there.iter().any(|(_, it)| self.now.is_within(*n, *it));
-                let is_left = said.left.as_ref().and_then(|left| self.now.at(left)).is_some_and(|left| self.now.is_within(*n, left));
+                let is_left = self.left().is_some_and(|left| self.now.is_within(*n, left));
                 // (what stays in the Trash has its note)
-                let is_note = said.left.as_ref().is_some_and(|left| path.with_extension("").file_name() == left.file_name()) && path.starts_with(TRASH[2]);
+                let is_note = said.left.as_ref().is_some_and(|left| path.with_extension("").file_name() == left.file_name()) && path.extension().is_some_and(|end| end == "trashinfo");
                 ensure!(is_said || is_left || is_note, "{path:?} is new, and it doesn't say so");
                 continue;
             }
@@ -304,12 +334,10 @@ impl Case<'_> {
 
 fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
     let disk = Disk::default();
-    if all.ignores_case {
-        disk.ignores_case();
-    }
+    all.ignores_case.inspect(|respells| disk.ignores_case(*respells));
     all.systems_trash.inspect(|says| disk.has_the_systems_trash(*says));
     let world = {
-        let ignores_case = all.ignores_case;
+        let ignores_case = all.ignores_case.is_some();
         move |disk: &Disk| World::of(disk, ignores_case)
     };
     let on_disk = || Box::new(disk.files()) as Box<dyn Files>;
@@ -339,7 +367,13 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
                 Meanwhile::DiesAnywhere => disk.dies(*after),
             }
         }
-        let said = side.act(act, &instead_of);
+        let mut said = side.act(act, &instead_of);
+        let mut act = act.clone();
+        if let Act::Save(at, ..) = &mut act {
+            // (alone of all acts it follows the links on the way)
+            *at = disk.real(&at).unwrap_or(std::mem::take(at));
+            said.iter_mut().flat_map(|said| &mut said.there).for_each(|(path, _)| path.clone_from(at));
+        }
         let (all_happened, broke) = (disk.steps().all_happened(), !disk.is_well());
         disk.steps().forget();
         disk.has_room(None);
@@ -357,11 +391,19 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
             }
         }
         if let Some(said) = &said {
-            note(reached, format!("{} {}", name(act), if said.is_done { "done" } else { "not" }));
+            note(reached, format!("{} {}", name(&act), if said.is_done { "done" } else { "not" }));
             said.whys.iter().for_each(|why| note(reached, name(why)));
         }
-        let case =
-            Case { act, named, said, was, others: others.take(), now: world(&disk), broke, only_killed: meanwhile.iter().all(|(_, what)| matches!(what, Meanwhile::Dies | Meanwhile::DiesAnywhere)) };
+        let case = Case {
+            act: &act,
+            named,
+            said,
+            was,
+            others: others.take(),
+            now: world(&disk),
+            broke,
+            only_killed: meanwhile.iter().all(|(_, what)| matches!(what, Meanwhile::Dies | Meanwhile::DiesAnywhere)),
+        };
         case.check(reached).map_err(|why| TestCaseError::fail(format!("{why}\nafter {act:?}, which says {:?}", case.said.as_ref().map(|said| &said.text))))?;
         super::same::sweep(&disk);
     }
@@ -386,9 +428,15 @@ fn nothing_is_lost_and_the_answer_is_true_whatever_happens() {
 fn each_thing_that_can_happen_at_each_place_does_no_harm() {
     let new = || PathBuf::from("/w/c");
     let put = |at: &str, text: &str| Other::Put(at.into(), text.into());
-    let tree = || vec![put("/w/a/b/c", "two"), Other::Link("/w/a/c".into(), "a".into()), Other::Mode("/w/a/b".into(), 0o500), Other::Folder("/w/a/d".into())];
+    // (three pieces, only where it is asked for, and on one kind of disk: it takes long)
+    let large = "0123456789abcdef".repeat(150_000);
+    let tree = |looks: &str| {
+        let small = [put("/w/a/b/c", "two"), Other::Link("/w/a/c".into(), "a".into()), Other::Mode("/w/a/b".into(), 0o500), Other::Folder("/w/a/d".into())];
+        small.into_iter().chain((looks == LARGE).then(|| put(LARGE, &large))).collect()
+    };
     let acts = [
         ("/w/a", Act::Folder("/w/a/x".into(), 0o777)),
+        ("/w/a", Act::Folder("/w/new/a".into(), 0o777)),
         ("/w/a", Act::Folders("/w/new/er/a".into())),
         ("/w/a", Act::Filled("/w/a/x".into(), 0o777, vec![("a".into(), "one".into()), ("b/c".into(), "two".into())])),
         ("/w/a", Act::File("/w/a/x".into(), "one".into(), 0o666)),
@@ -399,6 +447,7 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
         ("/w/a", Act::Move(None, "/w/A".into())),
         ("/w/a", Act::Copy(None, new(), None)),
         ("/w/b", Act::Copy(None, "/w/a/x".into(), None)),
+        (LARGE, Act::Copy(None, new(), None)),
         ("/w/a", Act::Trash(None)),
         ("/w/a/a", Act::Trash(None)),
         ("/w/a", Act::BringBack(None)),
@@ -442,26 +491,33 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
         rename(TRASH[3], "/w/e"),
         Other::Mode(TRASH[2].into(), 0),
         Other::Mode(TRASH[3].into(), 0),
+        Other::Edit(LARGE.into()),
+        put(LARGE, "theirs"),
         Other::Room(0),
         Other::Room(4),
+        Other::Room(1 << 20),
+        Other::Within("x".into()),
+        Other::Within("a".into()),
+        Other::Within("b/x".into()),
     ];
     let happens = others.into_iter().map(Meanwhile::Does).chain([Meanwhile::Stops, Meanwhile::Dies, Meanwhile::Fails(1), Meanwhile::Fails(usize::MAX), Meanwhile::DiesAnywhere]);
     let happens: Vec<_> = happens.collect();
-    let worlds = [(false, None), (true, None), (false, Some(true)), (false, Some(false))];
-    let all: Vec<_> = acts.iter().flat_map(|act| happens.iter().flat_map(move |what| worlds.map(|world| (act, what, world)))).collect();
+    let worlds = [(None, None), (Some(true), None), (Some(false), None), (None, Some(true)), (None, Some(false))];
+    let on = |looks: &str| if looks == LARGE { &worlds[..1] } else { &worlds };
+    let all: Vec<_> = acts.iter().flat_map(|act| happens.iter().flat_map(move |what| on(act.0).iter().map(move |world| (act, what, *world)))).collect();
     let wrong = std::sync::Mutex::new(Reached::new());
     let reached = each(&all, |((looks, act), what, (ignores_case, systems_trash)), reached| {
         for after in 0.. {
             let does = |before, act, meanwhile| Does { before, looks: looks.into(), act, meanwhile };
             let meanwhile = vec![(after, (*what).clone())];
             let steps = match act {
-                Act::BringBack(_) => vec![does(tree(), Act::Trash(None), vec![]), does(vec![], act.clone(), meanwhile)],
-                _ => vec![does(tree(), act.clone(), meanwhile)],
+                Act::BringBack(_) => vec![does(tree(looks), Act::Trash(None), vec![]), does(vec![], act.clone(), meanwhile)],
+                _ => vec![does(tree(looks), act.clone(), meanwhile)],
             };
             let was = reached.get(&name(what)).copied();
             let done = history(&History { ignores_case: *ignores_case, systems_trash: *systems_trash, steps }, reached);
             if let Err(why) = done {
-                note(&mut wrong.lock().unwrap(), format!("{what:?} at {after}, Mac {ignores_case}, trash {systems_trash:?}: {why}"));
+                note(&mut wrong.lock().unwrap(), format!("{what:?} at {after}, case {ignores_case:?}, trash {systems_trash:?}: {why}"));
             } else if reached.get(&name(what)).copied() == was {
                 break;
             }
@@ -472,6 +528,7 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
     all_reached(&reached, WHYS.iter().map(|why| name(why)).chain(LEFT.map(String::from)));
 }
 /// All that an act can say, but for what only this machine's disk has.
-const WHYS: [Hitch; 9] =
-    [Hitch::Missing, Hitch::Changed, Hitch::Taken, Hitch::NoFolder, Hitch::OtherDisk, Hitch::NoAccess, Hitch::Full, Hitch::Stopped, Hitch::Failed(deckhand_files::acts::Errno::IO)];
+const WHYS: [Hitch; 10] =
+    [Hitch::NotEmpty, Hitch::Missing, Hitch::Changed, Hitch::Taken, Hitch::NoFolder, Hitch::OtherDisk, Hitch::NoAccess, Hitch::Full, Hitch::Stopped, Hitch::Failed(deckhand_files::acts::Errno::IO)];
+const LARGE: &str = "/w/large";
 const LEFT: [&str; 2] = ["left: what it was about", "left: what it made"];

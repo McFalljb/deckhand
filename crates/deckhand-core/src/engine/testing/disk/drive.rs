@@ -106,6 +106,10 @@ impl Drive for Disk {
         Ok((names.keys().take(most).cloned().collect(), names.len() > most))
     }
 
+    fn path(&mut self, folder: &Folder) -> PathBuf {
+        self.tree.borrow().path_of(folder.node).unwrap_or_else(|| folder.path.clone())
+    }
+
     fn new_folder(&mut self, within: &Folder, name: &OsStr, mode: u32) -> Result<(), Errno> {
         self.changes()?.add(within, name, Holds::folder(), mode, None).map(drop)
     }
@@ -129,8 +133,8 @@ impl Drive for Disk {
         }
         tree.may(from.0.node, WRITE)?;
         tree.may(to.0.node, WRITE)?;
-        // (its `..` changes)
-        if from.0.node != to.0.node && tree.nodes[&node].about.kind == Kind::Folder {
+        // (its `..` changes. macOS 15 asks this within a folder, too)
+        if tree.nodes[&node].about.kind == Kind::Folder && !(from.0.node == to.0.node && tree.locked.renames) {
             tree.may(node, WRITE)?;
         }
         if tree.nodes[&node].about.is_mount {
@@ -140,6 +144,21 @@ impl Drive for Disk {
         tree.names_of(to.0.node).insert(to.1.into(), node);
         tree.changes(from.0.node);
         tree.changes(to.0.node);
+        Ok(())
+    }
+
+    fn respell(&mut self, within: &Folder, name: &OsStr, new: &OsStr) -> Result<(), Errno> {
+        let tree = &mut *self.changes()?;
+        let (name, node) = tree.child(within.node, name, false)?;
+        if tree.child(within.node, new, false)? != (name.clone(), node) {
+            return Err(Errno::EXIST); // (a system would replace it)
+        }
+        tree.may(within.node, WRITE)?;
+        if tree.respells {
+            tree.names_of(within.node).remove(&name);
+            tree.names_of(within.node).insert(new.into(), node);
+            tree.changes(within.node);
+        }
         Ok(())
     }
 
@@ -181,9 +200,16 @@ impl Drive for Disk {
         self.changes()?.node(*node).about.mode = mode;
         Ok(())
     }
-    /// (what is lost with the power, nobody tests on this one)
-    fn sync(&mut self, of: Open<'_, Self>, _: Sync) -> Result<(), Errno> {
-        if let Open::Folder(folder) = of { self.looks()?.may(folder.node, READ | SEARCH) } else { Ok(()) }
+    fn sync(&mut self, of: Open<'_, Self>, how: Sync) -> Result<(), Errno> {
+        drop(self.looks()?);
+        let tree = &mut *self.tree.borrow_mut();
+        let node = match of {
+            Open::Folder(Folder { node, .. }) => tree.may(*node, READ | SEARCH).map(|()| node)?,
+            Open::File(File { node, .. }) => node,
+        };
+        tree.unsynced.remove(node);
+        tree.syncs.push(how);
+        Ok(())
     }
 
     fn unlink(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
@@ -203,6 +229,9 @@ impl Drive for Disk {
             Node { holds: Holds::Folder { names, .. }, .. } if names.is_empty() => {}
             Node { holds: Holds::Folder { .. }, .. } => return Err(Errno::NOTEMPTY),
             _ => return Err(Errno::NOTDIR),
+        }
+        if !tree.locked.removes {
+            tree.may(node, WRITE)?;
         }
         tree.drop_name(within.node, &name);
         Ok(())

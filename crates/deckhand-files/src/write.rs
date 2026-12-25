@@ -30,7 +30,7 @@ use std::{
     hash::{BuildHasher, RandomState},
     io::{self, Write},
     os::{
-        fd::AsFd,
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
@@ -38,7 +38,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{CWD, Mode, RenameFlags},
+    fs::{AtFlags, CWD, FileType, Mode, OFlags, RenameFlags},
     io::Errno,
 };
 
@@ -317,14 +317,54 @@ pub enum Moved {
     Taken,
     /// The new name is on another disk: only a copy gets there.
     OtherDisk,
-    /// This disk can't do it.
+    /// This disk can't do it, or it can't be done, such as a folder into itself.
     Unsupported,
     Failed(io::Error),
 }
 
-/// Renames `from` to `to` unless something is there, in one step.
+/// Renames `from` to `to` unless something is there.
 pub fn rename_new(from: &Path, to: &Path) -> Moved {
-    moved(rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE))
+    moved(rename_new_at((CWD, from.as_os_str()), (CWD, to.as_os_str())))
+}
+
+/// A name in an open folder, or a path and [`CWD`].
+pub(crate) type Name<'a> = (BorrowedFd<'a>, &'a OsStr);
+
+/// [`rename_new`]: in one step, if the disk can do that.
+pub(crate) fn rename_new_at(from: Name, to: Name) -> rustix::io::Result<()> {
+    match rustix::fs::renameat_with(from.0, from.1, to.0, to.1, RenameFlags::NOREPLACE) {
+        // (it can't, like many network disks. Or it can, and says no to this one again)
+        Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => take_and_rename(from, to),
+        done => done,
+    }
+}
+
+/// [`rename_new`] on a disk that can't do it in one step. It takes the name first, with something empty, which fails if anything has
+/// it, and then renames over that. A folder only ever goes over an empty one.
+///
+/// It can't see one thing: that somebody puts a file of theirs in the place of ours in the very moment between the two.
+pub(crate) fn take_and_rename(from: Name, to: Name) -> rustix::io::Result<()> {
+    let is_folder = FileType::from_raw_mode(rustix::fs::statat(from.0, from.1, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) == FileType::Directory;
+    let ours = if is_folder {
+        rustix::fs::mkdirat(to.0, to.1, Mode::RWXU)?;
+        None
+    } else {
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        Some(rustix::fs::openat(to.0, to.1, flags, Mode::RUSR | Mode::WUSR)?)
+    };
+    let Err(why) = rustix::fs::renameat(from.0, from.1, to.0, to.1) else { return Ok(()) };
+    // (what we put there goes again, if it is still ours and empty)
+    let is_ours = |file: &OwnedFd| {
+        let (Ok(ours), Ok(there)) = (rustix::fs::fstat(file), rustix::fs::statat(to.0, to.1, AtFlags::SYMLINK_NOFOLLOW)) else { return false };
+        (ours.st_dev, ours.st_ino, 0) == (there.st_dev, there.st_ino, there.st_size)
+    };
+    let _ = match &ours {
+        None => rustix::fs::unlinkat(to.0, to.1, AtFlags::REMOVEDIR),
+        Some(file) if is_ours(file) => rustix::fs::unlinkat(to.0, to.1, AtFlags::empty()),
+        Some(_) => Ok(()),
+    };
+    // (something of somebody's is there by now)
+    Err(if matches!(why, Errno::NOTEMPTY | Errno::ISDIR | Errno::NOTDIR) { Errno::EXIST } else { why })
 }
 
 pub(crate) fn moved(result: rustix::io::Result<()>) -> Moved {

@@ -95,6 +95,8 @@ enum Other {
     Mount(PathBuf),
     /// So much still fits.
     Room(u64),
+    /// Something new, in what is being removed, wherever that is by now.
+    Within(PathBuf),
 }
 #[derive(Debug, Clone)]
 enum Act {
@@ -147,7 +149,8 @@ struct Does {
 #[derive(Debug, Clone)]
 struct History {
     // ---- of the made-up disk alone. Of this machine's it is asked
-    ignores_case: bool,
+    /// Whether a name written in another way is the same, and a plain rename then writes it so.
+    ignores_case: Option<bool>,
     /// What the system's own Trash says, if it has one.
     systems_trash: Option<bool>,
     steps: Vec<Does>,
@@ -170,7 +173,7 @@ fn a_name() -> impl Strategy<Value = OsString> {
 /// `is_made_up`: also what can't be done on this machine's disk.
 fn histories(is_made_up: bool) -> impl Strategy<Value = History> {
     let steps = (a_name(), a_name()).prop_flat_map(move |names| vec(does(&names, is_made_up), 1..12));
-    (any::<bool>(), option::weighted(0.2, any::<bool>()), steps).prop_map(|(ignores_case, systems_trash, steps)| History { ignores_case, systems_trash, steps })
+    (option::of(any::<bool>()), option::weighted(0.2, any::<bool>()), steps).prop_map(|(ignores_case, systems_trash, steps)| History { ignores_case, systems_trash, steps })
 }
 fn does((one, two): &(OsString, OsString), is_made_up: bool) -> impl Strategy<Value = Does> + use<> {
     let theirs = [("/w", one), ("/w/a", one), ("/w/a", two), ("/w/b", two), ("/home/ada", two)].map(|(folder, name)| Path::new(folder).join(name));
@@ -206,8 +209,9 @@ fn does((one, two): &(OsString, OsString), is_made_up: bool) -> impl Strategy<Va
                 2 => there().prop_map(Other::Delete),
                 2 => (there(), select(&MODES[..])).prop_map(|(at, mode)| Other::Mode(at, mode)),
             ];
-            let made_up = prop_oneof![place().prop_map(Other::Mount), (0..12_u64).prop_map(Other::Room)];
-            if is_made_up { prop_oneof![12 => both, 1 => made_up].boxed() } else { both.boxed() }
+            let within = select(vec!["a", "b", "b/a", "x"]).prop_map(|way| Other::Within(way.into()));
+            let made_up = prop_oneof![place().prop_map(Other::Mount), (0..12_u64).prop_map(Other::Room), within];
+            if is_made_up { prop_oneof![12 => both, 2 => made_up].boxed() } else { both.boxed() }
         }
     };
     let over = select(vec![Over::Refuse, Over::Head, Over::Tail]);
@@ -271,6 +275,10 @@ fn as_done(disk: &Disk, other: &Other) -> Option<Other> {
         Other::Mode(path, mode) => Other::Mode(at(path).filter(|path| matches!(kind(path), Some(Kind::File | Kind::Folder)))?, *mode),
         Other::Mount(path) => Other::Mount(at(path).filter(|path| matches!(kind(path), None | Some(Kind::Folder)))?),
         Other::Room(bytes) => Other::Room(*bytes),
+        Other::Within(way) => {
+            let (folder, ..) = disk.all().into_iter().find(|(at, is, _)| is.kind == Kind::Folder && masked(at) != *at && !at.iter().any(is_unfinished))?;
+            as_done(disk, &Other::Put(folder.join(way), "theirs".into()))?
+        }
     })
 }
 fn on_made(disk: &Disk, other: &Other) {
@@ -286,7 +294,7 @@ fn on_made(disk: &Disk, other: &Other) {
         Other::Mode(at, mode) => disk.mode(at, *mode),
         Other::Mount(at) => disk.mount(at),
         Other::Room(bytes) => disk.has_room(Some(*bytes)),
-        Other::Edit(_) => unreachable!("it is done as a `Put`"),
+        Other::Edit(_) | Other::Within(_) => unreachable!("it is done as a `Put`"),
     }
 }
 
@@ -459,13 +467,16 @@ impl<'a> Side<'a> {
             }
             Act::Copy(_, to, _) => {
                 let (item, holds) = named?;
-                let copied = files.copy(&item, &holds, &place(to)?);
-                let Copied { is, reached, missing, stopped } = &copied;
-                let missed: Vec<_> = missing.iter().map(|(way, why)| (way.path(), why)).collect();
-                let it = is.as_ref().map_or("not there".into(), |it| self.item(it));
-                let text = format!("{it} {reached} of {}, {missed:?}, {stopped:?}", holds.len());
-                let whys = missing.iter().map(|(_, why)| *why).chain(*stopped).collect();
-                Said { is_done: is.is_some(), whys, ..Said { copied: Some(copied.clone()), ..Said::done(text, &is.iter().collect::<Vec<_>>()) } }
+                match files.copy(&item, &holds, &place(to)?) {
+                    Ok(copied) => {
+                        let Copied { is, reached, missing, stopped } = &copied;
+                        let missed: Vec<_> = missing.iter().map(|(way, why)| (way.path(), why)).collect();
+                        let text = format!("{} {reached} of {}, {missed:?}, {stopped:?}", self.item(is), holds.len());
+                        let whys = missing.iter().map(|(_, why)| *why).chain(*stopped).collect();
+                        Said { whys, ..Said { copied: Some(copied.clone()), ..Said::done(text, &[is]) } }
+                    }
+                    Err(not) => self.not(not),
+                }
             }
             Act::Trash(_) => match files.trash(&named?.0) {
                 Ok(trashed) => {
@@ -488,7 +499,7 @@ impl<'a> Side<'a> {
             }
             Act::Remove(..) => {
                 let (item, holds) = named?;
-                match files.remove(&item, if holds.is_empty() { Holding::Nothing } else { Holding::Anything }) {
+                match files.remove(&item, &holds) {
                     Ok(()) => Said::done("removed".into(), &[]),
                     Err(not) => self.not(not),
                 }

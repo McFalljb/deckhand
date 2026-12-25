@@ -11,6 +11,7 @@
 //! that the two can do differently is in those few functions.
 
 mod copy;
+mod drive;
 mod look;
 mod make;
 mod remove;
@@ -21,19 +22,25 @@ use std::{
     ffi::{OsStr, OsString},
     fmt,
     fs::Metadata,
-    os::unix::fs::MetadataExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+
+/// Folders within folders, in every act: it has each of them open. What is deeper isn't on a list, which says that there is
+/// [`Inside::More`], and so nothing is begun with it.
+pub const DEPTH_MAX: usize = 256;
+/// What the user may do with a folder that something is to be put into, or taken out of.
+const OWNERS: u32 = 0o700;
 
 /// How a [`Drive`] says that something failed. Both kinds say the same.
 pub use rustix::io::Errno;
 
 pub use self::{
-    copy::{Copied, Part},
+    copy::Copied,
+    drive::{Bin, Drive, Open, Whole},
     look::{Entry, Found, Inside, List, Reach},
     make::New,
-    remove::Holding,
     trash::{InTrash, Trashed},
 };
 use crate::save::Saved;
@@ -131,8 +138,10 @@ pub enum Hitch {
     IntoItself,
     /// It is on another disk, where only a copy gets, or something of another one is in it.
     OtherDisk,
-    /// The folder isn't empty, as it was to be.
+    /// Something came into a folder that was to go.
     NotEmpty,
+    /// The list isn't whole, so nobody knows what is in it.
+    Unlisted,
     /// It is a sign-in, or neither a file nor a folder nor a link.
     Refused,
     NoAccess,
@@ -152,6 +161,7 @@ impl From<Errno> for Hitch {
             Errno::NOTEMPTY => Self::NotEmpty,
             Errno::ACCESS | Errno::PERM | Errno::ROFS => Self::NoAccess,
             Errno::NOSPC | Errno::DQUOT => Self::Full,
+            Errno::CANCELED => Self::Stopped,
             error => Self::Failed(error),
         }
     }
@@ -161,8 +171,8 @@ impl From<Errno> for Hitch {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NotDone<P = PathBuf> {
     pub why: Hitch,
-    /// Where the thing, or something of it, is now: nobody could put it back, or take it away. Mostly under a name of its own
-    /// ([`crate::tree::is_unfinished`]).
+    /// Where the thing, or something of it, is now: nobody could put it back, or take it away. What the act had made itself is under
+    /// a name that nobody is shown ([`crate::tree::is_unfinished`]) and can be thrown away. What was there before never is.
     pub left: Option<P>,
 }
 impl<P, E: Into<Hitch>> From<E> for NotDone<P> {
@@ -177,88 +187,9 @@ type Done<T> = Result<T, NotDone>;
 pub trait Gate: Clone {
     /// Does all of an act that changes something, or nothing of it: `false`. The end of the core waits until it is through.
     fn through(&self, act: &mut dyn FnMut()) -> bool;
-    /// Asked right before each change, after the last look, and before each folder that is listed. `false`: it ends here, takes
-    /// away what is half done, and says how far it came.
+    /// Asked right before each change, and before each folder that is listed. `false`: it ends here, takes away what is half done,
+    /// and says how far it came.
     fn goes_on(&self) -> bool;
-}
-
-/// What the acts need of a disk. A folder that is open stays the same one, whatever has its name by then, and no name in it is
-/// followed if it is a link. Opening one asks nothing of it: only reading its names needs the permission to read.
-pub trait Drive {
-    type Folder;
-    type File;
-
-    /// The folder at exactly this path. One that is reached through a link is `LOOP`, and one that can't be searched `ACCESS`.
-    fn open(&mut self, path: &Path) -> Result<Self::Folder, Errno>;
-    fn enter(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Self::Folder, Errno>;
-    /// Where a path leads, and the thing there. Links are followed.
-    fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno>;
-    fn about(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Thing, Errno>;
-    /// The first `most` names in a folder, in the order of their bytes, and whether there are more.
-    fn names(&mut self, folder: &Self::Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno>;
-
-    // ---- Each of these is `EXIST` if something has the name. The user's own mask narrows a mode.
-    fn new_folder(&mut self, within: &Self::Folder, name: &OsStr, mode: u32) -> Result<(), Errno>;
-    fn new_link(&mut self, within: &Self::Folder, name: &OsStr, to: &OsStr) -> Result<(), Errno>;
-    fn new_file(&mut self, within: &Self::Folder, name: &OsStr, mode: u32) -> Result<Self::File, Errno>;
-    fn rename(&mut self, from: (&Self::Folder, &OsStr), to: (&Self::Folder, &OsStr)) -> Result<(), Errno>;
-
-    // ---- files that are open
-    fn file(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Self::File, Errno>;
-    /// What an open file is by now.
-    fn about_file(&mut self, file: &Self::File) -> Result<Thing, Errno>;
-    /// 0 at its end.
-    fn read(&mut self, file: &mut Self::File, into: &mut [u8]) -> Result<usize, Errno>;
-    fn write(&mut self, file: &mut Self::File, bytes: &[u8]) -> Result<(), Errno>;
-    /// Exactly these permissions.
-    fn set_mode(&mut self, of: Open<'_, Self>, mode: u32) -> Result<(), Errno>;
-    fn sync(&mut self, of: Open<'_, Self>, how: Sync) -> Result<(), Errno>;
-
-    // ---- what goes for good
-    /// Of anything but a folder.
-    fn unlink(&mut self, within: &Self::Folder, name: &OsStr) -> Result<(), Errno>;
-    /// Of an empty one.
-    fn remove_folder(&mut self, within: &Self::Folder, name: &OsStr) -> Result<(), Errno>;
-    /// Lets the user open and change a folder of theirs, to remove it.
-    fn unlock(&mut self, within: &Self::Folder, name: &OsStr) -> Result<(), Errno>;
-
-    // ---- whole acts of its own
-    /// A file, by the rules of [`crate::read`].
-    fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError>;
-    /// [`crate::save`], if what is there has this SHA-256. `None`: if nothing is there. Neither may be larger than `most`.
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved;
-    fn bin(&self) -> Bin;
-    /// Into the [`Bin::Systems`], and where it is there, if that is said.
-    fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno>;
-
-    /// A name that nothing here has.
-    fn nonce(&mut self) -> String;
-    /// The user's day and hour, as `2026-12-24T18:30:00`.
-    fn local_time(&self) -> String;
-}
-
-/// Something that is open.
-pub enum Open<'a, D: Drive + ?Sized> {
-    Folder(&'a D::Folder),
-    File(&'a D::File),
-}
-
-/// Which Trash there is.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Bin {
-    /// A folder as freedesktop.org has it, with `files` and `info` in it. It is made if it isn't there.
-    Folder(PathBuf),
-    /// The system does it: [`Drive::trash`].
-    Systems,
-}
-
-/// All of a file, or its start or end.
-pub struct Whole {
-    pub bytes: Vec<u8>,
-    /// Whether there is more of it than `bytes`.
-    pub cut: bool,
-    pub real: PathBuf,
-    pub is: Thing,
 }
 
 /// A worker's hands: a disk, and who lets them go on.
@@ -267,6 +198,11 @@ pub struct Acts<D, G> {
     pub gate: G,
 }
 
+/// A name in a folder that is open.
+type At<'a, F> = (&'a F, &'a OsStr);
+
+/// **Whatever can fail is done before a change. After it an act looks once, by the path that it is going to name, and otherwise only
+/// says what is so.** If the thing isn't there, the change is undone. If that can't be, it says where the thing is.
 impl<D: Drive, G: Gate> Acts<D, G> {
     /// Does all of this act, or nothing of it: `stopped`.
     fn through<T>(&mut self, act: impl FnOnce(&mut Self) -> T, stopped: impl FnOnce() -> T) -> T {
@@ -296,32 +232,48 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.above(path).map_err(|why| if why == Hitch::Missing { Hitch::NoFolder } else { why })
     }
     /// Whether that thing is still there.
-    fn look(&mut self, (folder, name): (&D::Folder, &OsStr), is: &Thing) -> Result<Thing, Hitch> {
-        let now = self.drive.about(folder, name)?;
+    fn look(&mut self, at: At<'_, D::Folder>, is: &Thing) -> Result<Thing, Hitch> {
+        let now = self.drive.about(at.0, at.1)?;
         if is.is_still(&now) { Ok(now) } else { Err(Hitch::Changed) }
     }
-    fn is_free(&mut self, folder: &D::Folder, name: &OsStr) -> Result<(), Hitch> {
-        match self.drive.about(folder, name) {
+    fn is_free(&mut self, at: At<'_, D::Folder>) -> Result<(), Hitch> {
+        match self.drive.about(at.0, at.1) {
             Err(Errno::NOENT) => Ok(()),
             there => there.map_or_else(|why| Err(why.into()), |_| Err(Hitch::Taken)),
         }
     }
-    /// A name for something that isn't finished: [`crate::tree::is_unfinished`].
+    /// The thing, if this path leads to it.
+    fn found(&mut self, path: &Path, is: &Thing) -> Option<Thing> {
+        let (folder, name) = self.above(path).ok()?;
+        self.drive.about(&folder, name).ok().filter(|now| is.is_it(now))
+    }
+
+    /// For what this act makes, and may be thrown away: [`crate::tree::is_unfinished`].
     fn aside(&mut self) -> OsString {
         format!(".tmp-{}", self.drive.nonce()).into()
     }
+    /// For what was there before: everybody sees it, and what it was called.
+    fn beside(&mut self, name: &OsStr, doing: &str) -> OsString {
+        let mut beside = cut(name);
+        beside.push(format!(".{doing}-{}", self.drive.nonce()));
+        beside
+    }
 
-    /// Gives the thing this name, if nothing has it, and looks whether it was the one that was meant. If somebody was faster,
-    /// theirs goes back. `to_path`: where that is.
-    fn rename(&mut self, is: &Thing, from: (&D::Folder, &OsStr), to: (&D::Folder, &OsStr), to_path: &Path) -> Done<()> {
-        self.step()?;
+    /// Gives the thing this name, where nothing is, so that `path` leads to it. If it doesn't then, somebody was faster: they put
+    /// something else in its place, or moved the folder. What was moved goes back.
+    fn rename(&mut self, is: &Thing, from: At<'_, D::Folder>, to: At<'_, D::Folder>, path: &Path) -> Done<Thing> {
         // (there is nothing else that is wrong with such a rename)
         self.drive.rename(from, to).map_err(|why| if why == Errno::INVAL { Hitch::IntoItself } else { why.into() })?;
-        if self.drive.about(to.0, to.1).is_ok_and(|now| is.is_it(&now)) {
-            return Ok(());
-        }
-        let left = self.drive.rename(to, from).is_err().then(|| to_path.into());
-        Err(NotDone { why: Hitch::Changed, left })
+        self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.back(to, from) })
+    }
+    /// Gives it its old name again, or says what is left.
+    fn back(&mut self, now: At<'_, D::Folder>, was: At<'_, D::Folder>) -> Option<PathBuf> {
+        if self.drive.rename(now, was).is_ok() { None } else { self.left(now) }
+    }
+    /// Where something is that couldn't be put back or taken away. `None`: others did that.
+    fn left(&mut self, at: At<'_, D::Folder>) -> Option<PathBuf> {
+        let is_gone = matches!(self.drive.about(at.0, at.1), Err(Errno::NOENT));
+        (!is_gone).then(|| self.drive.path(at.0).join(at.1))
     }
 
     /// All of a file, by the rules of [`crate::read`]: links are followed, and a sign-in is never read.
@@ -331,5 +283,14 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// [`Drive::save`]. `None`: it is too late for it.
     pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Option<Saved> {
         self.through(|it| Some(it.drive.save(to, text, instead_of, most)), || None)
+    }
+}
+
+/// So much of a name that there is room for what comes after it.
+fn cut(name: &OsStr) -> OsString {
+    const MOST: usize = 200;
+    match name.to_str() {
+        Some(text) => text[..text.floor_char_boundary(MOST)].into(),
+        None => OsStr::from_bytes(&name.as_bytes()[..name.len().min(MOST)]).into(),
     }
 }

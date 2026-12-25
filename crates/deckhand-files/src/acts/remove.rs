@@ -1,84 +1,111 @@
 //! Removing something for good.
 
-use std::{ffi::OsStr, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
-use super::{Acts, Done, Drive, Errno, Gate, Hitch, Kind, NotDone, Thing};
+use super::{Acts, At, DEPTH_MAX, Done, Drive, Entry, Errno, Gate, Hitch, Inside, Kind, NotDone, OWNERS, Open, Reach, Thing};
 
-/// What a folder that is removed may hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Holding {
-    Nothing,
-    Anything,
-}
-/// Whether somebody can end it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Stops {
-    IfAsked,
-    /// What takes away its own half.
-    Never,
-}
+/// What goes, by its way from the item, which is there itself with none.
+type Goes<'a> = BTreeMap<&'a Path, &'a Thing>;
 
 impl<D: Drive, G: Gate> Acts<D, G> {
-    /// From the first change on nothing has its name, so half of it is never taken for the whole. A link goes itself, and what it
-    /// leads to stays. A folder in which something is mounted stays whole.
-    pub fn remove(&mut self, at: &Path, is: &Thing, holding: Holding) -> Done<()> {
+    /// The item, and exactly what is on this list of it. From the first change on nothing has its name, so half of it is never taken
+    /// for the whole. There all of it is compared with the list, and only then does the first thing go. What comes meanwhile stays.
+    /// A link goes itself, and what it leads to stays.
+    pub fn remove<W: AsRef<Path>>(&mut self, at: &Path, is: &Thing, holds: &[Entry<W>]) -> Done<()> {
         self.act(|it| {
+            let goes = goes(is, holds)?;
             let (folder, name) = it.above(at)?;
-            it.look((&folder, name), is)?;
-            if is.kind == Kind::Folder && holding == Holding::Nothing {
-                it.step()?;
-                return Ok(it.drive.remove_folder(&folder, name)?);
-            }
-            it.has_no_mount(&folder, name)?;
-            let aside = it.aside();
-            let aside_path = at.with_file_name(&aside);
-            it.rename(is, (&folder, name), (&folder, &aside), &aside_path)?;
-            it.clear(&folder, &aside, Stops::IfAsked).map_err(|why| NotDone { why, left: Some(aside_path) })
+            let aside = it.beside(name, "removing");
+            let (old, new) = ((&folder, name), (&folder, &*aside));
+            it.step()?;
+            let was = it.look(old, is)?;
+            // (macOS 15 gives a folder that its owner can't write to no other name)
+            let is_opened = it.open_up(old, &was)?;
+            it.take_away(old, new, &at.with_file_name(&aside), &goes).inspect_err(|_| {
+                if is_opened {
+                    [old, new].into_iter().for_each(|at| it.lock(at, &was));
+                }
+            })
         })
     }
-
-    /// As far as it can be read.
-    fn has_no_mount(&mut self, folder: &D::Folder, name: &OsStr) -> Result<(), Hitch> {
-        let is = self.drive.about(folder, name)?;
-        if is.is_mount {
-            return Err(Hitch::OtherDisk);
-        }
-        if is.kind == Kind::Folder
-            && let Ok(inner) = self.drive.enter(folder, name)
-            && let Ok((names, _)) = self.drive.names(&inner, usize::MAX)
-        {
-            for name in names {
-                // (what can't be looked at stops the act once it gets there)
-                if let Err(Hitch::OtherDisk) = self.has_no_mount(&inner, &name) {
-                    return Err(Hitch::OtherDisk);
-                }
-            }
-        }
-        Ok(())
+    fn take_away(&mut self, old: At<'_, D::Folder>, new: At<'_, D::Folder>, path: &Path, goes: &Goes<'_>) -> Done<()> {
+        self.step()?;
+        self.rename(goes[Path::new("")], old, new, path)?;
+        self.is_all(new, goes).map_err(|why| NotDone { why, left: self.back(new, old) })?;
+        self.clear(new, Path::new(""), Some(goes)).map_err(|why| NotDone { why, left: self.left(new) })
     }
 
-    /// Removes what has this name, with all that is in it, read-only folders too.
-    pub(super) fn clear(&mut self, folder: &D::Folder, name: &OsStr, stops: Stops) -> Result<(), Hitch> {
-        let is = match self.drive.about(folder, name) {
+    /// Whether this and what is in it is what is on the list, and nothing else.
+    fn is_all(&mut self, at: At<'_, D::Folder>, goes: &Goes<'_>) -> Result<(), Hitch> {
+        let is = self.look(at, goes[Path::new("")])?;
+        if is.kind != Kind::Folder {
+            return Ok(());
+        }
+        let folder = self.drive.enter(at.0, at.1)?;
+        let (reach, mut now) = (Reach { entries: goes.len(), depth: DEPTH_MAX, enters: &|_| true }, vec![]);
+        let inside = self.list_in(&folder, Path::new(""), &reach, &mut { reach.entries }, &mut now)?;
+        let is_same = |entry: &Entry| entry.is_whole() && goes.get(&*entry.way).is_some_and(|was| was.is_still(&entry.is));
+        if inside == Inside::All && now.len() + 1 == goes.len() && now.iter().all(is_same) { Ok(()) } else { Err(Hitch::Changed) }
+    }
+
+    /// Removes this for good, and first what is in it: only what is on the list, as it was then. Without one, everything: that is for
+    /// what this act has made itself, and nobody ends it.
+    pub(super) fn clear(&mut self, at: At<'_, D::Folder>, way: &Path, goes: Option<&Goes<'_>>) -> Result<(), Hitch> {
+        self.step().or_else(|why| if goes.is_some() { Err(why) } else { Ok(()) })?;
+        let is = match self.drive.about(at.0, at.1) {
             Err(Errno::NOENT) => return Ok(()),
             is => is?,
         };
+        if goes.is_some_and(|goes| goes.get(way).is_none_or(|was| !was.is_still(&is))) {
+            return Err(Hitch::Changed);
+        }
         if is.is_mount {
             return Err(Hitch::OtherDisk);
         }
-        if stops == Stops::IfAsked {
-            self.step()?;
-        }
         if is.kind != Kind::Folder {
-            return Ok(self.drive.unlink(folder, name)?);
+            return Ok(self.drive.unlink(at.0, at.1)?);
         }
-        if is.mode & 0o700 != 0o700 {
-            self.drive.unlock(folder, name)?;
-        }
-        let inner = self.drive.enter(folder, name)?;
-        for name in self.drive.names(&inner, usize::MAX)?.0 {
-            self.clear(&inner, &name, stops)?;
-        }
-        Ok(self.drive.remove_folder(folder, name)?)
+        let is_opened = self.open_up(at, &is)?;
+        self.clear_folder(at, way, goes).inspect_err(|_| {
+            if is_opened {
+                self.lock(at, &is);
+            }
+        })
     }
+    fn clear_folder(&mut self, at: At<'_, D::Folder>, way: &Path, goes: Option<&Goes<'_>>) -> Result<(), Hitch> {
+        let folder = self.drive.enter(at.0, at.1)?;
+        for name in self.drive.names(&folder, usize::MAX)?.0 {
+            self.clear((&folder, &name), &way.join(&name), goes)?;
+        }
+        self.step().or_else(|why| if goes.is_some() { Err(why) } else { Ok(()) })?;
+        Ok(self.drive.remove_folder(at.0, at.1)?)
+    }
+
+    /// Lets the user change a folder of theirs that they have locked. Whether it was.
+    fn open_up(&mut self, at: At<'_, D::Folder>, is: &Thing) -> Result<bool, Hitch> {
+        let is_locked = is.kind == Kind::Folder && is.mode & OWNERS != OWNERS;
+        if is_locked {
+            self.drive.unlock(at.0, at.1)?;
+        }
+        Ok(is_locked)
+    }
+    /// Gives it its permissions back if it stays, and if nobody else has changed them.
+    fn lock(&mut self, at: At<'_, D::Folder>, was: &Thing) {
+        if self.drive.about(at.0, at.1).is_ok_and(|now| was.is_it(&now) && now.mode == OWNERS)
+            && let Ok(folder) = self.drive.enter(at.0, at.1)
+        {
+            let _ = self.drive.set_mode(Open::Folder(&folder), was.mode);
+        }
+    }
+}
+
+/// By their ways, if the list is whole.
+fn goes<'a, W: AsRef<Path>>(is: &'a Thing, holds: &'a [Entry<W>]) -> Result<Goes<'a>, Hitch> {
+    if is.is_mount || holds.iter().any(|entry| entry.is.is_mount) {
+        return Err(Hitch::OtherDisk);
+    }
+    if !holds.iter().all(Entry::is_whole) {
+        return Err(Hitch::Unlisted);
+    }
+    Ok([(Path::new(""), is)].into_iter().chain(holds.iter().map(|entry| (entry.way.as_ref(), &entry.is))).collect())
 }

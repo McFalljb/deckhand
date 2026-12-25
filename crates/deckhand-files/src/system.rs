@@ -13,7 +13,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags},
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags},
     io::Errno,
 };
 
@@ -23,7 +23,7 @@ use crate::{
     read::{self, Links, Of, Over, ReadError, is_name},
     save::{self, Saved, Why},
     tree::{open_folder_as, unlock},
-    write::{Sync, nonce, permissions, sync},
+    write::{Sync, nonce, permissions, rename_new_at, sync},
 };
 
 /// What a new file of a save may be, before the user's own mask takes from it.
@@ -238,6 +238,10 @@ impl Drive for System {
         Ok((names, more))
     }
 
+    fn path(&mut self, folder: &Folder) -> PathBuf {
+        read::real_path(folder.fd.as_fd()).unwrap_or_else(|_| folder.path.clone())
+    }
+
     fn new_folder(&mut self, within: &Folder, name: &OsStr, mode: u32) -> Result<(), Errno> {
         rustix::fs::mkdirat(&within.fd, one(name)?, permissions(mode))
     }
@@ -250,15 +254,10 @@ impl Drive for System {
         Ok(OpenFile { file, path: within.path.join(name) })
     }
     fn rename(&mut self, from: (&Folder, &OsStr), to: (&Folder, &OsStr)) -> Result<(), Errno> {
-        let (old, new) = (one(from.1)?, one(to.1)?);
-        match rustix::fs::renameat_with(&from.0.fd, old, &to.0.fd, new, RenameFlags::NOREPLACE) {
-            // A disk that can't, such as many network ones: a look, then a rename. (Or it can, and says no to this one again.)
-            Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => match stat(to.0.fd.as_fd(), new, AtFlags::SYMLINK_NOFOLLOW) {
-                Err(Errno::NOENT) => rustix::fs::renameat(&from.0.fd, old, &to.0.fd, new),
-                there => there.and(Err(Errno::EXIST)),
-            },
-            done => done,
-        }
+        rename_new_at((from.0.fd.as_fd(), one(from.1)?), (to.0.fd.as_fd(), one(to.1)?))
+    }
+    fn respell(&mut self, within: &Folder, name: &OsStr, new: &OsStr) -> Result<(), Errno> {
+        rustix::fs::renameat(&within.fd, one(name)?, &within.fd, one(new)?)
     }
 
     fn file(&mut self, within: &Folder, name: &OsStr) -> Result<OpenFile, Errno> {

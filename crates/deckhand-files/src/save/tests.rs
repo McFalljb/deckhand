@@ -12,7 +12,10 @@ use rustix::{
 };
 
 use super::*;
-use crate::credentials::Places;
+use crate::{
+    credentials::Places,
+    write::{moved, take_and_rename},
+};
 
 const STEPS: [Step; 7] = [Step::Looked, Step::Syncing, Step::Written, Step::Again, Step::Swapped, Step::Other, Step::Back];
 
@@ -80,7 +83,7 @@ impl Disk for Shared {
         Ok(())
     }
     fn rename_new(&self, from: &Path, to: &Path) -> Moved {
-        if self.mode == Mode::GoneAndNoExclusiveRename { Moved::Unsupported } else { rename_new(from, to) }
+        if self.mode == Mode::GoneAndNoExclusiveRename { moved(take_and_rename((CWD, from.as_os_str()), (CWD, to.as_os_str()))) } else { rename_new(from, to) }
     }
 }
 

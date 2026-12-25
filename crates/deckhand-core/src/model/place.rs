@@ -3,7 +3,9 @@
 //! from it. The same goes for `Words`, in which somebody else can have named one.
 
 use std::{
+    ffi::OsString,
     fmt,
+    os::unix::ffi::OsStringExt,
     path::{Component, Path},
     sync::Arc,
 };
@@ -77,8 +79,35 @@ impl fmt::Debug for Place {
 }
 
 /// The way from a folder to something in it, as a disk has it: it may not be text, which every [`Place`] is.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "StoredWay", into = "StoredWay")]
 pub struct Way(Box<Path>);
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredWay {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+impl From<Way> for StoredWay {
+    fn from(way: Way) -> Self {
+        way.0.into_path_buf().into_os_string().into_string().map_or_else(|way| Self::Bytes(way.into_vec()), Self::Text)
+    }
+}
+impl TryFrom<StoredWay> for Way {
+    type Error = &'static str;
+    fn try_from(stored: StoredWay) -> Result<Self, Self::Error> {
+        let way = match stored {
+            StoredWay::Text(way) => way.into(),
+            StoredWay::Bytes(way) => OsString::from_vec(way),
+        };
+        Self::new(way).ok_or("no way to something in a folder")
+    }
+}
+impl AsRef<Path> for Way {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
 impl Way {
     /// `None` if it leads out of the folder, or is the folder itself.
     pub fn new(way: impl AsRef<Path>) -> Option<Self> {

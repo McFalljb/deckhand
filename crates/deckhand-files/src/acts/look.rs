@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Acts, Drive, Errno, Gate, Kind, Thing};
+use super::{Acts, DEPTH_MAX, Drive, Errno, Gate, Kind, Thing};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Found {
@@ -18,14 +18,15 @@ pub struct Found {
 pub struct Reach<'a> {
     /// How many entries, in all folders together. A folder's own come before those of the folders in it.
     pub entries: usize,
-    /// Folders within folders: 0 for one folder alone.
+    /// Folders within folders: 0 for one folder alone. Never more than [`DEPTH_MAX`].
     pub depth: usize,
     /// Whether to go into one, by its way from the first.
     pub enters: &'a dyn Fn(&Path) -> bool,
 }
 
 /// Whether all that is in a folder is on a list. Only of `All` does a name that isn't there mean that nothing has it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Inside {
     All,
     /// There was more than the list may hold.
@@ -35,12 +36,18 @@ pub enum Inside {
     Unreadable,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Entry {
-    pub way: PathBuf,
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Entry<W = PathBuf> {
+    /// From the folder that was listed.
+    pub way: W,
     pub is: Thing,
     /// Of a folder.
     pub inside: Option<Inside>,
+}
+impl<W> Entry<W> {
+    pub(super) fn is_whole(&self) -> bool {
+        matches!(self.inside, None | Some(Inside::All))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -94,11 +101,12 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
         let folder = self.drive.open(&real)?;
         let mut list = List { real, is, inside: Inside::All, entries: vec![] };
-        list.inside = self.list_in(&folder, Path::new(""), reach.depth, reach, &mut { reach.entries }, &mut list.entries)?;
+        list.inside = self.list_in(&folder, Path::new(""), reach, &mut { reach.entries }, &mut list.entries)?;
         // (what is in one below can be unreadable. The first is what was asked for)
         if list.inside == Inside::Unreadable { Err(Errno::ACCESS) } else { Ok(list) }
     }
-    fn list_in(&mut self, folder: &D::Folder, way: &Path, depth: usize, reach: &Reach<'_>, left: &mut usize, entries: &mut Vec<Entry>) -> Result<Inside, Errno> {
+    /// `way`: how one got here from the first. `left`: so many entries may still come.
+    pub(super) fn list_in(&mut self, folder: &D::Folder, way: &Path, reach: &Reach<'_>, left: &mut usize, entries: &mut Vec<Entry>) -> Result<Inside, Errno> {
         if !self.gate.goes_on() {
             return Err(Errno::CANCELED);
         }
@@ -112,15 +120,18 @@ impl<D: Drive, G: Gate> Acts<D, G> {
                 Err(_) => return Ok(Inside::Unreadable),
             }
         }
+        let depth = way.iter().count();
         for (name, is) in its {
             let (at, way, is_folder) = (entries.len(), way.join(&name), is.kind == Kind::Folder);
             entries.push(Entry { way: way.clone(), is, inside: is_folder.then_some(Inside::Passed) });
-            if is_folder && depth > 0 && (reach.enters)(&way) {
-                let inside = match self.drive.enter(folder, &name) {
-                    Ok(folder) => self.list_in(&folder, &way, depth - 1, reach, left, entries)?,
-                    Err(_) => Inside::Unreadable,
-                };
-                entries[at].inside = Some(inside);
+            if is_folder && depth < reach.depth && (reach.enters)(&way) {
+                entries[at].inside = Some(if depth == DEPTH_MAX {
+                    Inside::More
+                } else if let Ok(folder) = self.drive.enter(folder, &name) {
+                    self.list_in(&folder, &way, reach, left, entries)?
+                } else {
+                    Inside::Unreadable
+                });
             }
         }
         Ok(if more { Inside::More } else { Inside::All })

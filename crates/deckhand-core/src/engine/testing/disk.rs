@@ -17,7 +17,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Acts, Kind, Thing},
+    acts::{Acts, Kind, Sync, Thing},
     credentials::{Credentials, Places},
     system::{System, Trash},
 };
@@ -29,6 +29,14 @@ use self::{
 };
 use super::HOME;
 use crate::engine::io::files::Files;
+
+/// What a system does with a folder that its owner can't write to.
+#[derive(Clone, Copy, Default)]
+pub struct Locked {
+    /// Gives it another name, in the same folder.
+    pub renames: bool,
+    pub removes: bool,
+}
 
 /// Every copy of it is the same disk. It has the user's home, `/w`, and nothing in them.
 #[derive(Clone)]
@@ -131,8 +139,14 @@ impl Disk {
     pub fn has_room(&self, bytes: Option<u64>) {
         self.tree.borrow_mut().room = bytes;
     }
-    pub fn ignores_case(&self) {
-        self.tree.borrow_mut().ignores_case = true;
+    /// `respells`: a plain rename writes a name in another way, as on a Mac. On Linux it does nothing.
+    pub fn ignores_case(&self, respells: bool) {
+        let tree = &mut *self.tree.borrow_mut();
+        (tree.ignores_case, tree.respells) = (true, respells);
+    }
+    /// What it does with a folder that its owner can't write to. By itself nothing, so that no act counts on it.
+    pub fn locked(&self, does: Locked) {
+        self.tree.borrow_mut().locked = does;
     }
     /// What is trashed goes by the system, and not into a folder as on Linux. `says`: whether it tells where it put something.
     pub fn has_the_systems_trash(&self, says: bool) {
@@ -165,10 +179,12 @@ impl Disk {
     }
     /// What is there, and not what it leads to.
     pub fn thing(&self, path: impl AsRef<Path>) -> Option<Thing> {
-        self.job_begins();
-        let tree = self.tree.borrow();
-        let (real, node) = tree.walk(path.as_ref(), false, true).ok()?;
-        Some(tree.thing(node, &real))
+        // (as of now. A job that is in its middle keeps what it knows)
+        let of_job = self.job_begins();
+        let tree = &mut *self.tree.borrow_mut();
+        let is = tree.walk(path.as_ref(), false, true).ok().map(|(real, node)| tree.thing(node, &real));
+        tree.credentials = of_job;
+        is
     }
     /// All that is in a folder, a line for each: its way, its permissions, and its text or where it leads.
     pub fn tree(&self, path: impl AsRef<Path>) -> Vec<String> {
@@ -185,6 +201,15 @@ impl Disk {
         };
         self.all().iter().filter_map(line).collect()
     }
+    /// What in this folder, and whether itself, the disk wasn't given yet: files by their text, folders by the names in them.
+    pub fn unsynced(&self, path: impl AsRef<Path>) -> Vec<PathBuf> {
+        let is_new = |(at, is, _): &(PathBuf, Thing, Vec<u8>)| at.starts_with(&path) && self.tree.borrow().unsynced.contains(&is.id.ino);
+        self.all().into_iter().filter(is_new).map(|(at, ..)| at).collect()
+    }
+    /// How far each sync went since somebody asked.
+    pub fn syncs(&self) -> Vec<Sync> {
+        std::mem::take(&mut self.tree.borrow_mut().syncs)
+    }
     /// Everything on it, each folder before what is in it: where, what, and a file's text.
     pub fn all(&self) -> Vec<(PathBuf, Thing, Vec<u8>)> {
         self.tree.borrow().all()
@@ -195,10 +220,10 @@ impl Disk {
         self.steps.is_cancelled(is_cancelled);
         self.tree.borrow_mut().is_full = is_full;
     }
-    /// Where the sign-ins are is looked up once for each job.
-    fn job_begins(&self) {
+    /// Where the sign-ins are is looked up once for each job. What the one before knew.
+    fn job_begins(&self) -> Credentials {
         let credentials = Credentials::on(&*self.tree.borrow(), &places_of(HOME.as_ref()));
-        self.tree.borrow_mut().credentials = credentials;
+        std::mem::replace(&mut self.tree.borrow_mut().credentials, credentials)
     }
     /// What a worker has of it, for one job.
     pub fn files(&self) -> impl Files + use<> {

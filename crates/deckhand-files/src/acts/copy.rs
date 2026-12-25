@@ -32,14 +32,16 @@ impl Copied {
     }
 }
 
-/// A folder and its copy, both open. `None`: it was none.
-type Both<F> = Option<(F, F)>;
-struct Level<'a, F> {
-    way: &'a Path,
+/// A folder and its copy, both open.
+struct Both<F> {
     from: F,
     to: F,
-    /// The copy gets it last: it may not let anything be put into it.
+    /// As it is now. The copy gets it last: it may not let anything be put into it.
     mode: u32,
+}
+struct Level<'a, F> {
+    way: &'a Path,
+    both: Both<F>,
 }
 
 impl<D: Drive, G: Gate> Acts<D, G> {
@@ -59,7 +61,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.is_free(&target, new_name)?;
         let mut copied = Copied { is: None, reached: 0, missing: vec![], stopped: None };
         if let Some(both) = self.copy_one((&source, name), is, (&target, new_name))? {
-            let mut levels = vec![Level { way: Path::new(""), from: both.0, to: both.1, mode: is.mode }];
+            let mut levels = vec![Level { way: Path::new(""), both }];
             self.copy_parts(parts, &mut levels, &mut copied);
             levels.into_iter().rev().for_each(|level| self.close(level));
         }
@@ -74,12 +76,12 @@ impl<D: Drive, G: Gate> Acts<D, G> {
                 levels.pop().into_iter().for_each(|level| self.close(level));
             }
             let done = match levels.last() {
-                Some(level) if above == Some(level.way) => self.copy_one((&level.from, name), is, (&level.to, name)),
+                Some(Level { way, both }) if above == Some(way) => self.copy_one((&both.from, name), is, (&both.to, name)),
                 _ => Err(Hitch::NoFolder),
             };
             match done {
                 Ok(None) => {}
-                Ok(Some((from, to))) => levels.push(Level { way, from, to, mode: is.mode }),
+                Ok(Some(both)) => levels.push(Level { way, both }),
                 Err(why @ (Hitch::Stopped | Hitch::Full)) => {
                     copied.stopped = Some(why);
                     return;
@@ -90,22 +92,22 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
     }
     /// (a copy whose permissions can't be set is open to the user alone, and nobody else)
-    fn close(&mut self, level: Level<'_, D::Folder>) {
-        let _ = self.drive.set_mode(Open::Folder(&level.to), level.mode & MODE);
+    fn close(&mut self, Level { both, .. }: Level<'_, D::Folder>) {
+        let _ = self.drive.set_mode(Open::Folder(&both.to), both.mode & MODE);
     }
 
     /// Of a folder, only itself: it and its copy, open.
-    fn copy_one(&mut self, from: (&D::Folder, &OsStr), is: &Thing, to: (&D::Folder, &OsStr)) -> Result<Both<D::Folder>, Hitch> {
+    fn copy_one(&mut self, from: (&D::Folder, &OsStr), is: &Thing, to: (&D::Folder, &OsStr)) -> Result<Option<Both<D::Folder>>, Hitch> {
         if is.sign_in == SignIn::Is {
             return Err(Hitch::Refused);
         }
         match (is.kind, &is.link) {
             (Kind::Folder, _) => {
                 let source = self.drive.enter(from.0, from.1)?;
-                self.look(from, is)?;
+                let mode = self.look(from, is)?.mode;
                 self.step()?;
                 self.drive.new_folder(to.0, to.1, 0o700)?;
-                return Ok(Some((source, self.drive.enter(to.0, to.1)?)));
+                return Ok(Some(Both { from: source, to: self.drive.enter(to.0, to.1)?, mode }));
             }
             (Kind::File, _) => self.copy_file(from, is, to)?,
             (Kind::Link, Some(link)) => {

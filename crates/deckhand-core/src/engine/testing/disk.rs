@@ -21,7 +21,6 @@ use deckhand_files::{
     read::Stamp,
     save::{Saved, Why},
     system::System,
-    tree::is_unfinished,
 };
 use sha2::Digest as _;
 
@@ -301,13 +300,20 @@ impl Disk {
         lines
     }
 
-    /// Something that an act left half done, wherever it is.
-    pub fn unfinished(&self) -> Option<PathBuf> {
-        fn within(tree: &Tree, folder: u64, path: &Path) -> Option<PathBuf> {
-            let Holds::Folder { names, .. } = &tree.nodes[&folder].holds else { return None };
-            names.iter().find_map(|(name, node)| if is_unfinished(name) { Some(path.join(name)) } else { within(tree, *node, &path.join(name)) })
+    /// Everything on it, each folder before what is in it: where, what, and a file's text.
+    pub fn all(&self) -> Vec<(PathBuf, Thing, Vec<u8>)> {
+        fn within(tree: &Tree, folder: u64, path: &Path, all: &mut Vec<(PathBuf, Thing, Vec<u8>)>) {
+            let Holds::Folder { names, .. } = &tree.nodes[&folder].holds else { return };
+            for (name, node) in names {
+                let (path, it) = (path.join(name), &tree.nodes[node]);
+                let text = if let Holds::File(text) = &it.holds { text.clone() } else { vec![] };
+                all.push((path.clone(), it.about.clone(), text));
+                within(tree, *node, &path, all);
+            }
         }
-        within(&self.tree.borrow(), ROOT, "/".as_ref())
+        let mut all = vec![];
+        within(&self.tree.borrow(), ROOT, "/".as_ref(), &mut all);
+        all
     }
     /// How it is while a job is done.
     pub(super) fn works(&self, is_cancelled: bool, is_full: bool) {

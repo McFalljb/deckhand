@@ -25,7 +25,11 @@ use std::{
 
 use deckhand_files::{save::Why, tree::is_unfinished};
 use deckhand_protocol::{
-    command::files::{DiskHas, OnDisk},
+    command::{
+        desk::Done,
+        files::{DiskHas, OnDisk},
+    },
+    error::{ErrorCode, Refusal},
     text::Sha256,
 };
 use proptest::{
@@ -36,11 +40,16 @@ use proptest::{
     test_runner::{TestError, TestRunner},
 };
 
+use super::row;
 use crate::{
     engine::{
-        io::{Save, files::*},
-        testing,
-        testing::disk::{Disk, Steps, line, real, until_killed},
+        Cx, Outcome, Step, Unasked,
+        io::{Effect, Outside, Pool, Save, Work, files::*},
+        on,
+        testing::{
+            self, Desk, a_worker,
+            disk::{Disk, Steps, line, real, until_killed},
+        },
     },
     model::place::{Place, Way, Words},
 };
@@ -594,12 +603,153 @@ fn history(all: &[Does], reached: &mut Reached) -> Result<(), TestCaseError> {
         for at in unfinished {
             freely(root, &root.join(at.strip_prefix("/").unwrap()), &|| remove(&root.join(at.strip_prefix("/").unwrap())));
         }
-        while let Some(at) = disk.unfinished() {
-            disk.delete(at);
-        }
+        sweep(&disk);
     }
     Ok(())
 }
+
+fn sweep(disk: &Disk) {
+    let left = |(at, ..): &(PathBuf, Thing, Vec<u8>)| at.file_name().is_some_and(is_unfinished);
+    while let Some((at, ..)) = disk.all().into_iter().find(left) {
+        disk.delete(at);
+    }
+}
+
+// ---- what the acts promise, whatever happens
+
+/// Each thing with its paths, and its text.
+type All = std::collections::BTreeMap<Id, (Vec<PathBuf>, Thing, Vec<u8>)>;
+fn all(disk: &Disk) -> All {
+    let mut all = All::new();
+    disk.all().into_iter().for_each(|(at, is, text)| all.entry(is.id).or_insert((vec![], is, text)).0.push(at));
+    all
+}
+/// Whatever somebody else does meanwhile (without taking anything away), and wherever it is cancelled or killed: nothing goes that
+/// the act didn't name, nothing is changed or written over, and what was named is where the answer says.
+fn harms_nobody(steps: &[Does], reached: &mut Reached) -> Result<(), TestCaseError> {
+    let disk = Disk::default();
+    let on_disk = || Box::new(disk.files()) as Box<dyn Files>;
+    let mut side = Side { root: "/".into(), files: &on_disk, steps: disk.steps().clone(), seen: vec![], trashed: vec![], ids: vec![] };
+    for (at, text) in [("/w/a/a", "one"), ("/w/b", "two"), (SIGN_IN, "secret")] {
+        disk.put(at, text);
+    }
+    for Does { before, looks, act, meanwhile } in steps {
+        before.iter().filter_map(|other| as_done(&disk, other)).for_each(|other| on_made(&disk, &other));
+        side.looks(looks);
+        let is = |path: &Path| disk.thing(path).map(|is| is.id);
+        // what it names, with all that is in it, and where that goes
+        let (named, to) = match act {
+            Act::Move(which, to) | Act::Copy(which, to, _) => (chosen(*which, &side.seen).map(|(item, _)| item.clone()), Some(to.clone())),
+            Act::Trash(which) => (chosen(*which, &side.seen).map(|(item, _)| item.clone()), Some("/home/ada/.local/share/Trash".into())),
+            Act::Remove(which, _) => (chosen(*which, &side.seen).map(|(item, _)| item.clone()), None),
+            Act::BringBack(which) => chosen(*which, &side.trashed).map(|it| (Some(it.now.clone().unwrap().item), Some(it.was.path().into()))).unwrap_or_default(),
+            Act::Folder(to, _) | Act::Filled(to, ..) | Act::File(to, ..) | Act::Link(to, _) | Act::Save(to, ..) => (None, Some(to.clone())),
+            Act::Folders(to) => (None, Some(to.clone())),
+            Act::Nothing | Act::Read(..) | Act::At(..) | Act::List(..) => (None, None),
+        };
+        let named = named.filter(|item| is(item.at.path()) == Some(item.is.id));
+        let is_named = |path: &Path| named.as_ref().is_some_and(|item| path.starts_with(item.at.path()));
+        let replaced = if let Act::Save(at, ..) = act { disk.real(at) } else { None };
+        let was = all(&disk);
+        let instead_of = if let Act::Save(at, _, Some(true)) = act { testing::on_disk(disk.get(at).as_deref()) } else { testing::on_disk(None) };
+
+        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+        match meanwhile.clone() {
+            None => {}
+            Some((after, Meanwhile::Does(other))) if !matches!(other, Other::Delete(_) | Other::Rename(..) | Other::PutAnew(..)) => {
+                let then = done.clone();
+                disk.meanwhile(after, move |disk| {
+                    *then.borrow_mut() = as_done(disk, &other);
+                    then.borrow().iter().for_each(|other| on_made(disk, other));
+                });
+            }
+            Some((after, Meanwhile::Dies)) => disk.steps().dies(after),
+            Some((after, _)) => disk.steps().stops(after),
+        }
+        let said = side.act(act, &instead_of);
+        disk.steps().forget();
+        let (now, other) = (all(&disk), done.take());
+        let at_other = |path: &Path| {
+            other.as_ref().is_some_and(
+                |(Other::Put(at, _)
+                 | Other::PutAnew(at, _)
+                 | Other::Folder(at)
+                 | Other::Link(at, _)
+                 | Other::Name(_, at)
+                 | Other::Pipe(at)
+                 | Other::Rename(_, at)
+                 | Other::Delete(at)
+                 | Other::Mode(at, _))| at == path,
+            )
+        };
+        let undone = said.as_deref().is_some_and(|said| said.starts_with("not ") && said.ends_with("left None"));
+        let into = |path: &Path| to.as_ref().is_some_and(|to| path.starts_with(to) || path.starts_with(disk.real(to).unwrap_or_default()));
+        let is_aside = |path: &Path| path.iter().any(is_unfinished);
+
+        for (id, (paths, thing, text)) in &was {
+            let Some((new_paths, new, new_text)) = now.get(id) else {
+                let may_go = match act {
+                    Act::Remove(..) => is_named(&paths[0]) && !undone,
+                    Act::Save(..) => replaced.as_ref() == Some(&paths[0]),
+                    Act::BringBack(_) => paths[0].extension().is_some_and(|end| end == "trashinfo") && !undone,
+                    _ => false,
+                };
+                prop_assert!(may_go, "{:?} is gone after {:?}: {:?}", paths, act, said);
+                *reached.entry("gone".into()).or_default() += 1;
+                continue;
+            };
+            let is_theirs = paths.iter().any(|path| at_other(path));
+            prop_assert!(new_text == text || is_theirs, "{:?} has another text after {:?}: {:?}", paths, act, said);
+            let was_unlocked = matches!(act, Act::Remove(..)) && is_named(&paths[0]);
+            prop_assert!(new.mode == thing.mode || is_theirs || was_unlocked, "{:?} has other permissions after {:?}: {:?}", paths, act, said);
+            for path in paths.iter().filter(|path| !new_paths.contains(path)) {
+                let may_move = matches!(act, Act::Move(..) | Act::Trash(_) | Act::BringBack(_) | Act::Remove(..)) && is_named(path) && !undone;
+                let is_replaced = replaced.as_ref() == Some(path);
+                prop_assert!(may_move || is_replaced, "{:?} isn't there after {:?}: {:?}", path, act, said);
+                // (another name of a file that is removed stays)
+                prop_assert!(
+                    is_replaced || matches!(act, Act::Remove(..)) || new_paths.iter().any(|path| into(path) || is_aside(path)),
+                    "{:?} is at {:?} after {:?}: {:?}",
+                    path,
+                    new_paths,
+                    act,
+                    said
+                );
+                *reached.entry("moved".into()).or_default() += 1;
+            }
+        }
+        for (paths, thing, text) in now.iter().filter(|(id, _)| !was.contains_key(id)).map(|(_, it)| it) {
+            let path = paths.iter().find(|path| !at_other(path)).unwrap_or(&paths[0]);
+            let is_trash = path.starts_with("/home/ada/.local") && matches!(act, Act::Trash(_));
+            // (the folders above one that is made count one by one)
+            let is_above = matches!(act, Act::Folders(to) if disk.real(path).is_some_and(|path| to.starts_with(path)) || thing.kind == Kind::Folder);
+            prop_assert!(at_other(path) || is_trash || is_above || (!undone && (into(path) || (said.is_none() && is_aside(path)))), "{:?} is new after {:?}: {:?}", path, act, said);
+            // a copy is of what was there. (One that was killed can be half, or open to nobody else yet)
+            if let (Act::Copy(..), Some(item), Some(to), false) = (act, &named, &to, at_other(path)) {
+                let of = path.strip_prefix(disk.real(to.parent().unwrap()).unwrap().join(to.file_name().unwrap())).unwrap();
+                let of = if of == Path::new("") { item.at.path().into() } else { item.at.path().join(of) };
+                let Some((its, was, was_text)) = was.values().find(|(paths, ..)| paths.contains(&of)) else { return Err(TestCaseError::fail(format!("{path:?} is a copy of nothing"))) };
+                prop_assert!(was.kind == thing.kind && was.link == thing.link, "{:?} is another thing than {:?}", path, was);
+                let is_whole = was_text == text && (was.mode & 0o777 == thing.mode || its.iter().any(|path| at_other(path)));
+                prop_assert!(said.is_none() || is_whole, "{:?} isn't a copy: {:?}", path, said);
+                *reached.entry("copied".into()).or_default() += 1;
+            }
+        }
+        if said.is_some() {
+            let left = now.values().flat_map(|(paths, ..)| paths).any(|path| path.file_name().is_some_and(is_unfinished));
+            prop_assert!(!left || said.as_ref().is_some_and(|said| said.contains("left Some")), "{:?} left something and says {:?}", act, said);
+        }
+        sweep(&disk);
+    }
+    Ok(())
+}
+#[test]
+fn an_act_harms_nothing_that_it_does_not_name() {
+    let reached = random(500, harms_nobody);
+    assert!(["gone", "moved", "copied"].iter().all(|what| reached.contains_key(*what)), "{reached:?}");
+}
+
+// ---- the same on both
 
 /// Each act, and each thing that can happen right before each of its changes.
 #[test]
@@ -665,6 +815,19 @@ fn whatever_happens_in_the_middle_of_an_act_the_two_say_the_same() {
         reached
     });
 }
+/// So many histories on each thread, or more if `PROPTEST_CASES` says so.
+fn random(histories_each: u32, one: impl Fn(&[Does], &mut Reached) -> Result<(), TestCaseError> + Sync) -> Reached {
+    on_threads(|| {
+        let config = ProptestConfig { failure_persistence: None, max_shrink_time: 40_000, ..ProptestConfig::default() };
+        let mut runner = TestRunner::new(ProptestConfig { cases: config.cases.max(histories_each), ..config });
+        let reached = std::cell::RefCell::new(Reached::new());
+        match runner.run(&histories(), |all| one(&all, &mut reached.borrow_mut())) {
+            Ok(()) => reached.into_inner(),
+            Err(TestError::Fail(why, all)) => panic!("{why}\n{all:#?}"),
+            Err(why) => panic!("{why}"),
+        }
+    })
+}
 /// All that was reached.
 fn on_threads(one: impl Fn() -> Reached + Sync) -> Reached {
     let all = std::thread::scope(|scope| {
@@ -680,19 +843,241 @@ fn on_threads(one: impl Fn() -> Reached + Sync) -> Reached {
 #[test]
 fn the_made_up_disk_does_what_this_machines_does() {
     rustix::process::umask(0o022.into());
-    let reached = on_threads(|| {
-        let mut runner = TestRunner::new(ProptestConfig { cases: HISTORIES, failure_persistence: None, max_shrink_time: 40_000, ..ProptestConfig::default() });
-        let reached = std::cell::RefCell::new(Reached::new());
-        match runner.run(&histories(), |all| history(&all, &mut reached.borrow_mut())) {
-            Ok(()) => reached.into_inner(),
-            Err(TestError::Fail(why, all)) => panic!("{why}\n{all:#?}"),
-            Err(why) => panic!("{why}"),
-        }
-    });
+    let reached = random(HISTORIES, history);
     for act in ["Read", "Save", "At", "List", "Folder", "Folders", "Filled", "File", "Link", "Move", "Copy", "Trash", "BringBack", "Remove"] {
         assert!(reached.contains_key(&format!("{act} done")) && reached.contains_key(&format!("{act} not")), "{act}: {reached:?}");
     }
     for word in WORDS {
         assert!(reached.contains_key(word), "{word}: {reached:?}");
     }
+}
+
+// ---- what the random steps don't show
+
+/// As a domain does it: it looks, decides, and names what it means. (docs/plans/rust-core-engine.md has it as the example.)
+#[derive(Debug, PartialEq)]
+struct PutAway {
+    what: Place,
+    into: Place,
+}
+impl Work for PutAway {
+    type Made = Result<Item, NotDone>;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Writes;
+    const AT_MOST: Duration = Duration::from_secs(10);
+    fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
+        let files = outside.files();
+        let Found { real, is: Some(is) } = files.at(&self.what, Last::Itself)? else {
+            return Err(Refusal::new(ErrorCode::NotFound, format!("{} isn't there.", self.what.name())));
+        };
+        let into = files.at(&self.into, Last::Followed)?.real;
+        let to = into.inside(real.name()).expect("a name");
+        let (_, folders) = folders_above(files, &to);
+        Ok(folders.and_then(|()| files.move_to(&Item { at: real, is }, &to)))
+    }
+}
+impl PutAway {
+    fn new(home: &Path) -> Self {
+        let place = |name: &str| Place::new(home.join(name).to_str().unwrap()).unwrap();
+        Self { what: place("a.md"), into: place("old/2026") }
+    }
+}
+/// What became of it goes to the core, which goes on with it.
+#[derive(Debug, Clone, PartialEq)]
+struct IsAway;
+impl Step for IsAway {
+    type Came = Result<Item, NotDone>;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        cx.model.probe.set("put away", &came.map_or_else(|why| why.to_string(), |made| made.map_or_else(|not| format!("{:?}", not.why), |it| it.at.name().into())));
+        Ok(Done {}.into())
+    }
+}
+impl Unasked for IsAway {
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
+}
+#[test]
+fn a_domains_work_runs_on_both() {
+    let disk = Disk::default();
+    disk.put("/home/ada/a.md", "text");
+    let made = PutAway::new("/home/ada".as_ref()).work(&mut a_worker(disk.files())).unwrap().unwrap();
+    assert_eq!((made.at.name(), disk.tree("/home/ada")), ("a.md", ["old/ 755", "old/2026/ 755", "old/2026/a.md 644: text"].map(String::from).to_vec()));
+
+    let folder = Root::new();
+    let home = folder.1.join("home/ada");
+    fs::write(home.join("a.md"), "text").unwrap();
+    // somebody else has the name first, on the system's own disk
+    let (steps, theirs) = (Steps::default(), home.join("old/2026/a.md"));
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    let there = theirs.clone();
+    steps.meanwhile(0, move || fs::write(there, "theirs").unwrap());
+    let not = PutAway::new(&home).work(&mut a_worker(real(&home, &steps))).unwrap().unwrap_err();
+    assert_eq!((not.why, not.left), (Hitch::Taken, None));
+    assert_eq!((fs::read(&theirs).unwrap(), fs::read(home.join("a.md")).unwrap()), (b"theirs".to_vec(), b"text".to_vec()));
+}
+/// In a core: nobody hears of a job in whose middle the core was killed, and the disk is as that left it.
+#[test]
+fn a_core_that_is_killed_in_the_middle_of_a_job_leaves_the_disk_as_it_is() {
+    let mut desk = Desk::new();
+    let disk = desk.there.0.borrow().files.clone();
+    let begin = |desk: &mut Desk| desk.does(|cx| cx.begin(on::work(PutAway::new("/w".as_ref())), IsAway).unwrap());
+    disk.put("/w/a.md", "text");
+    begin(&mut desk);
+    disk.meanwhile(0, |disk| disk.steps().dies(0)); // (in its first act, and then before the second one)
+    desk.works("PutAway");
+    assert_eq!((disk.tree("/w"), row(&desk, "put away")), (["a.md 644: text", "old/ 755"].map(String::from).to_vec(), None));
+    begin(&mut desk);
+    desk.works("PutAway");
+    assert_eq!((disk.tree("/w").len(), row(&desk, "put away").as_deref()), (3, Some("a.md")));
+}
+
+fn place(path: &str) -> Place {
+    Place::new(path).unwrap()
+}
+fn item(disk: &Disk, path: &str) -> Item {
+    Item { at: place(path), is: disk.thing(path).unwrap() }
+}
+fn holds(disk: &Disk, path: &str) -> Vec<Entry> {
+    disk.files().list(&place(path), &Reach { entries: 100, depth: 9, enters: &|_| true }).unwrap().entries
+}
+const WHOLE: Reach<'static> = Reach { entries: usize::MAX, depth: 0, enters: &|_| true };
+
+#[test]
+fn a_full_disk_ends_an_act_and_is_no_half_of_it() {
+    let disk = Disk::default();
+    for (name, text) in [("a", "123"), ("b", "1234567890"), ("c", "1")] {
+        disk.put(format!("/w/from/{name}"), text);
+    }
+    let from = item(&disk, "/w/from");
+    disk.has_room(Some(10)); // the folder, `a` and a part of `b`
+    let copied = disk.files().copy(&from, &holds(&disk, "/w/from"), &place("/w/to"));
+    assert_eq!((copied.reached, &copied.missing[..], copied.stopped, copied.is.is_some()), (1, &[][..], Some(Hitch::Full), true));
+    assert_eq!(disk.tree("/w/to"), ["a 644: 123"]);
+
+    let was = disk.tree("/");
+    disk.has_room(Some(5));
+    let texts = ["a", "b"].map(|way| (Way::new(way).unwrap(), NewFile { text: b"123".to_vec().into(), mode: 0o666 }));
+    let not = disk.files().make(&place("/w/new"), &New::Folder(NewFolder { mode: 0o777, files: texts.into() })).unwrap_err();
+    let save = Save { to: place("/w/from/a"), text: b"1234567890".to_vec().into(), instead_of: testing::on_disk(Some(b"123")) };
+    let saved = disk.files().save(&save);
+    assert!((not.why, not.left) == (Hitch::Full, None) && matches!(&saved, Saved::Untouched(Why::Failed(_))), "{saved:?}");
+    assert_eq!(disk.tree("/"), was);
+    // what was taken away left its room
+    disk.has_room(Some(0));
+    disk.files().remove(&item(&disk, "/w/to"), Holding::Anything).unwrap();
+    assert!(disk.files().make(&place("/w/d"), &New::File(NewFile { text: b"1234".to_vec().into(), mode: 0o666 })).is_ok());
+}
+
+/// Only a copy gets there. And nothing is removed in which one is mounted.
+#[test]
+fn another_disk_is_another_disk() {
+    let disk = Disk::default();
+    disk.put("/w/a", "text");
+    disk.mount("/w/disk/usb");
+    disk.put("/w/disk/usb/b", "theirs");
+    let was = disk.tree("/");
+    let mut files = disk.files();
+    let usb = files.at(&place("/w/disk/usb"), Last::Itself).unwrap().is.unwrap();
+    assert!(usb.is_mount && usb.id.dev != disk.thing("/w/a").unwrap().id.dev);
+    let not = |done: Result<(), NotDone>| done.map_err(|not| (not.why, not.left));
+    let other = Err((Hitch::OtherDisk, None));
+    assert_eq!(not(files.move_to(&item(&disk, "/w/a"), &place("/w/disk/usb/a")).map(drop)), other);
+    assert_eq!(not(files.trash(&item(&disk, "/w/disk/usb/b")).map(drop)), other);
+    assert_eq!(not(files.remove(&item(&disk, "/w/disk"), Holding::Anything)), other);
+    assert_eq!(not(files.remove(&item(&disk, "/w/disk/usb"), Holding::Anything)), other);
+    disk.delete("/home/ada/.local"); // (the Trash, which was made)
+    assert_eq!(disk.tree("/"), was);
+    assert!(files.copy(&item(&disk, "/w/a"), &[], &place("/w/disk/usb/a")).stopped.is_none());
+    assert_eq!(disk.get("/w/disk/usb/a").unwrap(), b"text");
+}
+/// The same on this machine, where it has two disks that a test may use.
+#[test]
+#[cfg(target_os = "linux")]
+fn another_disk_is_another_disk_here_too() {
+    let (folder, other) = (Root::new(), tempfile::tempdir_in("/dev/shm").unwrap());
+    let mut files = real(&folder.1.join("home/ada"), &Steps::default());
+    let at = |path: &Path| Place::new(path.to_str().unwrap()).unwrap();
+    assert!(files.at(&at("/proc".as_ref()), Last::Itself).unwrap().is.unwrap().is_mount);
+    let mounted: Vec<_> = files.list(&at("/".as_ref()), &WHOLE).unwrap().entries.into_iter().filter(|entry| entry.is.is_mount).map(|entry| entry.way.text().unwrap().to_owned()).collect();
+    assert!(mounted.contains(&"proc".into()) && !mounted.contains(&"etc".into()), "{mounted:?}");
+    if folder.1.metadata().unwrap().dev() == other.path().metadata().unwrap().dev() {
+        return; // (it has only the one)
+    }
+    let theirs = at(&other.path().join("a"));
+    fs::write(theirs.path(), "text").unwrap();
+    let item = Item { is: files.at(&theirs, Last::Itself).unwrap().is.unwrap(), at: theirs };
+    assert_eq!(files.move_to(&item, &at(&folder.1.join("w/a"))).unwrap_err().why, Hitch::OtherDisk);
+    assert_eq!(files.trash(&item).unwrap_err().why, Hitch::OtherDisk);
+    assert!(files.copy(&item, &[], &at(&folder.1.join("w/a"))).stopped.is_none() && item.at.path().exists());
+}
+
+/// Then only the user can bring it back, and nobody says that Deckhand could.
+#[test]
+fn a_trash_can_keep_to_itself_where_something_is() {
+    let disk = Disk::default();
+    disk.trash_says_nothing();
+    disk.put("/w/a", "text");
+    let trashed = disk.files().trash(&item(&disk, "/w/a")).unwrap();
+    assert_eq!((trashed.was.clone(), &trashed.now, disk.get("/w/a")), (place("/w/a"), &None, None));
+    assert_eq!(disk.files().bring_back(&trashed).unwrap_err().why, Hitch::Missing);
+    assert!(disk.all().iter().any(|(_, _, text)| text == b"text"), "it is in the Trash");
+}
+
+/// On most disks of a Mac, `Notes.md` is there if `notes.md` is. (The random steps show it on a Mac's own.)
+#[test]
+fn a_name_can_be_written_in_another_way() {
+    let disk = Disk::default();
+    disk.ignores_case();
+    disk.put("/w/notes.md", "text");
+    let mut files = disk.files();
+    let notes = item(&disk, "/w/notes.md");
+    disk.steps().stops(1);
+    let not = files.move_to(&notes, &place("/w/Notes.md")).unwrap_err();
+    assert_eq!((not.why, not.left, disk.tree("/w")), (Hitch::Stopped, None, vec!["notes.md 644: text".into()]), "it goes back");
+    disk.steps().is_cancelled(false);
+    files.move_to(&notes, &place("/w/Notes.md")).unwrap();
+    assert_eq!(disk.tree("/w"), ["Notes.md 644: text"]);
+    // but another name of the same file is a name
+    disk.name("/w/Notes.md", "/w/b");
+    let not = files.move_to(&item(&disk, "/w/Notes.md"), &place("/w/B")).unwrap_err();
+    assert_eq!((not.why, disk.tree("/w").len()), (Hitch::Taken, 2));
+}
+
+/// A large file goes in pieces, and whoever cancels waits for one of them at most. No half of it is left.
+#[test]
+fn a_large_file_can_be_stopped() {
+    let (disk, folder, steps) = (Disk::default(), Root::new(), Steps::default());
+    let text = "0123456789abcdef".repeat(200_000); // three pieces and a bit
+    disk.put("/w/a", &*text);
+    fs::write(folder.1.join("w/a"), &text).unwrap();
+    let one = |files: &mut dyn Files, steps: &Steps, root: &Path| {
+        let at = |name: &str| Place::new(root.join("w").join(name).to_str().unwrap()).unwrap();
+        let is = files.at(&at("a"), Last::Itself).unwrap().is.unwrap();
+        let mut said = vec![];
+        for after in [1, 2, 4, 9] {
+            steps.stops(after);
+            let Copied { is, stopped, .. } = files.copy(&Item { at: at("a"), is: is.clone() }, &[], &at("b"));
+            said.push((is.map(|it| it.is.size), stopped));
+            steps.forget();
+        }
+        said
+    };
+    let stopped = (None, Some(Hitch::Stopped));
+    let wanted = [stopped, stopped, stopped, (Some(text.len() as u64), None)];
+    assert_eq!(one(&mut disk.files(), disk.steps(), "/".as_ref()), wanted);
+    assert_eq!(one(&mut real(&folder.1.join("home/ada"), &steps), &steps, &folder.1), wanted);
+    assert!(disk.get("/w/b").unwrap() == text.as_bytes() && fs::read(folder.1.join("w/b")).unwrap() == text.as_bytes());
+}
+
+/// However many there are, a list has the first ones, and says that there are more.
+#[test]
+fn a_folder_with_very_many_names_is_listed_as_far_as_was_asked() {
+    let folder = Root::new();
+    (0..3000).for_each(|n| fs::write(folder.1.join(format!("w/{:04}", n * 7919 % 3000)), "").unwrap());
+    let mut files = real(&folder.1.join("home/ada"), &Steps::default());
+    let listed = files.list(&Place::new(folder.1.join("w").to_str().unwrap()).unwrap(), &Reach { entries: 10, ..WHOLE }).unwrap();
+    let names: Vec<_> = listed.entries.iter().map(|entry| entry.way.text().unwrap()).collect();
+    assert_eq!((listed.inside, names), (Inside::More, vec!["0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"]));
 }

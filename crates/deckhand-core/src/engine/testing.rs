@@ -238,11 +238,13 @@ impl Log for There {
 struct Worker {
     there: There,
     cancelled: bool,
-    files: Box<dyn files::Files>,
+    disk: disk::Disk,
+    /// Once it asks for them, as in `deckhand-serve`.
+    files: Option<Box<dyn files::Files>>,
 }
 impl Outside for Worker {
     fn files(&mut self) -> &mut dyn files::Files {
-        &mut *self.files
+        &mut **self.files.get_or_insert_with(|| Box::new(self.disk.files()))
     }
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
@@ -259,6 +261,11 @@ impl Outside for Worker {
     fn cancelled(&self) -> bool {
         self.cancelled
     }
+}
+/// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
+/// and programs as in a `Desk`.
+pub fn a_worker(files: impl files::Files + 'static) -> impl Outside {
+    Worker { there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)) }
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
@@ -470,7 +477,7 @@ impl Desk {
             (world.files.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, files: Box::new(disk.files()) }));
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None }));
         disk.works(false, false);
         match made {
             Some(made) => self.turn(Event::Done { slot, made }),

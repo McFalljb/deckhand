@@ -105,6 +105,14 @@ impl Client {
         self.stops.stopper.clone()
     }
 
+    /// Why the core lets this program in no more, if it has said so by now. It waits for nothing. What happened before that,
+    /// `next_event` still gives.
+    pub fn over(&mut self) -> Option<Why> {
+        // (what else came to an end, the next call hears)
+        let _ = self.look();
+        self.over.clone().map(Why::Refused)
+    }
+
     /// Sends a command, and waits until it is over or the user is asked.
     pub fn call<C: CommandArgs>(&mut self, command: C, until: Instant) -> Result<Answer<C::Reply>, Unanswered> {
         typed(self.call_any(command.into(), until)?)

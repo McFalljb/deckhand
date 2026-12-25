@@ -24,6 +24,7 @@
 //!   [`Unanswered`] with its [`Fate`] (what is known) and its [`Why`]. [`Done::whole`]: the reply as one piece of JSON.
 //! - [`Client::wait_on`]: goes on with an [`Answer::Asks`].
 //! - [`Client::listen`], [`Client::next_event`]: what happens, each a [`Heard`]. [`Client::news_seen`]: for an agent's part.
+//! - [`Client::over`]: whether the core lets this program in no more, and why.
 //! - [`Client::stopper`]: a [`Stopper`], with which another thread ends a wait.
 //!
 //! # What it promises
@@ -46,7 +47,8 @@
 //!    the others are asked for again once there is room. If the core hasn't got them any more, that is said ([`Heard::Missed`]).
 //!    None goes missing in silence.
 //! 6. **A core that lets this program in no more says why, once and for every later call.** Whoever lives long and is let in
-//!    again, like a plugin that was switched on again, makes a new [`Client`].
+//!    again, like a plugin that was switched on again, makes a new [`Client`]. Events that came before are still given, so whoever
+//!    may do nothing more for one looks at [`Client::over`] first.
 //! 7. **Whatever isn't of the protocol ends the wait at once** and the link with it, with a sentence that says so.
 //! 8. A token is in no error, and in nothing that is printed with `{:?}`. What the core refuses is said in its own words.
 //!

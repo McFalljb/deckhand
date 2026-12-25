@@ -38,7 +38,7 @@ use deckhand_protocol::{
     },
     error::Refusal,
     hello::{Client, PluginHello, ProgramHello},
-    id::{AgentId, AskId, ProjectId},
+    id::{AgentId, AskId, ProjectId, RequestId},
     json::Typed,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     plugin::PluginCapability,
@@ -77,7 +77,8 @@ struct Play {
     about: Target,
     /// What would be lost with it.
     lost: Option<&'static str>,
-    ran: usize,
+    /// Each that was done, as it was sent.
+    ran: Vec<Command>,
     /// It ran because a grant of the user's answered.
     granted: bool,
     /// It has this one done, and is over when that is.
@@ -85,7 +86,7 @@ struct Play {
 }
 impl From<Target> for Play {
     fn from(about: Target) -> Self {
-        Self { about, lost: None, ran: 0, granted: false, part: None }
+        Self { about, lost: None, ran: vec![], granted: false, part: None }
     }
 }
 thread_local! {
@@ -110,7 +111,10 @@ impl AnyCommand for Command {
         self.name().about().into()
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        play(self, |it| (it.ran, it.granted) = (it.ran + 1, cx.granted()));
+        play(self, |it| {
+            it.ran.push(self.clone());
+            it.granted = cx.granted();
+        });
         match play(self, |it| it.part.clone()) {
             None => Ok(Told::Reply(done())),
             Some(part) => cx.wait(on::command(part), Whole).map(told),
@@ -151,6 +155,8 @@ struct Room {
     all: Vec<Someone>,
     /// So that each of those who can say yes does now and then.
     turn: usize,
+    /// Who sent the last command, and which request that is.
+    asked: Option<(Who, RequestId)>,
 }
 /// Somebody in the room.
 type Who = usize;
@@ -177,7 +183,7 @@ impl Room {
             desk.restart(Ends::Killed);
         }
         let window = desk.window();
-        let mut room = Self { desk, all: vec![], turn: 0 };
+        let mut room = Self { desk, all: vec![], turn: 0, asked: None };
         room.lets_in(window);
         room
     }
@@ -221,6 +227,12 @@ impl Room {
         self.desk.asks(&mut self.all[WINDOW], set);
         assert_eq!(self.desk.heard(&mut self.all[WINDOW]), [Heard::Done]);
     }
+    /// What they hear at once.
+    fn asks(&mut self, who: Who, command: &Command) -> Vec<CoreMessage> {
+        let request = self.desk.asks(&mut self.all[who], command.clone());
+        self.asked = Some((who, request));
+        self.desk.hears(&mut self.all[who])
+    }
     /// Somebody sends a command that is about this.
     fn sends(&mut self, who: Who, command: &Command, play: impl Into<Play>) -> End {
         let name = command.name();
@@ -228,8 +240,7 @@ impl Room {
             plays.clear();
             plays.insert(name, play.into());
         });
-        self.desk.asks(&mut self.all[who], command.clone());
-        let end = match &mut self.desk.hears(&mut self.all[who])[..] {
+        let end = match &self.asks(who, command)[..] {
             [CoreMessage::Result(ResultMessage { result, .. })] => match result {
                 Said::Final(Finally { answer: Final::Ok(_) }) => End::Done,
                 Said::Final(Finally { answer: Final::Refused(refused) }) => End::Refused(refused.refusal.clone()),
@@ -238,7 +249,7 @@ impl Room {
             },
             other => panic!("{name}: {other:?}"),
         };
-        assert_eq!(self.ran(command), usize::from(end == End::Done), "{name} was done, and {end:?} is said, or the other way round");
+        self.has_run(command, &end);
         end
     }
     /// `whole`: what has it done, which its sender may in any case.
@@ -248,8 +259,7 @@ impl Room {
         }
         let whole_play = Play { part: Some(command.clone()), ..Target::easiest(whole.name()).into() };
         PLAYS.set([(whole.name(), whole_play), (command.name(), about.into())].into());
-        self.desk.asks(&mut self.all[who], whole.clone());
-        let end = match &mut self.desk.hears(&mut self.all[who])[..] {
+        let end = match &self.asks(who, whole)[..] {
             [CoreMessage::Result(ResultMessage { result: Said::Pending(_), .. }), rest @ ..] => match rest {
                 [] => End::Asked,
                 [CoreMessage::Finished(Finished { answer: Final::Ok(_), .. })] => End::Done,
@@ -258,11 +268,14 @@ impl Room {
             },
             other => panic!("{}: {other:?}", command.name()),
         };
-        assert_eq!((self.ran(whole), self.ran(command)), (1, usize::from(end == End::Done)), "{}: {end:?} is said", command.name());
+        self.has_run(whole, &End::Done);
+        self.has_run(command, &end);
         end
     }
-    fn ran(&self, command: &Command) -> usize {
-        play(command, |it| it.ran)
+    /// It is done, and no other of its name is, or nothing is: as its sender was told.
+    fn has_run(&self, command: &Command, end: &End) {
+        let should: &[Command] = if *end == End::Done { std::slice::from_ref(command) } else { &[] };
+        assert_eq!(play(command, |it| it.ran.clone()), should, "{}: {end:?} is said", command.name());
     }
     /// The question that is there, and which of its readers can say yes to it.
     fn question(&mut self) -> (AskId, BTreeMap<Who, AcceptToken>) {
@@ -282,16 +295,18 @@ impl Room {
         (ask, tokens)
     }
     /// The question that this command has led to can be answered by these, and by nobody else. One of them says yes, and it is done.
-    fn is_answered(&mut self, sender: Who, command: &Command, by: &[Who]) {
+    fn is_answered(&mut self, command: &Command, by: &[Who]) {
         let (ask, tokens) = self.question();
         assert_eq!(tokens.keys().copied().collect::<Vec<_>>(), by, "{}: who can say yes", command.name());
         let token = tokens.values().next().unwrap_or_else(|| panic!("{}: nobody can say yes", command.name())).clone();
         if let Some(other) = (0..self.all.len()).find(|it| !by.contains(it)) {
-            assert_eq!((self.says_yes(other, ask, token.clone(), sender), self.ran(command)), (None, 0), "{}: whoever isn't asked says yes with a token of another", command.name());
+            assert_eq!(self.says_yes(other, ask, token.clone()), None, "{}: whoever isn't asked says yes with a token of another", command.name());
+            self.has_run(command, &End::Asked);
         }
         let by = by[self.turn % by.len()];
         self.turn += 1;
-        assert_eq!((self.says_yes(by, ask, token, sender), self.ran(command)), (Some(End::Done), 1), "{}: after a yes", command.name());
+        assert_eq!(self.says_yes(by, ask, token), Some(End::Done), "{}: after a yes", command.name());
+        self.has_run(command, &End::Done);
     }
     /// The user doesn't want what the one question is about.
     fn says_no(&mut self) {
@@ -299,18 +314,27 @@ impl Room {
         self.desk.asks(&mut self.all[WINDOW], ConfirmCancel { ask });
         self.all.iter_mut().for_each(|it| drop(self.desk.hears(it)));
     }
-    /// Somebody says yes with this. What the sender hears of it then: nothing, if it doesn't count.
-    fn says_yes(&mut self, by: Who, ask: AskId, token: AcceptToken, sender: Who) -> Option<End> {
-        self.desk.asks(&mut self.all[by], ConfirmAccept { ask, token });
+    /// Somebody says yes with this. How the last command ends for its sender then: not at all, if it doesn't count. Whoever says
+    /// yes hears what became of that, and nobody hears anything else.
+    fn says_yes(&mut self, by: Who, ask: AskId, token: AcceptToken) -> Option<End> {
+        let (sender, request) = self.asked.expect("somebody sent something");
+        let yes = self.desk.asks(&mut self.all[by], ConfirmAccept { ask, token });
         let mut heard = self.desk.hears(&mut self.all[by]);
         if by != sender {
             heard.extend(self.desk.hears(&mut self.all[sender]));
         }
-        heard.into_iter().find_map(|it| match it {
-            CoreMessage::Finished(Finished { answer: Final::Ok(_), .. }) => Some(End::Done),
-            CoreMessage::Finished(Finished { answer: Final::Refused(refused), .. }) => Some(End::Refused(refused.refusal)),
-            _ => None,
-        })
+        let (mut said, mut end) = (0, None);
+        for it in heard {
+            match it {
+                CoreMessage::Result(ResultMessage { id, result: Said::Final(_), .. }) if id == yes => said += 1,
+                CoreMessage::Finished(Finished { id, answer, .. }) if id == request && end.is_none() => {
+                    end = Some(if let Final::Refused(refused) = answer { End::Refused(refused.refusal) } else { End::Done });
+                }
+                other => panic!("{other:?}, after a yes to {request:?}"),
+            }
+        }
+        assert_eq!(said, 1, "whoever says yes is told that it was heard");
+        end
     }
 }
 

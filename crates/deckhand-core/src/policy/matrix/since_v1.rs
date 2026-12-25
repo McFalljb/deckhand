@@ -166,7 +166,7 @@ fn each(what: &str, how: How, settings: &[Settings], mut cases: Vec<[usize; 4]>)
             if end == End::Asked {
                 // Whoever could have done it themselves can say yes, and nobody else is told what that takes.
                 let may = |who: &Who| matches!(case.right(&v1, ENDS[*who].0), Right::Just(Decision::Allow) | Right::AtMost(Decision::Allow));
-                room.is_answered(senders[*who], &commands[&command], &USERS.into_iter().filter(may).collect::<Vec<_>>());
+                room.is_answered(&commands[&command], &USERS.into_iter().filter(may).collect::<Vec<_>>());
             }
         }
     }

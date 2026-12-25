@@ -1,7 +1,7 @@
 //! Every kind of command, from agents of every role and from scripts, with everything that the user can set for them. What is
 //! right are the rows below. They were written by hand from the plan (§3.13, and where a row says so, another section), and each
-//! says one sentence of it. **What a command is** they take from the table of authority: that is held to v1's by `since_v1`, and
-//! to the plan by the table's own tests.
+//! says one sentence of it. **Which area a command is in** is said here, too (`AREAS`). What else it is they take from the table of
+//! authority: that is held to v1's by `since_v1`, and to the plan by the table's own tests.
 
 use deckhand_protocol::{
     authority::{About, Agents, Asks, Effect, Is, Plugins, Row, row},
@@ -10,6 +10,39 @@ use deckhand_protocol::{
 };
 
 use super::*;
+
+/// The area of each command, by hand: of a family, or of the one that is named. The longest that fits counts. `None`: what no agent
+/// may but about itself.
+const AREAS: &[(Option<Capability>, &str, &str)] = {
+    use Capability::*;
+    &[
+        (Some(AppTabs), "app.", "§3.13: `new_app_tab`, `app_call`, `app_input`, `app_screenshot`, `app_events`"),
+        (Some(Workspace), "state. session. tab. pane. shell. terminal.", "§3.13: `read_state`, open, focus, split and close tabs and panes, shells, `send_text`"),
+        (Some(Browser), "browser. comment.", "§3.13: `browser_open`, `browser_read`, `browser_act`, `browser_comments`"),
+        (Some(Agents), "agent. wait", "§3.13: `peer` messaging, `pi_tab_*`, `pi_prompt`"),
+        (Some(Files), "file. file_tree. doc.", "§3.13: Files"),
+        (Some(Git), "changes. worktree.", "§3.13: Git"),
+        (Some(Memory), "memory.", "§3.13: Memory. Whose notes an agent sees goes by its role, too (§3.16 C): that is for W3-D's own tests"),
+        (Some(Library), "library. skill. agent.profile.", "§3.13: Library"),
+        (Some(Jobs), "job.", "§3.13: Jobs"),
+        (Some(Services), "service.", "§3.13: Services"),
+        // The plan says something else.
+        (Some(Agents), "agent.restart", "§3.13 has `restart_session` in the workspace, and §3.7 made it one of the commands about agents"),
+        (Some(Files), "file.show", "§3.13 has `desk_show` in the workspace. What it became, `deckhand file show`, is one of the commands about files"),
+        // The plan doesn't say. By what they are nearest to.
+        (Some(Workspace), "project. view. conversation. atlas. notice. setting. setup. quit worktree.session", "what the user sees of their work, and how"),
+        (Some(Workspace), "plugin.action plugin.bar_ plugin.style_", "what plugins show there"),
+        (Some(Agents), "conversation.rename usage.", "an agent's name, and what its account has left"),
+        (Some(Files), "dock.", "a project's files, and what is made from them"),
+        (Some(Library), "plugin. ledger. proposal.", "what is installed, what was changed in it, and what agents want to change"),
+        (None, "help request. confirm. ask. ask_user panel. action_item.", "what somebody sent themselves, and the answers"),
+        (None, "policy. standing_approval. grant. token. update. holder. web. machine. workspace. folder.", "§3.13, §3.7: only the user's"),
+    ]
+};
+fn area_of(command: CommandName) -> Option<Capability> {
+    let fits = |(area, names, _): &'static (Option<Capability>, &str, &str)| names.split(' ').filter(move |it| command.as_str().starts_with(it)).map(move |it| (it.len(), *area));
+    AREAS.iter().flat_map(fits).max_by_key(|(long, _)| *long).unwrap_or_else(|| panic!("which area is {command} in? Say it in `AREAS`")).1
+}
 
 // ---- what the user chose, and what is asked for
 /// Who asks. (The user's own places, and plugins, have no settings: `since_v1` has all there is of them.)
@@ -108,6 +141,10 @@ impl Case {
     fn row(&self) -> Row {
         row(self.command)
     }
+    /// For an agent, if it asks about something other than itself.
+    fn its_area(&self) -> Option<Capability> {
+        matches!(self.row().agents, Agents::May { .. }).then(|| area_of(self.command)).flatten()
+    }
     fn is_script(&self) -> bool {
         self.of.sender == Sender::Script
     }
@@ -168,17 +205,16 @@ impl Case {
     }
     /// "Control: what it may handle there: its own work, the whole workspace, or Deckhand itself."
     fn takes(&self) -> Control {
-        let Agents::May { capability, control, started } = self.row().agents else { return Control::OwnWork };
+        let Agents::May { control, started, .. } = self.row().agents else { return Control::OwnWork };
         let least = if self.started() { started } else { control };
-        let of_the_place = match (self.row().about, capability) {
+        let of_the_place = match (self.row().about, self.its_area()) {
             // What isn't in its own session is the user's.
             (About::Thing | About::App, _) if self.at > Reach::OwnSession => Control::Workspace,
-            // §3.16 C: an agent sees the notes and chats of its own project and of linked ones, Atlas everything. It changes
-            // those of its own project, and Atlas any.
-            (About::Shared, Capability::Memory) if self.row().act.is_none() && self.at > Reach::LinkedProjects => Control::Deckhand,
-            (About::Shared, Capability::Memory) if self.row().act.is_some() && self.at > Reach::SameProject => Control::Deckhand,
+            // (that Atlas alone gets there is W3-D's to say: §3.16 C goes by role)
+            (About::Shared, Some(Capability::Memory)) if self.row().act.is_none() && self.at > Reach::LinkedProjects => Control::Deckhand,
+            (About::Shared, Some(Capability::Memory)) if self.row().act.is_some() && self.at > Reach::SameProject => Control::Deckhand,
             // What else projects share is the user's outside its own.
-            (About::Shared, Capability::Git | Capability::Library) if self.at > Reach::SameProject => Control::Workspace,
+            (About::Shared, Some(Capability::Git | Capability::Library)) if self.at > Reach::SameProject => Control::Workspace,
             _ => Control::OwnWork,
         };
         least.max(of_the_place)
@@ -249,7 +285,7 @@ const NEVER: &[Rule] = &[
     (UserOnly, "(v1: `script` in its table) a script has the commands for scripts", |it| it.is_script() && !it.row().scripts),
     (UserOnly, "a script belongs to this machine", |it| it.is_script() && it.is_far()),
     (UserOnly, "§3.14 A: an agent reports to its own machine", |it| it.row().agents == Agents::Itself && it.is_far()),
-    (UserOnly, "§3.11: another machine's services are the user's", |it| it.is_far() && it.row().capability() == Some(Capability::Services)),
+    (UserOnly, "§3.11: another machine's services are the user's", |it| it.is_far() && it.its_area() == Some(Capability::Services)),
     (UserOnly, "§3.16 C, §3.14: what is remembered, and what every agent is told, is changed by this machine's own agents", |it| {
         it.is_far() && matches!(it.row().act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
     }),
@@ -409,12 +445,12 @@ fn facts(about: About) -> Vec<(usize, Is)> {
         About::Extent => bits(1, |[wide, ..]| Is::Extent { wide }),
     }
 }
-/// One command for each way a row can be, but for what it says of users and plugins.
+/// One command for each way a row can be in each area, but for what it says of users and plugins.
 fn kinds() -> Vec<CommandName> {
     let mut seen = BTreeSet::new();
     let users = row(CommandName::StateGet).users;
     let of_others = |row: Row| Row { users, plugins: Plugins::Never, ..row };
-    CommandName::ALL.iter().copied().filter(|command| seen.insert(format!("{:?}", of_others(row(*command))))).collect()
+    CommandName::ALL.iter().copied().filter(|command| seen.insert((area_of(*command), format!("{:?}", of_others(row(*command)))))).collect()
 }
 
 /// `with_lifts`: the user does what each refusal says, and it isn't refused any more.
@@ -423,10 +459,10 @@ fn each(what: &str, cases: impl Iterator<Item = Case>, with_lifts: bool) -> Coun
     let mut counts = Counts::default();
     let mut rooms = BTreeMap::<_, Vec<Case>>::new();
     for case in cases {
+        assert_eq!(case.of, case.of.plain(), "something of this makes no difference");
         let row = case.row();
-        let case = Case { of: case.of.plain(), ..case };
         // (which area and which kind only matters if there is one, and something is said of it)
-        let area = row.capability().filter(|_| case.of.area != Chosen::Allowed || matches!(case.of.from, From::LessArea | From::AskingArea));
+        let area = case.its_area().filter(|_| case.of.area != Chosen::Allowed || matches!(case.of.from, From::LessArea | From::AskingArea));
         let act = row.act.filter(|_| case.of.act != Chosen::Allowed || case.of.from == From::LessAct);
         rooms.entry((case.of, area, act)).or_default().push(case);
     }
@@ -454,7 +490,7 @@ fn each(what: &str, cases: impl Iterator<Item = Case>, with_lifts: bool) -> Coun
             assert!(is, "{case:#?} ends with {end:?}, and right is {right:?}");
             match end {
                 End::Done => {}
-                End::Asked => room.is_answered(sender, command, &[WINDOW]),
+                End::Asked => room.is_answered(command, &[WINDOW]),
                 End::Refused(refusal) => {
                     // (the same refusal is lifted the same way, whatever it was about)
                     let Some(lift) = refusal.lift().filter(|lift| with_lifts && lifts.insert(format!("{of:?} {lift:?}"))) else { continue };
@@ -494,18 +530,17 @@ const AXES: usize = 15;
 type At = [usize; AXES];
 struct Axes {
     what: Vec<(CommandName, Is)>,
-    senders: Vec<Sender>,
 }
 impl Axes {
     /// `facts`: how many can be true at once.
     fn new(facts_at_once: usize) -> Self {
         let of = |command: CommandName| facts(row(command).about).into_iter().filter(|(true_, _)| *true_ <= facts_at_once).map(move |(_, is)| (command, is));
-        Self { what: kinds().into_iter().flat_map(of).collect(), senders: AgentRole::ALL.iter().map(|role| Sender::Agent(*role)).chain([Sender::Script]).collect() }
+        Self { what: kinds().into_iter().flat_map(of).collect() }
     }
     /// On each the first place is the one that lets most through.
     fn sizes(&self) -> At {
         let [levels, controls, reaches] = [Level::ALL.len(), Control::ALL.len(), Reach::ALL.len()];
-        [self.what.len(), self.senders.len(), levels, CHOSEN.len(), CHOSEN.len(), controls, reaches, CHOSE.len(), Confinement::ALL.len(), 2, FROM.len(), reaches, 2, 2, 2]
+        [self.what.len(), SENDERS.len(), levels, CHOSEN.len(), CHOSEN.len(), controls, reaches, CHOSE.len(), Confinement::ALL.len(), 2, FROM.len(), reaches, 2, 2, 2]
     }
     fn case(&self, at: At) -> Case {
         fn last<T: Copy>(all: &[T], n: usize) -> T {
@@ -514,7 +549,7 @@ impl Axes {
         let [what, sender, level, area, act, control, reach, chose, confinement, shell, from, far, harmless, off, lost] = at;
         let (command, is) = self.what[what];
         let of = Settings {
-            sender: self.senders[sender],
+            sender: SENDERS[sender],
             level: last(Level::ALL, level),
             area: CHOSEN[area],
             act: CHOSEN[act],
@@ -528,32 +563,30 @@ impl Axes {
         Case { of, command, is, at: Reach::ALL[far], harmless: harmless == 1, off: off == 1, lost: lost == 1 }
     }
     /// Any two things on two axes, where all the rest lets through as much as it can. So what is in the way of a case are those two,
-    /// and nothing hides them. `by_everybody`: what is asked comes with each thing from every sender, not only from one of them.
+    /// and nothing hides them. `by_everybody`: each comes from every sender, not only from one of them. It always is one for whom
+    /// both make a difference.
     fn pairs(&self, by_everybody: bool) -> Vec<Case> {
         let (sizes, mut all) = (self.sizes(), vec![]);
+        let mut add = |things: [(usize, usize); 3], from: usize, senders: usize| {
+            let from_each = (0..sizes[1]).map(|sender| {
+                let mut at = [0; AXES];
+                things.iter().for_each(|(axis, n)| at[*axis] = *n);
+                at[1] = (from + sender) % sizes[1];
+                self.case(at)
+            });
+            all.extend(from_each.filter(|case| case.of == case.of.plain()).take(senders));
+        };
+        let senders = if by_everybody { sizes[1] } else { 1 };
         for what in 0..sizes[0] {
-            for (axis, n) in (1..AXES).flat_map(|axis| (0..sizes[axis]).map(move |n| (axis, n))).filter(|(axis, n)| *axis == 1 || *n > 0) {
-                let senders = if by_everybody || axis == 1 { 0..sizes[1] } else { 0..1 };
-                for sender in senders {
-                    let mut at = [0; AXES];
-                    (at[0], at[1]) = (what, (what + axis + n + sender) % sizes[1]);
-                    at[axis] = n;
-                    all.push(self.case(at));
-                }
+            add([(0, what); 3], 0, sizes[1]);
+            for (axis, n) in (2..AXES).flat_map(|axis| (1..sizes[axis]).map(move |n| (axis, n))) {
+                add([(0, what), (axis, n), (axis, n)], what + axis + n, senders);
             }
         }
-        for (a, b) in (2..AXES).flat_map(|a| (a + 1..AXES).map(move |b| (a, b))) {
-            for (x, y) in (1..sizes[a]).flat_map(|x| (1..sizes[b]).map(move |y| (x, y))) {
-                // (each time about something else, and from somebody for whom both make a difference)
-                let made = |sender| {
-                    let mut at = [0; AXES];
-                    (at[0], at[1], at[a], at[b]) = (all.len() * 7 % sizes[0], sender, x, y);
-                    self.case(at)
-                };
-                let senders = (0..sizes[1]).map(|n| made((all.len() + n) % sizes[1])).filter(|case| case.of == case.of.plain());
-                let some: Vec<_> = senders.take(if by_everybody { sizes[1] } else { 1 }).collect();
-                all.extend(some);
-            }
+        // (each time about something else)
+        let two = (2..AXES).flat_map(|a| (a + 1..AXES).map(move |b| (a, b)));
+        for (nth, (one, other)) in two.flat_map(|(a, b)| (1..sizes[a]).flat_map(move |x| (1..sizes[b]).map(move |y| ((a, x), (b, y))))).enumerate() {
+            add([(0, nth * 7 % sizes[0]), one, other], nth, senders);
         }
         all
     }
@@ -565,28 +598,25 @@ fn every_pair_from(sender: Sender, ends: &str) {
     let counts = each("the plan, every pair", cases, true);
     assert_eq!(counts.of(&sender).keys().copied().collect::<Vec<_>>().join(" "), ends);
 }
-#[test]
-fn what_the_plan_says_happens_to_atlas() {
-    every_pair_from(Sender::Agent(AgentRole::Atlas), "asked done muted not_found not_permitted out_of_reach switched_off taken_over user_only");
+macro_rules! senders {
+    ($($name:ident $sender:expr, $ends:literal;)*) => {
+        const SENDERS: &[Sender] = &[$($sender),*];
+        $( #[test] fn $name() { every_pair_from($sender, $ends); } )*
+    };
 }
-#[test]
-fn what_the_plan_says_happens_to_the_agent_of_a_tab() {
-    every_pair_from(Sender::Agent(AgentRole::TabAgent), "asked done given_less muted not_found not_permitted out_of_reach switched_off taken_over user_only");
-}
-#[test]
-fn what_the_plan_says_happens_to_the_agent_of_a_job() {
-    every_pair_from(Sender::Agent(AgentRole::Job), "done given_less muted not_found not_permitted out_of_reach switched_off taken_over unattended user_only");
-}
-#[test]
-fn what_the_plan_says_happens_to_a_script() {
-    every_pair_from(Sender::Script, "asked done muted not_found not_permitted switched_off taken_over user_only");
+senders! {
+    what_the_plan_says_happens_to_atlas Sender::Agent(AgentRole::Atlas), "asked done muted not_found not_permitted out_of_reach switched_off taken_over user_only";
+    what_the_plan_says_happens_to_the_agent_of_a_tab Sender::Agent(AgentRole::TabAgent), "asked done given_less muted not_found not_permitted out_of_reach switched_off taken_over user_only";
+    what_the_plan_says_happens_to_the_agent_of_a_job Sender::Agent(AgentRole::Job), "done given_less muted not_found not_permitted out_of_reach switched_off taken_over unattended user_only";
+    what_the_plan_says_happens_to_a_script Sender::Script, "asked done muted not_found not_permitted switched_off taken_over user_only";
 }
 
 /// Each sentence decides something by itself in the cases of an ordinary run, and there is no kind of anything that none of them
 /// is about. So whoever adds an area, a kind of change, a role or a distance hears of it here.
 #[test]
 fn each_sentence_of_the_plan_decides_something() {
-    let cases = Axes::new(1).pairs(false);
+    let axes = Axes::new(1);
+    let cases = axes.pairs(false);
     let mut decides = BTreeSet::new();
     for case in &cases {
         let so = |rules: &[Rule]| rules.iter().filter(|(.., is_so)| is_so(case)).map(|(_, said, _)| *said).collect::<Vec<_>>();
@@ -603,12 +633,32 @@ fn each_sentence_of_the_plan_decides_something() {
         let there: BTreeSet<T> = there.collect();
         assert_eq!(all.iter().filter(|it| !there.contains(it)).collect::<Vec<_>>(), Vec::<&T>::new(), "no case is about these");
     }
-    come_up(Capability::ALL, cases.iter().filter_map(|case| case.row().capability()));
+    come_up(Capability::ALL, cases.iter().filter_map(Case::its_area));
     come_up(Act::ALL, cases.iter().filter_map(Case::act));
     come_up(About::ALL, cases.iter().map(|case| case.row().about));
-    come_up(AgentRole::ALL, cases.iter().filter_map(|case| if let Sender::Agent(role) = case.of.sender { Some(role) } else { None }));
+    assert_eq!(AgentRole::ALL.iter().map(|role| Sender::Agent(*role)).chain([Sender::Script]).collect::<Vec<_>>(), SENDERS, "each has a test of its own");
     come_up(Reach::ALL, cases.iter().map(|case| case.at));
     come_up(Confinement::ALL, cases.iter().map(|case| case.of.confinement));
+    // And each thing on each axis is sent with all that a command can be about, where nothing else is in the way.
+    let (sizes, sent) = (axes.sizes(), cases.iter().map(|case| format!("{case:?}")).collect::<BTreeSet<_>>());
+    for (what, axis, n) in (0..sizes[0]).flat_map(|what| (2..AXES).flat_map(move |axis| (0..sizes[axis]).map(move |n| (what, axis, n)))) {
+        let from = |sender| {
+            let mut at = [0; AXES];
+            (at[0], at[1], at[axis]) = (what, sender, n);
+            axes.case(at)
+        };
+        assert!((0..sizes[1]).any(|sender| sent.contains(&format!("{:?}", from(sender)))), "nobody sends {:?}", from(1));
+    }
+}
+/// Every command is in one area, by the table as by the list, and nothing in the list is about none.
+#[test]
+fn each_command_is_in_the_area_that_the_plan_has_it_in() {
+    let words: Vec<_> = AREAS.iter().flat_map(|(_, names, _)| names.split(' ')).collect();
+    assert_eq!(words.iter().collect::<BTreeSet<_>>().len(), words.len(), "one is there twice");
+    let used: BTreeSet<_> = CommandName::ALL.iter().filter_map(|command| words.iter().filter(|it| command.as_str().starts_with(**it)).max_by_key(|it| it.len())).collect();
+    assert_eq!(words.iter().filter(|it| !used.contains(it)).collect::<Vec<_>>(), [&""; 0], "no command begins with these");
+    let wrong = CommandName::ALL.iter().filter(|command| row(**command).capability().is_some_and(|it| Some(it) != area_of(**command)));
+    assert_eq!(wrong.collect::<Vec<_>>(), [&CommandName::Help; 0], "the table has these in another area");
 }
 
 #[test]
@@ -621,7 +671,9 @@ fn what_the_plan_says_whatever_is_true() {
 #[ignore = "half a minute"]
 fn what_the_plan_says_with_much_in_the_way_at_once() {
     let axes = Axes::new(usize::MAX);
-    each("the plan, much at once", every_pair(axes.sizes()).into_iter().map(|at| axes.case(at)), true);
+    let mut seen = BTreeSet::new();
+    let cases = every_pair(axes.sizes()).into_iter().map(|at| axes.case(at)).map(|case| Case { of: case.of.plain(), ..case });
+    each("the plan, much at once", cases.filter(|case| seen.insert(format!("{case:?}"))), true);
 }
 /// Every role with every preset, area, kind of change, reach and control, for each kind of command and every distance.
 fn the_whole(part: usize) {
@@ -640,7 +692,7 @@ fn the_whole(part: usize) {
     // (without what makes no difference: a script has only one reach, and not every command is in an area or a kind of change)
     let differs = |case: &Case| {
         let row = case.row();
-        case.of == case.of.plain() && (row.act.is_some() || case.of.act == CHOSEN[0]) && (row.capability().is_some() || case.of.area == CHOSEN[0])
+        case.of == case.of.plain() && (row.act.is_some() || case.of.act == CHOSEN[0]) && (case.its_area().is_some() || case.of.area == CHOSEN[0])
     };
     each("the plan, the whole", cases.filter(differs), false);
 }

@@ -8,11 +8,10 @@ use deckhand_protocol::{
         v1::{Class, Mode, Settings, Who as Asks},
     },
     error::ErrorCode,
-    id::{MachineId, machine_of},
+    id::{HasIds as _, MachineId},
     policy::{Capability, Decision, Level, PolicyCapability, PolicyChange, Reach},
     which::{Place, Yes},
 };
-use serde_json::Value;
 
 use super::{
     since_v1::{Case, ENDS, Right, everybody, presets},
@@ -20,33 +19,23 @@ use super::{
     *,
 };
 
-/// The same about things of another machine, if it names any.
-fn far(command: &Command) -> Option<Command> {
-    fn moved(value: &mut Value) {
-        match value {
-            Value::String(it) => {
-                if it.rsplit_once('_').is_some_and(|(kind, n)| n == "1" && kind.len() < 9) {
-                    it.push_str("@0707070707070707");
-                }
-            }
-            Value::Array(all) => all.iter_mut().for_each(moved),
-            Value::Object(all) => all.values_mut().for_each(moved),
-            _ => {}
-        }
-    }
-    let mut value = serde_json::to_value(command).unwrap();
-    moved(&mut value);
-    let far = serde_json::from_value::<Command>(value).ok()?;
-    (machine_of(&mut far.clone()) == Ok(Some(MachineId([7; 8])))).then_some(far)
-}
-
 /// Whoever has something passed on could have had it done there in v1, too, and the user says yes to it here. What this machine
 /// doesn't know of it, it takes for what takes the most.
 #[test]
 fn what_is_passed_on_passes_this_sides_rules_first() {
     let v1 = v1();
     // (some are about what is shown here, and done here)
-    let far: Vec<_> = commands::one_of_each().values().filter(|command| !tables::stays_here(command.name())).filter_map(far).collect();
+    let (far, nothing) = commands::elsewhere();
+    let (here, far): (Vec<_>, Vec<_>) = far.into_values().partition(|command| tables::stays_here(command.name()));
+    println!("done here: {:?}\nname nothing of another machine: {nothing:?}", here.iter().map(Command::name).collect::<Vec<_>>());
+    let machines = |command: &Command| {
+        let mut all = vec![];
+        command.clone().each_id(&mut |machine| all.push(*machine));
+        all
+    };
+    let wrong = far.iter().filter(|command| machines(command).iter().any(|it| *it != Some(MachineId([7; 8]))));
+    let silent = commands::one_of_each().into_values().filter(|command| nothing.contains(&command.name()) && !machines(command).is_empty());
+    assert_eq!(wrong.cloned().chain(silent).collect::<Vec<_>>(), [], "these name something, and not of that machine");
     let mut counts = Counts::default();
     for settings in &presets() {
         let (mut room, senders) = everybody(settings);
@@ -57,8 +46,7 @@ fn what_is_passed_on_passes_this_sides_rules_first() {
                 let each = all_facts(name).into_iter().map(|is| if let Right::Just(it) = of(is) { it } else { panic!("a preset") });
                 each.min().expect("it is about something")
             };
-            room.desk.asks(&mut room.all[sender], command.clone());
-            let end = match &room.desk.hears(&mut room.all[sender])[..] {
+            let end = match &room.asks(sender, command)[..] {
                 [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(it) }), .. })] => passed_on(&it.refusal),
                 [CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(_), .. })] => End::Asked,
                 other => panic!("{name}: {other:?}"),
@@ -74,7 +62,7 @@ fn what_is_passed_on_passes_this_sides_rules_first() {
                 let (ask, tokens) = room.question();
                 let by: Vec<_> = USERS.into_iter().filter(|user| right(ENDS[*user].0) == Decision::Allow).collect();
                 assert_eq!(tokens.keys().copied().collect::<Vec<_>>(), by, "{name}: who can say yes");
-                let heard = room.says_yes(by[0], ask, tokens[&by[0]].clone(), sender);
+                let heard = room.says_yes(by[0], ask, tokens[&by[0]].clone());
                 assert!(matches!(&heard, Some(End::Refused(it)) if passed_on(it) == End::Done), "{name}, after a yes: {heard:?}");
             }
         }
@@ -110,7 +98,7 @@ fn a_template_that_is_saved_and_written_out_takes_both_permissions() {
                 match end {
                     End::Asked => {
                         asked += 1;
-                        room.is_answered(atlas, command, &[WINDOW]);
+                        room.is_answered(command, &[WINDOW]);
                     }
                     End::Done => {}
                     End::Refused(it) => panic!("{it:?}"),
@@ -125,7 +113,7 @@ fn a_template_that_is_saved_and_written_out_takes_both_permissions() {
 }
 
 /// The plan of a workflow is no command: whoever carries it out starts its agents one by one. So each start is asked about by
-/// itself, and a yes is for that one.
+/// itself, and a yes is for that one: it is what is done, and its own request is what ends.
 #[test]
 fn each_start_of_a_workflow_is_asked_about_by_itself() {
     let mut room = Room::new(&[]);
@@ -133,30 +121,39 @@ fn each_start_of_a_workflow_is_asked_about_by_itself() {
     let sender = room.agent(1, AgentRole::TabAgent);
     let asks = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Agents, decision: Decision::Ask });
     room.sets(PolicySet { change: asks, place: Place::Default(Yes) });
-    let start = commands::one_of_each().remove(&CommandName::AgentStart).unwrap();
-    let steps: Vec<Command> = ["look", "build", "check"]
-        .map(|step| {
-            let mut it = serde_json::to_value(&start).unwrap();
-            it["prompt"] = step.into();
-            serde_json::from_value(it).unwrap()
-        })
-        .into();
-    let about = Target::new(Reach::OwnSession, Is::NewAgent { beside: false, started: false, other_account: false });
-    PLAYS.set([(CommandName::AgentStart, about.into())].into());
-    for step in &steps {
-        room.desk.asks(&mut room.all[sender], step.clone());
+    let any = &commands::one_of_each()[&CommandName::AgentStart];
+    PLAYS.set([(any.name(), Target::new(Reach::OwnSession, Is::NewAgent { beside: false, started: false, other_account: false }).into())].into());
+    let mut waits = vec![];
+    for prompt in ["look", "build", "check"] {
+        let mut start = serde_json::json!(any);
+        start["prompt"] = prompt.into();
+        let start = serde_json::from_value::<Command>(start).unwrap();
+        let [CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(it), .. })] = &room.asks(sender, &start)[..] else { panic!("{prompt}") };
+        waits.push((start, room.asked, it.ask));
     }
-    let waits = |room: &mut Room| {
-        drop(room.desk.hears(&mut room.all[WINDOW]));
-        let views = room.all[WINDOW].views.views();
-        let rows = views.confirmations.as_ref().into_iter().flat_map(|all| &all.0);
-        rows.map(|(ask, row)| if let Asked::Confirm(it) = &row.asked { (*ask, it.token.clone().unwrap()) } else { panic!("{row:?}") }).collect::<Vec<_>>()
-    };
-    for left in (0..steps.len()).rev() {
-        let all = waits(&mut room);
-        assert_eq!((all.len(), room.ran(&start)), (left + 1, steps.len() - left - 1));
-        let (ask, token) = all[left / 2].clone();
-        room.desk.asks(&mut room.all[WINDOW], ConfirmAccept { ask, token });
+    for at in [1, 1, 0] {
+        let (start, asked, ask) = waits.remove(at);
+        assert_eq!(room.desk.hears(&mut room.all[WINDOW]), []);
+        let rows = &room.all[WINDOW].views.views().confirmations.as_ref().unwrap().0;
+        let Asked::Confirm(question) = &rows[&ask].asked else { panic!("{start:?}") };
+        assert_eq!(rows.len(), waits.len() + 1);
+        let token = question.token.clone().unwrap();
+        room.asked = asked;
+        play(&start, |it| it.ran.clear());
+        assert_eq!(room.says_yes(WINDOW, ask, token), Some(End::Done));
+        room.has_run(&start, &End::Done);
     }
-    assert_eq!((waits(&mut room).len(), room.ran(&start)), (0, steps.len()));
+}
+
+/// The user agrees to what somebody proposed, and by then something would be lost with it. That is another question.
+#[test]
+fn approving_a_proposal_does_not_approve_a_new_loss() {
+    let mut room = Room::with_users(&[]);
+    let commands = commands::one_of_each();
+    let save = &commands[&CommandName::LibraryTemplateSave];
+    let whole = &commands[&CommandName::ProposalApprove];
+    let about = Target::new(Reach::OwnSession, Is::LibraryItem { granted: false });
+    let part = Play { lost: Some("The template has unsaved changes."), ..about.into() };
+    assert_eq!(room.sends_as(How::AsAPart, WINDOW, whole, save, part), End::Asked);
+    room.is_answered(save, &[WINDOW]);
 }

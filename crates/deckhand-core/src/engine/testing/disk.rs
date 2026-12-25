@@ -44,10 +44,12 @@ pub struct Disk {
     tree: Rc<RefCell<Tree>>,
     steps: Steps,
     breaks: Rc<RefCell<Breaks>>,
+    /// Where the sign-ins are, and after how many changes that was looked up.
+    sign_ins: Rc<RefCell<(u64, Rc<Credentials>)>>,
 }
 impl Default for Disk {
     fn default() -> Self {
-        let disk = Self { tree: Rc::new(RefCell::new(Tree::new())), steps: Steps::default(), breaks: Rc::default() };
+        let disk = Self { tree: Rc::new(RefCell::new(Tree::new())), steps: Steps::default(), breaks: Rc::default(), sign_ins: Rc::default() };
         disk.folder(HOME);
         disk.folder("/w");
         disk
@@ -143,6 +145,7 @@ impl Disk {
     pub fn ignores_case(&self, respells: bool) {
         let tree = &mut *self.tree.borrow_mut();
         (tree.ignores_case, tree.respells) = (true, respells);
+        tree.changed += 1;
     }
     /// What it does with a folder that its owner can't write to. By itself nothing, so that no act counts on it.
     pub fn locked(&self, does: Locked) {
@@ -226,10 +229,14 @@ impl Disk {
         self.steps.is_cancelled(is_cancelled);
         self.tree.borrow_mut().is_full = is_full;
     }
-    /// Where the sign-ins are is looked up once for each job. What the one before knew.
-    fn job_begins(&self) -> Credentials {
-        let credentials = Credentials::on(&*self.tree.borrow(), &places_of(HOME.as_ref()));
-        std::mem::replace(&mut self.tree.borrow_mut().credentials, credentials)
+    /// Where the sign-ins are is looked up once for each job (here only if anything was changed: it takes long). What the one before
+    /// knew.
+    fn job_begins(&self) -> Rc<Credentials> {
+        let (tree, known) = (&mut *self.tree.borrow_mut(), &mut *self.sign_ins.borrow_mut());
+        if known.0 != tree.changed {
+            *known = (tree.changed, Rc::new(Credentials::on(tree, &places_of(HOME.as_ref()))));
+        }
+        std::mem::replace(&mut tree.credentials, known.1.clone())
     }
     /// What a worker has of it, for one job.
     pub fn files(&self) -> impl Files + use<> {

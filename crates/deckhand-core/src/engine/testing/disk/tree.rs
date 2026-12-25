@@ -6,6 +6,7 @@ use std::{
     io,
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
+    rc::Rc,
 };
 
 use deckhand_files::{
@@ -40,7 +41,9 @@ pub(super) struct Tree {
     /// Goes on with each change.
     now: i64,
     /// As it was when the job began.
-    pub credentials: Credentials,
+    pub credentials: Rc<Credentials>,
+    /// So often anything on it may have been changed.
+    pub changed: u64,
 }
 pub(super) struct Node {
     pub about: Thing,
@@ -94,10 +97,13 @@ impl Tree {
             unsynced: BTreeSet::new(),
             syncs: vec![],
             now: 0,
-            credentials: Credentials::default(),
+            credentials: Rc::default(),
+            changed: 0,
         }
     }
+    /// To change it.
     pub fn node(&mut self, node: u64) -> &mut Node {
+        self.changed += 1;
         self.nodes.get_mut(&node).expect("nothing is forgotten")
     }
     pub fn names_of(&mut self, folder: u64) -> &mut BTreeMap<OsString, u64> {

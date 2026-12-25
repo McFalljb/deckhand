@@ -1175,7 +1175,7 @@ impl Watcher {
     fn new() -> Self {
         let mut desk = Desk::new();
         // (a core that finds no store counts its runs by the time that it is)
-        desk.there.0.borrow_mut().ahead = 1 << 40;
+        desk.there.0.borrow_mut().wall = 1 << 40;
         desk.restart(Ends::Killed);
         let client = desk.browser();
         let saved = desk.there.0.borrow().store.clone();
@@ -1252,7 +1252,7 @@ impl Watcher {
             }
             Moves::Saves => self.saved = self.desk.there.0.borrow().store.clone(),
             Moves::ClockGoesBack => {
-                self.desk.there.0.borrow_mut().ahead -= 1 << 34;
+                self.desk.there.0.borrow_mut().wall -= 1 << 34;
                 self.was_set_back = true;
             }
             Moves::Restarts(finds) => {

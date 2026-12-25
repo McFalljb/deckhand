@@ -15,7 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustix::fs::{CWD, Mode, OFlags};
+use rustix::{
+    fs::{CWD, Mode, OFlags},
+    io::Errno,
+};
 
 use crate::credentials::Credentials;
 
@@ -93,16 +96,16 @@ impl std::error::Error for ReadError {}
 
 impl From<io::Error> for ReadError {
     fn from(error: io::Error) -> Self {
-        match error.raw_os_error().map(rustix::io::Errno::from_raw_os_error) {
-            Some(rustix::io::Errno::NOENT) => Self::Missing,
-            Some(rustix::io::Errno::LOOP) => Self::Link,
+        match error.raw_os_error().map(Errno::from_raw_os_error) {
+            Some(Errno::NOENT) => Self::Missing,
+            Some(Errno::LOOP) => Self::Link,
             _ => Self::Io(error),
         }
     }
 }
 
-impl From<rustix::io::Errno> for ReadError {
-    fn from(error: rustix::io::Errno) -> Self {
+impl From<Errno> for ReadError {
+    fn from(error: Errno) -> Self {
         io::Error::from(error).into()
     }
 }
@@ -170,7 +173,11 @@ fn open_at(dir: BorrowedFd, path: &OsStr, links: Links, of: Of) -> Result<Opened
     if links == Links::Refuse {
         flags |= OFlags::NOFOLLOW;
     }
-    let file = File::from(rustix::fs::openat(dir, path, flags, Mode::empty())?);
+    let file = File::from(rustix::fs::openat(dir, path, flags, Mode::empty()).map_err(|why| match why {
+        // (nobody opens a socket like that: Linux says the one, a Mac the other)
+        Errno::NXIO | Errno::OPNOTSUPP => ReadError::NotAFile,
+        why => why.into(),
+    })?);
     let about = file.metadata()?;
     if !about.is_file() {
         return Err(ReadError::NotAFile);
@@ -178,7 +185,7 @@ fn open_at(dir: BorrowedFd, path: &OsStr, links: Links, of: Of) -> Result<Opened
     match of {
         Of::Deckhand | Of::Copy if about.uid() != rustix::process::geteuid().as_raw() => return Err(ReadError::NotOurs),
         Of::Copy if about.nlink() > 1 => return Err(ReadError::HardLinked),
-        Of::Anyone(credentials) | Of::Chat { credentials, .. } if credentials.is_sign_in(about.dev(), about.ino()) => return Err(ReadError::Credential),
+        Of::Anyone(credentials) | Of::Chat { credentials, .. } if credentials.is_sign_in((&about).into()) => return Err(ReadError::Credential),
         _ => {}
     }
     // (where the open file is can't be told once it is deleted: then there is no such file)
@@ -205,6 +212,10 @@ impl Opened {
     /// The user whom it belongs to.
     pub(crate) fn owner(&self) -> u32 {
         self.owner
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.file
     }
 
     /// The file itself, to read it in pieces.

@@ -190,7 +190,7 @@ fn a_file_is_saved_between_two_commits() {
     desk.runs(&mut window, "set a 3; save /w/b.md more; refuse no");
     desk.works("Save");
     assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::NotNow))], Some("3")));
-    assert_eq!(desk.there.0.borrow().files["/w/b.md"], b"more");
+    assert_eq!(desk.there.0.borrow().files.get("/w/b.md").as_deref(), Some(&b"more"[..]));
 }
 
 /// On a network folder that doesn't answer, for example. It costs that request, and nobody can say what became of the file.

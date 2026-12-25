@@ -31,7 +31,7 @@ use deckhand_release::Target;
 
 use crate::{
     holder::{self, First},
-    io::{World, logs, logs::Logs, store::Store, workers::Workers},
+    io::{World, files::users_trash, logs, logs::Logs, store::Store, workers::Workers},
     launch::{
         system::{Manager, System},
         systemd::{self, Linger},
@@ -73,7 +73,8 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
         };
         let home = system.account.as_ref().map(|account| account.home.clone());
         // (where else a harness keeps its sign-in, only the user's shell knows, which nobody has asked yet)
-        let workers = Workers::new(Places { home, data: data.into(), ..Places::default() }, links.waker());
+        let trash = users_trash(home.as_deref());
+        let workers = Workers::new(Places { home, data: data.into(), ..Places::default() }, trash, links.waker());
         let found = Some(Found { marked, ..found });
         let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), bus: links.clone(), holder: holder.clone() };
         let ends = workers.clone();

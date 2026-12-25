@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -204,7 +205,11 @@ pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
 }
 /// The same for a new file.
 pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
-    cx.begin(on::work(a_new_file(to, text)), Rest::<deckhand_files::save::Saved>(String::new(), PhantomData))
+    cx.begin(on::work(a_new_file(to, text)), Rest::<Saved>(String::new(), PhantomData))
+}
+/// The same for a page that the window opens outside.
+pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refusal> {
+    cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(url).unwrap() })), Rest(then.into(), PhantomData))
 }
 fn a_new_file(to: &str, text: &str) -> Save {
     Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
@@ -260,7 +265,7 @@ impl AnyCommand for Script {
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         // `lost` is what would be lost, and `title` what it is called just now
         let lost = found(cx, "lost")?;
-        Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or("It"))))
+        Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or(lost))))
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         "Do it?".into()
@@ -309,12 +314,26 @@ impl<C: Debug + 'static> Step for Rest<C> {
     type Came = C;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<C, Refusal>) -> Outcome<Done> {
-        // `or`: it goes on with this if it didn't come
+        // `or`: it goes on with this if it didn't come, where `WHY` is with which code
         match (came, self.0.split_once(" or ")) {
             (Ok(_), Some((rest, _))) => run(cx, rest),
             (Ok(_), None) => run(cx, &self.0),
-            (Err(_), Some((_, rest))) => run(cx, rest),
+            (Err(why), Some((_, rest))) => run(cx, &rest.replace("WHY", why.code().as_str())),
             (Err(refusal), None) => Err(refusal),
+        }
+    }
+}
+
+/// The rest of a script, if the file was written. Else it is refused, as whoever saves a text says it.
+#[derive(Debug, Clone, PartialEq)]
+struct Saves(String);
+impl Step for Saves {
+    type Came = Saved;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
+        match came? {
+            Saved::Saved(_) | Saved::NotKept(..) => run(cx, &self.0),
+            Saved::Untouched(_) | Saved::KeptBeside(..) => Err(Refusal::new(ErrorCode::NoAccess, "The file wasn't saved.")),
         }
     }
 }
@@ -370,7 +389,10 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),
             "begin" => begin(cx, with, "")?,
             "start" => {
-                let child = launch(cx, with, plan(Speaker::Agent(AgentId::here(AGENT))))?;
+                // (whose it is stands in its arguments, for whoever looks at what the holder is told)
+                let mut plan = plan(Speaker::Agent(AgentId::here(AGENT)));
+                plan.spec.args.push(with.into());
+                let child = launch(cx, with, plan)?;
                 return cx.wait(on::word(launch::WAIT), Started(child));
             }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
@@ -385,7 +407,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),
             // (a new file)
-            "save" => return go_on(cx, on::work(a_new_file(two().0, two().1)), rest),
+            "save" => return cx.wait(on::work(a_new_file(two().0, two().1)), Saves(rest.into())),
             other => panic!("a script can't {other}"),
         }
     }
@@ -402,8 +424,8 @@ impl Work for Looks {
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(20);
-    fn work(self, _: &mut dyn Outside) -> Result<String, Refusal> {
-        Ok(self.0)
+    fn work(self, outside: &mut dyn Outside) -> Result<String, Refusal> {
+        unless_stopped(outside, self.0)
     }
 }
 #[derive(Debug, PartialEq)]
@@ -414,6 +436,9 @@ impl Work for Acts {
     const EFFECT: Effect = Effect::Acts;
     const AT_MOST: Duration = Duration::from_secs(20);
     fn work(self, outside: &mut dyn Outside) -> Result<String, Refusal> {
-        if outside.cancelled() { Err(Refusal::new(ErrorCode::Interrupted, "It was stopped half way.")) } else { Ok(self.0) }
+        unless_stopped(outside, self.0)
     }
+}
+fn unless_stopped(outside: &dyn Outside, made: String) -> Result<String, Refusal> {
+    if outside.cancelled() { Err(Refusal::new(ErrorCode::Interrupted, "It was stopped half way.")) } else { Ok(made) }
 }

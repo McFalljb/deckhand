@@ -87,6 +87,9 @@ pub enum FromTest {
     /// engine makes (`welcome`, `result`, `finished`, `view.*`, `event`, `call`, `pong` …) are `wrong`. What it names comes with
     /// nothing: not the code of a plugin's panel, nor the bytes of a terminal.
     Send { link: u64, message: Value },
+    /// A domain says that this happened: a `Happened`, as in an `event`. Whoever listens for it hears it, by the engine's rules, and
+    /// a plugin hears what is its own. The event `command` is the engine's, and `wrong`.
+    Happens { what: Value },
     /// A domain ends the link, with `why` in its last message: web access was turned off, say, or this browser was unpaired.
     /// `why`: a `Refusal`.
     EndLink { link: u64, why: Value },

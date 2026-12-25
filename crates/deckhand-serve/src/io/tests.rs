@@ -6,7 +6,7 @@ use deckhand_core::{
     engine::{Core, Event, Setup},
     model::place::Place,
 };
-use deckhand_files::credentials::Places;
+use deckhand_files::{credentials::Places, system::Trash};
 use deckhand_os::{places, process, wake};
 use deckhand_protocol::{
     limits::FRAME_BYTES_MAX,
@@ -54,7 +54,7 @@ fn world(data: &std::path::Path, marks: &Told) -> World<Nobody, Told> {
     World {
         store: Store::of(data),
         found: None,
-        workers: Workers::new(Places { data: data.into(), ..Places::default() }, waker),
+        workers: Workers::new(Places { data: data.into(), ..Places::default() }, Trash::Folder(data.join("Trash")), waker),
         logs: Logs::new(data, &data.join("run")),
         bus: Nobody,
         holder: marks.clone(),

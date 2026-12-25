@@ -1,53 +1,36 @@
-//! The user's files, as a worker reads and saves them ([`Outside`](deckhand_core::engine::io::Outside)).
+//! The user's files and folders, as a worker has them ([`Files`](deckhand_core::engine::io::files::Files)), are the acts of
+//! `deckhand_files::acts` on this machine's disk, `deckhand_files::system`. This says only where the user's own Trash is.
 
-use std::io;
+use std::path::Path;
 
-use deckhand_core::{engine::io::Save, model::place::Place};
-use deckhand_files::{
-    credentials::Credentials,
-    read::{Links, Of, Over, ReadError, open},
-    save::{self, Saved, Why},
-};
-use deckhand_protocol::{
-    command::files::{DiskHas, DiskHasNothing, OnDisk},
-    error::{ErrorCode, Refusal},
-    limits::DOC_BYTES_MAX,
-    text::Sha256,
-};
+use deckhand_files::system::Trash;
 
-/// What a new file may be, before the user's own mask takes from it.
-const NEW: u32 = 0o666;
-
-/// All of a file, or why not. A link is followed, and what it leads to is asked whether it is a sign-in.
-pub fn read(from: &Place, most: usize, credentials: &Credentials) -> Result<Vec<u8>, Refusal> {
-    let read = open(from.path(), Links::Follow, Of::Anyone(credentials)).and_then(|mut file| file.read(most, Over::Refuse));
-    read.map(|contents| contents.bytes).map_err(|why| {
-        let code = match &why {
-            ReadError::Missing => ErrorCode::NotFound,
-            ReadError::Credential => ErrorCode::CredentialsFile,
-            ReadError::TooLarge => ErrorCode::TooLarge,
-            ReadError::Changed => ErrorCode::Busy,
-            ReadError::Link | ReadError::NotAFile => ErrorCode::NotReadable,
-            ReadError::NotOurs | ReadError::HardLinked | ReadError::Elsewhere | ReadError::Io(_) => ErrorCode::NoAccess,
-        };
-        Refusal::new(code, format!("{} can't be read: {why}.", from.name()))
-    })
+/// As Finder has it, or every file manager on a Linux desktop. (The session tells systemd's of `XDG_DATA_HOME`, if it has one.)
+pub fn users_trash(home: Option<&Path>) -> Trash {
+    #[cfg(target_os = "macos")]
+    let trash = {
+        let _ = home;
+        Trash::Systems(crate::macos::trash::trash)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let trash = trash_of(home.unwrap_or(Path::new("/")), std::env::var_os("XDG_DATA_HOME").as_deref().map(Path::new));
+    trash
+}
+#[cfg(any(test, not(target_os = "macos")))]
+fn trash_of(home: &Path, data: Option<&Path>) -> Trash {
+    Trash::Folder(data.filter(|data| data.is_absolute()).map_or_else(|| home.join(".local/share"), Path::to_owned).join("Trash"))
 }
 
-/// Puts the text there, if what is there is what it is to replace. What really became of it, whatever that is.
-pub fn save(save: &Save, credentials: &Credentials) -> Saved {
-    let failed = |why: ReadError| Saved::Untouched(Why::Failed(io::Error::other(why.to_string())));
-    let most = DOC_BYTES_MAX as usize;
-    let found = match save::look(save.to.path(), credentials, most) {
-        Ok(found) => found,
-        Err(ReadError::Changed) => return Saved::Untouched(Why::Changed),
-        Err(ReadError::TooLarge) => return Saved::Untouched(Why::TooLarge),
-        Err(ReadError::Io(why)) => return Saved::Untouched(Why::Failed(why)),
-        Err(why) => return failed(why),
-    };
-    let there = found.hash().map_or(OnDisk::Nothing(DiskHasNothing {}), |hash| OnDisk::File(DiskHas { hash: Sha256(hash) }));
-    if there != save.instead_of {
-        return Saved::Untouched(Why::Changed);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_trash_is_the_desktops() {
+        let of = |data: Option<&str>| match trash_of("/home/ada".as_ref(), data.map(Path::new)) {
+            Trash::Folder(folder) => folder.to_str().unwrap().to_owned(),
+            Trash::Systems(_) => unreachable!(),
+        };
+        assert_eq!([of(None), of(Some("/data")), of(Some("no/whole/path"))], ["/home/ada/.local/share/Trash", "/data/Trash", "/home/ada/.local/share/Trash"]);
     }
-    save::save(found, &save.text, NEW)
 }

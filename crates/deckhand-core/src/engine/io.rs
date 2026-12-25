@@ -1,5 +1,7 @@
 //! What the core needs of the world. `deckhand-serve` is the real one; `testing` and the simulator are others.
 
+pub mod files;
+
 use std::{any::Any, fmt::Debug, sync::Arc, time::Duration};
 
 use deckhand_files::save::Saved;
@@ -13,6 +15,7 @@ use deckhand_protocol::{
     version::Release,
 };
 
+use self::files::Files;
 use crate::{
     launch::{Look, Looked},
     model::{place::Place, rows::Change},
@@ -298,9 +301,8 @@ pub trait Work: Debug + PartialEq + Send + 'static {
 }
 /// What a worker may use. A lane that needs something else of the world adds it here, so that the simulator can be it.
 pub trait Outside {
-    fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal>;
-    /// `deckhand_files::save`, of what is there now, if that is what is to be replaced.
-    fn save(&mut self, save: &Save) -> Saved;
+    /// The user's files and folders.
+    fn files(&mut self) -> &mut dyn Files;
     /// Runs a program that only looks, to its end. It is in a process group of its own, and all of that is killed when it has
     /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and
     /// the rest is read and thrown away.
@@ -346,7 +348,7 @@ impl Work for Save {
     const EFFECT: Effect = Effect::Writes;
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Saved, Refusal> {
-        Ok(outside.save(&self))
+        Ok(outside.files().save(&self))
     }
 }
 /// (Without the text: this ends in logs.)

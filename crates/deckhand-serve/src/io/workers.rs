@@ -4,9 +4,7 @@
 
 use std::{
     any::Any,
-    cell::OnceCell,
     collections::{BTreeMap, VecDeque},
-    io,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -17,20 +15,20 @@ use std::{
 };
 
 use deckhand_core::{
-    engine::io::{Event, Job, Outside, Pool, ProcessId, Save, Slot},
+    engine::io::{Event, Job, Outside, Pool, ProcessId, Slot, files::Files},
     launch::{Look, Looked},
     limits,
-    model::place::Place,
 };
 use deckhand_files::{
-    credentials::{Credentials, Places},
-    save::{Saved, Why},
+    acts::{Acts, Gate},
+    credentials::Places,
+    system::{System, Trash},
 };
 use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
-use super::{files, programs};
+use super::programs;
 
 type Made = Result<Box<dyn Any + Send>, Refusal>;
 
@@ -46,6 +44,7 @@ struct Shared {
     waker: Waker,
     /// Where the sign-ins are, which no job may read.
     places: Places,
+    trash: Trash,
 }
 
 #[derive(Default)]
@@ -75,8 +74,8 @@ impl Shared {
 }
 
 impl Workers {
-    pub fn new(places: Places, waker: Waker) -> Self {
-        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places }))
+    pub fn new(places: Places, trash: Trash, waker: Waker) -> Self {
+        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places, trash }))
     }
 
     /// For [`Process::start`](deckhand_core::engine::io::Process::start).
@@ -100,7 +99,7 @@ impl Workers {
         // (without a thread this closure is dropped, and what it owes is told)
         let _ = thread.spawn(move || {
             owed.says(Err(Refusal::new(ErrorCode::Interrupted, "It broke off, which is a mistake in Deckhand.")));
-            let mut worker = Worker { shared: owed.shared.clone(), cancelled, credentials: OnceCell::new() };
+            let mut worker = Worker::new(owed.shared.clone(), cancelled);
             if let Ok(made) = catch_unwind(AssertUnwindSafe(|| job.run(&mut worker))) {
                 owed.says(made);
             }
@@ -119,9 +118,9 @@ impl Workers {
         self.0.state().ended.pop_front()
     }
 
-    /// For the end of this core: every job is cancelled, and **from here on none of them writes in a file of the user's, or runs
-    /// a program that only looks.** It waits for those that are in the middle of that, but no longer than this. Whether all are
-    /// through: if not, only the end of this process makes sure that nothing is written, and before that no other core may be told
+    /// For the end of this core: every job is cancelled, and **from here on none of them begins to change something of the user's,
+    /// or runs a program that only looks.** It waits for those that are in the middle of that, but no longer than this. Whether all
+    /// are through: if not, only the end of this process makes sure that nothing is written, and before that no other core may be told
     /// to go on.
     #[must_use]
     pub fn end(&self, within: Duration) -> bool {
@@ -162,29 +161,44 @@ impl Drop for Owed {
 
 /// What a job has of the world.
 struct Worker {
+    going: Going,
+    /// Once it asks for them.
+    files: Option<Acts<System, Going>>,
+}
+/// Whether a job may go on.
+#[derive(Clone)]
+struct Going {
     shared: Arc<Shared>,
     cancelled: Arc<AtomicBool>,
-    /// Made anew for each job: accounts come and go.
-    credentials: OnceCell<Credentials>,
+}
+impl Gate for Going {
+    fn through(&self, act: &mut dyn FnMut()) -> bool {
+        let busy = Busy::begin(&self.shared);
+        let may = busy.is_some();
+        if may {
+            act();
+        }
+        may
+    }
+    /// (the end of the core cancels every job)
+    fn goes_on(&self) -> bool {
+        !self.cancelled.load(Relaxed)
+    }
 }
 impl Worker {
-    fn credentials(&self) -> &Credentials {
-        self.credentials.get_or_init(|| Credentials::new(&self.shared.places))
+    fn new(shared: Arc<Shared>, cancelled: Arc<AtomicBool>) -> Self {
+        Self { going: Going { shared, cancelled }, files: None }
     }
     fn run(&self, launch: &Launch) -> Result<Looked, Refusal> {
-        let _busy = Busy::begin(&self.shared).ok_or_else(is_ending)?;
-        programs::look(launch, &self.cancelled)
+        let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
+        programs::look(launch, &self.going.cancelled)
     }
 }
 impl Outside for Worker {
-    fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal> {
-        files::read(from, most, self.credentials())
-    }
-    fn save(&mut self, save: &Save) -> Saved {
-        let Some(_busy) = Busy::begin(&self.shared) else {
-            return Saved::Untouched(Why::Failed(io::Error::other(is_ending().message().to_owned())));
-        };
-        files::save(save, self.credentials())
+    fn files(&mut self) -> &mut dyn Files {
+        let Going { shared, .. } = &self.going;
+        // (made anew for each job: accounts come and go)
+        self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
     }
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
         self.run(look.launch())
@@ -194,7 +208,7 @@ impl Outside for Worker {
         programs::end(program)
     }
     fn cancelled(&self) -> bool {
-        self.cancelled.load(Relaxed)
+        self.going.cancelled.load(Relaxed)
     }
 }
 

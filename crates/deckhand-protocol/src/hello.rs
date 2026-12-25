@@ -41,7 +41,8 @@ args! {
     pub struct ProgramHello { token: Secret }
     /// Deckhand's part inside an agent.
     pub struct IntegrationHello { token: Secret, integration: Integration }
-    /// A plugin's worker, over the pipe its host gave it.
+    /// A plugin's worker, over a link of its own. `package`: the hash of what the user approved. The core gave it both, through
+    /// its host (`plugin::HostSettings`).
     pub struct PluginHello { token: Secret, package: Sha256 }
 
     /// Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.

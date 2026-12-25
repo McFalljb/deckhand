@@ -20,7 +20,7 @@
 
 use crate::{
     read::{Links, Of, Over, ReadError, open},
-    write::{nonce, same_file},
+    write::{nonce, number},
 };
 use rustix::fs::{FlockOperation, flock};
 use std::{
@@ -123,7 +123,7 @@ impl Lock {
             // Its program may have let go of it since the look, and even ended. Then what is at the path now, if
             // anything, is somebody else's. (While it is open no other file can have its number)
             let judged = there.metadata()?;
-            if !path.symlink_metadata().is_ok_and(|now| same_file(&now, &judged)) {
+            if !path.symlink_metadata().is_ok_and(|now| number(&now) == number(&judged)) {
                 continue;
             }
             at(At::Judged);

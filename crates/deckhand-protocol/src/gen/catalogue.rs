@@ -144,20 +144,24 @@ impl Types {
         let line = |name: &&str| (name.to_string(), self.text(&self.forms(&object["properties"][name])));
         json!({ "type": "object", "properties": fields.iter().map(line).collect::<Map<_, _>>(), "required": fields[..1], "additionalProperties": false })
     }
-    /// Whether some form of the object that two arguments go into has both.
+    /// Whether some form of the object that two arguments go into has both. One of them can go deeper into it.
     pub fn fit(&self, takes: &Value, one: &Arg, other: &Arg) -> bool {
-        let object = given::object_of(one);
+        let both = given::object_of(one).split('.').zip(given::object_of(other).split('.')).take_while(|(one, other)| one == other);
+        let object = both.map(|(step, _)| step).collect::<Vec<_>>().join(".");
         // (each makes an item of its own in a list)
-        if object.is_empty() || object != given::object_of(other) || object.ends_with("[]") {
+        if object.is_empty() || object.ends_with("[]") {
             return true;
         }
         let has = |form: &Value, arg: &Arg| {
             let is = |key: &str, word: &str| form["properties"][key]["const"].as_str().is_none_or(|is| is == word);
-            let field = arg.into.rsplit('.').next().unwrap_or(arg.into);
+            let field = &arg.into[object.len() + 1..];
+            if let Some((deeper, _)) = field.split_once('.') {
+                return form["properties"].get(deeper.trim_end_matches("[]")).is_some();
+            }
             let marked = if let Takes::Mark(word) = arg.takes { is(field, word.trim_matches('"')) } else { true };
             form["properties"].get(field).is_some() && marked && arg.beside.is_none_or(|(key, word)| is(key, word))
         };
-        self.each(&self.at(takes, object)).iter().any(|form| has(form, one) && has(form, other))
+        self.each(&self.at(takes, &object)).iter().any(|form| has(form, one) && has(form, other))
     }
     /// Which words of the union around it an argument goes with, if it can't be given without one. `true`: it is needed there.
     /// It goes with all of them, or says its own (`beside`), or it is what says the word: then it is `None`.

@@ -245,7 +245,8 @@ args! {
     pub struct NoticeList { ; limit: u32, after: NoticeId }
     pub struct NoticeMarkRead { which: OrAll<NoticesOf> }
     pub struct NoticeClear {}
-    /// Without `kind`: `finished`.
+    /// Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together. Without `kind`:
+    /// `finished`.
     pub struct NoticePost { title: Line ; summary: Line, kind: PostedKind, session: SessionId }
     /// The user agrees, with the token that only a client gets which may ask them. What runs is the command as
     /// it was asked about, for whoever sent it.

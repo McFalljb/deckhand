@@ -10,7 +10,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Errno, Id, Kind, ReadError, SignIn, Sync, Thing},
+    acts::{Errno, Id, Kind, ReadError, SignIn, Sync, Thing, Was},
     credentials::{Credentials, Sees},
     read::Stamp,
     save::{Saved, Why},
@@ -363,7 +363,7 @@ impl Tree {
         let Holds::File(text) = &self.nodes[&node].holds else { panic!("it isn't a file") };
         text
     }
-    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Result<Saved, Why> {
+    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, most: usize) -> Result<Saved, Why> {
         let there = match self.open_file(to, false) {
             Err(ReadError::Missing) => None,
             Err(ReadError::Io(why)) => return Err(Why::Failed(why)),
@@ -371,7 +371,8 @@ impl Tree {
             Ok((_, node)) if self.text(node).len() > most => return Err(Why::TooLarge),
             Ok((_, node)) => Some(node),
         };
-        if there.map(|node| sha2::Sha256::digest(self.text(node)).into()) != instead_of {
+        let is = instead_of.and_then(|was| was.is);
+        if there.map(|node| sha2::Sha256::digest(self.text(node)).into()) != instead_of.map(|was| was.hash) || is.is_some_and(|is| there != Some(is.ino)) {
             return Err(Why::Changed);
         }
         if text.len() > most {

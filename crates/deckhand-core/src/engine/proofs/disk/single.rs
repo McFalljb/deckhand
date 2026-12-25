@@ -8,6 +8,7 @@ use deckhand_protocol::{
     command::desk::Done,
     error::{ErrorCode, Refusal},
 };
+use sha2::Digest as _;
 
 use super::{super::row, same::Root, *};
 use crate::engine::{
@@ -219,6 +220,71 @@ fn a_name_can_be_written_in_another_way() {
         let moved = files.move_to(&item(&disk, "/w/Notes.md"), &place(to));
         assert_eq!((moved.map_err(|not| not.why), disk.tree("/w").len()), (Err(Hitch::Taken), 2), "{to}");
     }
+}
+
+/// Which names are one is the disk's to say, and so is how a thing is called there. On this machine's disk, too.
+#[test]
+fn the_disk_says_how_a_name_is_written() {
+    let (folder, steps) = (Root::new(), Steps::default());
+    let is_one = |folder: &Path| folder.join("NAMES").exists();
+    fs::write(folder.1.join("w/names"), "").unwrap();
+    let here = |name: &str| Place::new(folder.1.join("w").join(name).to_str().unwrap()).unwrap();
+    let mut files = real(&folder.1.join("home/ada"), &steps);
+    let ignores = files.ignores_case(&here("")).unwrap();
+    assert_eq!(ignores, is_one(&folder.1.join("w")));
+    let there = |at: &Place| if ignores { Some(at.clone()) } else { None };
+    let asked = here("NAMES");
+    let is = Files::at(&mut files, &asked, Last::Itself).unwrap().is;
+    assert_eq!(is.map(|is| files.spelled(&Item { at: asked, is }).unwrap()), there(&here("names")));
+
+    let disk = Disk::default();
+    disk.put("/w/Notes.md", "text");
+    // (a second name of the same file, and one that isn't ASCII: neither is meant)
+    disk.name("/w/Notes.md", "/w/also");
+    disk.put("/w/n\u{f6}tes.md", "other");
+    assert!(!disk.files().ignores_case(&place("/w")).unwrap());
+    disk.ignores_case(true);
+    let mut files = disk.files();
+    assert!(files.ignores_case(&place("/w")).unwrap());
+    for (asked, is) in [("/w/notes.md", "/w/Notes.md"), ("/w/Notes.md", "/w/Notes.md"), ("/w/ALSO", "/w/also"), ("/w/N\u{d6}TES.md", "/w/n\u{f6}tes.md")] {
+        assert_eq!(files.spelled(&item(&disk, asked)).unwrap(), place(is), "{asked}");
+    }
+}
+
+/// Whoever comes after a power cut finds it, if they find anything that was done after it. It costs no full sync.
+#[test]
+fn a_note_is_on_the_disk_before_what_comes_after_it() {
+    let disk = Disk::default();
+    disk.files().note(&place("/w/note"), b"text").unwrap();
+    assert_eq!((disk.get("/w/note").unwrap(), disk.unsynced("/w"), disk.syncs()), (b"text".to_vec(), vec![], vec![Sync::InOrder; 2]));
+    assert_eq!(disk.files().note(&place("/w/note"), b"other").unwrap_err().why, Hitch::Taken);
+}
+
+/// Another file in its place has the same text, and isn't the one that was meant.
+#[test]
+fn a_save_can_be_over_one_very_file() {
+    let (disk, folder, steps) = (Disk::default(), Root::new(), Steps::default());
+    let one = |files: &mut dyn Files, root: &Path, puts_anew: &dyn Fn(&str)| {
+        let at = Place::new(root.join("w/a").to_str().unwrap()).unwrap();
+        let text = |text: &str| Sha256(sha2::Sha256::digest(text).into());
+        let save = |was: &str, to: &str| Save { to: at.clone(), text: to.as_bytes().into(), instead_of: OnDisk::File(DiskHas { hash: text(was) }) };
+        puts_anew("text");
+        let is = files.at(&at, Last::Itself).unwrap().is.unwrap();
+        puts_anew("text");
+        assert!(matches!(files.save_over(&is, &save("text", "new")), Saved::Untouched(Why::Changed)));
+        let is = files.at(&at, Last::Itself).unwrap().is.unwrap();
+        assert!(matches!(files.save_over(&is, &save("other", "new")), Saved::Untouched(Why::Changed)));
+        assert!(matches!(files.save_over(&is, &save("text", "new")), Saved::Saved(_) | Saved::NotKept(..)));
+        files.read(&at, 100, Over::Refuse).unwrap().bytes
+    };
+    let on_disk = disk.clone();
+    assert_eq!(one(&mut disk.files(), "/".as_ref(), &|text| on_disk.put_anew("/w/a", text)), b"new");
+    let puts_anew = |text: &str| {
+        // (at no time do the two have one number)
+        fs::write(folder.1.join("w/other"), text).unwrap();
+        fs::rename(folder.1.join("w/other"), folder.1.join("w/a")).unwrap();
+    };
+    assert_eq!(one(&mut real(&folder.1.join("home/ada"), &steps), &folder.1, &puts_anew), b"new");
 }
 
 /// A large file goes in pieces, and whoever cancels waits for one of them at most. No half of it is left.

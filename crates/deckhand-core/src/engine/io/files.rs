@@ -46,7 +46,7 @@
 use std::{fmt, io, path::Path, sync::Arc};
 
 use deckhand_files::{
-    acts::{self, Acts, Drive, Errno, Gate, ReadError},
+    acts::{self, Acts, Drive, Errno, Gate, ReadError, Was},
     save::Why,
 };
 pub use deckhand_files::{
@@ -68,17 +68,26 @@ pub trait Files {
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced. The one way to change a file, and to make
     /// a new one with the permissions that the user gives new files.
     fn save(&mut self, save: &Save) -> Saved;
+    /// The same, if this very thing is still there, and not another with the same text.
+    fn save_over(&mut self, is: &Thing, save: &Save) -> Saved;
     /// What is at a place, and where that really is. Its folders' links are followed. An error if that can't be told.
     fn at(&mut self, place: &Place, last: Last) -> Result<Found, Refusal>;
     /// Whether a place is a sign-in's, a key's or another secret's by its name, whatever is there. [`read`](Files::read) refuses only
     /// sign-ins: whoever remembers a text, or shows it to somebody else, asks this first.
     fn is_secret(&self, place: &Place) -> bool;
+    /// Whether two names in this folder that differ only in their case are one: the disk says so.
+    fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal>;
+    /// Where an item is, with its name as its folder has it: a disk can take several for one, or write a new one in another way.
+    fn spelled(&mut self, item: &Item) -> Result<Place, Refusal>;
     /// What is in a folder, and in those in it. An error if the folder itself can't be read, or isn't one.
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal>;
 
     /// Makes this where nothing is, whole or not at all. Its folder has to be there: [`folders_above`]. A text is on the disk when
     /// this returns, as far as the disk can promise that.
     fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone>;
+    /// Writes a small text of Deckhand's own where nothing is, for whoever reads after a power cut how far somebody came: nothing that is
+    /// done after this is on the drive without it. It doesn't wait.
+    fn note(&mut self, at: &Place, text: &[u8]) -> Result<(), NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
     /// Copies it there, where nothing is. Of a folder it copies the `entries` that [`Files::list`] said were in it, without what the
@@ -212,12 +221,10 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         Ok(Read { bytes: whole.bytes, cut: whole.cut, is: Item { at: place(&whole.real, from)?, is: whole.is } })
     }
     fn save(&mut self, save: &Save) -> Saved {
-        let instead_of = match &save.instead_of {
-            OnDisk::Nothing(_) => None,
-            OnDisk::File(file) => Some(file.hash.0),
-        };
-        let saved = Acts::save(self, save.to.path(), &save.text, instead_of, DOC_BYTES_MAX as usize);
-        saved.unwrap_or_else(|| Saved::Untouched(Why::Failed(io::Error::other("This core of Deckhand is ending."))))
+        saved(self, None, save)
+    }
+    fn save_over(&mut self, is: &Thing, save: &Save) -> Saved {
+        saved(self, Some(is.id), save)
     }
     fn at(&mut self, at: &Place, last: Last) -> Result<Found, Refusal> {
         let found = Acts::at(self, at.path(), last == Last::Followed).map_err(|why| refusal(at, why))?;
@@ -225,6 +232,12 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     }
     fn is_secret(&self, place: &Place) -> bool {
         Acts::is_secret(self, place.path())
+    }
+    fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal> {
+        Acts::ignores_case(self, folder.path()).map_err(|why| refusal(folder, why))
+    }
+    fn spelled(&mut self, item: &Item) -> Result<Place, Refusal> {
+        place(&Acts::spelled(self, item.at.path(), &item.is).map_err(|why| refusal(&item.at, why))?, &item.at)
     }
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal> {
         let Reach { entries, depth, enters } = *reach;
@@ -244,6 +257,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
             New::Link(to) => Acts::make(self, at.path(), &acts::New::Link(to.told().as_ref())),
         };
         Ok(Item { at: at.clone(), is: made.map_err(not_done)? })
+    }
+    fn note(&mut self, at: &Place, text: &[u8]) -> Result<(), NotDone> {
+        Acts::note(self, at.path(), text).map_err(not_done)
     }
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone> {
         let is = Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;
@@ -273,6 +289,14 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     }
 }
 
+fn saved<D: Drive, G: Gate>(files: &mut Acts<D, G>, is: Option<Id>, save: &Save) -> Saved {
+    let instead_of = match &save.instead_of {
+        OnDisk::Nothing(_) => None,
+        OnDisk::File(file) => Some(Was { hash: file.hash.0, is }),
+    };
+    let saved = files.save(save.to.path(), &save.text, instead_of, DOC_BYTES_MAX as usize);
+    saved.unwrap_or_else(|| Saved::Untouched(Why::Failed(io::Error::other("This core of Deckhand is ending."))))
+}
 /// Where something really is, that somebody asked about by this place.
 fn place(path: &Path, asked: &Place) -> Result<Place, Refusal> {
     let place = path.to_str().and_then(|path| Place::new(path).ok());

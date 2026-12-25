@@ -8,7 +8,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Bin, Drive, Errno, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Whole, is_own},
+    acts::{Bin, Drive, Errno, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Was, Whole, is_own},
     save::{Saved, Why},
 };
 
@@ -122,6 +122,11 @@ impl Drive for Disk {
         tree.may(folder.node, READ | SEARCH)?;
         let Holds::Folder { names, .. } = &tree.nodes[&folder.node].holds else { return Err(Errno::NOTDIR) };
         Ok((names.keys().take(most).cloned().collect(), names.len() > most))
+    }
+
+    fn ignores_case(&mut self, _: &Folder) -> bool {
+        self.is_called();
+        self.tree.borrow().ignores_case
     }
 
     fn path(&mut self, folder: &Folder) -> PathBuf {
@@ -283,7 +288,7 @@ impl Drive for Disk {
         };
         Ok(Whole { bytes: bytes.into(), cut, is: tree.thing(node, &real), real })
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, most: usize) -> Saved {
         let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, most));
         saved.unwrap_or_else(Saved::Untouched)
     }

@@ -101,6 +101,25 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     pub fn is_secret(&self, path: &Path) -> bool {
         self.drive.is_secret(path)
     }
+    /// Whether two names in this folder that differ only in their case are one.
+    pub fn ignores_case(&mut self, folder: &Path) -> Result<bool, Errno> {
+        let folder = self.drive.open(folder)?;
+        Ok(self.drive.ignores_case(&folder))
+    }
+    /// The path of this thing as its folder has the name: some disks take several for one ([`Acts::ignores_case`]), and some write a new
+    /// one in another way. As it was given, if it isn't there under any that could be meant.
+    pub fn spelled(&mut self, path: &Path, is: &Thing) -> Result<PathBuf, Errno> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Ok(path.into()) };
+        let open = self.drive.open(folder)?;
+        let names = self.drive.names(&open, usize::MAX)?.0;
+        if names.iter().any(|other| other == name) {
+            return Ok(path.into());
+        }
+        // (a file can have a second name there that is another one)
+        let is_near = |other: &OsStr| other.eq_ignore_ascii_case(name) || !other.is_ascii() || !name.is_ascii();
+        let mut its = names.iter().filter(|other| is_near(other) && self.drive.about(&open, other).is_ok_and(|there| is.is_it(&there)));
+        Ok(its.next().map_or(path.into(), |other| folder.join(other)))
+    }
     fn there(&mut self, folder: &Path, name: &OsStr) -> Result<Option<Thing>, Errno> {
         let folder = self.drive.open(folder)?;
         match self.drive.about(&folder, name) {

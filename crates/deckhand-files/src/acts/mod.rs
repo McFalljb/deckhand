@@ -38,7 +38,7 @@ pub use rustix::io::Errno;
 
 pub use self::{
     copy::Copied,
-    drive::{Bin, Drive, Open, Whole},
+    drive::{Bin, Drive, Open, Was, Whole},
     look::{Entry, Found, Inside, Item, Listed, Reach},
     make::New,
     trash::InTrash,
@@ -287,7 +287,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.drive.read_whole(path, most, over)
     }
     /// [`Drive::save`]. `None`: it is too late for it.
-    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Option<Saved> {
+    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, most: usize) -> Option<Saved> {
         self.through(|it| Some(it.drive.save(to, text, instead_of, most)), || None)
     }
 }

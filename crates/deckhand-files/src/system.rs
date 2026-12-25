@@ -18,7 +18,7 @@ use rustix::{
 };
 
 use crate::{
-    acts::{Bin, Drive, Id, Kind, Open, SignIn, Thing, Whole, is_own},
+    acts::{Bin, Drive, Id, Kind, Open, SignIn, Thing, Was, Whole, is_own},
     credentials::{Credentials, Places},
     read::{self, Links, Of, Over, ReadError, is_name},
     save::{self, Saved, Why},
@@ -117,6 +117,25 @@ fn open_exactly(path: &Path) -> Result<OwnedFd, Errno> {
 #[cfg(not(target_vendor = "apple"))]
 fn open_exactly(path: &Path) -> Result<OwnedFd, Errno> {
     path.iter().skip(1).try_fold(rustix::fs::openat(CWD, "/", SEARCH, Mode::empty())?, |folder, name| open_folder_as(folder.as_fd(), name, SEARCH))
+}
+
+/// [`Drive::ignores_case`]. A Mac says it of each disk.
+#[cfg(target_vendor = "apple")]
+fn ignores_case(folder: &Folder) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the folder is open for as long as the call takes
+    let is_told = unsafe { libc::fpathconf(folder.fd.as_raw_fd(), libc::_PC_CASE_SENSITIVE) };
+    is_told != 1
+}
+/// Linux has folders that do, and disks of other systems.
+#[cfg(not(target_vendor = "apple"))]
+fn ignores_case(folder: &Folder) -> bool {
+    /// `FS_CASEFOLD_FL`
+    const FOLDS: u32 = 0x4000_0000;
+    /// FAT, exFAT, NTFS (both drivers), and three kinds of a Windows share.
+    const OTHERS: [u32; 7] = [0x4d44, 0x2011_bab0, 0x5346_544e, 0x7366_746e, 0x517b, 0xfe53_4d42, 0xff53_4d42];
+    let is_told = folder.to_read().and_then(rustix::fs::ioctl_getflags).is_ok_and(|flags| flags.bits() & FOLDS != 0);
+    is_told || rustix::fs::fstatfs(&folder.fd).is_ok_and(|disk| OTHERS.contains(&(disk.f_type as u32)))
 }
 
 /// What the system says of something, of what differs between the two.
@@ -240,6 +259,10 @@ impl Drive for System {
         Ok((names, more))
     }
 
+    fn ignores_case(&mut self, folder: &Folder) -> bool {
+        ignores_case(folder)
+    }
+
     fn path(&mut self, folder: &Folder) -> PathBuf {
         read::real_path(folder.fd.as_fd()).unwrap_or_else(|_| folder.path.clone())
     }
@@ -316,9 +339,13 @@ impl Drive for System {
         let read::Contents { bytes, cut } = file.read(most, over)?;
         Ok(Whole { bytes, cut, real, is })
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, most: usize) -> Saved {
+        let is_it = |found: &save::Found| {
+            let number = instead_of.and_then(|was| was.is).map(|is| (is.dev, is.ino));
+            found.hash() == instead_of.map(|was| was.hash) && (number.is_none() || number == found.stamp().map(|is| (is.dev, is.ino)))
+        };
         match save::look(to, &self.credentials, most) {
-            Ok(found) if found.hash() == instead_of => save::save(found, text, NEW),
+            Ok(found) if is_it(&found) => save::save(found, text, NEW),
             Ok(_) | Err(ReadError::Changed) => Saved::Untouched(Why::Changed),
             Err(ReadError::TooLarge) => Saved::Untouched(Why::TooLarge),
             Err(ReadError::Io(why)) => Saved::Untouched(Why::Failed(why)),

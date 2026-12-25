@@ -409,37 +409,41 @@ fn a_title_and_a_folder_are_only_read() {
     ask(&mut vt, b"\x1b]7;file://ship/srv\x07");
     assert_eq!(vt.folder("boat"), None);
 }
-/// Nothing that it prints reaches the clipboard, a file or the user, and nothing of it is on the screen.
+/// Nothing that it prints reaches the clipboard or the user, and nothing of it is on the screen.
 #[test]
 fn printing_is_no_leave_to_act() {
-    let file = std::env::temp_dir().join(format!("deckhand-vt-{}", std::process::id()));
-    std::fs::write(&file, [1; 3]).unwrap();
     let mut vt = new();
     ask(&mut vt, b"text");
     let before = screen(vt.terminal());
-    // (the file's name in base64)
-    let name: String = file.to_str().unwrap().as_bytes().iter().map(|byte| format!("{byte:08b}")).collect();
-    let name: String = name
-        .as_bytes()
-        .chunks(6)
-        .map(|six| {
-            let six = six.iter().fold(0, |all, bit| all << 1 | usize::from(bit - b'0')) << (6 - six.len());
-            char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[six])
-        })
-        .collect();
-    for acts in [
-        "\x1b]52;c;aGk=\x07".into(),
-        "\x1b]9;a notice\x07".into(),
-        "\x1b]777;notify;a;notice\x07".into(),
-        "\x07".into(),
-        format!("\x1b_Ga=T,f=24,s=1,v=1,i=7,t=f,q=2;{name}\x1b\\"),
-        "\x1b[8;50;100t".into(),
-    ] {
+    for acts in ["\x1b]52;c;aGk=\x07", "\x1b]9;a notice\x07", "\x1b]777;notify;a;notice\x07", "\x07", "\x1b[8;50;100t"] {
         assert_eq!(vt.feed(acts.as_bytes(), Read::First, now()), Heard::default(), "{acts:?}");
         assert_eq!(screen(vt.terminal()), before, "{acts:?}");
     }
+}
+/// A program can show an image that it sends, and not have the core read a file for it: also not in a terminal that would.
+#[test]
+fn an_image_is_sent_and_never_read_from_a_file() {
+    let file = std::env::temp_dir().join(format!("deckhand-vt-{}", std::process::id()));
+    std::fs::write(&file, [1; 3]).unwrap();
+    // (its name in base64)
+    let bits: String = file.to_str().unwrap().bytes().map(|byte| format!("{byte:08b}")).collect();
+    let digit = |six: &[u8]| usize::from_str_radix(&format!("{:0<6}", str::from_utf8(six).unwrap()), 2).unwrap();
+    let name: String = bits.as_bytes().chunks(6).map(|six| char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[digit(six)])).collect();
+    let named = format!("\x1b_Ga=t,f=24,s=1,v=1,i=8,t=f,q=2;{name}\x1b\\");
+    let mut reads = Terminal::new(SIZE.columns, SIZE.rows).unwrap();
+    let on = true;
+    // SAFETY: a live terminal, and a `bool` is what this option takes.
+    unsafe { ghostty_terminal_set(reads.as_raw(), GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE, (&raw const on).cast()) };
+    reads.write(named.as_bytes());
+    let read = reads.kitty_image(8).is_some();
+    reads.write(b"\x1b_Ga=d,d=I,i=8,q=2\x1b\\");
+    let gone = reads.kitty_image(8).is_none();
+    let mut vt = Vt::of(reads, Marks::default(), &Look::of("deckhand", false));
+    ask(&mut vt, named.as_bytes());
+    ask(&mut vt, b"\x1b_Ga=t,f=24,s=1,v=1,i=7,q=2;AAAA\x1b\\");
     std::fs::remove_file(&file).unwrap();
-    assert!(vt.terminal().kitty_image(7).is_none());
+    assert!(read && gone, "the library can do it, or this proves nothing");
+    assert!(vt.terminal().kitty_image(8).is_none() && vt.terminal().kitty_image(7).is_some());
 }
 
 // ---- memory

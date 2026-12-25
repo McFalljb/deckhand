@@ -77,11 +77,8 @@ impl Vt {
     /// One from a picture, with the marks it had. To be told its size and colours again, since either may have changed.
     pub fn of(mut terminal: Terminal, marks: Marks, look: &Look) -> Self {
         terminal.set_scrollback_max(SCROLLBACK_MAX);
-        // (set again, it would forget the sequence that the picture was taken in)
-        if terminal.continuation_max() != CONTINUATION_MAX {
-            terminal.set_continuation_max(CONTINUATION_MAX);
-        }
-        // a program can't have the core read a file for it
+        terminal.set_continuation_max(CONTINUATION_MAX);
+        // a program can't have the core read a file for it (the library's own default, too)
         terminal.refuse_kitty_files();
         let calls: [(GhosttyTerminalOption, *const c_void); 5] = [
             (GHOSTTY_TERMINAL_OPT_WRITE_PTY, on_answer as *const c_void),

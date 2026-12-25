@@ -1,0 +1,25 @@
+error[E0308]: mismatched types
+  --> tests/not_allowed/a_change_as_a_look.rs:12:27
+   |
+12 |     git.ask(of, &Ask::new(Change::Rm, ["--", "a"]), 100).unwrap();
+   |                  -------- ^^^^^^^^^^ expected `Look`, found `Change`
+   |                  |
+   |                  arguments to this function are incorrect
+   |
+note: associated function defined here
+  --> $WORKSPACE/crates/deckhand-files/src/git.rs
+   |
+   |     pub fn new(what: C, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Self {
+   |            ^^^
+
+error[E0423]: cannot initialize a tuple struct which contains private fields
+  --> tests/not_allowed/a_change_as_a_look.rs:15:18
+   |
+15 |     outside.run(&Run(made)).unwrap();
+   |                  ^^^
+   |
+note: constructor is not visible here due to private fields
+  --> src/launch/plan.rs
+   |
+   | pub struct Run(program::Run);
+   |                ^^^^^^^^^^^^ private field

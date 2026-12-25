@@ -24,9 +24,11 @@ use crate::{
 /// - `find /w/r/a`, and `/w/r: npm test` for a program that runs in that folder.
 #[derive(Clone, Default)]
 pub struct Answers(Rc<RefCell<Script>>);
+/// Gives a `Result<T, Refusal>`: the act knows its `T`.
+type Says = Box<dyn FnOnce() -> Box<dyn Any>>;
 #[derive(Default)]
 struct Script {
-    waiting: Vec<(String, Box<dyn FnOnce() -> Box<dyn Any>>)>,
+    waiting: Vec<(String, Says)>,
     asked: Vec<(String, Vec<u8>)>,
 }
 

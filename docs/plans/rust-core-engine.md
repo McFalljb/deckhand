@@ -115,7 +115,20 @@ Ok(folders.and_then(|()| files.move_to(&Item { at: real, is }, &to)))  // `NotDo
 - **If the core is killed in the middle of an act** nobody hears an answer. What was there before is where it was, where it was to go, or beside that as `Notes.md.removing-…`, which everybody sees. What the act was making is one `.tmp-…` beside its place, which nobody is shown (`tree::is_unfinished`), and never something that looks whole. No act clears these by their name alone. A domain that has written down what it began (a copy: into which folder) can say after a core's end that one is there, and offer to take it away. A save leaves `.Notes.md.deckhand-….tmp`, which can be the only copy of what another program wrote: `save::left_beside(path)` finds them, and whoever restores a document shows them.
 In a test, `desk.there.0.borrow().files` is a made-up disk: `put`, `link`, `mode`, `mount`, `has_room`, `ignores_case`, and `tree` to compare. `disk.meanwhile(n, …)` has somebody else act right before the change number `n` of the next act, and `disk.at_call(n, …)` before any call to the disk; `disk.steps().stops(n)` cancels the job there, and `dies(n)` kills the core. `disk.fails(n, times)` breaks the disk after `n` calls. Without a `Desk`: `work.work(&mut a_worker(disk.files()))`, and in a temporary folder on the system's own disk `a_worker(disk::real(home, &steps))`.
 
-**A program** (`launch`). Whatever does something is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
+**Git** is `outside.git(&git, within)`: questions to the user's own git, with the few options that each may have, and all of them in that time (`engine/io/git.rs` has the table). `launch::git(cx)?` gives the `git` when the job is made.
+```rust
+let git = outside.git(&self.git, MAKING);
+let Some(Found { repository, .. }) = git.find(&self.of)?.filter(|found| !found.is_redirected) else { return Err(…) };
+let did = git.change(&repository, &Ask::new(Change::WorktreeAdd, ["-b".as_ref(), self.branch.as_ref(), "--".as_ref(), at.as_os_str()]))?;
+if !did.is_done() { outside.git(&self.git, UNDOING).change(…) … outside.files().at(&self.at, Last::Itself) … }
+```
+(compiled and tested as `MakeCheckout`, `engine/proofs/git.rs`.) Keep the `Repository`, not the folder: `find` is for a folder that the user trusts.
+- **`Err`: nothing was done. `Ok`: it began,** and `ran.end` says how it ended. After anything but `Code(0)` a part can be done, or all of it: look again. `left` is a lock or half a clone that is there now. A commit says by itself whether there is one, also if a hook after it failed.
+- **Undoing has a time of its own,** and `AT_MOST` has room for both and for `AFTER` each. After a cancel nothing begins any more: say what is left.
+- **A program that changes something and then ends** (a skill's check, a dock's recipe): `outside.run(&run)`, from `launch::run(cx, ToRun { … })?`. All that it started ends with it. What it said last can have a secret in it.
+- **In a test** the answers are yours: `desk.there.0.borrow().answers.to("/w/r: status -z", || answer("…"))`; or the real ones, in a temporary folder: `a_real_worker(home, &steps)` with `users_git(home, path, &[])`.
+
+**A program that goes on without the job** (`launch`) is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
 ```rust
 let plan = LaunchPlan {
     spec: Spec { program, args, folder, env: Env { is_for: For::User, sets } },  // or `For::Nobody`: a short list, and what was approved

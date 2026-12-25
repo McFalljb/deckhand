@@ -881,5 +881,11 @@ fn a_mistake_names_no_folder() {
     fs::rename(place.at("r/.git"), place.at("away")).unwrap();
     let why = place.run_with(&[], &repository, Look::Status, STATUS, "").unwrap_err();
     assert_eq!(why.to_string(), "r/.git isn't there any more");
+    // nor does git, in the words that are passed on
+    fs::rename(place.at("away"), place.at("r/.git")).unwrap();
+    place.write("r/.git/config", "[hook");
+    let why = place.run_with(&[], &repository, Change::Branch, &["one"], "").unwrap_err();
+    assert!(matches!(&why, GitError::Broken(_, words) if words.contains("config")));
+    assert_eq!(why.to_string(), "git can't work with r as it is, and says why if it is asked there");
     assert_eq!(format!("{repository:?}"), "Repository(…/r)");
 }

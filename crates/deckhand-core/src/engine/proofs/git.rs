@@ -12,11 +12,7 @@ use super::row;
 use crate::{
     engine::{
         Cx, Outcome, Step, Unasked,
-        io::{
-            Effect, Outside, Pool, Work,
-            files::Last,
-            git::*,
-        },
+        io::{Effect, Outside, Pool, Work, files::Last, git::*},
         on,
         testing::{
             Desk, a_real_worker, a_worker_with,

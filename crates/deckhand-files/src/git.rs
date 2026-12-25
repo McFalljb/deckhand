@@ -19,7 +19,8 @@
 //! those settings.
 //!
 //! **A commit is the user's own,** so [`Git::commit`] turns nothing off: it runs their hooks and signs as in their terminal, but
-//! nobody is there to answer a question. It is the only one, and takes nothing but a message.
+//! nobody is there to answer a question. It is the only one, and takes nothing but a message. (Git's own tidying up afterwards goes on
+//! by itself, outside of its process group, as in a terminal.)
 
 pub use crate::program::{AFTER, End, Ran};
 
@@ -106,6 +107,8 @@ pub enum GitError {
     Redirected(PathBuf),
     /// An option that isn't on the command's list, or a name that looks like one.
     NotAllowed(OsString),
+    /// Git can't work with it, and says this, in which there can be folders.
+    Broken(PathBuf, String),
     /// All the time that it was given is over.
     TimedOut,
     /// More settings than anybody has.
@@ -128,6 +131,7 @@ impl fmt::Display for GitError {
             Self::NotOurs(path) => write!(f, "{} belongs to another user, and git's safe.directory doesn't name the repository", name(path)),
             Self::Guest(path) => write!(f, "a sandbox can write to {}", name(path)),
             Self::Redirected(path) => write!(f, "{} leads to another repository now", name(path)),
+            Self::Broken(path, _) => write!(f, "git can't work with {} as it is, and says why if it is asked there", name(path)),
             Self::NotAllowed(option) => write!(f, "git isn't started with {} here", option.display()),
             Self::TimedOut => f.write_str("git took too long and was stopped"),
             Self::TooMuch => f.write_str("git's answer is too large"),
@@ -393,11 +397,9 @@ impl Kind for Look {
             Self::RevList => Rule::of(&["rev-list"], &["--branches", "--count", "--left-right", "--not", "--remotes", "--tags"]),
             Self::RevParse => Rule::of(&["rev-parse"], &["--absolute-git-dir", "--quiet", "--show-toplevel", "--verify", "-q"]),
             Self::ShowRef => Rule::of(&["show-ref"], &["--verify", "-q"]),
-            Self::Status => Rule {
-                typed: &["status"],
-                always: &["--ignore-submodules=dirty"],
-                options: &["--ignored=matching", "--porcelain=v1", "--untracked-files=all", "--untracked-files=normal", "-z"],
-            },
+            Self::Status => {
+                Rule { typed: &["status"], always: &["--ignore-submodules=dirty"], options: &["--ignored=matching", "--porcelain=v1", "--untracked-files=all", "--untracked-files=normal", "-z"] }
+            }
             Self::SymbolicRef => Rule::of(&["symbolic-ref"], &["--short", "-q"]),
             Self::Worktrees => Rule::of(&["worktree", "list"], &["--porcelain", "-z"]),
         }
@@ -444,7 +446,8 @@ pub struct Did<P = PathBuf> {
     /// - `index.lock`, in the checkout's git folder. Git left it, or another git has it and is at work;
     /// - what there is of a clone.
     ///
-    /// (A checkout that was being made or removed is looked for where it was to be.)
+    /// (A checkout that was being made or removed is looked for where it was to be. The lock of a branch isn't looked for: the next git
+    /// that meets it says so.)
     pub left: Option<P>,
 }
 impl<P> Did<P> {
@@ -456,7 +459,8 @@ impl<P> Did<P> {
 /// What a checkout has checked out after a commit.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Head {
-    /// The new commit. It is there whatever became of git: a hook that comes after it can have failed, or taken too long.
+    /// Another commit than before: the new one, or one that somebody made in that very moment. It is there whatever became of git: a hook
+    /// that comes after it can have failed, or taken too long.
     New(String),
     AsBefore,
     /// Nobody could tell.
@@ -656,7 +660,7 @@ impl<G: Gate> Git<G> {
         match output.code {
             0 => Ok(Some(String::from_utf8_lossy(&output.bytes).trim().into())),
             1 => Ok(None),
-            _ => Err(io::Error::other(output.errors).into()),
+            _ => Err(GitError::Broken(repository.work_tree.clone(), output.errors)),
         }
     }
 
@@ -705,7 +709,7 @@ impl<G: Gate> Git<G> {
         if output.cut {
             return Err(GitError::TooMuch);
         } else if output.code != 0 {
-            return Err(io::Error::other(output.errors).into());
+            return Err(GitError::Broken(repository.work_tree.clone(), output.errors));
         }
         let is_one = |path: &Path| output.out.split(|byte| *byte == 0).any(|line| line.starts_with(b"160000 ") && line.ends_with(&[b"\t", path.as_os_str().as_bytes()].concat()));
         let mut submodules = Vec::new();
@@ -782,7 +786,7 @@ impl<G: Gate> Git<G> {
         match output.code {
             0 => {}
             1 => return Ok(Vec::new()), // none
-            _ => return Err(io::Error::other(output.errors).into()),
+            _ => return Err(GitError::Broken(repository.work_tree.clone(), output.errors)),
         }
         // "hook.<name>.<setting>"
         let ends = |key: &[u8]| key.iter().rposition(|byte| *byte == b'.').filter(|end| *end > "hook.".len());

@@ -28,13 +28,13 @@
 
 use std::path::Path;
 
-pub use deckhand_files::{
-    git::{Answer, Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
-    program::{AFTER, End, Ran},
-};
 use deckhand_files::{
     acts::Gate,
     git::{self, GitError},
+};
+pub use deckhand_files::{
+    git::{Answer, Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
+    program::{AFTER, End, Ran},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
@@ -97,7 +97,7 @@ pub(in crate::engine) fn refusal(why: GitError) -> Refusal {
         GitError::TimedOut => ErrorCode::Timeout,
         GitError::TooMuch => ErrorCode::TooLarge,
         GitError::Stopped => ErrorCode::Cancelled,
-        GitError::Killed | GitError::Io(_) => ErrorCode::ProgramFailed,
+        GitError::Killed | GitError::Broken(..) | GitError::Io(_) => ErrorCode::ProgramFailed,
     };
     Refusal::new(code, format!("Git can't do that: {why}."))
 }

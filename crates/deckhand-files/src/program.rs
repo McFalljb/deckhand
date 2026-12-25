@@ -43,7 +43,8 @@ pub enum End {
 pub struct Ran {
     pub end: End,
     /// The last of what it said, on both its outputs, as it came. **There can be a secret in it,** and nothing here hides one yet: that
-    /// is `deckhand_files::secrets`, once it is there. It has to see this before anybody else does, and before it is cut again.
+    /// is `deckhand_files::secrets`, once it is there. It has to see this before anybody else does, and before it is cut again. And of a
+    /// [`cut`](Self::cut) one the first line goes then: that can be the rest of a secret, which nothing knows by its end.
     pub said: Vec<u8>,
     /// Whether it said more before that.
     pub cut: bool,
@@ -386,12 +387,9 @@ mod tests {
 
     #[test]
     fn of_an_output_the_start_is_kept_or_the_end() {
-        for (pieces, start, end, is_cut) in [
-            (&["abc", "d"][..], "abcd", "abcd", false),
-            (&["abc", "de", "f"], "abcd", "cdef", true),
-            (&["abcdefgh"], "abcd", "efgh", true),
-            (&["abcd", "", "e"], "abcd", "bcde", true),
-        ] {
+        for (pieces, start, end, is_cut) in
+            [(&["abc", "d"][..], "abcd", "abcd", false), (&["abc", "de", "f"], "abcd", "cdef", true), (&["abcdefgh"], "abcd", "efgh", true), (&["abcd", "", "e"], "abcd", "bcde", true)]
+        {
             for (mut heard, kept) in [(Heard::start(4), start), (Heard::end(4), end)] {
                 pieces.iter().for_each(|piece| heard.add(piece.as_bytes()));
                 assert_eq!((heard.bytes.as_slice(), heard.is_cut), (kept.as_bytes(), is_cut), "{pieces:?}");

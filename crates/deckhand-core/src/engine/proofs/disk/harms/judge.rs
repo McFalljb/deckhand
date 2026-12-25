@@ -263,6 +263,15 @@ impl Case<'_> {
     fn others_changed<T: PartialEq>(&self, n: u64, what: impl Fn(&Stands) -> T) -> bool {
         self.others_did(|before, after| before.all.get(&n).zip(after.all.get(&n)).is_some_and(|(was, is)| what(was) != what(is)))
     }
+    fn others_made(&self, n: u64) -> bool {
+        self.others_did(|before, after| !before.all.contains_key(&n) && after.all.contains_key(&n))
+    }
+    /// Whether this was where the act was to put something, whole, and somebody has given that another name since. The act can't say
+    /// where it is then. (If they moved the folder that it is in, it can.)
+    fn others_took(&self, n: u64) -> bool {
+        let is_it = |before: &World, after: &World, it: u64| before.is_within(n, it) && after.all.get(&it).is_some_and(|now| now.at != before.all[&it].at);
+        self.to.as_ref().is_some_and(|to| self.others_did(|before, after| before.at(to).is_some_and(|it| is_it(before, after, it))))
+    }
     fn nothing_is_new(&self, wanted: &World, reached: &mut Reached) -> Checked {
         let mut hidden = BTreeSet::new();
         // (what somebody else has changed is theirs)
@@ -283,7 +292,8 @@ impl Case<'_> {
                 let is_left = self.left().is_some_and(|left| self.now.is_within(*n, left));
                 // (what stays in the Trash has its note)
                 let is_note = said.left.as_ref().is_some_and(|left| path.with_extension("").file_name() == left.file_name()) && path.extension().is_some_and(|end| end == "trashinfo");
-                ensure!(is_said || is_left || is_note, "{path:?} is new, and it doesn't say so");
+                let was_taken = !said.is_done && self.others_took(*n);
+                ensure!(is_said || is_left || is_note || was_taken, "{path:?} is new, and it doesn't say so");
                 continue;
             }
             if let Some(at) = path.iter().position(is_unfinished) {
@@ -359,7 +369,8 @@ impl Case<'_> {
         // (it may have been taken away since)
         let Some(world) = self.moments().find(|world| world.all.contains_key(&root)) else { return Err(format!("it says that it made {to:?}, and it never was")) };
         let Some(above) = world.paths(root).pop() else { return Ok(()) };
-        for (n, it) in world.all.iter().filter(|(n, _)| !wanted.all.contains_key(n)) {
+        let is_theirs = |n: u64| wanted.all.contains_key(&n) || self.others_made(n);
+        for (n, it) in world.all.iter().filter(|(n, _)| !is_theirs(**n)) {
             let Some(way) = world.paths(*n).iter().find_map(|path| path.strip_prefix(&above).ok().map(Path::to_owned)) else { continue };
             let Some(asked) = asked.get(&way) else {
                 ensure!(self.others_changed(*n, |it| it.at.clone()), "{way:?} in {to:?} is nothing that was asked for");
@@ -372,7 +383,7 @@ impl Case<'_> {
         }
         for (way, _) in asked.iter().filter(|(_, asked)| !asked.may_miss) {
             let others_took = self.others_did(|before, after| before.from(root, way).is_some_and(|n| after.from(root, way) != Some(n)));
-            ensure!(world.from(root, way).is_some_and(|n| !wanted.all.contains_key(&n)) || others_took, "{way:?} isn't in {to:?}, and it doesn't say so");
+            ensure!(world.from(root, way).is_some_and(|n| !is_theirs(n)) || others_took, "{way:?} isn't in {to:?}, and it doesn't say so");
         }
         note(reached, if matches!(self.act, Act::Copy(..)) { "copied" } else { "made what was asked for" });
         Ok(())

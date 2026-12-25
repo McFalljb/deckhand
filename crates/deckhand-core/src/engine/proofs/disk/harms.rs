@@ -187,6 +187,8 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
         rename("/w/z", "/w/a/b"),
         rename("/w/z", "/w/a/d"),
         rename("/w", "/home/ada/w"),
+        rename("/w/c", "/w/e"),
+        rename("/w/a/x", "/w/e"),
         Other::Delete("/w/a".into()),
         Other::Delete("/w/b".into()),
         Other::Delete("/w/a/a".into()),
@@ -260,7 +262,8 @@ fn put(at: &str, text: &str) -> Other {
     Other::Put(at.into(), text.into())
 }
 
-/// Somebody puts something into what is being made, and it can't get its name: then it goes again, and theirs stays.
+/// Somebody puts something into what is being made, and it can't get its name: then it goes again, and theirs stays. Or it gets its
+/// name, and somebody takes all of it away.
 #[test]
 fn what_others_put_into_what_is_being_made_stays() {
     let acts = [Act::Filled("/w/c".into(), 0o777, vec![("a".into(), "one".into()), ("b/c".into(), "two".into())]), Act::Copy(None, "/w/c".into(), None)];
@@ -268,11 +271,12 @@ fn what_others_put_into_what_is_being_made_stays() {
     let all: Vec<_> = acts.iter().flat_map(|act| within.iter().map(move |other| (act, other))).collect();
     let wrong = Wrong::default();
     let reached = each(&all, |(act, other), reached| {
-        for at in 0..60 {
-            let meanwhile = [(*other).clone(), put("/w/c", "theirs")].map(|other| (at, Meanwhile::AtCall(other))).into();
+        let then = |at| [(at, put("/w/c", "theirs"))].into_iter().chain((at..40).map(|after| (after, Other::Delete("/w/c".into()))));
+        for (at, (after, then)) in (0..60).flat_map(|at| then(at).map(move |then| (at, then))) {
+            let meanwhile = vec![(at, Meanwhile::AtCall((*other).clone())), (after, Meanwhile::AtCall(then.clone()))];
             let steps = vec![Does { before: vec![put("/w/a/b/c", "two")], looks: "/w/a".into(), act: (*act).clone(), meanwhile }];
             if let Err(why) = history(&History { ignores_case: None, systems_trash: None, steps }, reached) {
-                wrong.note(format!("{}: {other:?}", name(act)), format!("at {at}: {why}"));
+                wrong.note(format!("{}: {other:?}, {}", name(act), name(&then)), format!("at {at} and {after}: {why}"));
             }
         }
     });

@@ -167,7 +167,8 @@ impl From<Errno> for Hitch {
     }
 }
 
-/// It isn't done. All is as it was, but for what is `left`.
+/// It isn't done. All is as it was, but for what is `left`, and for what others did meanwhile. (They can have taken the thing right from
+/// its new place. Nobody can say where it is then, and nothing is `left`.)
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NotDone<P = PathBuf> {
     pub why: Hitch,

@@ -263,6 +263,11 @@ impl Tasks {
     pub fn lose(&mut self, at: At) -> Vec<TaskRow> {
         self.end_all(at, Some(&Outcome::Lost(Lost {})), |task| task.ended.is_none())
     }
+    /// What was lost then, and whether that is an agent of its own.
+    pub fn lost(&self, at: u64) -> impl Iterator<Item = (&TaskRow, bool)> {
+        let lost = self.all.iter().filter(move |task| task.ended == Some(at) && matches!(task.row.outcome, Some(Outcome::Lost(_))));
+        lost.map(|task| (&task.row, matches!(task.name, Name::Agent(_))))
+    }
     fn end_all(&mut self, at: At, outcome: Option<&Outcome>, which: impl Fn(&Task) -> bool) -> Vec<TaskRow> {
         let these = self.all.iter_mut().filter(|task| which(task));
         these

@@ -404,12 +404,29 @@ impl Activity {
     pub fn harness(&self) -> &HarnessId {
         &self.who.harness
     }
+    pub fn role(&self) -> AgentRole {
+        self.who.role
+    }
+    pub fn reporter(&self) -> Reporter {
+        self.who.reporter
+    }
+    /// Whether it was started to give a result.
+    pub fn answers(&self) -> bool {
+        self.who.answers
+    }
+    pub fn has_result(&self) -> bool {
+        self.result
+    }
     pub fn parent(&self) -> Option<AgentId> {
         self.who.parent
     }
     /// Whether a turn runs, as far as anybody said. That isn't what it is doing: a question can hide it, and a lost link.
     pub fn in_turn(&self) -> bool {
         self.turn.is
+    }
+    /// The moment that the last word about its turn is of. What comes late doesn't change it.
+    pub fn turn_at(&self) -> u64 {
+        self.turn.at
     }
     /// The model that it has.
     pub fn model(&self) -> Option<&Line> {
@@ -493,10 +510,12 @@ impl Activity {
             (Some(_), None) => done(),
         }
     }
-    /// What ended with it, and nobody has said since how.
+    /// What still ran when its program ended, and nobody has said since how that went. What it started as an agent is a program
+    /// of its own, and goes on.
     fn lost(&self) -> impl Iterator<Item = Line> {
-        let lost = self.tasks().filter(|row| row.kind.holds() && matches!(row.outcome, Some(Outcome::Lost(_))));
-        lost.map(|row| Line::cleaned(&format!("“{}” was still running and ended with it.", row.title.as_str())))
+        let over = if let Run::Over(_, at) = self.run { Some(at.clock) } else { None };
+        let lost = over.into_iter().flat_map(|at| self.tasks.lost(at)).filter(|(row, _)| row.kind.holds());
+        lost.map(|(row, goes_on)| Line::cleaned(&format!("“{}” was still running{}.", row.title.as_str(), if goes_on { "" } else { " and ended with it" })))
     }
     fn warnings(&self, exit: Option<Exit>) -> Vec<Line> {
         let badly = exit.filter(|exit| !exit.is_good() && self.stopped.is_none()).map(|exit| Line::cleaned(&format!("Its program {exit} after that.")));

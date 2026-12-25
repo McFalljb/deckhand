@@ -506,6 +506,21 @@ fn whoever_gave_a_result_is_done() {
     assert!(matches!(activity.state(at(0)), ActivityState::Exited(over) if matches!(&over.outcome, Outcome::Failed(why) if why.code == ErrorCode::QuotaExhausted)));
 }
 
+/// What ended with it, and what goes on without it. One that it lost sight of before is neither.
+#[test]
+fn a_warning_says_only_what_was_so() {
+    let child = |n, title: &str| Report::ChildRuns { agent: agent(n), title: line(title) };
+    let gone = Report::ChildEnded { agent: agent(2), outcome: serde_json::from_value(json!({ "result": "lost" })).unwrap() };
+    let runs = [Report::Started, Step::Now.report(), child(2, "Away"), child(3, "Review"), saw(began("build", TaskKind::Command)), gone];
+    let (activity, _) = after(Reporter::Link, false, runs);
+    assert!(serde_json::to_value(activity.kept()).unwrap().get("warnings").is_none(), "nothing went wrong yet");
+    let mut ids = Ids(100);
+    let mut over = Activity::again(activity.kept(), now(10));
+    over.report(now(11), Step::Exits(true).report(), &mut ids).unwrap();
+    let ActivityState::Exited(it) = over.state(at(11)) else { panic!() };
+    assert_eq!(serde_json::to_value(it.outcome).unwrap()["warnings"], json!(["“Review” was still running.", "“build” was still running and ended with it."]));
+}
+
 #[test]
 fn a_subagent_has_the_title_it_was_asked_for_with() {
     let asked = || saw(json!({ "fact": "subagent_asked", "agent_type": "Explore", "title": "Find the port" }));

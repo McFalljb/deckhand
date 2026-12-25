@@ -50368,8 +50368,17 @@
       "type": "object"
     },
     "WatchReply": {
-      "description": "What the caller watches now.",
+      "description": "What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens\nunseen between a look and the watch. It isn't watched.",
       "properties": {
+        "already": {
+          "items": {
+            "$ref": "#/$defs/WatchedFor"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "watching": {
           "items": {
             "$ref": "#/$defs/WatchRow"

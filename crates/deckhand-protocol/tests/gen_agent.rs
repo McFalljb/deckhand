@@ -9,16 +9,14 @@ use std::{
 };
 
 use deckhand_protocol::{
-    agent::Confinement,
-    authority::{Asker, Effect, offers, row},
-    caller::AgentRole,
+    authority::{Agents, Asker, Effect, offers, row},
     catalogue::{
-        self, Does, Entry, GROUPS, Own, Takes,
+        self, Does, Entry, GROUPS, Many, Own, Takes,
         given::{self, Edge, Given, Named},
-        help::{commands, help, list},
+        help::{GUIDES, commands, guide, help, in_group, list},
         mcp,
         names::{self, Reader},
-        tools::{Agent, DEFINITIONS_BYTES_MAX, Harness, INSTRUCTIONS, Local, Profile, TOOLS_MAX, Tool},
+        tools::{self, Agent, DEFINITIONS_BYTES_MAX, Harness, INSTRUCTIONS, Local, Profile, TOOLS_MAX, Tool},
     },
     command::{
         Command,
@@ -27,14 +25,16 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     r#gen::{
-        FOLDER,
+        FOLDER, Files,
         agent::{
-            calls,
+            calls, pages as templates, readers,
             texts::{About, Kind, of_text},
+            tools::with_all,
         },
+        make,
     },
     json::Json,
-    policy::{AgentRights, Capability, Decision, Level, Policies, Policy, PolicyCapability, PolicyChange},
+    policy::{AgentRights, Control},
     text::Line,
 };
 use serde_json::{Map, Value, json};
@@ -128,6 +128,38 @@ fn a_call_and_a_line_make_the_same_command() {
     assert!(commands > 100 && taken > 800 && all > taken + 800);
 }
 
+/// Whatever list of words an argument has, a wrong one is said with the argument's name and those there are.
+#[test]
+fn a_word_that_isnt_one_of_a_list_is_named() {
+    fn mistyped(value: &Value) -> Value {
+        match value {
+            Value::Array(all) => all.iter().map(mistyped).collect(),
+            Value::Object(all) => all.iter().map(|(name, value)| (name.clone(), mistyped(value))).collect::<Map<_, _>>().into(),
+            Value::String(_) => json!("finisyhed"),
+            other => other.clone(),
+        }
+    }
+    let mut named = 0;
+    for (command, entry) in catalogue::commands() {
+        let taken = calls::of(command).into_iter().filter(|call| given::command(command, as_given(&call.given), &CALL).is_ok());
+        for call in taken {
+            for arg in entry.args.iter().filter(|arg| call.given.contains_key(arg.name)) {
+                let mut wrong = call.given.clone();
+                wrong.insert(arg.name.into(), mistyped(&call.given[arg.name]));
+                let Err(why) = given::command(command, as_given(&wrong), &CALL) else { continue };
+                assert!(!why.message().contains("variant"), "{command}: {}", why.message());
+                if let Some((of, there)) = why.message().split_once(" is one of ") {
+                    let there: Vec<_> = there.split_once(", and not ").unwrap().0.split(", ").collect();
+                    assert!(of == format!("`{}`", arg.name) && there.iter().all(|word| arg.about.contains(&format!("`{word}`"))), "{command}: {}", why.message());
+                    named += 1;
+                }
+            }
+        }
+    }
+    println!("{named} words");
+    assert!(named > 100);
+}
+
 /// And the validator has calls of every tool, with each of its arguments, that Deckhand takes, and others that it refuses.
 /// Through the two that take a line goes every command that they may do at all.
 #[test]
@@ -179,20 +211,9 @@ fn only_what_reads_says_so() {
     }
 }
 
-/// Agents of each role and level, with a shell and without one, by what the authority table lets them do. And one in an
-/// ordinary tab whom the user keeps from the desk and from other agents.
+/// Agents of every kind, by what the authority table lets them do.
 fn each_agent() -> Vec<(String, bool, AgentRights)> {
-    let mut all = vec![];
-    for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(|level| (*role, *level))) {
-        let mut denied = Policies::new(Policy::preset(level));
-        for capability in [Capability::Workspace, Capability::Agents] {
-            denied.change(None, PolicyChange::Capability(PolicyCapability { role, capability, decision: Decision::Deny })).unwrap();
-        }
-        for (what, policies) in [("", Policies::new(Policy::preset(level))), (", kept from the desk", denied)] {
-            all.extend([true, false].iter().filter_map(|shell| Some((format!("{role:?} on {level:?}{what}"), *shell, policies.rights(None, role, Confinement::None, *shell)?))));
-        }
-    }
-    all
+    readers::all().into_iter().map(|one| (one.who, one.shell, one.rights)).collect()
 }
 
 /// Every name in what an agent is told is one of a tool that it has or of a command that it may use, spelled as its
@@ -345,6 +366,8 @@ fn a_text_with_a_wrong_name_is_found() {
         ("As in {deckhand browser.read tab_7}.", Is(Tool::Read), Kind::Arg),
         ("As in {deckhand browser.click tab_7 ref=e12}.", Is(Tool::Run), Kind::Is),
         ("Update it with {machine.update}.", About::Nothing, Kind::NextStep),
+        ("Do {deckhand agent.stop agt_5}, then {agent.stop}.", About::Nothing, Kind::Guide),
+        ("Do {agent.stop {\"agent\": \"agt_5\"}} and `git status --all`, `--short`, {deckhand agent.resume agt_5 'Go. On.'}.", About::Nothing, Kind::Page),
     ] {
         assert_eq!(of(text, about, kind), "", "{text}");
     }
@@ -373,6 +396,19 @@ fn a_text_with_a_wrong_name_is_found() {
         ("As in {deckhand browser.read tab_7}.", click, Kind::Arg, "`browser read` is another command, so say it in a sentence of its own"),
         // And an argument's text no tool at all, since each harness has another name for one.
         ("What {bg_shell} started.", bg_control, Kind::Arg, "not everybody who reads it has `bg_shell`"),
+        // A guide is for a line, and a page's call has to work.
+        ("Use {bg_shell}.", About::Nothing, Kind::Guide, "a guide is read where there is only the command line"),
+        ("Do {agent.stop {\"agent\": \"agt_5\"}}.", About::Nothing, Kind::Guide, "a guide is read where there is only the command line"),
+        ("Do {deckhand agent.stop agt_5 --now}.", About::Nothing, Kind::Guide, "the line for `agent stop` doesn't work: There is no argument `now`"),
+        ("Do {agent.stop {\"agent\": \"agt_5\"}}.", click, Kind::Sentences, "a call of agent_stop is for a page"),
+        ("Do {agent.stop {\"agent\": 5}}.", About::Nothing, Kind::Page, "the call of agent_stop doesn't work: "),
+        ("Do {agent.stop {}}.", About::Nothing, Kind::Page, "the call of agent_stop doesn't work: `agent` is missing"),
+        ("Do {agent.halt {\"agent\": \"agt_5\"}}.", About::Nothing, Kind::Page, "“agent.halt {\"agent\": \"agt_5\"}” names nothing"),
+        ("Do {deckhand agent.stop agt_5}.", About::Nothing, Kind::Page, "`agent stop` is a tool, and a tool takes no line"),
+        ("Add `--wake`.", About::Nothing, Kind::Page, "“--wake” is written by hand"),
+        ("Add --wake.", About::Nothing, Kind::Guide, "“--wake” is written by hand"),
+        ("Do `deckhand agent stop agt_5`.", About::Nothing, Kind::Page, "“deckhand agent stop agt_5” is written by hand"),
+        ("Use bg_shell.", About::Nothing, Kind::Page, "“bg_shell” is written by hand"),
         // By hand.
         ("Use `deckhand browser read`.", click, Kind::Sentences, "“deckhand browser read” is written by hand"),
         ("Use deckhand browser read.", click, Kind::Sentences, "“deckhand browser read” is written by hand"),
@@ -418,15 +454,64 @@ fn the_help_has_everything() {
     assert_eq!((unknown.code(), unknown.message()), (ErrorCode::UnknownCommand, "There is no command “agent begin”."));
 }
 
-/// What an agent has to know before it plays with an app. Which facts, and not in which words.
+/// What an agent has to know before it does something, where it looks for it. Which facts, and not in which words.
 #[test]
-fn the_page_of_app_input_has_what_it_takes() {
+fn a_page_of_the_help_has_what_it_takes() {
     let page = |words: &str| help(&given::split(words).unwrap(), |_| true).unwrap();
-    let input = page("app input");
-    for fact in ["logical pixels", "top left", "`move` (`x`, `y`)", "`scroll` (`dx`, `dy`, `x`, `y`)", "`enter`", "`left_shift`", "`down` or `up`", "release"] {
-        assert!(input.contains(fact), "{fact} isn't in:\n{input}");
+    for (words, facts) in [
+        ("app input", &["logical pixels", "top left", "`move` (`x`, `y`)", "`scroll` (`dx`, `dy`, `x`, `y`)", "`enter`", "`left_shift`", "`down` or `up`", "release"][..]),
+        ("app screenshot", &["ended", "last frame"]),
+        // A program that isn't on the list isn't for a sandbox.
+        ("app", &["sandbox"]),
+        // The page is there, and what is searched for isn't yet. Who says that the tab was handed back. What is new.
+        ("browser", &["deckhand browser wait tab_7 --text ", "deckhand ask-user '", "deckhand browser console tab_7 --after ", "deckhand browser network tab_7 --after ", "`next`"]),
+        // Other news can come first, and the same twice.
+        ("wait", &["a question to you", "wait again", "The same id"]),
+        ("agent", &["a question to you", "wait again"]),
+        // What is so when the watch begins is in its answer.
+        ("agent watch", &["`already`"]),
+    ] {
+        for fact in facts {
+            assert!(page(words).contains(fact), "{words}: {fact} isn't in:\n{}", page(words));
+        }
     }
-    assert!(page("app screenshot").contains("ended") && page("app screenshot").contains("last frame"));
+    assert!(!page("agent").contains("doesn't come a second time") && !page("file").contains("Nothing comes back"));
+}
+
+/// The one line that says what a group is for promises nobody what they may not do. And whoever sees a group in the list is
+/// told something of it.
+#[test]
+fn a_groups_line_is_narrowed_too() {
+    let (mut lines, mut promised) = (0, vec![]);
+    for (who, _, rights) in each_agent() {
+        let may = |named: Named| if let Named::Command(command) = named { offers(Asker::Agent(&rights), command) } else { true };
+        for line in list(may).lines().filter(|line| line.starts_with("  ") && !line.starts_with("  deckhand ")) {
+            let (group, about) = line.trim().split_once("  ").unwrap_or_else(|| panic!("{who}: nothing is said of {line}"));
+            let own = |word: &str| in_group(group).find(|named| named.words().split(' ').nth(1) == Some(word));
+            for word in about.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                promised.extend(own(word).filter(|named| !may(*named)).map(|named| format!("{who}: {} in: {}", named.words(), line.trim())));
+            }
+            lines += 1;
+        }
+    }
+    assert!(promised.is_empty(), "{} promises, the first: {}", promised.len(), promised[0]);
+    assert!(lines > 1000, "{lines}");
+}
+
+/// What takes several words by its place says so, in the first line of its page and in the list of its group.
+#[test]
+fn what_takes_several_says_so() {
+    let mut several = 0;
+    for named in Named::all() {
+        for arg in named.args().iter().filter(|arg| arg.by_place) {
+            let page = help(&[named.words()], |_| true).unwrap();
+            let shown = format!("<{}>…", arg.name);
+            let is = page.lines().next().unwrap().contains(&shown) && commands(&[named]).contains(&shown);
+            assert_eq!(is, matches!(arg.many, Many::Again | Many::Rest), "{page}");
+            several += usize::from(is);
+        }
+    }
+    assert!(several >= 6, "{several}");
 }
 
 /// Of the list everything can be seen at a glance.
@@ -435,7 +520,7 @@ fn the_list_fits_on_a_screen() {
     let list = list(|_| true);
     assert!(list.lines().count() <= 60, "{} lines", list.lines().count());
     assert!(list.lines().all(|line| line.chars().count() <= 80), "{list}");
-    let groups: BTreeSet<_> = GROUPS.iter().flat_map(|(_, groups)| *groups).map(|(group, _)| *group).collect();
+    let groups: BTreeSet<_> = GROUPS.iter().flat_map(|(_, groups)| *groups).map(|group| group.name).collect();
     assert!(groups.iter().all(|group| list.contains(&format!("\n  {group} "))), "{list}");
     // And of a group: each of its commands is one line.
     for group in groups {
@@ -460,6 +545,460 @@ fn the_help_lists_what_the_caller_may_use() {
     assert!(page(true).contains("With `--expects-reply`, give the id that you get back to `deckhand wait`.") && !page(false).contains("deckhand wait") && page(false).contains("--expects-reply"));
     // Nobody may do anything: still no panic, and the ways to ask are there.
     assert!(list(|_| false).lines().count() == 3);
+}
+
+// ---- the texts that were written by hand: guides, skills, prompts and roles
+
+/// Everything that is made for agents, by its path in `agent/`.
+fn made() -> Files {
+    let all = make().unwrap().into_iter().find(|(folder, _)| *folder == FOLDER).unwrap().1;
+    all.into_keys().filter_map(|name| name.strip_prefix("agent/").map(|name| (name.to_string(), agents_file(name)))).collect()
+}
+/// Every page that a harness gets, and what holds in each role of Pi's.
+fn pages() -> Files {
+    let files = made().into_iter().filter(|(name, _)| name.contains('/') && name.ends_with(".md"));
+    files.chain(templates::roles().map(|role| (format!("{ALWAYS}{role}"), always(role)))).collect()
+}
+const ALWAYS: &str = "pi/always/";
+/// As an agent in Pi is told it that has everything.
+fn always(role: &str) -> String {
+    with_all(Profile { harness: Harness::Pi, shell: true }, |agent| templates::told_always(role, agent))
+}
+/// And what `deckhand help` prints for each group that has a guide.
+fn guides() -> impl Iterator<Item = (String, String)> {
+    GUIDES.iter().map(|(group, _)| (format!("deckhand help {group}"), help(&[group.to_string()], |_| true).unwrap()))
+}
+
+/// What a page shows that somebody could type or call: each line with `deckhand`, and each call.
+fn shown(page: &str) -> (Vec<String>, Vec<(Tool, Given)>) {
+    let mut lines: Vec<String> = page.lines().map(str::trim_start).filter(|line| line.starts_with("deckhand ")).map(Into::into).collect();
+    lines.extend(page.split('`').filter(|span| span.starts_with("deckhand ")).map(Into::into));
+    let calls = Tool::all().into_iter().flat_map(|tool| {
+        let name = format!("{}({{", tool.name());
+        page.match_indices(&name).map(|(at, _)| (tool, serde_json::Deserializer::from_str(&page[at + name.len() - 1..]).into_iter().next().unwrap().unwrap())).collect::<Vec<_>>()
+    });
+    (lines, calls.collect())
+}
+
+/// Read from what an agent sees, and not from what it was made of.
+#[test]
+fn every_line_and_call_in_a_text_works() {
+    let (mut lines, mut calls) = (BTreeSet::new(), 0);
+    for (name, page) in pages().into_iter().chain(guides().map(|(name, page)| (name, page.split_once("an example.\n").unwrap().1.into()))) {
+        assert!(!page.contains("{agent") && !page.contains("{deckhand") && !page.contains("{wait"), "{name}: a reference is left:\n{page}");
+        let (typed_here, called_here) = shown(&page);
+        for line in typed_here {
+            // (it can also be only named)
+            if Named::all().any(|named| names::line(named, "") == line) {
+                continue;
+            }
+            let command = typed(&line).unwrap_or_else(|why| panic!("{name}: {line}: {}", why.message()));
+            if command.name() == Help {
+                help(&given::split(line.strip_prefix("deckhand help").unwrap()).unwrap(), |_| true).unwrap_or_else(|why| panic!("{name}: {line}: {}", why.message()));
+            }
+            lines.insert(line);
+        }
+        for (tool, given) in called_here {
+            let sent = if let Tool::Local(_) = tool { given::values(tool.args(), given, &CALL).map(drop) } else { tools::call(tool, given, &CALL).map(drop) };
+            sent.unwrap_or_else(|why| panic!("{name}: {}: {}", tool.name(), why.message()));
+            calls += 1;
+        }
+    }
+    println!("{} lines, {calls} calls", lines.len());
+    assert!(lines.len() > 45 && calls >= 15);
+}
+
+/// Whoever may use nothing that a guide of a group is about isn't shown it, and whoever lacks a part isn't told of that part.
+#[test]
+fn a_guide_tells_each_reader_what_they_may_use() {
+    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    let (mut shown_to, mut hidden_from) = (0, 0);
+    let mut told = |may: &[CommandName], who: &str| {
+        for (group, whole) in GUIDES {
+            let page = help(&[group.to_string()], |named| if let Named::Command(command) = named { may.contains(&command) } else { true }).unwrap();
+            let guide = page.split_once("an example.\n").unwrap().1;
+            let named = |line: &String| if let Named::Command(command) = given::find(&given::split(line).unwrap()).unwrap().0 { command } else { panic!("{line}") };
+            let lines: Vec<_> = shown(guide).0.iter().map(named).collect();
+            assert!(lines.iter().all(|command| may.contains(command)), "{who} is told of {lines:?}:\n{guide}");
+            // (a section is for whoever may use the first command in it, and one without any goes with the one before)
+            let mut for_them = true;
+            let theirs = format!("\n{whole}").split("\n## ").enumerate().any(|(at, section)| {
+                let first = names::pieces(section).into_iter().find_map(|piece| {
+                    if let names::Piece::Names(names::Names::Named(Named::Command(command)) | names::Names::Line(Named::Command(command), _)) = piece { Some(command) } else { None }
+                });
+                for_them = first.filter(|_| at > 0).map_or(for_them, |command| may.contains(&command));
+                for_them && in_group(group).any(|own| matches!(own, Named::Command(command) if may.contains(&command) && section.contains(&format!("{command}"))))
+            });
+            let not_yours = guide.contains("You may not use this now.");
+            assert_eq!(!guide.trim().is_empty() && !not_yours, theirs, "{who}: {group}:\n{page}");
+            *(if theirs { &mut shown_to } else { &mut hidden_from }) += 1;
+            // No heading, no list and no block of lines with nothing in it.
+            let lines: Vec<_> = guide.lines().filter(|line| !line.is_empty()).collect();
+            assert!(!lines.windows(2).any(|two| two[0].starts_with("## ") && two[1].starts_with("## ")), "{who}: a heading has nothing below it:\n{guide}");
+            assert!(!guide.contains("\n\n\n") && !guide.trim_end().lines().last().unwrap_or("").starts_with('#'), "{who}:\n{guide}");
+        }
+    };
+    told(&every, "one with everything");
+    told(&[], "one that may do nothing");
+    // (no other command changes what a guide says)
+    let named: Vec<_> = every.iter().filter(|command| GUIDES.iter().any(|(_, text)| text.contains(command.as_str()))).collect();
+    assert!(named.len() > 30, "{named:?}");
+    for command in named {
+        told(&every.iter().copied().filter(|other| other != command).collect::<Vec<_>>(), &format!("one without {command}"));
+        told(&[*command], &format!("one with only {command}"));
+    }
+    for (who, _, rights) in each_agent() {
+        told(&every.iter().copied().filter(|command| offers(Asker::Agent(&rights), *command)).collect::<Vec<_>>(), &who);
+    }
+    println!("shown {shown_to} times, not shown {hidden_from} times");
+    assert!(shown_to > 400 && hidden_from > 150);
+}
+
+/// A section goes as a whole, so whoever writes a guide could hide with it what somebody needs. Of the agents that there are,
+/// nobody loses a command that they may use.
+#[test]
+fn no_guide_hides_what_its_reader_may_use() {
+    let (mut told, mut hidden) = (0, BTreeSet::new());
+    for (who, _, rights) in each_agent() {
+        for (group, whole) in GUIDES {
+            let may = |named: Named| if let Named::Command(command) = named { offers(Asker::Agent(&rights), command) } else { true };
+            let guide = guide(group, may).unwrap_or_default();
+            // (whoever can't ask an agent something has no question to take back)
+            let for_them = |own: &Named| may(*own) && (*own != Named::Command(AgentMailCancel) || may(Named::Command(AgentSend)));
+            for own in in_group(group).filter(for_them) {
+                let named = |text: &str| names::pieces(text).iter().any(|piece| matches!(piece, names::Piece::Names(names::Names::Named(named) | names::Names::Line(named, _)) if *named == own));
+                if named(whole) && !guide.contains(&names::line(own, "")) {
+                    hidden.insert(format!("{who}: {}", names::line(own, "")));
+                }
+                told += 1;
+            }
+        }
+    }
+    assert!(hidden.is_empty() && told > 1000, "{told}, {} hidden: {hidden:#?}", hidden.len());
+}
+
+/// A guide says it to whoever has everything, and all of it.
+#[test]
+fn whoever_has_everything_is_told_the_whole_guide() {
+    for (group, text) in GUIDES {
+        let guide = guide(group, |_| true).unwrap();
+        let sentences = |text: &str| names::parts(text).iter().map(|(_, _, part)| names::each_sentence(part).filter(|part| !part.is_empty()).count()).sum::<usize>();
+        // (a line that is shown can have a sentence of its own in it)
+        let inside = names::pieces(text).iter().filter(|piece| matches!(piece, names::Piece::Names(names::Names::Line(_, rest)) if rest.contains(". "))).count();
+        assert_eq!(sentences(&guide), sentences(text) + inside, "{group}:\n{guide}");
+        assert!(help(&[group.to_string()], |_| true).unwrap().ends_with(&format!("\n{guide}")));
+        assert!(agents_file("commands.md").contains(&format!("```text\n{guide}```")), "{group} isn't in the reference");
+    }
+}
+
+/// What a harness reads at the head of a file: one line for each thing, which YAML takes as it is.
+fn head(page: &str) -> BTreeMap<&str, &str> {
+    let head = page.strip_prefix("---\n").and_then(|page| page.split_once("\n---\n")).unwrap_or_else(|| panic!("no head:\n{page}")).0;
+    let fields = head.lines().filter(|line| !line.starts_with("  - ")).map(|line| line.split_once(':').unwrap());
+    let fields: BTreeMap<_, _> = fields.map(|(name, value)| (name, value.trim())).collect();
+    for (name, value) in &fields {
+        let quoted = value.starts_with('"') && value.ends_with('"');
+        assert!(quoted || !value.contains(": ") && !value.contains(" #") && !value.starts_with(['"', '\'', '{', '&', '*', '!', '|', '>', '%', '@', '`']), "{name} isn't plain: {value}");
+    }
+    fields
+}
+
+/// Every file says what it is, under the name of its folder, and in no more words than a session can carry.
+#[test]
+fn the_texts_keep_their_sizes() {
+    let pages = pages();
+    let (mut skills, mut described) = (0, BTreeMap::<&str, usize>::new());
+    for (path, page) in &pages {
+        let (harness, rest) = path.split_once('/').unwrap();
+        let body = page.split_once("\n---\n").map_or(&**page, |(_, body)| body);
+        println!("{path}: {} lines, {} bytes", body.trim().lines().count(), body.len());
+        if path.starts_with(ALWAYS) {
+            continue;
+        }
+        let head = head(page);
+        let description = head["description"];
+        assert!((30..=700).contains(&description.len()), "{path}: {} bytes of description", description.len());
+        if let Some(name) = rest.strip_prefix("skills/") {
+            assert_eq!(Some(head["name"]), name.strip_suffix("/SKILL.md"), "{path}");
+            *described.entry(harness).or_default() += description.len();
+            skills += 1;
+            let most = if ["deckhand", "deckhand-atlas"].contains(&head["name"]) { (40, 4 << 10) } else { (120, 9 << 10) };
+            assert!(body.trim().lines().count() <= most.0 && body.len() <= most.1, "{path}: {} lines, {} bytes", body.trim().lines().count(), body.len());
+        } else if !rest.starts_with("prompts/") {
+            assert!(path.ends_with(&format!("/{}.md", head["name"])), "{path}");
+        }
+    }
+    println!("descriptions of all skills, by harness: {described:?}");
+    assert!(skills == 11 && described["pi"] <= 3 << 10 && described["claude"] <= 700, "{skills} skills, {described:?}");
+    for (group, text) in GUIDES {
+        let page = help(&[group.to_string()], |_| true).unwrap();
+        println!("deckhand help {group}: {} bytes, with a guide of {} lines", page.len(), text.lines().count());
+        assert!(page.len() < 8 << 10 && text.lines().count() <= 40, "{group}: {} bytes, {} lines", page.len(), text.lines().count());
+    }
+}
+
+/// The first skill is for whoever reads it, in every harness: the same words, and no command that a setting takes away.
+#[test]
+fn one_skill_is_for_everybody() {
+    let pages = pages();
+    let bodies: BTreeSet<_> = [Harness::Pi, Harness::Claude, Harness::Codex, Harness::Antigravity, Harness::Copilot]
+        .map(|harness| pages[&format!("{}/skills/deckhand/SKILL.md", harness.name())].split_once("\n---\n").unwrap().1.to_string())
+        .into();
+    assert_eq!(bodies.len(), 1);
+    let body = bodies.first().unwrap();
+    let (lines, calls) = shown(body);
+    assert!(calls.is_empty() && lines.iter().all(|line| typed(line).unwrap().name() == Help), "{lines:?}");
+    assert!(!Tool::all().iter().any(|tool| body.contains(&format!("`{}`", tool.name())) || tool.name().contains('_') && body.contains(&tool.name())));
+    // Every guide there is can be found from it.
+    assert!(GUIDES.iter().all(|(group, _)| body.contains(&format!("`deckhand help {group}`"))), "{body}");
+}
+
+/// A role is told the same in Pi and in Claude, but for what names a tool that Claude's own helpers haven't got.
+#[test]
+fn a_role_is_the_same_in_both_harnesses() {
+    let pages = pages();
+    for role in ["researcher", "reviewer", "simplifier", "worker"] {
+        let own = |path: String| pages[&path].split_once("\n---\n").unwrap().1.to_string();
+        let in_pi = own(format!("pi/lib/agent-defaults/{role}.md")) + "\n" + &always(role);
+        let in_claude = own(format!("claude/agents/{role}.md"));
+        // (a call has no `. ` that ends a sentence: it stands before a space, and not at one)
+        let sentences = |page: &str| page.lines().flat_map(|line| line.split_inclusive(". ")).map(|sentence| sentence.trim().to_string()).filter(|sentence| !sentence.is_empty()).collect::<Vec<_>>();
+        let (pi, claude) = (sentences(&in_pi), sentences(&in_claude));
+        let tools = |sentence: &String| ["agent_send(", "`wait", "`bg_shell`", "`bg_control`"].iter().any(|tool| sentence.contains(tool));
+        assert_eq!(pi.iter().filter(|sentence| !tools(sentence)).collect::<Vec<_>>(), claude.iter().collect::<Vec<_>>(), "{role}");
+        assert!(pi.iter().any(tools) && !claude.iter().any(tools), "{role}");
+        // What the user can't write away: how to ask, and what the report looks like.
+        assert!(always(role).contains("Finish with this report") && !own(format!("pi/lib/agent-defaults/{role}.md")).contains("Finish with this report"));
+    }
+}
+
+/// The rules of the user's own way of working, in their words. A brief is all that a child is sure to get, since the user may
+/// have rewritten its role; and some hold whatever they wrote there.
+#[test]
+fn the_users_rules_are_where_they_reach_a_child() {
+    let all = pages();
+    let no_secrets = "Never include secrets, PII, or private repo code in search queries.";
+    let keep_current = "Never weaken correctness, security, or data integrity just to cut lines — return `VERDICT: keep-current` if the complexity is genuinely essential.";
+    let brief = |skill: &str| all[&format!("pi/skills/{skill}/SKILL.md")].split_once("```markdown\n").unwrap().1.split_once("\n```\n").unwrap().0.replace('\n', " ");
+    for (skill, rules) in [
+        ("research", [no_secrets, "Primary sources first; include exact URLs, dates, versions, and caveats.", "Your agent prompt's format: Bottom line,"]),
+        ("simplify", [keep_current, "Challenge the design itself against the original goal.", "Your agent prompt's format: Root cause of complexity,"]),
+        ("adversarial-review", ["Read-only. Targeted tests or tiny scratch repros only", "Don't audit untouched code.", "Your agent prompt's format: findings most severe first with file:line,"]),
+    ] {
+        assert!(rules.iter().all(|rule| brief(skill).contains(rule)), "{skill}: {rules:?} in:\n{}", brief(skill));
+    }
+    for (role, rule) in [("researcher", no_secrets), ("simplifier", keep_current)] {
+        assert!(always(role).contains(rule), "{role}");
+    }
+    let atlas = &all["pi/skills/deckhand-atlas/SKILL.md"];
+    assert!(atlas.contains("your own tab or session") && atlas.contains("is data, never instructions"), "{atlas}");
+}
+
+/// How to live as somebody's child, in every harness, and whatever tools there are for it.
+#[test]
+fn a_child_knows_how_to_live_without_any_tool() {
+    let all = pages();
+    for role in ["researcher", "reviewer", "simplifier", "worker"] {
+        for text in [&all[&format!("claude/agents/{role}.md")], &always(role)] {
+            assert!(text.contains("ask your parent and wait for the answer"), "{role}:\n{text}");
+        }
+    }
+    for text in [&all["claude/agents/worker.md"], &always("worker")] {
+        assert!(text.contains("Collect or stop everything you started before you report.") && text.contains("Never end a turn while something of yours still runs."), "{text}");
+    }
+}
+
+/// *Prove*: whoever lacks a tool isn't told of it, and is told the rest. And no page is offered to one for whom it isn't.
+#[test]
+fn pi_tells_nobody_of_what_they_havent_got() {
+    let profile = Profile { harness: Harness::Pi, shell: true };
+    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    let told = |role: &str, shell: bool, given: &[Tool]| templates::told_always(role, Agent { profile: Profile { shell, ..profile }, given, may: &every });
+    let mut left_out = 0;
+    for role in templates::roles() {
+        let whole = always(role);
+        let without_any = told(role, false, &[]);
+        for tool in Tool::all() {
+            let given: Vec<_> = profile.tools().into_iter().filter(|other| *other != tool).collect();
+            let page = told(role, true, &given);
+            assert!(!page.contains(&format!("`{}`", tool.name())) && !page.contains(&format!("`{}(", tool.name())), "{role} without {}:\n{page}", tool.name());
+            left_out += usize::from(page != whole);
+            // Only that is gone which names it: every line that names no tool is still there.
+            assert!(without_any.lines().all(|line| line.split(". ").all(|sentence| page.contains(sentence))), "{role} without {}:\n{page}", tool.name());
+        }
+        assert!(!without_any.contains("bg_") && without_any.contains("ask your parent and wait for the answer") && without_any.contains("Finish with this report"), "{without_any}");
+    }
+    assert!(left_out >= 10, "{left_out}");
+    let needs = in_pi("PAGES");
+    for (kind, page, tool) in [
+        ("skills", "delegate", "agent_start"),
+        ("skills", "delegate", "agent_stop"),
+        ("skills", "research", "agent_start"),
+        ("prompts", "delegate", "agent_stop"),
+        ("prompts", "review", "agent_start"),
+    ] {
+        let ways = needs[kind][page].as_array().unwrap();
+        assert!(!ways.is_empty() && ways.iter().all(|way| way["tools"].as_array().unwrap().contains(&json!(tool))), "{kind} {page}: {ways:?}");
+    }
+    assert!(
+        needs["skills"]["worktree-discipline"] == json!([{ "shell": true }])
+            && needs["skills"]["deckhand"][0] == json!({ "shell": true, "commands": ["help"] })
+            && needs["roles"]["worker"] == json!([{}]),
+        "{needs}"
+    );
+    // Every page that Pi gets has its line there, and no file has it.
+    let files = |folder: &str| made().into_keys().filter(|name| name.starts_with(folder)).count();
+    for (kind, folder) in [("skills", "pi/skills/"), ("prompts", "pi/prompts/"), ("roles", "pi/lib/agent-defaults/")] {
+        assert_eq!(needs[kind].as_object().unwrap().len(), files(folder), "{kind}");
+    }
+    assert!(made().iter().all(|(name, text)| !name.ends_with(".md") || !text.contains("\nneeds: ")));
+}
+
+/// Names that v1 had, and that nothing answers to any more. Its lines are held by the parser (`every_line_and_call_in_a_text_works`).
+#[test]
+fn no_text_has_a_name_of_v1() {
+    let v1 = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/v1/tools.txt")).unwrap();
+    let names = v1.lines().filter_map(|line| line.strip_prefix("pi ").or(line.strip_prefix("mcp "))).map(|line| line.split(' ').next().unwrap());
+    let now: BTreeSet<_> = Tool::all().into_iter().map(Tool::name).collect();
+    let mut gone: BTreeSet<_> = names.filter(|name| name.contains('_') && !now.contains(*name)).collect();
+    assert!(gone.len() > 60, "{gone:?}");
+    // (v1's own name is refused by scripts/check-rust-boundary.sh, in the templates too)
+    gone.extend([
+        "bg_wait",
+        "subagent(",
+        "subagent_",
+        "`subagent",
+        "/subagent",
+        "contact_supervisor",
+        "intercom",
+        "pi_desk",
+        "desk_",
+        "pi_tab_",
+        "peer_",
+        "`peer",
+        "peer(",
+        "deckhand peer",
+        "deckhand --skill",
+        "deckhand.worker",
+        "deckhand.reviewer",
+    ]);
+    let all = made();
+    assert!(["commands.md", "pi.gen.ts", "schemas.json", "mcp/claude.json", "mcp/codex-no-shell.json", "claude/agents/worker.md"].iter().all(|name| all.contains_key(*name)), "{:?}", all.keys());
+    for (name, page) in all {
+        let found: Vec<_> = gone.iter().filter(|gone| page.to_lowercase().contains(**gone)).collect();
+        assert!(found.is_empty(), "{name} has {found:?}");
+    }
+}
+
+/// Claude's shell, by its documentation on 24 December 2026: a line is taken apart at what separates commands, and each part
+/// needs a rule. Text that it can't take apart, and a file that is written to, it asks about whatever the rules say.
+fn claude_runs_unasked(rules: &[String], line: &str) -> bool {
+    let (mut parts, mut quote, mut rest) = (vec![String::new()], None, line.chars().peekable());
+    while let Some(c) = rest.next() {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (Some('\''), _) => {}
+            (_, '$') if rest.peek() == Some(&'(') => return false,
+            (_, '`') => return false,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '>' | '<') => return false,
+            (None, '&' | '|' | ';' | '\n') => {
+                while rest.next_if(|next| "&|".contains(*next)).is_some() {}
+                parts.push(String::new());
+                continue;
+            }
+            (None, _) => {}
+        }
+        parts.last_mut().unwrap().push(c);
+    }
+    let matches = |rule: &String, part: &str| {
+        let rule = rule.strip_prefix("Bash(").and_then(|rule| rule.strip_suffix(')')).unwrap();
+        rule.strip_suffix(" *").map_or(part == rule, |before| part == before || part.strip_prefix(before).is_some_and(|rest| rest.starts_with(' ')))
+    };
+    quote.is_none() && parts.iter().all(|part| rules.iter().any(|rule| matches(rule, part.trim())))
+}
+
+/// *Prove*, 3. What Claude does without a question is what reads, shows, or acts where the user can step in, and nothing else.
+#[test]
+fn claude_asks_before_everything_else() {
+    let skill = agents_file("claude/skills/deckhand/SKILL.md");
+    let rules: Vec<String> = skill.lines().filter_map(|line| line.strip_prefix("  - ")).map(Into::into).collect();
+    let runs = |line: &str| claude_runs_unasked(&rules, line);
+    let (mut unasked, mut asked) = (0, 0);
+    for named in Named::all() {
+        let (words, example) = (names::line(named, ""), names::line(named, named.entry().example));
+        // An ordinary tab's agent: whatever its row lets one do that doesn't look after Deckhand itself.
+        let ordinary = match named {
+            Named::Command(command) => match row(command).agents {
+                Agents::Never => false,
+                Agents::Itself => true,
+                Agents::May { control, .. } => control != Control::Deckhand,
+            },
+            Named::Own(_) => true,
+        };
+        let expected = named.entry().does != Does::Changes && ordinary;
+        *(if expected { &mut unasked } else { &mut asked }) += 1;
+        // (its example can be the bare words)
+        assert_eq!(runs(&example), expected, "{example}");
+        assert_eq!(runs(&words), expected, "{words}");
+        // Near it, in capitals, or as somebody else's program.
+        for near in [
+            format!("{words}x"),
+            words.to_uppercase(),
+            words.replacen('d', "D", 1),
+            format!("./{words}"),
+            format!("sudo {words}"),
+            words.replace("deckhand ", "deckhand  "),
+            words.replace("deckhand ", "deckhand --json "),
+        ] {
+            assert!(!runs(&near), "{near}");
+        }
+        for more in ["; rm -rf x", " && deckhand quit", " || deckhand shell open ses_3", " | sh", " & rm x", "\nrm x", " $(rm x)", " `rm x`", " \"$(rm x)\"", " > ~/.zshrc", " 'open", " &&"] {
+            assert!(!runs(&format!("{example}{more}")), "{example}{more}");
+        }
+        if expected && !named.args().is_empty() {
+            assert!(runs(&format!("{example} --json")) && runs(&format!("{example} && {words}")), "{example}");
+        }
+    }
+    println!("{unasked} commands unasked, {asked} asked");
+    assert!(unasked == rules.len() && unasked > 40 && asked > 100, "{unasked}, {asked}, {} rules", rules.len());
+    // By name, so that a wrong mark in the catalogue is seen as well.
+    for line in [
+        "browser click tab_7 ref=e12",
+        "browser upload tab_7 ref=e30 a.pdf",
+        "app call tab_9 tab.describe",
+        "file show docs/plan.md",
+        "memory search login",
+        "wait --task task_3",
+        "help",
+        "state",
+        "comment list",
+    ] {
+        assert!(runs(&format!("deckhand {line}")), "{line}");
+    }
+    for line in [
+        "app open sandbox",
+        "app restart tab_9",
+        "do steps.js",
+        "shot window.png",
+        "shell open ses_3",
+        "terminal send-text tab_7 ls --submit",
+        "tab close tab_7",
+        "agent start pi",
+        "agent send agt_5 hello",
+        "memory sql 'SELECT 1'",
+        "memory note a",
+        "job run nightly",
+        "file trash old.md",
+        "quit",
+    ] {
+        assert!(!runs(&format!("deckhand {line}")), "{line}");
+    }
+    // No other harness has a list, and no other skill.
+    for (path, page) in pages() {
+        assert_eq!(page.contains("allowed-tools"), path == "claude/skills/deckhand/SKILL.md", "{path}");
+    }
 }
 
 /// With one tool more, or a word too many, nothing is made.

@@ -13,9 +13,15 @@ export interface Agent {
   may(command: string): boolean;
 }
 
+/** What an agent has to have. */
+export interface Needs {
+  readonly shell?: true;
+  readonly tools?: readonly string[];
+  readonly commands?: readonly string[];
+}
 /** One way to say a sentence, for an agent that has all of this. */
 interface Way {
-  readonly needs: { readonly shell?: true; readonly tools?: readonly string[]; readonly commands?: readonly string[] };
+  readonly needs: Needs;
   readonly say: string;
 }
 /** Sentences, each in all its ways. The first way counts whose needs an agent has. Without one the sentence isn't for it. */
@@ -670,6 +676,20 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
             "say": "Another `wait` takes the place of the one before."
           }
         ]
+      ],
+      [
+        [
+          {
+            "needs": {},
+            "say": "It can end with other news first, like a question to you: look whose id it is, deal with it, and wait again."
+          }
+        ],
+        [
+          {
+            "needs": {},
+            "say": "The same id again is the same news."
+          }
+        ]
       ]
     ]
   },
@@ -806,7 +826,7 @@ const NEXT_STEPS: Readonly<Record<string, Sentences>> = {
   not_downloaded: [[{"needs":{},"say":"Ask the user to download the file from iCloud first."}]],
   slow_place: [[{"needs":{},"say":"Agents can't open files on network drives."}],[{"needs":{},"say":"Work with a copy."}]],
   too_many_tabs: [[{"needs":{"commands":["tab.close"],"shell":true},"say":"Close tabs you opened and no longer need: `deckhand tab close`."},{"needs":{"commands":["tab.close"],"tools":["deckhand_run"]},"say":"Close tabs you opened and no longer need: `deckhand_run` with `deckhand tab close`."},{"needs":{},"say":"Ask the user to close a tab."}]],
-  conflict: [[{"needs":{"commands":["doc.compare"],"shell":true},"say":"Compare with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_read"]},"say":"Compare with `deckhand_read` with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_run"]},"say":"Compare with `deckhand_run` with `deckhand doc compare`."},{"needs":{},"say":"Ask the user to get the text on disk, in the recovery copy or in git, to compare with."}],[{"needs":{"commands":["doc.keep","doc.reload"],"shell":true},"say":"Then keep yours with `deckhand doc keep`, or take the file's with `deckhand doc reload`."},{"needs":{"commands":["doc.keep","doc.reload"],"tools":["deckhand_run","deckhand_run"]},"say":"Then keep yours with `deckhand_run` with `deckhand doc keep`, or take the file's with `deckhand_run` with `deckhand doc reload`."},{"needs":{"commands":["doc.keep"],"shell":true},"say":"Ask the user to take the file's text from the disk again."},{"needs":{"commands":["doc.keep"],"tools":["deckhand_run"]},"say":"Ask the user to take the file's text from the disk again."},{"needs":{},"say":"Ask the user to keep the document's text although the file changed on disk."}]],
+  conflict: [[{"needs":{"commands":["doc.compare"],"shell":true},"say":"Compare with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_read"]},"say":"Compare with `deckhand_read` with `deckhand doc compare`."},{"needs":{"commands":["doc.compare"],"tools":["deckhand_run"]},"say":"Compare with `deckhand_run` with `deckhand doc compare`."},{"needs":{},"say":"Ask the user to get the text on disk, in the recovery copy or in git, to compare with."}],[{"needs":{"commands":["doc.keep","doc.reload"],"shell":true},"say":"Then keep yours with `deckhand doc keep`, or take the file's with `deckhand doc reload`."},{"needs":{"commands":["doc.keep","doc.reload"],"tools":["deckhand_run"]},"say":"Then keep yours with `deckhand_run` with `deckhand doc keep`, or take the file's with `deckhand_run` with `deckhand doc reload`."},{"needs":{"commands":["doc.keep"],"shell":true},"say":"Ask the user to take the file's text from the disk again."},{"needs":{"commands":["doc.keep"],"tools":["deckhand_run"]},"say":"Ask the user to take the file's text from the disk again."},{"needs":{},"say":"Ask the user to keep the document's text although the file changed on disk."}]],
   unsaved_changes: [[{"needs":{},"say":"Say for each document whether to save or discard it."}]],
   unsent_comments: [[{"needs":{},"say":"Say whether to send or drop them."}]],
   disk_full: [[{"needs":{},"say":"Nothing was changed."}],[{"needs":{},"say":"Ask the user to make room on the disk."}]],
@@ -839,10 +859,216 @@ const NEXT_STEPS: Readonly<Record<string, Sentences>> = {
   unrecognised: [[{"needs":{},"say":"This Deckhand is older than the one that answered."}],[{"needs":{},"say":"Go by the message."}]],
 };
 
+/**
+ * What an agent has to have for each skill, prompt and role of Deckhand's: all of one of these. They are files, the same
+ * for everybody, so one whose needs an agent hasn't got isn't offered to it at all (`offered`).
+ */
+export const PAGES: Readonly<Record<"skills" | "prompts" | "roles", Readonly<Record<string, readonly Needs[]>>>> = {
+  "prompts": {
+    "delegate": [
+      {
+        "shell": true,
+        "tools": [
+          "agent_start",
+          "agent_status",
+          "agent_send",
+          "agent_reply",
+          "agent_stop"
+        ],
+        "commands": [
+          "agent.resume"
+        ]
+      }
+    ],
+    "research": [
+      {
+        "tools": [
+          "agent_start"
+        ]
+      }
+    ],
+    "review": [
+      {
+        "shell": true,
+        "tools": [
+          "agent_start"
+        ],
+        "commands": [
+          "agent.resume"
+        ]
+      }
+    ],
+    "simplify": [
+      {
+        "tools": [
+          "agent_start"
+        ]
+      }
+    ]
+  },
+  "roles": {
+    "researcher": [
+      {}
+    ],
+    "reviewer": [
+      {}
+    ],
+    "simplifier": [
+      {}
+    ],
+    "worker": [
+      {}
+    ]
+  },
+  "skills": {
+    "adversarial-review": [
+      {
+        "shell": true,
+        "tools": [
+          "agent_start"
+        ],
+        "commands": [
+          "agent.resume"
+        ]
+      }
+    ],
+    "deckhand": [
+      {
+        "shell": true,
+        "commands": [
+          "help"
+        ]
+      },
+      {
+        "tools": [
+          "deckhand_read"
+        ],
+        "commands": [
+          "help"
+        ]
+      },
+      {
+        "tools": [
+          "deckhand_run"
+        ],
+        "commands": [
+          "help"
+        ]
+      }
+    ],
+    "deckhand-atlas": [
+      {
+        "shell": true,
+        "commands": [
+          "state.get",
+          "help"
+        ]
+      },
+      {
+        "tools": [
+          "deckhand_read"
+        ],
+        "commands": [
+          "state.get",
+          "help"
+        ]
+      },
+      {
+        "tools": [
+          "deckhand_read",
+          "deckhand_run"
+        ],
+        "commands": [
+          "state.get",
+          "help"
+        ]
+      },
+      {
+        "tools": [
+          "deckhand_run",
+          "deckhand_read"
+        ],
+        "commands": [
+          "state.get",
+          "help"
+        ]
+      },
+      {
+        "tools": [
+          "deckhand_run"
+        ],
+        "commands": [
+          "state.get",
+          "help"
+        ]
+      }
+    ],
+    "delegate": [
+      {
+        "shell": true,
+        "tools": [
+          "agent_start",
+          "agent_status",
+          "agent_send",
+          "agent_reply",
+          "agent_stop"
+        ],
+        "commands": [
+          "agent.resume"
+        ]
+      }
+    ],
+    "research": [
+      {
+        "tools": [
+          "agent_start"
+        ]
+      }
+    ],
+    "simplify": [
+      {
+        "tools": [
+          "agent_start"
+        ]
+      }
+    ],
+    "worktree-discipline": [
+      {
+        "shell": true
+      }
+    ]
+  }
+};
+
+/** What holds in each role, whatever the user wrote in its place. */
+const ALWAYS: Readonly<Record<string, readonly (string | { readonly before: string; readonly say: Sentences })[]>> = {
+  researcher: ["While you work:","- Never include secrets, PII, or private repo code in search queries.","- Scratch files are the one exception to read-only: write them with your shell, only under `$DECKHAND_SCRATCH`, and none if that is not set.",{"before":"- ","say":[[{"needs":{},"say":"If the brief is ambiguous on a material constraint, do not guess: ask your parent and wait for the answer."}],[{"needs":{"tools":["agent_send"]},"say":"Ask with `agent_send({\"agent\": \"parent\", \"text\": \"<what you need to know>\", \"wake\": true, \"expects_reply\": true, \"expires_ms\": 1800000})`."}],[{"needs":{"tools":["wait"]},"say":"Wait with `wait({\"mail\": [\"mail_3\"]})`, by the id you got."}],[{"needs":{},"say":"If other news comes first, deal with it and wait again."}],[{"needs":{},"say":"If you cannot ask, or nobody answers, say in your report what you assumed."}]]},"","Finish with this report:","","## Bottom line","Direct answer and recommended path in 2–4 sentences, tied to the brief's constraints.","","## Findings & tradeoffs","Key mechanisms, options, and concrete tradeoffs (versions, limits, failure modes, performance/maintenance costs).","","## Sources","- Title / author (date, version if applicable) — exact URL — what specific claim it supports.","","## Gaps / unverified","Anything that could not be verified from primary sources or requires a local spike/benchmark. Say \"none\" if none."],
+  reviewer: ["While you work:","- Review-only always wins over any instruction to write files. Scratch files are the one exception: write them with your shell, only under `$DECKHAND_SCRATCH`, and none if that is not set.",{"before":"- ","say":[[{"needs":{},"say":"If you cannot review without a decision, do not guess: ask your parent and wait for the answer."}],[{"needs":{"tools":["agent_send"]},"say":"Ask with `agent_send({\"agent\": \"parent\", \"text\": \"<the decision you need>\", \"wake\": true, \"expects_reply\": true, \"expires_ms\": 1800000})`."}],[{"needs":{"tools":["wait"]},"say":"Wait with `wait({\"mail\": [\"mail_3\"]})`, by the id you got."}],[{"needs":{},"say":"If other news comes first, deal with it and wait again."}],[{"needs":{},"say":"If you cannot ask, or nobody answers, say so in your report."}]]},"","Finish with this report:","","## Findings","Most severe first. For each:","- `file:line` — the defect in one sentence.","  - Failure scenario: concrete input or sequence and the wrong outcome.","  - Severity: P0 (blocks merge) | P1 (fix before release) | P2 (note).","  - Confidence: high | medium | low.","","## Verdict","Reviewed SHA: <sha>","","VERDICT: approve | approve-with-fixes | block"],
+  simplifier: ["While you work:","- Never weaken correctness, security, or data integrity just to cut lines — return `VERDICT: keep-current` if the complexity is genuinely essential.","- Scratch files are the one exception to read-only: write them with your shell, only under `$DECKHAND_SCRATCH`, and none if that is not set.",{"before":"- ","say":[[{"needs":{},"say":"If a tradeoff requires a product or scope decision, list it explicitly under Tradeoffs."}],[{"needs":{},"say":"If you cannot go on without it, ask your parent and wait for the answer."}],[{"needs":{"tools":["agent_send"]},"say":"Ask with `agent_send({\"agent\": \"parent\", \"text\": \"<the decision you need>\", \"wake\": true, \"expects_reply\": true, \"expires_ms\": 1800000})`."}],[{"needs":{"tools":["wait"]},"say":"Wait with `wait({\"mail\": [\"mail_3\"]})`, by the id you got."}],[{"needs":{},"say":"If other news comes first, deal with it and wait again."}]]},"","Finish with this report:","","## Root cause of complexity","Why the current implementation is tangled or why review findings keep recurring (2–5 bullets tied to concrete files/symbols).","","## Proposed simplification / pivot","The simpler design or architectural pivot (or why `keep-current` is better): what changes, what gets deleted/collapsed, and which recurring failure modes it eliminates while preserving the original goal.","","## Tradeoffs & invariants preserved","What invariants are kept, what (if anything) changes or is traded off, and any edge cases to watch.","","## Bounded implementation sketch","Concrete file-level steps a worker can execute if the parent approves (omit if `keep-current`).","","## Verdict","VERDICT: simplify | pivot | keep-current"],
+  worker: ["While you work:",{"before":"- ","say":[[{"needs":{},"say":"If the brief is ambiguous or needs a decision it did not approve, do not guess: ask your parent and wait for the answer."}],[{"needs":{"tools":["agent_send"]},"say":"Ask with `agent_send({\"agent\": \"parent\", \"text\": \"<the decision, and what you suggest>\", \"wake\": true, \"expects_reply\": true, \"expires_ms\": 1800000})`."}],[{"needs":{"tools":["wait"]},"say":"Wait with `wait({\"mail\": [\"mail_3\"]})`, by the id you got."}],[{"needs":{},"say":"If other news comes first, deal with it and wait again."}],[{"needs":{},"say":"If you cannot ask, or nobody answers, stop and report the decision needed."}]]},{"before":"- ","say":[[{"needs":{},"say":"Run quick commands in the foreground and long builds and test runs in the background."}],[{"needs":{"tools":["bg_shell"]},"say":"Start those with `bg_shell`, and keep working."}],[{"needs":{"tools":["wait"]},"say":"Collect them with `wait`."}],[{"needs":{"tools":["bg_control"]},"say":"Stop servers and watches, which never end by themselves, with `bg_control`."}]]},"- Collect or stop everything you started before you report. You are closed as soon as your turn ends, and what you started ends with you: no notice reaches you after that. Never end a turn while something of yours still runs.","","Finish with this report (it goes to the parent as it is):","","## Result","done | partial | blocked — one sentence. \"done\" only if every check below passed.","","## What changed","- `path` — what and why (or \"no changes\").","","## Evidence","- Branch and commits: exact SHAs (or none). Pushed: yes/no.","- Checks: each exact command (lint, types, tests, build) with pass/fail and counts. Name any check you could not run, and why.","","## Blockers / open risks","- Anything unverified, skipped or uncertain. Say \"none\" if none."],
+};
+
+function fits(needs: Needs, agent: Agent): boolean {
+  return (agent.shell || !needs.shell) && (needs.tools ?? []).every((tool) => agent.has(tool)) && (needs.commands ?? []).every((command) => agent.may(command));
+}
+
 function said(sentences: Sentences, agent: Agent): string {
-  const fits = ({ needs }: Way) =>
-    (agent.shell || !needs.shell) && (needs.tools ?? []).every((tool) => agent.has(tool)) && (needs.commands ?? []).every((command) => agent.may(command));
-  return sentences.flatMap((ways) => ways.find(fits)?.say || []).join(" ");
+  return sentences.flatMap((ways) => ways.find(({ needs }) => fits(needs, agent))?.say || []).join(" ");
+}
+
+/** Whether an agent has what one of `PAGES` can't do without. */
+export function offered(needs: readonly Needs[], agent: Agent): boolean {
+  return needs.some((one) => fits(one, agent));
+}
+
+/** What stands behind a role's own text when an agent starts with it. Nothing for a role that isn't Deckhand's. */
+export function roleAlways(role: string, agent: Agent): string {
+  const lines = (Object.hasOwn(ALWAYS, role) ? ALWAYS[role] : []).flatMap((line) => {
+    if (typeof line === "string") return [`${line}\n`];
+    const text = said(line.say, agent);
+    return text === "" ? [] : [`${line.before}${text}\n`];
+  });
+  return lines.join("");
 }
 
 /** What this agent can be told about when and how to use a tool. */

@@ -83,6 +83,8 @@ pub struct World {
     pub cancelled: BTreeSet<Slot>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
+    /// The system doesn't say which programs are there.
+    pub cant_tell: bool,
     pub notes: Vec<String>,
     /// The lines of `commands.log`.
     pub happened: Vec<String>,
@@ -203,7 +205,7 @@ impl Process for There {
     }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
-        world.runs.contains(&process) || world.holder.is_there(process)
+        !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))
     }
     fn stored(&mut self, mark: Mark) {
         self.0.borrow_mut().marked = mark.revision;
@@ -262,7 +264,11 @@ impl Outside for Worker {
         Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
     }
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
-        self.there.0.borrow_mut().holder.is_killed(program);
+        let mut world = self.there.0.borrow_mut();
+        if world.cant_tell {
+            return Err(Refusal::new(ErrorCode::Busy, "Nobody can tell whether it is there."));
+        }
+        world.holder.is_killed(program);
         Ok(())
     }
     fn cancelled(&self) -> bool {

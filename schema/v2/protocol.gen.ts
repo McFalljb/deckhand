@@ -3727,9 +3727,10 @@ export type Wall = number;
  */
 export type WatchNews = { what: Watched, title: Line, happened?: WatchedFor, result?: Text, };
 /**
- * What the caller watches now.
+ * What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens
+ * unseen between a look and the watch. It isn't watched.
  */
-export type WatchReply = { watching: Array<WatchRow>, };
+export type WatchReply = { watching: Array<WatchRow>, already?: Array<WatchedFor>, };
 export type WatchRow = { what: Watched, on: Array<WatchedFor>, };
 /**
  * An agent, or a tab in which there is none.

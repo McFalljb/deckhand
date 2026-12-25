@@ -579,6 +579,7 @@ fn a_secret() -> impl Strategy<Value = (String, String, String, Kind)> {
         ("Bearer ", "[A-Za-z0-9._+/=-]{16,60}", ""),
         ("-H 'X-Api-Key: ", BARE, "'"),
         ("Cookie: abc=", "[A-Za-z0-9]{8}", ""),
+        (concat!("Cookie: a=[REDA", "CTED]; b=\""), "[A-Za-z0-9]{8}", "\"; Secure"),
         ("--password ", BARE, ""),
         ("--token=", BARE, ""),
         ("--secret '", QUOTED, "'"),
@@ -668,9 +669,13 @@ proptest! {
     #[test]
     fn hidden_twice_is_hidden_once(text in anything(&[])) {
         // The limit: if somebody else's words stand in it, or a quote, a line's end, a sign of the shell or half a key's mark is
-        // gone with a secret, the rest may read differently. Then a second time hides more, and never less.
+        // gone with a secret, the rest may read differently. So it may if a header's value was a sign alone, or the name of the next
+        // header was a part of a secret. Then a second time hides more, and never less.
         let text = plain(&text);
-        let is_gone = found(&text).into_iter().any(|it| text[it.at.clone()].contains(['"', '\'', '`', '\\', '\n', '|', '&', ';', '<', '>', '(']) || text[it.at].contains("---"));
+        let is_gone = found(&text).into_iter().map(|it| &text[it.at]).any(|it| {
+            let is_sign = !it.contains(|c: char| c.is_alphanumeric());
+            is_sign || it.contains(['"', '\'', '`', '\\', '\n', '|', '&', ';', '<', '>', '(']) || ["---", "Authorization", "Cookie"].iter().any(|sign| it.contains(sign))
+        });
         let once = hidden(&text).into_owned();
         prop_assume!(!is_gone);
         prop_assert_eq!(named(&hidden(&once)), named(&once), "{:?}", named(&text));
@@ -1063,6 +1068,11 @@ fn a_cookie_is_a_list_of_fields() {
         &format!("{{'Set-Cookie': 'a=b; expires=Wed, 21 Oct 2026 07:28:00 GMT; path=/, sid={value}; Secure', 'x': 'y; z=1'}}"),
         &format!("{{'Set-Cookie': 'a={PLAIN}; expires={PLAIN}, 21 Oct 2026 07:28:00 GMT; path={PLAIN}, sid={PLAIN}; Secure', 'x': 'y; z=1'}}"),
     );
+    // without a name it is all of it, also with the signs that fill up base64
+    finds("Cookie: ", concat!("c2Vzc2lvbj", "Q3Cg=="), "\nx: y", Plain);
+    finds("curl -H 'Cookie: ", concat!("c2Vzc2lvbj", "Q3CgA="), "' https://a.example", Plain);
+    finds("{\"Cookie\":\"", concat!("c2Vzc2lvbj", "Q3CgA="), "\",\"x\":1}", Plain);
+    hides(&format!("Cookie: a={value}==; b={value}="), &format!("Cookie: a={PLAIN}; b={PLAIN}"));
     // what another header has is one, too
     hides("Authorization: Digest username=\"me\", response=\"abc\", qop=auth", &format!("Authorization: Digest {PLAIN}, response=\"{PLAIN}\", qop={PLAIN}"));
 }

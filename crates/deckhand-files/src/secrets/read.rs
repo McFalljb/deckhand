@@ -219,13 +219,14 @@ pub(super) fn fields(text: &str, at: usize, quotes: &mut Quotes) -> Read {
     all
 }
 
-/// The first field of a cookie has a name, too, and all of them may stand in quotes.
+/// The first field of a cookie has a name, too, if a value follows it, and all of them may stand in quotes.
 pub(super) fn cookie(text: &str, at: usize, quotes: &mut Quotes) -> Read {
-    static NAME: LazyLock<Regex> = LazyLock::new(|| regex(&format!(r#"^(?:[^\s=:;,"'`]|{})+="#, *MARKERS)));
+    static NAME: LazyLock<Regex> = LazyLock::new(|| regex(r#"^[\w.-]+=\\*"?[^\s=;,:)}\]"'\\]"#));
     let bytes = text.as_bytes();
     let at = if quoted(bytes, at).is_some() { at + slashes(bytes, at) + 1 } else { at };
     quotes.go_to(bytes, at);
-    fields(text, at + NAME.find(&bytes[at..]).map_or(0, |name| name.len()), quotes)
+    let name = NAME.find(&bytes[at..]).and_then(|it| it.as_bytes().iter().position(|c| *c == b'='));
+    fields(text, at + name.map_or(0, |name| name + 1), quotes)
 }
 
 /// The lines below a name in YAML, as long as they stand further in than it does. A `-` or a `+` stands before the lines of a change.

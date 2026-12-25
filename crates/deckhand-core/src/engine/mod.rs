@@ -695,7 +695,7 @@ impl Core {
             told = Err(self.life.as_told(of, refusal, why));
         }
         let mut lasting = self.model.has_lasting_change();
-        self.write_down(of, &told, &turn, did, self.model.is_touched());
+        self.write_down(of, &told, &turn, did, lasting);
         // What ends counts whatever the disk says: it was refused, somebody said no, or nobody wants it any more.
         let ends = told.is_err() || turn.decided.iter().any(|it| matches!(it, Decided::Over(..) | Decided::Cancelled(..)));
         let not_stored = self.store(turn.effect(), if ends { IfNotStored::Owed } else { if_not }).err();

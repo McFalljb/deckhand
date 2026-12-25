@@ -259,8 +259,8 @@ Until then `status` says why, and nothing that does more than look begins by its
 | before the commit | nothing | `not_run` |
 | after it, before anything left | all of it, the answer too | the stored answer |
 | while a request waits for the user's yes | nothing: it had done nothing | `not_run` |
-| while it waits for anything else, and has done or sent something, or something that acts waits for its place | `running` | `unknown` |
-| while it has only looked | nothing | `not_run` |
+| while it waits for anything else, and has stored or sent something, or something that acts waits for its place | `running` | `unknown` |
+| while it has only looked, or changed what ends with the core (an open `wait`, a question of an agent's) | nothing | `not_run` |
 | by a power cut | everything up to the last commit after which something acted | begins a new epoch: what is missing is `unknown` |
 
 - **A question that has to outlive the core** is a row of its domain, whose `start` takes it up again.

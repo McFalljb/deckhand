@@ -220,9 +220,10 @@ impl Core {
     }
 
     /// Writes down what the next core is to know of the requests that a unit moves, in that unit: its own, and those that it
-    /// ends. `did`: it left more than a refusal. `changed`: something in the model.
-    pub(super) fn write_down(&mut self, of: Option<RequestId>, told: &Result<Told, Refusal>, turn: &Turn, did: bool, changed: bool) {
-        let own = of.and_then(|id| Some((id, self.record(id, told, turn, did, changed)?)));
+    /// ends. `did`: it left more than a refusal. `lasting`: it changed something that is stored. What else it changed ends with the core,
+    /// and then it is as if it never ran.
+    pub(super) fn write_down(&mut self, of: Option<RequestId>, told: &Result<Told, Refusal>, turn: &Turn, did: bool, lasting: bool) {
+        let own = of.and_then(|id| Some((id, self.record(id, told, turn, did, lasting)?)));
         let others = turn.decided.iter().filter_map(|it| if let Decided::Over(id, why) = it { Some((*id, why)) } else { None });
         let others = others.filter_map(|(id, why)| {
             let request = self.life.request(id);
@@ -235,14 +236,14 @@ impl Core {
         }
     }
     /// Nothing, if none of its parts has done anything, or if what is written down holds.
-    fn record(&self, id: RequestId, told: &Result<Told, Refusal>, turn: &Turn, did: bool, changed: bool) -> Option<Record> {
+    fn record(&self, id: RequestId, told: &Result<Told, Refusal>, turn: &Turn, did: bool, lasting: bool) -> Option<Record> {
         let request = self.life.request(id);
         let had = self.model.engine.requests.get(&id);
         let over = match told {
             Ok(Told::Asks(_)) => return None,
             Ok(Told::Reply(answer)) if request.part.is_none() => Record::over(&request.whole.asked, answer, turn.streams.is_empty()),
             Err(refusal) if request.part.is_none() => Record::over(&request.whole.asked, &refusal.clone().into(), true),
-            _ => return ((changed || turn.effect() > Effect::Looks) && had.is_none_or(|had| had.end != End::Running)).then(|| Record::began(&request.whole.asked)),
+            _ => return ((lasting || turn.effect() > Effect::Looks) && had.is_none_or(|had| had.end != End::Running)).then(|| Record::began(&request.whole.asked)),
         };
         // (one that the user agreed to, too: whoever asks again hears the same)
         (had.is_some() || did || request.whole.agreed.is_some()).then_some(over)

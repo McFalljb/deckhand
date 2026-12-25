@@ -12,6 +12,7 @@ mod single;
 
 use std::{
     ffi::{OsStr, OsString},
+    hash::{BuildHasher, RandomState},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
@@ -26,7 +27,7 @@ use proptest::{
     option,
     prelude::*,
     sample::select,
-    test_runner::{TestError, TestRunner},
+    test_runner::{RngSeed, TestError, TestRunner},
 };
 
 use crate::{
@@ -40,7 +41,7 @@ use crate::{
     model::place::{Place, Way, Words},
 };
 
-const THREADS: usize = 8;
+const THREADS: u64 = 6;
 
 const SIGN_IN: &str = "/home/ada/.codex/auth.json";
 /// Everything is at one of these places or has one of two names of its own, if it isn't in something that was moved.
@@ -547,11 +548,15 @@ fn all_reached(reached: &Reached, wanted: impl IntoIterator<Item = String>) {
     assert!(missing.is_empty(), "{missing:?} never happened: {reached:#?}");
 }
 
-/// So many histories on each thread, or more if `PROPTEST_CASES` says so.
-fn random(is_made_up: bool, histories_each: u32, one: impl Fn(&History, &mut Reached) -> Result<(), TestCaseError> + Sync) -> Reached {
-    on_threads(|| {
-        let config = ProptestConfig { failure_persistence: None, max_shrink_time: 40_000, ..ProptestConfig::default() };
-        let mut runner = TestRunner::new(ProptestConfig { cases: config.cases.max(histories_each), ..config });
+/// So many histories on each thread. `None`: as many as `PROPTEST_CASES` says. It prints its seed: with that as `PROPTEST_RNG_SEED`
+/// they are the same ones again.
+fn random(is_made_up: bool, histories_each: Option<u32>, one: impl Fn(&History, &mut Reached) -> Result<(), TestCaseError> + Sync) -> Reached {
+    let config = ProptestConfig { failure_persistence: None, max_shrink_time: 40_000, ..ProptestConfig::default() };
+    let cases = histories_each.unwrap_or(config.cases);
+    let seed = if let RngSeed::Fixed(seed) = config.rng_seed { seed } else { RandomState::new().hash_one(()) };
+    println!("PROPTEST_RNG_SEED={seed}, {THREADS} times {cases} histories");
+    on_threads(|thread| {
+        let mut runner = TestRunner::new(ProptestConfig { cases, rng_seed: RngSeed::Fixed(seed.wrapping_add(thread)), ..config.clone() });
         let reached = std::cell::RefCell::new(Reached::new());
         match runner.run(&histories(is_made_up), |all| one(&all, &mut reached.borrow_mut())) {
             Ok(()) => reached.into_inner(),
@@ -563,7 +568,7 @@ fn random(is_made_up: bool, histories_each: u32, one: impl Fn(&History, &mut Rea
 /// Each of these on one of the threads.
 fn each<T: Sync>(all: &[T], one: impl Fn(&T, &mut Reached) + Sync) -> Reached {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    on_threads(|| {
+    on_threads(|_| {
         let mut reached = Reached::new();
         while let Some(it) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
             one(it, &mut reached);
@@ -572,9 +577,10 @@ fn each<T: Sync>(all: &[T], one: impl Fn(&T, &mut Reached) + Sync) -> Reached {
     })
 }
 /// All that was reached.
-fn on_threads(one: impl Fn() -> Reached + Sync) -> Reached {
+fn on_threads(one: impl Fn(u64) -> Reached + Sync) -> Reached {
     let all = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..THREADS).map(|_| scope.spawn(&one)).collect();
+        let one = &one;
+        let threads: Vec<_> = (0..THREADS).map(|thread| scope.spawn(move || one(thread))).collect();
         threads.into_iter().map(|thread| thread.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).collect::<Vec<_>>()
     });
     let mut reached = Reached::new();

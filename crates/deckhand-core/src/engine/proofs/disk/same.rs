@@ -27,7 +27,7 @@ use super::*;
 use crate::engine::testing::disk::{Locked, Steps, real};
 
 /// Histories, on each of the threads. (Most of the time each waits for the next tick of a clock: `a_tick`.)
-const HISTORIES: u32 = 260;
+const HISTORIES: u32 = 100;
 
 // ---- somebody else, on this machine
 
@@ -368,8 +368,20 @@ fn whatever_happens_in_the_middle_of_an_act_the_two_say_the_same() {
 
 #[test]
 fn the_made_up_disk_does_what_this_machines_does() {
+    many(Some(HISTORIES));
+}
+#[test]
+#[ignore = "as many as PROPTEST_CASES says"]
+fn the_two_say_the_same_for_long() {
+    many(None);
+}
+fn many(histories: Option<u32>) {
     rustix::process::umask(Mode::from_raw_mode(0o022));
-    let reached = random(false, HISTORIES, history);
+    let mut reached = random(false, histories, history);
+    // (what seldom comes by itself, once on purpose)
+    let locked = Does { before: vec![Other::Mode("/w".into(), 0o500)], looks: "/w/a".into(), act: Act::Folders("/w/new/a".into()), meanwhile: vec![] };
+    history(&History { ignores_case: None, systems_trash: None, steps: vec![locked] }, &mut reached).unwrap();
+    println!("{reached:#?}");
     let acts = ["Read", "Save", "At", "List", "Folder", "Folders", "Filled", "File", "Link", "Move", "Copy", "Trash", "BringBack", "Remove"];
     all_reached(&reached, acts.iter().flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}"))).chain(WORDS.map(String::from)));
 }

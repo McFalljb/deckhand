@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 /// Histories, on each of the threads.
-const HISTORIES: u32 = 1500;
+const HISTORIES: u32 = 500;
 
 /// A thing as it is, or should be.
 #[derive(Clone, PartialEq)]
@@ -411,7 +411,15 @@ const OTHERS: [&str; 13] = ["Put", "Edit", "PutAnew", "Folder", "Link", "Name", 
 
 #[test]
 fn nothing_is_lost_and_the_answer_is_true_whatever_happens() {
-    let reached = random(true, HISTORIES, history);
+    many(Some(HISTORIES));
+}
+#[test]
+#[ignore = "as many as PROPTEST_CASES says"]
+fn nothing_is_lost_for_long() {
+    many(None);
+}
+fn many(histories: Option<u32>) {
+    let reached = random(true, histories, history);
     println!("{reached:#?}");
     let acts = ACTS.iter().chain(&["Remove", "Save"]).flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}")));
     let came = ["something went", "something has another place", "killed with something half done", "made what was asked for", "copied"];
@@ -424,7 +432,7 @@ fn nothing_is_lost_and_the_answer_is_true_whatever_happens() {
 fn each_thing_that_can_happen_at_each_place_does_no_harm() {
     let new = || PathBuf::from("/w/c");
     let put = |at: &str, text: &str| Other::Put(at.into(), text.into());
-    // (three pieces, only where it is asked for, and on one kind of disk: it takes long)
+    // (three pieces, only where it is asked for: it takes long)
     let large = "0123456789abcdef".repeat(150_000);
     let tree = |looks: &str| -> Vec<Other> {
         let folders = ["/w/a/b", "/w/a/d"].map(|at| Other::Folder(at.into()));
@@ -503,9 +511,13 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
     ];
     let happens = others.into_iter().map(Meanwhile::Does).chain([Meanwhile::Stops, Meanwhile::Dies, Meanwhile::Fails(1), Meanwhile::Fails(usize::MAX), Meanwhile::DiesAnywhere]);
     let happens: Vec<_> = happens.collect();
-    let worlds = [(None, None), (Some(true), None), (Some(false), None), (None, Some(true)), (None, Some(false))];
-    let on = |looks: &str| if looks == LARGE { &worlds[..1] } else { &worlds };
-    let all: Vec<_> = acts.iter().flat_map(|act| happens.iter().flat_map(move |what| on(act.0).iter().map(move |world| (act, what, *world)))).collect();
+    // (whether names are the same in another case, and what the system's own Trash says, where it makes a difference)
+    let worlds = |act: &Act| match act {
+        Act::Move(..) => vec![(None, None), (Some(true), None), (Some(false), None)],
+        Act::Trash(_) | Act::BringBack(_) => vec![(None, None), (None, Some(true)), (None, Some(false))],
+        _ => vec![(None, None)],
+    };
+    let all: Vec<_> = acts.iter().flat_map(|act| happens.iter().flat_map(move |what| worlds(&act.1).into_iter().map(move |world| (act, what, world)))).collect();
     let wrong = std::sync::Mutex::new(Reached::new());
     let reached = each(&all, |((looks, act), what, (ignores_case, systems_trash)), reached| {
         for after in 0.. {

@@ -136,11 +136,11 @@ pub fn begin(cx: &mut Cx<'_>, atlas: bool) -> SessionId {
 pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result<(), Refusal> {
     let row = cx.model.sessions.session(session)?;
     let was = row.layout.clone();
+    let by_agent = matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. });
     if let Change::New { to, .. } | Change::Move { to, .. } = &mut change {
-        *to = as_it_stands(cx, row, *to);
+        *to = as_it_stands(row, *to, cx.at().0.filter(|_| by_agent));
     }
-    let covered = cx.model.sessions.covers(session);
-    let (by_agent, room) = (matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. }), cx.model.sessions.room());
+    let (covered, room) = (cx.model.sessions.covers(session), cx.model.sessions.room());
     let (now, covers) = was.after(covered, &change, by_agent, room.as_ref(), cx)?;
     if let Err(why) = now.check() {
         panic!("{change:?} leaves {session} wrong: {why}\n{was:?}\n{now:?}");
@@ -185,11 +185,11 @@ fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
     }
 }
 
-fn as_it_stands(cx: &Cx<'_>, session: &Session, to: To) -> To {
+/// `To::Side`, as the panes are now. `agent`: the tab of the agent that wants it, which is with its own wherever that was moved to.
+pub(super) fn as_it_stands(session: &Session, to: To, agent: Option<TabId>) -> To {
     let To::Side(side) = to else { return to };
     let (side, layout) = (if session.atlas { Side::Main } else { side }, &session.layout);
-    let own = if let Caller::Agent { .. } = cx.caller { cx.at().0 } else { None };
-    let own = own.and_then(|tab| layout.pane_of(tab)).filter(|pane| layout.side_of(*pane) == Some(side));
+    let own = agent.and_then(|tab| layout.pane_of(tab)).filter(|pane| layout.side_of(*pane) == Some(side));
     own.map_or(To::Side(side), |pane| To::Pane { pane, index: None })
 }
 
@@ -443,13 +443,15 @@ impl Layout {
         let is_lost = self.used.last().is_none_or(|pane| self.shows(*pane).is_none());
         let there: Vec<_> = self.panes().map(|leaf| leaf.id).collect();
         self.used.retain(|pane| there.contains(pane));
-        let unused: Vec<_> = there.into_iter().filter(|pane| !self.used.contains(pane)).collect();
+        // (of several that nobody used, the first one comes to the front first)
+        let unused: Vec<_> = there.into_iter().rev().filter(|pane| !self.used.contains(pane)).collect();
         self.used.splice(0..0, unused);
         if is_lost {
             let own = was.used.last().and_then(|pane| was.side_of(*pane));
-            let with_tab = |side| self.used.iter().rev().copied().find(|pane| self.shows(*pane).is_some() && (side == None || self.side_of(*pane) == side));
-            let next = with_tab(own).or_else(|| with_tab(None));
-            let _ = next.map(|pane| self.focus(pane));
+            let with_tab = |is_own: bool| self.used.iter().rev().copied().find(|pane| self.shows(*pane).is_some() && (self.side_of(*pane) == own) == is_own);
+            if let Some(pane) = with_tab(true).or_else(|| with_tab(false)) {
+                self.focus(pane).expect("it is there");
+            }
         }
     }
 

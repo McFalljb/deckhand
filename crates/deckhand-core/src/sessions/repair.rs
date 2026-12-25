@@ -28,35 +28,37 @@ pub(super) fn repair(cx: &mut Cx<'_>) {
     }
 }
 
-/// `tabs`: all that the session has. A tab without a place goes where the keyboard was last, and that is settled before any empty
-/// pane goes.
+/// `tabs`: all that the session has. One whose place nobody knows goes to the main side, where every kind of tab can be, and there
+/// to the pane that was used last. That is settled before any empty pane goes.
 pub(super) fn mended(was: &Layout, atlas: bool, tabs: &[TabId], new: &mut impl Numbers) -> Layout {
     let main = tree(was, Side::Main, None, new);
     let files = was.files.as_ref().filter(|_| !atlas).map(|_| tree(was, Side::Files, Some(&main), new));
     let mut now = Layout { tabs: vec![], main, files, used: vec![] };
 
-    let place = |pane: PaneId| {
-        let is_there = now.side_of(pane).is_some();
+    let first = |side| now.panes_of(side).next().map(|leaf| leaf.id);
+    let last_used = was.used.iter().rev().copied().find(|pane| now.side_of(*pane) == Some(Side::Main));
+    let on_main = last_used.or_else(|| first(Side::Main)).expect("a tree has a pane");
+    let place = |pane: PaneId| match (now.side_of(pane), was.side_of(pane)) {
+        (Some(_), _) => pane,
         // (the panes of a tree that was given up are one now)
-        let instead = || now.panes_of(was.side_of(pane)?).next().map(|leaf| leaf.id);
-        if is_there { Some(pane) } else { instead() }
+        (None, Some(side)) => first(side).unwrap_or(on_main),
+        (None, None) => on_main,
     };
     let mut used = vec![];
-    for pane in was.used.iter().filter_map(|pane| place(*pane)) {
+    for pane in was.used.iter().map(|pane| place(*pane)) {
         used.retain(|other| *other != pane);
         used.push(pane);
     }
-    let focus = used.last().copied().or_else(|| now.panes().next().map(|leaf| leaf.id)).expect("there is a pane on the main side");
 
     let mut members: Vec<Member> = vec![];
     for member in &was.tabs {
         if tabs.contains(&member.tab) && !members.iter().any(|other| other.tab == member.tab) {
-            members.push(Member { pane: place(member.pane).unwrap_or(focus), ..member.clone() });
+            members.push(Member { pane: place(member.pane), ..member.clone() });
         }
     }
     for tab in tabs {
         if !members.iter().any(|member| member.tab == *tab) {
-            members.push(Member { tab: *tab, pane: focus, stays: false, preview: false });
+            members.push(Member { tab: *tab, pane: on_main, stays: false, preview: false });
         }
     }
     members.sort_by_key(|member| !member.stays);

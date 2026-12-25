@@ -166,8 +166,8 @@ pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<Chang
     }
     // (which things those are, nobody has looked yet. It is asked again then: `prepared`)
     is_free(cx.model, settles.as_slice(), todo.iter().flat_map(Todo::places), &UNSEEN)?;
-    // (whoever wrote them can have told a secret. It is taken out before anything is stored)
-    let clean = |words: Option<Words>| words.map(|words| Words::new(&hidden(words.told())));
+    // (whoever wrote them can have told a secret. It is taken out before anything is stored, and before it is cut: half a secret isn't seen)
+    let clean = |words: Option<Words>| words.map(|words| Words::new(Line::cleaned(&hidden(words.told())).as_str()));
     let row = Row { summary: clean(row.summary), why: clean(row.why), ..row };
     let change: ChangeId = cx.new_id();
     // (a store that was put back gives a number twice. What the other one kept isn't this one's)

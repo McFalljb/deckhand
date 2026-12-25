@@ -1380,6 +1380,32 @@ fn the_list_comes_in_parts() {
     assert!(!there.summary.unwrap().to_string().contains("/home/ada"));
 }
 
+/// Whoever says why can have told a secret. It is nowhere in the store, also not the first half of one that the end of the text cuts.
+#[test]
+fn no_secret_that_somebody_tells_is_stored() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let words = |before: usize| format!("{} {secret} for it", "x".repeat(before));
+    let line = |text: &str| Some(Line::cleaned(text));
+    desk.asks(&mut user, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new("/w/a").unwrap(), why: line(&words(1)), summary: line(&words(3)) });
+    rests(&mut desk);
+    let recorded = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerRecord>().unwrap().change;
+    let part = Part::Whole { at: Place::new("/w/b").unwrap(), was: Image::Nothing, to: Some(New::File(NewFile { text: b"b".as_slice().into(), mode: 0o644 })) };
+    let [summary, why] = [490, 5].map(|before| Some(crate::model::place::Words::new(&words(before))));
+    let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], is_kept: true };
+    desk.does(|cx| probe::begin_to_change(cx, change, "live came done or live came WHY").unwrap());
+    rests(&mut desk);
+    let changed = last(&desk);
+    assert!(changed > recorded);
+    // (an undo says the same of itself)
+    undoes(&mut desk, &mut user, one(changed)).unwrap();
+    let store = desk.there.0.borrow().store.iter().filter(|((table, _), _)| table == "changes").map(|(_, row)| row.clone()).collect::<Vec<_>>();
+    assert!(store.len() == 3 && store.iter().all(|row| !row.contains(&secret[..10])), "{store:?}");
+    let told = row(&mut desk, &mut user, recorded);
+    assert!([told.why, told.summary].iter().all(|it| it.as_ref().is_some_and(|it| it.as_str().starts_with('x') && it.as_str().ends_with("for it"))));
+}
 /// The rows of a newer Deckhand stay, and whoever looks is told. What it kept for them stays, too.
 #[test]
 fn what_cant_be_read_is_said_and_left() {
@@ -1446,6 +1472,31 @@ pub fn of_too_many_changes_the_oldest_goes_with_what_was_kept() {
     desk.does(|cx| probe::does(cx, "choose z 1"));
     rests(&mut desk);
     assert_eq!((ids(&desk).contains(&removed), kept(&desk).len()), (false, 1));
+    is_at_rest(&desk);
+}
+/// A removal, and what somebody changed past Deckhand: hundreds of other changes and a new core later both can still be undone.
+#[test]
+fn the_last_change_of_a_thing_outlives_many_others() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    puts(&desk, "/w/b", "b");
+    runs(&mut desk, &mut user, "change /w/a:a>-").unwrap();
+    let removed = last(&desk);
+    runs(&mut desk, &mut user, "change /w/b:b>B").unwrap();
+    puts(&desk, "/w/b", "theirs");
+    checks(&mut desk, &mut user, None);
+    let theirs = last(&desk);
+    desk.does(|cx| (0..=crate::limits::CHANGES_KEPT_MAX).for_each(|n| probe::does(cx, &format!("choose x {n}"))));
+    rests(&mut desk);
+    desk.restart(Ends::Killed);
+    let mut user = desk.window();
+    rests(&mut desk);
+    assert_eq!(checks(&mut desk, &mut user, Some("/w/a")).checked.get(), 1);
+    for (id, path, is) in [(removed, "/w/a", "a"), (theirs, "/w/b", "B")] {
+        assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, &*text(&desk, path)), (vec![id], is));
+    }
+    rests(&mut desk);
     is_at_rest(&desk);
 }
 /// Each limit, and right under it.

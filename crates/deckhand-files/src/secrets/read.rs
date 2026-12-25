@@ -84,8 +84,9 @@ fn quoted(bytes: &[u8], at: usize) -> Option<(Range<usize>, usize)> {
     None
 }
 
+/// How many `\` stand here. More than seven belong to no quote, and a long row of them isn't counted again at each.
 fn slashes(bytes: &[u8], at: usize) -> usize {
-    bytes[at..].iter().take_while(|c| **c == b'\\').count()
+    bytes[at..].iter().take(8).take_while(|c| **c == b'\\').count()
 }
 
 fn is_quote(c: &u8) -> bool {

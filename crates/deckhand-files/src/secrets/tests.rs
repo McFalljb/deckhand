@@ -864,6 +864,8 @@ fn no_text_of_a_mebibyte_takes_long() {
     let pieces = hostile.into_iter().flat_map(|piece| [piece.to_owned(), format!("{piece}\n")]);
     // (one with something hidden in it is read again, but not all of it)
     let marked = ["token=", "token=a\\ ", "TOKEN='a ", "Bearer a\\ "].map(|piece| format!("{}{PLAIN}'\n", piece.repeat((1 << 14) / piece.len())));
+    // (and so is a long row of the same sign)
+    let marked = marked.into_iter().chain([r"\", "'", "(", "[", "<", "$(", "-"].map(|sign| format!("TOKEN=a{}\n", sign.repeat(1 << 14))));
     let pieces = pieces.chain(marked).chain(["]ghp_aaaaaaaa ".to_owned(), format!("{PLAIN}ghp_aaaaaaaa"), format!("TOKEN={PLAIN}")]);
     let slow: Vec<_> = pieces.map(|piece| (time_for(&piece, limit), piece.chars().take(150).collect::<String>())).filter(|(time, _)| *time > limit).collect();
     assert!(slow.is_empty(), "{slow:?}");

@@ -148,6 +148,9 @@ fn holds(rule: &str, right: History, wrong: History) {
 fn never_ran() -> RequestOutcomeReply {
     RequestOutcomeReply::NotRun(NoAnswer {})
 }
+fn was_done() -> RequestOutcomeReply {
+    RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(Replied::TerminalSendText(Done {})) })
+}
 fn unknown() -> RequestOutcomeReply {
     RequestOutcomeReply::Unknown(NoAnswer {})
 }
@@ -417,9 +420,6 @@ fn rule_7_whatever_runs_lives() {
 #[test]
 fn what_is_said_of_a_request_is_what_is_known_of_it() {
     let rule = "what is said of a request is what is known of it";
-    fn was_done() -> RequestOutcomeReply {
-        RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(Replied::TerminalSendText(Done {})) })
-    }
     fn after(t: &mut Told, has: bool, said: RequestOutcomeReply) {
         let n = t.wrote();
         if has {
@@ -460,17 +460,42 @@ fn what_is_said_of_a_request_is_what_is_known_of_it() {
 /// It was undone, or this core owes it: only the core knows.
 #[test]
 fn on_a_full_disk_two_words_are_right() {
-    for said in [never_ran(), unknown()] {
-        let mut t = Told::new();
-        t.epoch = 2;
-        t.judge.core_ends(Ends::PutBack, t.judge.stored.rows.clone(), 0, [RUN]);
+    let rule = "what is said of a request is what is known of it";
+    fn is_let_go(t: &mut Told, said: RequestOutcomeReply) {
+        let n = t.wrote();
+        t.judge.has(RUN, count(1));
+        t.fails([t.gone(n), mark(1)]);
+        t.is_told_of(n, said);
+    }
+    holds(rule, |t| is_let_go(t, was_done()), |t| is_let_go(t, never_ran()));
+    holds(rule, |t| is_let_go(t, unknown()), |t| is_let_go(t, never_ran()));
+    // But it is in its new epoch from the start.
+    fn is_new(t: &mut Told, of_the_new_one: bool, said: RequestOutcomeReply) {
+        t.ends(Ends::PutBack);
         t.judge.comes(RUN, count(0), None, &[]);
         t.fails([epoch(2)]);
-        t.epoch = 1;
-        let n = t.judge.asks(Asked::new(id(500, 1), WINDOW, a_script("x").into(), writes(), None));
+        t.epoch = if of_the_new_one { 2 } else { 1 };
+        let n = t.judge.asks(Asked::new(id(500, t.epoch), WINDOW, a_script("x").into(), writes(), None));
         t.epoch = 2;
         t.is_told_of(n, said);
     }
+    holds(rule, |t| is_new(t, true, never_ran()), |t| is_new(t, true, unknown()));
+    holds(rule, |t| is_new(t, false, unknown()), |t| is_new(t, false, never_ran()));
+}
+/// Its client was away when it ended, on a full disk. Somebody else hears of it, and then there is room.
+#[test]
+fn what_somebody_heard_of_an_end_is_stored_later() {
+    fn is_declined(t: &mut Told, stored: ErrorCode) {
+        let n = t.asks(acts());
+        t.judge.goes(RUN, 0, false);
+        t.judge.book[n].reaches(ErrorCode::Declined);
+        t.judge.book[n].reaches(ErrorCode::Cancelled);
+        t.fails([t.over(n, &no(ErrorCode::Declined))]);
+        let said = json!({ "state": "refused", "command": "terminal.send_text", "refusal": { "code": "declined", "message": "No." } });
+        t.is_told_of(n, serde_json::from_value(said).unwrap());
+        t.stores([t.over(n, &no(stored))]);
+    }
+    holds("a record gets one end, and that is what is said", |t| is_declined(t, ErrorCode::Declined), |t| is_declined(t, ErrorCode::Cancelled));
 }
 #[test]
 fn an_end_is_stored_before_it_is_said() {

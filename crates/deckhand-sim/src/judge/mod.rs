@@ -426,11 +426,13 @@ impl Judge {
             RequestOutcomeReply::Refused(_) => "it was refused",
         });
         let (words, is_whole) = (self.words(other), self.is_told_all(n));
-        if !words.iter().any(|word| word.is_outcome(self.book[other].command.name(), said, is_whole)) {
-            self.says_wrongly(other, "what is said of a request is what is known of it", format!("{said:?}, and it is {words:?}"));
-        }
-        if !matches!(said, RequestOutcomeReply::Running(_)) {
-            self.book[other].is_over();
+        let is_said = |word: &Word| word.is_outcome(self.book[other].command.name(), said, is_whole);
+        match words.iter().find(|word| is_said(word)) {
+            None => self.says_wrongly(other, "what is said of a request is what is known of it", format!("{said:?}, and it is {words:?}")),
+            Some(Word::Runs) => {}
+            // (it has ended without a word, for its client was away)
+            Some(Word::Over(end)) if self.book[other].lives() => self.ends(other, end.clone()),
+            Some(_) => self.book[other].is_over(),
         }
     }
     /// If it is refused for that, it has a reason now: its caller has as many questions open as they may, or its client as many

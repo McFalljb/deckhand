@@ -57,6 +57,8 @@ pub struct Asked {
 struct Now {
     /// It was sent to this core, and nobody has said or stored its end.
     lives: bool,
+    /// Somebody has, in this core.
+    ended: bool,
     /// It has or had no link, so it can have ended without a word.
     is_alone: bool,
     /// Which of the things that it does have left. Of one beside it: that this has begun.
@@ -199,7 +201,12 @@ impl Asked {
     }
     pub fn ends(&mut self, how: Final) {
         self.is_over();
+        self.now.ended = true;
         self.end = Some(how);
+    }
+    /// This core has said its end, or stored it.
+    pub fn has_ended(&self) -> bool {
+        self.now.ended
     }
     /// However that was.
     pub fn is_over(&mut self) {

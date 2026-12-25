@@ -13,6 +13,7 @@
 //!
 //! **A commit that failed** can have been undone, or this core still owes it. Nobody outside can tell which. But the next one has
 //! all that is owed in it, so only the last one is kept (`tried`), until one is stored. The word with it or without it is right.
+//! Only a new epoch is never undone: the core goes by it from its start.
 
 use std::collections::BTreeMap;
 
@@ -155,7 +156,7 @@ impl Stored {
         self.records.get(&id).is_some_and(|record| record.end == End::Running)
     }
     /// What this store says of a request that isn't over, or is. (Nobody has it running that doesn't live: rule 7.)
-    fn word(&self, id: RequestId, with: Option<&Commit>, lives: bool) -> Word {
+    fn word(&self, id: RequestId, epoch: Option<StoreEpoch>, with: Option<&Commit>, lives: bool) -> Word {
         let record = with.and_then(|commit| commit.records.get(&id)).map_or_else(|| self.records.get(&id), Option::as_ref);
         if let Some(record) = record {
             return match &record.end {
@@ -166,7 +167,6 @@ impl Stored {
             };
         }
         let mark = with.and_then(|commit| commit.marks.get(&id.client)).map_or_else(|| self.marks.get(&id.client), Option::as_ref);
-        let epoch = with.and_then(|commit| commit.epoch).or(self.epoch);
         if Some(id.epoch) == epoch && mark.is_none_or(|up_to| id.seq.get() > *up_to) { Word::NeverRan } else { Word::NobodyKnows }
     }
 }
@@ -189,11 +189,15 @@ impl Judge {
         }
         // (while it has no link, it can have ended without a word)
         if !asked.surely_lives() {
-            words.push(self.stored.word(asked.id, None, asked.lives()));
-            words.extend(self.tried.as_ref().map(|tried| self.stored.word(asked.id, Some(tried), asked.lives())));
+            words.push(self.word(n, None, asked.lives()));
+            words.extend(self.tried.as_ref().map(|tried| self.word(n, Some(tried), asked.lives())));
         }
         words.retain(|word| *word != Word::NeverRan || !asked.has_left());
         words
+    }
+    fn word(&self, n: usize, with: Option<&Commit>, lives: bool) -> Word {
+        let epoch = self.tried.as_ref().and_then(|tried| tried.epoch).or(self.stored.epoch);
+        self.stored.word(self.book[n].id, epoch, with, lives)
     }
     pub fn view(&self) -> View<'_> {
         View::of(&self.stored)
@@ -201,7 +205,7 @@ impl Judge {
     /// The end of this one is written down: in the store, or this core owes it. Or it owes the store that nobody can tell, and
     /// so it never began.
     pub fn has_stored(&self, n: usize, end: &Final) -> bool {
-        let is_so = |with| match self.stored.word(self.book[n].id, with, true) {
+        let is_so = |with| match self.word(n, with, true) {
             Word::Runs | Word::NeverRan => false,
             Word::NobodyKnows if with.is_none() => false,
             word => word.is_answer(end, self.is_told_all(n)),
@@ -300,7 +304,7 @@ impl Judge {
                 }
             }
             End::Over(end) => {
-                let is_owed = || asked.serial.is_some() && asked.end.as_ref().is_some_and(|said| Word::Over(end.clone()).is_answer(said, self.is_told_all(n)));
+                let is_owed = || asked.has_ended() && asked.end.as_ref().is_some_and(|said| Word::Over(end.clone()).is_answer(said, self.is_told_all(n)));
                 let is_from_before = || self.stored.is_running(asked.id) && code(end) == Some(ErrorCode::Interrupted);
                 if asked.lives() {
                     asked.may_end(end, &View(&self.stored.rows, Some(commit))).unwrap_or_else(|rule| asked.breaks(rule, if code(end).is_some() { "refused" } else { "done" }));

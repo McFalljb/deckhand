@@ -714,6 +714,32 @@ fn nothing_of_a_view_goes_between_the_parts_of_another() {
     }
 }
 
+/// Two that connect one after the other, and the second is known sooner. The core hears of it first, and still knows that it is the
+/// one that was opened last.
+#[test]
+fn a_link_has_its_number_from_when_it_was_opened() {
+    let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
+    let path = place.path().join(deckhand_os::places::CORE_SOCKET);
+    let listening = sock::listen(&path).unwrap();
+    let mut desk = Desk::new();
+    let (goes_on, waits) = mpsc::channel();
+    let opens = |looks: Box<dyn FnOnce() + Send>| {
+        let theirs = sock::connect(&path).unwrap();
+        let ours = sock::accept(&listening).unwrap();
+        let opener = Opener::of(&ours).unwrap();
+        desk.links.0.borrow_mut().look_at(ByteStream::Socket(ours), opener, move |_| {
+            looks();
+            Err("this is a test")
+        });
+        File::from(theirs)
+    };
+    let mut clients = [Box::new(move || waits.recv_timeout(Duration::from_secs(40)).unwrap()) as Box<dyn FnOnce() + Send>, Box::new(|| {})].map(opens);
+    clients.iter_mut().zip(["first\n", "second\n"]).for_each(|(client, says)| client.write_all(says.as_bytes()).unwrap());
+    desk.until("the second is heard", &mut [], |desk, _| desk.heard == [(LinkId(2), What::Opened), (LinkId(2), What::Said(b"second".into()))]);
+    goes_on.send(()).unwrap();
+    desk.until("the first is heard", &mut [], |desk, _| desk.heard[2..] == [(LinkId(1), What::Opened), (LinkId(1), What::Said(b"first".into()))]);
+}
+
 /// Not even a program that has the link from it, whether that still runs or not. (Linux names whoever connected, for good, but
 /// has no window either.)
 #[cfg(target_os = "macos")]
@@ -727,7 +753,7 @@ fn nobody_but_the_window_speaks_on_its_link() {
         let socket = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
         let here = sock::accept(&listening).unwrap();
         let window = Some(Opener::of(&here).unwrap());
-        let arrival = Arrival { stream: ByteStream::Socket(here), peer: NOBODY, name: "the window".into(), window, was_looked_at: false };
+        let arrival = Arrival { stream: ByteStream::Socket(here), peer: NOBODY, name: "the window".into(), window, was_looked_at: None };
         desk.links.door().arrivals.send(arrival).unwrap();
         desk.opened += 1;
         let (write, read) = (Some(socket.try_clone().unwrap().into()), Some(socket.into()));

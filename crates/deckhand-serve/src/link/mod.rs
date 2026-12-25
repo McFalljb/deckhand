@@ -31,7 +31,7 @@ use std::{
 use deckhand_core::{
     engine::{
         inbox::Inbox,
-        io::{Event, LinkId, MessageBus, Peer, ProcessId, Sent},
+        io::{Event, LinkId, MessageBus, Peer, ProcessId, Sent, Signed},
         outbox::{Next, Outbox, Sending},
     },
     limits::LINKS_MAX,
@@ -235,8 +235,9 @@ struct Arrival {
     peer: Peer,
     name: String,
     window: Option<Opener>,
-    /// Its signature was looked at, on a thread of its own.
-    was_looked_at: bool,
+    /// Its signature was looked at, on a thread of its own. It has its number from before that: of two links the one that was
+    /// opened last has the higher one, whoever was looked at first.
+    was_looked_at: Option<LinkId>,
 }
 
 /// For the threads that let somebody in and know who that is: the network edge.
@@ -253,7 +254,7 @@ impl Door {
             Peer::Browser { .. } => "a browser",
             Peer::Machine { .. } => "another machine",
         };
-        let is_in = self.arrivals.try_send(Arrival { stream, peer, name: name.into(), window: None, was_looked_at: false }).is_ok();
+        let is_in = self.arrivals.try_send(Arrival { stream, peer, name: name.into(), window: None, was_looked_at: None }).is_ok();
         self.waker.wake();
         is_in
     }
@@ -450,7 +451,7 @@ impl All {
         while self.links.len() < HELD_MOST
             && let Ok(arrival) = self.arrivals.try_recv()
         {
-            self.looked_at -= usize::from(arrival.was_looked_at);
+            self.looked_at -= usize::from(arrival.was_looked_at.is_some());
             self.comes_in(arrival);
         }
         (self.round, self.hears_all) = (self.inbox.links().collect(), false);
@@ -495,10 +496,13 @@ impl All {
         if self.is_over {
             return;
         }
-        self.last += 1;
-        let id = LinkId(self.last);
+        let id = it.was_looked_at.unwrap_or_else(|| self.number());
         self.links.insert(id, Link::new(it.stream, it.name, it.window));
         self.opened.push_back((id, it.peer));
+    }
+    fn number(&mut self) -> LinkId {
+        self.last += 1;
+        LinkId(self.last)
     }
     fn let_in(&mut self) {
         // (whoever comes and goes at once takes no place, and there can be many of them)
@@ -523,21 +527,21 @@ impl All {
         };
         let stream = ByteStream::Socket(socket);
         if opener.may_be_window(&self.starters) {
-            return self.look_at(stream, opener);
+            return self.look_at(stream, opener, Opener::is_window);
         }
         let name = format!("process {}", opener.pid());
-        self.comes_in(Arrival { stream, peer: Peer::Program { line: opener.line, ours: None }, name, window: None, was_looked_at: false });
+        self.comes_in(Arrival { stream, peer: Peer::Program { line: opener.line, ours: None }, name, window: None, was_looked_at: None });
     }
     /// Whether it is the window. The answer comes in at the door.
-    fn look_at(&mut self, stream: ByteStream, opener: Opener) {
-        let door = self.door.clone();
+    fn look_at(&mut self, stream: ByteStream, opener: Opener, is_window: impl FnOnce(&Opener) -> Result<Signed, &'static str> + Send + 'static) {
+        let (door, number) = (self.door.clone(), self.number());
         let looks = thread::Builder::new().name("whose signature".into()).spawn(move || {
             let (pid, line) = (opener.pid(), opener.line.clone());
-            let (ours, name) = match opener.is_window() {
+            let (ours, name) = match is_window(&opener) {
                 Ok(signed) => (Some(signed), format!("the window (process {pid})")),
                 Err(why) => (None, format!("process {pid}, whose signature isn't Deckhand's ({why})")),
             };
-            let arrival = Arrival { stream, window: ours.map(|_| opener), peer: Peer::Program { line, ours }, name, was_looked_at: true };
+            let arrival = Arrival { stream, window: ours.map(|_| opener), peer: Peer::Program { line, ours }, name, was_looked_at: Some(number) };
             let _ = door.arrivals.send(arrival); // (an error: this core has ended)
             door.waker.wake();
         });

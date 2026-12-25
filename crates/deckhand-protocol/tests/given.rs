@@ -114,6 +114,8 @@ fn a_mistake_is_named() {
         ("browser click", "`<tab>` is missing: a browser tab's id, like `tab_7`."),
         ("browser click tab_7 a b", "“b” is too much here. Put a text with spaces between quotes."),
         ("browser click tab_7 a --softly", "There is no argument `softly` here. There are: `<tab>`, `<selector>`, `--x`, `--y`, `--button`, `--double`, `--modifiers`."),
+        ("browser click tab_7 a --buton left", "There is no argument `buton` here. Do you mean `--button`? There are: "),
+        ("wait --timeout 5", "There is no argument `timeout` here. Do you mean `--timeout-ms`? There are: "),
         ("browser click tab_7 a --button", "A value is missing after --button: `left`, `middle` or `right`."),
         ("browser click tab_7 a --button left --button right", "`button` is there twice."),
         ("browser click tab_7 a --x here", "`--x` is a number, and not \"here\"."),
@@ -465,5 +467,23 @@ fn every_argument_that_takes_words_takes_only_those() {
                 assert!(words.len() > 1, "{}", arg.name);
             }
         }
+    }
+}
+
+/// A wrong word says what was perhaps meant, and never repeats a text that stands behind it.
+#[test]
+fn a_wrong_word_names_the_nearest_command() {
+    for (typed, said) in [
+        ("browser clik tab_7 ref=e12", "There is no command “browser clik”. Do you mean `deckhand browser click`?"),
+        ("deckhand brwser type tab_7 hunter2", "There is no command “brwser type”. Do you mean `deckhand browser type`?"),
+        // (what v1 called it)
+        ("read tab_7", "There is no command “read tab_7”. Do you mean `deckhand browser read`?"),
+        ("agent mail_cancel", "There is no command “agent mail_cancel”. Do you mean `deckhand agent mail-cancel`?"),
+        ("STATE", "There is no command “STATE”. Do you mean `deckhand state`?"),
+        ("frobnicate --now", "There is no command “frobnicate”."),
+        ("--now", "There is no command “”."),
+    ] {
+        let refusal = given::no_command(&given::split(typed).unwrap());
+        assert_eq!((refusal.code(), refusal.message()), (ErrorCode::UnknownCommand, said));
     }
 }

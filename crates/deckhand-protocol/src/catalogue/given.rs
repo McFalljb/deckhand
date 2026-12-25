@@ -167,7 +167,59 @@ fn arg_of<'a>(args: &'a [Arg], name: &str) -> Option<&'a Arg> {
 fn no_such(args: &[Arg], name: &str, reader: Reader<'_>) -> Refusal {
     let names: Vec<_> = args.iter().map(|arg| reader.arg(arg)).collect();
     let there = if names.is_empty() { "It takes no arguments.".into() } else { format!("There are: {}.", names.join(", ")) };
-    bad(format!("There is no argument `{}` here. {there}", json::short(name)))
+    let meant = nearest(args.iter().map(|arg| (apart(name, arg.name), reader.arg(arg))));
+    bad(format!("There is no argument `{}` here. {meant}{there}", json::short(name)))
+}
+
+/// These words begin no command. What was perhaps meant is said, also if only the last word of it is there: `read` for
+/// `browser read`. What stands behind the first two words isn't repeated: it can be anything.
+pub fn no_command(typed: &[String]) -> Refusal {
+    let typed: Vec<_> = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed).iter().take_while(|word| !word.starts_with('-')).cloned().collect();
+    let near = |named: Named| {
+        let words = named.words();
+        let each = words.split(' ').enumerate().map(|(i, word)| apart(&typed.get(i)?.to_lowercase(), word));
+        let by_last = typed.first().filter(|first| words.ends_with(&format!(" {first}"))).map(|_| 1);
+        (each.sum::<Option<usize>>().into_iter().chain(by_last).min(), format!("`deckhand {words}`"))
+    };
+    let meant = nearest(Named::all().map(near));
+    let said = typed[..typed.len().min(2)].join(" ");
+    Refusal::new(ErrorCode::UnknownCommand, format!("There is no command “{}”. {meant}", json::short(&said)).trim_end())
+}
+
+/// Those that are the least apart from what was given, if they are few: `Do you mean …? `
+fn nearest(these: impl Iterator<Item = (Option<usize>, String)>) -> String {
+    let near: Vec<_> = these.filter_map(|(apart, name)| Some((apart?, name))).collect();
+    let least = near.iter().map(|(apart, _)| *apart).min();
+    let names: Vec<_> = near.into_iter().filter(|(apart, _)| Some(*apart) == least).map(|(_, name)| name).collect();
+    match &names[..] {
+        [] => String::new(),
+        [one] => format!("Do you mean {one}? "),
+        [several @ .., last] if several.len() < 5 => format!("Do you mean {} or {last}? ", several.join(", ")),
+        _ => String::new(),
+    }
+}
+
+/// How many letters have to be changed, put in or taken out to make one of the other; its beginning is one mistake. `None` if
+/// it is another word: more than a third of it is different.
+fn apart(one: &str, other: &str) -> Option<usize> {
+    let [one, other] = [one, other].map(|word| word.replace('-', "_").chars().collect::<Vec<_>>());
+    if one.len() > 2 && one.len() < other.len() && other.starts_with(&one) {
+        return Some(1);
+    }
+    let most = other.len().div_ceil(3);
+    if one.len().abs_diff(other.len()) > most {
+        return None;
+    }
+    let mut row: Vec<usize> = (0..=other.len()).collect();
+    for (i, a) in one.iter().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, b) in other.iter().enumerate() {
+            let change = before + usize::from(a != b);
+            before = row[j + 1];
+            row[j + 1] = change.min(before + 1).min(row[j] + 1);
+        }
+    }
+    Some(row[other.len()]).filter(|apart| *apart <= most && *apart < other.len())
 }
 
 /// The arguments on a command line, by their names. Flags (`--timeout-ms 5`, `--on`, `--on=false`) and those that go by

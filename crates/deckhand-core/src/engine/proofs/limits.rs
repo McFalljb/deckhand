@@ -147,6 +147,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::EVENTS_KEPT_BYTES_MAX => events::tests::many_large_ones_push_each_other_out,
         W::CLIENTS_KEPT_MAX => of_too_many_clients_the_store_forgets_the_old_ones_and_says_so,
         W::CLIENTS_AWAY_MAX => ends::of_too_many_that_are_away_the_first_goes,
+        W::NOTICES_MAX | W::NOTICE_POSTS_EVERY => crate::activity::the_bell_holds_so_many_and_takes_one_post_in_so_long,
         W::DOCS_LEFT_BYTES_MAX => crate::docs::proofs::of_the_documents_left_the_first_goes,
         W::CHANGES_KEPT_MAX => ledger::of_too_many_changes_the_oldest_goes_with_what_was_kept,
         W::PARTS_MAX | W::KEPT_TEXT_BYTES_MAX | W::HASHED_FILE_BYTES_MAX | W::FOLDER_BYTES_MAX | W::FOLDER_ENTRIES_MAX | W::FOLDER_DEPTH_MAX => ledger::what_is_too_large_to_be_kept_isnt_changed,
@@ -159,6 +160,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::QUEUE_WAIT => waits::whoever_gets_no_place_is_told_so,
         W::CANCEL_WAIT => waits::a_job_is_cancelled_and_its_place_is_its_own_until_it_ends,
         W::CLIENT_WAIT => ends::nothing_is_kept_of_a_client_that_doesnt_come_back,
+        W::REST => rests::a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break,
         W::WRITE_AGAIN => waits::work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it_spin,
     }
 };

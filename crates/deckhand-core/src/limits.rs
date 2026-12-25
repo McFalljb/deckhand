@@ -105,9 +105,13 @@ limits! {
     FOLDER_DEPTH_MAX: usize = 16, Wire Refuse;
     /// Changes that one answer lists.
     CHANGES_LISTED_MAX: usize = 500, Wire Refuse;
+    /// Entries of the bell.
+    NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
     UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
 
+    /// Between two notices of the same plugin or the same agent, and between any two of scripts.
+    NOTICE_POSTS_EVERY: Duration = Duration::from_secs(5), Wait Refuse;
     /// From the first byte of a link to its hello.
     HELLO_WAIT: Duration = Duration::from_secs(5), Wait DropLink;
     /// For an answer of a client that the core asked. What takes a time of its own has that, and this beside it.
@@ -125,6 +129,9 @@ limits! {
     CANCEL_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a client whose link was lost: its questions and answers are kept so long.
     CLIENT_WAIT: Duration = Duration::from_secs(60 * 60), Wait GiveUp;
+    /// Nobody is connected and nothing needs a core (`Domain::keeps_awake`) for so long without a break: it ends. As in v1. While
+    /// the machine sleeps, that time stands still.
+    REST: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// After a write that failed, before the core does something by itself again.
     WRITE_AGAIN: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a change of files, from its first look to its end or all the way back. Each of its jobs has a time of its own.

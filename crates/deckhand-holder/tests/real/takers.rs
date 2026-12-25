@@ -64,7 +64,8 @@ impl Giver {
             Ok(())
         });
         let taker = Ends(command.spawn().unwrap());
-        let state = State { instance: Instance([7; 16]), mark: vec![], run_dir: text("run"), data_dir: text("data"), socket, successor: None, watch: Watch::default(), children: vec![] };
+        let state =
+            State { instance: Instance([7; 16]), mark: vec![], keeps_sessions: true, run_dir: text("run"), data_dir: text("data"), socket, successor: None, watch: Watch::default(), children: vec![] };
         let it = Self { folder, link: Some(link), listener, lock, state, taker };
         assert_eq!(it.hear::<8>(), Some(TAKE));
         it

@@ -7,11 +7,11 @@ use std::{
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, decide_losing, may_answer, offers, row, v1::Settings},
+    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, asks_first, decide, decide_losing, may_answer, offers, row, v1::Settings},
     caller::{AgentRole, Caller},
     command::{
         CommandName::{self, *},
-        desk::{PolicySet, StandingApprovalAdd as Approval, StandingApprovalRevoke as RevokeApproval},
+        desk::{AsksFirst, PolicySet, StandingApprovalAdd as Approval, StandingApprovalRevoke as RevokeApproval},
     },
     error::ErrorCode,
     id::{AgentId, PluginId, ProjectId, SandboxId},
@@ -148,7 +148,7 @@ fn a_sandbox_a_page_and_a_stranger_get_nothing() {
 }
 
 /// What a caller is told that it can use is what it can use: neither a command whose every use is refused, nor is one kept
-/// from it that would have worked for something.
+/// from it that would have worked for something. And whether the user is asked first is what holds for all that it can be about.
 #[test]
 fn what_is_offered_is_what_it_may() {
     let mut rights = vec![];
@@ -166,17 +166,27 @@ fn what_is_offered_is_what_it_may() {
     let user = [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere, Asker::Content, Asker::Sandboxed, Asker::Nobody, Asker::Core];
     let plugins = [&[][..], &[PluginCapability::ReadState], PluginCapability::ALL].map(Asker::Plugin);
     let askers: Vec<_> = user.into_iter().chain(plugins).chain(rights.iter().map(Asker::Agent)).chain(scripts.iter().map(Asker::Script)).collect();
-    let (mut told, mut kept) = (0, 0);
+    let (mut told, mut kept, mut words) = (0, 0, BTreeSet::new());
     for command in CommandName::ALL {
         let targets = targets(*command, Reach::ALL);
         for asker in &askers {
-            let may = targets.iter().any(|target| !matches!(decide(*asker, *command, target), Verdict::Refuse(_)));
+            let said: Vec<_> = targets.iter().map(|target| decide(*asker, *command, target)).filter(|it| !matches!(it, Verdict::Refuse(_))).collect();
+            let (may, asked) = (!said.is_empty(), said.iter().filter(|it| **it == Verdict::Ask).count());
             assert_eq!(offers(*asker, *command), may, "{command}: {asker:?}");
+            let word = if asked == 0 {
+                AsksFirst::Never
+            } else if asked == said.len() {
+                AsksFirst::Always
+            } else {
+                AsksFirst::Sometimes
+            };
+            assert_eq!(asks_first(*asker, *command), word, "{command}: {asker:?}");
+            words.insert(word);
             *(if may { &mut told } else { &mut kept }) += 1;
         }
     }
     println!("{} callers: {told} commands told, {kept} not", askers.len());
-    assert!(told > 1000 && kept > 1000);
+    assert!(told > 1000 && kept > 1000 && words.len() == 3);
 
     // As v1's `pi_reports_listed_as_allowed`: what a browser shows is offered to it, and no user is offered what an
     // agent's integration reports.

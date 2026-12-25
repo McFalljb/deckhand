@@ -1,13 +1,16 @@
 //! A place for a test, and the guard that ends everything that was started for it, whatever becomes of the test. All of that
-//! has the place's name in its arguments. If the test's program itself is killed, all of it ends by itself: the core that is
-//! played looks whether the test is still there, takes the holder with it, and nothing starts it again.
+//! has the place's name in its arguments. The guard is a program of its own ([`guard`]), and in a group of its own: so it is there
+//! also if the test is killed with all that it had started.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -29,6 +32,7 @@ pub struct Rig {
     pub home: PathBuf,
     pub data: PathBuf,
     pub run: PathBuf,
+    guard: Child,
 }
 
 /// How a core was started, in its own words.
@@ -58,15 +62,16 @@ impl Rig {
         for folder in [&home, &data] {
             fs::create_dir_all(folder).unwrap();
         }
-        let rig = Self { root, home, data, run };
-        let born = process::born(rustix::process::getpid()).unwrap();
-        rig.play(json!({ "test": std::process::id(), "born": born, "home": rig.home, "family": rig.family(), "core": "runs", "manager": "none", "left_over": [], "limit": LIMIT.as_millis() as u64 }));
+        let mut guard = Command::new(std::env::current_exe().unwrap()).arg("guard").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().unwrap();
+        guard.stdin.as_mut().unwrap().write_all(root.path().as_os_str().as_bytes()).unwrap();
+        let rig = Self { root, home, data, run, guard };
+        rig.play(json!({ "home": rig.home, "family": rig.family(), "core": "runs", "manager": "none", "left_over": [], "limit": LIMIT.as_millis() as u64 }));
         rig
     }
 
     /// What names in the system's lists begin with: nobody else has it.
     pub fn family(&self) -> String {
-        format!("dev.deckhand.test.{}", self.root.path().file_name().unwrap().to_str().unwrap().trim_start_matches("dh"))
+        family(self.root.path())
     }
 
     // ---- what is played
@@ -89,6 +94,12 @@ impl Rig {
         let folder = self.root.path().join(format!("package {mark}"));
         let [core, holder] = [(std::env::current_exe().unwrap(), "slim core"), (holder(), "slim holder")].map(|(program, name)| self.slim(&program, name));
         package(&folder, mark, &core, &holder)
+    }
+
+    /// The same with a session holder that is played, too: `holder` in the orders says how.
+    pub fn package_with_no_holder(&self) -> PathBuf {
+        let core = self.slim(&std::env::current_exe().unwrap(), "slim core");
+        package(&self.root.path().join("package played"), "played", &core, &core)
     }
 
     /// A program without what only a debugger reads: each launch reads all of it.
@@ -187,17 +198,8 @@ impl Rig {
         let is_it = |arguments: &str| arguments.contains(&format!(" {word} --run "));
         self.processes().into_iter().filter(|(_, arguments)| is_it(arguments)).map(|(pid, _)| pid).collect()
     }
-    /// Everything that was started for this place and runs, with its arguments.
     pub fn processes(&self) -> Vec<(Pid, String)> {
-        let listed = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,stat=,args="]).output().unwrap();
-        let of_a_line = |line: &str| {
-            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
-            let (state, arguments) = rest.trim_start().split_once(char::is_whitespace)?;
-            let pid = Pid::from_raw(pid.parse().ok()?)?;
-            let is_ours = arguments.contains(self.root.path().to_str()?) && !state.starts_with('Z') && pid != rustix::process::getpid();
-            is_ours.then(|| (pid, arguments.trim().to_owned()))
-        };
-        String::from_utf8_lossy(&listed.stdout).lines().filter_map(of_a_line).collect()
+        processes(self.root.path())
     }
     pub fn log(&self, name: &str) -> String {
         fs::read_to_string(places::run_v2(&self.run).join(name)).unwrap_or_default()
@@ -214,27 +216,37 @@ impl Rig {
         sock::connect(&place.join(places::CORE_SOCKET)).unwrap();
     }
 
-    /// Does it, and looks all the time whether more than one holder listens. The kernel is asked, so no holder notices.
+    /// Does it, and looks all the time whether more than one holder listens, or more than one core. The kernel is asked, so nobody
+    /// notices.
     #[cfg(target_os = "linux")]
     pub fn never_two<T>(&self, what: impl FnOnce() -> T) -> T {
-        let holders = places::run_v2(&self.run).join("holder-");
+        let listeners = ["holder-", places::CORE_SOCKET].map(|name| places::run_v2(&self.run).join(name).into_os_string().into_string().unwrap());
         // (`00010000`: it listens)
-        let is_one = |line: &str| line.contains(" 00010000 ") && line.contains(holders.to_str().unwrap());
+        let count = |all: &str, name: &str| all.lines().filter(|line| line.contains(" 00010000 ") && line.contains(name)).count();
         let is_over = AtomicBool::new(false);
+        // (also if `what` fails: a scope waits for all that it began)
+        struct Over<'a>(&'a AtomicBool);
+        impl Drop for Over<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
         std::thread::scope(|scope| {
+            let over = Over(&is_over);
             let looks = scope.spawn(|| {
-                let (mut most, mut looks) = (0, 0);
+                let (mut most, mut looks) = ([0; 2], 0);
                 while !is_over.load(Ordering::Relaxed) {
-                    most = most.max(fs::read_to_string("/proc/net/unix").unwrap().lines().filter(|line| is_one(line)).count());
+                    let all = fs::read_to_string("/proc/net/unix").unwrap();
+                    most = std::array::from_fn(|n| count(&all, &listeners[n]).max(most[n]));
                     looks += 1;
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 (most, looks)
             });
             let done = what();
-            is_over.store(true, Ordering::Relaxed);
+            drop(over);
             let (most, looks) = looks.join().unwrap();
-            assert!(most == 1 && looks > 10, "{most} holders at once, in {looks} looks");
+            assert!(most == [1, 1] && looks > 10, "{most:?} holders and cores at once, in {looks} looks");
             done
         })
     }
@@ -253,23 +265,8 @@ impl Rig {
         self.wait_until("it is gone", || process::life(pid, born) == Life::Ended);
     }
 
-    /// Ends all of it. What one of them starts in the meantime is seen in the next round.
     pub fn end_all(&self) {
-        self.play(json!({ "test": 0 }));
-        #[cfg(target_os = "macos")]
-        crate::jobs::take_out_all(&self.family());
-        let start = Instant::now();
-        loop {
-            let left = self.processes();
-            if left.is_empty() {
-                return;
-            }
-            assert!(start.elapsed() < SOON, "it doesn't end: {left:?}");
-            for (pid, _) in left {
-                let _ = process::signal(pid, libc::SIGKILL);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        end_all(self.root.path());
     }
 }
 
@@ -281,7 +278,54 @@ impl Drop for Rig {
         self.end_all();
         // (versions have files that can't be written to, in folders that can)
         let _ = fs::set_permissions(self.root.path(), fs::Permissions::from_mode(0o700));
+        let _ = self.guard.kill();
+        let _ = self.guard.wait();
     }
+}
+
+fn family(place: &Path) -> String {
+    format!("dev.deckhand.test.{}", place.file_name().unwrap().to_str().unwrap().trim_start_matches("dh"))
+}
+
+/// `guard`: what is said to it is a place, and the end of that is the test's.
+pub fn guard() {
+    let place = std::io::read_to_string(std::io::stdin()).unwrap();
+    let place = Path::new(&place);
+    if place.exists() {
+        end_all(place);
+        let _ = fs::remove_dir_all(place);
+    }
+}
+/// Ends all of it. What one of them starts in the meantime is seen in the next round.
+fn end_all(place: &Path) {
+    let start = Instant::now();
+    loop {
+        #[cfg(target_os = "macos")]
+        crate::jobs::take_out_all(&family(place));
+        let left = processes(place);
+        if left.is_empty() {
+            return;
+        }
+        assert!(start.elapsed() < SOON, "it doesn't end: {left:?}");
+        for (pid, _) in left {
+            let _ = process::signal(pid, libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+/// Everything that was started for this place and runs, with its arguments.
+pub fn processes(place: &Path) -> Vec<(Pid, String)> {
+    let name = place.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    assert!(place.is_absolute() && name.starts_with("dh") && name.len() > 7, "never anybody else's: {place:?}");
+    let listed = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,stat=,args="]).output().unwrap();
+    let of_a_line = |line: &str| {
+        let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+        let (state, arguments) = rest.trim_start().split_once(char::is_whitespace)?;
+        let pid = Pid::from_raw(pid.parse().ok()?)?;
+        let is_ours = arguments.contains(place.to_str()?) && !state.starts_with('Z') && pid != rustix::process::getpid();
+        is_ours.then(|| (pid, arguments.trim().to_owned()))
+    };
+    String::from_utf8_lossy(&listed.stdout).lines().filter_map(of_a_line).collect()
 }
 
 /// The real session holder, built beside this program.

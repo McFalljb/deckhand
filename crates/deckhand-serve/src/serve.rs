@@ -1,23 +1,27 @@
-//! `serve`: a core made of the real world ([`crate::io`]) and of real links ([`crate::link`]).
+//! `serve`: a core made of the real world ([`crate::io`]), of real links ([`crate::link`]) and of the one to the session holder
+//! ([`crate::holder`]).
 
 use std::{
     path::Path,
+    ptr,
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     time::{Duration, Instant},
 };
 
 use deckhand_core::{
     engine::{
         Setup,
-        io::{Holder, Mark},
+        io::{Found, Storage},
     },
     model::place::Place,
 };
 use deckhand_files::credentials::Places;
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{Moment, message::Leave};
 use deckhand_os::{
     fd, machine,
     places::{CORE_SOCKET, Cores, is_version, run_v2},
     process,
+    wake::Waker,
 };
 use deckhand_protocol::{
     limits::FRAME_BYTES_MAX,
@@ -26,51 +30,85 @@ use deckhand_protocol::{
 use deckhand_release::Target;
 
 use crate::{
-    io::{HolderLink, World, files::users_trash, logs, logs::Logs, store::Store, workers::Workers},
+    holder::{self, First},
+    io::{World, files::users_trash, logs, logs::Logs, store::Store, workers::Workers},
     launch::{
         system::{Manager, System},
         systemd::{self, Linger},
     },
-    link::{Around, End, Parts},
+    link::{Around, End, Instead, Parts},
     versions::VERSION,
 };
 
 /// So long the beginning of a core waits for systemd's word on what a logout ends.
 const LINGER_WAIT: Duration = Duration::from_secs(1);
 
-/// One life of a core, in this process. It ends with `End::Over` once something tells it to: as yet, nothing does but a signal,
-/// which ends the process.
+/// So many files a core may have open, if the system lets it: launchd begins with 256. As in v1.
+const FILES: u64 = 10_240;
+
+/// One life of a core, in this process.
+///
+/// **It begins in this order:** the lock · the store is read, and nothing is written · the holder is looked for, and says what it
+/// has · whether the store is the one that the holder was told of last · the core, whose first commit is the first thing that it
+/// changes · `core.sock` · the holder's watch. Killed anywhere on the way, it leaves everything as the next one needs it.
 pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
     process::reset_signals();
     let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
+    let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
     logs::mistakes_say_where();
     crate::link::serve(run, data, |links| {
+        tell_the_loop_of_signals(links.waker());
         let about = about(system, run, data)?;
+        let mut store = Store::of(data);
+        let found = store.load()?;
+        let program = std::env::current_exe().ok().and_then(|program| program.into_os_string().into_string().ok());
+        let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), files), links, program);
+        let marked = match holder.first(holder::FIRST, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
+            First::Goes(marked) => marked,
+            First::Reserved => return Err(Instead::Leaves(holder)),
+            First::ToldToEnd => {
+                holder.leave(Leave::Stay, None);
+                return Err(Instead::Leaves(holder));
+            }
+        };
         let home = system.account.as_ref().map(|account| account.home.clone());
         // (where else a harness keeps its sign-in, only the user's shell knows, which nobody has asked yet)
         let trash = users_trash(home.as_deref());
         let workers = Workers::new(Places { home, data: data.into(), ..Places::default() }, trash, links.waker());
-        let world = World { store: Store::of(data), workers: workers.clone(), logs: Logs::new(data, run), bus: links.clone(), holder: NoHolder };
+        let found = Some(Found { marked, ..found });
+        let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), bus: links.clone(), holder: holder.clone() };
         let ends = workers.clone();
         Ok(Parts {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
-            around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take()), is_over: Box::new(|| false) },
+            around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take()), is_told_to_end: Box::new(was_told_to_end), holder: Some(holder) },
             last: Box::new(move |within| ends.end(within)),
         })
     })
 }
 
-/// There is no link to the session holder yet, so nothing can be started: `launch` tells whoever wants that.
-struct NoHolder;
-impl Holder for NoHolder {
-    fn tell_holder(&mut self, _: Vec<u8>) {}
-    fn has_room(&self) -> bool {
-        false
+static IS_TOLD_TO_END: AtomicBool = AtomicBool::new(false);
+static WAKER: AtomicPtr<Waker> = AtomicPtr::new(ptr::null_mut());
+
+/// The system wants this process to end, or somebody who runs `kill`. Before this is called it ends right there, and nobody has
+/// heard of it yet.
+fn tell_the_loop_of_signals(waker: Waker) {
+    extern "C" fn told(_: libc::c_int) {
+        IS_TOLD_TO_END.store(true, Ordering::SeqCst);
+        // SAFETY: it points to a waker that is never freed, or to nothing. `wake` may be called here.
+        if let Some(waker) = unsafe { WAKER.load(Ordering::SeqCst).as_ref() } {
+            waker.wake();
+        }
+    }
+    WAKER.store(Box::into_raw(Box::new(waker)), Ordering::SeqCst);
+    let told: extern "C" fn(libc::c_int) = told;
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: the handler only does what a handler may.
+        unsafe { libc::signal(signal, told as libc::sighandler_t) };
     }
 }
-impl HolderLink for NoHolder {
-    fn stored(&mut self, _: Mark) {}
+fn was_told_to_end() -> bool {
+    IS_TOLD_TO_END.load(Ordering::SeqCst)
 }
 
 /// The folder of the installed version that this program is in. (A core is started through the links of the choice, and macOS

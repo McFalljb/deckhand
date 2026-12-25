@@ -24,11 +24,13 @@ use deckhand_protocol::{
     message::{CallWhat, CoreMessage, Happened},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
+    view::NoticeRow,
 };
 
 use super::{
     Handlers,
     command::{Answer, Later, Outcome, Told, told},
+    ends::Ending,
     events::About,
     gate::Seen,
     hex,
@@ -170,6 +172,8 @@ pub(super) struct Turn {
     pub has_happened: bool,
     /// See `Cx::lasts`.
     pub lasts: bool,
+    /// The core ends after it: `ends`.
+    pub ends: Option<Ending>,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -177,6 +181,7 @@ impl Turn {
     }
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
+            || self.ends.is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves, and so how well this unit has to be stored.
@@ -288,6 +293,10 @@ impl Cx<'_> {
     pub fn happened(&mut self, what: Happened) {
         self.turn.events.push((About::of(self.model, &what), what));
     }
+    /// That of an entry of the bell. Whoever is shown the entry hears of it, and nobody else.
+    pub fn rang(&mut self, it: NoticeRow) {
+        self.turn.events.push(About::of_notice(self.model, it));
+    }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         let who = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref());
@@ -325,7 +334,7 @@ impl Cx<'_> {
         let child = match message {
             T::Spawn { .. } | T::Release { .. } => panic!("that is `launch`'s to say"),
             T::Confirm { key, .. } | T::Input { key, .. } | T::CloseInput { key, .. } | T::InputIfIdle { key, .. } | T::Resize { key, .. } | T::Signal { key, .. } | T::Front { key, .. } => Some(*key),
-            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock => None,
+            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock | T::Keep { .. } => None,
         };
         self.say_to_holder(child, message, effect)
     }

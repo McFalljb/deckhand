@@ -15,6 +15,7 @@ use deckhand_protocol::{
     id::TabId,
     json::Typed,
     message::{CallWhat, Final, TabCall},
+    number::Positive,
     policy::Capability,
 };
 
@@ -146,8 +147,7 @@ fn effect(what: &CallWhat) -> Effect {
 
 /// How long a command takes that the window does in a tab. (v1's times: `tab_host_deadline`.)
 fn takes(command: &Command) -> Duration {
-    // (0 is none given)
-    let asked = |ms: Option<u32>| ms.filter(|ms| *ms > 0).map_or(PAGE_WAIT, |ms| Duration::from_millis(ms.into()).min(ASKED_WAIT_MAX));
+    let asked = |ms: Option<Positive>| ms.map_or(PAGE_WAIT, |ms| Duration::from_millis(ms.get().into()).min(ASKED_WAIT_MAX));
     match command {
         Command::BrowserWait(it) => asked(it.timeout_ms),
         Command::AppCall(it) => asked(it.timeout_ms),

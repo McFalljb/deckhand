@@ -24,6 +24,8 @@ pub struct Stands {
 pub struct World {
     pub all: BTreeMap<u64, Stands>,
     ignores_case: bool,
+    /// Where the folders of the Trash really are, or would be made: its files, and its notes. (The user's Trash can be a link.)
+    trash: [PathBuf; 2],
 }
 const ROOT: u64 = 1;
 impl World {
@@ -35,7 +37,9 @@ impl World {
             folders.insert(at, n);
             all.entry(n).or_insert(Stands { at: BTreeSet::new(), is, text }).at.insert(name);
         }
-        Self { all, ignores_case }
+        let above = disk.real(TRASH[4]).unwrap_or_else(|| TRASH[4].into());
+        let trash = ["files", "info"].map(|name| disk.real(above.join(name)).unwrap_or_else(|| above.join(name)));
+        Self { all, ignores_case, trash }
     }
     /// As the disk tells names apart. (What goes back has its name as the caller wrote it.)
     fn folded(&self, name: &OsStr) -> OsString {
@@ -231,7 +235,7 @@ impl Case<'_> {
     fn may_have_put(&self, n: u64, old: &Name, new: &Name) -> bool {
         let Some(Named { what: Listed { item, .. }, .. }) = &self.named else { return false };
         let is_from = self.names(item.at.path()).contains(old);
-        let in_trash = |folder: u64| self.worlds().any(|world| world.paths(folder).iter().any(|path| path == Path::new(TRASH[3]) || path == Path::new("/home/ada/.Trash")));
+        let in_trash = |folder: u64| self.worlds().any(|world| world.paths(folder).iter().any(|path| *path == world.trash[0] || path == Path::new("/home/ada/.Trash")));
         let is_to = match self.act {
             Act::Move(..) | Act::BringBack(_) => self.to.as_ref().is_some_and(|to| self.names(to).contains(new)),
             Act::Trash(_) => in_trash(new.0),
@@ -279,7 +283,10 @@ impl Case<'_> {
         for (n, it) in self.now.all.iter().filter(|(n, _)| !wanted.all.contains_key(n) && !is_theirs(**n)) {
             let path = &self.now.paths(*n)[0];
             // (the folders of the Trash stay, and a note that somebody took elsewhere is theirs)
-            let was_in_trash = |n: u64| ["/home/ada/.local", "/home/ada/.Trash"].iter().any(|trash| self.first(n).starts_with(trash));
+            let was_in_trash = |n: u64| {
+                let first = self.first(n);
+                ["/home/ada/.local", "/home/ada/.Trash"].iter().any(|trash| first.starts_with(trash)) || self.worlds().any(|world| world.trash.iter().any(|trash| first.starts_with(trash)))
+            };
             let is_trash = match it.is.kind {
                 Kind::Folder => was_in_trash(*n) || it.at.iter().any(|(above, _)| was_in_trash(*above)),
                 _ => was_in_trash(*n) && self.first(*n) != *path,
@@ -300,7 +307,7 @@ impl Case<'_> {
                 hidden.insert(path.iter().take(at + 1).collect::<PathBuf>());
                 continue;
             }
-            let is_note = matches!(self.act, Act::Trash(_)) && path.starts_with(TRASH[2]);
+            let is_note = matches!(self.act, Act::Trash(_)) && self.worlds().any(|world| path.starts_with(&world.trash[1]));
             let is_whole = match self.act {
                 Act::Folders(_) => it.is.kind == Kind::Folder,
                 Act::Copy(..) | Act::Folder(..) | Act::Filled(..) | Act::File(..) | Act::Link(..) | Act::Save(..) => {
@@ -421,7 +428,7 @@ impl Case<'_> {
                 ensure!(gone, "it says that it is in the Trash, and it is there");
                 return Ok(());
             }
-            Act::Trash(_) => (first().map(|(path, _)| path).filter(|path| ["/home/ada/.Trash", TRASH[3]].iter().any(|trash| path.starts_with(trash))), self.item()),
+            Act::Trash(_) => (first().map(|(path, _)| path).filter(|path| path.starts_with("/home/ada/.Trash") || self.worlds().any(|world| path.starts_with(&world.trash[0]))), self.item()),
             Act::Remove(..) => return self.is_removed(),
             Act::Save(at, text, _) => return self.is_saved(said, at, text),
             Act::Folders(to) => return self.has_folders_above(to),
@@ -466,7 +473,7 @@ impl Case<'_> {
     /// What the Trash of Linux has beside it.
     fn is_noted(&self, said: &Said, item: &Item) -> Checked {
         let [(path, _), (note, is)] = &said.there[..] else { return Ok(()) };
-        ensure!(note.parent() == Some(Path::new(TRASH[2])) && note.with_extension("").file_name() == path.file_name(), "{note:?} isn't the note of {path:?}");
+        ensure!(self.worlds().any(|world| note.parent() == Some(&world.trash[1])) && note.with_extension("").file_name() == path.file_name(), "{note:?} isn't the note of {path:?}");
         let text = self.moments().find_map(|world| world.all.get(&is.id.ino)).map(|it| String::from_utf8_lossy(&it.text).into_owned()).unwrap_or_default();
         let was = text.lines().find_map(|line| line.strip_prefix("Path=")).map(unescaped);
         ensure!(was.as_deref() == Some(item.at.path().as_os_str().as_bytes()) || self.others_changed(is.id.ino, |it| it.text.clone()), "the note says {text:?}");

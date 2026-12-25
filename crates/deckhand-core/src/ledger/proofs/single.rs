@@ -1033,7 +1033,7 @@ pub fn the_list_comes_in_parts() {
     let (mut user, mut browser) = (desk.window(), desk.browser());
     desk.does(|cx| (0..crate::limits::CHANGES_LISTED_MAX).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
     let asks = |desk: &mut Desk, who: &mut Someone, limit: Option<u32>, after: Option<ChangeId>| {
-        desk.asks(who, LedgerList { kind: None, limit, after });
+        desk.asks(who, LedgerList { kind: None, limit: limit.and_then(Positive::new), after });
         answered(desk, who).unwrap().unwrap().read::<LedgerList>().unwrap().changes
     };
     assert_eq!(asks(&mut desk, &mut user, None, None).len(), 50);

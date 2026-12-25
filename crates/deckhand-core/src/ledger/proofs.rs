@@ -27,6 +27,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ChangeId, ProjectId},
     message::{CoreMessage, Final, Finished, ResultMessage, Said},
+    number::Positive,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
     text::{FileArg, Line, Wall},
     view::{Asked, ViewName},

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build libghostty-vt static libraries for all targets from the pinned
-# Ghostty source (vendor/ghostty) with the project-local Zig (toolchain/).
+# Ghostty source (vendor/ghostty) and our patch (vendor/libghostty-vt/deckhand.patch),
+# with the project-local Zig (toolchain/). ZIG and GHOSTTY_SRC name others.
 # Output: vendor/libghostty-vt/<target>/lib/<static lib>, shared include/, VERSION.
 # Usage: scripts/build-ghostty.sh [target ...]   (default: all targets)
 #
@@ -12,9 +13,12 @@
 #    keeps the ones only compiler_rt has (e.g. __extenddftf2).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-ZIG="$ROOT/toolchain/zig-aarch64-macos-0.17.0/zig"
-SRC="$ROOT/vendor/ghostty"
+case "$(uname -m)" in arm64) ARCH=aarch64 ;; *) ARCH=$(uname -m) ;; esac
+case "$(uname -s)" in Darwin) OS=macos ;; *) OS=linux ;; esac
+ZIG=${ZIG:-$ROOT/toolchain/zig-$ARCH-$OS-0.17.0/zig}
+GHOSTTY_SRC=${GHOSTTY_SRC:-$ROOT/vendor/ghostty}
 OUT="$ROOT/vendor/libghostty-vt"
+PATCH="$OUT/deckhand.patch"
 TARGETS=${*:-"aarch64-macos x86_64-macos x86_64-linux-gnu aarch64-linux-gnu x86_64-windows-gnu"}
 
 [ -x "$ZIG" ] || { echo "missing $ZIG (see docs/DEVELOPING.md: Rebuilding libghostty-vt)"; exit 1; }
@@ -25,13 +29,21 @@ LLVM_AR="$LLVM_BIN/ar";      [ -x "$LLVM_BIN/llvm-ar" ] && LLVM_AR="$LLVM_BIN/ll
 "$OBJCOPY" --version 2>/dev/null | grep -q llvm-objcopy || { echo "need llvm-objcopy in LLVM_BIN"; exit 1; }
 "$LLVM_AR" --version 2>/dev/null | grep -q LLVM || { echo "need llvm-ar in LLVM_BIN"; exit 1; }
 
+# A copy with our patch: the submodule stays as it is. Without .git, so Zig is told the version.
+TAG=$(git -C "$GHOSTTY_SRC" describe --tags --exact-match) || { echo "$GHOSTTY_SRC isn't at a release of Ghostty"; exit 1; }
+WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+SRC="$WORK/ghostty"; mkdir "$SRC"
+git -C "$GHOSTTY_SRC" archive HEAD | tar -xf - -C "$SRC" || exit 1
+patch -s -p1 -d "$SRC" < "$PATCH" || { echo "$PATCH doesn't apply"; exit 1; }
+
 mkdir -p "$OUT"
 rm -rf "$OUT/include"; cp -R "$SRC/include" "$OUT/include"
 {
-  echo "ghostty_tag=$(git -C "$SRC" describe --tags --exact-match 2>/dev/null || echo none)"
-  echo "ghostty_commit=$(git -C "$SRC" rev-parse HEAD)"
+  echo "ghostty_tag=$TAG"
+  echo "ghostty_commit=$(git -C "$GHOSTTY_SRC" rev-parse HEAD)"
   echo "zig_version=$("$ZIG" version)"
   echo "optimize=ReleaseFast debug_info=stripped compiler_rt=weak (COFF: unchanged)"
+  echo "patches=deckhand.patch (its head says what it does, and which tests hold it)"
 } > "$OUT/VERSION"
 
 repack() { # $1 = archive, $2 = llvm-ar format
@@ -54,7 +66,7 @@ for t in $TARGETS; do
   echo "== $t"
   rm -rf "$OUT/$t"
   case "$t" in *macos*) fmt=darwin ;; *windows*) fmt=coff ;; *) fmt=gnu ;; esac
-  if (cd "$SRC" && "$ZIG" build -Demit-lib-vt -Dtarget="$t" -Doptimize=ReleaseFast -Demit-xcframework=false \
+  if (cd "$SRC" && "$ZIG" build -Demit-lib-vt -Dtarget="$t" -Doptimize=ReleaseFast -Demit-xcframework=false -Dversion-string="${TAG#v}" \
         --prefix "$OUT/$t" >"$OUT/$t.log" 2>&1); then
     # keep only the static library (headers are shared in include/)
     find "$OUT/$t" ! -type d ! -name 'libghostty-vt.a' ! -name 'ghostty-vt-static.lib' -delete

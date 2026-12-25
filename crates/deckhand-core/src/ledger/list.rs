@@ -21,7 +21,7 @@ const LISTED: usize = 50;
 impl Handle for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
         let changes = &cx.model.ledger.changes;
-        let most = self.limit.map_or(LISTED, |limit| limit as usize).min(CHANGES_LISTED_MAX);
+        let most = self.limit.map_or(LISTED, |limit| limit.get() as usize).min(CHANGES_LISTED_MAX);
         let is_wanted = |(id, row): &(&ChangeId, &Row)| self.after.is_none_or(|after| **id < after) && self.kind.is_none_or(|kind| kind == row.kind);
         let (see, in_effect) = (cx.see(), undo::in_effect(cx.model));
         let line = |(id, row): (&ChangeId, &Row)| {
@@ -31,7 +31,7 @@ impl Handle for LedgerList {
         };
         let listed = changes.iter().rev().filter(is_wanted).take(most).map(line).collect();
         let unreadable = changes.has_unread().then(|| Line::cleaned("A newer Deckhand wrote some changes that this one can't read. They are kept, and can't be undone here."));
-        Ok(LedgerReply { changes: listed, unreadable, recovered: None }.into())
+        Ok(LedgerReply { changes: listed, after: None, unreadable, recovered: None }.into())
     }
 }
 fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerRow {

@@ -323,6 +323,7 @@ fn a_full_disk_keeps_nobody() {
 #[test]
 pub fn nothing_is_kept_of_a_client_that_doesnt_come_back() {
     let mut desk = Desk::new();
+    desk.is_needed();
     let mut agent = desk.agent(1, Level::Free);
     desk.does(|cx| cx.model.probe.set("lost", "x"));
     desk.runs(&mut agent, "set a 1");

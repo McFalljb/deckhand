@@ -14,6 +14,7 @@ use crate::rig::{Rig, SIZE, copy_signed, service, shell};
 use crate::upgrades::fails_to_start;
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("a_test_that_is_killed_leaves_nothing", a_test_that_is_killed_leaves_nothing),
     ("everything_ends_when_a_core_says_so", everything_ends_when_a_core_says_so),
     ("everything_ends_when_the_system_says_so", everything_ends_when_the_system_says_so),
     ("who_says_much_while_it_cleans_up_can_do_so", who_says_much_while_it_cleans_up_can_do_so),
@@ -28,6 +29,21 @@ pub const TESTS: &[(&str, fn())] = &[
     #[cfg(target_os = "linux")]
     ("a_core_that_couldnt_be_forked_is_tried_again", a_core_that_couldnt_be_forked_is_tried_again),
 ];
+
+/// The holder, one that doesn't care, and one with another one that nobody knows of.
+fn a_test_that_is_killed_leaves_nothing() {
+    crate::guard::a_test_that_is_killed_leaves_nothing(4);
+}
+pub fn is_killed() -> ! {
+    let mut rig = Rig::new();
+    let mut core = Core::new(&mut rig);
+    let stays = "trap '' HUP TERM; echo on; while :; do sleep 1; done";
+    let waits = format!("(while [ ! -e {} ]; do sleep 1; done) >/dev/null 2>&1 & echo on; read x", rig.text("data/go"));
+    core.start(&mut rig, 1, shell(Role::Terminal(SIZE), stays));
+    core.start(&mut rig, 2, shell(Role::Stdio, &waits));
+    core.until("they are ready", |core| [1, 2].iter().all(|n| core.kids[n].text().contains("on")));
+    crate::guard::is_killed(rig.folder.path())
+}
 
 /// One that doesn't care, one that cleans up, and a service.
 fn three(rig: &mut Rig, core: &mut Core) -> Vec<(Pid, u64)> {

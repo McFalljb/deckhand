@@ -5,11 +5,12 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
-    activity::{ActivityState, Exit, Outcome},
+    activity::{ActivityState, Exit, Outcome, TOO_MANY_WARNINGS},
     caller::{AgentRole, Placement},
     command::agents::ActionItem,
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
-    macros::{args, choice, one_of, union, wire},
+    limits::WARNINGS_MAX,
+    macros::{args, checked, choice, one_of, union, wire},
     number::Count,
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
@@ -137,9 +138,6 @@ args! {
     pub struct SubagentAskedFact { agent_type: Line, title: Line ; model: Line }
     /// It did something. `tool`: what a subagent is using.
     pub struct TaskOutputFact { task: Line ; tool: Line }
-    /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
-    /// `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
-    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, warnings: Vec<Line>, file: HostPath }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     pub struct TasksFact { running: Vec<TaskBeganFact> }
     /// Everything as it is now. An integration with a link says it first, each time the link is made: until then
@@ -159,6 +157,17 @@ args! {
     pub struct LimitUse { percent: f64 ; resets: Wall }
     pub struct QuotaFact { ; resets: Wall, account: Line }
     pub struct CommentsTakenFact { attachment: AttachmentId }
+}
+checked! {
+    /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
+    /// `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
+    /// agent did.
+    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, warnings: Vec<Line>, file: HostPath }
+}
+impl TaskEndedFact {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.warnings.as_ref().is_none_or(|all| all.len() <= WARNINGS_MAX) { Ok(()) } else { Err(TOO_MANY_WARNINGS) }
+    }
 }
 
 union! {

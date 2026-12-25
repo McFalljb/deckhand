@@ -304,8 +304,9 @@ impl RequestOutcomeReply {
 args! {
     /// Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,
     /// and of its tab not its panels, lists and texts that wait, nor what a page asks there or gave to download. A long question
-    /// only begins (`shortened`). A long answer ends with a cursor for the rest: it goes on only with the same `select`, and tells
-    /// nothing that came after the first of them.
+    /// only begins (`shortened`). A long answer ends with a cursor for the rest, which goes on only with the same `select`. What fits
+    /// that all the time is told exactly once. What began or ceased to fit meanwhile is told or not, and what has a newer number than
+    /// there was at first is never told.
     pub struct StateGet { ; select: StateSelect, after: Line }
     pub struct Help { ; command: Line }
 
@@ -329,8 +330,9 @@ wire! {
     /// The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
     /// `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
     /// asked for. `shortened`: a question that is only asked for with everything else is longer than it is here, and ends with
-    /// `…`. Whoever asks for `needs_me`, or for its session, project or agent, gets it whole. A tab that no message has room for
-    /// comes without what it holds, and `shortened` says that, too.
+    /// `…`. Whoever asks for `needs_me`, or for its session, project or agent, gets it whole. A row that is
+    /// larger than half a message comes as with everything else, too, and `shortened` says that; if it is too large even so, the
+    /// command is refused (`too_large`).
     pub struct StateGetReply {
         projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow>, asks: Vec<AskRow>, machines: Vec<MachineRow>
         ; project: ProjectId, session: SessionId, panes: SessionPanes, after: Line, shortened: bool

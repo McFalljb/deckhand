@@ -7,12 +7,10 @@ use deckhand_protocol::{
     agent::Confinement,
     caller::AgentRole,
     command::desk::{NoticeClear, NoticeList, NoticeListReply, NoticeMarkRead, NoticePost, PostedKind},
-    hello::{Client as Kind, PluginHello},
     id::{AskId, TaskId},
-    message::{CoreMessage, EventsSubscribe},
+    message::{ClientMessage, CoreMessage, EventPlace, EventsSubscribe, Happened},
     plugin::PluginCapability,
-    policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach},
-    text::Sha256,
+    policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
     view::ViewName,
     which::{NoticesOf, OrAll},
 };
@@ -20,11 +18,10 @@ use deckhand_protocol::{
 use super::*;
 use crate::{
     engine::{
-        io::Peer,
-        testing::{Desk, Ends, Heard, Someone, is_on, may, program},
-        tokens::{self, Gets, Good, Token},
+        testing::{Desk, Ends, Heard, Someone, for_script, is_on, may},
+        tokens::{Gets, Good, Token},
     },
-    policy::{Origin, StartedBy},
+    policy::{self, Origin, StartedBy},
 };
 
 fn rings(desk: &mut Desk, notice: Notice) {
@@ -49,14 +46,10 @@ fn list(desk: &mut Desk, who: &mut Someone) -> NoticeListReply {
     reply
 }
 fn plugin(desk: &mut Desk, name: &str) -> Someone {
-    let (mut given, package) = (None, Sha256([5; 32]));
-    let caller = Caller::Plugin { plugin: name.parse().unwrap() };
-    let gets = Gets::Plugin { package, may: PluginCapability::ALL.into() };
-    desk.does(|cx| given = Some(tokens::give(cx, Token { caller, gets, tab: None, session: None, good: Good::Anywhere })));
-    desk.opens(Peer::Program { line: vec![program(9)], ours: None }, Kind::Plugin(PluginHello { package, token: given.unwrap() })).unwrap()
+    desk.plugin(name, PluginCapability::ALL)
 }
 fn script(desk: &mut Desk) -> Someone {
-    desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })
+    desk.program(for_script())
 }
 fn posts(title: &str) -> NoticePost {
     NoticePost { title: Line::new(title).unwrap(), summary: None, kind: None, session: None }
@@ -197,7 +190,7 @@ fn a_program_is_told_of_less_than_the_user() {
     let (mut window, mut notes, mut clock, mut agent, mut script) = (desk.window(), plugin(&mut desk, "notes"), plugin(&mut desk, "clock"), desk.agent(1, Level::Free), script(&mut desk));
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     for it in [&window, &notes, &agent, &script] {
-        desk.says(it, &deckhand_protocol::message::ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since: None }));
+        desk.says(it, &ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since: None }));
     }
     let job = Notice { job: Some("nightly".parse().unwrap()), ended: Some(JobEnd::Finished), summary: Some(Words::new("3 keys")), ..Notice::new(NoticeKind::Job, "nightly") };
     rings(&mut desk, job);
@@ -237,38 +230,56 @@ fn a_program_is_told_of_less_than_the_user() {
 }
 
 /// Whoever isn't shown an agent isn't told what it says to the user either, nor that there is something unread. When it is gone
-/// nobody can tell any more whom that was for: it stays for the user alone. What rang on another machine is for whoever may look there.
+/// nobody can tell any more whom that was for: it stays for the user alone. What is on another machine is for whoever may look there,
+/// also if only its own id says so. **Their events are what the bell shows them,** when it rings and when they ask for it again.
 #[test]
 fn everybody_is_told_and_counts_what_is_for_them() {
     let mut desk = Desk::new();
-    let mut agents = [1, 2].map(|n| desk.agent(n, Level::Free));
+    let [near, far] = [1, 2].map(|n| desk.agent(n, Level::Free));
     desk.does(|cx| (1..3).for_each(|n| may(cx, n, Level::Free, Some(if n == 1 { Reach::AllLocal } else { Reach::PairedMachines }))));
-    let by = |it: &Someone| Some(it.welcome.caller.clone());
+    let visitor = "agt_9@1234567890abcdef".parse().unwrap();
+    desk.does(|cx| is_on(cx, visitor, ProjectId::here(9), Level::Free, []));
+    let (by_near, by_far) = (Some(near.welcome.caller.clone()), Some(far.welcome.caller.clone()));
+    let mut all = [desk.window(), script(&mut desk), plugin(&mut desk, "notes"), near, far];
+    let listens = |since| ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since });
+    all.iter().for_each(|it| desk.says(it, &listens(None)));
     let elsewhere = || Some("ses_3@1234567890abcdef".parse().unwrap());
+    let job = |id: &str| Notice { job: Some(id.parse().unwrap()), ended: Some(JobEnd::Failed), ..Notice::new(NoticeKind::Job, id) };
     for notice in [
-        Notice { by: by(&agents[0]), ..Notice::new(NoticeKind::Finished, "of 1") },
+        Notice { by: by_near, ..Notice::new(NoticeKind::Finished, "of 1") },
         Notice { by: Some(Caller::Script {}), ..Notice::new(NoticeKind::Finished, "of a script") },
+        job("nightly"),
+        job("nightly@1234567890abcdef"),
         Notice { session: elsewhere(), ..Notice::new(NoticeKind::Finished, "elsewhere") },
-        Notice { session: elsewhere(), by: by(&agents[1]), ..Notice::new(NoticeKind::Finished, "of 2, elsewhere") },
+        Notice { session: elsewhere(), by: by_far, ..Notice::new(NoticeKind::Finished, "of 2, elsewhere") },
+        Notice { by: Some(Caller::Agent { agent: visitor, role: AgentRole::TabAgent }), ..Notice::new(NoticeKind::Finished, "of a visitor") },
     ] {
         rings(&mut desk, notice);
     }
-    let all = ["of 2, elsewhere", "elsewhere", "of a script", "of 1"];
-    let reads = |desk: &mut Desk, agents: &mut [Someone], wanted: [&[&str]; 5]| {
-        let (window, script, notes) = (desk.window(), script(desk), plugin(desk, "notes"));
-        let mut others = [window, script, notes];
-        for (it, wanted) in others.iter_mut().chain(agents).zip(wanted) {
+    let everything = ["of a visitor", "of 2, elsewhere", "elsewhere", "nightly@1234567890abcdef", "nightly", "of a script", "of 1"];
+    let titles = |reply: &NoticeListReply, which: &dyn Fn(&NoticeRow) -> bool| reply.notices.iter().filter(|row| which(row)).map(|row| row.title.to_string()).collect::<Vec<_>>();
+    let reads = |desk: &mut Desk, all: &mut [Someone], wanted: &[&[&str]]| {
+        for (it, wanted) in all.iter_mut().zip(wanted) {
             desk.watch(it, &[ViewName::Notifications]);
             let reply = list(desk, it);
-            assert_eq!(reply.notices.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), wanted, "{:?}", it.welcome.caller);
+            assert_eq!(titles(&reply, &|_| true), *wanted, "{:?}", it.welcome.caller);
             assert_eq!(reply.unread, (wanted.len() as u32).into());
         }
     };
-    reads(&mut desk, &mut agents, [&all, &all[2..], &all[2..], &all[2..], &all[..3]]);
+    let events = |said: Vec<CoreMessage>| -> Vec<_> { said.into_iter().filter_map(|it| if let CoreMessage::Event(it) = it { Some(it) } else { None }).collect() };
+    for it in &mut all {
+        let live = events(desk.hears(it));
+        desk.says(it, &listens(Some(EventPlace { seq: 0.into(), ..live[0].place })));
+        assert_eq!(events(desk.hears(it)), live);
+        let heard = live.iter().rev().map(|it| if let Happened::NoticePosted(it) = &it.what { it.title.to_string() } else { panic!("{it:?}") });
+        assert_eq!(heard.collect::<Vec<_>>(), titles(&list(&mut desk, it), &|row| row.by.is_none()), "{:?}", it.welcome.caller);
+    }
+    reads(&mut desk, &mut all, &[&everything, &everything[4..], &everything[4..], &everything[4..], &everything[1..6]]);
     desk.does(|cx| (1..3).for_each(|n| policy::forgotten(cx, &AgentId::here(n))));
-    reads(&mut desk, &mut [], [&all, &all[2..3], &all[2..3], &[], &[]]);
+    reads(&mut desk, &mut all, &[&everything, &everything[4..6], &everything[4..6]]);
     desk.restart(Ends::Killed);
-    reads(&mut desk, &mut [], [&all, &all[2..3], &all[2..3], &[], &[]]);
+    all[..3].iter_mut().for_each(|it| desk.comes_back(it));
+    reads(&mut desk, &mut all, &[&everything, &everything[4..6], &everything[4..6]]);
 }
 
 #[test]
@@ -360,55 +371,57 @@ fn the_user_marks_notices_as_read_and_clears_them() {
     assert_eq!(list(&mut desk, &mut window).notices, []);
 }
 
-fn waits() -> ActivityState {
-    ActivityState::WaitingOnBackground(WaitingOnBackground { what: NonEmpty::new(vec![TaskId::here(1)]).unwrap() })
-}
-/// v1's `notify_pi_status`, for every two states: a dialog that opens, an error, and a turn that is over. The first word of whoever
-/// comes back is no news.
+/// What the user hears while an agent goes through these, one after the other. `works:failed`: its turn failed in the step in which it
+/// came to that. (v1's `notify_pi_status`, but that nothing hides a turn that failed.)
 #[test]
 fn an_agent_rings_for_what_the_user_has_to_know() {
     use ActivityState as S;
-    let states = [
-        S::NotStarted(NotStarted {}),
-        S::Working(Working {}),
-        waits(),
-        S::NeedsUser(NeedsUser { ask: AskId::here(1), waits_for: None }),
-        S::Parked(Parked { why: Quota { harness: "pi".parse().unwrap(), account: None }, until: None }),
-        S::Idle(Idle {}),
-        S::Unknown(Unknown { since: Wall::at(0) }),
-        S::Exited(Exited { outcome: Ending::Lost(Lost {}) }),
-    ];
-    let was_at_it = |state: &S| matches!(state, S::Working(_) | S::WaitingOnBackground(_) | S::NeedsUser(_));
-    let ends = TurnEnd::ALL.iter().copied().map(Some).chain([None]);
-    let turns: Vec<_> = ends.flat_map(|ended| (0..8).map(move |n| Turn { ended, just_now: n & 1 > 0, asks: n & 2 > 0, is_anothers: n & 4 > 0 })).collect();
-    let mut rang = [0; 3];
-    for (from, to) in states.iter().flat_map(|from| states.iter().map(move |to| (from, to))) {
-        for turn in &turns {
-            let is_new = !matches!(from, S::Unknown(_));
-            let has_failed = turn.ended == Some(TurnEnd::Failed);
-            let is_over = was_at_it(from) && matches!(to, S::Idle(_)) && !has_failed;
-            let is_question = turn.asks || turn.ended == Some(TurnEnd::Question);
-            let wanted = [
-                (NoticeKind::Error, is_new && has_failed && turn.just_now && matches!(to, S::Idle(_) | S::WaitingOnBackground(_))),
-                (NoticeKind::Waiting, is_new && matches!(to, S::NeedsUser(_)) && !matches!(from, S::NeedsUser(_)) || is_over && is_question),
-                (NoticeKind::Finished, is_over && !is_question && !turn.is_anothers),
-            ];
-            let kind = kind_of(from, to, *turn);
-            assert_eq!(kind.as_slice(), wanted.iter().filter(|(_, is)| *is).map(|(kind, _)| *kind).collect::<Vec<_>>(), "{from:?}, {to:?}, {turn:?}");
-            wanted.iter().zip(&mut rang).for_each(|((_, is), times)| *times += usize::from(*is));
+    let state = |word: &str| match word {
+        "new" => S::NotStarted(NotStarted {}),
+        "works" => S::Working(Working {}),
+        "shell" => S::WaitingOnBackground(WaitingOnBackground { what: NonEmpty::new(vec![TaskId::here(1)]).unwrap() }),
+        "asks" => S::NeedsUser(NeedsUser { ask: AskId::here(1), waits_for: None }),
+        "parked" => S::Parked(Parked { why: Quota { harness: "pi".parse().unwrap(), account: None }, until: None }),
+        "idle" => S::Idle(Idle {}),
+        "lost" => S::Unknown(Unknown { since: Wall::at(0) }),
+        "over" => S::Exited(Exited { outcome: Ending::Lost(Lost {}) }),
+        other => panic!("{other}"),
+    };
+    let hears = |history: &str, asks: bool, is_anothers: bool| -> String {
+        let steps: Vec<_> = history.split(' ').map(|step| step.split_once(':').unwrap_or((step, ""))).collect();
+        let (mut ended, mut heard) = (None, vec![]);
+        for two in steps.windows(2) {
+            let ([(from, _), (to, how)], just_now) = ([two[0], two[1]], !two[1].1.is_empty());
+            // (how it ended is known until another one begins)
+            ended = if just_now { Some(serde_json::from_value(how.into()).unwrap()) } else { ended.filter(|_| to != "works") };
+            heard.extend(kind_of(&state(from), &state(to), Turn { ended, just_now, asks, is_anothers }).map(|kind| format!("{kind:?}")));
         }
+        heard.join(" ")
+    };
+    for (history, heard) in [
+        ("new works idle:finished works idle:finished", "Finished Finished"),
+        ("works idle:question", "Waiting"),
+        ("works asks works idle:finished", "Waiting Finished"),
+        // While a shell of its own goes on the turn ends, a dialog comes and goes, and then the shell ends.
+        ("works shell:finished asks shell idle", "Waiting Finished"),
+        ("works shell:failed asks shell idle", "Error Waiting"),
+        // It fails while a question is open or there is no quota, and that goes by or not.
+        ("works asks asks:failed idle works idle:finished", "Waiting Error Finished"),
+        ("works parked:failed idle", "Error"),
+        ("works parked parked:failed over", "Error"),
+        ("works over:failed", "Error"),
+        // A question that opens in the same step says enough.
+        ("works asks:failed idle", "Waiting"),
+        // The first word of whoever comes back is no news, whatever it is.
+        ("works lost idle:failed works idle:finished", "Finished"),
+        ("lost asks", ""),
+        ("works parked idle", ""),
+        ("works over", ""),
+    ] {
+        assert_eq!(hears(history, false, false), heard, "{history}");
     }
-    assert!(rang.iter().all(|times| *times > 0));
-}
-/// While a shell of its own goes on the turn ends, a dialog comes and goes, and then the shell ends: what is told of each turn, once.
-#[test]
-fn a_turn_is_told_once_however_long_a_shell_goes_on() {
-    use ActivityState as S;
-    let (works, needs, idle) = (S::Working(Working {}), S::NeedsUser(NeedsUser { ask: AskId::here(1), waits_for: None }), S::Idle(Idle {}));
-    for (ended, wanted) in [(TurnEnd::Failed, [NoticeKind::Error, NoticeKind::Waiting].as_slice()), (TurnEnd::Finished, &[NoticeKind::Waiting, NoticeKind::Finished])] {
-        let steps = [&works, &waits(), &needs, &waits(), &idle];
-        let turn = |step: usize| Turn { ended: Some(ended), just_now: step == 0, ..Turn::default() };
-        let told: Vec<_> = steps.windows(2).enumerate().filter_map(|(step, two)| kind_of(two[0], two[1], turn(step))).collect();
-        assert_eq!(told, wanted, "{ended:?}");
+    // One of its action items is open; and another agent started it and hears by itself that it is done.
+    for (asks, is_anothers, finished) in [(true, false, "Waiting"), (false, true, ""), (true, true, "Waiting")] {
+        assert_eq!(["finished", "question", "failed"].map(|how| hears(&format!("works idle:{how}"), asks, is_anothers)), [finished, "Waiting", "Error"], "{asks} {is_anothers}");
     }
 }

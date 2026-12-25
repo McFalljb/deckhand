@@ -471,7 +471,8 @@ impl Core {
         self.news(None, |cx| cx.model.engine.links.change(&link).expect("it said this").events = to)?;
         if let (Some(since), Some(it)) = (since, self.model.engine.links.get(&link)) {
             let (missed, events) = self.events.since(since);
-            let events = events.filter(|kept| kept.is_for(&self.model, it)).map(|kept| CoreMessage::Event(kept.event.clone()));
+            let hears = events::hears(&self.model, it);
+            let events = events.filter(move |kept| hears(kept)).map(|kept| CoreMessage::Event(kept.event.clone()));
             let messages: Vec<_> = missed.map(CoreMessage::Missed).into_iter().chain(events).collect();
             messages.into_iter().for_each(|message| self.send(link, message));
         }
@@ -898,7 +899,7 @@ impl Core {
         for (about, what) in happened {
             let (kept, line) = self.events.add(about, of.map(|id| id.client), self.io.now().wall, what);
             self.io.happened(&line);
-            let to: Vec<_> = self.model.engine.links().filter(|(_, link)| kept.is_for(&self.model, link)).map(|(id, _)| *id).collect();
+            let to: Vec<_> = self.model.engine.links().filter(|(_, link)| events::hears(&self.model, link)(&kept)).map(|(id, _)| *id).collect();
             to.into_iter().for_each(|link| self.send(link, CoreMessage::Event(kept.event.clone())));
         }
     }

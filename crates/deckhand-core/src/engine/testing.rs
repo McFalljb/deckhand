@@ -21,12 +21,13 @@ use deckhand_protocol::{
         files::{DiskHas, DiskHasNothing, OnDisk},
     },
     frame::Channel,
-    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, ProgramHello, Welcome, WindowHello, write_hello},
+    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::{AgentId, ClientId, ProjectId},
     message::{Answer, CallWhat, FromCore, Received, ViewSubscribe, read_core},
+    plugin::PluginCapability,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
-    text::{Secret, Wall},
+    text::{Secret, Sha256, Wall},
     version::{PROTOCOL, Release},
     view::{OneView, Replica, Selector, ViewName},
     which,
@@ -591,11 +592,6 @@ impl Desk {
     pub fn new() -> Self {
         Self::of(setup(), probe::handlers)
     }
-    /// One whose commands do what the test says.
-    #[cfg(test)]
-    pub(crate) fn with(handlers: fn(&Command) -> &dyn command::AnyCommand) -> Self {
-        Self::of(setup(), handlers)
-    }
     pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
         Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
@@ -772,6 +768,12 @@ impl Desk {
     pub fn agent(&mut self, n: u64, level: Level) -> Someone {
         self.does(|cx| may(cx, n, level, None));
         self.program(for_agent(n))
+    }
+    pub fn plugin(&mut self, name: &str, may: &[PluginCapability]) -> Someone {
+        let (mut given, package) = (None, Sha256([5; 32]));
+        let caller = Caller::Plugin { plugin: name.parse().unwrap() };
+        self.does(|cx| given = Some(give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: Good::Anywhere })));
+        self.opens(Peer::Program { line: vec![program(9)], ours: None }, Kind::Plugin(PluginHello { package, token: given.unwrap() })).unwrap()
     }
     /// Whoever has such a token.
     pub fn program(&mut self, token: Token) -> Someone {

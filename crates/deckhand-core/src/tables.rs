@@ -147,7 +147,7 @@ views! {
     start Start: harness::start + machines::in_start;
     confirmations Confirmations: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
-    notifications Notifications: activity::bell;
+    notifications Notifications: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
     file_tree FileTree: workspace::file_tree + viewer::in_file_tree;
     jobs Jobs: jobs::jobs;

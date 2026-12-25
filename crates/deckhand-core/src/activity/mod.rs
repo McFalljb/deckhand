@@ -14,7 +14,7 @@ use deckhand_protocol::{
 
 #[cfg(test)]
 pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
-pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring, shown};
+pub use notices::{InFront, Notice, Turn, bell, clear, in_front, is_agent_shown, kind_of, mark_read, post, posted, ring};
 
 use crate::{
     engine::{Cx, command::stubs},

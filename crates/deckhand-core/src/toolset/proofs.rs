@@ -1,34 +1,34 @@
 //! What somebody is told by `help` and `state.get`, over the bytes of the messages.
 
 use std::{
-    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::Target,
     caller::{AgentRole, Caller},
     catalogue::{
         Does,
-        given::{self, Named, Nowhere},
+        given::{Named, Nowhere},
         names::Reader,
         tools::{self, Tool},
     },
     command::{
         Command, CommandArgs, CommandName,
-        desk::{AsksFirst, ConfirmAccept, ConfirmCancel, Help, HelpReply, HelpRow, NoticeKind, NoticeList, NoticeMarkRead, PolicySet, StateGet, StateGetReply, StateSelect},
+        desk::{
+            AsksFirst, ConfirmAccept, ConfirmCancel, Help, HelpReply, HelpRow, NoticeClear, NoticeKind, NoticeList, NoticeMarkRead, NoticePost, PolicySet, StateGet, StateGetReply, StateSelect,
+            TabClose,
+        },
     },
     error::{ErrorCode, Refusal},
-    hello::{Client as Kind, PluginHello},
-    id::{AgentId, NoticeId, ProjectId, SessionId},
+    id::{AgentId, NoticeId, ProjectId, SessionId, TabId},
     json::Typed,
-    limits::{CLIENT_BYTES_MAX, FRAME_BYTES_MAX, TEXT_BYTES_MAX},
-    message::{CoreMessage, Final, Finally, ResultMessage, Said, write},
+    limits::FRAME_BYTES_MAX,
+    message::{ClientMessage, CoreMessage, Event, EventPlace, EventsSubscribe, Final, Finally, Happened, ResultMessage, Said, write},
     plugin::PluginCapability,
-    policy::{Capability, Control, Decision, Level, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, Reach},
-    text::{Line, Sha256},
+    policy::{Capability, Control, Decision, Level, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
+    text::Line,
     version::OrNew,
     view::{Asked as Question, SessionPanes, ViewName, Views},
     which::{self, NoticesOf, OrAll},
@@ -39,14 +39,13 @@ use serde_json::{Value, json};
 use crate::{
     activity::{self, Notice},
     engine::{
-        Cx, Handle, Warning,
-        command::{Answer, AnyCommand, Told},
-        io::Peer,
+        Handle,
+        command::Answer,
         testing::{self, Desk, Heard, Someone, finished, is_on, may},
-        tokens::{self, Gets, Good, Token},
+        tokens::Token,
     },
     policy::{self, Origin, StartedBy},
-    tables,
+    sessions,
     views::See,
 };
 
@@ -63,22 +62,27 @@ pub(super) fn shows(desk: &mut Desk, views: &Value) {
 /// An agent of this number, in the session of the same number.
 pub(super) fn agent_in(desk: &mut Desk, n: u64, reach: Reach) -> Someone {
     desk.does(|cx| may(cx, n, Level::Balanced, Some(reach)));
-    let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
-    desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: Some(SessionId::here(n)), good: Good::Anywhere })
+    desk.program(Token { session: Some(SessionId::here(n)), ..testing::for_agent(n) })
 }
-pub(super) fn plugin(desk: &mut Desk, name: &str, may: &[PluginCapability]) -> Someone {
-    let (mut given, package) = (None, Sha256([5; 32]));
-    let caller = Caller::Plugin { plugin: name.parse().unwrap() };
-    desk.does(|cx| given = Some(tokens::give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: Good::Anywhere })));
-    let hello = Kind::Plugin(PluginHello { package, token: given.unwrap() });
-    desk.opens(Peer::Program { line: vec![testing::program(9)], ours: None }, hello).unwrap()
+const ROLE: AgentRole = AgentRole::TabAgent;
+fn reaches(reach: Reach) -> PolicyChange {
+    PolicyChange::Reach(PolicyReach { role: ROLE, reach })
 }
-/// The only answer, and its length as it was sent.
-pub(super) fn answer<C: CommandArgs>(desk: &mut Desk, who: &mut Someone) -> (C::Reply, usize) {
+fn controls(control: Control) -> PolicyChange {
+    PolicyChange::Control(PolicyControl { role: ROLE, control })
+}
+fn asks_to_look() -> PolicyChange {
+    PolicyChange::Capability(PolicyCapability { role: ROLE, capability: Capability::Workspace, decision: Decision::Ask })
+}
+/// The only thing that somebody hears, which is an answer, and its length as it was sent.
+fn hears(desk: &mut Desk, who: &mut Someone) -> (Result<Final, Refusal>, usize) {
     let said = desk.hears(who);
     let [message @ CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] = &said[..] else { panic!("{said:?}") };
-    let Final::Ok(_) = answer else { panic!("{answer:?}") };
-    (answer.clone().read::<C>().unwrap(), write(message).len())
+    (if let Final::Refused(it) = answer { Err(it.refusal.clone()) } else { Ok(answer.clone()) }, write(message).len())
+}
+pub(super) fn answer<C: CommandArgs>(desk: &mut Desk, who: &mut Someone) -> (C::Reply, usize) {
+    let (answer, bytes) = hears(desk, who);
+    (answer.unwrap().read::<C>().unwrap(), bytes)
 }
 
 /// What stands in a row besides what it has to have.
@@ -223,8 +227,7 @@ fn three_projects() -> Value {
         let session = &mut all["sessions"][id(2, n)];
         session["project"] = [Value::Null, "prj_1".into(), "prj_1".into(), "prj_2".into(), "prj_3".into(), Value::Null][n as usize].clone();
         session["mark"] = if n == 3 { "question".into() } else { "unseen".into() };
-        for view in ["tabs", "agents", "confirmations"] {
-            let kind = ["confirmations", "", "", "tabs", "agents"].iter().position(|it| *it == view).unwrap();
+        for (view, kind) in [("confirmations", 0), ("tabs", 3), ("agents", 4)] {
             all[view][id(kind, n)]["session"] = id(2, n).into();
         }
         all["confirmations"][id(0, n)]["by"]["agent"] = id(4, n).into();
@@ -292,29 +295,38 @@ fn an_agent_is_told_of_what_it_reaches_and_of_nothing_else() {
 }
 
 /// Where the user has to be asked, their yes is to what was asked for. That is in the answer, and nothing else that nobody asked them
-/// about.
+/// about. Who is in a tab by then is somebody else, however near: they are asked again.
 #[test]
 fn what_the_user_agreed_to_is_in_the_answer() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
     // (the numbers of its questions are taken)
     desk.does(|cx| (0..5).for_each(|_| _ = cx.new_id::<deckhand_protocol::id::Ask>()));
-    let (mut window, role) = (desk.window(), AgentRole::TabAgent);
+    let mut window = desk.window();
     desk.watch(&mut window, &[ViewName::Confirmations]);
     let mut agent = agent_in(&mut desk, 1, Reach::AllLocal);
-    for change in
-        [PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), PolicyChange::Capability(PolicyCapability { role, capability: Capability::Workspace, decision: Decision::Ask })]
-    {
-        desk.asks(&mut window, PolicySet { change, place: which::Place::Project(ProjectId::here(1)) });
+    desk.does(|cx| is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Balanced, [reaches(Reach::AllLocal), controls(Control::Deckhand), asks_to_look()]));
+    let mut says_yes = |desk: &mut Desk, agent: &mut Someone, meanwhile: Option<&Value>| {
+        let (ask, words, token) = desk.question(&mut window).unwrap();
+        meanwhile.into_iter().for_each(|all| shows(desk, all));
+        desk.asks(&mut window, ConfirmAccept { ask, token });
         assert_eq!(desk.answer(&mut window), Heard::Done);
-    }
+        (words, desk.hears(agent))
+    };
+    let of_the_tab = StateGet { select: select(json!({ "kind": "agent", "agent": "tab_2" })), after: None };
+    desk.asks(&mut agent, of_the_tab.clone());
+    assert!(matches!(desk.answer(&mut agent), Heard::Asks(..)));
+    let another_is_there = serde_json::from_str(&three_projects().to_string().replace("agt_2", "agt_6")).unwrap();
+    let (words, said) = says_yes(&mut desk, &mut agent, Some(&another_is_there));
+    assert!(words.ends_with("Here: agt_2.") && said.is_empty(), "{words} {said:?}");
+    let (words, said) = says_yes(&mut desk, &mut agent, None);
+    let [CoreMessage::Finished(done)] = &said[..] else { panic!("{said:?}") };
+    assert_eq!((words.ends_with("Here: agt_6."), told(&done.answer.clone().read::<StateGet>().unwrap())), (true, ids(&["ask_2 tab_2 agt_6"])));
+
     let mut agrees = |desk: &mut Desk, command: Command| {
         desk.asks(&mut agent, command);
         assert!(matches!(desk.answer(&mut agent), Heard::Asks(..)));
-        let (ask, _, token) = desk.question(&mut window).unwrap();
-        desk.asks(&mut window, ConfirmAccept { ask, token });
-        assert_eq!(desk.answer(&mut window), Heard::Done);
-        let said = desk.hears(&mut agent);
+        let (_, said) = says_yes(desk, &mut agent, None);
         let [CoreMessage::Finished(done)] = &said[..] else { panic!("{said:?}") };
         done.answer.clone()
     };
@@ -322,7 +334,7 @@ fn what_the_user_agreed_to_is_in_the_answer() {
         (Value::Null, "ask_1 ses_1 tab_1 agt_1"),
         (json!({ "kind": "session", "session": "ses_3" }), "ask_3 ses_3 tab_3 agt_3"),
         (json!({ "kind": "project", "project": "prj_3" }), "ask_4 prj_3 ses_4 tab_4 agt_4"),
-        (json!({ "kind": "agent", "agent": "agt_2" }), "ask_2 tab_2 agt_2"),
+        (json!({ "kind": "agent", "agent": "agt_6" }), "ask_2 tab_2 agt_6"),
     ] {
         let reply = agrees(&mut desk, StateGet { select: select(of.clone()), after: None }.into()).read::<StateGet>().unwrap();
         assert_eq!(told(&reply), ids(&[wanted]), "{of}");
@@ -340,13 +352,24 @@ fn what_the_user_agreed_to_is_in_the_answer() {
 #[test]
 fn everybody_else_is_told_what_is_for_them() {
     let mut desk = Desk::new();
-    shows(&mut desk, &three_projects());
+    // (what is on another machine, and nobody here knows where it is there)
+    let mut all = three_projects();
+    for (view, id, name) in [("confirmations", "ask_2", "ask"), ("tabs", "tab_2", "tab"), ("agents", "agt_2", "agent")] {
+        let there = format!("{id}@1234567890abcdef");
+        let mut row = all[view][id].clone();
+        row[name] = there.clone().into();
+        if name != "tab" {
+            row["session"] = Value::Null;
+        }
+        all[view][there] = row;
+    }
+    shows(&mut desk, &all);
     let (mut window, mut browser) = (desk.window(), desk.browser());
-    let mut script = desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
-    let (mut reads, mut displays) = (plugin(&mut desk, "notes", &[PluginCapability::ReadState]), plugin(&mut desk, "clock", &[PluginCapability::Display]));
+    let mut script = desk.program(testing::for_script());
+    let (mut reads, mut displays) = (desk.plugin("notes", &[PluginCapability::ReadState]), desk.plugin("clock", &[PluginCapability::Display]));
     let count = |reply: &StateGetReply| (reply.asks.len(), reply.projects.len(), reply.sessions.len(), reply.tabs.len(), reply.agents.len(), reply.machines.len());
-    assert_eq!(count(&asks(&mut desk, &mut window, Value::Null)), (5, 3, 5, 5, 5, 1));
-    assert_eq!(count(&asks(&mut desk, &mut browser, Value::Null)), (5, 3, 5, 5, 5, 1));
+    assert_eq!(count(&asks(&mut desk, &mut window, Value::Null)), (6, 3, 5, 6, 6, 1));
+    assert_eq!(count(&asks(&mut desk, &mut browser, Value::Null)), (6, 3, 5, 6, 6, 1));
     assert_eq!(count(&asks(&mut desk, &mut script, Value::Null)), (5, 3, 5, 5, 5, 0));
     let reply = asks(&mut desk, &mut reads, Value::Null);
     assert_eq!((reply.asks.len(), reply.tabs.len()), (0, 5), "no question to the user is a plugin's");
@@ -398,11 +421,8 @@ fn an_answer_goes_on_only_for_the_same_question() {
     let mut window = desk.window();
     let mut goes_on = |of: Value, after: &str| {
         desk.asks(&mut window, StateGet { select: select(of), after: Some(Line::new(after).unwrap()) });
-        match &desk.hears(&mut window)[..] {
-            [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(it) }), .. })] => Err(it.refusal.code()),
-            [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] => Ok(told(&answer.clone().read::<StateGet>().unwrap()).first().cloned()),
-            other => panic!("{other:?}"),
-        }
+        let answer = hears(&mut desk, &mut window).0.map_err(|it| it.code())?;
+        Ok(told(&answer.read::<StateGet>().unwrap()).first().cloned())
     };
     let session = json!({ "kind": "session", "session": "ses_3" });
     assert_eq!(goes_on(Value::Null, "all:prj_2:9.9.9.9.9.9.9"), Ok(Some("prj_3".into())));
@@ -410,6 +430,10 @@ fn an_answer_goes_on_only_for_the_same_question() {
     assert_eq!(goes_on(Value::Null, "all:tab_99:9.9.9.9.9.9.9"), Ok(Some("agt_1".into())), "a row that isn't there has a place, too");
     assert_eq!(goes_on(session.clone(), "ses_3:panes:9.9.9.9.9.9.9"), Ok(Some("prj_2".into())));
     assert_eq!(goes_on(session.clone(), "ses_3:agt_3:9.9.9.9.9.9.9"), Ok(None));
+    // (whoever is in the tab, and not the tab)
+    let in_the_tab = json!({ "kind": "agent", "agent": "tab_3" });
+    assert_eq!(goes_on(in_the_tab.clone(), "agt_3:tab_3:9.9.9.9.9.9.9"), Ok(Some("agt_3".into())));
+    assert_eq!([goes_on(in_the_tab.clone(), "tab_3:tab_3:9.9.9.9.9.9.9"), goes_on(in_the_tab, "agt_4:tab_3:9.9.9.9.9.9.9")], [const { Err(ErrorCode::BadArguments) }; 2]);
     for (of, after) in [(Value::Null, "ses_3:tab_1:9.9.9.9.9.9.9"), (session.clone(), "all:tab_1:9.9.9.9.9.9.9"), (session, "ses_1:tab_1:9.9.9.9.9.9.9")] {
         assert_eq!(goes_on(of.clone(), after), Err(ErrorCode::BadArguments), "{after} for {of}");
     }
@@ -433,52 +457,59 @@ fn whoever_may_look_at_less_by_now_is_told_less() {
     assert_eq!(goes_on(&mut desk), ids(&["ses_1 tab_1 agt_1"]));
 }
 
-/// A question as long as one message of a client can bring it, and a tree of panes: each comes in an answer of its own, and all of it.
-/// Only where everything is asked for a question just begins, and says so.
+/// Half a frame is the most that a row takes, and that comes in an answer of its own, all of it. What is larger is told as in the
+/// summary, and without such a form not at all, whoever made it.
 #[test]
-fn a_row_that_no_answer_has_room_for_comes_alone_and_whole() {
+fn a_row_that_no_answer_has_room_for_comes_alone_and_never_breaks_a_frame() {
     let mut desk = Desk::new();
     let (mut window, mut all) = (desk.window(), three_projects());
-    let option = json!({ "label": "l".repeat(512), "about": "a".repeat(512) });
-    let of_options = CLIENT_BYTES_MAX as usize - TEXT_BYTES_MAX - 1024;
+    let mut tells = |all: &Value, of: Value, after: Option<Line>| {
+        shows(&mut desk, all);
+        desk.asks(&mut window, StateGet { select: select(of), after });
+        let (answer, bytes) = hears(&mut desk, &mut window);
+        assert!(bytes <= FRAME_BYTES_MAX as usize);
+        answer.map(|it| it.read::<StateGet>().unwrap())
+    };
     let text = |bytes: usize| Value::from("t".repeat(bytes));
-    let asked = json!({ "question": text(TEXT_BYTES_MAX), "options": vec![option.clone(); of_options / (option.to_string().len() + 1)], "several": false, "free_text": true });
-    let as_sent = json!({ "type": "command", "id": "req_0000000000000001_0000000000000001_1", "command": asked }).to_string().len();
-    assert!((CLIENT_BYTES_MAX as usize - 4096..=CLIENT_BYTES_MAX as usize).contains(&as_sent), "{as_sent} bytes aren't the largest there is");
-    let row = &mut all["confirmations"]["ask_1"]["asked"];
-    (row["question"], row["options"]) = (asked["question"].clone(), asked["options"].clone());
-    // (a tab can hold more than there is room for in a message)
-    let held = json!({ "text": text(TEXT_BYTES_MAX), "at": 0, "from": { "kind": "user_here" } });
-    all["tabs"]["tab_1"]["shows"]["held"] = json!([held, held]);
-    shows(&mut desk, &all);
-    let of_the_agent = |after| StateGet { select: select(json!({ "kind": "agent", "agent": "agt_1" })), after };
-    desk.asks(&mut window, of_the_agent(None));
-    let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
-    let Question::Question(it) = &reply.asks[0].asked else { panic!() };
-    assert_eq!((told(&reply), it.question.as_str().len(), it.options.len()), (ids(&["ask_1"]), TEXT_BYTES_MAX, asked["options"].as_array().unwrap().len()));
-    assert!(reply.after.is_some() && reply.shortened.is_none() && bytes <= FRAME_BYTES_MAX as usize, "{bytes} bytes");
-    desk.asks(&mut window, of_the_agent(reply.after));
-    let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
-    assert_eq!((told(&reply), reply.shortened, reply.after, bytes <= 8 << 10), (ids(&["tab_1 agt_1"]), Some(true), None, true));
+    let (half, agent) = (FRAME_BYTES_MAX as usize / 2, json!({ "kind": "agent", "agent": "agt_1" }));
+    let empty = all["confirmations"]["ask_1"].to_string().len() - all["confirmations"]["ask_1"]["asked"]["question"].to_string().len() + 2;
+    for (bytes, is_whole) in [(half - empty, true), (half - empty + 1, false)] {
+        all["confirmations"]["ask_1"]["asked"]["question"] = text(bytes);
+        let reply = tells(&all, agent.clone(), None).unwrap();
+        let Question::Question(it) = &reply.asks[0].asked else { panic!() };
+        assert_eq!((it.question.as_str().len() == bytes, reply.shortened), (is_whole, (!is_whole).then_some(true)), "{bytes}");
+        assert_eq!(told(&reply), if is_whole { ids(&["ask_1"]) } else { ids(&["ask_1 tab_1 agt_1"]) });
+    }
+    // A tab and an agent gather what came in several messages.
+    all["confirmations"] = json!({});
+    let gathers = |what: Value| vec![what; 2];
+    all["tabs"]["tab_1"]["shows"]["held"] = gathers(json!({ "text": text(half * 2 / 3), "at": 0, "from": { "kind": "user_here" } })).into();
+    all["agents"]["agt_1"]["tasks"] = gathers(json!({ "task": "task_1", "kind": "command", "title": "over", "started": 0, "ended": 1, "last_output": text(half * 2 / 3) })).into();
+    let reply = tells(&all, agent, None).unwrap();
+    assert_eq!((told(&reply), reply.shortened, reply.agents[0].tasks.as_deref()), (ids(&["tab_1 agt_1"]), Some(true), Some(&[][..])));
+    // (one more than fits, with what stands around it)
+    all = three_projects();
+    all["workspaces"]["machines"][0]["said"] = text(half - 2);
+    let first = tells(&all, Value::Null, None).unwrap();
+    let why = tells(&all, Value::Null, first.after).unwrap_err();
+    assert_eq!((why.code(), first.machines.len()), (ErrorCode::TooLarge, 0));
+    assert!(why.message().starts_with("0000000000000001 is too large"), "{why:?}");
 
-    all["tabs"] = three_projects()["tabs"].take();
-    let row = &mut all["confirmations"]["ask_1"]["asked"];
-    (row["question"], row["options"]) = ("\"".repeat(5_000).into(), json!([]));
+    let mut all = three_projects();
+    all["confirmations"]["ask_1"]["asked"]["question"] = "\"".repeat(5_000).into();
     let tabs: Vec<_> = (1..1_000).map(|n| format!("tab_{n}")).collect();
     all["panes"]["ses_1"] = json!({ "main": { "nodes": [{ "kind": "pane", "pane": "pane_1", "tabs": tabs }], "focused": "pane_1" } });
     let panes: SessionPanes = serde_json::from_value(all["panes"]["ses_1"].clone()).unwrap();
-    shows(&mut desk, &all);
     let (mut answers, mut after) = (vec![], None);
     for _ in 0..3 {
-        desk.asks(&mut window, StateGet { select: select(json!({ "kind": "session", "session": "ses_1" })), after });
-        let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
+        let reply = tells(&all, json!({ "kind": "session", "session": "ses_1" }), after).unwrap();
         after = reply.after.clone();
-        answers.push((told(&reply), reply.panes, bytes > 8 << 10));
+        answers.push((told(&reply), reply.panes));
     }
-    assert_eq!(answers, [(ids(&["ask_1"]), None, true), (vec![], Some(panes), true), (ids(&["prj_1 ses_1 tab_1 agt_1"]), None, false)]);
+    assert_eq!(answers, [(ids(&["ask_1"]), None), (vec![], Some(panes)), (ids(&["prj_1 ses_1 tab_1 agt_1"]), None)]);
     assert_eq!(after, None);
 
-    let first = asks(&mut desk, &mut window, Value::Null);
+    let first = tells(&all, Value::Null, None).unwrap();
     let Question::Question(it) = &first.asks[0].asked else { panic!() };
     assert_eq!((it.question.as_str(), first.shortened), (&*format!("{}…", "\"".repeat(400)), Some(true)));
 }
@@ -504,7 +535,43 @@ fn an_agent_is_told_what_rang_where_it_reaches() {
         let (reply, _) = answer::<NoticeList>(&mut desk, &mut agent);
         assert_eq!(reply.notices.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), wanted, "{reach:?}");
         assert_eq!(reply.unread, (wanted.len() as u32).into(), "{reach:?}");
+        // As an event, too, but for what is about themselves.
+        let since = Some(EventPlace { epoch: 1.into(), seq: 0.into() });
+        desk.says(&agent, &ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since }));
+        let heard =
+            desk.hears(&mut agent).into_iter().rev().filter_map(|it| if let CoreMessage::Event(Event { what: Happened::NoticePosted(it), .. }) = it { Some(it.title.to_string()) } else { None });
+        assert_eq!(heard.collect::<Vec<_>>(), wanted[..wanted.len() - 1], "{reach:?}");
     }
+}
+
+/// When its session is closed, nobody could tell any more where it was. Once the project is off the list, too, it is the user's alone.
+#[test]
+fn a_posted_notice_keeps_its_project() {
+    let mut desk = Desk::new();
+    let mut all = three_projects();
+    shows(&mut desk, &all);
+    let mut script = desk.program(testing::for_script());
+    desk.asks(&mut script, NoticePost { title: Line::new("done").unwrap(), session: Some(SessionId::here(2)), summary: None, kind: None });
+    assert_eq!(desk.answer(&mut script), Heard::Done);
+    let reads = |desk: &mut Desk, all: &Value| {
+        shows(desk, all);
+        let script = desk.program(testing::for_script());
+        [desk.window(), script, agent_in(desk, 1, Reach::SameProject), agent_in(desk, 3, Reach::SameProject)].map(|mut it| {
+            desk.asks(&mut it, NoticeList { limit: None, after: None });
+            let rows = answer::<NoticeList>(desk, &mut it).0.notices;
+            assert!(rows.iter().all(|row| row.project == Some(ProjectId::here(1))));
+            rows.len()
+        })
+    };
+    assert_eq!(reads(&mut desk, &all), [1, 1, 1, 0]);
+    for (view, id) in [("sessions", "ses_2"), ("agents", "agt_2"), ("tabs", "tab_2"), ("confirmations", "ask_2")] {
+        all[view].as_object_mut().unwrap().remove(id);
+    }
+    assert_eq!(reads(&mut desk, &all), [1, 1, 1, 0]);
+    desk.restart(testing::Ends::Killed);
+    assert_eq!(reads(&mut desk, &all), [1, 1, 1, 0]);
+    all["projects"].as_object_mut().unwrap().remove("prj_1");
+    assert_eq!(reads(&mut desk, &all), [1, 0, 0, 0]);
 }
 
 /// Session 1 goes on with a conversation that was in another session, and that rang there. Its agent needn't run for that, and can have
@@ -555,7 +622,7 @@ proptest! {
         first.iter().for_each(|bell| does(&mut desk, bell));
         let there = |desk: &mut Desk| -> Vec<_> {
             let mut all = None;
-            desk.does(|cx| all = Some(activity::bell(&See { who: &Caller::UserHere {}, ..cx.see() }).rows));
+            desk.does(|cx| all = Some(super::bell(&See { who: &Caller::UserHere {}, ..cx.see() }).rows));
             all.unwrap().into_iter().map(|row| row.notice).collect()
         };
         let at_first = there(&mut desk);
@@ -594,87 +661,51 @@ fn name(row: &HelpRow) -> CommandName {
 fn names(reply: &HelpReply) -> BTreeSet<CommandName> {
     reply.commands.iter().map(name).collect()
 }
-thread_local! {
-    static ABOUT: Cell<Target> = const { Cell::new(Target::ITSELF) };
-}
-/// It is about what the test says, and what gets past the gate does nothing.
-struct Anything;
-impl AnyCommand for Anything {
-    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
-        Ok(ABOUT.get())
-    }
-    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
-        None
-    }
-    fn asks(&self, _: &Cx<'_>) -> String {
-        "May it?".into()
-    }
-    fn run(&self, _: &mut Cx<'_>) -> Result<Told, Refusal> {
-        Err(Refusal::new(ErrorCode::NotNow, "The gate has let it through."))
-    }
-}
-fn anything(command: &Command) -> &dyn AnyCommand {
-    if matches!(command, Command::Help(_) | Command::ConfirmCancel(_)) { tables::handlers(command) } else { &Anything }
-}
-/// Each command that `help` can name is sent about all that makes a difference. Those that get no further than the gate aren't in `help`,
-/// and what it says of a question to the user is what happened. (That these targets stand for all others, `deckhand-protocol` proves.)
+/// What `help` says of a command is what becomes of it, through its own handler, whoever sends it and whatever it is about by then. (That it
+/// holds for every command and all that there is, `deckhand-protocol` proves.)
 #[test]
 fn help_says_what_the_gate_does() {
-    let mut desk = Desk::with(anything);
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
     let mut window = desk.window();
-    let everything = plugin(&mut desk, "all", PluginCapability::ALL);
-    let reads = plugin(&mut desk, "reads", &[PluginCapability::ReadState]);
-    let script = desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
-    let mut all = vec![desk.browser(), everything, reads, script];
-    let agents = Level::ALL.iter().map(|level| (AgentRole::TabAgent, *level, Confinement::None, true));
-    let others = [(AgentRole::Job, Level::Free, Confinement::None, true), (AgentRole::Atlas, Level::Free, Confinement::ReadOnly, true), (AgentRole::TabAgent, Level::Free, Confinement::None, false)];
-    for (n, (role, level, confinement, shell)) in (1..).zip(agents.chain(others)) {
-        let (agent, project) = (AgentId::here(n), ProjectId::here(n));
-        desk.does(|cx| {
-            is_on(cx, agent, project, level, []);
-            policy::forgotten(cx, &agent);
-            policy::begins(cx, agent, Origin::new(StartedBy::User { role }, Some(project), confinement, shell)).unwrap();
-        });
-        all.push(desk.program(Token { caller: Caller::Agent { agent, role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+    let mut all = vec![desk.browser(), desk.plugin("all", PluginCapability::ALL), desk.plugin("reads", &[PluginCapability::ReadState]), desk.program(testing::for_script())];
+    let agents = [(1, Level::Strict, vec![controls(Control::Workspace)]), (2, Level::Free, vec![controls(Control::Workspace), asks_to_look()]), (3, Level::Free, vec![controls(Control::Deckhand)])];
+    for (n, level, more) in agents {
+        desk.does(|cx| is_on(cx, AgentId::here(n), ProjectId::here(n), level, [reaches(Reach::AllLocal)].into_iter().chain(more)));
+        all.push(desk.program(testing::for_agent(n)));
     }
-    let mut words = BTreeMap::new();
+    let all_of = |project: &str| StateGet { select: select(json!({ "kind": "project", "project": project })), after: None };
+    let commands: [Command; 7] = [
+        all_of("prj_1").into(),
+        all_of("prj_3").into(),
+        NoticeList { limit: None, after: None }.into(),
+        NoticeMarkRead { which: OrAll::ALL }.into(),
+        NoticeClear {}.into(),
+        TabClose { tab: TabId::here(1), comments: None, unsaved: None }.into(),
+        PolicySet { change: asks_to_look(), place: which::Place::Project(ProjectId::here(9)) }.into(),
+    ];
+    let mut came = BTreeSet::new();
     for it in &mut all {
-        let who = it.welcome.caller.clone();
         let rows = helps(&mut desk, it, "").commands;
         assert!(rows.iter().all(|row| row.arguments.is_none() && row.reply.is_none() && row.example.is_none()));
-        let told: BTreeMap<_, _> = rows.iter().map(|row| (name(row), row.asks_first)).collect();
-        for command in Named::all().filter_map(|named| if let Named::Command(name) = named { given::example(name) } else { None }) {
-            let name = command.name();
-            if matches!(name, CommandName::Help | CommandName::ConfirmCancel) {
-                continue;
-            }
-            // (whether the user was asked, where the gate didn't refuse it)
-            let mut asked = vec![];
-            for about in Target::to_ask_about(name) {
-                ABOUT.set(about);
-                desk.asks(it, command.clone());
-                match desk.answer(it) {
-                    Heard::Refused(ErrorCode::NotNow) => asked.push(false),
-                    Heard::Refused(_) => {}
-                    Heard::Asks(ask, ..) => {
-                        asked.push(true);
-                        desk.asks(&mut window, ConfirmCancel { ask });
-                        assert_eq!((desk.answer(&mut window), desk.answer(it)), (Heard::Done, finished(Heard::Refused(ErrorCode::Declined))));
-                    }
-                    other => panic!("{name} for {who:?}: {other:?}"),
+        for command in &commands {
+            desk.does(|cx| cx.model.sessions.put(TabId::here(1), sessions::Tab { session: SessionId::here(1), title: Line::new("sh").unwrap(), child: None }));
+            desk.asks(it, command.clone());
+            let became = match desk.answer(it) {
+                Heard::Done => "done",
+                Heard::Refused(ErrorCode::UserOnly | ErrorCode::OutOfReach | ErrorCode::NotPermitted) => "refused",
+                Heard::Asks(ask, ..) => {
+                    desk.asks(&mut window, ConfirmCancel { ask });
+                    assert_eq!((desk.answer(&mut window), desk.answer(it)), (Heard::Done, finished(Heard::Refused(ErrorCode::Declined))));
+                    "asked"
                 }
-            }
-            let word = match (asked.contains(&true), asked.contains(&false)) {
-                (true, true) => Some(AsksFirst::Sometimes),
-                (true, false) => Some(AsksFirst::Always),
-                (false, true) => Some(AsksFirst::Never),
-                (false, false) => None,
+                other => panic!("{command:?}: {other:?}"),
             };
-            assert_eq!(told.get(&name).copied(), word, "{name} for {who:?}");
-            *words.entry(word).or_insert(0) += 1;
+            came.insert((rows.iter().find(|row| name(row) == command.name()).map(|row| row.asks_first), became));
         }
     }
-    assert!(words.len() == 4 && words.values().all(|times| *times > 10), "{words:?}");
+    use AsksFirst::{Always, Never, Sometimes};
+    assert_eq!(came, [(None, "refused"), (Some(Never), "done"), (Some(Sometimes), "done"), (Some(Always), "asked")].into());
 }
 
 /// With what a caller needs to use it: what it takes and gives, and an example that the core takes.
@@ -716,11 +747,11 @@ fn a_command_alone_comes_with_all_that_there_is_to_know_of_it() {
 fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
     let mut desk = Desk::new();
     desk.does(|cx| {
-        is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, [PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Workspace })]);
+        is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, [controls(Control::Workspace)]);
         policy::forgotten(cx, &AgentId::here(1));
-        policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role: AgentRole::TabAgent }, Some(ProjectId::here(1)), Confinement::None, false)).unwrap();
+        policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role: ROLE }, Some(ProjectId::here(1)), Confinement::None, false)).unwrap();
     });
-    let mut agent = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let mut agent = desk.program(testing::for_agent(1));
     let told = names(&helps(&mut desk, &mut agent, ""));
     let has = |name: &str| told.iter().any(|it| it.as_str() == name);
     let without = "state.get notice.list browser.read browser.click app.call app.screenshot comment.list file.show memory.search memory.note agent.list \
@@ -746,7 +777,7 @@ fn a_cut_off_agent_is_offered_nothing() {
         let by = StartedBy::Agent { agent: AgentId::here(1), place: Reach::AllLocal, beside: false, for_job: false, asked: None };
         policy::begins(cx, AgentId::here(2), Origin::new(by, Some(ProjectId::here(2)), Confinement::None, true)).unwrap();
     });
-    let mut agent = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(2), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let mut agent = desk.program(testing::for_agent(2));
     assert!(names(&helps(&mut desk, &mut agent, "")).len() > 50);
     let change = PolicyChange::Preset(PolicyPreset { preset: Level::Strict, role: None });
     desk.asks(&mut window, PolicySet { change, place: which::Place::Project(ProjectId::here(1)) });

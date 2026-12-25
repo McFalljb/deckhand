@@ -7,6 +7,8 @@ mod pages;
 mod proofs;
 mod state;
 
+pub use notices::{bell, shows};
+
 use crate::{
     engine::command::stubs,
     model::{Domain, rows::state},

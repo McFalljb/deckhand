@@ -45952,7 +45952,7 @@
     },
     "StateGet": {
       "additionalProperties": false,
-      "description": "Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,\nand of its tab not its panels, lists and texts that wait, nor what a page asks there or gave to download. A long question\nonly begins (`shortened`). A long answer ends with a cursor for the rest: it goes on only with the same `select`, and tells\nnothing that came after the first of them.",
+      "description": "Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,\nand of its tab not its panels, lists and texts that wait, nor what a page asks there or gave to download. A long question\nonly begins (`shortened`). A long answer ends with a cursor for the rest, which goes on only with the same `select`. What fits\nthat all the time is told exactly once. What began or ceased to fit meanwhile is told or not, and what has a newer number than\nthere was at first is never told.",
       "properties": {
         "after": {
           "anyOf": [
@@ -45978,7 +45978,7 @@
       "type": "object"
     },
     "StateGetReply": {
-      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for. `shortened`: a question that is only asked for with everything else is longer than it is here, and ends with\n`…`. Whoever asks for `needs_me`, or for its session, project or agent, gets it whole. A tab that no message has room for\ncomes without what it holds, and `shortened` says that, too.",
+      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for. `shortened`: a question that is only asked for with everything else is longer than it is here, and ends with\n`…`. Whoever asks for `needs_me`, or for its session, project or agent, gets it whole. A row that is\nlarger than half a message comes as with everything else, too, and `shortened` says that; if it is too large even so, the\ncommand is refused (`too_large`).",
       "properties": {
         "after": {
           "anyOf": [

@@ -16,6 +16,7 @@ use deckhand_protocol::{
     message::{CallWhat, CoreMessage, Happened},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
+    view::NoticeRow,
 };
 
 use super::{
@@ -257,6 +258,10 @@ impl Cx<'_> {
     /// An event, for whoever listens. Say it before you take away what it is about: whose that was is noted here.
     pub fn happened(&mut self, what: Happened) {
         self.turn.events.push((About::of(self.model, &what), what));
+    }
+    /// That of an entry of the bell. Whoever is shown the entry hears of it, and nobody else.
+    pub fn rang(&mut self, it: NoticeRow) {
+        self.turn.events.push(About::of_notice(self.model, it));
     }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {

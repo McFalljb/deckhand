@@ -262,6 +262,11 @@ fn a_secret_within_another_is_one() {
     finds("--token ", JWT, " x", Jwt);
     finds("Bearer ", JWT, " x", Jwt);
     finds("Authorization: Bearer ", JWT, " x", Plain);
+    // the second goes on after the first
+    finds("--token ", "postgres://me:a,b", "@db.local/x", Plain);
+    // what stands where a value would is the name of the next
+    finds("--password --token ", "abc", " x", Plain);
+    finds("token: some_secret: ", "abcdefghijkl", "", Plain);
     // two next to each other stay two
     let text = format!("{GITHUB} {JWT}");
     assert_eq!(found(&text).iter().map(|it| it.kind).collect::<Vec<_>>(), [Plain, Jwt]);

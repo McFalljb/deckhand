@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use deckhand_core::{
-    engine::testing::Ends,
+    engine::testing::{Ends, What as Leaves},
     probe::{self, a_script},
 };
 use deckhand_protocol::{
@@ -15,7 +15,7 @@ use deckhand_protocol::{
 use serde_json::json;
 
 use crate::{
-    lane::{Dice, Did, Does, Lane, Step, json},
+    lane::{Dice, Did, Does, Lane, Step},
     run::Run,
 };
 
@@ -59,6 +59,9 @@ pub struct Scripts {
     /// What they are all about isn't there any more: now, and before this step.
     is_gone: (bool, bool),
 }
+fn acts(name: &str) -> Leaves {
+    Leaves::Job(format!("Acts({name:?})"))
+}
 impl Lane for Scripts {
     const STEPS: &[Step<Self>] = &[
         ("asks", 30, Self::asks),
@@ -83,9 +86,9 @@ impl Lane for Scripts {
         if self.is_gone != (true, true) {
             return;
         }
-        for left in run.just_left() {
-            let of = self.asked.iter().find(|(n, script)| !script.starts_with("of ") && (left == format!("Acts(\"a{n}\")") || left == format!("Acts(\"b{n}\")")));
-            assert!(of.is_none(), "{left} leaves, and what it is about is gone: {of:?}");
+        for left in &run.just_left {
+            let of = self.asked.iter().find(|(n, script)| !script.starts_with("of ") && (*left == acts(&format!("a{n}")) || *left == acts(&format!("b{n}"))));
+            assert!(of.is_none(), "{left:?} leaves, and what it is about is gone: {of:?}");
         }
     }
     fn heals(&mut self, run: &mut Run) {
@@ -112,7 +115,7 @@ impl Scripts {
             run.does(|cx| probe::does(cx, &format!("set lost.q{n} npm")));
         }
         if script.contains("begin") {
-            run.expects(Does::acts(format!("Acts(\"g{n}\")")));
+            run.expects(Does::acts(acts(&format!("g{n}"))));
         }
         let asked = run.asks(who, a_script(&script), does(&script));
         if script.contains("wait") {
@@ -137,7 +140,7 @@ impl Scripts {
     }
     /// Something else would be lost by now, or nothing.
     fn loses(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && !run.book[**n].is_over()))?.0;
+        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && run.book[**n].lives()))?.0;
         let what = dice.one_of(["set lost.q# vim", "set lost.q# npm", "unset lost.q#"])?.replace('#', &n.to_string());
         run.book[n].because(ErrorCode::Stale);
         run.does(|cx| probe::does(cx, &what));
@@ -145,7 +148,7 @@ impl Scripts {
     }
     /// What some wait for by a word comes. (With a `z`: `w1` stands in `w12`, too.)
     fn word(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("wait") && !run.book[**n].is_over()))?.0;
+        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("wait") && run.book[**n].lives()))?.0;
         run.does(|cx| probe::does(cx, &format!("end look w{n}z")));
         Some(())
     }
@@ -161,14 +164,14 @@ fn does(script: &str) -> Vec<Does> {
                 loses = Some(format!("lost.{what}"));
                 continue;
             }
-            ["act", name] => Does::acts(format!("Acts({name:?})")),
-            ["look", name] => Does::looks(format!("Looks({name:?})")),
-            ["open", url] => Does::acts(json(&CallWhat::OpenOutside(OpenOutside { url: Line::new(url).expect("a line") }))),
-            ["copy", text] => Does::looks(json(&CallWhat::CopyText(CopyText { text: Text::new(text).expect("a text") }))),
+            ["act", name] => Does::acts(acts(name)),
+            ["look", name] => Does::looks(Leaves::Job(format!("Looks({name:?})"))),
+            ["open", url] => Does::acts(Leaves::Call(CallWhat::OpenOutside(OpenOutside { url: Line::new(url).expect("a line") }))),
+            ["copy", text] => Does::looks(Leaves::Call(CallWhat::CopyText(CopyText { text: Text::new(text).expect("a text") }))),
             ["save", at, text] => Does::saves(at, text),
             ["set", key, value] => Does::row("probe", &key, json!(value)),
             // (one or the other)
-            ["set", key, _, "or", ..] => Does::row("probe", &key, json!(null)),
+            ["set", key, _, "or", ..] => Does::row("probe", &key, json!(null)).anyway(),
             _ => continue,
         };
         let does = if or && !matches!(does.what, crate::lane::What::Row { .. }) { does.perhaps() } else { does };

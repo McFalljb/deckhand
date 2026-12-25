@@ -1,56 +1,156 @@
-//! The book: what each request does, what the world saw of it, and what whoever asked was told. It is judged by the world,
-//! never by the core.
+//! The book: what each request does, and what happened to it, in its order (`Was`). The world says what left the core, what was
+//! stored and what was said, and its client says what it has. Nothing in it is the core's word, and nothing is a guess.
+//!
+//! **What may be said of a request now** stands in one place, `Asked::may`: for an answer, for the reply to `request.outcome`,
+//! and for doing it once more. It is worked out from the record each time, and names what it misses.
+//!
+//! | What is said | When it is right |
+//! |---|---|
+//! | its end, for the first time | *done:* all that it does has come, and nobody had said no before the last of it left. *Refused:* nothing of it was done, and the run gave that reason; or whoever does the work says it in their own words |
+//! | its end once more | it is the first one, whole, whatever was said in between |
+//! | it still runs | it was sent to this core, which hasn't said its end |
+//! | it never ran; it is done anew | nothing of it was ever done. If they were told that nobody knows: the store never heard that it was let go of (`NotLetGo`, and then `CoreEnded`) |
+//! | its answer isn't kept | nothing gives a reason for that yet. It would be a secret, or an answer that is too large |
+//! | nobody knows, and it was over | **one of four:** its client said that it has this very answer (`Has`); nobody came for it for an hour, or a limit has a name (`LetGo`); the store is an older one, without this commit (`CoreEnded::lacks`); this commit failed, and the core ended before it was done again (`NotWritten`) |
+//! | nobody knows, and it wasn't over | the core ended while something of it had left or was the next to leave (`CoreEnded`); or something of it was done, and the run gave a reason against the rest |
+//! | nobody knows, and it had done nothing | the store can't tell it from one that was let go of: a later one of its client was (`Passed`), or the store is an older one |
 
-use std::{collections::VecDeque, fmt};
+use std::{collections::BTreeMap, fmt};
 
-use deckhand_core::engine::testing::World;
+use deckhand_core::engine::testing::What as Left;
 use deckhand_protocol::{
     command::{Command, desk::RequestOutcomeReply},
-    error::ErrorCode,
+    error::{ErrorCode, Refusal},
     id::RequestId,
     message::Final,
+    number::Count,
 };
 use serde_json::Value;
 
-use crate::lane::{Does, What, json};
+use crate::lane::{Does, What};
+
+/// Rows by their table and their key, as they are in the store.
+pub type Store = BTreeMap<(String, String), String>;
+
+/// One thing that happened to a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Was {
+    /// Its client sent it. `anew`: it wasn't running, and nothing of it had ever been done, so it may begin with this.
+    Sent { anew: bool },
+    /// So much of what it does left the core: the nth thing.
+    Left(usize),
+    /// That is over, and all of it was done, or not. Of a row: the store has it, or hasn't any more.
+    Came(usize, bool),
+    /// The user is asked first, and agreed to these words.
+    Asks,
+    Agreed(String),
+    /// A cancel or a no was accepted, or whoever asked may do nothing any more.
+    Unwanted { by_rights: bool },
+    /// The first time that somebody said how it ended.
+    End(End),
+    /// They were told that nobody knows, or that it never ran.
+    Unknown,
+    NeverRan,
+    /// Its client really said that it has the last answer to it.
+    Has,
+    /// Nobody had a link for it for an hour, or its answer was the oldest of too many.
+    LetGo,
+    /// A later request of the same client was let go of, and the store only knows up to which.
+    Passed,
+    /// A commit that had to say something of it failed, or one that says that it was let go of.
+    NotWritten,
+    NotLetGo,
+    /// The store has it. Or a later commit had nothing of it any more, for it was undone.
+    Written,
+    NotOwed,
+    /// `older`: the next one has an older store. `lacks`: what that one says of this request is older, too.
+    CoreEnded { older: bool, lacks: bool },
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    /// With its reply, if that is still there.
+    Done(Option<Value>),
+    Refused(Refusal),
+}
+impl End {
+    pub fn code(&self) -> Option<ErrorCode> {
+        if let Self::Refused(it) = self { Some(it.code()) } else { None }
+    }
+}
+impl From<&Final> for End {
+    fn from(it: &Final) -> Self {
+        match it {
+            Final::Ok(it) => Self::Done(Some(value(&it.reply))),
+            Final::Refused(it) => Self::Refused(it.refusal.clone()),
+        }
+    }
+}
+/// What somebody says of a request.
+#[derive(Debug)]
+pub enum Says {
+    End(End),
+    Runs,
+    NeverRan,
+    NobodyKnows,
+}
+impl From<&RequestOutcomeReply> for Says {
+    fn from(it: &RequestOutcomeReply) -> Self {
+        match it {
+            RequestOutcomeReply::Done(it) => Self::End(End::Done(value(&it.answer).get("reply").cloned())),
+            RequestOutcomeReply::Refused(it) => Self::End(End::Refused(it.refusal.clone())),
+            RequestOutcomeReply::Running(_) => Self::Runs,
+            RequestOutcomeReply::NotRun(_) => Self::NeverRan,
+            RequestOutcomeReply::Unknown(_) => Self::NobodyKnows,
+        }
+    }
+}
+fn value(it: &impl serde::Serialize) -> Value {
+    serde_json::to_value(it).expect("it was JSON")
+}
+
+/// A rule that was broken, and by what kind of thing: the same two are the same mistake.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Breach {
+    pub rule: &'static str,
+    pub about: &'static str,
+    pub why: String,
+}
+pub fn breaks(rule: &'static str, about: &'static str, why: impl Into<String>) -> ! {
+    std::panic::panic_any(Breach { rule, about, why: why.into() })
+}
+
+/// What a request says of another one, once it is done.
+#[derive(Debug, Clone)]
+pub enum About {
+    Became(usize),
+    /// The other can be refused with this from now on.
+    Unwants(usize, ErrorCode),
+    Agrees(usize, String),
+}
 
 pub struct Asked {
     pub id: RequestId,
     pub who: usize,
     pub command: Command,
     pub does: Vec<Does>,
-    /// Which of these have begun, and which have come through. What has stays so, until a store is lost.
-    begun: Vec<bool>,
-    made: Vec<bool>,
+    pub about: Option<About>,
+    record: Vec<Was>,
     /// Why the core may refuse it whenever it is sent; at first, before anything is done; and as the run brought it about.
     always: Vec<ErrorCode>,
-    at_first: Vec<ErrorCode>,
-    pub reasons: Vec<ErrorCode>,
+    pub at_first: Vec<ErrorCode>,
+    reasons: Vec<ErrorCode>,
     /// What whoever does the work may say of it, whatever was done by then.
     pub says: Vec<ErrorCode>,
-    /// The words of each question that the user said yes to.
-    pub agreed: Vec<String>,
-    /// When it was asked, or something of it last left or came.
-    pub since: u64,
-    /// How much had left the core when it was over, or nobody wanted it any more. Nothing of it leaves after that.
-    pub stopped: Option<usize>,
-    pub end: Option<Final>,
-    /// What they heard of it later, if they had no end by then.
-    after: Option<RequestOutcomeReply>,
-    /// Each time that it was sent and has had no `result` yet: whether it had done something by then.
-    sent: VecDeque<bool>,
-    /// It had a `result` that wasn't the end, and its `finished` comes.
-    is_pending: bool,
-    /// It was refused so, with nothing done, before it was sent again.
-    before: Option<Final>,
-    /// Its client said that it has the answer, or won't come for it: the core needn't know of it any more.
-    pub forgotten: bool,
-    /// The core was killed since it was sent.
-    pub killed: bool,
-    /// The store may lack something since.
-    lacks: bool,
-    /// The disk was full since it was sent, so the store may not have what became of it.
-    had_no_room: bool,
+    /// When it was sent, or something of it last left or came; and the how manieth thing that was in all the run.
+    pub since: (u64, u64),
+    /// Its `result` is to come, and its `finished`.
+    pub awaits: (bool, bool),
+    /// The last answer to it, as this core counts them.
+    pub serial: Option<Count>,
+    /// It has no link, so nobody hears it if this ends.
+    pub is_alone: bool,
+    /// Its client has read how it ended, or that nobody knows.
+    pub is_heard: bool,
 }
 impl fmt::Display for Asked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,344 +158,368 @@ impl fmt::Display for Asked {
         write!(f, "{} ({text})", self.id)
     }
 }
-fn code(end: &Final) -> Option<ErrorCode> {
-    if let Final::Refused(it) = end { Some(it.refusal.code()) } else { None }
-}
 
 impl Asked {
-    pub fn new(id: RequestId, who: usize, command: Command, does: Vec<Does>, (at_first, reasons): (Vec<ErrorCode>, Vec<ErrorCode>), since: u64) -> Self {
-        let none = vec![false; does.len()];
-        let (always, says, agreed, stopped, end, after, before) = Default::default();
-        let (is_pending, forgotten, killed, lacks) = Default::default();
-        let had_no_room = reasons.contains(&ErrorCode::DiskFull);
-        let sent = VecDeque::from([false]);
-        Self {
-            id,
-            who,
-            command,
-            begun: none.clone(),
-            made: none,
-            does,
-            always,
-            at_first,
-            reasons,
-            says,
-            agreed,
-            since,
-            stopped,
-            end,
-            after,
-            sent,
-            is_pending,
-            before,
-            forgotten,
-            killed,
-            lacks,
-            had_no_room,
-        }
-    }
-    pub fn is_over(&self) -> bool {
-        self.end.is_some() || self.after.is_some()
+    pub fn new(id: RequestId, who: usize, command: Command, does: Vec<Does>, about: Option<About>) -> Self {
+        let (record, always, at_first, reasons, says, since, awaits, serial, is_alone, is_heard) = Default::default();
+        Self { id, who, command, does, about, record, always, at_first, reasons, says, since, awaits, serial, is_alone, is_heard }
     }
     /// For a lane: whenever it is sent, this can be why it is refused.
     pub fn because(&mut self, code: ErrorCode) {
         self.always.push(code);
     }
-    /// The run has brought about that it can be refused with this. If it is sent again after its end, that is over.
+    /// The run has brought about that it can be refused with this. (Only what wants a worker or the window can miss it.)
     pub fn may_be(&mut self, code: ErrorCode) {
+        let is_for = |which: fn(&Left) -> bool| self.does.iter().any(|does| matches!(&does.what, What::Acts(it) | What::Looks(it) if which(it)));
+        let concerns = match code {
+            ErrorCode::QueueFull => is_for(|it| !matches!(it, Left::Call(_))) || self.does.iter().any(|does| matches!(does.what, What::File { .. })),
+            ErrorCode::NoWindow | ErrorCode::Gone => is_for(|it| matches!(it, Left::Call(_))),
+            _ => true,
+        };
+        if concerns {
+            self.reaches(code);
+        }
+    }
+    /// One of its own limits is reached.
+    pub fn reaches(&mut self, code: ErrorCode) {
         if !self.reasons.contains(&code) {
             self.reasons.push(code);
         }
     }
-    /// That is over, and they have heard all that came of it: it wasn't refused with this.
+    /// That is over, and it goes on: it wasn't refused with this.
     pub fn is_not(&mut self, code: ErrorCode) {
-        if !self.is_over() && self.sent.is_empty() {
+        if self.surely_lives() {
             self.reasons.retain(|it| *it != code);
         }
     }
-    pub fn has_no_room(&mut self) {
-        self.had_no_room = true;
+
+    // ---- the record
+    pub fn notes(&mut self, was: Was) {
+        if matches!(was, Was::CoreEnded { .. }) {
+            (self.awaits, self.serial) = Default::default();
+        }
+        self.record.push(was);
     }
-    /// Something was done that only this request does.
+    /// It is sent, for the first time or once more.
+    pub fn is_sent(&mut self, reasons: &[ErrorCode]) {
+        let (lives, runs) = (!self.record.is_empty() && self.lives(), !self.record.is_empty() && self.surely_lives());
+        let anew = !runs && !self.did();
+        if !runs {
+            // (one that was let go of can still be at its work: then its end is the only answer)
+            self.awaits = (true, lives);
+        }
+        if anew {
+            // (what nobody has said yet can be written down, with the reason that it had)
+            let is_said = self.record.iter().any(|it| matches!(it, Was::End(_) | Was::Unknown | Was::NeverRan));
+            if is_said {
+                self.reasons.clear();
+            }
+            (self.is_heard, self.is_alone) = (false, false);
+            reasons.iter().for_each(|code| self.may_be(*code));
+        }
+        self.record.push(Was::Sent { anew });
+    }
+    /// From the last time on that it was sent and could begin.
+    fn now(&self) -> &[Was] {
+        &self.record[self.began()..]
+    }
+    fn began(&self) -> usize {
+        self.record.iter().rposition(|it| *it == Was::Sent { anew: true }).expect("it is sent before anything else")
+    }
+    /// It was sent to this core, and nobody has said its end.
+    pub fn lives(&self) -> bool {
+        let last = self.record.iter().rev().find(|it| matches!(it, Was::Sent { anew: true } | Was::End(_) | Was::Unknown | Was::NeverRan | Was::CoreEnded { .. }));
+        matches!(last, Some(Was::Sent { .. }))
+    }
+    /// The same, and its client would have heard it otherwise.
+    pub fn surely_lives(&self) -> bool {
+        self.lives() && !self.is_alone && !self.now().contains(&Was::LetGo)
+    }
+    /// It can have a question to the user open, for it has something to lose and nobody has agreed yet.
+    pub fn may_ask(&self) -> bool {
+        self.lives() && !self.now().iter().any(|it| matches!(it, Was::Agreed(_))) && self.does.iter().any(|does| does.loses.is_some())
+    }
+    fn acts(&self, nth: usize) -> bool {
+        matches!(self.does[nth].what, What::Acts(_) | What::Runs(_) | What::File { .. })
+    }
+    fn has_begun(&self, nth: usize) -> bool {
+        self.now().iter().any(|it| matches!(it, Was::Left(of) if *of == nth))
+    }
+    pub fn has_made(&self, nth: usize) -> bool {
+        has_made(self.now(), nth)
+    }
+    /// Something was done that only this request does, whenever that was.
     pub fn did(&self) -> bool {
-        self.does.iter().zip(&self.begun).any(|(does, begun)| *begun && !matches!(does.what, What::Looks(_) | What::Row { shared: true, .. }))
+        self.did_in(&self.record)
     }
-    /// The same, or what comes next acts: the store has to know of it before it leaves.
-    fn may_have_begun(&self) -> bool {
-        let next = self.does.iter().zip(&self.made).find(|(_, made)| !**made);
-        self.did() || next.is_some_and(|(does, _)| matches!(does.what, What::Acts(_) | What::Runs(_) | What::File { .. }))
-    }
-    fn is_made(&self) -> bool {
-        self.does.iter().zip(&self.made).all(|(does, made)| *made || !does.must)
-    }
-    /// It can be done again, and answer something else: nothing says that it was here.
-    fn leaves_nothing(&self) -> bool {
-        self.does.iter().all(|does| matches!(does.what, What::Looks(_) | What::Nothing | What::Row { shared: true, .. }))
-    }
-    /// The last thing that it does is in the store, and so is its end: that was one commit. (Unless somebody can say no after it.)
-    fn is_stored(&self) -> bool {
-        let last = self.does.last().expect("`asks` has seen to that");
-        self.is_made() && self.says.is_empty() && last.must && matches!(last.what, What::Row { shared: false, .. })
-    }
-    /// Whether something of it is on its way in the world, or could be: then its time can run out.
-    pub fn waits(&self, is_there: impl Fn(&str) -> bool, places_are_full: bool) -> bool {
-        let of = self.does.iter().zip(self.begun.iter().zip(&self.made));
-        of.into_iter().any(|(does, (begun, made))| match &does.what {
-            What::Acts(what) | What::Looks(what) => {
-                if *begun {
-                    is_there(what)
-                } else {
-                    !made && places_are_full
-                }
-            }
-            What::Runs(_) => *begun && !made,
-            What::File { at, .. } => {
-                if *begun {
-                    is_there(&a_save(at))
-                } else {
-                    places_are_full
-                }
-            }
-            What::Row { .. } | What::Nothing => false,
+    fn did_in(&self, record: &[Was]) -> bool {
+        record.iter().any(|it| match it {
+            Was::Left(nth) => self.acts(*nth),
+            Was::Came(nth, done) => *done && (self.acts(*nth) || matches!(self.does[*nth].what, What::Row { .. })),
+            Was::End(End::Done(_)) => matches!(self.about, Some(About::Unwants(..) | About::Agrees(..))),
+            _ => false,
         })
     }
+    /// A commit had something of it, so it can be let go of.
+    pub fn has_a_record(&self) -> bool {
+        self.now().iter().any(|it| matches!(it, Was::Written | Was::NotWritten))
+    }
+    /// The first of the things that it does which had still to come by then.
+    fn next(&self, now: &[Was]) -> Option<usize> {
+        (0..self.does.len()).find(|nth| !has_made(now, *nth) && !matches!(self.does[*nth].what, What::Row { .. } | What::Nothing))
+    }
+    /// Something of it is out in the world, and hasn't come back.
+    pub fn waits_for(&self, which: impl Fn(&What) -> bool) -> bool {
+        self.lives() && self.next(self.now()).is_some_and(|nth| self.has_begun(nth) && which(&self.does[nth].what))
+    }
+    pub fn waits_for_a_worker(&self) -> bool {
+        self.next(self.now()).is_some_and(|nth| !self.has_begun(nth) && matches!(self.does[nth].what, What::Acts(Left::Job(_)) | What::Looks(Left::Job(_)) | What::File { .. }))
+    }
+    /// Since when nobody wants it any more, and whether something of it was acting then: what that brings still counts.
+    fn unwanted(&self) -> Option<bool> {
+        let now = self.now();
+        let (at, by_rights) = now.iter().enumerate().find_map(|(at, it)| match it {
+            Was::Unwanted { by_rights } => Some((at, *by_rights)),
+            Was::LetGo => Some((at, false)),
+            _ => None,
+        })?;
+        let is_out = |nth: &usize| self.acts(*nth) && now[..at].contains(&Was::Left(*nth)) && !now[..at].iter().any(|it| matches!(it, Was::Came(of, _) if of == nth));
+        Some(!by_rights && (0..self.does.len()).any(|nth| is_out(&nth)))
+    }
 
-    // ---- what the world sees
-    /// Which of the things that it does this is.
-    pub fn claims(&self, left: &str) -> Option<usize> {
-        self.does.iter().position(|does| does.is(left))
+    // ---- what it does
+    /// Which of the things that it does this is, if that is the next one to leave.
+    pub fn wants(&self, left: &Left) -> Option<usize> {
+        self.next(self.now()).filter(|nth| self.lives() && self.unwanted().is_none() && !self.has_begun(*nth) && self.does[*nth].is(left))
     }
-    /// It leaves the core. What a request does is done one after the other, each after a yes to what it would lose.
-    pub fn begins(&mut self, nth: usize, world: &World) {
-        self.come_before(nth);
-        self.is_agreed(nth, world);
-        (self.begun[nth], self.since) = (true, world.now);
+    /// Why it doesn't want what it does.
+    pub fn why_not(&self, left: &Left) -> Option<&'static str> {
+        let nth = self.does.iter().position(|does| does.is(left))?;
+        Some(match () {
+            () if self.has_begun(nth) => "whatever acts leaves once",
+            () if !self.lives() => "nothing begins of what is over",
+            () if self.unwanted().is_some() => "nothing begins of what nobody wants any more",
+            () => "one thing is done after the other",
+        })
     }
-    fn come_before(&self, nth: usize) {
-        let before = self.does[..nth].iter().zip(&self.made).find(|(does, made)| !**made && does.must && !matches!(does.what, What::Row { .. }));
-        assert!(before.is_none(), "{self}: {:?} comes before {:?} is over", self.does[nth].what, before.map(|(does, _)| &does.what));
-    }
-    fn is_agreed(&self, nth: usize, world: &World) {
-        let Some((table, key)) = &self.does[nth].loses else { return };
-        let Some(lost) = world.store.get(&(table.to_string(), key.clone())) else { return };
+    /// The nth thing leaves, or is written, in this store.
+    pub fn begins(&self, nth: usize, store: &Store) -> Result<(), Breach> {
+        let does = &self.does[nth];
+        let no = |rule| Err(self.breach(rule, does.kind()));
+        self.never_ran(self.began()).or_else(no)?;
+        if matches!(does.what, What::Row { .. }) {
+            if !self.lives() {
+                return no("nothing is written of what is over");
+            }
+            if self.unwanted() == Some(false) && !does.anyway {
+                return no("nothing is written of what nobody wants any more");
+            }
+            let before = self.does[..nth].iter().enumerate().find(|(at, does)| does.must && !self.has_made(*at) && !matches!(does.what, What::Row { .. }));
+            if before.is_some() {
+                return no("one thing is done after the other");
+            }
+        }
+        let Some((table, key)) = &does.loses else { return Ok(()) };
+        let Some(lost) = store.get(&(table.to_string(), key.clone())) else { return Ok(()) };
         let lost: Value = serde_json::from_str(lost).expect("a row is JSON");
         let lost = lost.as_str().map_or(lost.to_string(), String::from);
-        assert!(self.agreed.iter().any(|words| words.contains(&lost)), "{self}: {:?} would lose {lost}, and the user agreed to {:?}", self.does[nth].what, self.agreed);
-    }
-    /// Something that had left has come to its end. `through`: all of it was done.
-    pub fn ends(&mut self, what: &str, through: bool, in_time: bool, now: u64) {
-        let Some(nth) = self.claims(what) else { return };
-        if !matches!(self.does[nth].what, What::File { .. }) {
-            self.made[nth] = through;
-        }
-        self.since = now;
-        // (an end that they haven't heard yet can be of the time before)
-        if in_time && self.sent.is_empty() {
-            self.reasons.retain(|code| *code != ErrorCode::Timeout);
-        }
-    }
-    /// What of it is stored, saved or running by now.
-    pub fn sees(&mut self, world: &World) {
-        for nth in 0..self.does.len() {
-            if !self.made[nth] && self.does[nth].is_in(world) {
-                if !matches!(self.does[nth].what, What::Row { shared: true, .. }) {
-                    self.come_before(nth);
-                    self.is_agreed(nth, world);
-                }
-                (self.begun[nth], self.made[nth]) = (true, true);
-            }
-        }
-    }
-    /// The store is an older one now.
-    pub fn loses(&mut self, world: &World) {
-        (self.lacks, self.killed) = (true, true);
-        for (nth, does) in self.does.iter().enumerate() {
-            if matches!(does.what, What::Row { .. }) {
-                (self.begun[nth], self.made[nth]) = (does.is_in(world), does.is_in(world));
-            }
-        }
+        let is_agreed = self.now().iter().any(|it| matches!(it, Was::Agreed(words) if words.contains(&lost)));
+        if is_agreed { Ok(()) } else { no("whatever is lost by it, the user has agreed to") }
     }
 
-    // ---- what they hear
-    /// Each time that it is sent it has one `result`, unless it runs already. Nothing: that wasn't the end.
-    pub fn result(&mut self, end: Option<Final>, left: usize) {
-        assert!(self.sent.pop_front().is_some(), "{self} has one result too many: {end:?} after {:?}", self.end);
-        match end {
-            None => self.is_pending = true,
-            Some(end) => self.told(end, left),
+    // ---- what is said of it
+    /// Each time that it is sent it has one `result`, unless it runs already. If that wasn't the end, one `finished` follows.
+    pub fn is_told(&mut self, result: bool, is_end: bool) -> Result<(), Breach> {
+        let awaits = std::mem::take(&mut self.awaits);
+        if !(if result { awaits.0 } else { awaits.1 }) {
+            return Err(self.breach(if result { "one result each time that it is sent" } else { "one end for one request" }, "answer"));
         }
+        self.awaits.1 = !is_end;
+        Ok(())
     }
-    /// If that wasn't the end, one `finished` follows, however often it was sent meanwhile.
-    pub fn finished(&mut self, end: Final, left: usize) {
-        assert!(std::mem::take(&mut self.is_pending), "{self} has one end too many: {end:?} after {:?}", self.end);
-        self.told(end, left);
+    /// Whether that may be said of it now. If not: which rule it breaks.
+    pub fn may(&self, says: &Says, store: &Store) -> Result<(), Breach> {
+        let (about, said) = match says {
+            Says::Runs => ("runs", if self.lives() { Ok(()) } else { Err("it runs only in the core that it was sent to, until its end") }),
+            Says::NeverRan if self.surely_lives() => ("never ran", Err("what this core has still to end isn't said to have never run")),
+            Says::NeverRan => ("never ran", self.never_ran(self.record.len())),
+            Says::NobodyKnows if self.surely_lives() => ("unknown", Err("what this core has still to end isn't unknown")),
+            Says::NobodyKnows if self.end().is_some_and(is_unknown) => ("unknown", Ok(())),
+            // (that is the refusal `interrupted`)
+            Says::NobodyKnows if self.end().is_none() => ("unknown", self.may_be_refused(ErrorCode::Interrupted)),
+            Says::NobodyKnows => ("unknown", self.nobody_knows().map(drop).ok_or(KNOWN)),
+            Says::End(end) => (if end.code().is_some() { "refused" } else { "done" }, self.may_end(end, store)),
+        };
+        said.map_err(|rule| {
+            let breach = self.breach(rule, about);
+            Breach { why: format!("{says:?} of {}", breach.why), ..breach }
+        })
     }
-    fn told(&mut self, end: Final, left: usize) {
-        let unsure = self.forgotten || self.lacks || self.killed;
-        // (it can have been sent again before this was heard, and that may have begun it anew)
-        let did = self.did() && self.sent.front() != Some(&false);
-        let came_to_nothing = !did && code(&end).is_some_and(|code| code != ErrorCode::Interrupted);
-        match (&self.end, &self.after) {
-            (Some(before), _) => {
-                let same = json(before) == json(&end) || self.leaves_nothing() && matches!((before, &end), (Final::Ok(_), Final::Ok(_))) || code(before) == Some(ErrorCode::Interrupted) && self.killed;
-                assert!(same || unsure && matches!(code(&end), Some(ErrorCode::Interrupted | ErrorCode::AlreadyDone)), "{self} was told {before:?}, and then {end:?}");
-                return;
-            }
-            (None, Some(before)) => {
-                let same = match before {
-                    RequestOutcomeReply::Done(_) => matches!(end, Final::Ok(_)),
-                    RequestOutcomeReply::Refused(it) => code(&end) == Some(it.refusal.code()),
-                    RequestOutcomeReply::Unknown(_) => true,
-                    RequestOutcomeReply::NotRun(_) | RequestOutcomeReply::Running(_) => false,
-                };
-                assert!(same || unsure && matches!(code(&end), Some(ErrorCode::Interrupted | ErrorCode::AlreadyDone)), "{self} was said to be {before:?}, and then came {end:?}");
-            }
-            (None, None) if self.before.as_ref().is_some_and(|before| json(before) == json(&end)) => {}
-            (None, None) => match code(&end) {
-                None => assert!(self.is_made(), "{self} is said to be done, and isn't: {:?} {:?}", self.does, self.made),
-                Some(code) => self.refused(code, did),
+    fn may_end(&self, end: &End, store: &Store) -> Result<(), &'static str> {
+        let had = |all: &[Was]| all.iter().any(|it| matches!(it, Was::End(before) if before == end));
+        match self.end() {
+            Some(before) if before == end => Ok(()),
+            Some(_) if is_unknown(end) => self.nobody_knows().map(drop).ok_or(KNOWN),
+            Some(_) => Err("its end is always the same, whole"),
+            // (it was refused so before, and nothing was done. That can have been written down.)
+            None if had(&self.record) && self.record.contains(&Was::Written) => Ok(()),
+            None => match end {
+                End::Done(None) => Err("its answer is there, and nothing says why it isn't kept"),
+                End::Done(Some(_)) if !self.is_made(store) => Err("what is said to be done is done"),
+                End::Done(Some(_)) if self.unwanted() == Some(false) && !self.does.iter().any(|does| does.anyway) => Err("what nobody wants any more isn't done"),
+                End::Done(Some(_)) => Ok(()),
+                End::Refused(why) => self.may_be_refused(why.code()),
             },
         }
-        if came_to_nothing && !self.sent.is_empty() {
-            (self.before, self.after, self.stopped) = (Some(end), None, None);
-            return;
-        }
-        self.end = Some(end);
-        self.stopped.get_or_insert(left);
     }
     /// A refusal has a reason that the run gave. Unless somebody says it in their own words, nothing was done then.
-    fn refused(&self, code: ErrorCode, did: bool) {
+    fn may_be_refused(&self, code: ErrorCode) -> Result<(), &'static str> {
         let has_reason = [&self.always, &self.at_first, &self.reasons].iter().any(|all| all.contains(&code));
-        if self.says.contains(&code) {
-            return;
-        }
         match code {
-            ErrorCode::Interrupted => {
-                let unsure = self.forgotten || self.lacks;
-                assert!(self.did() || self.killed && self.may_have_begun() || unsure, "{self} is interrupted, and did nothing");
-                assert!(!self.is_stored() || unsure || self.had_no_room, "{self} is interrupted, and all of it is stored");
-                assert!(self.killed || !self.always.is_empty() || !self.reasons.is_empty() || unsure, "{self} is interrupted, and nobody gave a reason");
-            }
+            _ if self.says.contains(&code) => Ok(()),
+            ErrorCode::Interrupted if self.nobody_knows().is_some() => Ok(()),
+            ErrorCode::Interrupted if self.over_at(self.now()).is_some() => Err(KNOWN),
+            ErrorCode::Interrupted if !self.did() => Err("whoever hears that nobody knows had something begun"),
+            ErrorCode::Interrupted if self.always.is_empty() && self.reasons.is_empty() => Err("nobody knows only if something came between"),
+            ErrorCode::Interrupted => Ok(()),
             // (nobody sends it again after that)
-            ErrorCode::Cancelled | ErrorCode::Declined => assert!(has_reason, "{self} is {code}, and nobody said so"),
-            _ => {
-                assert!(!did, "{self} is refused with {code}, and did something: {:?} {:?}", self.does, self.begun);
-                assert!(has_reason, "{self} is refused with {code}, and there is no reason for that, only {:?}", self.reasons);
-            }
+            ErrorCode::Cancelled | ErrorCode::Declined if has_reason => Ok(()),
+            _ if self.did() => Err("whoever is refused had nothing done"),
+            _ if has_reason => Ok(()),
+            _ => Err("a refusal has a reason"),
         }
     }
-    /// The answer to *what became of it?*, in a word.
-    pub fn is(&mut self, said: RequestOutcomeReply, left: usize) -> &'static str {
-        use RequestOutcomeReply as R;
-        let was_interrupted = self.end.as_ref().is_some_and(|end| code(end) == Some(ErrorCode::Interrupted));
-        let word = match &said {
-            R::Running(_) => {
-                assert!(!self.killed && self.end.is_none(), "{self} is said to run still, after its end or after the core's: {:?}", self.end);
-                return "it still runs";
-            }
-            R::NotRun(_) => {
-                assert!(!self.did(), "{self} never ran, they say, and did something: {:?} {:?}", self.does, self.begun);
-                // (whoever acknowledged it and asks again hears that nobody knows. A full disk can lose that it was let go.
-                // And one that found all as it should be is done, and leaves nothing behind: it can be sent again.)
-                assert!((!was_interrupted || self.forgotten) && (self.leaves_nothing() || !matches!(self.end, Some(Final::Ok(_)))), "{self} never ran, they say, and was told {:?}", self.end);
-                "it never ran"
-            }
-            R::Done(_) => {
-                assert!(self.is_made(), "{self} is said to be done, and isn't: {:?} {:?}", self.does, self.made);
-                assert!(self.end.is_none() || matches!(self.end, Some(Final::Ok(_))) || was_interrupted && self.killed, "{self} is said to be done, and was told {:?}", self.end);
-                "it was done"
-            }
-            R::Refused(it) => {
-                match &self.end {
-                    None if self.before.as_ref().and_then(code) == Some(it.refusal.code()) => {}
-                    None => self.refused(it.refusal.code(), self.did()),
-                    Some(end) => assert!(code(end) == Some(it.refusal.code()) || was_interrupted && self.killed, "{self} is said to be refused with {}, and was told {end:?}", it.refusal.code()),
-                }
-                "it was refused"
-            }
-            R::Unknown(_) => {
-                // (an end that a full disk had no room for)
-                let was_owed = self.killed && self.had_no_room;
-                let unsure = was_interrupted || self.forgotten || self.lacks || was_owed;
-                assert!(self.may_have_begun() || unsure, "nobody knows what became of {self}, and there is no reason for that");
-                assert!(!self.is_stored() || unsure, "nobody knows what became of {self}, and all of it is stored");
-                "nobody knows"
-            }
-        };
-        self.is_pending = false;
-        self.stopped.get_or_insert(left);
-        if self.end.is_none() && self.after.is_none() {
-            self.after = Some(said);
+    /// Whether that was so until then.
+    fn never_ran(&self, until: usize) -> Result<(), &'static str> {
+        let record = &self.record[..until];
+        if self.did_in(record) {
+            return Err("what did something isn't said to have never run, nor done once more");
         }
-        word
+        let word = record.iter().rposition(|it| matches!(it, Was::Unknown | Was::NeverRan) || matches!(it, Was::End(end) if is_unknown(end)));
+        let was_unsure = word.filter(|at| record[*at] != Was::NeverRan);
+        let knows_better = |from| (from..until).any(|at| matches!(record[at], Was::CoreEnded { .. }) && owes(&record[..at], &Was::NotLetGo));
+        if was_unsure.is_none_or(knows_better) { Ok(()) } else { Err("of what nobody knew before, nobody says that it never ran, nor does it once more") }
     }
-    /// It is sent a second time. If nothing was done, that is as if it were the first. `is_up_to_date`: they have heard all.
-    pub fn again(&mut self, is_up_to_date: bool, (at_first, reasons): (Vec<ErrorCode>, Vec<ErrorCode>), now: u64) {
-        let never = matches!(self.after, Some(RequestOutcomeReply::NotRun(_)));
-        let refused = !self.did() && self.end.as_ref().and_then(code).is_some_and(|code| code != ErrorCode::Interrupted);
-        // (a full disk can keep the core from storing that it forgot somebody, and the next one knows better)
-        let nobody_knew = !self.did() && matches!(self.after, Some(RequestOutcomeReply::Unknown(_)));
-        self.forgotten |= nobody_knew;
-        if never || refused || nobody_knew {
-            self.before = self.end.take();
-            self.had_no_room = reasons.contains(&ErrorCode::DiskFull);
-            (self.after, self.stopped, self.killed, self.at_first, self.reasons, self.since) = (None, None, false, at_first, reasons, now);
-            self.agreed.clear();
-            // (at most it had looked)
-            (self.begun, self.made) = (vec![false; self.does.len()], vec![false; self.does.len()]);
+    /// The entry that says why nobody can tell what became of it. If nothing has come of the last time that it was sent, what
+    /// was before that counts still.
+    pub fn nobody_knows(&self) -> Option<&Was> {
+        let mut record = &self.record[..];
+        while let Some(from) = record.iter().rposition(|it| *it == Was::Sent { anew: true }) {
+            let now = &record[from..];
+            if let Some(reason) = self.is_lost(now) {
+                return Some(reason);
+            }
+            if now.len() > 1 {
+                break;
+            }
+            record = &record[..from];
         }
-        // (while it runs it has no other result. If they haven't heard all, it can be over, and this begins it anew.)
-        if !(self.is_pending && is_up_to_date) {
-            self.sent.push_back(self.did());
-        }
-        if !is_up_to_date {
-            self.stopped = None;
-        }
+        let of_any = |it: &&Was| matches!(it, Was::Passed | Was::CoreEnded { older: true, .. });
+        if self.did() { None } else { self.record.iter().find(of_any) }
     }
-    /// The answers that were on their way are lost with the core.
-    pub fn outlives_core(&mut self) {
-        self.sent.clear();
-        (self.is_pending, self.killed) = (false, true);
+    /// The same, of one time that it was sent. (What was so before its end was said is no reason: somebody knew then.)
+    fn is_lost<'a>(&self, now: &'a [Was]) -> Option<&'a Was> {
+        let said = now.iter().position(|it| matches!(it, Was::End(_)));
+        let over = self.over_at(now);
+        let is_kept = now.iter().any(|it| matches!(it, Was::Written | Was::NotWritten));
+        let reasons = now.iter().enumerate().skip(said.unwrap_or_default());
+        reasons.filter(|(at, it)| match it {
+            Was::Has | Was::LetGo => is_kept,
+            Was::CoreEnded { lacks, .. } if over.is_some_and(|over| over < *at) => *lacks || now[..*at].contains(&Was::Written) && owes(&now[..*at], &Was::NotWritten),
+            Was::CoreEnded { .. } => self.was_under_way(&now[..*at]),
+            _ => false,
+        }).map(|(_, it)| it).next()
+    }
+    pub fn owes(&self, which: &Was) -> bool {
+        owes(&self.record, which)
+    }
+    /// Something of it had left, or acts and was the next to leave: the store has to know of that before.
+    fn was_under_way(&self, until: &[Was]) -> bool {
+        let is_asked = until.iter().rev().find(|it| matches!(it, Was::Asks | Was::Agreed(_))) == Some(&Was::Asks);
+        self.did_in(until) || !is_asked && self.next(until).is_some_and(|nth| self.acts(nth))
+    }
+    pub fn end(&self) -> Option<&End> {
+        self.now().iter().find_map(|it| if let Was::End(end) = it { Some(end) } else { None })
+    }
+    /// When it was over: its end was said; or stored with the last row of it, which is one commit. (Unless somebody can say no
+    /// after that.)
+    fn over_at(&self, now: &[Was]) -> Option<usize> {
+        let last = self.does.len() - 1;
+        let is_whole = self.says.is_empty() && self.does[last].must && matches!(self.does[last].what, What::Row { shared: false, .. });
+        let stored = now.iter().position(|it| *it == Was::Came(last, true)).filter(|_| is_whole);
+        let said = now.iter().position(|it| matches!(it, Was::End(_)));
+        stored.into_iter().chain(said).min()
+    }
+    fn is_made(&self, store: &Store) -> bool {
+        self.does.iter().enumerate().all(|(nth, does)| {
+            // (what others can take away is as it should be then, too)
+            let is_so = if let What::Row { shared: true, .. } = does.what { does.is_in(store).unwrap_or(true) } else { self.has_made(nth) };
+            is_so || !does.must
+        })
+    }
+    fn breach(&self, rule: &'static str, about: &'static str) -> Breach {
+        Breach { rule, about, why: format!("{self}: {rule} ({about}). It does {:?}, reasons {:?} {:?} {:?}, and this happened: {:?}", self.does.iter().map(|it| &it.what).collect::<Vec<_>>(), self.always, self.at_first, self.reasons, self.record) }
     }
     /// How it stands, without its name: for the count of different situations.
     pub fn shape(&self) -> impl Iterator<Item = u8> {
-        let flags = self.begun.iter().chain(&self.made).map(|it| u8::from(*it));
-        let whole = [self.end.is_some(), self.after.is_some(), self.stopped.is_some(), self.killed, self.lacks, self.forgotten, !self.agreed.is_empty()].map(u8::from);
-        flags.chain(whole).chain([self.does.len() as u8, self.reasons.len() as u8]).collect::<Vec<_>>().into_iter()
+        let of = |it: &Was| match it {
+            Was::Sent { anew } => u8::from(*anew),
+            Was::Left(nth) => 10 + *nth as u8,
+            Was::Came(nth, done) => 20 + 2 * *nth as u8 + u8::from(*done),
+            Was::End(end) => 50 + end.code().map_or(0, |code| 1 + code as u8),
+            Was::CoreEnded { older, lacks } => 4 + 2 * u8::from(*older) + u8::from(*lacks),
+            Was::Agreed(_) => 2,
+            Was::Unwanted { .. } => 3,
+            _ => 0,
+        };
+        self.now().iter().map(of).chain([self.does.len() as u8, self.reasons.len() as u8]).collect::<Vec<_>>().into_iter()
     }
+}
+const KNOWN: &str = "somebody knows what became of it, and nothing says why it was let go of";
+/// Such a commit had failed by then, and nothing was stored of it since.
+fn owes(until: &[Was], which: &Was) -> bool {
+    until.iter().rposition(|it| it == which).is_some_and(|last| !until[last..].iter().any(|it| matches!(it, Was::Written | Was::NotOwed)))
+}
+fn has_made(now: &[Was], nth: usize) -> bool {
+    now.iter().rev().find_map(|it| if let Was::Came(of, done) = it && *of == nth { Some(*done) } else { None }).unwrap_or(false)
+}
+fn is_unknown(end: &End) -> bool {
+    end.code() == Some(ErrorCode::Interrupted)
 }
 
-fn a_save(at: &str) -> String {
-    format!("Save(Place(…/{}))", at.rsplit('/').next().expect("a name"))
-}
 impl Does {
-    pub fn is(&self, left: &str) -> bool {
-        match &self.what {
-            What::Acts(what) | What::Looks(what) => what == left,
-            What::Runs(whose) => *left == format!("Spawn({whose})"),
-            What::File { at, .. } => a_save(at) == left,
-            What::Row { .. } | What::Nothing => false,
+    pub fn is(&self, left: &Left) -> bool {
+        match (&self.what, left) {
+            (What::Acts(what) | What::Looks(what), left) => what == left,
+            (What::Runs(whose), Left::Start(arguments)) => arguments.contains(whose),
+            (What::File { at, .. }, Left::Save(to)) => at == to,
+            _ => false,
         }
     }
-    /// Whether the store, the files or the holder have it.
-    fn is_in(&self, world: &World) -> bool {
-        match &self.what {
-            What::Acts(_) | What::Looks(_) | What::Nothing => false,
-            What::Runs(whose) => world.holder.ran.iter().any(|it| it.launch.argv.last() == Some(whose)),
-            What::File { at, text } => world.files.get(at).is_some_and(|file| file == text.as_bytes()),
-            // (what others can take away is as it should be then, too)
-            What::Row { table, key, has, shared } => match world.store.get(&(table.to_string(), key.clone())) {
-                Some(row) => fits(&serde_json::from_str(row).expect("a row is JSON"), has),
-                None => *shared,
-            },
+    pub fn kind(&self) -> &'static str {
+        match self.what {
+            What::Acts(Left::Call(_)) | What::Looks(Left::Call(_)) => "call",
+            What::Acts(_) => "act",
+            What::Looks(_) => "look",
+            What::Runs(_) => "start",
+            What::Row { .. } => "row",
+            What::File { .. } => "save",
+            What::Nothing => "nothing",
         }
     }
-}
-/// Whether a row has all these fields, or is just this.
-fn fits(row: &Value, has: &Value) -> bool {
-    match has {
-        Value::Object(fields) => fields.iter().all(|(name, value)| row.get(name) == Some(value)),
-        Value::Null => true,
-        other => row == other,
+    /// Whether the store has this row as it is to be. `None`: it has no such row, or this is none.
+    pub fn is_in(&self, store: &Store) -> Option<bool> {
+        let What::Row { table, key, .. } = &self.what else { return None };
+        store.get(&(table.to_string(), key.clone())).map(|row| self.fits(row))
+    }
+    pub fn fits(&self, row: &str) -> bool {
+        let What::Row { has, .. } = &self.what else { return false };
+        let row: Value = serde_json::from_str(row).expect("a row is JSON");
+        // (all these fields of it, or just this)
+        match has {
+            Value::Object(fields) => fields.iter().all(|(name, value)| row.get(name) == Some(value)),
+            Value::Null => true,
+            other => row == *other,
+        }
     }
 }

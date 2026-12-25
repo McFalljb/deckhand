@@ -11,6 +11,7 @@ use std::{
 };
 
 use crate::{
+    book::Breach,
     domains::{ALWAYS, lanes},
     lane::Dice,
     run::Run,
@@ -78,18 +79,19 @@ fn chosen(mut dice: Dice, own: Option<&str>) -> Vec<Step> {
     (0..many).filter_map(|_| dice.one_of(steps.iter().copied()).map(|(lane, name)| Step { lane: lane.into(), name: name.into(), dice: dice.roll() & 0xffff })).collect()
 }
 
-/// Where it broke, and what was said there.
+/// What broke, and what was said there.
 #[derive(Debug, Clone)]
 pub struct Broke {
     pub at: String,
+    /// The rule of the book, or the line that says it; and what kind of thing it was about. The same two are the same mistake.
+    pub what: (String, &'static str),
     pub why: String,
 }
 #[derive(Default)]
 pub struct Ran {
     pub reached: BTreeMap<String, u64>,
     /// Everything that left the core, in its order, and every byte.
-    pub trail: Vec<String>,
-    pub said: Vec<u8>,
+    pub all: Vec<u8>,
     pub turns: u64,
 }
 
@@ -107,9 +109,12 @@ fn listen() {
                 return before(it);
             }
             let at = it.location().map_or("?".into(), |at| format!("{}:{}", at.file(), at.line()));
-            let why = it.payload_as_str().unwrap_or("?").to_string();
+            let broke = match it.payload().downcast_ref::<Breach>() {
+                Some(it) => Broke { at, what: (it.rule.into(), it.about), why: it.why.clone() },
+                None => Broke { what: (at.clone(), ""), at, why: it.payload_as_str().unwrap_or("?").into() },
+            };
             // (the first is the cause of the others)
-            BROKE.with_borrow_mut(|broke| _ = broke.get_or_insert(Broke { at, why }));
+            BROKE.with_borrow_mut(|before| _ = before.get_or_insert(broke));
         }));
     });
 }
@@ -143,28 +148,31 @@ pub fn runs(steps: &[Step], is_loud: bool, mut sees: impl FnMut(u64)) -> Result<
         run.at_rest();
         lanes.iter_mut().for_each(|(_, lane)| lane.at_rest(&mut run));
         reached.append(&mut run.reached);
-        let mut world = run.desk.there.0.borrow_mut();
-        Ran { reached, trail: std::mem::take(&mut world.trail), said: std::mem::take(&mut world.said), turns: run.desk.turns }
+        let seen = run.desk.there.0.borrow_mut().seen.take();
+        Ran { reached, all: seen.expect("`Run::new` wants it").all, turns: run.desk.turns }
     }));
     PLAYS.set(false);
     ran.map_err(|_| BROKE.take().expect("somebody listens"))
 }
 
-/// As few steps as still break in the same place, or as few as there was time for.
-pub fn shorter(mut steps: Vec<Step>, broke: &Broke) -> Vec<Step> {
+/// As few steps as still break the same rule for the same kind of thing, or as few as there was time for. And how they do.
+pub fn shorter(mut steps: Vec<Step>, mut broke: Broke) -> (Vec<Step>, Broke) {
     let until = Instant::now() + Duration::from_secs(15);
     let mut many = steps.len().div_ceil(2);
     while many > 0 {
         let mut at = 0;
         while at < steps.len() {
             if Instant::now() > until {
-                return steps;
+                return (steps, broke);
             }
             let mut fewer = steps.clone();
             fewer.drain(at..(at + many).min(steps.len()));
-            if runs(&fewer, false, |_| ()).is_err_and(|it| it.at == broke.at) { steps = fewer } else { at += many }
+            match runs(&fewer, false, |_| ()) {
+                Err(it) if it.what == broke.what => (steps, broke) = (fewer, it),
+                _ => at += many,
+            }
         }
         many /= 2;
     }
-    steps
+    (steps, broke)
 }

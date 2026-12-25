@@ -1,27 +1,31 @@
 //! One run: a core in the made-up world, the people at its links, and the book of what each asked. What people do and what
 //! goes wrong stands in `domains`; here is what it means for everybody, and when the book is looked at.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use deckhand_core::{
     engine::{
         Cx,
         io::{Effect, Pool, ProcessId, Slot},
-        testing::{self, Desk, Ends, Left, Someone, for_agent, for_script, holder::Scripted},
+        testing::{self, At, Desk, Ends, Left, Saw, Seen, Someone, What as Leaves, for_agent, for_script, holder::Scripted},
         tokens,
     },
-    limits::{CALL_WAIT, CLIENT_WAIT, workers},
+    limits::{ASKS_PER_CALLER_MAX, CALL_WAIT, CLIENT_WAIT, PENDING_PER_CLIENT_MAX, workers},
+    model::rows::Change,
     probe::a_script,
 };
 use deckhand_protocol::{
     caller::Caller,
     command::{
         Command,
-        desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome},
+        desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, RequestId},
-    message::{ClientMessage, CoreMessage, Final, Finally, Finished, ResultMessage, Said},
+    message::{CallWhat, ClientMessage, CoreMessage, Final, Finally, Finished, Request, ResultMessage, Said},
     number::Count,
     policy::{Level, Reach},
     view::{Asked as Question, ViewName, Views},
@@ -29,7 +33,7 @@ use deckhand_protocol::{
 use serde_json::{Value, json};
 
 use crate::{
-    book::Asked,
+    book::{About, Asked, End, Says, Store, Was, breaks},
     lane::{Dice, Did, Does, What, json},
 };
 
@@ -52,9 +56,7 @@ enum Kind {
 pub enum Is {
     Here,
     /// Its link is lost, and it can come back.
-    Away {
-        since: u64,
-    },
+    Away,
     /// Whoever comes next is a new run of it.
     Over,
 }
@@ -70,17 +72,14 @@ pub struct Person {
     kind: Kind,
     pub is: Is,
     pub reads: Reads,
-    /// An agent's: what it may do without a question.
-    level: Level,
-    /// The last of its requests that it has the end of.
-    last: u64,
+    /// An agent's: what it may do without a question. `None`: an older store is back, and has what it could do then.
+    level: Option<Level>,
 }
 /// Somebody was asked to do something, and hasn't answered.
 #[derive(Clone)]
 pub struct Called {
     pub who: usize,
     pub call: Count,
-    pub what: String,
 }
 struct Dies {
     how: Ends,
@@ -92,6 +91,21 @@ pub struct Run {
     pub desk: Desk,
     pub people: Vec<Person>,
     pub book: Vec<Asked>,
+    ids: BTreeMap<RequestId, usize>,
+    /// Which requests write a row, and as the how manieth thing that they do.
+    rows: BTreeMap<(String, String), Vec<(usize, usize)>>,
+    /// What the world has seen stored so far.
+    store: Store,
+    /// What has left and isn't over: whose it is, if it is a request's.
+    out: BTreeMap<At, Option<(usize, usize)>>,
+    /// How many things have left, or come back.
+    moves: u64,
+    /// Every answer of this core, by its client and its number.
+    told: BTreeMap<(u64, Count), CoreMessage>,
+    /// The runs of clients that have no link, and since when.
+    away: BTreeMap<u64, u64>,
+    /// Whose word a commit still owes the store.
+    owed: BTreeSet<usize>,
     /// What nobody asked for, and a lane says will come.
     expected: Vec<Does>,
     /// Why anybody's request may be refused just now.
@@ -99,14 +113,11 @@ pub struct Run {
     pub calls: Vec<Called>,
     /// Those that were answered, or whose link is gone.
     pub old_calls: Vec<Called>,
-    /// What left as a call and has no answer, whether somebody has read it or not: the number of the last such call, and when.
-    unanswered: BTreeMap<String, (u64, u64)>,
-    /// The answers to what isn't in the book.
-    replies: Vec<(RequestId, Final)>,
+    /// What left in this step and does more than look.
+    pub just_left: Vec<Leaves>,
+    /// What else people read in this step: events, and whatever isn't an answer or a call.
+    pub heard: Vec<(usize, CoreMessage)>,
     dies: Option<Dies>,
-    /// How much of what left was looked at, and how much of that before this step.
-    looked: usize,
-    before: usize,
     windows: u64,
     /// It says all that happens.
     pub is_loud: bool,
@@ -116,8 +127,12 @@ pub struct Run {
 impl Run {
     pub fn new(is_loud: bool) -> Self {
         let mut desk = Desk::new();
-        desk.there.0.borrow_mut().small = Some(SMALL);
-        let somebody = |it, kind| Person { it, kind, is: Is::Here, reads: Reads::All, level: Level::Free, last: 0 };
+        let store = {
+            let mut world = desk.there.0.borrow_mut();
+            (world.small, world.seen) = (Some(SMALL), Some(Seen::default()));
+            world.store.clone()
+        };
+        let somebody = |it, kind| Person { it, kind, is: Is::Here, reads: Reads::All, level: Some(Level::Free) };
         desk.does(|cx| {
             may(cx, 1, Level::Free);
             may(cx, 2, Level::Free);
@@ -132,9 +147,12 @@ impl Run {
         for who in [1, 3] {
             desk.watch(&mut people[who].it, &[ViewName::Notifications]);
         }
-        let looked = desk.there.0.borrow().left.len();
-        let (book, expected, troubles, calls, old_calls, unanswered, replies, dies, windows, reached) = Default::default();
-        Self { desk, people, book, expected, troubles, calls, old_calls, unanswered, replies, dies, looked, before: looked, windows, is_loud, reached }
+        let (book, ids, rows, out, moves, told, away, owed, expected, troubles) = Default::default();
+        let (calls, old_calls, just_left, heard, dies, windows, reached) = Default::default();
+        let mut run =
+            Self { desk, people, book, ids, rows, store, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, is_loud, reached };
+        run.sees();
+        run
     }
 
     // ---- for a lane
@@ -159,29 +177,65 @@ impl Run {
     /// the run fail.
     pub fn asks(&mut self, who: usize, command: impl Into<Command>, does: Vec<Does>) -> &mut Asked {
         assert!(!does.is_empty(), "say what it does, or that it does `Does::nothing`, and why");
-        let (command, reasons) = (command.into(), self.reasons_for(who));
+        self.sees();
+        let command = command.into();
         let id = self.desk.asks(&mut self.people[who].it, command.clone());
-        if self.is_loud {
-            println!("    {who} asks {id}: {}", json(&command));
-        }
-        self.book.push(Asked::new(id, who, command, does, reasons, self.now()));
-        self.book.last_mut().expect("just put there")
-    }
-    /// Why it may be refused before anything is done, and just now.
-    fn reasons_for(&self, who: usize) -> (Vec<ErrorCode>, Vec<ErrorCode>) {
-        // (what a level doesn't allow is `decide`'s to say, and proved there)
-        let may_all = self.people[who].level == Level::Free && matches!(self.people[who].kind, Kind::Window | Kind::Agent(_));
-        (if may_all { vec![] } else { NOT_ALLOWED.to_vec() }, self.troubles.clone())
+        self.writes(id, who, command, does, None)
     }
     /// The same, and it is only on its way: the core hasn't looked at it. (`desk.serves`)
     pub fn puts(&mut self, who: usize, command: impl Into<Command>, does: Vec<Does>) {
+        self.sees();
         let command = command.into();
         let id = self.desk.puts_request(&mut self.people[who].it, command.clone());
-        let reasons = self.reasons_for(who);
-        self.book.push(Asked::new(id, who, command, does, reasons, self.now()));
+        self.writes(id, who, command, does, None);
+    }
+    /// Into the book. (What the core did with it already is looked at after that.)
+    fn writes(&mut self, id: RequestId, who: usize, command: Command, does: Vec<Does>, about: Option<About>) -> &mut Asked {
+        let n = self.book.len();
+        if self.is_loud {
+            println!("    {who} asks {id}: {}", json(&command));
+        }
+        for (nth, does) in does.iter().enumerate() {
+            if let What::Row { table, key, .. } = &does.what {
+                self.rows.entry((table.to_string(), key.clone())).or_default().push((n, nth));
+            }
+        }
+        self.ids.insert(id, n);
+        self.book.push(Asked::new(id, who, command, does, about));
+        self.is_sent(n);
+        &mut self.book[n]
+    }
+    fn is_sent(&mut self, n: usize) {
+        let who = self.book[n].who;
+        // (the same again is one question, for the later one)
+        let command = self.book[n].command.clone();
+        for other in self.book[..n].iter_mut().filter(|other| other.who == who && other.command == command && other.may_ask()) {
+            other.reaches(ErrorCode::Cancelled);
+        }
+        // (what a level doesn't allow is `decide`'s to say, and proved there)
+        let may_all = self.people[who].level == Some(Level::Free) && matches!(self.people[who].kind, Kind::Window | Kind::Agent(_));
+        let (since, about) = (self.moves(), self.book[n].about.clone());
+        if let Some(About::Unwants(other, code)) = about {
+            self.book[other].reaches(code);
+        }
+        // (what is over can't be cancelled, nor agreed to)
+        let is_there = about.is_none_or(|about| matches!(about, About::Became(_)) || matches!(about, About::Unwants(other, _) | About::Agrees(other, _) if self.book[other].surely_lives()));
+        let asked = &mut self.book[n];
+        if !is_there {
+            [ErrorCode::NotFound, ErrorCode::AlreadyAnswered].into_iter().for_each(|code| asked.because(code));
+        }
+        asked.at_first = if may_all { vec![] } else { NOT_ALLOWED.to_vec() };
+        asked.since = since;
+        asked.is_sent(&self.troubles);
+    }
+    /// Now, and which thing of all that have happened this is.
+    fn moves(&mut self) -> (u64, u64) {
+        self.moves += 1;
+        (self.now(), self.moves)
     }
     /// The holder does something, and says so if somebody is linked to it.
     pub fn holder_says(&mut self, does: impl FnOnce(&mut Scripted) -> Vec<u8>) {
+        self.sees();
         let is_linked = self.desk.there.0.borrow().holder.linked;
         if is_linked {
             self.desk.holder(|holder| vec![does(holder)]);
@@ -189,33 +243,26 @@ impl Run {
             does(&mut self.desk.there.0.borrow_mut().holder);
         }
     }
-    /// Something will leave that nobody asked for: once, if it acts.
+    /// Something will leave that nobody asked for: once, unless it says that it can be done again (`Effect::Writes`).
     pub fn expects(&mut self, does: Does) {
         self.expected.push(does);
     }
     /// From now on everybody's request can be refused with this, those that aren't over included.
     pub fn trouble(&mut self, code: ErrorCode) {
+        self.sees();
         if !self.troubles.contains(&code) {
             self.troubles.push(code);
         }
-        self.book.iter_mut().filter(|asked| !asked.is_over()).for_each(|asked| asked.may_be(code));
-        if code == ErrorCode::DiskFull {
-            self.book.iter_mut().for_each(Asked::has_no_room);
-        }
+        self.live(|_| true).for_each(|asked| asked.may_be(code));
     }
-    /// It is over: requests that come after this can't, nor those that weren't until now.
+    /// It is over: requests that come after this can't, nor those that go on.
     pub fn no_trouble(&mut self, code: ErrorCode) {
+        self.sees();
         self.troubles.retain(|it| *it != code);
-        (0..self.people.len()).for_each(|who| self.hears(who));
-        (0..self.people.len()).for_each(|who| self.was_not(who, &[code]));
+        self.live(|_| true).for_each(|asked| asked.is_not(code));
     }
-    fn was_not(&mut self, who: usize, codes: &[ErrorCode]) {
-        if self.can_talk(who) {
-            // (what was asked over a window before this one is told to nobody)
-            let run = self.people[who].it.run;
-            let theirs = self.book.iter_mut().filter(|asked| asked.id.client == run);
-            theirs.for_each(|asked| codes.iter().for_each(|code| asked.is_not(*code)));
-        }
+    fn live(&mut self, which: impl Fn(&Asked) -> bool) -> impl Iterator<Item = &mut Asked> {
+        self.book.iter_mut().filter(move |asked| asked.lives() && which(asked))
     }
     /// Whoever has this view, and what they see.
     pub fn who_see(&self, view: ViewName) -> Vec<(usize, &Views)> {
@@ -228,11 +275,8 @@ impl Run {
     }
     /// Something that the world does to the model.
     pub fn does(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
+        self.sees();
         self.desk.does(what);
-    }
-    /// What left in this step and does more than look.
-    pub fn just_left(&self) -> Vec<String> {
-        self.desk.there.0.borrow().left[self.before..self.looked].iter().filter(|left| left.effect > Effect::Looks).map(|left| left.what.clone()).collect()
     }
     pub fn now(&self) -> u64 {
         self.desk.there.0.borrow().now
@@ -240,11 +284,9 @@ impl Run {
     pub fn is_dead(&self) -> bool {
         self.desk.there.0.borrow().is_dead
     }
-    fn left(&self) -> usize {
-        self.desk.there.0.borrow().left.len()
-    }
+    /// What somebody asked for, and hasn't heard the end of.
     fn open(&self) -> Vec<usize> {
-        (0..self.book.len()).filter(|n| !self.book[*n].is_over()).collect()
+        (0..self.book.len()).filter(|n| !self.book[*n].is_heard && self.book[*n].about.is_none()).collect()
     }
 
     // ---- what goes wrong
@@ -260,60 +302,93 @@ impl Run {
     }
     fn restart(&mut self) {
         let Dies { how, they_hear } = self.dies.take().expect("it was to die");
-        self.what_left();
-        let may_lack = how != Ends::Killed || self.desk.there.0.borrow().may_lack;
+        self.sees();
         if they_hear {
             (0..self.people.len()).for_each(|who| self.hears(who));
         }
         let died_at = self.desk.there.0.borrow_mut().died_at.take();
         self.reached(died_at.map_or("killed between two turns".into(), |what| format!("killed at a {what}")));
-        // (the next one needs a moment to start)
-        self.desk.there.0.borrow_mut().now += 1;
-        self.desk.restart(how);
         if self.is_loud {
             println!("    the core ends ({how:?}, {}), and the next one begins", died_at.unwrap_or("between two turns"));
         }
-        let now = self.now();
-        self.people.iter_mut().filter(|it| it.is != Is::Over).for_each(|it| it.is = Is::Away { since: now });
-        self.old_calls.append(&mut self.calls);
-        self.unanswered.clear();
-        self.replies.clear();
-        let there = self.desk.there.clone();
+        self.has_ended(how);
+        // (the next one needs a moment to start)
+        self.desk.there.0.borrow_mut().now += 1;
+        self.desk.restart(how);
+        self.trouble(ErrorCode::NoWindow);
+    }
+    /// What every request has of that. The next core reads this store.
+    fn has_ended(&mut self, how: Ends) {
+        let (older, next) = {
+            let world = self.desk.there.0.borrow();
+            let next = match how {
+                Ends::Killed => world.store.clone(),
+                Ends::PowerCut => world.on_drive.clone(),
+                Ends::PutBack => world.copy.clone().expect("somebody made one"),
+            };
+            (how != Ends::Killed || world.may_lack, next)
+        };
         for asked in &mut self.book {
-            asked.outlives_core();
-            if may_lack {
-                asked.loses(&there.0.borrow());
+            let key = ("requests".to_string(), json(&asked.id));
+            asked.notes(Was::CoreEnded { older, lacks: self.store.get(&key) != next.get(&key) });
+            for nth in 0..asked.does.len() {
+                if matches!(asked.does[nth].what, What::Row { shared: false, .. }) {
+                    let is_there = asked.does[nth].is_in(&next) == Some(true);
+                    if is_there != asked.has_made(nth) {
+                        asked.notes(Was::Came(nth, is_there));
+                    }
+                }
             }
         }
-        self.trouble(ErrorCode::NoWindow);
+        let rights = |store: &Store| store.iter().filter(|((table, _), _)| ["policy", "agent_origins"].contains(&table.as_str())).map(|(_, row)| row.clone()).collect::<Vec<_>>();
+        if rights(&self.store) != rights(&next) {
+            self.people.iter_mut().for_each(|it| it.level = None);
+        }
+        self.store = next;
+        let now = self.now() + 1;
+        self.people.iter_mut().filter(|it| it.is != Is::Over).for_each(|it| it.is = Is::Away);
+        self.away = self.book.iter().map(|asked| (asked.id.client, now)).chain(self.people.iter().map(|it| (it.it.run, now))).collect();
+        self.old_calls.append(&mut self.calls);
+        (self.out, self.told, self.owed) = Default::default();
     }
     /// Time goes on. Whatever waits for something in the world by then, and doesn't get it, can be told that it was too late.
     pub fn later(&mut self, by: Duration) {
-        let until = self.now() + by.as_millis() as u64;
-        let (jobs, full) = (self.jobs(), self.has_no_worker());
-        for n in self.open() {
-            let waits = self.book[n].waits(|what| self.unanswered.contains_key(what) || jobs.iter().any(|(_, job)| job == what), full);
-            if waits && until - self.book[n].since >= CALL_WAIT.as_millis() as u64 {
-                self.book[n].may_be(ErrorCode::Timeout);
+        self.sees();
+        let end = self.now() + by.as_millis() as u64;
+        for asked in self.live(|asked| asked.waits_for(|_| true) || asked.waits_for_a_worker()) {
+            if end - asked.since.0 >= CALL_WAIT.as_millis() as u64 {
+                asked.reaches(ErrorCode::Timeout);
             }
         }
-        for who in 0..self.people.len() {
-            if let Is::Away { since } = self.people[who].is
-                && until - since >= CLIENT_WAIT.as_millis() as u64
-            {
-                self.is_forgotten(who);
-                self.reached("somebody was away for too long");
+        // (nobody waits for a client any more after just so long)
+        let until = |since: u64| since + CLIENT_WAIT.as_millis() as u64;
+        while let Some(at) = self.away.values().map(|since| until(*since)).min().filter(|at| *at <= end) {
+            self.goes_on_to(at - 1);
+            let gone: Vec<_> = self.away.extract_if(.., |_, since| until(*since) == at).map(|(run, _)| run).collect();
+            for run in gone {
+                self.live(|asked| asked.id.client == run).for_each(|asked| asked.reaches(ErrorCode::Cancelled));
+                self.lets_go(run, &Was::LetGo, |_| true);
             }
+            self.reached("somebody was away for too long");
+            self.goes_on_to(at);
         }
-        self.desk.later(by);
+        self.goes_on_to(end);
     }
-    /// Nobody comes for what this one asked.
-    fn is_forgotten(&mut self, who: usize) {
-        self.people[who].last = 0;
-        for asked in self.book.iter_mut().filter(|asked| asked.who == who) {
-            asked.forgotten = true;
-            asked.may_be(ErrorCode::Cancelled);
+    fn goes_on_to(&mut self, at: u64) {
+        self.desk.later(Duration::from_millis(at.saturating_sub(self.now())));
+        self.sees();
+    }
+    /// The core needn't know any more what became of these requests of a client. After that it can't tell those that did
+    /// nothing from those that it doesn't know any more, up to the last.
+    fn lets_go(&mut self, run: u64, was: &Was, which: impl Fn(&Asked) -> bool) {
+        let mut last = 0;
+        for asked in self.book.iter_mut().filter(|asked| asked.id.client == run && which(asked)) {
+            asked.notes(was.clone());
+            if asked.has_a_record() || asked.lives() {
+                last = last.max(asked.id.seq.get());
+            }
         }
+        self.book.iter_mut().filter(|asked| asked.id.client == run && asked.id.seq.get() < last).for_each(|asked| asked.notes(Was::Passed));
     }
 
     // ---- workers and others who do what the core asks
@@ -327,43 +402,63 @@ impl Run {
     }
     /// A job comes to its end. `through`: if it was cancelled, it had done all of it before it heard.
     pub fn works(&mut self, slot: Slot, through: bool) {
-        let (_, what) = self.jobs().into_iter().find(|(at, _)| *at == slot).expect("it runs");
-        let cancelled = self.desk.there.0.borrow().cancelled.contains(&slot);
-        let now = self.now();
+        self.sees();
+        let in_time = !self.desk.there.0.borrow().cancelled.contains(&slot);
         let is_done = self.desk.works_in(slot, through);
-        self.book.iter_mut().for_each(|asked| asked.ends(&what, is_done, !cancelled, now));
+        self.came(At::Worker(slot), is_done, in_time);
+        self.sees();
+    }
+    /// Something that had left is over. `in_time`: the core hadn't given it up.
+    fn came(&mut self, at: At, is_done: bool, in_time: bool) -> Option<usize> {
+        let (n, nth) = self.out.remove(&at)??;
+        let since = self.moves();
+        let is_done = match &self.book[n].does[nth].what {
+            What::File { at, text } => self.desk.there.0.borrow().files.get(at).is_some_and(|file| file == text.as_bytes()),
+            _ => is_done,
+        };
+        let asked = &mut self.book[n];
+        asked.notes(Was::Came(nth, is_done));
+        asked.since = since;
+        if in_time {
+            asked.is_not(ErrorCode::Timeout);
+        }
+        Some(n)
     }
     /// Whoever was called answers. A refusal is in their own words.
     pub fn answers(&mut self, nth: usize, ok: bool) {
+        self.sees();
         let call = self.calls.remove(nth);
-        let Some((_, at)) = self.unanswered.get(&call.what).copied().filter(|(number, _)| *number == call.call.get()) else {
-            // (its request was over, and was sent again: nobody waits for this one)
-            return self.says_again(&call, call.who, ok);
-        };
-        self.unanswered.remove(&call.what);
-        let now = self.now();
-        let in_time = now - at < CALL_WAIT.as_millis() as u64;
-        for asked in self.book.iter_mut().filter(|asked| asked.claims(&call.what).is_some()) {
-            asked.ends(&call.what, ok, in_time, now);
-            if !ok {
-                asked.says.push(ErrorCode::NotNow);
-            }
+        if let Some(n) = self.came(At::Client(call.call.get()), ok, true)
+            && !ok
+        {
+            self.book[n].says.push(ErrorCode::NotNow);
         }
         self.says_again(&call, call.who, ok);
         self.old_calls.push(call);
     }
     /// The same answer once more, or from somebody who wasn't asked: nobody waits for it.
     pub fn says_again(&mut self, call: &Called, who: usize, ok: bool) {
-        let answer = if ok { deckhand_core::engine::testing::done() } else { Refusal::new(ErrorCode::NotNow, "It can't.").into() };
+        self.sees();
+        let answer = if ok { testing::done() } else { Refusal::new(ErrorCode::NotNow, "It can't.").into() };
         self.desk.answers(&self.people[who].it, call.call, answer);
     }
 
     // ---- people
     /// `by_them`: it hangs up, and has ended.
     pub fn leaves(&mut self, who: usize, by_them: bool) {
+        self.sees();
+        let (run, kind) = (self.people[who].it.run, self.people[who].kind);
+        if by_them && matches!(kind, Kind::Agent(_) | Kind::Script) {
+            // (what waits for somebody else ends with it. Only a call leaves something to see that by.)
+            for asked in self.live(|asked| asked.id.client == run) {
+                asked.reaches(ErrorCode::Cancelled);
+                if asked.waits_for(|what| matches!(what, What::Acts(Leaves::Call(_)) | What::Looks(Leaves::Call(_)))) {
+                    asked.notes(Was::Unwanted { by_rights: false });
+                }
+            }
+        }
         self.loses_link(who);
         if by_them {
-            self.is_forgotten(who);
             self.people[who].is = Is::Over;
             self.desk.hangs_up(&self.people[who].it);
         } else {
@@ -371,44 +466,54 @@ impl Run {
         }
     }
     fn loses_link(&mut self, who: usize) {
-        self.people[who].is = Is::Away { since: self.now() };
+        let (run, now) = (self.people[who].it.run, self.now());
+        self.people[who].is = Is::Away;
+        self.away.insert(run, now);
+        self.book.iter_mut().filter(|asked| asked.id.client == run).for_each(|asked| asked.is_alone = true);
         let theirs = self.calls.extract_if(.., |call| call.who == who).collect::<Vec<_>>();
         self.old_calls.extend(theirs);
         if self.people[who].kind == Kind::Window {
-            self.unanswered.clear();
+            self.out.retain(|at, _| !matches!(at, At::Client(_)));
             self.trouble(ErrorCode::NoWindow);
-            self.book.iter_mut().filter(|asked| !asked.is_over()).for_each(|asked| asked.may_be(ErrorCode::Gone));
+            self.live(|_| true).for_each(|asked| asked.may_be(ErrorCode::Gone));
         }
     }
     /// With the answers that it has, or as a new run. Whatever it doesn't hear the end of then, it asks about.
     pub fn comes_back(&mut self, who: usize) -> Did {
         let was = self.people[who].is;
-        if was != Is::Over && self.people[who].kind != Kind::Browser {
-            // (its hello says which answers it has, also if the core ends before it says anything to that)
-            self.lets_go(who);
+        if was == Is::Here {
+            return None;
         }
+        self.sees();
+        let is_same = was == Is::Away && self.people[who].kind != Kind::Browser;
         let mut it = self.people[who].it.clone();
-        let came = match was {
-            Is::Here => return None,
-            Is::Away { .. } if self.people[who].kind != Kind::Browser => self.desk.tries_to_come_back(&mut it).map(|()| it),
-            Is::Away { .. } | Is::Over => self.comes_anew(who),
-        };
-        if self.is_dead() {
-            return Some(());
-        }
+        let came = if is_same { self.desk.tries_to_come_back(&mut it).map(|()| it) } else { self.comes_anew(who) };
         let it = match came {
             Ok(it) => it,
+            Err(_) if self.is_dead() => return Some(()),
             Err(refusal) => {
                 // (its token went with an older store, or can't be stored)
                 assert_eq!(refusal.code(), ErrorCode::UnknownToken, "{who} may not come back: {refusal:?}");
-                self.is_forgotten(who);
                 self.people[who].is = Is::Over;
                 return None;
             }
         };
-        // (some of its answers can be gone, or all)
-        let goes_on = was != Is::Over && it.welcome.again.is_some_and(|again| again.after == self.people[who].it.serial);
-        (self.people[who].it, self.people[who].is, self.people[who].reads) = (it, Is::Here, Reads::All);
+        let (run, received) = (it.run, self.people[who].it.serial);
+        if is_same && it.welcome.again.is_some() {
+            // (its hello said which answers it has, and it was let in)
+            self.has(run, received);
+        } else {
+            self.told.retain(|(client, _), _| *client != run);
+        }
+        let goes_on = is_same && it.welcome.again.is_some_and(|again| again.after == received);
+        self.is_here_again(who, it);
+        for asked in self.book.iter_mut().filter(|asked| asked.id.client == run) {
+            // (what it had no answer to at all never came there)
+            asked.is_alone = asked.awaits.0;
+        }
+        if self.is_dead() {
+            return Some(());
+        }
         if self.people[who].kind == Kind::Window {
             self.no_trouble(ErrorCode::NoWindow);
         }
@@ -418,8 +523,12 @@ impl Run {
         }
         Some(())
     }
+    fn is_here_again(&mut self, who: usize, it: Someone) {
+        self.away.remove(&it.run);
+        (self.people[who].it, self.people[who].is, self.people[who].reads) = (it, Is::Here, Reads::All);
+        self.sees();
+    }
     fn comes_anew(&mut self, who: usize) -> Result<Someone, Refusal> {
-        self.is_forgotten(who);
         let mut it = match self.people[who].kind {
             Kind::Window => return self.newer_window(),
             Kind::Agent(n) => self.desk.tries_program(for_agent(n))?,
@@ -443,18 +552,19 @@ impl Run {
     /// The user opens Deckhand a second time. The older window is told to close.
     pub fn second_window(&mut self) -> Did {
         let who = (0..self.people.len()).find(|who| self.people[*who].kind == Kind::Window && self.is_here(*who))?;
+        self.sees();
         let new = self.newer_window();
         if self.is_dead() {
             return Some(());
         }
-        let old = std::mem::replace(&mut self.people[who].it, new.expect("it is the newer one"));
+        let old = self.people[who].it.clone();
         let said = self.desk.last_words(old.link);
-        let is_told = |message: &CoreMessage| matches!(message, CoreMessage::Call(call) if matches!(call.what, deckhand_protocol::message::CallWhat::CloseWindow(_)));
+        let is_told = |message: &CoreMessage| matches!(message, CoreMessage::Call(call) if matches!(call.what, CallWhat::CloseWindow(_)));
         assert!(said.iter().any(is_told), "the older window isn't told to close: {said:?}");
-        self.is_forgotten(who);
-        self.desk.leaves(&old);
+        // (what it had asked for can be over by now, for nobody else did what it was to do)
         self.loses_link(who);
-        (self.people[who].is, self.people[who].reads) = (Is::Here, Reads::All);
+        self.desk.leaves(&old);
+        self.is_here_again(who, new.expect("it is the newer one"));
         self.no_trouble(ErrorCode::NoWindow);
         self.hears(who);
         self.asks_after(who);
@@ -466,34 +576,26 @@ impl Run {
     }
     /// An agent gets other rights than it had.
     pub fn may_now(&mut self, who: usize, level: Level) -> Did {
-        let (n, _) = self.agent(who).filter(|_| self.people[who].level != level)?;
+        let (n, _) = self.agent(who).filter(|_| self.people[who].level != Some(level))?;
         self.does(|cx| may(cx, n, level));
         if !self.troubles.contains(&ErrorCode::DiskFull) {
-            self.people[who].level = level;
+            self.people[who].level = Some(level);
         }
-        self.was_not(who, NOT_ALLOWED);
-        for asked in self.book.iter_mut().filter(|asked| asked.who == who && !asked.is_over()) {
-            NOT_ALLOWED.iter().for_each(|code| asked.may_be(*code));
-        }
+        // (what this unit itself brought is judged after this)
+        self.live(|asked| asked.who == who).for_each(|asked| NOT_ALLOWED.iter().for_each(|code| asked.reaches(*code)));
         Some(())
     }
     /// Its token is taken back, and so are its links.
     pub fn is_revoked(&mut self, who: usize) -> Did {
         let (_, caller) = self.agent(who).filter(|_| self.is_here(who))?;
-        for asked in self.book.iter_mut().filter(|asked| asked.who == who && !asked.is_over()) {
-            asked.may_be(ErrorCode::UnknownToken);
-        }
+        self.sees();
+        self.live(|asked| asked.who == who).for_each(|asked| asked.reaches(ErrorCode::UnknownToken));
         self.does(|cx| tokens::revoke(cx, |of| *of == caller));
+        self.sees();
         // (a full disk keeps it from being done)
         if self.is_dropped(who) {
-            if !self.is_dead() {
-                // (from now on nothing more of theirs leaves)
-                self.what_left();
-                let left = self.left();
-                self.book.iter_mut().filter(|asked| asked.who == who).for_each(|asked| _ = asked.stopped.get_or_insert(left));
-            }
+            self.live(|asked| asked.who == who).for_each(|asked| asked.notes(Was::Unwanted { by_rights: true }));
             self.hears(who);
-            self.is_forgotten(who);
             self.people[who].is = Is::Over;
         }
         Some(())
@@ -503,13 +605,14 @@ impl Run {
     }
 
     // ---- what people say
-    /// Sends something that isn't in the book, and what came of it. Nothing: the core was killed first.
-    fn command(&mut self, who: usize, command: impl Into<Command>) -> Option<Final> {
-        let id = self.desk.asks(&mut self.people[who].it, command);
-        self.what_left();
+    /// What somebody asks about another request, and hears at once.
+    fn asks_about(&mut self, who: usize, command: impl Into<Command>, about: About) {
+        self.sees();
+        let command = command.into();
+        let id = self.desk.asks(&mut self.people[who].it, command.clone());
+        self.writes(id, who, command, Does::nothing("it is about another"), Some(about));
+        self.sees();
         self.hears(who);
-        let at = self.replies.iter().position(|(of, _)| *of == id)?;
-        Some(self.replies.swap_remove(at).1)
     }
     fn can_talk(&self, who: usize) -> bool {
         self.is_here(who) && self.people[who].reads == Reads::All
@@ -518,38 +621,16 @@ impl Run {
     fn asks_after(&mut self, who: usize) {
         for n in self.open() {
             if self.book[n].who == who && self.can_talk(who) {
-                let word = self.asks_what_became_of(n);
-                word.into_iter().for_each(|word| self.reached(word));
+                self.asks_what_became_of(n);
             }
         }
     }
-    fn asks_what_became_of(&mut self, n: usize) -> Option<&'static str> {
-        let left = self.left();
-        let answer = self.command(self.book[n].who, RequestOutcome { request: self.book[n].id })?;
-        let said = answer.read::<RequestOutcome>().expect("an outcome");
-        // (its own end can have come just before)
-        let word = self.book[n].is(said, left);
-        if self.is_loud {
-            println!("    {}: {word}", self.book[n]);
-        }
-        Some(word)
+    fn asks_what_became_of(&mut self, n: usize) {
+        self.asks_about(self.book[n].who, RequestOutcome { request: self.book[n].id }, About::Became(n));
     }
     pub fn cancels(&mut self, dice: &mut Dice) -> Did {
-        let n = dice.one_of(self.open().into_iter().filter(|n| self.can_talk(self.book[*n].who)))?;
-        let (before, reasons) = (self.book[n].stopped, self.book[n].reasons.clone());
-        self.book[n].stopped = Some(self.left());
-        self.book[n].may_be(ErrorCode::Cancelled);
-        let answer = self.command(self.book[n].who, RequestCancel { request: self.book[n].id });
-        match answer {
-            Some(Final::Ok(_)) => self.reached("a request was cancelled"),
-            Some(Final::Refused(it)) => {
-                assert_eq!(it.refusal.code(), ErrorCode::NotFound, "a cancel");
-                if !self.book[n].is_over() {
-                    (self.book[n].stopped, self.book[n].reasons) = (before, reasons);
-                }
-            }
-            None => self.book[n].stopped = before,
-        }
+        let n = dice.one_of((0..self.book.len()).filter(|n| self.book[*n].lives() && self.can_talk(self.book[*n].who)))?;
+        self.asks_about(self.book[n].who, RequestCancel { request: self.book[n].id }, About::Unwants(n, ErrorCode::Cancelled));
         Some(())
     }
     /// The user at the window answers one of the questions that they see. It can be an old one.
@@ -559,24 +640,11 @@ impl Run {
         let (ask, row) = dice.one_of(rows)?;
         let Question::Confirm(asks) = row.asked else { return None };
         let of = self.desk.asked_by(ask)?;
-        let n = self.book.iter().position(|asked| asked.id == of).expect("a question is about a request");
+        let n = *self.ids.get(&of).expect("a question is about a request");
         if yes {
-            self.book[n].agreed.push(asks.summary.to_string());
-            let answer = self.command(who, ConfirmAccept { ask, token: asks.token? });
-            if matches!(answer, Some(Final::Refused(_))) {
-                self.book[n].agreed.pop();
-            } else {
-                self.reached("the user said yes");
-            }
+            self.asks_about(who, ConfirmAccept { ask, token: asks.token? }, About::Agrees(n, asks.summary.to_string()));
         } else {
-            self.book[n].may_be(ErrorCode::Declined);
-            let left = self.left();
-            let before = self.book[n].stopped.replace(left);
-            match self.command(who, ConfirmCancel { ask }) {
-                Some(Final::Ok(_)) => self.reached("the user said no"),
-                Some(Final::Refused(_)) => panic!("they see a question, and may not say no to it"),
-                None => self.book[n].stopped = before,
-            }
+            self.asks_about(who, ConfirmCancel { ask }, About::Unwants(n, ErrorCode::Declined));
         }
         Some(())
     }
@@ -586,29 +654,32 @@ impl Run {
             let who = self.book[*n].who;
             self.is_here(who) && self.people[who].it.run == self.book[*n].id.client
         }))?;
-        let (now, who, id, command) = (self.now(), self.book[n].who, self.book[n].id, self.book[n].command.clone());
-        let reasons = self.reasons_for(who);
-        let is_up_to_date = self.can_talk(who);
-        self.book[n].again(is_up_to_date, reasons, now);
-        self.desk.says(&self.people[who].it, &ClientMessage::Command(deckhand_protocol::message::Request { id, command }));
+        self.sees();
+        let (who, id, command) = (self.book[n].who, self.book[n].id, self.book[n].command.clone());
+        self.is_sent(n);
+        self.desk.says(&self.people[who].it, &ClientMessage::Command(Request { id, command }));
+        self.sees();
         Some(())
     }
     /// It says that it has all answers up to now.
     pub fn has_them(&mut self, who: usize) {
-        self.lets_go(who);
+        self.sees();
+        let it = &self.people[who].it;
+        let (run, received) = (it.run, it.serial);
+        self.has(run, received);
         self.desk.has(&self.people[who].it);
+        self.sees();
     }
-    /// The core needn't know any more what became of all that came before the last one that they have the answer to.
-    fn lets_go(&mut self, who: usize) {
-        let (run, last) = (self.people[who].it.run, self.people[who].last);
-        self.book.iter_mut().filter(|asked| asked.id.client == run && asked.id.seq.get() <= last).for_each(|asked| asked.forgotten = true);
+    /// A client really said that it has the answers up to this one: those that are the end of their request.
+    fn has(&mut self, run: u64, received: Count) {
+        self.lets_go(run, &Was::Has, |asked| asked.end().is_some() && asked.serial.is_some_and(|serial| serial <= received));
     }
 
     // ---- the judge
-    /// After every step: what has left, and what everybody was told.
+    /// After every step: what the core did, and what everybody was told.
     pub fn look(&mut self) {
+        self.sees();
         if !self.is_dead() {
-            self.what_left();
             let before = self.desk.shown_anew;
             (0..self.people.len()).for_each(|who| self.hears(who));
             if self.desk.shown_anew > before {
@@ -618,44 +689,227 @@ impl Run {
         if self.is_dead() {
             self.restart();
         }
+        self.sees();
     }
     pub fn begins_step(&mut self) {
-        self.before = self.looked;
+        self.just_left.clear();
+        self.heard.clear();
     }
-    /// Whatever does something was wanted by exactly one, and leaves once: only from a store that the drive has, and that
-    /// says that its request runs.
-    fn what_left(&mut self) {
-        let there = self.desk.there.clone();
-        let world = there.0.borrow();
-        for at in self.looked..world.left.len() {
-            let left = &world.left[at];
-            if let Some(number) = left.call {
-                self.unanswered.insert(left.what.clone(), (number, left.at));
-            }
-            let claims: Vec<_> = self.book.iter().enumerate().filter_map(|(n, asked)| Some((n, asked.claims(&left.what)?))).collect();
-            if self.is_loud {
-                println!("    {} leaves ({:?})", left.what, left.effect);
-            }
-            if left.effect == Effect::Looks {
-                for (n, nth) in claims {
-                    assert!(!matches!(self.book[n].does[nth].what, What::Acts(_) | What::Runs(_)), "{} acts, and leaves as if it only looked", left.what);
-                    self.book[n].begins(nth, &world);
-                }
-                continue;
-            }
-            let expected = self.expected.iter().filter(|does| does.is(&left.what)).count();
-            assert_eq!(claims.len() + expected, 1, "{} leaves, and so many want it", left.what);
-            is_the_first(&world.left[..=at]);
-            if let Some((n, nth)) = claims.first() {
-                let asked = &mut self.book[*n];
-                assert!(left.running.contains(&asked.id), "{} leaves, and the store doesn't know that {asked} runs", left.what);
-                assert!(asked.stopped.is_none_or(|stopped| at < stopped), "{} leaves after {asked} was over, or nobody wanted it any more", left.what);
-                asked.begins(*nth, &world);
+    /// All that the core did since, each thing judged by what was before it. Whoever writes something into the book calls this
+    /// first, so that everything in it is in its order.
+    fn sees(&mut self) {
+        let saw = {
+            let mut world = self.desk.there.0.borrow_mut();
+            let ran = |at: &At| matches!(at, At::Holder(key) if world.holder.ran.iter().any(|it| it.key == *key));
+            let run: Vec<_> = self.out.keys().filter(|at| ran(at)).copied().collect();
+            (run, std::mem::take(&mut world.seen.as_mut().expect("`new` wants it").saw))
+        };
+        saw.0.into_iter().for_each(|at| _ = self.came(at, true, true));
+        for it in saw.1 {
+            match it {
+                Saw::Left(left) => self.left(*left),
+                Saw::Commit(changes, stored) => self.commit(changes, stored),
+                Saw::Said(_, message) => self.said(*message),
             }
         }
-        self.looked = world.left.len();
-        self.book.iter_mut().filter(|asked| !asked.is_over()).for_each(|asked| asked.sees(&world));
     }
+    /// Whatever does something is wanted by a request that hasn't had it yet, or by a lane that said so. It leaves only from a
+    /// store that the drive has, and that says that its request runs.
+    fn left(&mut self, left: Left) {
+        let Left { what, at, when, effect, is_on_drive, running } = left;
+        if self.is_loud {
+            println!("    {what:?} leaves ({effect:?})");
+        }
+        let kind = match what {
+            Leaves::Call(_) => "call",
+            Leaves::Save(_) => "save",
+            Leaves::Start(_) => "start",
+            Leaves::Job(_) => "job",
+        };
+        // (of two that want the same it is the one that has waited longer)
+        let wants = self.book.iter().enumerate().filter_map(|(n, asked)| Some((asked.since.1, n, asked.wants(&what)?)));
+        let whose = wants.min().map(|(_, n, nth)| (n, nth));
+        if effect == Effect::Acts && !is_on_drive {
+            breaks("whatever acts leaves once the drive has what led to it", kind, format!("{what:?} leaves before that"));
+        }
+        if effect > Effect::Looks {
+            self.just_left.push(what.clone());
+        }
+        let Some((n, nth)) = whose else {
+            if let Some(at) = self.expected.iter().position(|does| does.is(&what)) {
+                if effect == Effect::Acts {
+                    self.expected.remove(at);
+                }
+                return;
+            }
+            let whose = self.book.iter().find_map(|asked| Some((asked, asked.why_not(&what)?)));
+            match whose {
+                Some((asked, rule)) => breaks(rule, kind, format!("{what:?} leaves, and it is of {asked}: {rule}")),
+                None if effect > Effect::Looks => breaks("whatever acts is somebody's", kind, format!("{what:?} leaves, and nobody wants it")),
+                None => return,
+            }
+        };
+        let asked = &self.book[n];
+        if matches!(asked.does[nth].what, What::Acts(_) | What::Runs(_) | What::File { .. }) {
+            if effect == Effect::Looks {
+                breaks("whatever acts says so", kind, format!("{what:?} leaves as if it only looked"));
+            }
+            if !running.contains(&asked.id) {
+                breaks("the store knows that it runs before anything of it acts", kind, format!("{what:?} leaves, and the store doesn't have {asked}"));
+            }
+        }
+        asked.begins(nth, &self.store).unwrap_or_else(|breach| std::panic::panic_any(breach));
+        self.book[n].notes(Was::Left(nth));
+        self.moves += 1;
+        self.book[n].since = (when, self.moves);
+        self.out.insert(at, Some((n, nth)));
+    }
+    fn commit(&mut self, changes: Vec<Change>, stored: bool) {
+        if self.is_loud {
+            println!("    {} {}", if stored { "stored:" } else { "can't be stored:" }, changes.iter().map(|it| format!("{} {}", it.table, it.key)).collect::<Vec<_>>().join(", "));
+        }
+        // Whose word is in it, and whether that is only that nobody can tell any more.
+        let mut says = BTreeMap::new();
+        for change in &changes {
+            let own = |id: RequestId| self.ids.get(&id).copied();
+            let read = |text: &str| serde_json::from_str::<Value>(text).expect("JSON");
+            match change.table {
+                "requests" => {
+                    let n = own(serde_json::from_str(&change.key).expect("a request's id"));
+                    n.into_iter().for_each(|n| _ = says.entry(n).and_modify(|it| *it |= change.row.is_some()).or_insert(change.row.is_some()));
+                }
+                "let_go" => {
+                    let (client, up_to) = (read(&change.key), change.row.as_ref().map(|row| read(row)["up_to"].as_u64()));
+                    let theirs = self.book.iter().enumerate().filter(|(_, asked)| Some(asked.id.client) == client.as_u64() && Some(Some(asked.id.seq.get())) <= up_to);
+                    theirs.for_each(|(n, _)| _ = says.entry(n).or_insert(false));
+                }
+                _ => {}
+            }
+        }
+        for n in std::mem::take(&mut self.owed).into_iter().filter(|n| !says.contains_key(n)) {
+            self.book[n].notes(Was::NotOwed);
+        }
+        for (n, has_word) in &says {
+            let asked = &mut self.book[*n];
+            if stored {
+                asked.notes(Was::Written);
+            } else {
+                // (the same is tried again and again)
+                let was = if *has_word { Was::NotWritten } else { Was::NotLetGo };
+                if !asked.owes(&was) {
+                    asked.notes(was);
+                }
+                self.owed.insert(*n);
+            }
+        }
+        if !stored {
+            return;
+        }
+        for change in changes {
+            let at = (change.table.to_string(), change.key);
+            let Some(row) = change.row else {
+                self.store.remove(&at);
+                continue;
+            };
+            self.is_written(&at, &row, |n| says.contains_key(&n));
+            self.store.insert(at, row);
+        }
+    }
+    /// A row that a request was to write. If others change it too, it is of the one that this commit speaks of.
+    fn is_written(&mut self, at: &(String, String), row: &str, is_said: impl Fn(usize) -> bool) {
+        let whose = self.rows.get(at).into_iter().flatten().copied();
+        let mut whose: Vec<_> = whose.filter(|(n, nth)| self.book[*n].does[*nth].fits(row)).collect();
+        // (the same can have been asked twice)
+        whose.sort_by_key(|(n, _)| !self.book[*n].lives());
+        let Some((n, nth)) = whose.into_iter().find(|(n, nth)| is_said(*n) || !matches!(self.book[*n].does[*nth].what, What::Row { shared: true, .. })) else { return };
+        if !self.book[n].has_made(nth) {
+            self.book[n].begins(nth, &self.store).unwrap_or_else(|breach| std::panic::panic_any(breach));
+            self.book[n].notes(Was::Came(nth, true));
+            self.book[n].since = self.moves();
+        }
+    }
+    fn said(&mut self, message: CoreMessage) {
+        let (CoreMessage::Result(ResultMessage { id, serial, .. }) | CoreMessage::Finished(Finished { id, serial, .. })) = &message else { return };
+        let (id, serial) = (*id, *serial);
+        let Some(n) = self.ids.get(&id).copied() else { breaks("an answer is to something that was asked", "answer", format!("nobody asked {id}: {message:?}")) };
+        if let Some(before) = self.told.get(&(id.client, serial)) {
+            if *before != message {
+                breaks("an answer that comes again is the same", "answer", format!("{serial:?} was {before:?}, and now it is {message:?}"));
+            }
+            return;
+        }
+        self.told.insert((id.client, serial), message.clone());
+        let (is_result, answer) = match message {
+            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) => (true, Some(answer)),
+            CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(_), .. }) => {
+                self.book[n].notes(Was::Asks);
+                (true, None)
+            }
+            CoreMessage::Finished(Finished { answer, .. }) => (false, Some(answer)),
+            _ => (true, None),
+        };
+        self.book[n].serial = Some(serial);
+        self.book[n].is_told(is_result, answer.is_some()).unwrap_or_else(|breach| std::panic::panic_any(breach));
+        if let Some(answer) = answer {
+            self.is_over(n, &answer);
+        }
+    }
+    /// Somebody says how a request ended, and what that means for another one.
+    fn is_over(&mut self, n: usize, answer: &Final) {
+        let end = End::from(answer);
+        if end.code() == Some(ErrorCode::QueueFull) && self.has_too_many(n) {
+            self.book[n].reaches(ErrorCode::QueueFull);
+        }
+        let (is_done, is_first) = (matches!(end, End::Done(_)), self.is_said(n, Says::End(end)));
+        match self.book[n].about.clone().filter(|_| is_first) {
+            Some(About::Became(other)) if is_done => {
+                let said = Says::from(&answer.clone().read::<RequestOutcome>().expect("an outcome"));
+                self.reached(match said {
+                    Says::Runs => "it still runs",
+                    Says::NeverRan => "it never ran",
+                    Says::NobodyKnows => "nobody knows",
+                    Says::End(End::Done(_)) => "it was done",
+                    Says::End(End::Refused(_)) => "it was refused",
+                });
+                self.is_said(other, said);
+            }
+            Some(About::Unwants(other, code)) if is_done => {
+                self.reached(if code == ErrorCode::Declined { "the user said no" } else { "a request was cancelled" });
+                if self.book[other].lives() {
+                    self.book[other].notes(Was::Unwanted { by_rights: false });
+                }
+            }
+            Some(About::Unwants(other, code)) => self.book[other].is_not(code),
+            Some(About::Agrees(other, words)) if is_done => {
+                self.reached("the user said yes");
+                self.book[other].notes(Was::Agreed(words));
+            }
+            _ => {}
+        }
+    }
+    /// The one place that judges a word about a request, whoever says it. Whether it is the first one of its end.
+    fn is_said(&mut self, n: usize, says: Says) -> bool {
+        let asked = &mut self.book[n];
+        asked.may(&says, &self.store).unwrap_or_else(|breach| std::panic::panic_any(breach));
+        let was = match says {
+            Says::End(_) if asked.end().is_some() => return false,
+            Says::End(end) => Was::End(end),
+            Says::NeverRan => Was::NeverRan,
+            Says::NobodyKnows => Was::Unknown,
+            Says::Runs => return false,
+        };
+        asked.notes(was);
+        true
+    }
+    /// Its caller has as many questions open as they may, or its client as many requests: counted as the core counts them.
+    fn has_too_many(&self, n: usize) -> bool {
+        let Asked { who, id, .. } = &self.book[n];
+        let others = |which: &dyn Fn(&Asked) -> bool| self.book.iter().filter(|asked| asked.id != *id && which(asked)).count();
+        let is_user = matches!(self.people[*who].kind, Kind::Window | Kind::Browser);
+        !is_user && others(&|asked| asked.who == *who && asked.may_ask()) >= ASKS_PER_CALLER_MAX || others(&|asked| asked.id.client == id.client && asked.lives()) >= PENDING_PER_CLIENT_MAX
+    }
+
+    // ---- what they read
     fn hears(&mut self, who: usize) {
         if self.people[who].is != Is::Here {
             return;
@@ -680,34 +934,18 @@ impl Run {
             let text = json(&message);
             println!("    {who} hears {}", &text[..text.floor_char_boundary(300)]);
         }
-        if let CoreMessage::Result(ResultMessage { id, result: Said::Final(_), .. }) | CoreMessage::Finished(Finished { id, .. }) = &message {
-            self.people[who].last = self.people[who].last.max(id.seq.get());
-        }
-        let left = self.left();
-        let of = |id: RequestId| self.book.iter().position(|asked| asked.id == id);
         match message {
-            CoreMessage::Result(ResultMessage { id, result, .. }) => {
-                let n = of(id);
-                let end = if let Said::Final(Finally { answer }) = result { Some(answer) } else { None };
-                self.what_left();
-                match n {
-                    Some(n) => self.book[n].result(end, left),
-                    None => self.replies.extend(end.map(|answer| (id, answer))),
+            CoreMessage::Result(ResultMessage { id, result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { id, answer, .. }) => {
+                let n = self.ids[&id];
+                self.book[n].is_heard = true;
+                if let (Some(About::Became(other)), Final::Ok(_)) = (&self.book[n].about, &answer) {
+                    let other = *other;
+                    self.book[other].is_heard |= !matches!(answer.read::<RequestOutcome>().expect("an outcome"), RequestOutcomeReply::Running(_));
                 }
             }
-            CoreMessage::Finished(Finished { id, answer, .. }) => {
-                let n = of(id);
-                self.what_left();
-                match n {
-                    Some(n) => self.book[n].finished(answer, left),
-                    None => self.replies.push((id, answer)),
-                }
-            }
-            CoreMessage::Call(call) => {
-                let called = Called { who, call: call.call, what: json(&call.what) };
-                self.calls.push(called);
-            }
-            _ => {}
+            CoreMessage::Result(_) => {}
+            CoreMessage::Call(call) => self.calls.push(Called { who, call: call.call }),
+            other => self.heard.push((who, other)),
         }
     }
 
@@ -750,10 +988,12 @@ impl Run {
         panic!("something waits for ever: {}", self.open().into_iter().map(|n| self.book[n].to_string()).collect::<Vec<_>>().join(", "));
     }
     fn is_done(&self) -> bool {
-        self.open().is_empty() && self.calls.is_empty() && self.jobs().is_empty() && (0..self.people.len()).all(|who| self.is_here(who))
+        let is_over = self.open().is_empty() && !self.book.iter().any(Asked::lives);
+        is_over && self.calls.is_empty() && self.jobs().is_empty() && (0..self.people.len()).all(|who| self.is_here(who))
     }
     /// What holds then: everybody ends on the newest view, hears the same as before, and is served at once.
     pub fn at_rest(&mut self) {
+        self.look();
         for who in 0..self.people.len() {
             let before = json(self.people[who].it.views.views());
             self.desk.watches(&self.people[who].it);
@@ -761,14 +1001,18 @@ impl Run {
             assert_eq!(before, json(self.people[who].it.views.views()), "{who} was left with an older view");
         }
         for n in 0..self.book.len() {
-            self.asks_what_became_of(n);
-            assert!(self.book[n].is_over(), "{} never ends", self.book[n]);
+            let asked = &self.book[n];
+            assert!(!asked.awaits.0 || asked.is_alone, "{asked} has no result");
+            if asked.about.is_none() {
+                self.asks_what_became_of(n);
+            }
         }
+        assert!(self.open().is_empty(), "somebody asked what became of these, and heard nothing");
         for who in 0..3 {
             let n = self.next_request();
             self.asks(who, a_script("set last 1"), vec![Does::shared("probe", &"last", json!("1"))]);
             self.look();
-            assert!(matches!(self.book[n].end, Some(Final::Ok(_))), "{who} isn't served any more: {:?}", self.book[n].end);
+            assert!(matches!(self.book[n].end(), Some(End::Done(_))), "{who} isn't served any more: {:?}", self.book[n].end());
         }
         let questions = self.people[0].it.views.views().confirmations.as_ref().map_or(0, |all| all.0.len());
         assert_eq!(questions, 0, "somebody is still asked about what is over");
@@ -783,24 +1027,16 @@ impl Run {
             [
                 match it.is {
                     Is::Here => 0,
-                    Is::Away { .. } => 1,
+                    Is::Away => 1,
                     Is::Over => 2,
                 },
                 it.reads as u8,
-                it.level as u8,
+                it.level.map_or(9, |level| level as u8),
             ]
         });
         let whole = [self.calls.len(), self.jobs().len(), self.troubles.len(), self.desk.there.0.borrow().holder.unread()].map(|it| it as u8);
-        let open = self.book.iter().filter(|asked| !asked.is_over()).flat_map(Asked::shape);
+        let open = self.book.iter().filter(|asked| asked.lives()).flat_map(Asked::shape);
         people.chain(whole).chain(open).fold(0xcbf2_9ce4_8422_2325, |hash, byte| of(byte, hash))
-    }
-}
-/// What acts isn't done twice, and the drive has all that led to it.
-fn is_the_first(all: &[Left]) {
-    let (left, before) = all.split_last().expect("one has left");
-    if left.effect == Effect::Acts {
-        assert!(left.is_on_drive, "{} leaves, and the drive doesn't have what led to it", left.what);
-        assert!(before.iter().all(|other| other.what != left.what), "{} leaves twice", left.what);
     }
 }
 fn may(cx: &mut Cx<'_>, agent: u64, level: Level) {

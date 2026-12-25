@@ -37,9 +37,11 @@ use crate::lane::AnyLane;
 macro_rules! lanes {
     ($( $name:ident: $lane:ident; )*) => {
         pub const NAMES: &[&str] = &[$( stringify!($name) ),*];
-        /// All of them, each as new.
+        /// All of them, each as new, by their names: in which order they stand here changes no run.
         pub fn lanes() -> Vec<(&'static str, Box<dyn AnyLane>)> {
-            vec![$( (stringify!($name), Box::<$name::$lane>::default()) ),*]
+            let mut all: Vec<(_, Box<dyn AnyLane>)> = vec![$( (stringify!($name), Box::<$name::$lane>::default()) ),*];
+            all.sort_by_key(|(name, _)| *name);
+            all
         }
         #[cfg(test)]
         mod tests {

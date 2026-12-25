@@ -3,13 +3,14 @@
 
 use deckhand_core::{engine::io::Sent, probe::a_script};
 use deckhand_protocol::{
-    command::desk::{RequestOutcome, RequestOutcomeReply as Outcome},
-    message::{ClientMessage, Final, Ping},
+    command::desk::RequestOutcome,
+    message::{ClientMessage, Ping},
     policy::Level,
 };
 use serde_json::json;
 
 use crate::{
+    book::End,
     lane::{Dice, Did, Does, Lane, Step},
     run::{Is, Reads, Run},
 };
@@ -45,9 +46,8 @@ impl Lane for People {
     /// Nobody is told what became of another's request. (One that never came is nobody's.)
     fn at_rest(&mut self, run: &mut Run) {
         for n in &self.curious {
-            let Some(end @ Final::Ok(_)) = &run.book[*n].end else { continue };
-            let said = end.clone().read::<RequestOutcome>().expect("an outcome");
-            assert!(matches!(said, Outcome::Unknown(_) | Outcome::NotRun(_)), "{} learns of another's request: {said:?}", run.book[*n]);
+            let Some(End::Done(Some(said))) = run.book[*n].end() else { continue };
+            assert!(said["state"] == "unknown" || said["state"] == "not_run", "{} learns of another's request: {said}", run.book[*n]);
         }
     }
 }

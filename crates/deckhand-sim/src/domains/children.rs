@@ -3,11 +3,16 @@
 
 use std::collections::BTreeMap;
 
-use deckhand_core::{engine::testing::Ends, probe::a_script};
+use deckhand_core::{
+    engine::testing::{self, Ends, What},
+    launch,
+    probe::{AGENT, a_script},
+};
 use deckhand_holder_wire::{message::Code, record};
-use deckhand_protocol::{error::ErrorCode, message::Final};
+use deckhand_protocol::{error::ErrorCode, policy::Level};
 
 use crate::{
+    book::End,
     lane::{Dice, Did, Does, Lane, Step},
     run::Run,
 };
@@ -44,7 +49,9 @@ impl Lane for Children {
     fn at_rest(&mut self, run: &mut Run) {
         let ran: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().map(|it| it.launch.argv.last().expect("a program").clone()).collect();
         for (n, name) in &self.names {
-            let never_ran = matches!(&run.book[*n].end, Some(Final::Refused(it)) if it.refusal.code() != ErrorCode::Interrupted);
+            // (whoever said no themselves doesn't send it again)
+            let end = run.book[*n].end().and_then(End::code);
+            let never_ran = end.is_some_and(|code| !matches!(code, ErrorCode::Interrupted | ErrorCode::Cancelled | ErrorCode::Declined));
             assert!(!never_ran || !ran.contains(name), "{} never ran, they say, and the holder ran it", run.book[*n]);
         }
         assert!(ran.iter().all(|name| self.names.values().any(|asked| asked == name)), "the holder ran a program that nobody asked for: {ran:?}");
@@ -54,21 +61,33 @@ impl Children {
     fn is_linked(run: &Run) -> bool {
         run.desk.there.0.borrow().holder.linked
     }
+    /// What each core has to hear before it starts anything, and that this agent may be started.
+    fn may_start(run: &mut Run) {
+        run.does(|cx| launch::users_environment(cx, [].into()));
+        run.does(|cx| testing::may(cx, AGENT, Level::Free, None));
+    }
     fn asks(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        Self::may_start(run);
+        self.asks_for_one(run, dice)
+    }
+    fn asks_for_one(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let (who, n) = (run.somebody(dice)?, run.next_request());
-        let name = format!("child.{n}");
+        let name = format!("child.{}", n + 1);
         let asked = run.asks(who, a_script(&format!("start {name}")), vec![Does::runs(name.clone())]);
         // (what it says of a start that the holder didn't do)
         asked.says.extend([ErrorCode::Busy, ErrorCode::QueueFull, ErrorCode::NotFound, ErrorCode::Interrupted]);
         asked.because(ErrorCode::Timeout);
+        // (a full disk doesn't let its agent be given anything, and an older store hasn't got it)
+        asked.because(ErrorCode::GivenLess);
         self.names.insert(n, name);
         Some(())
     }
     /// The core ends while it tells the holder, or about then.
     fn killed(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         run.somebody(dice).filter(|_| Self::is_linked(run))?;
+        Self::may_start(run);
         run.dies(Ends::Killed, dice.below(6), dice.below(2) == 0);
-        self.asks(run, dice)
+        self.asks_for_one(run, dice)
     }
     fn attaches(&mut self, run: &mut Run, _: &mut Dice) -> Did {
         (!Self::is_linked(run)).then(|| run.desk.attaches())
@@ -91,6 +110,9 @@ impl Children {
             run.desk.cuts(0);
         }
         run.desk.there.0.borrow_mut().holder.dies();
+        // (what still runs is nobody's child, and the core ends it itself)
+        let left: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().filter(|it| it.runs).map(|it| format!("End({:?})", it.id())).collect();
+        left.into_iter().for_each(|end| run.expects(Does::acts(What::Job(end))));
         run.reached("the holder was gone");
         Some(())
     }

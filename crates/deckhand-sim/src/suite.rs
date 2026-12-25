@@ -11,13 +11,15 @@ use std::{
 
 use crate::{
     domains::{self, NAMES},
-    plan::{self, Ran, Step},
+    plan::{self, Broke, Ran, Step},
 };
 
 /// How many runs each lane has of its own: these, and more as long as there is something that it hasn't reached.
 pub const OWN: std::ops::RangeInclusive<u64> = 4..=16;
 /// How many there are of all lanes together.
 pub const MIXED: u64 = 20;
+/// At night one run of so many is played twice.
+const TWICE: u64 = 8;
 /// The mixed ones are played in so many parts, side by side.
 pub const PARTS: u64 = 4;
 
@@ -25,19 +27,25 @@ type Reached = BTreeMap<String, u64>;
 
 /// Twice, and every byte is the same. An error says what broke, and the line that repeats it.
 fn play(steps: &[Step], named: &str) -> Result<Ran, String> {
-    let broke = |broke: plan::Broke| {
-        let short: Vec<_> = plan::shorter(steps.to_vec(), &broke).iter().map(Step::to_string).collect();
-        format!("{named}: {}\n  at {}, {} steps of {}. Again:\n  cargo run -p deckhand-sim -- --steps '{}'", broke.why, broke.at, short.len(), steps.len(), short.join(" "))
-    };
-    let first = plan::runs(steps, false, |_| ()).map_err(broke)?;
-    let second = plan::runs(steps, false, |_| ()).map_err(broke)?;
-    if let Some((at, (one, other))) = first.trail.iter().zip(&second.trail).enumerate().find(|(_, (one, other))| one != other) {
-        return Err(format!("{named}: the same steps differ at {at}: {one}, and then {other}"));
-    }
-    if first.said != second.said || first.trail.len() != second.trail.len() {
-        return Err(format!("{named}: the same steps say something else the second time"));
-    }
+    let first = plan::runs(steps, false, |_| ()).map_err(|broke| told(steps, broke, named))?;
+    is_the_same_again(steps, &first, named)?;
     Ok(first)
+}
+fn told(steps: &[Step], broke: Broke, named: &str) -> String {
+    let first = broke.why.clone();
+    let (short, broke) = plan::shorter(steps.to_vec(), broke);
+    let line: Vec<_> = short.iter().map(Step::to_string).collect();
+    format!("{named}: {first}\n  In {} steps of {}, at {}: {}\n  Again:\n  cargo run -p deckhand-sim -- --steps '{}'", short.len(), steps.len(), broke.at, broke.why, line.join(" "))
+}
+fn is_the_same_again(steps: &[Step], first: &Ran, named: &str) -> Result<(), String> {
+    let second = plan::runs(steps, false, |_| ()).map_err(|broke| format!("{named}: only the second time: {}", broke.why))?;
+    let lines = |ran: &Ran| ran.all.split(|byte| *byte == b'\n').map(|line| String::from_utf8_lossy(line).into_owned()).collect::<Vec<_>>();
+    if first.all == second.all {
+        return Ok(());
+    }
+    let (one, other) = (lines(first), lines(&second));
+    let at = one.iter().zip(&other).position(|(one, other)| one != other).unwrap_or(one.len().min(other.len()));
+    Err(format!("{named}: the same steps differ at {at}: {:?}, and then {:?}", one.get(at), other.get(at)))
 }
 fn add(all: &mut Reached, more: Reached) {
     more.into_iter().for_each(|(what, times)| *all.entry(what).or_default() += times);
@@ -107,32 +115,38 @@ pub fn pr() -> Result<(), String> {
 
 /// Mixed runs from this seed on, until the time is over. It goes on after a failure: each kind is said once.
 pub fn nightly(from: u64, minutes: u64, threads: usize) -> Result<(), String> {
+    if threads == 0 {
+        return Err("no thread, no run".into());
+    }
     let until = Instant::now() + Duration::from_secs(60 * minutes);
     let (next, turns, steps) = (AtomicU64::new(from), AtomicU64::new(0), AtomicU64::new(0));
-    let (reached, failed) = (Mutex::new(Reached::new()), Mutex::new(BTreeMap::<String, (u64, String)>::new()));
+    let (reached, failed) = (Mutex::new(Reached::new()), Mutex::new(BTreeMap::<(String, &str), (u64, String)>::new()));
     let seen = Seen::default();
     side_by_side(threads, || {
         while Instant::now() < until {
             let seed = next.fetch_add(1, Ordering::Relaxed);
             let plan = plan::mixed(seed);
-            match plan::runs(&plan, false, |shape| seen.add(shape)) {
+            let ran = plan::runs(&plan, false, |shape| seen.add(shape));
+            let (what, why): (_, Box<dyn Fn() -> String>) = match ran {
                 Ok(ran) => {
+                    let again = if seed % TWICE == 0 { is_the_same_again(&plan, &ran, &format!("seed {seed}")) } else { Ok(()) };
                     turns.fetch_add(ran.turns, Ordering::Relaxed);
                     steps.fetch_add(plan.len() as u64, Ordering::Relaxed);
                     add(&mut reached.lock().expect("nobody panics"), ran.reached);
+                    let Err(why) = again else { continue };
+                    (("the same steps do the same".into(), ""), Box::new(move || why.clone()))
                 }
-                Err(broke) => {
-                    let is_new = {
-                        let mut failed = failed.lock().expect("nobody panics");
-                        let kind = failed.entry(broke.at.clone()).or_default();
-                        kind.0 += 1;
-                        kind.0 == 1
-                    };
-                    if is_new {
-                        let why = play(&plan, &format!("seed {seed}")).err().unwrap_or(format!("seed {seed}: {}, and not the second time", broke.why));
-                        failed.lock().expect("nobody panics").get_mut(&broke.at).expect("just put there").1 = why;
-                    }
-                }
+                Err(broke) => (broke.what.clone(), Box::new(move || told(&plan, broke.clone(), &format!("seed {seed}")))),
+            };
+            let is_new = {
+                let mut failed = failed.lock().expect("nobody panics");
+                let kind = failed.entry(what.clone()).or_default();
+                kind.0 += 1;
+                kind.0 == 1
+            };
+            if is_new {
+                let why = why();
+                failed.lock().expect("nobody panics").get_mut(&what).expect("just put there").1 = why;
             }
         }
     });
@@ -140,6 +154,9 @@ pub fn nightly(from: u64, minutes: u64, threads: usize) -> Result<(), String> {
     reached.into_inner().expect("nobody panics").iter().for_each(|(what, times)| println!("{times:>10}  {what}"));
     println!("{many} runs from seed {from}, {} steps, {turns} turns, {} a second, about {} different situations", steps.into_inner(), turns / (60 * minutes).max(1), seen.many());
     let failed = failed.into_inner().expect("nobody panics");
+    if many == 0 {
+        return Err("there was no time for a single run".into());
+    }
     if failed.is_empty() { Ok(()) } else { Err(failed.values().map(|(times, why)| format!("{times} times, first {why}")).collect::<Vec<_>>().join("\n\n")) }
 }
 pub fn threads() -> usize {

@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use deckhand_core::{
-    engine::{io::Pool, testing::Ends},
+    engine::{
+        io::Pool,
+        testing::{Ends, What},
+    },
     limits::workers,
     probe,
 };
@@ -129,7 +132,7 @@ impl Faults {
                 many += 1;
             }
         });
-        (0..many).for_each(|nth| run.expects(Does::acts(format!("Acts({:?})", name(nth)))));
+        (0..many).for_each(|nth| run.expects(Does::acts(What::Job(format!("Acts({:?})", name(nth))))));
         Some(())
     }
     fn crowd_ends(&mut self, run: &mut Run, _: &mut Dice) -> Did {

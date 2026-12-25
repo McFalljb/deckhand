@@ -1,6 +1,7 @@
 //! What one file says of its domain: what people do with it, what goes wrong, and what must stay true. All else of a run
 //! is there for it: the core and the world around it, kills, a judge, the count of what was reached, and shorter runs.
 
+use deckhand_core::engine::testing::What as Left;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -33,16 +34,18 @@ pub struct Does {
     pub what: What,
     /// Whoever hears *done* finds it. Else it is only one of the things that may come of it.
     pub must: bool,
+    /// It is done also if what comes before it failed, or nobody wanted that any more: the command says so itself.
+    pub anyway: bool,
     /// What the store has in this row would be lost with it: the user has agreed to just that.
     pub loses: Option<(&'static str, String)>,
 }
 #[derive(Debug, Clone)]
 pub enum What {
-    /// It leaves and does something, once: a job as it prints, or a call.
-    Acts(String),
+    /// It leaves and does something, once.
+    Acts(Left),
     /// It leaves and changes nothing.
-    Looks(String),
-    /// The holder starts a program, and this is the last of its arguments.
+    Looks(Left),
+    /// The holder starts a program, and this is among its arguments.
     Runs(String),
     /// The store has this row, with this in it. `shared`: others change it, too.
     Row {
@@ -59,13 +62,13 @@ pub enum What {
 }
 impl Does {
     fn of(what: What) -> Self {
-        Self { what, must: true, loses: None }
+        Self { what, must: true, anyway: false, loses: None }
     }
-    pub fn acts(what: impl Into<String>) -> Self {
-        Self::of(What::Acts(what.into()))
+    pub fn acts(what: Left) -> Self {
+        Self::of(What::Acts(what))
     }
-    pub fn looks(what: impl Into<String>) -> Self {
-        Self::of(What::Looks(what.into()))
+    pub fn looks(what: Left) -> Self {
+        Self::of(What::Looks(what))
     }
     pub fn runs(whose: impl Into<String>) -> Self {
         Self::of(What::Runs(whose.into()))
@@ -89,11 +92,14 @@ impl Does {
     pub fn perhaps(self) -> Self {
         Self { must: false, ..self }
     }
+    pub fn anyway(self) -> Self {
+        Self { anyway: true, ..self }
+    }
     pub fn loses(self, table: &'static str, key: &impl Serialize) -> Self {
         Self { loses: Some((table, json(key))), ..self }
     }
 }
-/// A key or a call, as the store and the wire have it.
+/// A key or a message, as the store and the wire have it.
 pub fn json(what: &impl Serialize) -> String {
     serde_json::to_value(what).expect("it has a form").to_string()
 }
@@ -119,7 +125,7 @@ impl Dice {
 
 /// Any `Lane`.
 pub trait AnyLane {
-    /// The names of its steps, and how often each comes.
+    /// The names of its steps, and how often each comes. By their names: in which order the lane has them changes no run.
     fn steps(&self) -> Vec<(&'static str, u32)>;
     fn sometimes(&self) -> &'static [&'static str];
     fn with(&self) -> &'static [&'static str];
@@ -130,7 +136,9 @@ pub trait AnyLane {
 }
 impl<L: Lane> AnyLane for L {
     fn steps(&self) -> Vec<(&'static str, u32)> {
-        L::STEPS.iter().map(|(name, often, _)| (*name, *often)).collect()
+        let mut all: Vec<_> = L::STEPS.iter().map(|(name, often, _)| (*name, *often)).collect();
+        all.sort_unstable();
+        all
     }
     fn sometimes(&self) -> &'static [&'static str] {
         L::SOMETIMES

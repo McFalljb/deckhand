@@ -31,7 +31,7 @@ use crate::{
     policy::{Act, AgentRights, Capability, Decision, Level, Policies, Policy, PolicyAct, PolicyCapability, PolicyChange, RoleRights},
     sample::{Sample, Source},
     table::Table,
-    text::{Line, Text},
+    text::{Line, SomeText, Text},
     version::PROTOCOL,
     view::{ViewDelta, Views},
     which::Place,
@@ -275,6 +275,27 @@ fn made<T: Sample>(n: u64) -> impl Iterator<Item = T> {
     })
 }
 
+/// An example that keeps the rules that no schema says: each `check` of a command.
+fn as_checked(command: &mut Value) {
+    let all = json!({ "all": true });
+    let missing = |command: &Value, names: &[&str]| names.iter().all(|name| command[name].is_null());
+    match command["type"].as_str().unwrap() {
+        "skill.write" if command["op"] == "add" && missing(command, &["scope"]) => command["scope"] = all,
+        "skill.write" | "skill.graduate" if command["op"] != "add" && missing(command, &["version", "hash"]) => command["version"] = json!(3),
+        "skill.scope" if missing(command, &["scope", "atlas_may_change"]) => command["scope"] = all,
+        "agent.profile.create" if missing(&command["fields"], &["harnesses"]) => command["fields"]["harnesses"] = all,
+        "browser.type" if command["text"] == "" => command["clear"] = json!(true),
+        "browser.scroll" if missing(command, &["at", "dx", "dy"]) => command["dy"] = json!(-300),
+        "browser.screenshot" | "app.screenshot" if command["rect"].is_object() => command["rect"]["w"] = json!(0.5),
+        "file.show" if !command["line"].is_null() => command["anchor"] = Value::Null,
+        "app.call" if command["params"].is_null() => command["params"] = json!({}),
+        "app.input" => command["events"] = json!([{ "event": "key" }]),
+        "app.open" if command["app"]["kind"] == "one_off" => command["app"]["argv"] = json!(["mkdocs"]),
+        "plugin.propose" => command["files"] = json!({ "plugin.toml": "id = 1" }),
+        _ => {}
+    }
+}
+
 #[test]
 fn what_is_sent_is_what_is_generated() {
     let mut schema = schema(&[]);
@@ -295,17 +316,8 @@ fn what_is_sent_is_what_is_generated() {
     }
     let mut commands = BTreeSet::new();
     for mut example in schema.examples(&client) {
-        // (what no schema says: `check` of `SkillWrite`, `SkillScope` and `AgentProfileCreate`)
         if let Some(command) = example.get_mut("command") {
-            let missing = match (command["type"].as_str(), command["op"].as_str()) {
-                (Some("skill.write"), Some("add")) if command["scope"].is_null() => Some(&mut command["scope"]),
-                (Some("skill.scope"), _) if command["scope"].is_null() && command["atlas_may_change"].is_null() => Some(&mut command["scope"]),
-                (Some("agent.profile.create"), _) if command["fields"]["harnesses"].is_null() => Some(&mut command["fields"]["harnesses"]),
-                _ => None,
-            };
-            if let Some(missing) = missing {
-                *missing = json!({ "all": true });
-            }
+            as_checked(command);
         }
         commands.extend(example["command"]["type"].as_str().map(String::from));
         read_client(&write(&example)).unwrap_or_else(|why| panic!("{why:?}\n{example}"));
@@ -360,8 +372,19 @@ fn whatever_is_taken_can_be_passed_on() {
     let nested = |depth: u32| (1..depth).fold(json!({}), |inside, _| json!({ "a": inside }));
     let long = |bytes: usize| json!({ "a": "x".repeat(bytes - r#"{"a":""}"#.len()) });
     let keys = |count: u32| Value::Object((0..count).map(|key| (key.to_string(), 0.into())).collect());
+    // (an event says which one it is, and that is as long as what is taken from it here)
+    let as_event = |mut value: Value| {
+        let fields = value.as_object_mut().unwrap();
+        if fields.remove("0").is_none()
+            && let Some(Value::String(text)) = fields.get_mut("a")
+        {
+            text.truncate(text.len() - r#","event":"key""#.len());
+        }
+        fields.insert("event".into(), "key".into());
+        value
+    };
     // (`app.call` takes less than the others)
-    let at_most = |within: &str| if within == "AppCall" { APP_PARAMS_BYTES_MAX } else { JSON_BYTES_MAX };
+    let at_most = |within: &str| if within == "app.call" { APP_PARAMS_BYTES_MAX } else { JSON_BYTES_MAX };
     let mut schema = schema(&[("Json", None), ("StoredValue", None)]);
     let client = schema.whole["client"].clone();
     let mut tried = BTreeSet::new();
@@ -371,6 +394,9 @@ fn whatever_is_taken_can_be_passed_on() {
         if within == "AppErrorDetail" {
             return read_client(&with(nested(JSON.depth))).map(drop).unwrap();
         }
+        let sent: Value = serde_json::from_slice(&with(json!({}))).unwrap();
+        let within = sent["command"]["type"].as_str().unwrap_or(within);
+        let with = |value| with(if within == "app.input" { as_event(value) } else { value });
         let passed_on = |sent: &[u8]| match read_client(sent) {
             Ok(ClientMessage::Command(Request { command, .. }) | ClientMessage::AgentCommand(AgentRequest { command, .. })) => {
                 let relayed = write(&ClientMessage::AgentCommand(AgentRequest { command: command.clone(), ..sample_of(7) }));
@@ -382,7 +408,8 @@ fn whatever_is_taken_can_be_passed_on() {
         assert!(passed_on(&with(nested(JSON.depth))) && !passed_on(&with(nested(JSON.depth + 1))), "{within}");
         if tried.insert(within.to_string()) {
             assert!(passed_on(&with(long(at_most(within)))) && !passed_on(&with(long(at_most(within) + 1))), "{within}");
-            assert!(passed_on(&with(keys(JSON.keys))) && !passed_on(&with(keys(JSON.keys + 1))), "{within}");
+            // (so many are over what `app.call` takes)
+            assert!((within == "app.call" || passed_on(&with(keys(JSON.keys)))) && !passed_on(&with(keys(JSON.keys + 1))), "{within}");
         }
     });
     let replied = json!({ "$ref": "#/$defs/Replied" });
@@ -401,7 +428,9 @@ fn whatever_is_taken_can_be_passed_on() {
     let stored = made(100).filter_map(|all| plugins(Table(BTreeMap::new())).diff(&plugins(all))).map(|moved| CoreMessage::ViewDelta(ViewDelta { moved, ..sample_of(7) }));
     let sent = made(6000).chain(each().0.into_iter().map(call)).chain(stored);
     schema.at_every_place(&core, sent.map(|message| write(&message)), &mut |within, with| {
-        assert!(matches!(read_core(&with(nested(JSON.depth))), Ok(FromCore::Message(_))), "{within}");
+        let sent: Value = serde_json::from_slice(&with(json!({}))).unwrap();
+        let value = if sent["what"]["command"]["type"] == "app.input" { as_event(nested(JSON.depth)) } else { nested(JSON.depth) };
+        assert!(matches!(read_core(&with(value)), Ok(FromCore::Message(_))), "{within}");
     });
 }
 
@@ -441,13 +470,13 @@ fn the_largest_message_can_be_passed_on() {
 fn the_largest_prompt_can_be_given_as_a_line() {
     let send = |bytes: usize| {
         let images = Some(vec![ImageData { mime: Line::new("image/png").unwrap(), data: "A".repeat(bytes) }]);
-        let command = AgentSend { text: Text::new("x".repeat(TEXT_BYTES_MAX)).unwrap(), images, ..sample_of(3) }.into();
+        let command = AgentSend { text: SomeText::new("x".repeat(TEXT_BYTES_MAX)).unwrap(), images, ..sample_of(3) }.into();
         write(&ClientMessage::Command(Request { id: sample_of(1), command }))
     };
     let room = CLIENT_BYTES_MAX as usize - send(0).len();
     assert_eq!(read_client(&send(room + 1)).unwrap_err().refusal.code(), ErrorCode::TooLarge);
     let Ok(ClientMessage::Command(Request { command: Command::AgentSend(sent), .. })) = read_client(&send(room)) else { panic!() };
-    let prompt = GivePrompt { text: sent.text, wake: true, steer: false, images: sent.images, from: Some(sample_of(7)) };
+    let prompt = GivePrompt { text: sent.text.into(), wake: true, steer: false, images: sent.images, from: Some(sample_of(7)) };
     let mut line = write(&CoreMessage::Call(Call { call: Count::MAX, what: CallWhat::Prompt(prompt) }));
     let bytes = line.len();
     line.push(b'\n');

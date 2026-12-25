@@ -10,6 +10,7 @@ use std::{
 
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
+    activity::NonEmpty,
     authority::{Is, Target},
     caller::{Caller, Placement},
     command::{
@@ -22,9 +23,10 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, ServiceId, SessionId, TabId},
     message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
+    number::Positive,
     policy::Reach,
     table::Table,
-    text::{Line, Secret, Text, Wall},
+    text::{FileArg, Line, Secret, SomeLine, Text, Wall},
     view::{AskRow, Asked, AskedInTerminal, ViewName, Views},
 };
 
@@ -354,11 +356,11 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 cx.begin(on::word::<String>(Duration::from_secs(30)), Rest::<String>("round".into(), PhantomData))?;
             }
             "page" => {
-                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok() };
+                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok().and_then(Positive::new) };
                 return go_on(cx, on::window(TabId::here(1), wait), rest);
             }
             "upload" => {
-                let upload = BrowserUpload { tab: TabId::here(1), selector: Line::new("input").unwrap(), paths: vec![] };
+                let upload = BrowserUpload { tab: TabId::here(1), selector: SomeLine::new("input").unwrap(), paths: NonEmpty::new(vec![FileArg::new("a.txt").unwrap()]).unwrap() };
                 return go_on(cx, on::window(TabId::here(1), upload), rest);
             }
             "forgets" => drop(go_on(cx, on::work(Looks(with.into())), "")?),

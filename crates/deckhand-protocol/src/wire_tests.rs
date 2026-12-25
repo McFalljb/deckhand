@@ -412,7 +412,7 @@ fn a_scope_says_everywhere_or_names_something() {
         (json!({ "type": "skill.adopt", "which": { "source": "/x" } }), false),
         (json!({ "type": "skill.adopt", "which": { "all": true } }), false),
         (json!({ "type": "skill.write", "skill": "review", "op": "add" }), false),
-        (json!({ "type": "skill.write", "skill": "review", "op": "update" }), true),
+        (json!({ "type": "skill.write", "skill": "review", "op": "update", "version": 3 }), true),
         (json!({ "type": "proposal.approve", "proposal": "prop_1" }), true),
     ] {
         assert_eq!(taken(command.clone()).is_ok(), without, "{command}");

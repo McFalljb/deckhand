@@ -6,16 +6,16 @@ use crate::{
     image::ImageKind,
     limits::{DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, IMAGE_SOURCE_BYTES_MAX},
     macros::{args, checked, choice, union, wire},
-    number::{Count, Serial},
+    number::{Count, Positive, Serial},
     stream::Streamed,
-    text::{FileArg, HostPath, Line, Sha256, Text, Wall},
+    text::{FileArg, Heading, HostPath, Line, Sha256, Text, Wall, WebAddress},
     which::{OneTab, OrAll},
 };
 
 // ---- files on disk
 args! {
     pub struct FileList { path: FileArg ; ignored: bool, unless: Sha256 }
-    pub struct FileFind { query: Line ; root: FileArg, limit: u32 }
+    pub struct FileFind { query: Line ; root: FileArg, limit: Positive }
     /// In the checkout this client shows. An empty text clears the results.
     pub struct FileSearch { text: Line }
     pub struct FileCreate { path: FileArg }
@@ -27,9 +27,16 @@ args! {
     pub struct FileRevealOutside { path: FileArg }
     pub struct FileCopyPath { path: FileArg }
     /// `unsaved`: about the document in the preview that this one takes the place of.
-    pub struct FileOpen { path: FileArg ; line: u32, column: u32, session: SessionId, preview: bool, background: bool, unsaved: Vec<DocDecision> }
+    pub struct FileOpen { path: FileArg ; line: Positive, column: Positive, session: SessionId, preview: bool, background: bool, unsaved: Vec<DocDecision> }
+}
+checked! {
     /// Beside the user's view, for an agent that wants to show something.
-    pub struct FileShow { path: FileArg ; line: u32, anchor: Line, session: SessionId }
+    pub struct FileShow { path: FileArg ; line: Positive, anchor: Heading, session: SessionId }
+}
+impl FileShow {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.line.is_some() && self.anchor.is_some() { Err("`anchor`: it doesn't go with a `line`") } else { Ok(()) }
+    }
 }
 choice! {
     pub enum EntryKind { File, Folder, Link }
@@ -103,13 +110,13 @@ args! {
     /// The core has the window answer this (`message::TabCall`). **It answers only after it has sent everything that was
     /// typed in the document:** closing, saving and quitting rely on it.
     pub struct DocState { target: DocTarget }
-    pub struct DocGoto { tab: TabId, line: u32 ; column: u32 }
+    pub struct DocGoto { tab: TabId, line: Positive ; column: Positive }
     pub struct DocWrap { tab: TabId, on: bool }
     /// Without `path`: Deckhand's own guide.
-    pub struct DocOpenMarkdown { ; path: FileArg, session: SessionId, anchor: Line }
+    pub struct DocOpenMarkdown { ; path: FileArg, session: SessionId, anchor: Heading }
     pub struct DocViewSource { tab: TabId, source: bool }
-    pub struct DocScroll { tab: TabId ; anchor: Line, line: u32 }
-    pub struct DocFollowLink { tab: TabId, url: Line }
+    pub struct DocScroll { tab: TabId ; anchor: Heading, line: Positive }
+    pub struct DocFollowLink { tab: TabId, url: WebAddress }
 
     pub struct DocAtPath { path: FileArg }
     pub struct DocInTab { tab: TabId }

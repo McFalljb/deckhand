@@ -1378,7 +1378,7 @@ Show the user a file, beside what they are looking at.
   --session TEXT  A session's id, like `ses_3`. Without it: your own session.
 
 Example:
-  deckhand file show docs/plan.md --anchor setup
+  deckhand file show docs/plan.md
 ```
 
 ## memory
@@ -1601,8 +1601,8 @@ Add, change or archive a skill.
   --locked[=false]       Keep agents from changing it. Without it: it stays as it is.
   --evidence TEXT        What showed that it is needed. `-` reads it from the input. Without it: the user sees none.
   --why TEXT             Why, in one sentence, for the user. Without it: the record has no reason.
-  --version NUMBER       The version you saw, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
-  --hash TEXT            The hash of the text you changed, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
+  --version NUMBER       The version you saw, so that nobody's edit is lost. Without it: say the `--hash`: `update` and `archive` need one of the two.
+  --hash TEXT            The hash of the text you changed, so that nobody's edit is lost. Without it: say the `--version`: `update` and `archive` need one of the two.
 
 Example:
   deckhand skill write add deploy --description 'Put the site online' --body 'Run `make deploy`.' --projects prj_2
@@ -1631,10 +1631,12 @@ Make a draft an active skill.
   <skill>           A skill's name. Needed.
   --pinned[=false]  It is never counted as stale. Without it: it can become stale.
   --why TEXT        Why, in one sentence, for the user. Without it: the record has no reason.
-  --version NUMBER  The version you saw, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
+  --version NUMBER  The version you saw, so that nobody's edit is lost.
+  --hash TEXT       The hash of the draft you read.
+                    One of these is needed: `--version`, or `--hash`.
 
 Example:
-  deckhand skill graduate deploy
+  deckhand skill graduate deploy --version 1
 ```
 
 ### deckhand skill scope
@@ -1718,6 +1720,22 @@ Delete an archived skill for good.
 
 Example:
   deckhand skill purge deploy
+```
+
+### deckhand skill record-use
+
+```text
+deckhand skill record-use <skill> [FLAGS]
+
+Count that a skill was used.
+Only for a skill that you read as a file. What your harness loads is counted by itself.
+
+  <skill>                  A skill's name. Needed.
+  --version NUMBER         The version you used. Without it: the newest one.
+  --asked-by-user[=false]  The user asked for it. Without it: you chose it yourself.
+
+Example:
+  deckhand skill record-use deploy --asked-by-user
 ```
 
 ### deckhand skill adopt

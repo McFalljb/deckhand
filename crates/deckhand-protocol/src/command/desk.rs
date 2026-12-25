@@ -11,10 +11,10 @@ use crate::{
     id::{AskId, ConversationId, DeviceId, DocId, DockId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, StoreEpoch, TabId},
     json::Typed,
     macros::{args, choice, one_of, union, wire},
-    number::Count,
+    number::{Count, Positive},
     policy::PolicyChange,
     settings::Setting,
-    text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall},
+    text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall, WebAddress},
     version::OrNew,
     view::{AskRow, MachineRow, ProjectRow, SessionPanes, SessionRow, TabRow, UsageRow},
     which::{NoticesOf, OneRole, OrAll, Place, TheseProjects, Yes},
@@ -181,7 +181,7 @@ args! {
     pub struct PaneZoom { ; pane: PaneId, zoom: bool }
     pub struct TerminalCopySelection { tab: TabId }
     /// `outside`: in the default browser instead of a tab.
-    pub struct TerminalOpenLink { tab: TabId, url: Line ; outside: bool }
+    pub struct TerminalOpenLink { tab: TabId, url: WebAddress ; outside: bool }
     /// `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
     /// input takes it only while nothing else could be meant by it.
     pub struct TerminalSendText { tab: TabId, text: Text ; submit: bool, generated: bool }
@@ -242,7 +242,7 @@ wire! {
 
 // ---- the bell, questions and requests
 args! {
-    pub struct NoticeList { ; limit: u32, after: NoticeId }
+    pub struct NoticeList { ; limit: Positive, after: NoticeId }
     pub struct NoticeMarkRead { which: OrAll<NoticesOf> }
     pub struct NoticeClear {}
     pub struct NoticePost { title: Line ; summary: Line, kind: NoticeKind, session: SessionId }

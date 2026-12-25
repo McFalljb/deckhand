@@ -413,10 +413,12 @@ fn is_flag(word: &str) -> bool {
     word.strip_prefix("--").is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
-/// JSON that was typed. What begins like a list or an object has to be one. Any other text stands for itself.
+/// JSON that was typed. What begins like a list or an object has to be one. Any other text stands for itself. Whoever
+/// types `null` means something by it, and in a call it is what is left out (`named`).
 fn json_or_text(of: Of<'_>, text: &str) -> Result<Json, Refusal> {
     let wrong = |why| of.bad(format!("isn't JSON: {why}."));
     match json::read::<Json>(text.as_bytes(), JSON) {
+        Ok(json) if json.text() == "null" => Err(of.bad("can't be `null`, which says nothing. Leave it out instead.")),
         Ok(json) => Ok(json),
         Err(why) if text.trim_start().starts_with(['{', '[']) => Err(wrong(why)),
         Err(_) => Json::of(&text).map_err(wrong),
@@ -454,42 +456,33 @@ pub fn command(name: CommandName, given: Given, edge: &impl Edge) -> Result<Comm
     let sent = serde_json::to_vec(&fields).expect("it is JSON");
     json::parse(&sent).map_err(|why| {
         let why = json::why(&why);
-        another_word(&args, &sent, &why, edge.reader()).unwrap_or_else(|| bad(format!("{why}.")))
+        // (what is about several fields names them itself)
+        let named = || entry.args.iter().fold(format!("{why}."), |why, arg| why.replace(&format!("`{}`", arg.into), &edge.reader().arg(arg)));
+        of_argument(&args, &why, edge.reader()).unwrap_or_else(|| bad(named()))
     })
 }
 
-/// A word that isn't one of a type's, said like every other mistake: of which argument, and with the words that it takes.
-/// Agents don't get all that the type has, so it is those that the argument's own text names. `args`: those that were given.
-fn another_word(args: &[Arg], sent: &[u8], why: &str, reader: Reader<'_>) -> Option<Refusal> {
-    let (word, there) = why.strip_prefix("unknown variant `")?.rsplit_once("`, expected ")?;
-    let there: Vec<_> = there.split('`').skip(1).step_by(2).collect();
-    let sent: Value = serde_json::from_slice(sent).ok()?;
-    let is = |text: &Value| text.as_str().is_some_and(|text| json::short(text) == word);
-    args.iter().find_map(|arg| {
-        let of = Of { arg, args, reader };
-        let named: Vec<_> = arg.about.split('`').skip(1).step_by(2).filter(|word| there.contains(word)).collect();
-        let values = values_at(&sent, arg.into);
-        if arg.takes == Takes::Json {
-            // (its text shows the fields it has, and not each word of each)
-            return values.into_iter().any(|value| has(value, &is)).then(|| of.bad(format!("has `{word}` in it, where one of these goes: {}.", there.join(", "))));
-        }
-        (!named.is_empty() && values.into_iter().any(|value| has(value, &is))).then(|| of.bad(format!("is one of {}, and not \"{word}\".", named.join(", "))))
-    })
-}
-
-/// What stands at a place in the command, by its path as `Arg::into` has it.
-fn values_at<'a>(sent: &'a Value, into: &str) -> Vec<&'a Value> {
-    into.split('.').fold(vec![sent], |at, name| {
-        let there = at.into_iter().filter_map(|value| value.get(name.trim_end_matches("[]")));
-        if name.ends_with("[]") { there.filter_map(Value::as_array).flatten().collect() } else { there.collect() }
-    })
-}
-fn has(value: &Value, is: &impl Fn(&Value) -> bool) -> bool {
-    match value {
-        Value::Array(all) => all.iter().any(|value| has(value, is)),
-        Value::Object(all) => all.values().any(|value| has(value, is)),
-        value => is(value),
+/// What a type says of its field (`json::at`), said of the argument that went there. A word that isn't one of a type's comes
+/// with those that it takes: agents don't get all that the type has, so it is those that the argument's own text names.
+/// `args`: those that were given.
+fn of_argument(args: &[Arg], why: &str, reader: Reader<'_>) -> Option<Refusal> {
+    let (field, why) = why.strip_prefix('`')?.split_once("`: ")?;
+    let is_in = |one: &str, other: &str| one.strip_prefix(other).is_some_and(|rest| rest.starts_with('.'));
+    let into = |arg: &Arg| arg.into.replace("[]", "");
+    // (what is wrong can be inside of it, or be what it is a part of)
+    let fits: [&dyn Fn(&str) -> bool; 3] = [&|into| into == field, &|into| is_in(field, into), &|into| is_in(into, field)];
+    let arg = fits.iter().find_map(|fits| args.iter().find(|arg| fits(&into(arg))))?;
+    let of = Of { arg, args, reader };
+    let another = why.strip_prefix("unknown variant `").and_then(|why| why.rsplit_once("`, expected "));
+    let Some((word, there)) = another else { return Some(of.bad(format!("isn't right: {why}."))) };
+    let quoted = |text: &str| text.split('`').skip(1).step_by(2).map(String::from).collect::<Vec<_>>();
+    let there = quoted(there);
+    if arg.takes == Takes::Json {
+        // (its text shows the fields it has, and not each word of each)
+        return Some(of.bad(format!("has `{word}` in it, where one of these goes: {}.", there.join(", "))));
     }
+    let named: Vec<_> = quoted(arg.about).into_iter().filter(|word| there.contains(word)).collect();
+    Some(of.bad(format!("is one of {}, and not \"{word}\".", if named.is_empty() { there } else { named }.join(", "))))
 }
 
 /// The same for what is no command of the core: of the CLI's own, or of a tool that takes a line or runs in its harness.

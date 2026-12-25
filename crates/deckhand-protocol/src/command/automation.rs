@@ -10,7 +10,7 @@ use crate::{
     limits::SERVICE_TOML_BYTES_MAX,
     macros::{args, checked, choice, one_of, union, wire},
     message::StreamPlace,
-    number::Count,
+    number::{Count, Positive},
     plugin::{
         LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind,
     },
@@ -21,7 +21,7 @@ use crate::{
 // ---- jobs
 args! {
     pub struct JobList { ; unread_only: bool }
-    pub struct JobRuns { job: JobId ; limit: u32 }
+    pub struct JobRuns { job: JobId ; limit: Positive }
     /// Without `run`: the last one.
     pub struct JobReport { job: JobId ; run: RunId }
     pub struct JobFollowUp { job: JobId ; run: RunId }
@@ -195,13 +195,24 @@ wire! {
 }
 
 // ---- plugins
+checked! {
+    /// Files by their path in the package. It waits for the user's review.
+    pub struct PluginPropose { plugin: PluginId, files: BTreeMap<String, String> ; why: Line, instead_of: Sha256 }
+}
+impl PluginPropose {
+    pub fn check(&self) -> Result<(), &'static str> {
+        let blank = |name: &str| self.files.get(name).map(|text| text.trim().is_empty());
+        if blank("plugin.toml") != Some(false) {
+            return Err("`files`: a package has a plugin.toml that says what it is");
+        }
+        if blank("worker/main.js") == Some(true) { Err("`files`: the worker/main.js is empty. Leave it out if the plugin needs none") } else { Ok(()) }
+    }
+}
 args! {
     pub struct PluginList {}
     /// Compares every plugin with what was approved.
     pub struct PluginCheck {}
     pub struct PluginReload { which: OrAll<OnePlugin> }
-    /// Files by their path in the package. It waits for the user's review.
-    pub struct PluginPropose { plugin: PluginId, files: BTreeMap<String, String> ; why: Line, instead_of: Sha256 }
     pub struct PluginApprove { plugin: PluginId, package: Sha256 }
     /// As the user saw it: the plugin by its id on that machine, and the hash of its package. Another version needs
     /// another yes.

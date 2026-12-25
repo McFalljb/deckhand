@@ -9,8 +9,8 @@ use crate::{
     id::{AdoptionId, AgentId, ChangeId, ConversationId, GrantId, NoteId, PluginId, ProjectId, ProposalId, RejectionId, SkillId, TemplateId},
     macros::{args, checked, choice, union, wire},
     memory::{MemoryRef, NoteRef},
-    number::Count,
-    text::{FileArg, HarnessId, HostPath, Line, Sha256, Text, Wall},
+    number::{Count, Positive},
+    text::{FileArg, HarnessId, HostPath, Line, Sha256, SomeText, Text, Wall},
     version::OrNew,
     which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TemplatePlace, TheseHarnesses, TheseProjects, TheseTools, ToolPlace},
 };
@@ -18,17 +18,17 @@ use crate::{
 // ---- memory
 args! {
     /// Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
-    pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: u32 }
+    pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: Positive }
     pub struct MemoryOpen { what: MemoryRef ; tools: bool, after: Line }
     /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
     /// is the caller's own project's, and never everyone's.
-    pub struct MemoryNote { text: Text ; replace: NoteRef, keep_both: bool, error: Text, pin: bool, owner: NoteOwner }
+    pub struct MemoryNote { text: SomeText ; replace: NoteRef, keep_both: bool, error: Text, pin: bool, owner: NoteOwner }
     pub struct MemoryForget { note: NoteRef }
     pub struct MemoryPin { note: NoteRef, pinned: bool }
     pub struct MemoryLock { note: NoteRef, locked: bool }
     pub struct MemoryMove { note: NoteRef, owner: NoteOwner }
     /// Without a query: the tables there are.
-    pub struct MemorySql { ; query: Text, limit: u32 }
+    pub struct MemorySql { ; query: SomeText, limit: Positive }
     pub struct MemoryRebuild { ; from_scratch: bool }
     pub struct MemorySetEnabled { on: bool }
     /// How long chats stay in the index; 0 for no limit.
@@ -108,33 +108,45 @@ impl crate::sample::Sample for Cell {
 // ---- skills
 args! {
     pub struct SkillList { ; status: SkillStatus, project: ProjectId, native: bool, edit: SkillId }
-    pub struct SkillLint { text: Text }
-    pub struct SkillGraduate { skill: SkillId ; version: u32, pinned: bool, why: Line }
+    pub struct SkillLint { text: SomeText }
     /// `files`: the hash of the other files as the user saw them, of that skill or of all of them.
     pub struct SkillTrust { which: OrAll<OneSkill> ; files: Sha256 }
     pub struct SkillVerify { skill: SkillId ; project: ProjectId, run: bool, checks: Sha256 }
-    pub struct SkillRemove { skill: SkillId ; native: FileArg, version: u32, links_too: bool }
-    pub struct SkillPurge { skill: SkillId ; version: u32 }
-    pub struct SkillRecordUse { skill: SkillId ; version: u32, asked_by_user: bool }
+    pub struct SkillRemove { skill: SkillId ; native: FileArg, version: Positive, links_too: bool }
+    pub struct SkillPurge { skill: SkillId ; version: Positive }
+    pub struct SkillRecordUse { skill: SkillId ; version: Positive, asked_by_user: bool }
     /// Without `digest`: what it would do. `all`: every one that isn't in Deckhand yet, but for those in `except`.
     /// `scope`: where it is offered from then on.
     pub struct SkillAdopt { which: OrAll<FromSource>, scope: OrAll<ToolScope> ; digest: Sha256, name: SkillId, archive_source: bool, links_too: bool, except: Vec<SkillId> }
 }
 checked! {
-    /// `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed. `scope`: where it is
+    /// `version`, `hash`: of the text it was made from. One of them has to be there for what changes one that there is, so
+    /// that nobody's edit is lost. `evidence`: what showed that it is needed. `scope`: where it is
     /// offered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.
-    pub struct SkillWrite { skill: SkillId, op: SkillOp ; description: Line, body: Text, version: u32, hash: Sha256, scope: OrAll<ToolScope>, locked: bool, evidence: Text, why: Line }
+    pub struct SkillWrite { skill: SkillId, op: SkillOp ; description: Line, body: Text, version: Positive, hash: Sha256, scope: OrAll<ToolScope>, locked: bool, evidence: Text, why: Line }
+    /// `version`, `hash`: of the draft that was read, and one of them is there.
+    pub struct SkillGraduate { skill: SkillId ; version: Positive, hash: Sha256, pinned: bool, why: Line }
     /// What isn't said stays as it is, and one of the two is. `scope`: all of it, instead of the one there is.
-    pub struct SkillScope { skill: SkillId ; scope: OrAll<ToolScope>, atlas_may_change: bool, version: u32, hash: Sha256 }
+    pub struct SkillScope { skill: SkillId ; scope: OrAll<ToolScope>, atlas_may_change: bool, version: Positive, hash: Sha256 }
     /// Only in these projects, with these harnesses, for these models. What isn't named doesn't matter, so at least
     /// one of them is. Everywhere is `{"all": true}`.
     pub struct ToolScope { ; projects: NonEmpty<ProjectId>, harnesses: NonEmpty<HarnessId>, models: NonEmpty<Line> }
 }
 impl SkillWrite {
     pub fn check(&self) -> Result<(), &'static str> {
-        if self.op == SkillOp::Add && self.scope.is_none() { Err("say where a new skill is offered: a `scope`") } else { Ok(()) }
+        match self.op {
+            SkillOp::Add if self.scope.is_none() => Err("say where a new skill is offered: a `scope`"),
+            SkillOp::Update | SkillOp::Archive if self.version.is_none() && self.hash.is_none() => Err(WHICH_TEXT),
+            _ => Ok(()),
+        }
     }
 }
+impl SkillGraduate {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.version.is_none() && self.hash.is_none() { Err(WHICH_TEXT) } else { Ok(()) }
+    }
+}
+const WHICH_TEXT: &str = "say which text of the skill you read, by its `version` or `hash`, so that nobody's edit is lost";
 impl SkillScope {
     pub fn check(&self) -> Result<(), &'static str> {
         if self.scope.is_some() || self.atlas_may_change.is_some() { Ok(()) } else { Err("say a `scope`, or `atlas_may_change`") }
@@ -339,11 +351,11 @@ choice! {
 
 // ---- the ledger, proposals and grants
 args! {
-    pub struct LedgerList { ; kind: LedgerKind, limit: u32, after: ChangeId }
+    pub struct LedgerList { ; kind: LedgerKind, limit: Positive, after: ChangeId }
     pub struct LedgerCheck { ; kind: LedgerKind, path: FileArg }
     pub struct LedgerRecord { kind: LedgerKind, path: FileArg ; why: Line, summary: Line }
     pub struct LedgerUndo { what: UndoWhat }
-    pub struct ProposalList { ; limit: u32 }
+    pub struct ProposalList { ; limit: Positive }
     /// `scope`: all of it, instead of the one it was proposed with. Without it, that one.
     pub struct ProposalApprove { proposal: ProposalId ; scope: OrAll<ToolScope> }
     pub struct ProposalDismiss { proposal: ProposalId ; remember: bool, reason: Line }

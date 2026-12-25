@@ -2,7 +2,7 @@
 //! anything is built from it: nesting, how many keys, and no key twice. Two readers of `{"a":1,"a":2}`
 //! can disagree on what it says, so nobody gets to send it.
 
-use std::{collections::BTreeSet, fmt};
+use std::{any::TypeId, collections::BTreeSet, fmt};
 
 use serde::{
     Deserialize, Serialize,
@@ -189,6 +189,13 @@ pub(crate) fn why(error: &serde_json::Error) -> String {
     text.rsplit_once(" at line ").filter(|_| whole).map_or(text.clone(), |(why, _)| why.into())
 }
 
+/// The same about the value of a field, which it names. Around another one it is the way there: `` `at.x`: 0 or more ``.
+pub(crate) fn at(field: &str, error: &serde_json::Error) -> serde_json::Error {
+    let why = why(error);
+    let inside = why.strip_prefix('`').and_then(|rest| rest.split_once("`: "));
+    Error::custom(inside.map_or_else(|| format!("`{field}`: {why}"), |(inside, why)| format!("`{field}.{inside}`: {why}")))
+}
+
 /// A field's value as a `T`.
 fn value<T: DeserializeOwned>(raw: &RawValue) -> Result<T, serde_json::Error> {
     let raw = raw.get();
@@ -351,14 +358,16 @@ impl Fields {
         }
     }
     pub(crate) fn needed<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<T, serde_json::Error> {
-        value(&self.take(name)?.ok_or_else(|| Error::missing_field(name))?)
+        value(&self.take(name)?.ok_or_else(|| Error::missing_field(name))?).map_err(|error| at(name, &error))
     }
-    pub(crate) fn optional<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
-        self.take(name)?.filter(|raw| raw.get() != "null").map(|raw| value(&raw)).transpose()
+    /// `null` is the same as nothing there, except where any JSON can stand: there it is what somebody said.
+    pub(crate) fn optional<T: DeserializeOwned + 'static>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
+        let any = TypeId::of::<T>() == TypeId::of::<Json>();
+        self.take(name)?.filter(|raw| any || raw.get() != "null").map(|raw| value(&raw).map_err(|error| at(name, &error))).transpose()
     }
     /// It may be missing, but nothing else may stand there: not even `null`.
     pub(crate) fn needed_if_there<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
-        self.take(name)?.map(|raw| value(&raw)).transpose()
+        self.take(name)?.map(|raw| value(&raw).map_err(|error| at(name, &error))).transpose()
     }
     /// For whoever doesn't mind what else it could be.
     pub(crate) fn get<T: DeserializeOwned>(&self, name: &str) -> Option<T> {

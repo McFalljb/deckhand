@@ -889,7 +889,7 @@ export type AgentReload = { which: AgentSet, };
  * of it is dropped, and the other offers stay.
  */
 export type AgentReloadLater = { harness: HarnessId, offer: OfferKind, };
-export type AgentReply = { mail: MailId, text: Text, };
+export type AgentReply = { mail: MailId, text: SomeText, };
 /**
  * `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
  * can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
@@ -946,7 +946,7 @@ export type AgentRuleSet = { harness: HarnessId, row: Line, min_version?: Line, 
  * `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
  * expects a reply waits two minutes for it, and any other until it is read.
  */
-export type AgentSend = { to: AgentRef, text: Text, wake?: boolean, expects_reply?: boolean, expires_ms?: Count, images?: Array<ImageData>, conversation?: ConversationId, folder?: FileArg, };
+export type AgentSend = { to: AgentRef, text: SomeText, wake?: boolean, expects_reply?: boolean, expires_ms?: Positive, images?: Array<ImageData>, conversation?: ConversationId, folder?: FileArg, };
 /**
  * `ahead`: how many wait before it, and `waits`: for what.
  */
@@ -997,7 +997,7 @@ export type AnsweredRequest = { answer: Replied, };
  * The methods are the app's own: `tab.describe` lists them. `params`: an object, which reaches the app
  * exactly as it is written here.
  */
-export type AppCall = { tab: TabId, method: string, params?: Json, timeout_ms?: number, };
+export type AppCall = { tab: TabId, method: string, params?: Json, timeout_ms?: Positive, };
 /**
  * What the app answered, as it wrote it. Its error is a refusal: `app_error`, with the same in its detail.
  */
@@ -1017,12 +1017,12 @@ export type AppEnv = { tab: TabId, env: { [key in string]: Secret }, };
  */
 export type AppErrorDetail = { data: Json, };
 export type AppEventRow = { seq: Count, event: Json, };
-export type AppEvents = { tab: TabId, topic: Line, after?: Count, limit?: number, };
+export type AppEvents = { tab: TabId, topic: SomeLine, after?: Count, limit?: Positive, };
 export type AppEventsReply = { events: Array<AppEventRow>, next: Count, after?: Count, };
 /**
- * Events as the app protocol has them.
+ * Events as the app protocol has them: each an object that says which `event` it is.
  */
-export type AppInput = { tab: TabId, events: Array<Json>, };
+export type AppInput = { tab: TabId, events: [Json, ...Array<Json>], };
 export type AppInspect = { tab: TabId, on: boolean, };
 export type AppLine = string;
 /**
@@ -1081,7 +1081,7 @@ export type AskAnswer = { ask: AskId, chosen?: Array<Line>, text?: Text, };
 export type AskId = `ask_${number}` | `ask_${number}@${string}`;
 export type AskOption = { label: Line, about?: Line, };
 export type AskRow = { ask: AskId, by: Caller, at: Wall, asked: Asked, until?: Wall, project?: ProjectId, session?: SessionId, tab?: TabId, };
-export type AskUser = { question: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, timeout_ms?: Count, };
+export type AskUser = { question: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, timeout_ms?: Positive, };
 export type AskUserReply = { ask: AskId, chosen: Array<Line>, text?: Text, };
 export type Asked = { "kind": "confirm" } & AskedToConfirm | { "kind": "question" } & AskedByAgent | { "kind": "terminal" } & AskedInTerminal | { "kind": "plugin" } & AskedByPlugin;
 export type AskedByAgent = { question: Text, options: Array<AskOption>, several: boolean, free_text: boolean, };
@@ -1095,7 +1095,7 @@ export type AskedInTerminal = { question: Line, };
  * say no. Neither: it is the user's to answer, somewhere else.
  */
 export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, may_cancel: boolean, token?: AcceptToken, detail?: Text, };
-export type AtSelector = { selector: Line, };
+export type AtSelector = { selector: SomeLine, };
 /**
  * Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.
  */
@@ -1172,7 +1172,7 @@ export type BrowserAnswerPopup = { tab: TabId, ask: AskId, open: boolean, };
 export type BrowserAnswerUpload = { tab: TabId, ask: AskId, allow: boolean, };
 export type BrowserBack = { tab: TabId, };
 export type BrowserClick = { tab: TabId, at: Target, button?: MouseButton, double?: boolean, modifiers?: Array<Modifier>, };
-export type BrowserConsole = { tab: TabId, after?: Count, limit?: number, };
+export type BrowserConsole = { tab: TabId, after?: Count, limit?: Positive, };
 export type BrowserDevtools = { tab: TabId, at?: Point, close?: boolean, };
 export type BrowserDownload = { download: DownloadId, action: DownloadAction, };
 export type BrowserEdit = { tab: TabId, action: EditAction, };
@@ -1184,21 +1184,24 @@ export type BrowserForward = { tab: TabId, };
  */
 export type BrowserHello = { key: Secret, };
 export type BrowserHover = { tab: TabId, at: Target, };
-export type BrowserNavigate = { tab: TabId, url: Line, };
-export type BrowserNetwork = { tab: TabId, after?: Count, limit?: number, };
-export type BrowserOpen = { url: Line, session?: SessionId, };
+export type BrowserNavigate = { tab: TabId, url: WebAddress, };
+export type BrowserNetwork = { tab: TabId, after?: Count, limit?: Positive, };
+export type BrowserOpen = { url: WebAddress, session?: SessionId, };
 export type BrowserOpenOutside = { tab: TabId, };
 /**
  * Chords with a space between them: `Shift+Tab Enter`.
  */
-export type BrowserPress = { tab: TabId, keys: Line, selector?: Line, };
-export type BrowserRead = { tab: TabId, mode?: ReadMode, selector?: Line, max_chars?: number, };
+export type BrowserPress = { tab: TabId, keys: SomeLine, selector?: SomeLine, };
+export type BrowserRead = { tab: TabId, mode?: ReadMode, selector?: SomeLine, max_chars?: Positive, };
 export type BrowserReadReply = { mode: ReadMode, url: string, title: string, text: string, chars: Count, truncated: boolean, frames: number, };
 export type BrowserReload = { tab: TabId, };
 export type BrowserRow = { device: DeviceId, name: Line, paired: Wall, seen?: Wall, connected?: boolean, this_one?: boolean, };
 export type BrowserScreenshot = { tab: TabId, rect?: Rect, };
+/**
+ * By so much, or until `at` is in sight, or both: what is at `at` is what scrolls.
+ */
 export type BrowserScroll = { tab: TabId, at?: Target, dx?: number, dy?: number, };
-export type BrowserSelect = { tab: TabId, selector: Line, option: PageOption, };
+export type BrowserSelect = { tab: TabId, selector: SomeLine, option: PageOption, };
 export type BrowserStop = { tab: TabId, };
 /**
  * Ends everything agents do in the tab.
@@ -1209,7 +1212,10 @@ export type BrowserStopAgent = { tab: TabId, };
  * while it does it.
  */
 export type BrowserTab = { url: string, loading: boolean, page: PageState, private_page: boolean, per_cent_zoom: number, error?: Line, can_go_back?: boolean, can_go_forward?: boolean, downloads?: Array<DownloadRow>, agent?: AgentId, doing?: Line, taken_over?: boolean, asks?: PageAsks, popup?: BlockedPopup, popups_blocked?: number, find?: PageFind, devtools?: boolean, };
-export type BrowserTabRow = { tab: TabId, session: SessionId, title: string, url: string, loading: boolean, page: PageState, on_screen: boolean, comments: number, recording: boolean, };
+/**
+ * `recording`: which of its logs are kept now.
+ */
+export type BrowserTabRow = { tab: TabId, session: SessionId, title: string, url: string, loading: boolean, page: PageState, on_screen: boolean, comments: number, recording: Array<PageLog>, };
 /**
  * Without `which`: those of the caller's own session.
  */
@@ -1219,9 +1225,12 @@ export type BrowserTabsReply = { tabs: Array<BrowserTabRow>, };
  * `on`: the user has the tab, and agents wait. Off: they may go on.
  */
 export type BrowserTakeOver = { tab: TabId, on: boolean, };
-export type BrowserType = { tab: TabId, text: Text, selector?: Line, clear?: boolean, submit?: boolean, };
-export type BrowserUpload = { tab: TabId, selector: Line, paths: Array<FileArg>, };
-export type BrowserWait = { tab: TabId, until: PageEvent, timeout_ms?: number, };
+/**
+ * An empty text only empties the field (`clear`).
+ */
+export type BrowserType = { tab: TabId, text: Text, selector?: SomeLine, clear?: boolean, submit?: boolean, };
+export type BrowserUpload = { tab: TabId, selector: SomeLine, paths: [FileArg, ...Array<FileArg>], };
+export type BrowserWait = { tab: TabId, until: PageEvent, timeout_ms?: Positive, };
 export type BrowserWaitReply = { waited_ms: Count, };
 export type BrowserZoom = { tab: TabId, step: ZoomStep, };
 export type BundleFile = { path: string, code: Streamed, };
@@ -1496,12 +1505,12 @@ export type DocDecision = { doc: DocId, rev: Count, then: UnsavedFate, };
  */
 export type DocEdit = { doc: DocId, base_rev: Count, changes: Array<DocChange>, group?: Serial, };
 export type DocEditReply = { rev: Count, rebased: boolean, };
-export type DocFollowLink = { tab: TabId, url: Line, };
+export type DocFollowLink = { tab: TabId, url: WebAddress, };
 /**
  * Lines that differ from the last commit.
  */
 export type DocGit = { tracked: boolean, added: Count, modified: Count, removed: Count, };
-export type DocGoto = { tab: TabId, line: number, column?: number, };
+export type DocGoto = { tab: TabId, line: Positive, column?: Positive, };
 export type DocId = `doc_${number}` | `doc_${number}@${string}`;
 /**
  * An image the document shows, by the text that names it there. See `image`.
@@ -1518,7 +1527,7 @@ export type DocOpen = { target: DocTarget, attach?: boolean, interactive?: boole
 /**
  * Without `path`: Deckhand's own guide.
  */
-export type DocOpenMarkdown = { path?: FileArg, session?: SessionId, anchor?: Line, };
+export type DocOpenMarkdown = { path?: FileArg, session?: SessionId, anchor?: Heading, };
 /**
  * The whole text at `rev`. `serial` is this client's own, for the order of edits at one place;
  * `mine` the last revision made of an edit of this client, and `oldest_base` how far back that is known, so
@@ -1561,7 +1570,7 @@ export type DocSave = { doc: DocId, rev: Count, replacing?: OnDisk, };
  * `disk`: what is in the file now.
  */
 export type DocSaveReply = { saved: Count, disk: Sha256, };
-export type DocScroll = { tab: TabId, anchor?: Line, line?: number, };
+export type DocScroll = { tab: TabId, anchor?: Heading, line?: Positive, };
 /**
  * `text` is cut when it is long.
  */
@@ -1686,7 +1695,7 @@ export type FileCopyReply = { path: FileArg, copied: Count, skipped: Array<PathP
 export type FileCreate = { path: FileArg, };
 export type FileCreateFolder = { path: FileArg, };
 export type FileEntry = { name: string, kind: EntryKind, git?: GitState, };
-export type FileFind = { query: Line, root?: FileArg, limit?: number, };
+export type FileFind = { query: Line, root?: FileArg, limit?: Positive, };
 export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, };
 export type FileList = { path: FileArg, ignored?: boolean, unless?: Sha256, };
 /**
@@ -1697,7 +1706,7 @@ export type FileMove = { from: FileArg, to: FileArg, };
 /**
  * `unsaved`: about the document in the preview that this one takes the place of.
  */
-export type FileOpen = { path: FileArg, line?: number, column?: number, session?: SessionId, preview?: boolean, background?: boolean, unsaved?: Array<DocDecision>, };
+export type FileOpen = { path: FileArg, line?: Positive, column?: Positive, session?: SessionId, preview?: boolean, background?: boolean, unsaved?: Array<DocDecision>, };
 export type FileRestore = { trash: TrashId, };
 export type FileRevealOutside = { path: FileArg, };
 /**
@@ -1707,7 +1716,7 @@ export type FileSearch = { text: Line, };
 /**
  * Beside the user's view, for an agent that wants to show something.
  */
-export type FileShow = { path: FileArg, line?: number, anchor?: Line, session?: SessionId, };
+export type FileShow = { path: FileArg, line?: Positive, anchor?: Heading, session?: SessionId, };
 export type FileShowReply = { tab: TabId, session: SessionId, path: FileArg, shown_as: DocView, already_open: boolean, };
 export type FileTrash = { paths: Array<FileArg>, };
 export type FileTrashReply = { trashed: Array<TrashedFile>, failed: Array<PathProblem>, };
@@ -1832,6 +1841,7 @@ export type HarnessOffer = { harness: HarnessId, offer: OfferKind, later: boolea
  */
 export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, models?: Array<Line>, };
 export type HarnessSetting = { "kind": "model" } & ModelSetting | { "kind": "flags" } & FlagsSetting | { "kind": "account" } & AccountSetting | { "kind": "fallback" } & FallbackSetting | { "kind": "skip_permissions" } & SkipPermissionsSetting | { "kind": "use" } & UseSetting;
+export type Heading = string;
 export type HeldAction = "send_first" | "drop_all";
 export type HeldText = { text: Text, at: Wall, from: Caller, };
 /**
@@ -1976,7 +1986,7 @@ export type JobResume = { which: OrAll<OneJob>, };
  */
 export type JobRow = { job: JobId, name: Line, schedule: Line, schedule_words: Line, enabled: boolean, paused: boolean, queued: boolean, unread: Count, placement: Placement, owner?: JobOwner, owner_name?: Line, owner_folder?: HostPath, owner_unknown?: boolean, next?: Wall, last?: RunRow, current?: CurrentRun, recent?: Array<Line>, paused_why?: Line, broken?: Line, warnings?: Array<Line>, path?: HostPath, folder?: Line, project?: ProjectId, note?: JobNote, };
 export type JobRun = { job: JobId, };
-export type JobRuns = { job: JobId, limit?: number, };
+export type JobRuns = { job: JobId, limit?: Positive, };
 export type JobRunsReply = { runs: Array<RunRow>, };
 /**
  * `hash`: of the text it was made from.
@@ -2001,7 +2011,7 @@ export type LayerKind = "shared" | "project" | "harness" | "native";
 export type LedgerCheck = { kind?: LedgerKind, path?: FileArg, };
 export type LedgerCheckReply = { checked: Count, changed_outside: Array<ChangedOutside>, };
 export type LedgerKind = "plugin" | "skill" | "memory" | "prompt" | "tools" | "grant" | "settings";
-export type LedgerList = { kind?: LedgerKind, limit?: number, after?: ChangeId, };
+export type LedgerList = { kind?: LedgerKind, limit?: Positive, after?: ChangeId, };
 export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summary?: Line, };
 /**
  * `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
@@ -2070,7 +2080,7 @@ export type LineEnd = "lf" | "crlf";
 export type LineRange = { from: number, to: number, };
 export type LinkRow = { link: HostPath, to: HostPath, };
 export type LintReply = { problems: Array<Line>, };
-export type ListedApp = { name: Line, };
+export type ListedApp = { name: SomeLine, };
 export type ListenAt = { "address": SocketAddress } | { "all_interfaces": Yes };
 export type LoadedEvent = Record<symbol, never>;
 export type LogLevel = "debug" | "info" | "warning" | "error";
@@ -2154,7 +2164,7 @@ export type MemoryMove = { note: NoteRef, owner: NoteOwner, };
  * `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
  * is the caller's own project's, and never everyone's.
  */
-export type MemoryNote = { text: Text, replace?: NoteRef, keep_both?: boolean, error?: Text, pin?: boolean, owner?: NoteOwner, };
+export type MemoryNote = { text: SomeText, replace?: NoteRef, keep_both?: boolean, error?: Text, pin?: boolean, owner?: NoteOwner, };
 export type MemoryOpen = { what: MemoryRef, tools?: boolean, after?: Line, };
 /**
  * `what`: what this is. Of a chat, the turns that were really read, which can be fewer than were asked for: it says
@@ -2167,7 +2177,7 @@ export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` 
 /**
  * Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
  */
-export type MemorySearch = { words?: Line, only?: MemoryKind, project?: ProjectId, since?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: number, };
+export type MemorySearch = { words?: Line, only?: MemoryKind, project?: ProjectId, since?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: Positive, };
 /**
  * `nowhere`: words that matched nothing at all. `indexed`: how much of everything was searched, in
  * thousandths, while the index is being built.
@@ -2181,7 +2191,7 @@ export type MemorySetRetention = { days: number, };
 /**
  * Without a query: the tables there are.
  */
-export type MemorySql = { query?: Text, limit?: number, };
+export type MemorySql = { query?: SomeText, limit?: Positive, };
 /**
  * What came after `since`, the last event that the client has, up to `to`: that is gone. They can be of two runs, and
  * then nobody knows how many it was. The views say how everything is.
@@ -2256,7 +2266,7 @@ export type NothingMore = Record<symbol, never>;
 export type NoticeClear = Record<symbol, never>;
 export type NoticeId = `ntc_${number}` | `ntc_${number}@${string}`;
 export type NoticeKind = "finished" | "waiting" | "error" | "exited" | "job" | "service" | "plugin" | "agent";
-export type NoticeList = { limit?: number, after?: NoticeId, };
+export type NoticeList = { limit?: Positive, after?: NoticeId, };
 export type NoticeListReply = { unread: Count, notices: Array<NoticeRow>, next?: NoticeId, };
 export type NoticeMarkRead = { which: OrAll<NoticesOf>, };
 export type NoticePost = { title: Line, summary?: Line, kind?: NoticeKind, session?: SessionId, };
@@ -2309,6 +2319,9 @@ export type OfferKind = "files" | "version" | "integration" | "extensions" | "to
 export type OnDisk = { "kind": "file" } & DiskHas | { "kind": "nothing" } & DiskHasNothing;
 export type OneAgent = { agent: AgentRef, };
 export type OneJob = { job: JobId, };
+/**
+ * `argv`: a program and what it is started with.
+ */
 export type OneOffApp = { argv: Array<string>, folder?: FileArg, };
 export type OnePlugin = { plugin: PluginId, };
 export type OneRole = { role: AgentRole, };
@@ -2332,7 +2345,7 @@ export type OpenedReply = { tab?: TabId, };
 /**
  * By the text a person reads, or by the value the page gives it.
  */
-export type OptionLabel = { label: string, };
+export type OptionLabel = { label: SomeText, };
 export type OptionValue = { value: string, };
 /**
  * This one, or all there are.
@@ -2366,6 +2379,10 @@ export type PageEvent = { "kind": "loaded" } & LoadedEvent | { "kind": "selector
 export type PageFind = { text: Line, matches: number, active: number, };
 export type PageHit = { role: string, name: string, tag: string, reference?: string, };
 /**
+ * What Deckhand keeps of what a page does.
+ */
+export type PageLog = "console" | "network";
+/**
  * `after`: only if there is more now. `next`: from where to ask again later (`catalogue::GoesOn`).
  */
 export type PageLogReply = { entries: Array<PageLogRow>, next: Count, recording: PageRecording, after?: Count, };
@@ -2379,7 +2396,10 @@ export type PagePermission = { ask: AskId, what: Array<Line>, origin: Line, };
  * `began_now`: so nothing from before is here.
  */
 export type PageRecording = { on: boolean, began_now: boolean, seconds: number, };
-export type PageRequestRow = { seq: Count, method: string, url: string, kind: string, done: boolean, failed: boolean, status?: number, mime?: string, };
+/**
+ * `failed`: why, and only if it did. What the server answered, `404` too, is a `status`.
+ */
+export type PageRequestRow = { seq: Count, method: string, url: string, kind: string, done: boolean, failed?: string, status?: number, mime?: string, };
 export type PageState = "open" | "opening" | "waiting" | "unloaded" | "closed" | "crashed";
 /**
  * What an account without a plan goes through.
@@ -2598,6 +2618,9 @@ export type PluginUse = { runs: Count, errors: Count, ms: Count, first: Wall, la
  */
 export type PluginView = { about: PluginRow, shown: PluginShown, data: { readonly [key in string]?: StoredValue }, };
 export type PluginViewDelta = { about?: PluginRow, shown?: PluginShown, data?: { readonly [key in string]?: StoredValue | null }, };
+/**
+ * In pixels, from the left and the top of what is shown.
+ */
 export type Point = { x: number, y: number, };
 /**
  * `at`: where the pointer was, in the page as it is on the screen.
@@ -2650,6 +2673,7 @@ export type Pong = { n: Count, };
  */
 export type PopupNews = { opener: TabId, url: string, background?: boolean, pane?: PaneId, };
 export type PopupReply = { tab?: TabId, };
+export type Positive = number;
 /**
  * What is there now, for a caller that saw something older.
  */
@@ -2714,7 +2738,7 @@ export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId,
 export type ProposalApprove = { proposal: ProposalId, scope?: OrAll<ToolScope>, };
 export type ProposalDismiss = { proposal: ProposalId, remember?: boolean, reason?: Line, };
 export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
-export type ProposalList = { limit?: number, };
+export type ProposalList = { limit?: Positive, };
 export type ProposalRejected = Record<symbol, never>;
 export type ProposalReply = { proposal: ProposalId, change?: ChangeId, rejection?: RejectionId, warning?: Line, };
 export type ProposalRestore = { rejection: RejectionId, };
@@ -2863,7 +2887,11 @@ export type ScriptPolicy = { acts: { [key in Act]?: Decision }, };
 /**
  * `moved`: or it was at its end already.
  */
-export type ScrollReply = { page: PageAfter, scrolled_to: Point, moved: boolean, };
+export type ScrollReply = { page: PageAfter, scrolled_to: ScrolledTo, moved: boolean, };
+/**
+ * (a page that is read from right to left has its beginning at 0, and the rest below it)
+ */
+export type ScrolledTo = { x: number, y: number, };
 export type SearchHit = { path: string, line: number, text: string, };
 export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
 /**
@@ -2880,7 +2908,7 @@ export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: bo
  * What a client subscribes to.
  */
 export type Selector = { "kind": "view" } & OneView | { "kind": "mirror" } & TheMirror;
-export type SelectorEvent = { selector: Line, };
+export type SelectorEvent = { selector: SomeLine, };
 export type Serial = string;
 export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };
 export type ServiceDelete = { service: ServiceId, };
@@ -3027,16 +3055,19 @@ export type SkillAdopt = { which: OrAll<FromSource>, scope: OrAll<ToolScope>, di
  * The files beside a skill. `changed`: since they were trusted.
  */
 export type SkillFiles = { count: number, bytes: Count, trusted: boolean, changed: boolean, hash?: Sha256, };
-export type SkillGraduate = { skill: SkillId, version?: number, pinned?: boolean, why?: Line, };
+/**
+ * `version`, `hash`: of the draft that was read, and one of them is there.
+ */
+export type SkillGraduate = { skill: SkillId, version?: Positive, hash?: Sha256, pinned?: boolean, why?: Line, };
 export type SkillId = string;
-export type SkillLint = { text: Text, };
+export type SkillLint = { text: SomeText, };
 export type SkillList = { status?: SkillStatus, project?: ProjectId, native?: boolean, edit?: SkillId, };
 export type SkillListReply = { skills: Array<SkillRow>, native: Array<NativeRow>, };
 export type SkillOp = "add" | "update" | "archive" | "unarchive";
 export type SkillProblem = { skill: SkillId, why: Line, };
-export type SkillPurge = { skill: SkillId, version?: number, };
-export type SkillRecordUse = { skill: SkillId, version?: number, asked_by_user?: boolean, };
-export type SkillRemove = { skill: SkillId, native?: FileArg, version?: number, links_too?: boolean, };
+export type SkillPurge = { skill: SkillId, version?: Positive, };
+export type SkillRecordUse = { skill: SkillId, version?: Positive, asked_by_user?: boolean, };
+export type SkillRemove = { skill: SkillId, native?: FileArg, version?: Positive, links_too?: boolean, };
 export type SkillReply = { skill: SkillId, version: number, status: SkillStatus, change?: ChangeId, proposal?: ProposalId, };
 /**
  * Without `scope`: what its file says of that can't be read, so it is offered to nobody. `other_projects`: how many
@@ -3046,7 +3077,7 @@ export type SkillRow = { skill: SkillId, description: Line, version: number, sta
 /**
  * What isn't said stays as it is, and one of the two is. `scope`: all of it, instead of the one there is.
  */
-export type SkillScope = { skill: SkillId, scope?: OrAll<ToolScope>, atlas_may_change?: boolean, version?: number, hash?: Sha256, };
+export type SkillScope = { skill: SkillId, scope?: OrAll<ToolScope>, atlas_may_change?: boolean, version?: Positive, hash?: Sha256, };
 export type SkillStatus = "draft" | "active" | "stale" | "archived";
 /**
  * `files`: the hash of the other files as the user saw them, of that skill or of all of them.
@@ -3055,16 +3086,19 @@ export type SkillTrust = { which: OrAll<OneSkill>, files?: Sha256, };
 export type SkillVerify = { skill: SkillId, project?: ProjectId, run?: boolean, checks?: Sha256, };
 export type SkillVerifyReply = { problems: Array<Line>, checks: Array<Array<string>>, digest: Sha256, state: CheckState, found?: Array<Line>, missing?: Array<Line>, last?: CheckRun, };
 /**
- * `version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed. `scope`: where it is
+ * `version`, `hash`: of the text it was made from. One of them has to be there for what changes one that there is, so
+ * that nobody's edit is lost. `evidence`: what showed that it is needed. `scope`: where it is
  * offered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.
  */
-export type SkillWrite = { skill: SkillId, op: SkillOp, description?: Line, body?: Text, version?: number, hash?: Sha256, scope?: OrAll<ToolScope>, locked?: boolean, evidence?: Text, why?: Line, };
+export type SkillWrite = { skill: SkillId, op: SkillOp, description?: Line, body?: Text, version?: Positive, hash?: Sha256, scope?: OrAll<ToolScope>, locked?: boolean, evidence?: Text, why?: Line, };
 export type SkillsTrusted = { trusted: Array<SkillId>, failed: Array<SkillProblem>, proposal?: ProposalId, };
 /**
  * Starts without the harness's own permission questions.
  */
 export type SkipPermissionsSetting = { on?: boolean, };
 export type SocketAddress = string;
+export type SomeLine = string;
+export type SomeText = string;
 export type SortBy = "recent" | "name" | "created" | "attention";
 export type Speaker = "user" | "agent" | "tool";
 export type SplitId = `split_${number}` | `split_${number}@${string}`;
@@ -3280,14 +3314,14 @@ export type TerminalGone = { tab: TabId, refusal: Refusal, };
 /**
  * `outside`: in the default browser instead of a tab.
  */
-export type TerminalOpenLink = { tab: TabId, url: Line, outside?: boolean, };
+export type TerminalOpenLink = { tab: TabId, url: WebAddress, outside?: boolean, };
 /**
  * `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
  * input takes it only while nothing else could be meant by it.
  */
 export type TerminalSendText = { tab: TabId, text: Text, submit?: boolean, generated?: boolean, };
 export type Text = string;
-export type TextEvent = { text: Line, };
+export type TextEvent = { text: SomeLine, };
 export type TextSize = "small" | "medium" | "default" | "large";
 export type TheMirror = Record<symbol, never>;
 export type TheseHarnesses = { harnesses: [HarnessId, ...Array<HarnessId>], };
@@ -3391,7 +3425,7 @@ export type UpdateView = { state: UpdateState, checks: boolean, later: boolean, 
  * `files`: by their names.
  */
 export type UploadReply = { page: PageAfter, files: Array<string>, };
-export type UrlEvent = { url: Line, };
+export type UrlEvent = { url: WebAddress, };
 export type UsageFact = { five_hour?: LimitUse, seven_day?: LimitUse, spend?: LimitUse, spent_usd?: number, limit_usd?: number, };
 /**
  * Without `percent` the harness didn't say how much of it is used. `minutes`: how long it runs, like five hours or a
@@ -3709,7 +3743,7 @@ actions?: ActionsView, };
  * `seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`
  * of the same caller takes its place, and it ends with `cancelled`.
  */
-export type Wait = { any?: Array<WaitFor>, timeout_ms?: Count, seen?: Count, };
+export type Wait = { any?: Array<WaitFor>, timeout_ms?: Positive, seen?: Count, };
 export type WaitAgent = { agent: AgentRef, };
 /**
  * Something that ends a `wait`. Without any, everything the caller started does.
@@ -3750,6 +3784,7 @@ export type Watched = { "agent": AgentId } | { "tab": TabId };
  * What an agent is watched for.
  */
 export type WatchedFor = "finished" | "needs_user" | "exited";
+export type WebAddress = string;
 export type WebDevices = Record<symbol, never>;
 export type WebDevicesReply = { devices: Array<BrowserRow>, };
 export type WebPair = Record<symbol, never>;

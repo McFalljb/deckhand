@@ -227,7 +227,7 @@ impl Edge for Nowhere {
         Ok(ImageData { mime: Line::new("image/png").expect("it is a line"), data: "iVBORw0KGgo=".into() })
     }
     fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
-        Ok([(path.into(), String::new())].into())
+        Ok([("plugin.toml".into(), format!("# {path}"))].into())
     }
 }
 

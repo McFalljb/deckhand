@@ -1647,7 +1647,7 @@
           "$ref": "#/$defs/MailId"
         },
         "text": {
-          "$ref": "#/$defs/Text"
+          "$ref": "#/$defs/SomeText"
         }
       },
       "required": [
@@ -2224,7 +2224,7 @@
         "expires_ms": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Count"
+              "$ref": "#/$defs/Positive"
             },
             {
               "type": "null"
@@ -2251,7 +2251,7 @@
           ]
         },
         "text": {
-          "$ref": "#/$defs/Text"
+          "$ref": "#/$defs/SomeText"
         },
         "to": {
           "$ref": "#/$defs/AgentRef"
@@ -2866,11 +2866,13 @@
           "$ref": "#/$defs/TabId"
         },
         "timeout_ms": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -2902,7 +2904,7 @@
               "type": "string"
             },
             "name": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             }
           },
           "required": [
@@ -2913,6 +2915,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "`argv`: a program and what it is started with.",
           "properties": {
             "argv": {
               "items": {
@@ -3035,18 +3038,20 @@
           ]
         },
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "tab": {
           "$ref": "#/$defs/TabId"
         },
         "topic": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/SomeLine"
         }
       },
       "required": [
@@ -3085,12 +3090,13 @@
     },
     "AppInput": {
       "additionalProperties": false,
-      "description": "Events as the app protocol has them.",
+      "description": "Events as the app protocol has them: each an object that says which `event` it is.",
       "properties": {
         "events": {
           "items": {
             "$ref": "#/$defs/Json"
           },
+          "minItems": 1,
           "type": "array"
         },
         "tab": {
@@ -3537,7 +3543,7 @@
         "timeout_ms": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Count"
+              "$ref": "#/$defs/Positive"
             },
             {
               "type": "null"
@@ -4537,11 +4543,13 @@
           ]
         },
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "tab": {
@@ -4682,7 +4690,7 @@
           "$ref": "#/$defs/TabId"
         },
         "url": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/WebAddress"
         }
       },
       "required": [
@@ -4705,11 +4713,13 @@
           ]
         },
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "tab": {
@@ -4735,7 +4745,7 @@
           ]
         },
         "url": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/WebAddress"
         }
       },
       "required": [
@@ -4760,12 +4770,12 @@
       "description": "Chords with a space between them: `Shift+Tab Enter`.",
       "properties": {
         "keys": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/SomeLine"
         },
         "selector": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             {
               "type": "null"
@@ -4786,11 +4796,13 @@
       "additionalProperties": false,
       "properties": {
         "max_chars": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "mode": {
@@ -4806,7 +4818,7 @@
         "selector": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             {
               "type": "null"
@@ -4936,6 +4948,7 @@
     },
     "BrowserScroll": {
       "additionalProperties": false,
+      "description": "By so much, or until `at` is in sight, or both: what is at `at` is what scrolls.",
       "properties": {
         "at": {
           "anyOf": [
@@ -4977,7 +4990,7 @@
           "$ref": "#/$defs/PageOption"
         },
         "selector": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/SomeLine"
         },
         "tab": {
           "$ref": "#/$defs/TabId"
@@ -5149,6 +5162,7 @@
       "type": "object"
     },
     "BrowserTabRow": {
+      "description": "`recording`: which of its logs are kept now.",
       "properties": {
         "comments": {
           "format": "uint32",
@@ -5165,7 +5179,10 @@
           "$ref": "#/$defs/PageState"
         },
         "recording": {
-          "type": "boolean"
+          "items": {
+            "$ref": "#/$defs/PageLog"
+          },
+          "type": "array"
         },
         "session": {
           "$ref": "#/$defs/SessionId"
@@ -5243,6 +5260,7 @@
     },
     "BrowserType": {
       "additionalProperties": false,
+      "description": "An empty text only empties the field (`clear`).",
       "properties": {
         "clear": {
           "type": [
@@ -5253,7 +5271,7 @@
         "selector": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             {
               "type": "null"
@@ -5286,10 +5304,11 @@
           "items": {
             "$ref": "#/$defs/FileArg"
           },
+          "minItems": 1,
           "type": "array"
         },
         "selector": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/SomeLine"
         },
         "tab": {
           "$ref": "#/$defs/TabId"
@@ -5309,11 +5328,13 @@
           "$ref": "#/$defs/TabId"
         },
         "timeout_ms": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "until": {
@@ -8200,7 +8221,7 @@
               "type": "string"
             },
             "url": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/WebAddress"
             }
           },
           "required": [
@@ -8739,11 +8760,13 @@
               ]
             },
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "type": {
@@ -9931,7 +9954,7 @@
             "expires_ms": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Count"
+                  "$ref": "#/$defs/Positive"
                 },
                 {
                   "type": "null"
@@ -9958,7 +9981,7 @@
               ]
             },
             "text": {
-              "$ref": "#/$defs/Text"
+              "$ref": "#/$defs/SomeText"
             },
             "to": {
               "$ref": "#/$defs/AgentRef"
@@ -9989,7 +10012,7 @@
               "$ref": "#/$defs/MailId"
             },
             "text": {
-              "$ref": "#/$defs/Text"
+              "$ref": "#/$defs/SomeText"
             },
             "type": {
               "const": "agent.reply",
@@ -10247,7 +10270,7 @@
             "timeout_ms": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Count"
+                  "$ref": "#/$defs/Positive"
                 },
                 {
                   "type": "null"
@@ -10295,7 +10318,7 @@
             "timeout_ms": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Count"
+                  "$ref": "#/$defs/Positive"
                 },
                 {
                   "type": "null"
@@ -11217,11 +11240,13 @@
           "description": "Find files by parts of their path.",
           "properties": {
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "query": {
@@ -11438,19 +11463,23 @@
               ]
             },
             "column": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "line": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "path": {
@@ -11499,7 +11528,7 @@
             "anchor": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/Heading"
                 },
                 {
                   "type": "null"
@@ -11507,11 +11536,13 @@
               ]
             },
             "line": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "path": {
@@ -12006,17 +12037,17 @@
           "description": "Move an editor to a line.",
           "properties": {
             "column": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "line": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
+              "$ref": "#/$defs/Positive"
             },
             "tab": {
               "$ref": "#/$defs/TabId"
@@ -12062,7 +12093,7 @@
             "anchor": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/Heading"
                 },
                 {
                   "type": "null"
@@ -12128,7 +12159,7 @@
             "anchor": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/Heading"
                 },
                 {
                   "type": "null"
@@ -12136,11 +12167,13 @@
               ]
             },
             "line": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "tab": {
@@ -12169,7 +12202,7 @@
               "type": "string"
             },
             "url": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/WebAddress"
             }
           },
           "required": [
@@ -12613,7 +12646,7 @@
               "type": "string"
             },
             "url": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/WebAddress"
             }
           },
           "required": [
@@ -12634,7 +12667,7 @@
               "type": "string"
             },
             "url": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/WebAddress"
             }
           },
           "required": [
@@ -12745,11 +12778,13 @@
           "description": "Read a page as text, outline or HTML.",
           "properties": {
             "max_chars": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "mode": {
@@ -12765,7 +12800,7 @@
             "selector": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/SomeLine"
                 },
                 {
                   "type": "null"
@@ -12822,11 +12857,13 @@
               "$ref": "#/$defs/TabId"
             },
             "timeout_ms": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "type": {
@@ -12859,11 +12896,13 @@
               ]
             },
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "tab": {
@@ -12895,11 +12934,13 @@
               ]
             },
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "tab": {
@@ -12998,7 +13039,7 @@
             "selector": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/SomeLine"
                 },
                 {
                   "type": "null"
@@ -13034,12 +13075,12 @@
           "description": "Press keys in a page.",
           "properties": {
             "keys": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             "selector": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/SomeLine"
                 },
                 {
                   "type": "null"
@@ -13111,7 +13152,7 @@
               "$ref": "#/$defs/PageOption"
             },
             "selector": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             "tab": {
               "$ref": "#/$defs/TabId"
@@ -13137,10 +13178,11 @@
               "items": {
                 "$ref": "#/$defs/FileArg"
               },
+              "minItems": 1,
               "type": "array"
             },
             "selector": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             "tab": {
               "$ref": "#/$defs/TabId"
@@ -13564,6 +13606,7 @@
               "items": {
                 "$ref": "#/$defs/Json"
               },
+              "minItems": 1,
               "type": "array"
             },
             "tab": {
@@ -13596,18 +13639,20 @@
               ]
             },
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "tab": {
               "$ref": "#/$defs/TabId"
             },
             "topic": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             "type": {
               "const": "app.events",
@@ -13642,11 +13687,13 @@
               "$ref": "#/$defs/TabId"
             },
             "timeout_ms": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "type": {
@@ -13742,11 +13789,13 @@
               ]
             },
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "model": {
@@ -13890,7 +13939,7 @@
               ]
             },
             "text": {
-              "$ref": "#/$defs/Text"
+              "$ref": "#/$defs/SomeText"
             },
             "type": {
               "const": "memory.note",
@@ -13992,17 +14041,19 @@
           "description": "Ask the memory index with one SQL query that changes nothing.",
           "properties": {
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "query": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Text"
+                  "$ref": "#/$defs/SomeText"
                 },
                 {
                   "type": "null"
@@ -14224,11 +14275,13 @@
               "type": "string"
             },
             "version": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "why": {
@@ -14254,7 +14307,7 @@
           "description": "Check a skill's text for problems.",
           "properties": {
             "text": {
-              "$ref": "#/$defs/Text"
+              "$ref": "#/$defs/SomeText"
             },
             "type": {
               "const": "skill.lint",
@@ -14271,6 +14324,16 @@
           "additionalProperties": false,
           "description": "Make a draft an active skill.",
           "properties": {
+            "hash": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Sha256"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "pinned": {
               "type": [
                 "boolean",
@@ -14285,11 +14348,13 @@
               "type": "string"
             },
             "version": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "why": {
@@ -14347,11 +14412,13 @@
               "type": "string"
             },
             "version": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -14461,11 +14528,13 @@
               "type": "string"
             },
             "version": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -14487,11 +14556,13 @@
               "type": "string"
             },
             "version": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -14519,11 +14590,13 @@
               "type": "string"
             },
             "version": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -15432,11 +15505,13 @@
               ]
             },
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "type": {
@@ -15548,11 +15623,13 @@
           "description": "List the changes agents propose.",
           "properties": {
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "type": {
@@ -15859,11 +15936,13 @@
               "$ref": "#/$defs/JobId"
             },
             "limit": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Positive"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "type": {
@@ -20897,7 +20976,7 @@
           "$ref": "#/$defs/TabId"
         },
         "url": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/WebAddress"
         }
       },
       "required": [
@@ -20934,17 +21013,17 @@
       "additionalProperties": false,
       "properties": {
         "column": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "line": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/Positive"
         },
         "tab": {
           "$ref": "#/$defs/TabId"
@@ -21036,7 +21115,7 @@
         "anchor": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/Heading"
             },
             {
               "type": "null"
@@ -21411,7 +21490,7 @@
         "anchor": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/Heading"
             },
             {
               "type": "null"
@@ -21419,11 +21498,13 @@
           ]
         },
         "line": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "tab": {
@@ -23835,11 +23916,13 @@
       "additionalProperties": false,
       "properties": {
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "query": {
@@ -23971,19 +24054,23 @@
           ]
         },
         "column": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "line": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "path": {
@@ -24064,7 +24151,7 @@
         "anchor": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/Heading"
             },
             {
               "type": "null"
@@ -24072,11 +24159,13 @@
           ]
         },
         "line": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "path": {
@@ -25759,6 +25848,11 @@
         }
       ]
     },
+    "Heading": {
+      "maxLength": 512,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x1f\\x7f\\s#][^\\x00-\\x1f\\x7f]*$",
+      "type": "string"
+    },
     "HeldAction": {
       "enum": [
         "send_first",
@@ -27191,11 +27285,13 @@
           "$ref": "#/$defs/JobId"
         },
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -27548,11 +27644,13 @@
           ]
         },
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -29296,7 +29394,7 @@
           ]
         },
         "text": {
-          "$ref": "#/$defs/Text"
+          "$ref": "#/$defs/SomeText"
         }
       },
       "required": [
@@ -29448,11 +29546,13 @@
           ]
         },
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "model": {
@@ -29583,17 +29683,19 @@
       "description": "Without a query: the tables there are.",
       "properties": {
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "query": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Text"
+              "$ref": "#/$defs/SomeText"
             },
             {
               "type": "null"
@@ -30537,11 +30639,13 @@
           ]
         },
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -31722,7 +31826,7 @@
               "type": "string"
             },
             "selector": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             }
           },
           "required": [
@@ -31739,7 +31843,7 @@
               "type": "string"
             },
             "text": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             }
           },
           "required": [
@@ -31756,7 +31860,7 @@
               "type": "string"
             },
             "url": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/WebAddress"
             }
           },
           "required": [
@@ -31815,6 +31919,14 @@
         "tag"
       ],
       "type": "object"
+    },
+    "PageLog": {
+      "description": "What Deckhand keeps of what a page does.",
+      "enum": [
+        "console",
+        "network"
+      ],
+      "type": "string"
     },
     "PageLogReply": {
       "description": "`after`: only if there is more now. `next`: from where to ask again later (`catalogue::GoesOn`).",
@@ -31917,7 +32029,7 @@
               "type": "string"
             },
             "label": {
-              "type": "string"
+              "$ref": "#/$defs/SomeText"
             }
           },
           "required": [
@@ -31968,12 +32080,16 @@
       "type": "object"
     },
     "PageRequestRow": {
+      "description": "`failed`: why, and only if it did. What the server answered, `404` too, is a `status`.",
       "properties": {
         "done": {
           "type": "boolean"
         },
         "failed": {
-          "type": "boolean"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kind": {
           "type": "string"
@@ -32008,8 +32124,7 @@
         "method",
         "url",
         "kind",
-        "done",
-        "failed"
+        "done"
       ],
       "type": "object"
     },
@@ -34528,6 +34643,7 @@
     },
     "Point": {
       "additionalProperties": false,
+      "description": "In pixels, from the left and the top of what is shown.",
       "properties": {
         "x": {
           "format": "double",
@@ -34899,6 +35015,11 @@
         }
       },
       "type": "object"
+    },
+    "Positive": {
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
     },
     "PresentDetail": {
       "description": "What is there now, for a caller that saw something older.",
@@ -35646,11 +35767,13 @@
       "additionalProperties": false,
       "properties": {
         "limit": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -42815,13 +42938,31 @@
           "$ref": "#/$defs/PageAfter"
         },
         "scrolled_to": {
-          "$ref": "#/$defs/Point"
+          "$ref": "#/$defs/ScrolledTo"
         }
       },
       "required": [
         "page",
         "scrolled_to",
         "moved"
+      ],
+      "type": "object"
+    },
+    "ScrolledTo": {
+      "description": "(a page that is read from right to left has its beginning at 0, and the rest below it)",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
       ],
       "type": "object"
     },
@@ -44886,7 +45027,18 @@
     },
     "SkillGraduate": {
       "additionalProperties": false,
+      "description": "`version`, `hash`: of the draft that was read, and one of them is there.",
       "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pinned": {
           "type": [
             "boolean",
@@ -44897,11 +45049,13 @@
           "$ref": "#/$defs/SkillId"
         },
         "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "why": {
@@ -44928,7 +45082,7 @@
       "additionalProperties": false,
       "properties": {
         "text": {
-          "$ref": "#/$defs/Text"
+          "$ref": "#/$defs/SomeText"
         }
       },
       "required": [
@@ -45030,11 +45184,13 @@
           "$ref": "#/$defs/SkillId"
         },
         "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -45056,11 +45212,13 @@
           "$ref": "#/$defs/SkillId"
         },
         "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -45092,11 +45250,13 @@
           "$ref": "#/$defs/SkillId"
         },
         "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -45313,11 +45473,13 @@
           "$ref": "#/$defs/SkillId"
         },
         "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -45458,7 +45620,7 @@
     },
     "SkillWrite": {
       "additionalProperties": false,
-      "description": "`version`, `hash`: of the text it was made from. `evidence`: what showed that it is needed. `scope`: where it is\noffered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.",
+      "description": "`version`, `hash`: of the text it was made from. One of them has to be there for what changes one that there is, so\nthat nobody's edit is lost. `evidence`: what showed that it is needed. `scope`: where it is\noffered. A new one has to say it. Otherwise it stays as it is without one, and is all of it with one.",
       "properties": {
         "body": {
           "anyOf": [
@@ -45523,11 +45685,13 @@
           "$ref": "#/$defs/SkillId"
         },
         "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "why": {
@@ -45580,6 +45744,15 @@
     },
     "SocketAddress": {
       "pattern": "^[^ ]+:[0-9]{1,5}$",
+      "type": "string"
+    },
+    "SomeLine": {
+      "maxLength": 512,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x1f\\x7f\\s][^\\x00-\\x1f\\x7f]*$",
+      "type": "string"
+    },
+    "SomeText": {
+      "pattern": "\\S",
       "type": "string"
     },
     "SortBy": {
@@ -47130,7 +47303,7 @@
               "type": "string"
             },
             "selector": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             }
           },
           "required": [
@@ -47141,6 +47314,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "In pixels, from the left and the top of what is shown.",
           "properties": {
             "kind": {
               "const": "point",
@@ -47631,7 +47805,7 @@
           "$ref": "#/$defs/TabId"
         },
         "url": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/WebAddress"
         }
       },
       "required": [
@@ -50232,7 +50406,7 @@
         "timeout_ms": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Count"
+              "$ref": "#/$defs/Positive"
             },
             {
               "type": "null"
@@ -50496,6 +50670,10 @@
         "needs_user",
         "exited"
       ],
+      "type": "string"
+    },
+    "WebAddress": {
+      "pattern": "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x1f\\x7f\\s][^\\x00-\\x1f\\x7f]*$",
       "type": "string"
     },
     "WebDevices": {

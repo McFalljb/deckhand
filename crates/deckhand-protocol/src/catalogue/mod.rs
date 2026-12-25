@@ -42,7 +42,6 @@ use crate::{
     command::{Command, CommandName},
     error::ErrorCode,
     json::Typed,
-    number::Count,
 };
 
 /// What agents get of a command.
@@ -151,14 +150,14 @@ fn field_of(reply: &Typed, path: &str) -> Option<Value> {
 pub fn patience(command: &Command) -> Duration {
     const ON_THE_WAY: Duration = Duration::from_secs(5);
     let given = match command {
-        Command::BrowserWait(it) => it.timeout_ms.map(Into::into),
-        Command::AppCall(it) => it.timeout_ms.map(Into::into),
-        Command::Wait(it) => it.timeout_ms.map(Count::get),
-        Command::AskUser(it) => it.timeout_ms.map(Count::get),
+        Command::BrowserWait(it) => it.timeout_ms,
+        Command::AppCall(it) => it.timeout_ms,
+        Command::Wait(it) => it.timeout_ms,
+        Command::AskUser(it) => it.timeout_ms,
         _ => None,
     };
     let usual = command.name().entry().map_or(WAITS, |entry| entry.waits);
-    given.map_or(Duration::from_secs(usual.into()), |ms| Duration::from_millis(ms).min(Duration::from_secs(FOR_USER.into())) + ON_THE_WAY)
+    given.map_or(Duration::from_secs(usual.into()), |ms| Duration::from_millis(ms.get().into()).min(Duration::from_secs(FOR_USER.into())) + ON_THE_WAY)
 }
 /// In seconds, for most commands.
 pub const WAITS: u32 = 30;

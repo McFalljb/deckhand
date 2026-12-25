@@ -12,7 +12,7 @@ use deckhand_protocol::{
     },
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
-    limits::LINE_CHARS_MAX,
+    limits::{LINE_CHARS_MAX, URL_BYTES_MAX},
 };
 use serde_json::{Value, json};
 
@@ -235,7 +235,7 @@ fn what_a_value_can_look_like() {
     let old = sent(typed("agent resume --conversation conv_0199ab --session ses_3"));
     assert_eq!(old["what"], json!({ "kind": "conversation", "conversation": "conv_0199ab", "session": "ses_3" }));
     // A text that begins like a flag.
-    assert_eq!(sent(typed("skill write update deploy --body=--locked"))["body"], "--locked");
+    assert_eq!(sent(typed("skill write update deploy --version 3 --body=--locked"))["body"], "--locked");
     // Each of several is an item of the list, whether it can be there more than once or not.
     assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 5"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 5 }]));
     // A mark that isn't made is none.
@@ -392,6 +392,7 @@ fn json_that_is_somebody_elses_arrives_as_it_was_written() {
     for sent in typed_and_called(CommandName::AppCall, "tab_9 game.pause", "params", app, json) {
         assert!(sent.contains(&format!("\"params\":{json}")), "{sent}");
     }
+    let json = &json.replacen('{', r#"{"event":"\u006bey","#, 1);
     for sent in typed_and_called(CommandName::AppInput, "tab_9", "events", r#""tab": "tab_9""#, &format!("[{json}]")) {
         assert!(sent.contains(&format!("\"events\":[{json}]")), "{sent}");
     }
@@ -625,5 +626,115 @@ fn each_command_is_waited_for_as_long_as_it_may_take() {
         ("wait --timeout-ms 600000", 605),
     ] {
         assert_eq!(deckhand_protocol::catalogue::patience(&typed(line).unwrap()).as_secs(), seconds, "{line}");
+    }
+}
+
+/// What v1's CLI refused before it sent anything (`parse_refusals`, `subcommand_refusals`, `peer_cli_usage_refusals`,
+/// `mod_proposal_files`), and now each client's command is refused by its type: on a line, in a call, and as the core
+/// reads it from whoever sends it. And beside it what is just inside.
+#[test]
+fn what_makes_no_sense_is_refused_by_name() {
+    let refused = [
+        ("browser open ' '", "url"),
+        ("browser navigate tab_7 ''", "url"),
+        ("browser read tab_7 --selector ' '", "selector"),
+        ("browser read tab_7 --max-chars 0", "max-chars"),
+        ("browser wait tab_7 --text ' '", "text"),
+        ("browser wait tab_7 --selector ''", "selector"),
+        ("browser wait tab_7 --url ''", "url"),
+        ("browser wait tab_7 --loaded --timeout-ms 0", "timeout-ms"),
+        ("browser console tab_7 --limit 0", "limit"),
+        ("browser network tab_7 --limit 0", "limit"),
+        ("browser click tab_7 --x=-1 --y 2", "x"),
+        ("browser hover tab_7 --x 1 --y=-0.5", "y"),
+        ("browser click tab_7 ' '", "selector"),
+        ("browser type tab_7 ''", "text"),
+        ("browser type tab_7 '' --clear=false", "text"),
+        ("browser type tab_7 a --selector ''", "selector"),
+        ("browser press tab_7 ' '", "keys"),
+        ("browser press tab_7 Shift+", "keys"),
+        ("browser press tab_7 Enter +a", "keys"),
+        ("browser press tab_7 Shift++a", "keys"),
+        ("browser scroll tab_7", "dy"),
+        ("browser select tab_7 s --label ' '", "label"),
+        ("browser upload tab_7 '' a.txt", "selector"),
+        ("browser screenshot tab_7 --rect 0,0,0,5", "rect"),
+        ("app screenshot tab_9 --rect 0,0,5,-1", "rect"),
+        ("app call tab_9 m null", "params"),
+        ("app call tab_9 m [1]", "params"),
+        ("app call tab_9 m {} --timeout-ms 0", "timeout-ms"),
+        ("app input tab_9 []", "events"),
+        ("app input tab_9 [1]", "events"),
+        ("app input tab_9 '[{\"key\":\"w\"}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"\"}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\",\"type\":\"x\"}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\"},{\"event\":\"key\",\"v\":1}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\",\"id\":1}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\",\"source\":\"user\"}]'", "events"),
+        ("app events tab_9 ' '", "topic"),
+        ("app events tab_9 log --limit 0", "limit"),
+        ("app open ' '", "name"),
+        ("app open --argv ''", "argv"),
+        ("file show a.md --line 0", "line"),
+        ("file show a.md --line 1 --anchor x", "anchor"),
+        ("file show a.md --anchor ' '", "anchor"),
+        ("file show a.md --anchor '#'", "anchor"),
+        ("file open a.md --line 1 --column 0", "column"),
+        ("agent send tab_7 '   '", "text"),
+        ("agent send tab_7 hi --expects-reply --expires-ms 0", "expires-ms"),
+        ("agent reply mail_3 '   '", "text"),
+        ("wait --mail mail_3 --timeout-ms 0", "timeout-ms"),
+        ("ask-user 'Now?' --timeout-ms 0", "timeout-ms"),
+        ("skill write update deploy --body x --version 0", "version"),
+        ("skill write update deploy --body x", "version"),
+        ("skill write archive deploy", "hash"),
+        ("skill graduate deploy --version 0", "version"),
+        ("skill graduate deploy", "version"),
+        ("skill record-use deploy --version 0", "version"),
+        ("skill lint ' '", "text"),
+        ("memory note ' '", "text"),
+        ("memory search --limit 0", "limit"),
+        ("memory sql ' '", "query"),
+        ("memory sql --limit 0", "limit"),
+    ];
+    let unnamed = refused.into_iter().filter_map(|(line, name)| {
+        let why = why(typed(line));
+        let named = [format!("`--{name}`"), format!("`<{name}>`")].iter().any(|name| why.contains(name.as_str()));
+        (!named || why.contains("`command") || why.contains("invalid type")).then(|| format!("{line}\n    {why}"))
+    });
+    let unnamed: Vec<_> = unnamed.collect();
+    assert!(unnamed.is_empty(), "{}", unnamed.join("\n"));
+    // (v1's was the manifest, and a worker that is empty)
+    let package = |files: Value| serde_json::from_value::<Command>(json!({ "type": "plugin.propose", "plugin": "word-count", "files": files })).map_err(|why| why.to_string());
+    let toml = "id = \"word-count\"";
+    assert!(package(json!({ "worker/main.js": "deck.log(1)" })).unwrap_err().contains("a package has a plugin.toml"));
+    assert!(package(json!({ "plugin.toml": " \n" })).is_err() && package(json!({ "plugin.toml": toml, "worker/main.js": "" })).is_err());
+    assert!(package(json!({ "plugin.toml": toml })).is_ok() && package(json!({ "plugin.toml": toml, "worker/main.js": "deck.log(1)", "empty.txt": "" })).is_ok());
+
+    let taken = [
+        "browser click tab_7 --x 0 --y 0",
+        "browser type tab_7 '' --clear",
+        "browser type tab_7 ' '",
+        "browser press tab_7 + Shift+Tab",
+        "browser scroll tab_7 ref=e12",
+        "browser scroll tab_7 --dy 0",
+        "browser select tab_7 s --value ''",
+        "browser screenshot tab_7 --rect=-5,-5,0.5,0.5",
+        "app input tab_9 '[{\"event\":\"focus\"}]'",
+        "file show a.md --anchor '#setup'",
+        "file show a.md --line 1",
+        "skill write update deploy --body '' --version 1",
+        "skill write add deploy --everywhere --description a --body b",
+        &format!("skill graduate deploy --hash {}", "9f".repeat(32)),
+        "memory sql",
+    ];
+    for line in taken {
+        typed(line).unwrap_or_else(|why| panic!("{line}\n{}", why.message()));
+    }
+    // An address as long as pages make them, and no longer.
+    let address = |more: usize| format!("https://example.com/?{}", "q".repeat(URL_BYTES_MAX - "https://example.com/?".len() + more));
+    for sent in ["browser open", "browser navigate tab_7", "browser wait tab_7 --url", "doc follow-link tab_7"] {
+        assert!(typed(&format!("{sent} {}", address(0))).is_ok(), "{sent}");
+        assert!(why(typed(&format!("{sent} {}", address(1)))).contains("longer than a web address may be"), "{sent}");
     }
 }

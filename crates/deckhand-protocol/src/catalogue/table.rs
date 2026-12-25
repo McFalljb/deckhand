@@ -185,6 +185,7 @@ const ANY_PLACE: &str = "wherever nothing else was chosen";
 const FOLLOWS: Arg = PROJECT.into("place.project").one_of(FOLLOWER).placed();
 const FOLLOWER: &str = "{--project}, or {--chats}";
 const EACH_CHOICE: &str = "each of {--choices} says it";
+const WHICH_DRAFT: &str = "{--version}, or {--hash}";
 const WAIT_ENDS: &str = "anything you started ends it";
 const PLUGIN_PACKAGE: Arg = must("package", Text, "the hash of the plugin's package, from the list of the plugins");
 
@@ -469,7 +470,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ] "claude --model claude-opus-5-6 --project prj_2").or(&[E::Unsupported]),
         AgentCapabilities => gets!(Reads [HARNESS.may("every harness").placed()] "codex"),
         AgentRuleList => gets!(Reads [] ""),
-        AgentReport | PanelSet | PanelRemove | CommentTake | SkillRecordUse => Offer::Integration,
+        AgentReport | PanelSet | PanelRemove | CommentTake => Offer::Integration,
         ActionItemSet => gets!(Changes [
             ITEM.about("your own name for the question, like `database`. The same name again changes it, all of it"),
             must("question", Line, "the question, in one line"),
@@ -517,7 +518,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             on("preview", "in a tab that the next preview takes", "in a tab that stays"),
             on("background", "behind what the user looks at", "in front"),
         ] "src/main.rs --line 40 --background").or(OPENS),
-        FileShow => gets!(Shows [PATH_THERE, LINE.may("from the top"), ANCHOR.about("in Markdown, and not with {--line}: a heading's id, `setup` for `## Setup`").may("from the top"), OWN_SESSION] "docs/plan.md --anchor setup").or(OPENS),
+        FileShow => gets!(Shows [PATH_THERE, LINE.may("from the top"), ANCHOR.about("in Markdown, and not with {--line}: a heading's id, `setup` for `## Setup`").may("from the top"), OWN_SESSION] "docs/plan.md").or(OPENS),
         FileTreeExpand => gets!(Shows [PATH.about("the folder"), say("expanded", "whether it is open")] "src --expanded"),
         FileTreeCollapseAll => gets!(Shows [FOLDER.about("the folder the tree shows").into("root")] "~/code/web"),
         FileTreeReveal => gets!(Shows [PATH.may("the file of {--tab}").placed(), TAB.may("the file at {--path}")] "src/main.rs"),
@@ -735,11 +736,22 @@ pub(super) const fn of(command: CommandName) -> Offer {
             on("locked", "keep agents from changing it", "it stays as it is"),
             must("evidence", Long, "what showed that it is needed").may("the user sees none"),
             WHY,
-            VERSION,
-            HASH,
+            VERSION.may("say the {--hash}: `update` and `archive` need one of the two"),
+            HASH.may("say the {--version}: `update` and `archive` need one of the two"),
         ] "add deploy --description 'Put the site online' --body 'Run `make deploy`.' --projects prj_2").or(LIBRARY),
         SkillLint => gets!(Reads [TEXT.about("the whole text of a SKILL.md").whole()] "-"),
-        SkillGraduate => gets!(Changes [SKILL, on("pinned", "it is never counted as stale", "it can become stale"), WHY, VERSION] "deploy").or(LIBRARY),
+        SkillGraduate => gets!(Changes [
+            SKILL,
+            on("pinned", "it is never counted as stale", "it can become stale"),
+            WHY,
+            VERSION.one_of(WHICH_DRAFT),
+            HASH.about("the hash of the draft you read").one_of(WHICH_DRAFT),
+        ] "deploy --version 1").or(LIBRARY),
+        SkillRecordUse => gets!(Changes [
+            SKILL,
+            VERSION.about("the version you used").may("the newest one"),
+            on("asked_by_user", "the user asked for it", "you chose it yourself"),
+        ] "deploy --asked-by-user").know(&["Only for a skill that you read as a file. What your harness loads is counted by itself."]),
         SkillScope => gets!(Changes [
             SKILL,
             CHANGED_SCOPE[0],

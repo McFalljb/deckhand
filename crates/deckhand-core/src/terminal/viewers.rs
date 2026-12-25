@@ -209,8 +209,7 @@ impl Terminals {
         let needs = told.needs.as_ref().filter(|_| self.full.get(&link).is_none())?;
         Some((needs.again.map_or(Moment(0), |(at, _)| at), needs.since))
     }
-    /// When `goes_on` has something to do.
-    pub fn work_at(&self) -> Option<Moment> {
+    pub(super) fn next_work(&self) -> Option<Moment> {
         self.viewers.iter().filter_map(|(at, it)| if self.is_behind_its_tab(it) { Some(Moment(0)) } else { self.picture_at(*at, it).map(|(when, _)| when) }).min()
     }
 }

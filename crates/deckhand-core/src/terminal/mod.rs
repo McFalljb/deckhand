@@ -19,7 +19,7 @@ mod viewers;
 mod vt;
 
 use deckhand_holder_wire::{
-    ChildKey, Instance,
+    ChildKey, Instance, Moment,
     attach::Attached,
     launch::Size,
     message::{Code, ToCore},
@@ -251,6 +251,10 @@ impl Terminals {
     /// The holder that there is a link to.
     pub fn holder(&self) -> Option<Instance> {
         self.holder.get(&()).copied()
+    }
+    /// When `goes_on` has something to do.
+    pub fn work_at(&self) -> Option<Moment> {
+        self.next_work()
     }
     /// Whether this client has said how large it shows the pane.
     pub fn shows_pane(&self, link: LinkId, pane: PaneId) -> bool {

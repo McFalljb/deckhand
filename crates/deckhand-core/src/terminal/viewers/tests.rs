@@ -116,7 +116,7 @@ impl Stage {
 /// What a client sends, in its order.
 #[derive(Debug, Clone)]
 enum Up {
-    Message(ClientMessage),
+    Message(Box<ClientMessage>),
     OnChannel(Channel, OnChannel),
 }
 /// A client that shows one tab.
@@ -186,11 +186,11 @@ impl Page {
     // ---- what its user does
     pub(in crate::terminal) fn attaches(&mut self) {
         let have = self.run.clone().filter(|_| self.vt.is_some()).map(|run| StreamPlace { run, offset: Count::new(self.read).unwrap() });
-        self.up.push_back(Up::Message(ClientMessage::TerminalAttach(TerminalAttach { tab: self.tab, formats: self.formats.clone(), have })));
+        self.up.push_back(Up::Message(Box::new(ClientMessage::TerminalAttach(TerminalAttach { tab: self.tab, formats: self.formats.clone(), have }))));
         (self.wants, self.asked, self.channel) = (true, self.asked + 1, None);
     }
     fn detaches(&mut self) {
-        self.up.push_back(Up::Message(ClientMessage::TerminalDetach(TerminalDetach { tab: self.tab })));
+        self.up.push_back(Up::Message(Box::new(ClientMessage::TerminalDetach(TerminalDetach { tab: self.tab }))));
         (self.wants, self.channel) = (false, None);
     }
     pub(in crate::terminal) fn says(&mut self, said: OnChannel) {

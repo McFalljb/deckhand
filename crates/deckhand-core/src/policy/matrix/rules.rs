@@ -242,6 +242,7 @@ impl Case {
 }
 
 type Rule = (ErrorCode, &'static str, fn(&Case) -> bool);
+type Asking = (&'static str, fn(&Case) -> bool);
 /// What no setting lifts. It is refused with one of those that are so, and no setting is named.
 const NEVER: &[Rule] = &[
     (UserOnly, "1: no preset or setting can ever delegate the trust root to an agent. (Nor what is the user's own: §3.7)", |it| !it.is_script() && it.row().agents == Agents::Never),
@@ -286,7 +287,7 @@ const TAKES: &[Rule] = &[
     (Unattended, "`Ask`, and nobody watches a job", |it| it.is_job() && it.asks() && !it.is_granted()),
 ];
 /// What the user is asked about first.
-const ASKS: &[(&str, fn(&Case) -> bool)] = &[
+const ASKS: &[Asking] = &[
     ("`Ask`, or D19. A saved grant answers it", |it| it.asks() && !it.is_granted()),
     ("it stops several agents, or a harness asks less from then on", Case::always_asks),
     ("something would be lost, whoever asks", |it| it.lost),
@@ -389,31 +390,28 @@ impl Settings {
 // ---- the cases
 /// Every set of facts there is for a kind, each with how many of them are true.
 fn facts(about: About) -> Vec<(usize, Is)> {
-    let bits = |n: u32, make: &dyn Fn(&dyn Fn(u32) -> bool) -> Is| (0..1 << n).map(|it: u32| (it.count_ones() as usize, make(&|at| it >> at & 1 > 0))).collect();
+    let bits = |n: u32, make: fn([bool; 5]) -> Is| (0..1 << n).map(|it: u32| (it.count_ones() as usize, make([0, 1, 2, 3, 4].map(|at| it >> at & 1 > 0)))).collect();
     match about {
         About::Itself => vec![(0, Is::Itself)],
         About::Deckhand => vec![(0, Is::Deckhand)],
         About::Shared => vec![(0, Is::Shared)],
         About::Job => vec![(0, Is::Job)],
-        About::Thing => bits(2, &|it| Is::Thing { started: it(0), taken_over: it(1) }),
-        About::Agent => bits(5, &|it| Is::Agent { started: it(0), taken_over: it(1), muted: it(2), other_account: it(3), atlas: it(4) }),
-        About::LibraryItem => bits(1, &|it| Is::LibraryItem { granted: it(0) }),
-        About::NewAgent => bits(3, &|it| Is::NewAgent { beside: it(0), started: it(1), other_account: it(2) }),
-        About::JobText => bits(1, &|it| Is::JobText { beyond_author: it(0) }),
-        About::App => bits(1, &|it| Is::App { listed: it(0) }),
-        About::Setting => bits(2, &|it| Is::Setting { guarded: it(0), window: it(1) }),
-        About::HarnessSetting => bits(2, &|it| Is::HarnessSetting { guarded: it(0), weakens: it(1) }),
-        About::Extent => bits(1, &|it| Is::Extent { wide: it(0) }),
+        About::Thing => bits(2, |[started, taken_over, ..]| Is::Thing { started, taken_over }),
+        About::Agent => bits(5, |[started, taken_over, muted, other_account, atlas]| Is::Agent { started, taken_over, muted, other_account, atlas }),
+        About::LibraryItem => bits(1, |[granted, ..]| Is::LibraryItem { granted }),
+        About::NewAgent => bits(3, |[beside, started, other_account, ..]| Is::NewAgent { beside, started, other_account }),
+        About::JobText => bits(1, |[beyond_author, ..]| Is::JobText { beyond_author }),
+        About::App => bits(1, |[listed, ..]| Is::App { listed }),
+        About::Setting => bits(2, |[guarded, window, ..]| Is::Setting { guarded, window }),
+        About::HarnessSetting => bits(2, |[guarded, weakens, ..]| Is::HarnessSetting { guarded, weakens }),
+        About::Extent => bits(1, |[wide, ..]| Is::Extent { wide }),
     }
 }
 /// One command for each way a row can be, but for what it says of users and plugins.
 fn kinds() -> Vec<CommandName> {
     let mut seen = BTreeSet::new();
-    let of_others = |row: Row| Row { users: row_of_state_get().users, plugins: Plugins::Never, ..row };
+    let of_others = |row: Row| Row { users: row(CommandName::StateGet).users, plugins: Plugins::Never, ..row };
     CommandName::ALL.iter().copied().filter(|command| seen.insert(format!("{:?}", of_others(row(*command))))).collect()
-}
-fn row_of_state_get() -> Row {
-    row(CommandName::StateGet)
 }
 
 /// `with_lifts`: the user does what each refusal says, and it isn't refused any more.

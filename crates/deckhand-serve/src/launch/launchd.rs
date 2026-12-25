@@ -77,11 +77,12 @@ pub fn property_list(label: &str, program: &Path, arguments: &[&OsStr], log: &Pa
     ))
 }
 
-/// Takes away what launchers left that were killed: their property lists, and their jobs once they have ended. Only one
-/// launcher at a time is in this folder, so whatever is there is nobody's.
+/// Takes away what was left by whoever was killed while they started something: property lists, and jobs once they have ended.
+/// (A core can be starting its holder just now. So a list that is new stays.)
 pub(super) fn clean_up(system: &System, launchctl: &Path, run: &Path, place: &Path, until: Instant) {
     let families = [system.names.holder_jobs, system.names.core_jobs].map(|prefix| family(prefix, run));
-    for entry in std::fs::read_dir(place).into_iter().flatten().flatten() {
+    let is_old = |entry: &std::fs::DirEntry| entry.metadata().and_then(|it| it.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > super::LIMIT));
+    for entry in std::fs::read_dir(place).into_iter().flatten().flatten().filter(is_old) {
         if entry.file_name().to_str().and_then(|name| name.strip_prefix("job-")?.strip_suffix(".plist")).is_some_and(|label| is_label(label, &families)) {
             let _ = std::fs::remove_file(entry.path()); // (it is in nobody's way)
         }
@@ -149,10 +150,15 @@ mod tests {
         let label = format!("{ours}0123abcd");
         let mut others =
             ["description.txt", "", "x.plist", &format!("{label}.plist.bak"), &label, &format!("{ours}0123ABCD.plist"), &format!("{ours}0123abcde.plist"), &format!("{elsewhere}0123abcd.plist")]
-                .map(|name| format!("job-{name}"));
-        others.sort();
+                .map(|name| format!("job-{name}"))
+                .to_vec();
         let list = place.join(format!("job-{label}.plist"));
-        others.iter().map(|name| place.join(name)).chain([list.clone()]).for_each(|path| std::fs::write(path, "").unwrap());
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
+        others.iter().map(|name| place.join(name)).chain([list.clone()]).for_each(|path| File::create(path).unwrap().set_modified(long_ago).unwrap());
+        // somebody starts that one just now
+        others.push(format!("job-{ours}0000000a.plist"));
+        std::fs::write(place.join(others.last().unwrap()), "").unwrap();
+        others.sort();
         let until = Instant::now() + Duration::from_secs(20);
         clean_up(&system, &launchctl, run, &place, until);
         let mut left: Vec<_> = std::fs::read_dir(&place).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();

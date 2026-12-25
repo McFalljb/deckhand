@@ -30,12 +30,15 @@ impl<Io: HolderIo> Holder<Io> {
         let sent = self.links[&link].said.queue.is_empty();
         let Some(Asked { program, core: speaks, .. }) = core.upgrade.take_if(|u| sent || u.until <= now) else { return };
         io.log(format_args!("an upgrade to {program}"));
-        // Nobody could say how it ends. One that was killed and is stuck in the system (a folder on a dead network) keeps
-        // every upgrade away until the system lets go of it. That is accepted: it is rare, and nothing else waits for it
+        // A next holder wouldn't know by when a child is to be gone, and nobody could say how a start ends. One that was killed and is
+        // stuck in the system (a folder on a dead network) keeps every upgrade away until the system lets go of it. That is
+        // accepted: it is rare, and nothing else waits for it
         let refused = if !sent {
             Fault(Code::Busy, "the core doesn't read what it was sent before")
         } else if self.children.iter().any(|(_, c)| c.is_starting()) {
             Fault(Code::Busy, "a child is being started")
+        } else if self.children.iter().any(|(_, c)| c.is_being_ended()) {
+            Fault(Code::Busy, "a child is being ended")
         } else {
             let state = self.lend(io);
             match io.upgrade(&program, speaks, &state) {
@@ -61,6 +64,7 @@ impl<Io: HolderIo> Holder<Io> {
         State {
             instance: self.instance,
             mark: self.mark.clone(),
+            keeps_sessions: self.keeps_sessions,
             run_dir: self.place.run_dir.clone(),
             data_dir: self.place.data_dir.clone(),
             socket: self.place.socket.clone(),

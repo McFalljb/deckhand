@@ -5,15 +5,14 @@
 # unit is written, and neither systemd nor its login manager is asked for anything.
 #
 # Part 2, --real (GitHub's machine only: it uses the real home, and sudo to have this user's programs go on without a login,
-# which Deckhand itself never does): `install` writes the unit, `launch` starts the holder in a scope of its own and the core as
-# the unit. The unit restarts, comes back after a crash, also when no holder helps, and stops, and the holder goes on through all
-# of it. A core that finds another one, or was started wrongly, isn't started again. A service of the first version with the same
-# folders is there from the beginning, and stays as it is.
+# which Deckhand itself never does): `install` writes the unit, `launch` starts the core as the unit, and that core starts its
+# holder in a scope of its own. The unit restarts, comes back after a crash, also when no holder helps, and also when it is
+# launched while the last core is still at its end; it stops, and the holder goes on through all of it. A core that finds another
+# one, or was started wrongly, isn't started again. A service of the first version with the same folders is there from the
+# beginning, and stays as it is.
 #
 # Usage: tests/linux-systemd-check.sh [--real] [CORE]
 #   CORE  the core's program: target/debug/deckhand-core-serve. The others are taken from target/debug.
-#         Until that one can serve, part 2 needs the program that plays it, which is the lifecycle test itself:
-#         cargo test -p deckhand-serve --test lifecycle --no-run
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -112,7 +111,7 @@ holder=$(pgrep -f "^[^ ]*/deckhand-core hold --run $run ") || fail "there is no 
 [ "$(readlink "/proc/$holder/exe")" = "$(dirname "$serve")/deckhand-core" ] || fail "the holder is $(readlink "/proc/$holder/exe")"
 scope=$(grep -oE 'deckhand-v2-holder-[0-9a-f]{8}\.scope' "/proc/$holder/cgroup") || fail "the holder has no scope of its own: $(cat "/proc/$holder/cgroup")"
 "$serve" launch --run "$run" --data "$data" | grep -q 'runs already' || fail "a second launch doesn't see the first one's core"
-ok "launch starts the unit, and the holder in $scope"
+ok "launch starts the unit, and the core its holder in $scope"
 
 answers() { # LAST: another core than the one with this pid, and it answers
 	for _ in $(seq 100); do
@@ -143,7 +142,8 @@ until_is() { # PROPERTY PATTERN
 	done
 	fail "$1 is $(value "$1"), and not $2"
 }
-# systemd alone: the holder can do nothing meanwhile
+# systemd alone: the holder can do nothing meanwhile. (No launch starts the unit here, which would forget the starts before)
+systemctl --user reset-failed $unit 2>/dev/null || true
 systemctl --user restart $unit
 answers "$last"
 [ "$(value NRestarts)" = 0 ] || fail "a restart that was asked for counts"
@@ -156,6 +156,22 @@ kill -CONT "$holder"
 answers "$last"
 is_core
 ok "it comes back after a crash without the holder's help"
+
+# Deckhand is closed, and opened again at once. The last core may still be at its end then, and for systemd the unit runs: starting
+# it does nothing, and has to be done again. So many starts in a minute are the unit's limit, and none of whoever asks for a core
+again() {
+	last=$(pid_of)
+	kill -TERM "$last"
+	for _ in $(seq 1000); do [ -S "$run/v2/core.sock" ] || break; sleep 0.01; done
+	"$serve" launch --run "$run" --data "$data" > "$work/said" 2>&1 || fail "it isn't opened again: $(cat "$work/said")"
+	[ "$(pid_of)" != "$last" ] || fail "launch took the last core for a new one: $(cat "$work/said")"
+	is_core
+}
+kill -STOP "$holder" # so that nobody answers the goodbye, and the end takes a while
+(sleep 2; kill -CONT "$holder") &
+again
+for _ in $(seq 20); do again; done
+ok "it is opened again while the last one ends, always one"
 
 systemctl --user stop $unit
 [ "$(systemctl --user show -p Result --value $unit)" = success ] || fail "it didn't stop cleanly"

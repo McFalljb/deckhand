@@ -213,10 +213,12 @@ fn a_name_can_be_written_in_another_way() {
     disk.rename("/w/notes.md", "/w/a.md");
     disk.rename("/w/A.md", "/w/Notes.md");
     assert_eq!(disk.tree("/w"), ["Notes.md 644: new"]);
-    // but another name of the same file is a name
+    // but another name of the same file is a name, however it is written
     disk.name("/w/Notes.md", "/w/b");
-    let not = files.move_to(&item(&disk, "/w/Notes.md"), &place("/w/B")).unwrap_err();
-    assert_eq!((not.why, disk.tree("/w").len()), (Hitch::Taken, 2));
+    for to in ["/w/B", "/w/b"] {
+        let moved = files.move_to(&item(&disk, "/w/Notes.md"), &place(to));
+        assert_eq!((moved.map_err(|not| not.why), disk.tree("/w").len()), (Err(Hitch::Taken), 2), "{to}");
+    }
 }
 
 /// A large file goes in pieces, and whoever cancels waits for one of them at most. No half of it is left.
@@ -383,6 +385,66 @@ fn a_locked_folder_is_opened_only_to_be_removed() {
     assert_eq!((files.remove(&cache), disk.tree("/w")), (Err(Hitch::Stopped.into()), was));
     disk.steps().is_cancelled(false);
     assert_eq!((files.remove(&cache), disk.tree("/w")), (Ok(()), vec![]));
+}
+
+/// What somebody else allowed meanwhile stays allowed.
+#[test]
+fn permissions_that_others_gave_a_locked_folder_stay() {
+    let disk = Disk::default();
+    disk.put("/w/cache/a", "text");
+    disk.mode("/w/cache", 0o500);
+    let cache = listed(&disk, "/w/cache");
+    // (it is open by then, and still has its name)
+    disk.meanwhile(1, |disk| {
+        disk.mode("/w/cache", 0o755);
+        disk.put("/w/cache/b", "theirs");
+    });
+    assert_eq!(disk.files().remove(&cache), Err(Hitch::Changed.into()));
+    assert_eq!(disk.tree("/w"), ["cache/ 755", "cache/a 644: text", "cache/b 644: theirs"]);
+}
+
+/// Whoever cancels a removal waits for one thing at most. The rest is there, and it is said where.
+#[test]
+fn a_removal_can_be_stopped_after_each_thing() {
+    // (it is asked twice before the folder gets its other name, twice until all of it was looked at, before each file, and at the end)
+    for asked in 0..=9_usize {
+        let disk = Disk::default();
+        (0..5).for_each(|n| disk.put(format!("/w/cache/{n}"), "text"));
+        let cache = listed(&disk, "/w/cache");
+        disk.steps().stops(asked);
+        let not = disk.files().remove(&cache).unwrap_err();
+        let files = disk.tree("/w").iter().filter(|line| line.ends_with(": text")).count();
+        let gone = asked.saturating_sub(4);
+        assert_eq!((not.why, files), (Hitch::Stopped, 5 - gone), "at question {asked}");
+        let left = not.left.map(|left| disk.thing(left.path()).map(|is| is.id));
+        // (as long as nothing has gone, it has its own name)
+        assert_eq!(left, (gone > 0).then_some(Some(cache.item.is.id)), "at question {asked}");
+    }
+}
+
+/// A list is of one folder, also when another gets its name meanwhile.
+#[test]
+fn a_list_is_of_the_folder_that_it_names() {
+    let mut reached = [0; 3];
+    for call in 0..8 {
+        let disk = Disk::default();
+        ["/w/a/one", "/w/b/two"].iter().for_each(|at| disk.put(at, ""));
+        let [one, two] = ["/w/a", "/w/b"].map(|at| disk.thing(at).unwrap().id);
+        disk.at_call(call, |disk| {
+            disk.rename("/w/a", "/w/c");
+            disk.rename("/w/b", "/w/a");
+        });
+        let Ok(list) = disk.files().list(&place("/w/a"), &WHOLE) else {
+            reached[2] += 1;
+            continue;
+        };
+        let names: Vec<_> = list.entries.iter().map(|entry| entry.way.text().unwrap()).collect();
+        let is_one = list.item.is.id == one;
+        assert!(is_one || list.item.is.id == two);
+        assert_eq!(names, [if is_one { "one" } else { "two" }], "call {call}");
+        reached[usize::from(!is_one)] += 1;
+    }
+    assert!(reached.iter().all(|times| *times > 0), "{reached:?}");
 }
 
 /// Somebody else made the folder first, which is as good. But if what was to be it can't be taken away again, that is said.

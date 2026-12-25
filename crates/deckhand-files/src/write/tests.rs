@@ -1,4 +1,7 @@
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+};
 
 use super::*;
 
@@ -156,6 +159,15 @@ fn a_rename_never_replaces_anything() {
     assert!(matches!(rename_new(&a, &b), Moved::Done));
     assert!(matches!(rename_new(&a, &b), Moved::Failed(_)));
     assert_eq!(names(dir.path()), ["b"]);
+    // its own name is taken, too, and so is the other name of one file
+    fs::hard_link(&b, &a).unwrap();
+    let [link, folder] = ["link", "folder"].map(|name| dir.path().join(name));
+    symlink("link", &link).unwrap();
+    fs::create_dir(&folder).unwrap();
+    for (from, to) in [(&b, &b), (&b, &a), (&link, &link), (&folder, &folder)] {
+        assert!(matches!(rename_new(from, to), Moved::Taken), "{from:?}");
+    }
+    assert_eq!(names(dir.path()), ["a", "b", "folder", "link"]);
 }
 
 #[test]

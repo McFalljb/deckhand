@@ -171,8 +171,10 @@ impl Drive for Disk {
         // (from a name to that very one is nothing to do, however it is written there)
         let is_same = name == new;
         let (name, node) = tree.child(within.node, name, false)?;
-        if tree.child(within.node, new, false)? != (name.clone(), node) {
-            return Err(Errno::EXIST); // (a system would replace it)
+        match tree.child(within.node, new, false)? {
+            (other, there) if there == node && other != name => return Ok(()), // (two names of one file: a system says that it did it)
+            (_, there) if there != node => return Err(Errno::EXIST),           // (a system would replace it)
+            _ => {}
         }
         tree.may(within.node, WRITE)?;
         // (every Mac asks this, also one that gives such a folder another name)

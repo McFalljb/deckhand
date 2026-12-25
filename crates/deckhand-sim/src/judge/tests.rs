@@ -112,7 +112,7 @@ impl Told {
     }
     fn leaves(&mut self, what: &str) {
         let (at, effect) = (At::Client(self.now), if what == "l" { Effect::Looks } else { Effect::Acts });
-        let left = Left { what: Leaves::Job(what.into()), at, when: self.now, effect, is_on_drive: true, of: None, running: Default::default() };
+        let left = Left { what: Leaves::Job(what.into()), at, when: self.now, effect, is_on_drive: true, of: None };
         assert!(self.judge.left(&left), "nobody wants {what}");
     }
     fn comes_back_with(&mut self, what: &str) {
@@ -406,7 +406,7 @@ fn rule_6_a_row_of_a_request() {
     });
 }
 #[test]
-fn rule_7_whatever_runs_lives() {
+fn rule_7_after_each_commit() {
     fn is_killed(t: &mut Told, says_so: bool) {
         let n = t.asks(acts());
         t.stores([t.runs(n)]);
@@ -414,6 +414,15 @@ fn rule_7_whatever_runs_lives() {
         t.stores(Some(t.over(n, &no(ErrorCode::Interrupted))).filter(|_| says_so).into_iter().chain([row("i")]));
     }
     holds("whatever is said to run lives", |t| is_killed(t, true), |t| is_killed(t, false));
+    fn has_room_again(t: &mut Told, stores: bool) {
+        let n = t.asks(acts());
+        t.judge.book[n].reaches(ErrorCode::Declined);
+        let over = t.over(n, &no(ErrorCode::Declined));
+        t.fails([over.clone()]);
+        t.hears_the_end(n, no(ErrorCode::Declined));
+        t.stores(Some(over).filter(|_| stores).into_iter().chain([row("i")]));
+    }
+    holds("an end that was said while nothing could be stored is stored after that", |t| has_room_again(t, true), |t| has_room_again(t, false));
 }
 
 // ---- what is said, and what leaves

@@ -3,14 +3,13 @@
 
 use deckhand_core::probe::a_script;
 use deckhand_protocol::{
-    command::desk::RequestOutcome,
+    command::desk::{RequestOutcome, RequestOutcomeReply},
     message::{ClientMessage, Ping},
     policy::Level,
 };
 use serde_json::json;
 
 use crate::{
-    book::End,
     lane::{Dice, Did, Does, Lane, Step},
     run::{Is, Reads, Run},
 };
@@ -46,8 +45,9 @@ impl Lane for People {
     /// Nobody is told what became of another's request. (One that never came is nobody's.)
     fn at_rest(&mut self, run: &mut Run) {
         for n in &self.curious {
-            let Some(End::Done(Some(said))) = run.book[*n].end() else { continue };
-            assert!(said["state"] == "unknown" || said["state"] == "not_run", "{} learns of another's request: {said}", run.book[*n]);
+            let asked = &run.judge.book[*n];
+            let Some(Ok(said)) = asked.end.as_ref().filter(|_| asked.refused().is_none()).map(|end| end.clone().read::<RequestOutcome>()) else { continue };
+            assert!(matches!(said, RequestOutcomeReply::Unknown(_) | RequestOutcomeReply::NotRun(_)), "{asked} learns of another's request: {said:?}");
         }
     }
 }
@@ -101,7 +101,7 @@ impl People {
     /// An agent asks what became of another's request.
     fn is_curious(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let (who, other) = dice.one_of([(1, 2), (2, 1)])?;
-        let of = dice.one_of(run.book.iter().filter(|asked| asked.who == other).map(|asked| asked.id))?;
+        let of = dice.one_of(run.judge.book.iter().filter(|asked| asked.who == other).map(|asked| asked.id))?;
         if !run.is_here(who) {
             return None;
         }

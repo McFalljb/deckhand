@@ -17,7 +17,6 @@ use deckhand_protocol::{
 use serde_json::json;
 
 use crate::{
-    book::End,
     lane::{Dice, Did, Does, Lane, Step},
     run::Run,
 };
@@ -108,7 +107,7 @@ impl Lane for Scripts {
         if !run.heard.is_empty() {
             run.reached("somebody heard of what another did");
         }
-        let taken = |(older, _): &(usize, usize)| run.book[*older].end().and_then(End::code) == Some(ErrorCode::Cancelled);
+        let taken = |(older, _): &(usize, usize)| run.judge.book[*older].refused() == Some(ErrorCode::Cancelled);
         if self.pairs.extract_if(.., |pair| taken(pair)).count() > 0 {
             run.reached("a question took the place of an older one");
         }
@@ -155,10 +154,7 @@ impl Scripts {
         if script.contains("of q") {
             run.does(|cx| probe::does(cx, &format!("set lost.q{n} npm")));
         }
-        if script.contains("begin") {
-            run.expects(Does::acts(acts(&format!("g{n}"))));
-        }
-        let mut asked = run.asks(who, a_script(&script), does(&script));
+        let asked = run.asks(who, a_script(&script), does(&script));
         if script.contains("wait") {
             asked.because(ErrorCode::Timeout);
         }
@@ -172,13 +168,13 @@ impl Scripts {
     }
     /// Once more, with an id of its own, while the user hasn't answered the first.
     fn asks_the_same(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let older = *dice.one_of(self.asked.keys().filter(|n| run.book[**n].may_ask() && run.is_here(run.book[**n].who)))?;
+        let older = *dice.one_of(self.asked.keys().filter(|n| run.judge.book[**n].may_ask() && run.is_here(run.judge.book[**n].who)))?;
         let script = self.asked[&older].clone();
         // (if both are done after all, the second finds the rows as they should be)
         let does = does(&script).into_iter().map(Does::with_others).collect();
         self.pairs.push((older, run.next_request()));
         self.asked.insert(run.next_request(), script.clone());
-        run.asks(run.book[older].who, a_script(&script), does);
+        run.asks(run.judge.book[older].who, a_script(&script), does);
         Some(())
     }
     /// More questions than an agent may have open, or more requests than one client may.
@@ -207,16 +203,16 @@ impl Scripts {
     }
     /// Something else would be lost by now, or nothing.
     fn loses(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let (n, script) = dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && run.book[**n].lives()))?;
+        let (n, script) = dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && run.judge.book[**n].lives()))?;
         let what = dice.one_of(["set lost.q# vim", "set lost.q# npm", "unset lost.q#"])?.replace('#', &n.to_string());
         // (two can have asked for the same)
-        self.asked.iter().filter(|(_, other)| *other == script).for_each(|(n, _)| run.asked(*n).because(ErrorCode::Stale));
+        self.asked.iter().filter(|(_, other)| *other == script).for_each(|(n, _)| _ = run.judge.book[*n].because(ErrorCode::Stale));
         run.does(|cx| probe::does(cx, &what));
         Some(())
     }
     /// What some wait for by a word comes. (With a `z`: `w1` stands in `w12`, too.)
     fn word(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("wait") && run.book[**n].lives()))?.0;
+        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("wait") && run.judge.book[**n].lives()))?.0;
         run.does(|cx| probe::does(cx, &format!("end look w{n}z")));
         Some(())
     }

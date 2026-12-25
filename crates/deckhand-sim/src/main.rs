@@ -8,7 +8,6 @@
 //!   deckhand-sim stand-in     a core for the tests of its clients, over lines of JSON on stdin and stdout
 
 mod agents;
-mod book;
 mod domains;
 mod holder;
 mod judge;

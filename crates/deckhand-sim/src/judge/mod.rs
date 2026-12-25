@@ -117,7 +117,7 @@ impl Judge {
         self.moves += 1;
         (when, self.moves)
     }
-    fn of(&self, id: RequestId, about: &'static str) -> usize {
+    pub fn of(&self, id: RequestId, about: &'static str) -> usize {
         self.ids.get(&id).copied().unwrap_or_else(|| breaks("whatever is said of a request is of one that was sent", about, format!("nobody asked {id}")))
     }
     /// A browser hears refusals without the folders in them.
@@ -170,6 +170,21 @@ impl Judge {
         if same.len() > 1 {
             same.into_iter().for_each(|n| self.book[n].reaches(ErrorCode::Cancelled));
         }
+    }
+    /// It is sent again, and the question that it answers is by now about another request, which asked for the same.
+    pub fn is_about(&mut self, n: usize, of: RequestId) {
+        let now = self.of(of, "question");
+        if let Some(About::Agrees(other, _) | About::Unwants(other, _)) = &mut self.book[n].about {
+            *other = now;
+        }
+    }
+    /// Whatever they have asked for and that isn't over can be refused with one of these.
+    pub fn may_hear(&mut self, who: usize, refusals: &[ErrorCode]) {
+        self.live(|asked| asked.who == who).for_each(|asked| refusals.iter().for_each(|code| asked.reaches(*code)));
+    }
+    /// Whoever asked may do nothing any more, so nothing that still comes counts.
+    pub fn loses_its_rights(&mut self, who: usize) {
+        self.live(|asked| asked.who == who).for_each(|asked| asked.is_unwanted(true));
     }
     /// From now on everybody's request can be refused with this, those that aren't over included.
     pub fn trouble(&mut self, code: ErrorCode) {
@@ -375,6 +390,7 @@ impl Judge {
         }
         self.may_be_too_many(n, code(answer));
         if !self.has_stored(n, answer) {
+            // (of a row that others write, too, nobody can tell: it can have been like that before)
             let does_to_another = code(answer).is_none() && matches!(self.book[n].about, Some(About::Unwants(..) | About::Agrees(..)));
             if self.book[n].did() || does_to_another || self.is_known_to_run(n) {
                 self.says_wrongly(n, "what did something is stored before its end is said", format!("{answer:?}"));
@@ -450,6 +466,12 @@ impl Judge {
             () if others(&|asked| asked.id.client == id.client && asked.lives()) >= PENDING_PER_CLIENT_MAX => Some("a client had too many requests open"),
             () => None,
         }
+    }
+
+    /// How everything stands, without names: for the count of different situations.
+    pub fn shape(&self) -> impl Iterator<Item = u8> {
+        let open = self.book.iter().filter(|asked| asked.lives()).flat_map(Asked::shape);
+        [self.troubles.len() as u8, u8::from(self.tried.is_some())].into_iter().chain(open)
     }
 
     // ---- the core ends

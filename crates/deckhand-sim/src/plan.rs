@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     domains::{ALWAYS, lanes},
-    judge::{Breach, LET_GO},
+    judge::Breach,
     lane::Dice,
     run::Run,
 };
@@ -83,7 +83,7 @@ fn chosen(mut dice: Dice, own: Option<&str>) -> Vec<Step> {
 #[derive(Debug, Clone)]
 pub struct Broke {
     pub at: String,
-    /// The rule of the book, or the line that says it; and what kind of thing it was about. The same two are the same mistake.
+    /// The rule of the judge, or the line that says it; and what kind of thing it was about. The same two are the same mistake.
     pub what: (String, &'static str),
     pub why: String,
 }
@@ -119,18 +119,17 @@ fn listen() {
     });
 }
 
-/// What this breaks, and the run goes on.
-pub fn caught(does: impl FnOnce()) -> Option<Broke> {
-    catch_unwind(AssertUnwindSafe(does)).err().map(|_| BROKE.take().expect("somebody listens"))
-}
-
 /// Plays these steps. `sees`: is given every situation. `is_loud`: it says what happens.
-pub fn runs(steps: &[Step], is_loud: bool, mut sees: impl FnMut(u64)) -> Result<Ran, Broke> {
+pub fn runs(steps: &[Step], is_loud: bool, sees: impl FnMut(u64)) -> Result<Ran, Broke> {
+    runs_with(|| Run::new(is_loud), steps, sees)
+}
+pub fn runs_with(run: impl FnOnce() -> Run, steps: &[Step], mut sees: impl FnMut(u64)) -> Result<Ran, Broke> {
     listen();
     BROKE.set(None);
     PLAYS.set(true);
     let ran = catch_unwind(AssertUnwindSafe(|| {
-        let (mut run, mut lanes, mut reached) = (Run::new(is_loud), lanes(), BTreeMap::new());
+        let (mut run, mut lanes, mut reached) = (run(), lanes(), BTreeMap::new());
+        let is_loud = run.is_loud;
         for step in steps {
             if is_loud {
                 println!("{step}");
@@ -152,9 +151,7 @@ pub fn runs(steps: &[Step], is_loud: bool, mut sees: impl FnMut(u64)) -> Result<
         run.heals();
         run.at_rest();
         lanes.iter_mut().for_each(|(_, lane)| lane.at_rest(&mut run));
-        run.agree();
-        reached.extend(LET_GO.iter().filter_map(|why| Some((why.to_string(), *run.judge.reached.get(*why)?))));
-        reached.append(&mut run.reached);
+        reached.append(&mut run.judge.reached);
         let seen = run.desk.there.0.borrow_mut().seen.take();
         Ran { reached, all: seen.expect("`Run::new` wants it").all, turns: run.desk.turns }
     }));

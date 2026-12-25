@@ -12,7 +12,6 @@ use deckhand_holder_wire::{message::Code, record};
 use deckhand_protocol::{error::ErrorCode, policy::Level};
 
 use crate::{
-    book::End,
     lane::{Dice, Did, Does, Lane, Step},
     run::Run,
 };
@@ -50,9 +49,8 @@ impl Lane for Children {
         let ran: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().map(|it| it.launch.argv.last().expect("a program").clone()).collect();
         for (n, name) in &self.names {
             // (whoever said no themselves doesn't send it again)
-            let end = run.book[*n].end().and_then(End::code);
-            let never_ran = end.is_some_and(|code| !matches!(code, ErrorCode::Interrupted | ErrorCode::Cancelled | ErrorCode::Declined));
-            assert!(!never_ran || !ran.contains(name), "{} never ran, they say, and the holder ran it", run.book[*n]);
+            let never_ran = run.judge.book[*n].refused().is_some_and(|code| !matches!(code, ErrorCode::Interrupted | ErrorCode::Cancelled | ErrorCode::Declined));
+            assert!(!never_ran || !ran.contains(name), "{} never ran, they say, and the holder ran it", run.judge.book[*n]);
         }
         assert!(ran.iter().all(|name| self.names.values().any(|asked| asked == name)), "the holder ran a program that nobody asked for: {ran:?}");
     }
@@ -73,7 +71,7 @@ impl Children {
     fn asks_for_one(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let (who, n) = (run.somebody(dice)?, run.next_request());
         let name = format!("child.{}", n + 1);
-        let mut asked = run.asks(who, a_script(&format!("start {name}")), vec![Does::runs(name.clone())]);
+        let asked = run.asks(who, a_script(&format!("start {name}")), vec![Does::runs(name.clone())]);
         // (what it says of a start that the holder didn't do)
         asked.in_own_words([ErrorCode::Busy, ErrorCode::QueueFull, ErrorCode::NotFound, ErrorCode::Interrupted]);
         asked.because(ErrorCode::Timeout);

@@ -157,6 +157,10 @@ impl Asked {
     pub fn is_alone(&mut self, is_alone: bool) {
         self.now.is_alone = is_alone;
     }
+    /// Nobody answered it, and it has a link.
+    pub fn lacks_a_result(&self) -> bool {
+        self.awaits.0 && !self.now.is_alone
+    }
     pub fn since(&self) -> (u64, u64) {
         self.now.since
     }
@@ -336,12 +340,12 @@ impl Asked {
         std::panic::panic_any(self.breach(rule, about))
     }
     /// How it stands, without its name: for the count of different situations.
-    pub fn shape(&self) -> impl Iterator<Item = u8> {
+    pub fn shape(&self) -> Vec<u8> {
         let Now { begun, came, agreed, unwanted, reasons, .. } = &self.now;
         let begun = begun.iter().map(|nth| 10 + *nth as u8);
         let came = came.iter().map(|(nth, done)| 20 + 2 * *nth as u8 + u8::from(*done));
         let rest = [self.does.len() as u8, reasons.len() as u8, u8::from(agreed.is_some()), unwanted.map_or(0, |acted| 1 + u8::from(acted))];
-        begun.chain(came).chain(rest).collect::<Vec<_>>().into_iter()
+        begun.chain(came).chain(rest).collect()
     }
 }
 /// With which code that refuses it.

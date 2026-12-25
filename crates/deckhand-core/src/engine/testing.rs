@@ -71,8 +71,8 @@ pub enum Saw {
     /// What is said to a client. (Not its views: whoever reads them sees whether they are right.)
     Said(LinkId, Box<CoreMessage>),
 }
-/// A job, a call or a start, and what the store and the drive had when it left.
-#[derive(Debug)]
+/// A job, a call or a start, as it left.
+#[derive(Debug, Clone)]
 pub struct Left {
     pub what: What,
     pub at: At,
@@ -82,8 +82,6 @@ pub struct Left {
     pub effect: Effect,
     /// The drive had all that the store had.
     pub is_on_drive: bool,
-    /// The requests that the store said were running.
-    pub running: BTreeSet<RequestId>,
     /// Whose the core says it is, if it does more than look. That is only good for two requests that want the very same.
     pub of: Option<RequestId>,
 }
@@ -206,13 +204,10 @@ impl World {
     }
     fn leaves(&mut self, what: impl FnOnce() -> What, at: At) {
         let (effect, of) = self.effect.take().unwrap_or((Effect::Looks, None));
-        if self.seen.is_none() {
-            return;
+        if let Some(seen) = &mut self.seen {
+            let is_on_drive = self.store == self.on_drive;
+            seen.saw.push(Saw::Left(Box::new(Left { what: what(), at, when: self.now, effect, is_on_drive, of })));
         }
-        let requests = self.store.iter().filter(|((table, _), row)| table == "requests" && row.contains(r#""end":"Running""#));
-        let running = requests.map(|((_, key), _)| serde_json::from_str(key).expect("a request's id")).collect();
-        let left = Left { what: what(), at, when: self.now, effect, is_on_drive: self.store == self.on_drive, running, of };
-        self.seen.as_mut().expect("just looked").saw.push(Saw::Left(Box::new(left)));
     }
     fn link(&mut self, link: LinkId) -> &mut Outbox {
         let small = self.small;

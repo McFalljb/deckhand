@@ -76,16 +76,20 @@ pub fn mixed(part: u64) -> Result<Reached, String> {
     }
     Ok(reached)
 }
+/// Each with its line, and what it was.
+pub fn pins() -> impl Iterator<Item = (String, Result<Vec<Step>, String>)> {
+    let lines = include_str!("../scenarios/pinned.txt").lines().enumerate().filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
+    lines.map(|(at, line)| {
+        let (what, steps) = line.split_once('|').unwrap_or((line, "no `|`"));
+        (format!("scenarios/pinned.txt:{}, {}", at + 1, what.trim()), plan::read(steps))
+    })
+}
 /// Runs that broke once. Each line: what it was, and its steps after a `|`. In them the core uses everything that lets it
 /// forget an answer: else nobody would see that one of those rules allows too much.
 pub fn pinned() -> Result<Reached, String> {
     let mut reached = Reached::new();
-    let lines = include_str!("../scenarios/pinned.txt").lines().enumerate();
-    for (at, line) in lines.filter(|(_, line)| !line.is_empty() && !line.starts_with('#')) {
-        let named = format!("scenarios/pinned.txt:{}", at + 1);
-        let (what, steps) = line.split_once('|').ok_or(format!("{named} has no `|`"))?;
-        let steps = plan::read(steps).map_err(|why| format!("{named}, {}: {why}", what.trim()))?;
-        add(&mut reached, play(&steps, &format!("{named}, {}", what.trim()))?.reached);
+    for (named, steps) in pins() {
+        add(&mut reached, play(&steps.map_err(|why| format!("{named}: {why}"))?, &named)?.reached);
     }
     let never: Vec<_> = LET_GO.into_iter().filter(|why| !reached.contains_key(*why)).collect();
     if never.is_empty() { Ok(reached) } else { Err(format!("in no run of scenarios/pinned.txt: {}", never.join(", "))) }

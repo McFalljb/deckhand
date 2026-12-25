@@ -9,7 +9,7 @@
 //! | 4. a client's mark moves | it is the highest of those that went. Without a record that goes: only after the hour. It goes itself only with a new epoch |
 //! | 5. the epoch | is a new one if the store may lack something, and only then |
 //! | 6. a row that a request writes | the same commit says what became of the request, or it is known to run |
-//! | 7. after each one that is stored | whatever is said to run lives |
+//! | 7. after each one that is stored | whatever is said to run lives, and every end that was said while nothing could be stored is there |
 //!
 //! **A commit that failed** can have been undone, or this core still owes it. Nobody outside can tell which. But the next one has
 //! all that is owed in it, so only the last one is kept (`tried`), until one is stored. The word with it or without it is right.
@@ -235,7 +235,7 @@ impl Judge {
         if !is_stored {
             return self.tried = Some(commit);
         }
-        self.tried = None;
+        let tried = self.tried.take();
         self.may_lack = false;
         self.stored.takes(commit);
         for (n, nth) in written {
@@ -253,6 +253,13 @@ impl Judge {
         let mut running = self.stored.records.iter().filter(|(_, record)| record.end == End::Running);
         if let Some((id, _)) = running.find(|(id, _)| !self.book[self.ids[*id]].lives()) {
             breaks("whatever is said to run lives", "record", format!("{id} is stored as running, and it is over"));
+        }
+        for (id, record) in tried.into_iter().flat_map(|tried| tried.records) {
+            let n = self.ids[&id];
+            let was_said = record.is_some_and(|record| self.is_what_was_said(n, &record.end));
+            if was_said && self.word(n, None, false) == Word::NeverRan {
+                self.book[n].breaks("an end that was said while nothing could be stored is stored after that", "record");
+            }
         }
     }
 
@@ -289,7 +296,7 @@ impl Judge {
     /// 1 to 3.
     fn judges_record(&mut self, n: usize, record: Option<&Record>, commit: &Commit, written: &[(usize, usize)], when: u64) {
         let asked = &self.book[n];
-        let Some(Record { command, end }) = record else {
+        let Some(record @ Record { command, end }) = record else {
             let why = self.may_go(n, when).unwrap_or_else(|| asked.breaks("a record stays until its client has the end, or an hour is over, or it is one of too many", "record goes"));
             return why.into_iter().for_each(|why| self.reached(why));
         };
@@ -304,16 +311,20 @@ impl Judge {
                 }
             }
             End::Over(end) => {
-                let is_owed = || asked.has_ended() && asked.end.as_ref().is_some_and(|said| Word::Over(end.clone()).is_answer(said, self.is_told_all(n)));
                 let is_from_before = || self.stored.is_running(asked.id) && code(end) == Some(ErrorCode::Interrupted);
                 if asked.lives() {
                     asked.may_end(end, &View(&self.stored.rows, Some(commit))).unwrap_or_else(|rule| asked.breaks(rule, if code(end).is_some() { "refused" } else { "done" }));
-                } else if !is_owed() && !is_from_before() {
+                } else if !self.is_what_was_said(n, &record.end) && !is_from_before() {
                     asked.breaks("a record gets one end, and that is what is said", "record ends");
                 }
             }
             End::Untold => asked.breaks("its answer is kept with it", "record ends"),
         }
+    }
+    /// This core has said that it ended like that.
+    fn is_what_was_said(&self, n: usize, end: &End) -> bool {
+        let said = self.book[n].end.as_ref().filter(|_| self.book[n].has_ended());
+        said.is_some_and(|said| matches!(end, End::Over(end) if Word::Over(end.clone()).is_answer(said, self.is_told_all(n))))
     }
     /// Which rule lets it go. `Some(None)`: this core did that before, and only now can store it.
     fn may_go(&self, n: usize, when: u64) -> Option<Option<&'static str>> {

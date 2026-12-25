@@ -42,7 +42,7 @@ impl Bell {
         let one = dice.one_of(&views.notifications.as_ref()?.rows)?.notice;
         let is_read = Does::shared("notices", &one, json!({"read": true}));
         let is_an_agent = run.is_an_agent(who);
-        let mut asked = run.asks(who, NoticeMarkRead { which: OrAll::This(NoticesOf::Notice(one)) }, vec![is_read]);
+        let asked = run.asks(who, NoticeMarkRead { which: OrAll::This(NoticesOf::Notice(one)) }, vec![is_read]);
         if is_an_agent {
             asked.because(ErrorCode::NotPermitted);
         }

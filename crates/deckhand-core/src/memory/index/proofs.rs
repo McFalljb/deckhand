@@ -1243,7 +1243,8 @@ fn a_text_does_not_take_the_name_of_the_one_before_it() {
         disk(&desk).put(FILES[11], Written::more(11, &[0], 0, true));
         builds(&mut desk);
         assert_eq!(names(&desk, &Sees::everything()), ["p1"]);
-        let nameless = Written::more(11, &[1], 0, false);
+        // (longer, as if somebody had only gone on with it)
+        let nameless = Written::more(11, &[1; 9], 0, false);
         if anew {
             disk(&desk).put_anew(FILES[11], nameless)
         } else {

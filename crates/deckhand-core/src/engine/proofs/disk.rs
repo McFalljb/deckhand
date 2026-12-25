@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use deckhand_files::{save::Why, tree::is_unfinished};
+use deckhand_files::{read::Stamp, save::Why, tree::is_unfinished};
 use deckhand_protocol::{
     command::files::{DiskHas, OnDisk},
     text::Sha256,
@@ -96,8 +96,10 @@ enum Other {
     Mount(PathBuf),
     /// So much still fits.
     Room(u64),
-    /// Something new, in what is being removed, wherever that is by now.
+    /// In a folder that the act has given another name, or is making, wherever that is by now.
     Within(PathBuf),
+    /// In the place of what has that name there.
+    WithinAnew(PathBuf),
 }
 #[derive(Debug, Clone)]
 enum Act {
@@ -134,6 +136,8 @@ enum Meanwhile {
     Stops,
     Dies,
     // ---- on the made-up disk alone
+    /// Right before so many calls to the disk, whatever each is for.
+    AtCall(Other),
     /// After so many calls to the disk so many fail.
     Fails(usize),
     /// The core is killed after so many changes of the disk, wherever the act is then.
@@ -210,8 +214,8 @@ fn does((one, two): &(OsString, OsString), is_made_up: bool) -> impl Strategy<Va
                 2 => there().prop_map(Other::Delete),
                 2 => (there(), select(&MODES[..])).prop_map(|(at, mode)| Other::Mode(at, mode)),
             ];
-            let within = select(vec!["a", "b", "b/a", "x"]).prop_map(|way| Other::Within(way.into()));
-            let made_up = prop_oneof![place().prop_map(Other::Mount), (0..12_u64).prop_map(Other::Room), within];
+            let within = (select(vec!["a", "b", "b/a", "b/c", "x"]), any::<bool>()).prop_map(|(way, anew)| if anew { Other::WithinAnew(way.into()) } else { Other::Within(way.into()) });
+            let made_up = prop_oneof![1 => place().prop_map(Other::Mount), 1 => (0..12_u64).prop_map(Other::Room), 2 => within];
             if is_made_up { prop_oneof![12 => both, 2 => made_up].boxed() } else { both.boxed() }
         }
     };
@@ -236,21 +240,25 @@ fn does((one, two): &(OsString, OsString), is_made_up: bool) -> impl Strategy<Va
         4 => (any::<Which>(), prop::bool::weighted(0.8)).prop_map(|(item, all)| Act::Remove(item, all)),
     ];
     let step = || prop_oneof![4 => Just(0), 2 => Just(1), 3 => 2..6_usize, 1 => 6..20_usize];
-    let in_step = prop_oneof![5 => other().prop_map(Meanwhile::Does), 1 => Just(Meanwhile::Stops), 1 => Just(Meanwhile::Dies)];
-    let breaks = prop_oneof![2 => select(vec![1, 2, usize::MAX]).prop_map(Meanwhile::Fails), 1 => Just(Meanwhile::DiesAnywhere)];
-    let one = if is_made_up { prop_oneof![5 => (step(), in_step), 1 => (0..40_usize, breaks)].boxed() } else { (step(), in_step).boxed() };
+    let one = if is_made_up {
+        let breaks = prop_oneof![2 => select(vec![1, 2, usize::MAX]).prop_map(Meanwhile::Fails), 1 => Just(Meanwhile::DiesAnywhere)];
+        let at_call = (prop_oneof![0..10_usize, 10..40_usize, 0..120_usize], other().prop_map(Meanwhile::AtCall));
+        prop_oneof![5 => at_call, 1 => (step(), Just(Meanwhile::Stops)), 1 => (0..40_usize, breaks)].boxed()
+    } else {
+        (step(), prop_oneof![5 => other().prop_map(Meanwhile::Does), 1 => Just(Meanwhile::Stops), 1 => Just(Meanwhile::Dies)]).boxed()
+    };
     let looks = place();
     (vec(other(), 0..3), looks, act, vec(one, 0..4)).prop_map(|(before, looks, act, meanwhile)| Does { before, looks, act, meanwhile })
 }
 
 /// What they do as it is done: by a path without links, where it can be done. `None`: it can't.
 fn as_done(disk: &Disk, other: &Other) -> Option<Other> {
-    let new = |path: &Path| Some(disk.real(path.parent()?).filter(|folder| disk.thing(folder).unwrap().kind == Kind::Folder)?.join(path.file_name()?));
+    let new = |path: &Path| Some(disk.real(path.parent()?).filter(|folder| disk.about(folder).unwrap().kind == Kind::Folder)?.join(path.file_name()?));
     let at = |path: &Path| disk.itself(path).or_else(|| new(path)).filter(|path| path.file_name().is_some_and(|name| name.len() < 256));
-    let kind = |path: &Path| disk.thing(path).map(|is| is.kind);
+    let kind = |path: &Path| disk.about(path).map(|is| is.kind);
     let free = |path: &Path| at(path).filter(|path| kind(path).is_none());
     let file = |path: &Path| at(path).filter(|path| kind(path) == Some(Kind::File));
-    let dev = |path: &Path| disk.thing(path.parent().unwrap()).unwrap().id.dev;
+    let dev = |path: &Path| disk.about(path.parent().unwrap()).unwrap().id.dev;
     Some(match other {
         Other::Put(path, text) => Other::Put(at(path).filter(|path| matches!(kind(path), None | Some(Kind::File)))?, text.clone()),
         Other::Edit(path) => {
@@ -268,7 +276,7 @@ fn as_done(disk: &Disk, other: &Other) -> Option<Other> {
         Other::Socket(path) => Other::Socket(free(path)?),
         Other::Rename(from, to) => {
             let (from, to) = (at(from)?, at(to)?);
-            let (is, there) = (disk.thing(&from)?, disk.thing(&to));
+            let (is, there) = (disk.about(&from)?, disk.about(&to));
             let can = !to.starts_with(&from) && !from.starts_with(&to) && there.is_none_or(|there| there.id != is.id) && is.id.dev == dev(&to) && !is.is_mount;
             can.then_some(Other::Rename(from, to))?
         }
@@ -276,9 +284,10 @@ fn as_done(disk: &Disk, other: &Other) -> Option<Other> {
         Other::Mode(path, mode) => Other::Mode(at(path).filter(|path| matches!(kind(path), Some(Kind::File | Kind::Folder)))?, *mode),
         Other::Mount(path) => Other::Mount(at(path).filter(|path| matches!(kind(path), None | Some(Kind::Folder)))?),
         Other::Room(bytes) => Other::Room(*bytes),
-        Other::Within(way) => {
-            let (folder, ..) = disk.all().into_iter().find(|(at, is, _)| is.kind == Kind::Folder && masked(at) != *at && !at.iter().any(is_unfinished))?;
-            as_done(disk, &Other::Put(folder.join(way), "theirs".into()))?
+        Other::Within(way) | Other::WithinAnew(way) => {
+            let (folder, ..) = disk.all().into_iter().find(|(at, is, _)| is.kind == Kind::Folder && masked(at) != *at)?;
+            let (at, theirs) = (folder.join(way), "theirs".into());
+            as_done(disk, &if matches!(other, Other::Within(_)) { Other::Put(at, theirs) } else { Other::PutAnew(at, theirs) })?
         }
     })
 }
@@ -295,7 +304,7 @@ fn on_made(disk: &Disk, other: &Other) {
         Other::Mode(at, mode) => disk.mode(at, *mode),
         Other::Mount(at) => disk.mount(at),
         Other::Room(bytes) => disk.has_room(Some(*bytes)),
-        Other::Edit(_) | Other::Within(_) => unreachable!("it is done as a `Put`"),
+        Other::Edit(_) | Other::Within(_) | Other::WithinAnew(_) => unreachable!("it is done as one of the others"),
     }
 }
 
@@ -314,6 +323,15 @@ struct Side<'a> {
     /// In the order in which they came, each with the times at which it was written, as far as somebody saw them.
     things: Vec<(Id, Vec<i64>)>,
 }
+/// What an act is about.
+#[derive(Clone)]
+struct Named {
+    item: Item,
+    /// What it is to take with it.
+    holds: Vec<Entry>,
+    /// Of something in the Trash.
+    note: Option<Item>,
+}
 /// What an act answered.
 #[derive(Default)]
 struct Said {
@@ -321,15 +339,22 @@ struct Said {
     text: String,
     is_done: bool,
     /// What it says is there by now: the thing itself, before what comes with it.
-    there: Vec<(PathBuf, u64)>,
+    there: Vec<(PathBuf, Thing)>,
     left: Option<PathBuf>,
     whys: Vec<Hitch>,
     copied: Option<Copied>,
+    trashed: Option<Trashed>,
+    listed: Option<Listed>,
 }
 impl Said {
     fn done(text: String, there: &[&Item]) -> Self {
-        let there = there.iter().map(|it| (it.at.path().into(), it.is.id.ino)).collect();
+        let there = there.iter().map(|it| (it.at.path().into(), it.is.clone())).collect();
         Self { text, is_done: true, there, ..Self::default() }
+    }
+    fn saved(text: String, at: &Path, Stamp { dev, ino, size, written, mode }: Stamp) -> Self {
+        let id = Id { dev, ino, born: 0 };
+        let is = Thing { id, kind: Kind::File, size, written: written as i64, mode, names: 1, link: None, is_mount: false, sign_in: SignIn::No };
+        Self { is_done: true, there: vec![(at.into(), is)], ..Self::only(text) }
     }
     fn only(text: String) -> Self {
         Self { text, ..Self::default() }
@@ -389,23 +414,26 @@ impl<'a> Side<'a> {
         self.seen.push((found, entries));
         said
     }
-    /// What the act is about, and what it is to take with it.
-    fn named(&self, act: &Act) -> Option<(Item, Vec<Entry>)> {
-        let seen = |which| chosen(which, &self.seen).cloned();
+    fn named(&self, act: &Act) -> Option<Named> {
+        let seen = |which| chosen(which, &self.seen).cloned().map(|(item, holds)| Named { item, holds, note: None });
         match act {
             Act::Move(which, _) | Act::Trash(which) => seen(*which),
-            Act::Remove(which, all) => seen(*which).map(|(item, holds)| (item, if *all { holds } else { vec![] })),
-            Act::Copy(which, _, without) => seen(*which).map(|(item, mut holds)| {
-                if let Some(which) = without.filter(|_| !holds.is_empty()) {
-                    holds.remove(usize::from(which) % holds.len());
+            Act::Remove(which, all) => seen(*which).map(|named| if *all { named } else { Named { holds: vec![], ..named } }),
+            Act::Copy(which, _, without) => seen(*which).map(|mut named| {
+                if let Some(which) = without.filter(|_| !named.holds.is_empty()) {
+                    named.holds.remove(usize::from(which) % named.holds.len());
                 }
-                (item, holds)
+                named
             }),
-            // (its note goes with it)
-            Act::BringBack(which) => chosen(*which, &self.trashed)?.now.clone().map(|InTrash { item, note }| {
-                let note = note.map(|note| Entry { way: Way::new(note.at.name()).unwrap(), is: note.is, inside: None });
-                (item, note.into_iter().collect())
-            }),
+            Act::BringBack(which) => chosen(*which, &self.trashed)?.now.clone().map(|InTrash { item, note }| Named { item, holds: vec![], note }),
+            _ => None,
+        }
+    }
+    /// Where something is to be when it is done. `None`: the act doesn't say.
+    fn to(&self, act: &Act) -> Option<PathBuf> {
+        match act {
+            Act::Save(to, ..) | Act::Folder(to, _) | Act::Filled(to, ..) | Act::File(to, ..) | Act::Link(to, _) | Act::Move(_, to) | Act::Copy(_, to, _) => Some(to.clone()),
+            Act::BringBack(which) => chosen(*which, &self.trashed).map(|trashed| trashed.was.path().into()),
             _ => None,
         }
     }
@@ -429,8 +457,8 @@ impl<'a> Side<'a> {
             Act::Save(at, text, _) => {
                 let to = place(at)?;
                 match files.save(&Save { to: to.clone(), text: text.as_slice().into(), instead_of: instead_of.clone() }) {
-                    Saved::Saved(stamp) => Said { is_done: true, there: vec![(at.clone(), stamp.ino)], ..Said::only(format!("saved {} {:o}", stamp.size, stamp.mode)) },
-                    Saved::NotKept(stamp, why) => Said { is_done: true, there: vec![(at.clone(), stamp.ino)], ..Said::only(format!("saved {} {:o}, and not kept: {why}", stamp.size, stamp.mode)) },
+                    Saved::Saved(stamp) => Said::saved(format!("saved {} {:o}", stamp.size, stamp.mode), at, stamp),
+                    Saved::NotKept(stamp, why) => Said::saved(format!("saved {} {:o}, and not kept: {why}", stamp.size, stamp.mode), at, stamp),
                     Saved::Untouched(Why::Failed(why)) => Said::only(format!("not saved: {why}")),
                     Saved::Untouched(why) => Said::only(format!("not saved: {why:?}")),
                     Saved::KeptBeside(path, _) => Said::only(format!("not saved, and {} is beside it", self.path(&path))),
@@ -443,7 +471,7 @@ impl<'a> Side<'a> {
             Act::List(at, entries, depth) => match files.list(&place(at)?, &Reach { entries: *entries, depth: *depth, enters: &|way| way.path() != Path::new("b") }) {
                 Ok(listed) => {
                     let entries: Vec<_> = listed.entries.iter().map(|entry| format!("\n  {:?} {} {:?}", masked(entry.way.path()), self.thing(&entry.is), entry.inside)).collect();
-                    Said::done(format!("{} {:?}{}", self.item(&listed.folder), listed.inside, entries.concat()), &[])
+                    Said { listed: Some(listed.clone()), ..Said::done(format!("{} {:?}{}", self.item(&listed.folder), listed.inside, entries.concat()), &[]) }
                 }
                 Err(why) => Said::only(format!("no: {why}")),
             },
@@ -455,7 +483,7 @@ impl<'a> Side<'a> {
                 let (made, ended) = folders_above(files, &place(at)?);
                 let text: Vec<_> = made.iter().map(|it| self.item(it)).collect();
                 let said = ended.map_or_else(|not| self.not(not), |()| Said { is_done: true, ..Said::default() });
-                Said { text: format!("{}{text:?}", said.text), there: made.iter().map(|it| (it.at.path().into(), it.is.id.ino)).collect(), ..said }
+                Said { text: format!("{}{text:?}", said.text), there: made.into_iter().map(|it| (it.at.path().into(), it.is)).collect(), ..said }
             }
             Act::Filled(at, mode, texts) => {
                 let texts = texts.iter().map(|(way, text)| (Way::new(way).unwrap(), file(text, 0o666))).collect();
@@ -472,11 +500,11 @@ impl<'a> Side<'a> {
                 self.made(made)
             }
             Act::Move(_, to) => {
-                let made = files.move_to(&named?.0, &place(to)?);
+                let made = files.move_to(&named?.item, &place(to)?);
                 self.made(made)
             }
             Act::Copy(_, to, _) => {
-                let (item, holds) = named?;
+                let Named { item, holds, .. } = named?;
                 match files.copy(&item, &holds, &place(to)?) {
                     Ok(copied) => {
                         let Copied { is, reached, missing, stopped } = &copied;
@@ -488,7 +516,7 @@ impl<'a> Side<'a> {
                     Err(not) => self.not(not),
                 }
             }
-            Act::Trash(_) => match files.trash(&named?.0) {
+            Act::Trash(_) => match files.trash(&named?.item) {
                 Ok(trashed) => {
                     let said = match &trashed.now {
                         None => Said::done("in the Trash".into(), &[]),
@@ -498,8 +526,8 @@ impl<'a> Side<'a> {
                             Said::done(text, &[item].into_iter().chain(note).collect::<Vec<_>>())
                         }
                     };
-                    self.trashed.push(trashed);
-                    said
+                    self.trashed.push(trashed.clone());
+                    Said { trashed: Some(trashed), ..said }
                 }
                 Err(not) => self.not(not),
             },
@@ -508,7 +536,7 @@ impl<'a> Side<'a> {
                 self.made(made)
             }
             Act::Remove(..) => {
-                let (item, holds) = named?;
+                let Named { item, holds, .. } = named?;
                 match files.remove(&item, &holds) {
                     Ok(()) => Said::done("removed".into(), &[]),
                     Err(not) => self.not(not),

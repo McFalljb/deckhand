@@ -20,36 +20,53 @@ use super::{
 /// What the user's clock says.
 const TODAY: &str = "2026-01-02T03:04:05";
 
-/// What is to go wrong, counted from when it was said.
+/// What is to happen between two calls, counted from when it was said.
 #[derive(Default)]
 pub(super) struct Breaks {
     calls: usize,
+    others: Vec<(usize, Box<dyn FnOnce(&Disk)>)>,
     /// The first one that fails, and how many do.
     fails: Option<(usize, usize)>,
     changes: usize,
     dies: Option<usize>,
 }
 
-/// An act asks whether it goes on only between its own steps. The system doesn't.
+/// An act asks whether it goes on only between its own steps. The system doesn't, and nobody else does.
 impl Disk {
+    /// Somebody else does this right before call number `after` from now on (0 is the first), whatever that call is for.
+    pub fn at_call(&self, after: usize, does: impl FnOnce(&Self) + 'static) {
+        let breaks = &mut *self.breaks.borrow_mut();
+        breaks.others.push((breaks.calls + after, Box::new(does)));
+    }
     /// After so many calls from now on so many fail.
     pub fn fails(&self, after: usize, times: usize) {
-        *self.breaks.borrow_mut() = Breaks { fails: Some((after, times)), ..Breaks::default() };
+        let breaks = &mut *self.breaks.borrow_mut();
+        breaks.fails = Some((breaks.calls + after, times));
     }
     /// After so many changes from now on the core is killed: [`until_killed`](super::until_killed).
     pub fn dies(&self, after: usize) {
-        *self.breaks.borrow_mut() = Breaks { dies: Some(after), ..Breaks::default() };
+        let breaks = &mut *self.breaks.borrow_mut();
+        breaks.dies = Some(breaks.changes + after);
     }
-    /// Nothing goes wrong any more. Whether it has.
+    /// Nothing goes wrong any more, and nobody does anything. Whether all went well.
     pub fn is_well(&self) -> bool {
-        let Breaks { calls, fails, changes, dies } = self.breaks.take();
+        let Breaks { calls, fails, changes, dies, .. } = self.breaks.take();
         !fails.is_some_and(|(after, _)| calls > after) && !dies.is_some_and(|after| changes > after)
     }
 
+    /// Each call begins with it.
+    fn is_called(&self) {
+        let now: Vec<_> = {
+            let breaks = &mut *self.breaks.borrow_mut();
+            breaks.calls += 1;
+            breaks.others.extract_if(.., |(after, _)| *after < breaks.calls).collect()
+        };
+        now.into_iter().for_each(|(_, does)| does(self));
+    }
     /// For a call that only looks.
     fn looks(&self) -> Result<Ref<'_, Tree>, Errno> {
-        let breaks = &mut *self.breaks.borrow_mut();
-        breaks.calls += 1;
+        self.is_called();
+        let breaks = self.breaks.borrow();
         match breaks.fails {
             Some((after, times)) if breaks.calls > after && breaks.calls - after <= times => Err(Errno::IO),
             _ => Ok(self.tree.borrow()),
@@ -107,6 +124,7 @@ impl Drive for Disk {
     }
 
     fn path(&mut self, folder: &Folder) -> PathBuf {
+        self.is_called();
         self.tree.borrow().path_of(folder.node).unwrap_or_else(|| folder.path.clone())
     }
 

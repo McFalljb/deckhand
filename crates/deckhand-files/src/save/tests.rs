@@ -368,6 +368,49 @@ fn what_is_kept_beside_is_kept_by_the_disk() {
     }
 }
 
+/// A program that rewrites every file in the folder has seen the temporary one. It renames its own over that name while the disk is
+/// asked to keep what was saved.
+#[test]
+fn what_gets_the_temporary_files_name_stays() {
+    struct Late(Shared, PathBuf);
+    impl Disk for Late {
+        fn step(&mut self, step: Step) {
+            if step == Step::Written {
+                self.1 = temporaries(&self.0.path).remove(0);
+            }
+        }
+        fn swap(&self, a: &Path, b: &Path) -> bool {
+            self.0.swap(a, b)
+        }
+        fn rename_new(&self, from: &Path, to: &Path) -> Moved {
+            self.0.rename_new(from, to)
+        }
+        fn sync(&self, _: &File) -> io::Result<()> {
+            Ok(())
+        }
+        fn keep(&self, _: &Path) -> io::Result<()> {
+            let new = self.1.with_extension("new");
+            fs::write(&new, THEIR_TEMPORARY).and_then(|()| fs::rename(&new, &self.1))
+        }
+    }
+    let modes = [Mode::Swaps, Mode::CannotSwap, Mode::Gone, Mode::GoneAndNoExclusiveRename];
+    let is_lost = |mode: &Mode| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        if matches!(mode, Mode::Swaps | Mode::CannotSwap) {
+            fs::write(&path, "base\n").unwrap();
+        }
+        let found = look(&path, &Credentials::new(&Places::default()), 100).unwrap();
+        let shared = Shared { mode: *mode, path: path.clone(), acts: vec![], next: 0, went_back: false, is_private: false, alive: Vec::new() };
+        let mut disk = Late(shared, PathBuf::new());
+        assert!(matches!(save_on(&mut disk, found, b"ours", 0o644), Saved::Saved(_)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ours");
+        fs::read_to_string(&disk.1).ok().as_deref() != Some(THEIR_TEMPORARY)
+    };
+    // (known to be wrong: all of them)
+    assert_eq!(modes.into_iter().filter(is_lost).collect::<Vec<_>>(), modes);
+}
+
 #[test]
 fn a_disk_that_stops_swapping_loses_nothing() {
     struct Stops(Shared, std::cell::Cell<usize>);

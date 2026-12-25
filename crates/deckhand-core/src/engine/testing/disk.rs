@@ -186,6 +186,12 @@ impl Disk {
         tree.credentials = of_job;
         is
     }
+    /// The same, but it doesn't say whether that is a sign-in.
+    pub fn about(&self, path: impl AsRef<Path>) -> Option<Thing> {
+        let tree = self.tree.borrow();
+        let (_, node) = tree.walk(path.as_ref(), false, true).ok()?;
+        Some(tree.nodes[&node].about.clone())
+    }
     /// All that is in a folder, a line for each: its way, its permissions, and its text or where it leads.
     pub fn tree(&self, path: impl AsRef<Path>) -> Vec<String> {
         let root = self.real(path).expect("a folder");

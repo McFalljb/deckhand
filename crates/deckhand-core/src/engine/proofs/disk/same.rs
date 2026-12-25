@@ -78,7 +78,7 @@ fn on_real(root: &Path, other: &Other) {
         }),
         Other::Delete(at) => with(at, &remove),
         Other::Mode(at, mode) => with(at, &|at| set_mode(at, *mode)),
-        Other::Edit(_) | Other::Mount(_) | Other::Room(_) | Other::Within(_) => unreachable!("not here"),
+        Other::Edit(_) | Other::Mount(_) | Other::Room(_) | Other::Within(_) | Other::WithinAnew(_) => unreachable!("not here"),
     }
 }
 fn a_socket(at: &Path) {
@@ -300,7 +300,7 @@ fn in_both(disk: &Disk, (root, steps): (&Path, &Steps), after: usize, what: &Mea
         }
         Meanwhile::Stops => [disk.steps(), steps].iter().for_each(|steps| steps.stops(after)),
         Meanwhile::Dies => [disk.steps(), steps].iter().for_each(|steps| steps.dies(after)),
-        Meanwhile::Fails(_) | Meanwhile::DiesAnywhere => unreachable!("not here"),
+        Meanwhile::AtCall(_) | Meanwhile::Fails(_) | Meanwhile::DiesAnywhere => unreachable!("not here"),
     }
 }
 pub(super) fn sweep(disk: &Disk) {

@@ -3260,7 +3260,10 @@ export type TaskNews = { task: TaskRow, };
  * It did something. `tool`: what a subagent is using.
  */
 export type TaskOutputFact = { task: Line, tool?: Line, };
-export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
+/**
+ * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+ */
+export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
 /**
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
  * `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still

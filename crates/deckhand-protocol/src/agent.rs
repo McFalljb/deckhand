@@ -112,7 +112,8 @@ wire! {
         ; tab: TabId, session: SessionId, conversation: ConversationId, parent: AgentId, title: Line, folder: HostPath, model: Line, thinking: Line,
           account: Line, muted: bool, context: ContextUse, tasks: Vec<TaskRow>, last_message: Line
     }
-    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit: Exit, outcome: Outcome, last_output: Text }
+    /// `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit: Exit, outcome: Outcome, last_output: Text, agent: AgentId }
     /// `estimated`: Deckhand counted, the harness didn't say.
     pub struct ContextUse { used: Count, window: Count, estimated: bool, at: Wall }
 }

@@ -17,8 +17,8 @@ use deckhand_protocol::message::{ResultMessage, Said as Answered};
 use super::*;
 
 /// What doesn't hold yet, so the world leaves it out. Each line goes with the change that makes it hold:
-/// a dialog twice in a snapshot; 512 tasks at once; a hook that says late that a conversation began; a task's name that is used again.
-const NOT_YET: &[&str] = &["twice", "many", "late", "again"];
+/// a dialog twice in a snapshot; 512 tasks at once; a task's name that is used again, or that a list has right after its end.
+const NOT_YET: &[&str] = &["twice", "many", "again"];
 fn is_on(what: &str) -> bool {
     !NOT_YET.contains(&what)
 }
@@ -163,7 +163,8 @@ struct Truth {
     dialogs: BTreeSet<&'static str>,
     /// Whether it is in front of the turn.
     running: BTreeMap<String, bool>,
-    just_ended: Option<&'static str>,
+    /// A list can still have it, for so many ms.
+    just_ended: Option<(&'static str, u64)>,
     used: BTreeSet<&'static str>,
     /// Its words so far.
     said: usize,
@@ -191,7 +192,7 @@ impl Truth {
                 vec![fact]
             }
             Thing::Ends(name) if self.running.remove(*name).is_some() => {
-                self.just_ended = Some(name);
+                self.just_ended = Some((name, 19_000));
                 vec![json!({ "fact": "task_ended", "task": name, "exit": { "code": 1 }, "message": format!("{} it broke", mark(1)) })]
             }
             Thing::GoesBehind(name) => {
@@ -211,7 +212,7 @@ impl Truth {
     }
     fn background(&mut self, stale: bool) -> Value {
         let behind = self.running.iter().filter(|(_, in_front)| !**in_front).map(|(name, _)| task(name));
-        let stale = self.just_ended.take().filter(|name| stale && !self.running.contains_key(*name)).map(task);
+        let stale = self.just_ended.take().map(|(name, _)| name).filter(|name| stale && is_on("again") && !self.running.contains_key(*name)).map(task);
         json!({ "fact": "tasks", "running": behind.chain(stale).collect::<Vec<_>>(), "background": true })
     }
     /// Everything as it is now, and each dialog twice.
@@ -226,7 +227,8 @@ impl Truth {
     }
     /// Nothing of it is left, but that there were others.
     fn begins_anew(&mut self, id: String) {
-        *self = Self { stretch: self.stretch + 1, id, said: self.said, ..Self::default() };
+        let used = if is_on("again") { BTreeSet::new() } else { std::mem::take(&mut self.used) };
+        *self = Self { stretch: self.stretch + 1, id, said: self.said, used, ..Self::default() };
     }
 }
 fn mark(n: u64) -> String {
@@ -309,7 +311,7 @@ struct World {
     is_away: bool,
     /// It hasn't been answered yet that its conversation began.
     owes_start: Option<bool>,
-    /// The newest conversation of which the core can know.
+    /// The newest conversation of which the core can know. Of several with one id that is the first, until a hook said that another began.
     known: (usize, String),
     /// The newest word on whether its account has room. (One of a conversation that is over by then counts for nothing.)
     spent: (u64, usize, bool),
@@ -371,7 +373,7 @@ impl World {
         };
         it.waits(1_000);
         if hooks {
-            it.reports(vec![], if is_on("late") { way } else { (0, None) })
+            it.reports(vec![], way)
         } else {
             it.returns()
         }
@@ -379,7 +381,11 @@ impl World {
     }
     fn waits(&mut self, ms: u64) {
         self.now += ms;
+        self.truth.just_ended = self.truth.just_ended.and_then(|(name, left)| Some((name, left.checked_sub(ms)?)));
         self.team.waits(ms);
+        if self.children.iter().any(|child| child.is_settled(self.now)) {
+            self.settles(vec![]);
+        }
     }
 
     // ---- what is said of 1
@@ -395,17 +401,22 @@ impl World {
         if late > 0 { self.under_way.push((late, said)) } else { self.comes(said) }
     }
     fn comes(&mut self, said: Said) {
-        // (A harness waits for the hook that begins a conversation, for that has something to tell the agent. So none that names it
-        // comes first, once it has started somebody: `Report::Saw`)
-        let has_started = self.children.iter().any(|child| child.born == said.stretch);
-        let begins = self.under_way.iter().position(|(_, it)| it.stretch == said.stretch && it.begins_one() && it.at < said.at);
-        if let Some(first) = begins.filter(|_| has_started && self.known.0 < said.stretch && self.known.1 != said.conversation["conversation"]) {
+        // (Nobody is started in a conversation before the report of its beginning was answered: `AgentReport`, 3. So with somebody
+        // started in it, none that names it comes before that, nor one of a later conversation)
+        let is_first = |its: &Self, it: &Said| {
+            let is_named = its.known.0 >= said.stretch || its.known.1 == said.conversation["conversation"];
+            let is_before = it.stretch < said.stretch || it.stretch == said.stretch && !is_named;
+            is_before && it.begins_one() && it.at < said.at && its.children.iter().any(|child| child.born == it.stretch)
+        };
+        while let Some(first) = self.under_way.iter().position(|(_, it)| is_first(self, it)) {
             let (_, first) = self.under_way.remove(first);
             self.comes(first);
         }
         let is_new = said.stretch > self.known.0 && (said.begins_one() || self.known.1 != said.conversation["conversation"]);
         if is_new {
-            self.known = (said.stretch, said.conversation["conversation"].as_str().unwrap().into());
+            let id = said.conversation["conversation"].as_str().unwrap();
+            // (an id has the number of the first that was called so)
+            self.known = (if said.begins_one() { said.stretch } else { id["conv_".len()..].parse().unwrap() }, id.into());
             self.children.iter_mut().filter(|child| child.born < said.stretch).for_each(|child| child.is_ours = false);
         }
         if said.stretch >= self.known.0 {
@@ -456,7 +467,6 @@ impl World {
                 self.reports(facts, way);
             }
             Step::Clears { same, things, way } if self.key.is_some() => {
-                let way = if is_on("late") { way } else { (0, None) };
                 self.begins_anew(same, false);
                 let facts = self.things(&things);
                 self.reports(facts, way);
@@ -511,7 +521,7 @@ impl World {
                 }
                 self.waits(ms);
             }
-            Step::Turns { same, way } => self.turns(same, if is_on("late") { way } else { (0, None) }),
+            Step::Turns { same, way } => self.turns(same, way),
             Step::Arrives => self.is_so(),
             _ => {}
         }
@@ -745,6 +755,7 @@ impl World {
     /// All has arrived. Now everything is as it is.
     fn is_so(&mut self) {
         self.all_comes();
+        self.settles(vec![]);
         if self.key.is_some() {
             // (a hook that says nothing of all this: the hooks work)
             self.waits(1);

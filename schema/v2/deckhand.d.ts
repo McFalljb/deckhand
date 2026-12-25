@@ -866,7 +866,10 @@ declare module "deckhand" {
   export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & AgentTab | { "kind": "doc" } & DocTab | { "kind": "changes" } & ChangesTab | { "kind": "browser" } & BrowserTab | { "kind": "app" } & AppTab | { "kind": "atlas" } & AtlasTab;
   export type TaskId = `task_${number}` | `task_${number}@${string}`;
   export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
-  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
+  /**
+   * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+   */
+  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
   /**
    * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
    */

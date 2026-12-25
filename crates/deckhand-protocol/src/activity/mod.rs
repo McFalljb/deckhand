@@ -6,7 +6,9 @@
 //! | Who reports | What | How |
 //! |---|---|---|
 //! | an integration | turns, tasks, dialogs, the end of a quota | [`Report::Saw`] |
-//! | the core | that the program runs or ended, a lost link, a prompt it gave, its own questions, the agents this one started | the others |
+//! | the core | that the program runs or ended, a lost link, a prompt it gave, its own questions | the others |
+//!
+//! The agents that it started aren't known here: the core has a record of each, and says which run when it asks what this one does.
 //!
 //! **Over hooks, whatever an adapter reports can come late or twice.** Once all of it is there, everybody knows the same as if
 //! each had come at once, but for this (`tests/order.rs` holds that there is nothing else):
@@ -37,7 +39,7 @@ mod tasks;
 pub use kept::Kept;
 use serde::{Deserialize, Serialize};
 pub use tasks::{ENDED_MAX, RUNNING_MAX};
-use tasks::{End, Name, Tasks};
+use tasks::{End, Tasks};
 
 use crate::{
     agent::{ContextUse, ConversationFact, Fact, ModelFact, NowFact, TaskEndedFact, TaskRow, TurnEnd, TurnEndedFact, WaitsFor},
@@ -248,17 +250,6 @@ pub enum Report {
     /// `AskEnded`, whatever else becomes of it.
     Asked(NeedsUser),
     AskEnded(AskId),
-    /// An agent that wakes this one when it ends runs from now on: it was started, or one that had ended goes on
-    /// (`agent.resume`). To be said when it gets its id, before its program is started. So its end always comes after.
-    /// However much else it runs, there is room for it: whoever starts agents has a limit of their own.
-    ChildRuns {
-        agent: AgentId,
-        title: Line,
-    },
-    ChildEnded {
-        agent: AgentId,
-        outcome: Outcome,
-    },
     /// It has to do without something, like a tool that isn't there.
     Warned(Line),
     /// Somebody ends it, and its program will follow.
@@ -284,8 +275,8 @@ pub struct Seen {
 /// What came of a report, for whoever has to be told: each thing once, however often and in whichever order it is said.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Came {
-    /// Another conversation runs in it since then. What was the one before's is gone, its tasks and the agents it started, too.
-    /// This comes first.
+    /// Another conversation runs in it since then. What was the one before's is gone, its tasks, too. This comes first. (So whatever
+    /// it started before that moment isn't its own any more: `Activity::moment`.)
     Anew { since: u64 },
     /// A task ended, as it is to be told: also one of which it only now became known how.
     Task(TaskRow),
@@ -374,7 +365,6 @@ struct Who {
     agent: AgentId,
     role: AgentRole,
     harness: HarnessId,
-    parent: Option<AgentId>,
     reporter: Reporter,
     /// It was started to give a result, and without one it failed.
     answers: bool,
@@ -479,8 +469,8 @@ struct Ask {
 
 impl Activity {
     /// `answers`: it is started to give a result. A tab isn't, a subagent and a job are.
-    pub fn new(agent: AgentId, role: AgentRole, harness: HarnessId, parent: Option<AgentId>, reporter: Reporter, answers: bool) -> Self {
-        Self::of(Who { agent, role, harness, parent, reporter, answers })
+    pub fn new(agent: AgentId, role: AgentRole, harness: HarnessId, reporter: Reporter, answers: bool) -> Self {
+        Self::of(Who { agent, role, harness, reporter, answers })
     }
     fn of(who: Who) -> Self {
         Self {
@@ -525,9 +515,6 @@ impl Activity {
     pub fn has_result(&self) -> bool {
         self.result.is_some()
     }
-    pub fn parent(&self) -> Option<AgentId> {
-        self.who.parent
-    }
     /// Whether a turn runs, as far as anybody said. That isn't what it is doing: a question can hide it, and a lost link.
     pub fn in_turn(&self) -> bool {
         self.turn.runs.is
@@ -554,13 +541,13 @@ impl Activity {
     pub fn last_words(&self) -> Option<&Line> {
         self.last.as_ref().and_then(|(_, message)| message.as_ref())
     }
-    /// What it started, as it became known: all that runs, and the last that ended.
+    /// What its harness runs, as it became known: all that runs, and the last that ended.
     pub fn tasks(&self) -> impl Iterator<Item = &TaskRow> {
-        self.tasks_and_agents().map(|(task, _)| task)
-    }
-    /// The same, and which of them are agents.
-    pub fn tasks_and_agents(&self) -> impl Iterator<Item = (&TaskRow, Option<AgentId>)> {
         self.tasks.rows()
+    }
+    /// The moment of whatever happens to it now: later than all before it.
+    pub fn moment(&self, now: Now) -> u64 {
+        now.clock.get().max(self.clock + 1)
     }
 
     /// Whether to say now that nothing happens in a task, and since when: once, until something does. `computed`: when its
@@ -572,8 +559,9 @@ impl Activity {
         self.tasks.stalled(task, computed, now, quiet_ms)
     }
 
-    /// What it is doing. If several fit, the first of the order at [`ActivityState`].
-    pub fn state(&self, now: Wall) -> ActivityState {
+    /// What it is doing. If several fit, the first of the order at [`ActivityState`]. `children`: the agents that it started, that still
+    /// run, and whose end will wake it, each by its line among its tasks.
+    pub fn state(&self, now: Wall, children: &[TaskId]) -> ActivityState {
         match self.run {
             Run::NotYet => return ActivityState::NotStarted(NotStarted {}),
             Run::Over(exit, _) => return ActivityState::Exited(Exited { outcome: self.outcome(exit) }),
@@ -593,7 +581,7 @@ impl Activity {
         if self.turn.runs.is || begins.is_some_and(|(_, soon)| soon) {
             return ActivityState::Working(Working {});
         }
-        NonEmpty::new(self.held().collect())
+        NonEmpty::new(self.held().chain(children.iter().copied()).collect())
             .map_or_else(|| ActivityState::Idle(Idle { after: self.last.as_ref().map(|(how, _)| *how) }), |what| ActivityState::WaitingOnBackground(WaitingOnBackground { what }))
     }
     /// When to look again if nothing is reported until then: only time changes what it does then.
@@ -608,7 +596,7 @@ impl Activity {
     fn parked(&self) -> Option<&Parked> {
         self.quota.is.as_ref().filter(|_| self.quota.at >= self.room)
     }
-    /// The work it will be woken by.
+    /// What its harness runs that it will be woken by.
     pub fn held(&self) -> impl Iterator<Item = TaskId> {
         self.tasks().filter(|row| row.kind.holds() && row.ended.is_none()).map(|row| row.task)
     }
@@ -628,32 +616,25 @@ impl Activity {
             (Some(_), None) => done(),
         }
     }
-    /// What still ran when its program ended, and nobody has said since how that went. What it started as an agent is a program
-    /// of its own, and goes on. (That one isn't named: not everybody who reads this may know of it.)
-    fn lost(&self) -> impl Iterator<Item = Line> {
-        let over = if let Run::Over(_, at) = self.run { Some(at.clock) } else { None };
-        let lost = over.into_iter().flat_map(|at| self.tasks.lost(at)).filter(|(row, _)| row.kind.holds());
-        lost.map(
-            |(row, goes_on)| {
-                if goes_on { Line::cleaned("An agent that it started was still running.") } else { Line::cleaned(&format!("“{}” was still running and ended with it.", row.title.as_str())) }
-            },
-        )
-    }
+    /// What it had to do without, and what ended with its program.
     fn warnings(&self, exit: Option<Exit>) -> Vec<Line> {
+        let over = if let Run::Over(_, at) = self.run { Some(at.clock) } else { None };
+        let lost = over.into_iter().flat_map(|at| self.tasks.lost(at)).filter(|row| row.kind.holds());
+        let lost = lost.map(|row| Line::cleaned(&format!("“{}” was still running and ended with it.", row.title.as_str())));
         let badly = exit.filter(|exit| !exit.is_good() && self.stopped.is_none()).map(|exit| Line::cleaned(&format!("Its program {exit} after that.")));
-        self.warnings.iter().cloned().chain(self.lost()).chain(badly).collect()
+        self.warnings.iter().cloned().chain(lost).chain(badly).collect()
     }
 
     /// Takes in what is reported, and gives back what came of it. Nothing that anybody reports, in whatever order, makes it
     /// panic, and what contradicts itself changes nothing.
     pub fn report(&mut self, now: Now, report: Report, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
         let began = if let Report::Saw(seen) = &report { seen.began } else { None };
-        let clock = began.map_or(now.clock.get().max(self.clock + 1), |began| began.get().min(now.clock.get()));
+        let clock = began.map_or(self.moment(now), |began| began.get().min(now.clock.get()));
         let ago = (now.clock.get().saturating_sub(clock) / 1_000_000) as i64;
         let at = At { clock, wall: Wall::at(now.wall.ms().saturating_sub(ago)), hook: began.is_some() };
         let mut came = match report {
             Report::Saw(seen) => self.saw(at, seen, ids),
-            report => self.take(at, report, ids),
+            report => self.take(at, report),
         };
         self.clock = self.clock.max(clock);
         if let (Run::Over(_, over), Ok(came)) = (self.run, &mut came) {
@@ -683,13 +664,11 @@ impl Activity {
         self.tasks.check()
     }
 
-    fn take(&mut self, at: At, report: Report, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
+    fn take(&mut self, at: At, report: Report) -> Result<Vec<Came>, Odd> {
         match (&report, self.run) {
             (Report::GoesOn, Run::Now) => return Err(Odd::Started),
             (Report::GoesOn | Report::Started | Report::Asked(_) | Report::AskEnded(_), _) | (Report::Warned(_), Run::NotYet) | (_, Run::Now) => {}
             (_, Run::NotYet) => return Err(Odd::NotStarted),
-            // (one that it started goes on, and ends later)
-            (Report::ChildEnded { .. }, Run::Over(..)) => {}
             (_, Run::Over(..)) => return Err(Odd::Over),
         }
         match report {
@@ -707,8 +686,6 @@ impl Activity {
                 let there = self.asks.iter().position(|there| there.is(ask) && there.dialog.is_none());
                 self.asks.remove(there.ok_or(Odd::Unknown)?);
             }
-            Report::ChildRuns { agent, title } => return self.tasks.runs(at, Name::Agent(agent), &title, None, ids).map(told),
-            Report::ChildEnded { agent, outcome } => return self.tasks.end(End { name: Name::Agent(agent), at, exit: None, outcome, output: None }, ids).map(told),
             Report::Warned(warning) => {
                 if self.warnings.len() < WAITING_MAX && !self.warnings.contains(&warning) {
                     self.warnings.push(warning);
@@ -790,11 +767,11 @@ impl Activity {
             }
             Fact::TurnEnded(turn) => return Ok(self.turn_ended(at, turn).into_iter().collect()),
             Fact::SubagentAsked(fact) => self.tasks.asked(at, fact),
-            Fact::TaskBegan(task) => return self.tasks.runs(at, Name::Own(task.task.clone()), &task.title, Some((&task, false)), ids).map(told),
-            Fact::TaskOutput(output) => self.tasks.output(at, &Name::Own(output.task))?,
+            Fact::TaskBegan(task) => return self.tasks.runs(at, &task, false, ids).map(told),
+            Fact::TaskOutput(output) => self.tasks.output(at, &output.task)?,
             Fact::TaskEnded(end) => {
                 let (outcome, output) = self.who.outcome_of(&end);
-                return self.tasks.end(End { name: Name::Own(end.task), at, exit: end.exit, outcome, output }, ids).map(told);
+                return self.tasks.end(End { name: end.task, at, exit: end.exit, outcome, output }, ids).map(told);
             }
             Fact::Tasks(list) => return Ok(told(self.tasks.list(at, &list.running, list.background == Some(true), ids))),
             Fact::DialogOpened(dialog) => self.dialog(at, &dialog.dialog, Some(dialog.waits_for), ids)?,

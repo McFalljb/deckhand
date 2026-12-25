@@ -664,9 +664,17 @@ fn whoever_goes_on_has_what_it_had() {
     team.reports(2, &[now(true, &[]), talks(ONE, Some(false)), gives("42")]);
     team.ends(2, Some(Exit::Code(0)));
     assert_eq!((team.told(1), team.state(1)), (vec!["no 2 exited done: 42".into()], "idle".into()));
+    let line = |team: &mut Team| {
+        let tasks = team.row(1).tasks.unwrap();
+        assert_eq!((tasks.len(), tasks[0].agent), (1, Some(agent(2))));
+        (tasks[0].task, tasks[0].ended.is_some())
+    };
+    let first = line(&mut team);
     team.goes_on(2);
     assert_eq!(team.state(2), "not_started");
     team.begins(2, 12);
+    let next = line(&mut team);
+    assert!(first.1 && !next.1 && first.0 != next.0, "a run that was told as ended stays so, and the next one is another: {first:?}, {next:?}");
     assert_eq!((team.state(1), team.looks_at(1, "agt_2").unwrap().conversation), ("waiting_on_background".into(), Some(ONE.parse().unwrap())));
     // (what it gave before isn't what it gives now)
     team.reports(2, &[now(true, &[]), talks(ONE, Some(true))]);
@@ -681,6 +689,26 @@ fn whoever_goes_on_has_what_it_had() {
     team.ends(12, Some(Exit::Code(1)));
     team.waits(5_000);
     assert_eq!((team.told(1), team.state(1)), (vec!["no 2 exited failed program_failed".into()], "idle".into()));
+}
+
+/// What was told of one that ended stays, whatever becomes of those that go on without it.
+#[test]
+fn an_end_that_was_told_stays() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.starts(2, child_of(1, 2, true));
+    let mut script = team.listens();
+    team.reports(1, &[now(false, &["build"])]);
+    team.ends(1, Some(Exit::Code(0)));
+    let end = team.row(1).activity;
+    let warnings = json!(["An agent that it started is still running.", "“build” was still running and ended with it."]);
+    assert_eq!(serde_json::to_value(&end).unwrap()["outcome"]["warnings"], warnings);
+    team.restarts();
+    assert_eq!(team.row(1).activity, end);
+    team.events(&mut script);
+    team.ends(2, Some(Exit::Code(1)));
+    team.waits(5_000);
+    assert_eq!((team.row(1).activity, team.state(2)), (end, "exited failed program_failed".into()));
 }
 
 #[test]
@@ -710,7 +738,7 @@ fn another_conversation_has_nothing_to_do_with_the_one_before() {
             let n = if who == "the one that started it" { 1 } else { 2 };
             team.reports(n, std::slice::from_ref(&says));
             let parents = [2, 3].map(|n| team.row(n).parent.is_some());
-            let (told, holds) = (team.told(1), team.desk.model().activity.doing.get(&agent(1)).unwrap().activity.held().next().is_some());
+            let (told, holds) = (team.told(1), team.state(1) == "waiting_on_background");
             let case = format!("{says} of {who}");
             match (is_another, n) {
                 (false, _) => assert_eq!((parents, told, holds), ([true, true], vec!["no 3 needs_user permission".into()], true), "{case}"),

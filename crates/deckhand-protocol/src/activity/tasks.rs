@@ -8,7 +8,7 @@ use super::{At, HOOK_MAX, Lost, Odd, Outcome, WAITING_MAX, may_still_come};
 use crate::{
     activity::{Exit, NewIds},
     agent::{SubagentAskedFact, TaskBeganFact, TaskKind, TaskRow},
-    id::{AgentId, TaskId},
+    id::TaskId,
     text::{Line, Text, Wall},
 };
 
@@ -37,7 +37,8 @@ pub(super) struct Tasks {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Task {
-    name: Name,
+    /// By which its harness knows it.
+    name: Line,
     row: TaskRow,
     /// Without it, only a list has had it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,16 +68,9 @@ struct Task {
 fn nobody_saw() -> Wall {
     Wall::at(0)
 }
-/// The harness's own names and the core's agents can't be taken for each other.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Name {
-    Own(Line),
-    Agent(AgentId),
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct End {
-    pub name: Name,
+    pub name: Line,
     pub at: At,
     pub exit: Option<Exit>,
     pub outcome: Outcome,
@@ -103,8 +97,8 @@ impl At {
 }
 
 impl Tasks {
-    pub fn rows(&self) -> impl Iterator<Item = (&TaskRow, Option<AgentId>)> {
-        self.all.iter().map(|task| (&task.row, if let Name::Agent(agent) = task.name { Some(agent) } else { None }))
+    pub fn rows(&self) -> impl Iterator<Item = &TaskRow> {
+        self.all.iter().map(|task| &task.row)
     }
 
     /// What nobody would say again, and what a hook that is on its way can still speak of. (What a task printed can be long, and
@@ -114,8 +108,8 @@ impl Tasks {
         // (over a link nothing comes late, so there the time of a list makes no difference)
         let recent = |list: Option<At>| list.filter(|list| list.hook && may_still_come(list.clock, now));
         let small = |task: &Task| {
-            let TaskRow { task: id, kind, title, started, ended, exit, outcome, last_output: _ } = &task.row;
-            let row = TaskRow { task: *id, kind: *kind, title: title.clone(), started: *started, ended: *ended, exit: *exit, outcome: outcome.clone(), last_output: None };
+            let TaskRow { task: id, kind, title, started, ended, exit, outcome, last_output: _, agent } = &task.row;
+            let row = TaskRow { task: *id, kind: *kind, title: title.clone(), started: *started, ended: *ended, exit: *exit, outcome: outcome.clone(), last_output: None, agent: *agent };
             // (that a list had it once is all that matters later, and only of a subagent)
             let listed = recent(task.listed).or(task.listed.filter(|_| task.row.kind == TaskKind::Subagent).map(|_| At { clock: 0, wall: nobody_saw(), hook: false }));
             Task { row, name: task.name.clone(), agent_type: task.agent_type.clone(), active: nobody_saw(), listed, ..*task }
@@ -170,7 +164,7 @@ impl Tasks {
     }
 
     /// Something happens in it.
-    pub fn output(&mut self, at: At, name: &Name) -> Result<(), Odd> {
+    pub fn output(&mut self, at: At, name: &Line) -> Result<(), Odd> {
         let task = self.all.iter_mut().rfind(|task| task.name == *name).ok_or(Odd::Unknown)?;
         if task.ended.is_some() {
             return Err(Odd::Ended);
@@ -185,14 +179,13 @@ impl Tasks {
         let last = if background { &mut self.in_background } else { &mut self.listed };
         *last = last.filter(|last| at.clock < last.clock).or(Some(at));
         for task in running {
-            let named = Name::Own(task.task.clone());
-            let there = self.all.iter_mut().find(|task| task.name == named && task.is_meant(at, true));
+            let there = self.all.iter_mut().find(|there| there.name == task.task && there.is_meant(at, true));
             there.into_iter().for_each(|there| there.is_listed(at));
         }
         // (first what ended: it makes room)
         let mut done = self.end_missing();
         for task in running {
-            done.extend(self.runs(at, Name::Own(task.task.clone()), &task.title, Some((task, true)), ids).unwrap_or_default());
+            done.extend(self.runs(at, task, true, ids).unwrap_or_default());
         }
         done
     }
@@ -204,10 +197,10 @@ impl Tasks {
         missing.flat_map(|(at, background)| self.end_all(at, None, |task| task.is_missing(at, background))).collect()
     }
 
-    /// Something runs. `own`: as the harness said it, and whether only a list of what runs has it.
-    pub fn runs(&mut self, at: At, name: Name, title: &Line, own: Option<(&TaskBeganFact, bool)>, ids: &mut impl NewIds) -> Result<Vec<TaskRow>, Odd> {
-        let listed = own.is_some_and(|(_, listed)| listed);
-        if let Some(there) = self.all.iter_mut().find(|task| task.name == name && task.is_meant(at, listed)) {
+    /// Something runs, as the harness said it. `listed`: only a list of what runs has it.
+    pub fn runs(&mut self, at: At, says: &TaskBeganFact, listed: bool, ids: &mut impl NewIds) -> Result<Vec<TaskRow>, Odd> {
+        let name = &says.task;
+        if let Some(there) = self.all.iter_mut().find(|task| task.name == *name && task.is_meant(at, listed)) {
             if there.ended.is_some() || listed && there.began.is_some() {
                 // (what was told of one that ended stays)
             } else if there.began.is_none() {
@@ -219,23 +212,22 @@ impl Tasks {
             }
             return Ok(vec![]);
         }
-        if own.is_some() && self.all.iter().filter(|task| task.runs_in_it()).count() >= RUNNING_MAX {
+        if self.all.iter().filter(|task| task.ended.is_none()).count() >= RUNNING_MAX {
             return Err(Odd::TooMany);
         }
-        let own = own.map(|(task, _)| task);
-        let (kind, mut agent_type) = own.map_or((TaskKind::Subagent, None), |task| (task.kind, task.agent_type.clone()));
-        let asked = self.asked_for.iter_mut().find(|asked| !asked.used && kind == TaskKind::Subagent && agent_type.as_ref() == Some(&asked.fact.agent_type));
-        let title = asked.map_or(title, |asked| {
+        let mut agent_type = says.agent_type.clone();
+        let asked = self.asked_for.iter_mut().find(|asked| !asked.used && says.kind == TaskKind::Subagent && agent_type.as_ref() == Some(&asked.fact.agent_type));
+        let title = asked.map_or(&says.title, |asked| {
             (asked.used, agent_type) = (true, None);
             &asked.fact.title
         });
-        let row = TaskRow { task: name.new_id(ids), kind, title: title.clone(), started: at.wall, ended: None, exit: None, outcome: None, last_output: None };
-        let until = own.and_then(|task| task.timeout_ms).map(|ms| Wall::at(at.wall.ms().saturating_add_unsigned(ms.get())));
-        let elsewhere = own.is_some_and(|task| task.elsewhere == Some(true));
+        let row = TaskRow { task: ids.task(name), kind: says.kind, title: title.clone(), started: at.wall, ended: None, exit: None, outcome: None, last_output: None, agent: None };
+        let until = says.timeout_ms.map(|ms| Wall::at(at.wall.ms().saturating_add_unsigned(ms.get())));
+        let elsewhere = says.elsewhere == Some(true);
         let began = (!listed).then_some(at.clock);
         self.all.push(Task { name: name.clone(), row, began, again: None, ended: None, listed: listed.then_some(at), agent_type, until, elsewhere, active: at.wall, told: None });
         // Its end was faster, or that of one before it, whose beginning is still on its way.
-        let early = self.early.iter().enumerate().filter(|(_, end)| end.name == name && at.clock < end.at.clock + HOOK_MAX);
+        let early = self.early.iter().enumerate().filter(|(_, end)| end.name == *name && at.clock < end.at.clock + HOOK_MAX);
         let early = early.min_by_key(|(_, end)| (end.at.clock < at.clock, end.at.clock)).map(|(i, _)| i);
         let mut done = early.and_then(|i| self.early.remove(i)).and_then(|end| self.end(end, ids).ok()).unwrap_or_default();
         // Or it isn't in a list that was made since.
@@ -286,10 +278,10 @@ impl Tasks {
     pub fn lose(&mut self, at: At) -> Vec<TaskRow> {
         self.end_all(at, Some(&Outcome::Lost(Lost {})), |task| task.ended.is_none())
     }
-    /// What was lost then, and whether that is an agent of its own.
-    pub fn lost(&self, at: u64) -> impl Iterator<Item = (&TaskRow, bool)> {
+    /// What was lost then.
+    pub fn lost(&self, at: u64) -> impl Iterator<Item = &TaskRow> {
         let lost = self.all.iter().filter(move |task| task.ended == Some(at) && matches!(task.row.outcome, Some(Outcome::Lost(_))));
-        lost.map(|task| (&task.row, matches!(task.name, Name::Agent(_))))
+        lost.map(|task| &task.row)
     }
     fn end_all(&mut self, at: At, outcome: Option<&Outcome>, which: impl Fn(&Task) -> bool) -> Vec<TaskRow> {
         let these = self.all.iter_mut().filter(|task| which(task));
@@ -312,17 +304,16 @@ impl Tasks {
         self.early.retain(|end| may_still_come(end.at.clock, now));
         self.asked_for.retain(|asked| may_still_come(asked.at, now));
     }
-    /// The program that ran these is gone, and another takes its place, which uses the same names anew. The agents go on. What was
-    /// lost.
+    /// The program that ran these is gone, and another takes its place, which uses the same names anew. What was lost.
     pub fn another_run(&mut self, at: At) -> Vec<TaskRow> {
-        let lost = self.end_all(at, Some(&Outcome::Lost(Lost {})), Task::runs_in_it);
-        *self = Self { all: std::mem::take(&mut self.all).into_iter().filter(|task| task.ended.is_none()).collect(), ..Self::default() };
+        let lost = self.lose(at);
+        *self = Self::default();
         lost
     }
     /// Another conversation began then. Of the one before is left what it still runs by a list that was made since.
     pub fn anew(&mut self, since: u64) {
         let is_since = |at: &At| at.clock >= since;
-        self.all.retain(|task| task.last_began() >= Some(since) || task.runs_in_it() && task.listed.as_ref().is_some_and(is_since));
+        self.all.retain(|task| task.last_began() >= Some(since) || task.ended.is_none() && task.listed.as_ref().is_some_and(is_since));
         self.early.retain(|end| end.at.clock >= since);
         self.asked_for.retain(|asked| asked.at >= since);
         (self.listed, self.in_background) = (self.listed.filter(is_since), self.in_background.filter(is_since));
@@ -336,7 +327,7 @@ impl Tasks {
             ((0..runs.len()).any(|i| runs[..i].contains(&runs[i])), "one task runs twice"),
             (all.iter().any(|task| task.row.outcome.is_some() && running(task)), "a task has an outcome and runs"),
             (all.iter().any(|task| task.row.ended.is_some() == running(task)), "a task ended by one clock only"),
-            (all.iter().filter(|task| task.runs_in_it()).count() > RUNNING_MAX, "it runs more than there can be"),
+            (runs.len() > RUNNING_MAX, "it runs more than there can be"),
             (all.iter().filter(|task| !running(task)).count() > RUNNING_MAX + ENDED_MAX || self.early.len().max(self.asked_for.len()) > WAITING_MAX, "it grew too large"),
         ];
         rules.iter().find(|(broken, _)| *broken).map_or(Ok(()), |(_, rule)| Err(*rule))
@@ -362,13 +353,9 @@ impl Task {
     /// A list that was made then should have had it. (A subagent that no list had can run in front of the turn, so one of the
     /// background says nothing of it.) That it ended before its program did, a list from before that can still say.
     fn is_missing(&self, at: At, background: bool) -> bool {
-        let own = matches!(self.name, Name::Own(_)) && !(background && self.row.kind == TaskKind::Subagent && self.listed.is_none());
+        let in_front = background && self.row.kind == TaskKind::Subagent && self.listed.is_none();
         let ran = self.last_began() <= Some(at.clock) && self.listed.is_none_or(|listed| listed.clock < at.clock);
-        own && ran && self.is_open() && self.ended.is_none_or(|ended| at.clock < ended && self.row.outcome.is_some())
-    }
-    /// It runs in the agent's own program.
-    fn runs_in_it(&self) -> bool {
-        self.ended.is_none() && matches!(self.name, Name::Own(_))
+        !in_front && ran && self.is_open() && self.ended.is_none_or(|ended| at.clock < ended && self.row.outcome.is_some())
     }
     /// What was only lost, or only missing from a list, can still say how it ended.
     fn is_open(&self) -> bool {
@@ -379,16 +366,8 @@ impl Task {
     }
     /// Another run of the same name.
     fn another(&self, began: Option<u64>, at: At, ids: &mut impl NewIds) -> Self {
-        let row = TaskRow { task: self.name.new_id(ids), started: at.wall, ended: None, exit: None, outcome: None, last_output: None, ..self.row.clone() };
+        let row = TaskRow { task: ids.task(&self.name), started: at.wall, ended: None, exit: None, outcome: None, last_output: None, ..self.row.clone() };
         let listed = self.listed.filter(|listed| Some(listed.clock) >= began);
         Self { row, began, again: None, ended: None, listed, active: at.wall, told: None, ..self.clone() }
-    }
-}
-impl Name {
-    fn new_id(&self, ids: &mut impl NewIds) -> TaskId {
-        match self {
-            Self::Own(name) => ids.task(name),
-            Self::Agent(agent) => ids.task(&Line::cleaned(&agent.to_string())),
-        }
     }
 }

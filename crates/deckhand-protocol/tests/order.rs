@@ -2,7 +2,7 @@
 //! its hook began. A task has a beginning and an end, in whichever order they come. An end that was told stays.
 //!
 //! So whoever listens knows the same in the end as if each had come at once, but for what is `WEAK`. What the core says
-//! itself (a prompt, a child, a question of `ask_user`) is known at once, so no hook that began later came before it.
+//! itself (a prompt, a question of `ask_user`) is known at once, so no hook that began later came before it.
 //!
 //! And a core that is killed on the way, wherever that is, makes no difference: `a_new_core_knows_what_the_old_one_would`.
 
@@ -61,18 +61,13 @@ fn begins(name: &str, kind: &str) -> Said {
     fact["fact"] = "task_began".into();
     hook(fact)
 }
-fn child(agent: u32, runs: bool) -> Said {
-    let agent = format!("agt_{agent}").parse().unwrap();
-    let done = || serde_json::from_value(json!({ "result": "done", "warnings": [] })).unwrap();
-    core(if runs { Report::ChildRuns { agent, title: Line::new("a child").unwrap() } } else { Report::ChildEnded { agent, outcome: done() } })
-}
 
 /// By both clocks, in milliseconds.
 fn now(ms: u64) -> Now {
     Now { wall: Wall::at(ms as i64), clock: Serial::new(ms * 1_000_000).unwrap() }
 }
 fn one() -> Activity {
-    let mut activity = Activity::new("agt_1".parse().unwrap(), AgentRole::TabAgent, HarnessId::new("claude").unwrap(), None, Reporter::Hooks, false);
+    let mut activity = Activity::new("agt_1".parse().unwrap(), AgentRole::TabAgent, HarnessId::new("claude").unwrap(), Reporter::Hooks, false);
     activity.report(now(0), Report::Started, &mut Ids::default()).unwrap();
     activity
 }
@@ -148,7 +143,7 @@ impl Listener {
         told.sort();
         runs.sort();
         let state = |at| {
-            let state = format!("{:?}", activity.state(Wall::at(at)));
+            let state = format!("{:?}", activity.state(Wall::at(at), &[]));
             if state.starts_with("WaitingOnBackground") { "WaitingOnBackground".into() } else { state }
         };
         let talks = (activity.conversation(), activity.model(), activity.context().map(|it| it.used), activity.last_words());
@@ -198,8 +193,6 @@ fn of_everything() -> Vec<Said> {
         hook(json!({ "fact": "subagent_asked", "agent_type": "Explore", "title": "Find the port" })),
         explores("e"),
         explores("f"),
-        child(2, true),
-        child(2, false),
     ]);
     all
 }
@@ -419,7 +412,7 @@ fn what_one_hook_says_counts_in_its_order() {
         let (mut activity, mut l) = (one(), Listener::default());
         let all = Said { report: Report::Saw(seen(facts)), ..hook(facts[0].clone()) };
         [0, 7].into_iter().for_each(|late| _ = l.hears(&mut activity, 5, late, &all).unwrap());
-        serde_json::to_value(activity.state(Wall::at(10))).unwrap()["state"].as_str().unwrap().to_string()
+        serde_json::to_value(activity.state(Wall::at(10), &[])).unwrap()["state"].as_str().unwrap().to_string()
     };
     let task_begins = begins("t", "command").fact;
     let turn = |what: &str| if what == "began" { json!({ "fact": "turn_began" }) } else { json!({ "fact": "turn_ended", "how": "finished" }) };
@@ -441,7 +434,7 @@ fn no_hook_speaks_from_the_future() {
     let mut says = |ms: u64, began: u64, fact: Value| {
         let report = Report::Saw(Seen { began: Some(now(began).clock), ..seen(&[fact]) });
         activity.report(now(ms), report, &mut ids).unwrap();
-        serde_json::to_value(activity.state(Wall::at(ms as i64))).unwrap()["state"].clone()
+        serde_json::to_value(activity.state(Wall::at(ms as i64), &[])).unwrap()["state"].clone()
     };
     assert_eq!(says(1, 90_000, json!({ "fact": "turn_began" })), "working");
     assert_eq!(says(2, 2, json!({ "fact": "turn_ended", "how": "finished" })), "idle");
@@ -475,7 +468,7 @@ fn an_id_stays_with_the_run_it_was_given_to() {
 /// What a harness can do: a small world, in which each name is used once. One task never ends. `twice`: another end comes for
 /// some. From 16 on: what begins another conversation, and what ends with one. Each with when it is said.
 fn world(steps: &[(u8, u8)], twice: bool) -> Vec<(u64, Said)> {
-    let (mut runs, mut in_front, mut children, mut gone) = (vec![], BTreeSet::new(), vec![], vec![]);
+    let (mut runs, mut in_front) = (vec![], BTreeSet::new());
     let (mut last, mut just_ended, mut turn, mut id, mut n, mut ms) = (None, None, false, None, 1, 1);
     let mut all = vec![(1, begins("forever", "command"))];
     for (what, which) in steps {
@@ -523,21 +516,8 @@ fn world(steps: &[(u8, u8)], twice: bool) -> Vec<(u64, Said)> {
                 ms += 25_000;
                 core(Report::Prompted)
             }
-            13 => {
-                n += 1;
-                children.push(n);
-                child(n, true)
-            }
-            14 if !children.is_empty() => {
-                gone.push(children.remove(which % children.len()));
-                child(gone[gone.len() - 1], false)
-            }
-            15 if !gone.is_empty() => {
-                children.push(gone.remove(which % gone.len()));
-                child(children[children.len() - 1], true)
-            }
             16 => {
-                (runs, children, turn) = (vec![], vec![], false);
+                (runs, turn) = (vec![], false);
                 id = Some(json!(["conv_a", "conv_b"][which % 2]));
                 talks(["conv_a", "conv_b"][which % 2], Some(which % 3 == 0))
             }

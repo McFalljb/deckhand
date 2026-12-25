@@ -53,6 +53,8 @@ state! {
         agents: Kept<AgentId, agents::Agent> = "agents",
         /// What it does. Each has both.
         doing: Live<AgentId, agents::Doing>,
+        /// Whom it started, by what those say themselves (`Agent::whose`).
+        children: Live<AgentId, std::collections::BTreeSet<AgentId>>,
         /// What it was started for, once it is there.
         results: Kept<AgentId, agents::Said> = "agent_results",
         /// What it has to be told. (Part 2 puts it into the store.)

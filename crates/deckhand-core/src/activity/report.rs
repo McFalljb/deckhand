@@ -49,7 +49,7 @@ pub fn saw(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Resu
         return Err(Odd::Over);
     }
     let kept = Seen { facts: seen.facts.iter().cloned().map(as_it_is_kept).collect(), ..seen.clone() };
-    agents::hears(cx, agent, [Report::Saw(kept)])?;
+    agents::hears(cx, agent, Report::Saw(kept))?;
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     cx.tell(News::Saw { agent, seen });
     Ok(if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None })

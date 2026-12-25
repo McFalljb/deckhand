@@ -74,7 +74,7 @@ pub fn target(see: &See<'_>, agent: AgentId) -> Target {
     let (started, other_account, atlas) = (is_started_by(see, agent), is_of_another_account(see, agent), is_atlas(its, agent));
     let is = Is::Agent { started, taken_over: row.taken_over, muted: row.muted, other_account, atlas };
     // Nothing gets lost with it: it does nothing, and nothing runs in it.
-    let is_quiet = matches!(doing.state(), ActivityState::Idle(_) | ActivityState::NotStarted(_) | ActivityState::Exited(_));
+    let is_quiet = matches!(doing.is, ActivityState::Idle(_) | ActivityState::NotStarted(_) | ActivityState::Exited(_));
     let harmless = is_quiet && doing.activity.tasks().all(|task| task.ended.is_some());
     Target { harmless, ..Target::new(how_far(see, itself(see.who), agent), is) }
 }
@@ -151,10 +151,8 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
     let (row, doing) = its.agents.get(&agent).zip(its.doing.get(&agent))?;
     let Known { tab, session, placement, account, folder, title } = &row.known;
     let activity = &doing.activity;
-    let is_hidden = |child: AgentId| !is_shown(see, child);
     let folder = activity.folder().and_then(|folder| Place::new(folder.as_str()).ok()).or_else(|| folder.clone());
-    let tasks = activity.tasks_and_agents().map(|(task, child)| task_for(see, task, child.is_some_and(is_hidden), whole));
-    let mut state = doing.state();
+    let mut state = doing.is.clone();
     state_for(see, &mut state);
     Some(see.all(AgentRow {
         agent,
@@ -174,15 +172,22 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
         account: account.as_ref().map(|account| account.name.clone()),
         muted: Some(row.muted),
         context: activity.context().cloned(),
-        tasks: Some(tasks.collect()),
+        tasks: Some(works(see, agent, whole)),
         last_message: activity.last_words().filter(|_| is_told_all(see)).cloned(),
     }))
 }
-/// `is_hidden`: it is an agent that they may not see. Then they are told that something runs.
-fn task_for(see: &See<'_>, task: &TaskRow, is_hidden: bool, whole: bool) -> TaskRow {
-    let mut task = task.clone();
+/// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result.
+pub(super) fn works(see: &See<'_>, agent: AgentId, whole: bool) -> Vec<TaskRow> {
+    let its = &see.model.activity;
+    let own = its.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks().cloned());
+    let children = its.children(agent).filter_map(|child| its.as_task(child));
+    own.chain(children).map(|task| task_for(see, task, whole)).collect()
+}
+/// Of an agent that they may not see they are told that something runs.
+fn task_for(see: &See<'_>, mut task: TaskRow, whole: bool) -> TaskRow {
+    let is_hidden = task.agent.is_some_and(|agent| !is_shown(see, agent));
     if is_hidden {
-        task.title = Line::cleaned("An agent");
+        (task.title, task.agent) = (Line::cleaned("An agent"), None);
     }
     if is_hidden || !is_told_all(see) {
         task.last_output = None;

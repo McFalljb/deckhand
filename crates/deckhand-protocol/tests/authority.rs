@@ -1252,7 +1252,7 @@ proptest! {
     #[test]
     fn a_visitor_gets_what_both_machines_allow(home in some_rights(), there in some_bounds()) {
         let visitor = home.visiting(&Policies::new(as_policy(&there)));
-        prop_assert_eq!(visitor.is_ok(), home.reach() == Reach::PairedMachines);
+        prop_assert_eq!(visitor.is_ok(), home.reach() == Reach::PairedMachines && there.reach >= Reach::AllLocal);
         if let Ok(visitor) = visitor {
             prop_assert!(visitor.is_within(&home) && visitor.reach() <= there.reach && visitor.control() <= there.control && visitor.level() <= there.level);
             prop_assert!(visitor.reach() < Reach::PairedMachines, "it doesn't go on from there");

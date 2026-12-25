@@ -25,6 +25,9 @@ pub struct Origin {
     /// It never comes back, and somebody that it started can.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) forgotten: bool,
+    /// What it has on its own machine, if it is from another one: by the last word from there (`visits`). `None`: there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) at_home: Option<Box<AgentRights>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,25 +45,20 @@ pub enum StartedBy {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asked: Option<Box<Bounds>>,
     },
-    /// It runs on another machine and asks for something here. `rights`: what it has there.
-    Elsewhere { rights: Box<AgentRights> },
+    /// It runs on another machine and asks for something here. What it has there, `visits` says each time.
+    Elsewhere,
 }
 
 impl Origin {
     pub fn new(by: StartedBy, project: Option<ProjectId>, confinement: Confinement, shell: bool) -> Self {
-        Self { by, project, confinement, shell, forgotten: false }
+        Self { by, project, confinement, shell, forgotten: false, at_home: None }
     }
     /// The same agent goes on, and `now` says where and how. It stays whose it was, whoever has it go on: else a restart would
-    /// make a child somebody that the user started. (What it has on its own machine, that one says anew each time.) `starters`: the
-    /// project of whoever started it.
+    /// make a child somebody that the user started. `starters`: the project of whoever started it.
     pub(super) fn goes_on(&self, now: &Self, starters: Option<ProjectId>) -> Self {
-        let (by, said) = match (&self.by, &now.by) {
-            (StartedBy::Elsewhere { .. }, by @ StartedBy::Elsewhere { .. }) => (by, None),
-            // (how far it is from somebody else says nothing)
-            (by @ StartedBy::Agent { agent, .. }, StartedBy::Agent { agent: from, place, .. }) if agent == from => (by, Some(*place)),
-            (by, _) => (by, None),
-        };
-        let mut goes_on = Self { by: by.clone(), forgotten: self.forgotten, ..now.clone() };
+        // (how far it is from somebody else says nothing)
+        let said = if let StartedBy::Agent { agent, place, .. } = &now.by { self.parent().filter(|it| *it == agent).map(|_| *place) } else { None };
+        let mut goes_on = Self { by: self.by.clone(), forgotten: self.forgotten, at_home: self.at_home.clone(), ..now.clone() };
         if said.is_some() || self.project != now.project {
             goes_on.is_apart(starters, said);
         }
@@ -95,7 +93,7 @@ impl Origin {
                     Err(parent) => Err(parent.child(&starting)),
                 })
             }
-            StartedBy::Elsewhere { rights } => Some(rights.visiting(set)),
+            StartedBy::Elsewhere => self.at_home.as_ref().map(|rights| rights.visiting(set)),
         }
     }
 }

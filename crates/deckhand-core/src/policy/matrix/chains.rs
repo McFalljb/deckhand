@@ -1,6 +1,6 @@
 //! A starts B, and B starts C. Meanwhile the user changes what they chose, one of them goes on in another project, is forgotten or
 //! left behind, and a choice can't be read any more: everything that can happen, in every order, each core beginning where the
-//! last one ended. A can be from another machine, which says anew what it may there.
+//! last one ended. A can be from another machine, which gives it less there, or nothing, and more again.
 //!
 //! **What the plan promises (§3.13), and all that is held here: whatever an agent starts may at no moment do more than the agent
 //! could itself at that moment.** That is said of what it is allowed and of how far it gets, and so it is looked at twice: *equally
@@ -18,12 +18,13 @@ use std::collections::{HashMap, VecDeque};
 
 use deckhand_protocol::{
     authority::{About, Agents, Is, row},
-    policy::{Act, Bounds, Capability, Control, Decision, Level, Policies, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
+    error::ErrorCode,
+    policy::{Act, AgentRights, Bounds, Capability, Control, Decision, Level, Policies, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     which::{Place, Yes},
 };
 
 use super::{
-    super::{forgotten, stands},
+    super::{forgotten, rights_of, stands, visits},
     *,
 };
 
@@ -44,8 +45,10 @@ const fn apart(one: u64, other: u64) -> Reach {
 enum It {
     /// The one before it starts it, in this project.
     Starts(u64, How, u64),
-    /// The user has it go on in this project. (One from another machine: that says anew what it may, more or less than before.)
+    /// The user has it go on in this project.
     GoesOn(u64, u64),
+    /// The first one's own machine gives it this preset there now, or doesn't let it out any more (`None`).
+    AtHome(Option<Level>),
     Forgotten(u64),
     Chooses(Choice),
     /// What the user chose for project 2.
@@ -75,7 +78,8 @@ fn events() -> Vec<It> {
     let starts = [(2, How::AsItIs, 1), (2, How::Beside, 2), (2, How::WithLess, 3), (3, How::Beside, 1), (3, How::AsItIs, 2), (3, How::ForAJob, 3)];
     let chooses = [Choice::Strict, Choice::Free, Choice::NoFiles, Choice::Little, Choice::Much];
     let others = [It::GoesOn(1, 2), It::GoesOn(2, 3), It::GoesOn(3, 1), It::Forgotten(1), It::Forgotten(2), It::CantBeRead];
-    starts.map(|(n, how, at)| It::Starts(n, how, at)).into_iter().chain(chooses.map(It::Chooses)).chain(others).collect()
+    let at_home = [Some(Level::Strict), Some(Level::Free), None].map(It::AtHome);
+    starts.map(|(n, how, at)| It::Starts(n, how, at)).into_iter().chain(chooses.map(It::Chooses)).chain(others).chain(at_home).collect()
 }
 impl Choice {
     fn sets(self) -> Vec<PolicySet> {
@@ -103,21 +107,17 @@ impl Choice {
 
 /// All that a core leaves for the next one.
 type Store = BTreeMap<(String, String), String>;
-/// The first one of them, on another machine.
-fn visitor() -> AgentId {
-    "agt_1@0707070707070707".parse().unwrap()
-}
 fn id(store: &Store, n: u64) -> AgentId {
     if n == 1 && store.contains_key(&key(&visitor())) { visitor() } else { agent(n) }
 }
 fn key(agent: &AgentId) -> (String, String) {
     ("agent_origins".into(), serde_json::json!(agent).to_string())
 }
-/// It has this preset on its own machine, and is let out.
-fn visits(role: AgentRole, level: Level) -> StartedBy {
-    let mut home = Policy::preset(level);
-    home.roles.get_mut(&role).unwrap().reach = Reach::PairedMachines;
-    StartedBy::Elsewhere { rights: Box::new(Policies::new(home).rights(None, role, Confinement::None, true).unwrap()) }
+/// What somebody has on another machine with this preset, if that lets them out, and what else if it doesn't.
+fn at_home(role: AgentRole, level: Option<Level>) -> AgentRights {
+    let mut home = Policy::preset(level.unwrap_or(Level::Free));
+    home.roles.get_mut(&role).unwrap().reach = if level.is_some() { Reach::PairedMachines } else { Reach::AllLocal };
+    Policies::new(home).rights(None, role, Confinement::None, true).unwrap()
 }
 /// Where each of them is, as the store has it. `None`: it isn't there, or for good.
 fn lives(store: &Store, n: u64) -> Option<u64> {
@@ -160,15 +160,22 @@ fn after(store: &Store, it: It, met: &mut BTreeMap<&'static str, usize>) -> Opti
             begins(n, Origin::new(by, Some(project(at)), confinement, true), ["a start", "a start that is refused"])
         }
         It::GoesOn(n, at) => {
-            let from = lives(store, n).filter(|there| *there != at)?;
-            if from == NOWHERE {
-                let before = serde_json::from_value::<Origin>(origin(store, n)?).unwrap().by;
-                let StartedBy::Elsewhere { rights } = &before else { panic!("it is from elsewhere") };
-                let now = visits(rights.role, if before == visits(rights.role, Level::Free) { Level::Strict } else { Level::Free });
-                return begins(n, Origin::new(now, None, Confinement::None, true), ["may something else at home", "may nothing any more"]);
-            }
+            lives(store, n).filter(|there| ![at, NOWHERE].contains(there))?;
             let by = StartedBy::User { role: AgentRole::Atlas };
             begins(n, Origin::new(by, Some(project(at)), Confinement::None, true), ["goes on elsewhere", "can't go on there"])
+        }
+        It::AtHome(level) => {
+            lives(store, 1).filter(|there| *there == NOWHERE)?;
+            let had = serde_json::from_value::<Origin>(origin(store, 1)?).unwrap().at_home?;
+            let mut room = room();
+            room.desk.does(|cx| visits(cx, &visitor(), at_home(had.role, level)));
+            // It counts at once, for all of them.
+            for n in ALL {
+                let most = rights_of(room.desk.model(), &id(store, n)).map(AgentRights::level);
+                assert!(most <= level, "{n} has {most:?} while the visitor has {level:?} at home");
+            }
+            *met.entry(if level.is_some() { "may something else at home" } else { "isn't let out any more" }).or_default() += 1;
+            Some(left(&room))
         }
         It::Forgotten(n) => {
             lives(store, n)?;
@@ -310,11 +317,15 @@ fn judge(store: &Store, tries: &Tries, answers: &mut Answers, met: &mut BTreeMap
     }
 }
 
-/// All that can happen in so many steps after `begun`, each world once. `first`: where the first of them is from.
-fn each_order(first: StartedBy, begun: &[It], steps: usize) -> BTreeMap<&'static str, usize> {
+/// All that can happen in so many steps after `begun`, each world once. `first`: who the first of them is.
+fn each_order(first: (AgentId, AgentRole), begun: &[It], steps: usize) -> BTreeMap<&'static str, usize> {
     let mut room = Room::new(&[]);
-    let (one, place) = if matches!(first, StartedBy::Elsewhere { .. }) { (visitor(), None) } else { (agent(1), Some(project(1))) };
-    room.desk.does(|cx| begins(cx, one, Origin::new(first, place, Confinement::None, true)).unwrap());
+    let (one, role) = first;
+    room.desk.does(|cx| {
+        let (by, place) = if one == visitor() { (StartedBy::Elsewhere, None) } else { (StartedBy::User { role }, Some(project(1))) };
+        begins(cx, one, Origin::new(by, place, Confinement::None, true)).unwrap();
+        visits(cx, &visitor(), at_home(role, Some(Level::Free)));
+    });
     let (tries, mut answers, mut met) = (Tries::new(), Answers::default(), BTreeMap::new());
     let first = begun.iter().fold(left(&room), |store, it| after(&store, *it, &mut met).expect("they start"));
     let mut seen = BTreeSet::from([first.clone()]);
@@ -330,57 +341,96 @@ fn each_order(first: StartedBy, begun: &[It], steps: usize) -> BTreeMap<&'static
             }
         }
     }
-    println!("{one}, {begun:?} and {steps} steps: {} worlds, {} ways to stand, {} tries for each, {met:?}", seen.len(), answers.of.len(), tries.0.len() * Reach::ALL.len());
+    println!("{role:?} {one}, {begun:?} and {steps} steps: {} worlds, {} ways to stand, {} tries for each, {met:?}", seen.len(), answers.of.len(), tries.0.len() * Reach::ALL.len());
     met
 }
 
-const ATLAS: StartedBy = StartedBy::User { role: AgentRole::Atlas };
-const TAB: StartedBy = StartedBy::User { role: AgentRole::TabAgent };
+const ATLAS: AgentRole = AgentRole::Atlas;
+const TAB: AgentRole = AgentRole::TabAgent;
 /// Three that are there already: the second where the first is, and the third in a project that is linked to that.
 const THREE: &[It] = &[It::Starts(2, How::AsItIs, 1), It::Starts(3, How::AsItIs, 2)];
 /// Two steps from there, and what came up on the way: so none of them is only thought to.
-fn two_steps(first: StartedBy, begun: &[It], comes_up: &[&str]) {
+fn two_steps(first: (AgentId, AgentRole), begun: &[It], comes_up: &[&str]) {
     assert_eq!(each_order(first, begun, 2).into_keys().collect::<Vec<_>>(), comes_up);
 }
 #[test]
 fn nobody_may_more_than_the_atlas_that_started_them() {
-    two_steps(ATLAS, &[], &["a start", "a start that is refused", "as much as its starter", "goes on elsewhere", "its starter is forgotten", "less than its starter"]);
+    two_steps((agent(1), ATLAS), &[], &["a start", "a start that is refused", "as much as its starter", "goes on elsewhere", "its starter is forgotten", "less than its starter"]);
 }
 #[test]
 fn nobody_may_more_than_the_agent_of_a_tab_that_started_them() {
     let all = ["a start", "a start that is refused", "as much as its starter", "can't go on there", "goes on elsewhere", "its starter is forgotten", "left behind", "less than its starter"];
-    two_steps(TAB, &[], &all);
+    two_steps((agent(1), TAB), &[], &all);
 }
 const OF_THREE: [&str; 7] = ["a start", "as much as its starter", "can't go on there", "goes on elsewhere", "its starter is forgotten", "left behind", "less than its starter"];
 #[test]
 fn nobody_of_three_may_more_whatever_happens_to_them() {
-    two_steps(ATLAS, THREE, &OF_THREE);
+    two_steps((agent(1), ATLAS), THREE, &OF_THREE);
 }
 #[test]
 fn nobody_of_three_may_more_if_the_first_is_the_agent_of_a_tab() {
-    two_steps(TAB, THREE, &OF_THREE);
+    two_steps((agent(1), TAB), THREE, &OF_THREE);
 }
-/// Everything here is equally far from a visitor. So whoever it started can go on anywhere, or nowhere once a setting here lets
-/// the visitor less far. (Each preset does that to the agent of a tab, and none to Atlas.)
+/// Everything here is equally far from a visitor. So whoever it started can go on anywhere, or nowhere once its own machine or a
+/// setting here lets the visitor less far. (Each preset here does that to the agent of a tab, and none to Atlas.)
 #[test]
 fn nobody_may_more_than_the_visitor_that_started_them() {
     let begun = [&[It::Chooses(Choice::Much)][..], THREE].concat();
-    let of_a_tab = [&OF_THREE[..], &["may something else at home"]].concat();
-    two_steps(visits(AgentRole::TabAgent, Level::Free), &begun, &of_a_tab);
-    two_steps(visits(AgentRole::Atlas, Level::Free), &begun, &of_a_tab.into_iter().filter(|it| *it != "can't go on there").collect::<Vec<_>>());
+    let comes_up = [&OF_THREE[..4], &["isn't let out any more"], &OF_THREE[4..], &["may something else at home"]].concat();
+    two_steps((visitor(), TAB), &begun, &comes_up);
+    two_steps((visitor(), ATLAS), &begun, &comes_up);
+}
+/// Whatever a visitor holds back from one that it starts here, that one and whoever it starts lack, too: each kind of limit by itself,
+/// with nothing else in their way, and with no setting that would help.
+#[test]
+fn what_a_visitor_holds_back_its_child_and_its_childs_child_lack() {
+    let commands = commands::one_of_each();
+    let thing = Is::Thing { started: false, taken_over: false };
+    let other = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
+    type Limit = (CommandName, Target, fn(&mut Bounds));
+    // (of each of these nothing else than the one limit is needed)
+    let limits: [Limit; 4] = [
+        (CommandName::ChangesOpen, Target::new(Reach::OwnSession, thing), |to| drop(to.capabilities.insert(Capability::Git, Decision::Deny))),
+        (CommandName::SkillWrite, Target::new(Reach::OwnSession, Is::LibraryItem { granted: false }), |to| drop(to.acts.insert(Act::WriteSkill, Decision::Deny))),
+        (CommandName::FileList, Target::new(Reach::OwnSession, thing), |to| to.control = Control::OwnWork),
+        (CommandName::AgentStatus, Target::new(Reach::AllLocal, other), |to| to.reach = Reach::SameProject),
+    ];
+    for (held_back, of) in (0..limits.len()).flat_map(|n| [2, 3].map(|of| (n, of))) {
+        let mut room = Room::new(&[chosen(None, &Bounds::none())]);
+        let mut less = Bounds::none();
+        limits[held_back].2(&mut less);
+        room.desk.does(|cx| {
+            begins(cx, visitor(), Origin::new(StartedBy::Elsewhere, None, Confinement::None, true)).unwrap();
+            visits(cx, &visitor(), at_home(ATLAS, Some(Level::Free)));
+            for (n, starter, place) in [(2, visitor(), Reach::AllLocal), (3, agent(2), Reach::OwnSession)] {
+                let by = StartedBy::Agent { agent: starter, place, beside: false, for_job: false, asked: (n == of).then(|| Box::new(less.clone())) };
+                begins(cx, agent(n), Origin::new(by, Some(project(1)), Confinement::None, true)).unwrap();
+            }
+        });
+        for n in [2, 3] {
+            let who = room.agent(n, TAB);
+            for (nth, (name, about, _)) in limits.iter().enumerate() {
+                let lacks = nth == held_back && n >= of;
+                match room.sends(who, &commands[name], *about) {
+                    End::Refused(why) if lacks => assert_eq!((why.code(), why.lift()), (ErrorCode::GivenLess, None), "{n}: {name}"),
+                    end => assert_eq!((end, lacks), (End::Done, false), "{n}, {held_back} held back from {of}: {name}"),
+                }
+            }
+        }
+    }
 }
 #[test]
 #[ignore = "some thousand worlds: minutes"]
 fn nobody_may_more_after_four_steps() {
-    each_order(ATLAS, &[], 4);
+    each_order((agent(1), ATLAS), &[], 4);
 }
 #[test]
 #[ignore = "some thousand worlds: minutes"]
 fn nor_from_a_visitor_after_four_steps() {
-    each_order(visits(AgentRole::Atlas, Level::Free), &[], 4);
+    each_order((visitor(), ATLAS), &[], 4);
 }
 #[test]
 #[ignore = "some thousand worlds: minutes"]
 fn nor_from_the_agent_of_a_tab_after_four_steps() {
-    each_order(TAB, &[], 4);
+    each_order((agent(1), TAB), &[], 4);
 }

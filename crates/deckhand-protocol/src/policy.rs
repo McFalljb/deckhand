@@ -623,12 +623,13 @@ impl AgentRights {
     }
 
     /// What this agent may do on another machine that it reaches: `policies` are that machine's. It is in none of the
-    /// projects there.
+    /// projects there, so all of that machine is equally far from it. An error: its role there reaches less than that.
     pub fn visiting(&self, policies: &Policies) -> Result<Self, Stranded> {
         let ((bounds, in_bounds), own) = (self.all().at(Reach::PairedMachines), policies.role_rights(None, self.role));
-        let for_good = !in_bounds || own.is_none();
+        let own = own.map(|it| RoleRights { placed: Reach::AllLocal, ..it });
+        let (for_good, gets_there) = (!in_bounds || own.is_none(), own.iter().all(|it| it.placed <= it.allows.reach));
         let visitor = Self { role: self.role, opens_tabs: self.opens_tabs, bounds, set: own.into_iter().collect() };
-        if for_good { Err(Stranded { would: visitor, for_good }) } else { Ok(visitor) }
+        if gets_there && !for_good { Ok(visitor) } else { Err(Stranded { would: visitor, for_good }) }
     }
 
     /// Whether it allows nothing that `other` doesn't.

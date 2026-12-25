@@ -39,17 +39,17 @@ export async function capabilities(table = load('caps')) {
     }
     return { ...made, may: off === 'place' ? Bool.val(true) : reach.may };
   }
-  /** What an agent may do on another machine with these settings. */
+  /** What an agent may do on another machine with these settings. It is in no project there, so it has to reach all of them. */
   function visitor(home, there, off = '') {
     const { may, to } = carried(p, on, home.reach, Int.val(on('reach', 'paired_machines')), off);
     const made = { ...home };
     for (const axis of LEAST) made[axis] = off === axis ? there[axis] : p.min(axis === 'reach' ? to : home[axis], there[axis]);
-    return { ...made, may };
+    return { ...made, may: And(may, off === 'nowhere' ? Bool.val(true) : there.reach.ge(on('reach', 'all_local'))) };
   }
   /** Whoever a visitor starts is here already, and from a visitor everything here is as far. `home`: what it has at home is what counts, as if nobody had looked at what it may here. */
   function visitors(home, there, within, asked, starting, off = '') {
     const [from, place] = off === 'home' ? [home, 'paired_machines'] : [visitor(home, there), 'all_local'];
-    const made = child(from, within, asked, { ...starting, place: Int.val(on('reach', place)) });
+    const made = child(from, within, off === 'asked' ? null : asked, { ...starting, place: Int.val(on('reach', place)) });
     return { ...made, may: And(visitor(home, there).may, made.may) };
   }
   const within = (a, b) => And(...LEAST.map((axis) => a[axis].le(b[axis])), a.confinement.ge(b.confinement), Implies(a.shell, b.shell), Implies(a.opens_tabs, b.opens_tabs), Implies(b.role.eq(job), a.role.eq(job)));
@@ -139,6 +139,8 @@ export async function capabilities(table = load('caps')) {
   for (const axis of LEAST.filter((it) => it !== 'reach')) {
     await p.caught(`on another machine an agent has at most what it has at home, if its ${axis} came from there alone`, world, visits(axis).may, Not(within(visits(axis), parent)));
   }
+  await p.never('and may nothing where it gets to no project', world, visits().may, visits().reach.lt(on('reach', 'all_local')));
+  await p.caught('and may nothing where it gets to no project, if nobody looked', world, visits('nowhere').may, visits('nowhere').reach.lt(on('reach', 'all_local')));
   const onward = (off) => And(visits(off).may, visits(off).reach.eq(on('reach', 'paired_machines')));
   await p.never('it goes no farther from there', world, onward());
   await p.caught('it goes no farther from there, if pairings were handed on', world, onward('pairings'));
@@ -146,15 +148,23 @@ export async function capabilities(table = load('caps')) {
 
   // Whoever a visitor starts, and whoever that one starts. (What any of them has is made anew from what is set at that moment, and from what the
   // visitor's own machine says then: so each of these can be anything, whatever it was before. That it is made anew, the core's tests see.)
+  // Each of the two works where something of its own is set, and something of its own was asked for it.
+  const thereLast = rights('there_last');
   const guests = (off) => {
     const first = visitors(parent, there, thereToo, asked, start, off);
-    return [first, { ...child(first, asked, askedToo, again, off), first: first.may }];
+    return [first, { ...child(first, thereLast, askedToo, again, off), first: first.may }];
   };
-  const all = And(world, thereToo.there, askedToo.there, again.there);
+  const all = And(world, thereToo.there, askedToo.there, thereLast.there, again.there);
   const more = (it) => Or(Not(within(it, parent)), ...LEAST.map((axis) => it[axis].gt(there[axis])), it.reach.eq(on('reach', 'paired_machines')));
+  // What holds an agent back: the settings where it works, or what whoever started it asked for.
+  const exceeds = (it, less) => Or(...LEAST.map((axis) => it[axis].gt(less[axis])), it.confinement.lt(less.confinement), And(it.shell, Not(less.shell)));
+  const beyond = (it, less) => And(less.given, exceeds(it, less));
   const [first, second] = guests();
   await p.never('whoever a visitor starts has at most what the visitor has at home and may here, and gets to no third machine', all, first.may, more(first));
   await p.never('and so has whoever that one starts', all, first.may, second.may, more(second));
+  await p.never('whoever a visitor starts has at most what is set where it works, and what the visitor asked for', all, first.may, Or(exceeds(first, thereToo), beyond(first, asked)));
+  await p.never('and so has whoever that one starts, by its own settings and by what was asked for either', all, first.may, second.may, Or(exceeds(second, thereLast), exceeds(second, thereToo), beyond(second, asked), beyond(second, askedToo)));
+  for (const [nth, it] of guests('asked').entries()) await p.caught(`the ${['child', 'grandchild'][nth]} of a visitor has at most what was asked for the first, if nobody kept that`, all, it.first ?? it.may, it.may, beyond(it, asked));
   for (const [nth, it] of guests('home').entries()) await p.caught(`the ${['child', 'grandchild'][nth]} of a visitor has at most what the visitor may here, if it came from what that one has at home`, all, it.first ?? it.may, it.may, more(it));
   await p.sometimes('whoever a visitor starts can have all that the visitor may here', all, first.may, ...LEAST.map((axis) => And(first[axis].eq(there[axis]), Or(axis === 'reach', first[axis].eq(parent[axis])))));
 

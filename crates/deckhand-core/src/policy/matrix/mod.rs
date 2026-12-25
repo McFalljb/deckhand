@@ -168,6 +168,10 @@ fn agent(n: u64) -> AgentId {
 fn project(n: u64) -> ProjectId {
     ProjectId::here(n)
 }
+/// One from another machine.
+fn visitor() -> AgentId {
+    "agt_1@0707070707070707".parse().unwrap()
+}
 
 impl Room {
     /// Only the window is there. `store`: what a core before it left.

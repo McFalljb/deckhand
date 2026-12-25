@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    super::{import, rights_of},
+    super::{import, rights_of, visits},
     v1::saved,
     *,
 };
@@ -217,9 +217,13 @@ fn what_the_proofs_read_of_mixed_limits_is_what_a_child_has() {
         let at_home = rights_of(room.desk.model(), &agent(1)).expect("the user started it").clone();
         assert_eq!(has(Some(&at_home)), case["parent"]);
         let asked = Some(&case["asked"]).filter(|it| !it.is_null()).map(|it| Box::new(bounds(it)));
-        let by = |n| StartedBy::Agent { agent: agent(n), place: is(&case["place"]), beside: is(&case["beside"]), for_job: is(&case["for_job"]), asked: asked.clone() };
-        let visits = StartedBy::Elsewhere { rights: Box::new(at_home) };
-        for (n, by, place, to, right) in [(2, by(1), None, &there, &case["child"]), (3, visits, None, &there, &case["visitor"]), (4, by(3), Some(project(2)), &within, &case["visitors"])] {
+        let by = |agent| StartedBy::Agent { agent, place: is(&case["place"]), beside: is(&case["beside"]), for_job: is(&case["for_job"]), asked: asked.clone() };
+        room.desk.does(|cx| {
+            begins(cx, visitor(), Origin::new(StartedBy::Elsewhere, None, Confinement::None, true)).unwrap();
+            visits(cx, &visitor(), at_home);
+        });
+        assert_eq!(has(rights_of(room.desk.model(), &visitor())), case["visitor"], "{case}");
+        for (n, by, place, to, right) in [(2, by(agent(1)), None, &there, &case["child"]), (4, by(visitor()), Some(project(2)), &within, &case["visitors"])] {
             let mut began = false;
             room.desk.does(|cx| began = begins(cx, agent(n), Origin::new(by, place, to.confinement, to.shell)).is_ok());
             let rights = rights_of(room.desk.model(), &agent(n));

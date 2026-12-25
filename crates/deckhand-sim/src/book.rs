@@ -413,7 +413,7 @@ impl Asked {
         match code {
             _ if self.says.contains(&code) => Ok(()),
             ErrorCode::Interrupted if self.nobody_knows().is_some() => Ok(()),
-            ErrorCode::Interrupted if self.over_at(self.now()).is_some() => Err(KNOWN),
+            ErrorCode::Interrupted if self.ends_with_a_row() && self.last_came(self.now()).is_some() => Err(KNOWN),
             ErrorCode::Interrupted if !self.did() => Err("whoever hears that nobody knows had something begun"),
             ErrorCode::Interrupted if self.always.is_empty() && self.reasons.is_empty() => Err("nobody knows only if something came between"),
             ErrorCode::Interrupted => Ok(()),
@@ -479,13 +479,19 @@ impl Asked {
     pub fn end(&self) -> Option<&End> {
         self.now().iter().find_map(|it| if let Was::End(end) = it { Some(end) } else { None })
     }
-    /// When it was over: its end was said; or stored with the last row of it, which is one commit; or, if it ends with something
-    /// else, with the first commit after that which is stored. (Unless somebody can say no then.)
-    fn over_at(&self, now: &[Was]) -> Option<usize> {
+    /// When all that it does was done, unless somebody can say no after that.
+    fn last_came(&self, now: &[Was]) -> Option<usize> {
         let last = self.does.len() - 1;
-        let came = now.iter().position(|it| *it == Was::Came(last, true)).filter(|_| self.says.is_empty() && self.does[last].must);
-        let is_row = matches!(self.does[last].what, What::Row { .. });
-        let stored = came.and_then(|came| (came..now.len()).find(|at| is_row || now[*at] == Was::Written));
+        now.iter().position(|it| *it == Was::Came(last, true)).filter(|_| self.says.is_empty() && self.does[last].must)
+    }
+    /// Then its end is stored in the same commit, and it is that it was done.
+    fn ends_with_a_row(&self) -> bool {
+        self.does.last().is_some_and(|does| matches!(does.what, What::Row { .. }))
+    }
+    /// When it was over, however that was: its end was said; or stored with its last row; or, if it ends with something else, with
+    /// the first commit after that.
+    fn over_at(&self, now: &[Was]) -> Option<usize> {
+        let stored = self.last_came(now).and_then(|came| (came..now.len()).find(|at| self.ends_with_a_row() || now[*at] == Was::Written));
         let said = now.iter().position(|it| matches!(it, Was::End(_)));
         stored.into_iter().chain(said).min()
     }

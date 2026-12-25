@@ -69,6 +69,10 @@ fn what_is_known_is_no_excuse() {
     for (does, record) in [(act(), paid(Written)), (act(), paid(NotOwed)), (act(), acted), (row(), never_stored), (row(), whole.clone()), (row(), vec![sent.clone(), killed.clone()])] {
         assert!(asked(does, &record).may(&Says::NobodyKnows, &Store::default()).is_err(), "{record:?}");
     }
+    // An act that came is no end yet. If something stood against the rest, that is what the store has.
+    let mut on_a_full_disk = asked(act(), &[sent.clone(), Written, Left(0), Came(0, true), NotWritten, Written]);
+    on_a_full_disk.reaches(ErrorCode::DiskFull);
+    assert_eq!(on_a_full_disk.may(&Says::End(refused(ErrorCode::Interrupted)), &Store::default()), Ok(()));
     // Unless somebody can say no after that row: then it wasn't the end.
     let mut asked = asked(row(), &whole);
     asked.says.push(ErrorCode::NotNow);

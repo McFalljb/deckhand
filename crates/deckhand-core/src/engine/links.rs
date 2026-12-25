@@ -31,7 +31,7 @@ use super::{
     tokens::{self, Gets, Given, Token},
 };
 use crate::{
-    limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, APP_EARLY_BYTES_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, LINKS_MAX},
+    limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, APP_EARLY_BYTES_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, INBOX_MESSAGES_MAX, LINKS_MAX},
     machines, tabhost, web,
 };
 
@@ -67,7 +67,7 @@ pub struct App {
 struct Early {
     token: Secret,
     /// What it has said since.
-    lines: Vec<u8>,
+    lines: Vec<Vec<u8>>,
 }
 impl Link {
     pub(super) fn new(peer: Peer, epoch: StoreEpoch, until: Moment) -> Self {
@@ -327,9 +327,8 @@ impl Core {
     pub(super) fn app_goes_on(&mut self, link: LinkId, line: &[u8]) -> Ran {
         self.news(None, |cx| {
             let lines = &mut cx.model.engine.links.change(&link).and_then(Link::early).expect("it waits").lines;
-            if lines.len() + line.len() < APP_EARLY_BYTES_MAX {
-                lines.extend_from_slice(line);
-                lines.push(b'\n');
+            if lines.len() < INBOX_MESSAGES_MAX && lines.iter().map(Vec::len).sum::<usize>() + line.len() <= APP_EARLY_BYTES_MAX {
+                lines.push(line.to_vec());
             } else {
                 cx.end_link(link, Refusal::new(ErrorCode::QueueFull, "This app said too much before its hello was answered."));
             }
@@ -361,8 +360,8 @@ impl Core {
             // (first of all, whatever a domain has for it)
             welcome.into_iter().for_each(|welcome| self.send_bytes(*link, welcome));
             self.leave(unit, None);
-            for line in lines.split_inclusive(|byte| *byte == b'\n') {
-                self.said(*link, &line[..line.len() - 1])?;
+            for line in lines {
+                self.said(*link, line)?;
             }
         }
         Ok(!now.is_empty())

@@ -207,17 +207,21 @@ fn an_app_that_isnt_let_in_hears_why() {
 
 #[test]
 pub fn an_app_that_says_too_much_before_it_is_let_in_is_refused() {
-    let mut desk = Desk::new();
-    let token = desk.app_token(tokens::Good::Inside(vec![program(200)]));
-    let link = LinkId(70);
-    desk.app_says_hello(link, &token);
-    let line = vec![b'x'; crate::limits::APP_EARLY_BYTES_MAX / 4 - 1];
-    for n in 1..=5 {
-        assert!(!desk.there.0.borrow().dropped.contains(&link), "after {n}");
-        desk.turn(Event::Said { link, bytes: line.clone() });
+    use crate::limits::{APP_EARLY_BYTES_MAX, INBOX_MESSAGES_MAX};
+    // Few large ones, and many small ones: each is a unit of the turn that lets it in.
+    for (line, fit) in [(vec![b'x'; APP_EARLY_BYTES_MAX / 4], 4), (vec![], INBOX_MESSAGES_MAX)] {
+        let mut desk = Desk::new();
+        let token = desk.app_token(tokens::Good::Inside(vec![program(200)]));
+        let link = LinkId(70);
+        desk.app_says_hello(link, &token);
+        for _ in 0..fit {
+            desk.turn(Event::Said { link, bytes: line.clone() });
+        }
+        assert!(!desk.there.0.borrow().dropped.contains(&link), "{fit} fit");
+        desk.turn(Event::Said { link, bytes: line });
+        let [refused] = &desk.lines(link)[..] else { panic!("one more than {fit}") };
+        assert_eq!((&refused["id"], &refused["result"]["code"]), (&json!("h"), &json!("queue_full")));
     }
-    let [refused] = &desk.lines(link)[..] else { panic!() };
-    assert_eq!((&refused["id"], &refused["result"]["code"]), (&json!("h"), &json!("queue_full")));
 }
 
 /// What the window tells of its apps, and is told: nobody else may say it, or hears it.

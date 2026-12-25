@@ -23,7 +23,8 @@
 //! - [`Client::call`], or [`Client::call_any`] for a command that is known only when the program runs: an [`Answer`], or
 //!   [`Unanswered`] with its [`Fate`] (what is known) and its [`Why`]. [`Done::whole`]: the reply as one piece of JSON.
 //! - [`Client::wait_on`]: goes on with an [`Answer::Asks`].
-//! - [`Client::listen`], [`Client::next_event`]: what happens, each a [`Heard`]. [`Client::news_seen`]: for an agent's part.
+//! - [`Client::listen`], [`Client::next_event`]: what happens, each a [`Heard`]. [`Client::forget_events`]: only what happens from
+//!   now on. [`Client::news_seen`]: for an agent's part.
 //! - [`Client::over`]: whether the core lets this program in no more, and why.
 //! - [`Client::stopper`]: a [`Stopper`], with which another thread ends a wait.
 //!

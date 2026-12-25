@@ -32,8 +32,6 @@ const COMES: Duration = Duration::from_secs(30);
 const ANSWERS: Duration = Duration::from_secs(5);
 /// Nothing happens for so long at a time, and then it is waited for again.
 const QUIET: Duration = Duration::from_secs(3600);
-/// So many events can wait: here, and in the core for whoever missed some.
-const WAITING_MAX: usize = 2 * 1024;
 
 /// Until it is over, which is logged, in one line.
 pub fn run(socket: &HostPath, settings: WorkerSettings, log: Log) {
@@ -62,7 +60,7 @@ fn live(socket: &HostPath, settings: WorkerSettings, log: &Log) -> Result<Infall
             1..=WORKER_SOURCE_BYTES_MAX => Worker::load(&source, &name, &manifest, budget, desk),
             _ => Err(format!("a worker has 1 to {WORKER_SOURCE_BYTES_MAX} bytes, and this one {}", source.len())),
         };
-        if let Some(StayedAway { command, known }) = desk.asked.unanswered() {
+        if let Some(StayedAway { command, known, .. }) = desk.asked.unanswered() {
             return Err(format!("it can't be loaded now, through no fault of its own: {command}: {known}"));
         }
         loaded.map_err(|why| {
@@ -93,7 +91,7 @@ fn live(socket: &HostPath, settings: WorkerSettings, log: &Log) -> Result<Infall
             }
         };
         match (desk.asked.unanswered(), ran) {
-            (Some(StayedAway { command, known }), _) => desk.log(&format!("{command}: {known} So this run counts neither as one that failed nor as one that went well.")),
+            (Some(StayedAway { command, known, .. }), _) => desk.log(&format!("{command}: {known} So this run counts neither as one that failed nor as one that went well.")),
             (None, Ok(ran)) if ran && counts_anew => {
                 counts_anew = false;
                 desk.reports(PluginRunEnd::Well(WentWell {}))?;
@@ -105,7 +103,8 @@ fn live(socket: &HostPath, settings: WorkerSettings, log: &Log) -> Result<Infall
             }
         }
         if worker.is_dead() {
-            desk.forgets()?;
+            // What waited for the old one is told to nobody.
+            desk.core.forget_events(Instant::now() + ANSWERS).map_err(|why| why.to_string())?;
             worker = load(&mut desk)?;
         }
     }
@@ -134,15 +133,6 @@ struct Desk<'a> {
 impl Desk<'_> {
     fn hears(&mut self, until: Instant) -> Result<Option<Heard>, String> {
         self.core.next_event(until).map_err(|why| why.to_string())
-    }
-    /// What waits for an engine that is dead is told to nobody.
-    fn forgets(&mut self) -> Result<(), String> {
-        for _ in 0..WAITING_MAX {
-            if self.hears(Instant::now())?.is_none() {
-                break;
-            }
-        }
-        Ok(())
     }
     fn failed(&mut self, during: PluginRun, why: &str) -> Result<(), String> {
         let error = Text::new(why).expect("the sandbox cuts its errors");

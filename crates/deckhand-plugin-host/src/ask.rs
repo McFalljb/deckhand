@@ -30,12 +30,13 @@ pub fn version() -> Option<Line> {
 /// them after the run's time, for the client takes that one back and waits for its end.
 #[derive(Default)]
 pub struct Asked {
-    unanswered: Option<(Fate, StayedAway)>,
+    unanswered: Option<StayedAway>,
 }
 /// An answer that stayed away, and what is known of its command.
 #[derive(Debug)]
 pub struct StayedAway {
     pub command: CommandName,
+    pub fate: Fate,
     pub known: String,
 }
 
@@ -57,15 +58,15 @@ impl Asked {
             },
             Err(unanswered) => (unanswered.fate, unanswered.into()),
         };
-        // (of several, one that may have done something is worth more to know)
-        if self.unanswered.as_ref().is_none_or(|(before, _)| *before == Fate::NotRun) {
-            self.unanswered = Some((fate, StayedAway { command: name, known: no_reply.message.clone() }));
+        // (of several, the one of which the least is known)
+        if self.unanswered.as_ref().is_none_or(|before| before.fate < fate) {
+            self.unanswered = Some(StayedAway { command: name, fate, known: no_reply.message.clone() });
         }
         Err(no_reply)
     }
     /// Of the run that has just ended. The next one begins anew.
     pub fn unanswered(&mut self) -> Option<StayedAway> {
-        self.unanswered.take().map(|(_, it)| it)
+        self.unanswered.take()
     }
 }
 

@@ -181,7 +181,7 @@ pub(super) const fn own(own: Own) -> Entry {
             TIMEOUT.about("how long it may run, in milliseconds: 100 to 600000").may("5 seconds"),
             may("max_memory_mb", Number, "how many megabytes it may take: 1 to 256", "16"),
             may("max_steps", Number, "how many steps of its program it may take: 1000 to 1000000000", "100 million"),
-            must("script_args", Text, "what the script gets as `deck.args`").many(Again).may("it gets none").placed(),
+            must("script_args", Text, "what the script gets as `deck.args`: after `--` whatever stands there, also what looks like a flag").many(Again).may("it gets none").placed(),
         ] "steps.js --cap read_state"),
         Own::Shot => entry!(Changes [
             must("path", Path, "the PNG file to write").may("a new file, whose path is printed").placed(),

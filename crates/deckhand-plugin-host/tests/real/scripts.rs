@@ -111,11 +111,18 @@ fn what_it_returns_and_what_it_was_given() {
 
     let ended = ran("\nthrow new TypeError('its own')", &[]);
     assert!(ended.failed(1).starts_with("TypeError: its own\n    at <anonymous> (steps.js:2:"), "{}", ended.text);
+    // Each flag is what stops it: without one the same script gets to its end.
+    for (source, flag, says) in [
+        ("const from = Date.now(); while (Date.now() - from < 400); return 1", "--timeout-ms=1e2", "execution deadline exceeded"),
+        ("let n = 0; while (n < 100000) n++; return 1", "--max-steps=1000", "instruction budget exceeded"),
+        ("new Uint8Array(2 << 20); return 1", "--max-memory-mb=1", "memory limit exceeded"),
+    ] {
+        assert_eq!(ran(source, &[]).json["result"], json!(1), "{source}");
+        let ended = ran(source, &[flag]);
+        assert!(ended.failed(1).contains(says), "{source}: {}", ended.text);
+    }
     for (source, words, says) in [
         ("return (", &[][..], "SyntaxError"),
-        ("for (;;);", &["--timeout-ms", "1e2"], "execution deadline exceeded"),
-        ("for (;;);", &["--max-steps=1000", "--timeout-ms=600000"], "instruction budget exceeded"),
-        ("const a = []; for (;;) a.push({})", &["--max-memory-mb", "1"], "memory limit exceeded"),
         ("await deck.state()", &[], "cannot connect to Deckhand"),
         ("await deck.exec('ls')", &[], "only in a plugin's worker"),
         ("await deck.call({ type: 'nope' })", &[], "There is no command \"nope\"."),
@@ -158,6 +165,8 @@ fn whoever_calls_it_wrongly_is_told_what_would_be_right() {
         ("good.js --max-steps 1e30", "--max-steps"),
         ("good.js --max-steps -1", "--max-steps"),
         ("good.js --what", "There is no argument `what` here."),
+        ("good.js -h", "There is no flag \"-h\" here. What the script gets stands after `--`."),
+        ("-x good.js", "There is no flag \"-x\" here."),
         // as they were in v1
         ("good.js --timeout 5", "`--timeout` is `--timeout-ms` now, in milliseconds."),
         ("good.js --max-mem-mb=5", "`--max-mem-mb` is `--max-memory-mb` now."),
@@ -201,9 +210,14 @@ fn it_ends_also_if_nobody_listens() {
     let status = ends_within(&mut program, SOON).expect("it ends");
     assert_eq!((status.code(), out.recv().unwrap()), (Some(0), r#"{"ok":true,"result":1}"#.into()));
 
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let mut program = start(writer.into());
+    let nobody_reads = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        start(writer.into())
+    };
+    // (its log stays unread, too: so there is no room for that sentence either)
+    assert_eq!(ends_within(&mut nobody_reads(), SOON).expect("it ends").code(), Some(1));
+    let mut program = nobody_reads();
     let log: Vec<_> = lines(program.0.stderr.take().unwrap()).iter().collect();
     assert_eq!(ends_within(&mut program, SOON).expect("it ends").code(), Some(1));
     assert!(log.len() == 66 && log[65].starts_with("deckhand do: its result reached nobody"), "{} lines, and {:?}", log.len(), log.last());
@@ -260,7 +274,11 @@ fn a_lost_answer_is_neither_a_yes_nor_a_no() {
     core.runs("tab.close");
     core.does(json!({ "do": "restart", "keeps_store": true }));
     let ended = script.ended();
-    assert_eq!((ended.code, &ended.json["result"]), (0, &json!("interrupted")));
+    assert_eq!((ended.failed(1), &ended.json["result"]), (&*format!("tab.close: {UNKNOWN}"), &json!("interrupted")), "what it returned is there, too");
+    // If it is known that nothing was done, the script's own word counts.
+    let nowhere = tempfile::tempdir().unwrap();
+    let ended = Script::start(&nowhere.path().join("core.sock"), &format!("return await {CLOSE}.catch((e) => e.code)"), &["--cap", "run_process", "--timeout-ms", "300"]).ended();
+    assert_eq!((ended.code, ended.json["result"].is_string()), (0, true), "{}", ended.text);
 }
 
 /// Whoever doesn't give it its token has no script that reaches anything, and a refusal is the core's own word.

@@ -1759,7 +1759,7 @@ Run a JavaScript file that uses Deckhand, for many steps in one go.
   --timeout-ms NUMBER     How long it may run, in milliseconds: 100 to 600000. Without it: 5 seconds.
   --max-memory-mb NUMBER  How many megabytes it may take: 1 to 256. Without it: 16.
   --max-steps NUMBER      How many steps of its program it may take: 1000 to 1000000000. Without it: 100 million.
-  <script_args>…          What the script gets as `deck.args`. Without it: it gets none.
+  <script_args>…          What the script gets as `deck.args`: after `--` whatever stands there, also what looks like a flag. Without it: it gets none.
 
 Example:
   deckhand do steps.js --cap read_state

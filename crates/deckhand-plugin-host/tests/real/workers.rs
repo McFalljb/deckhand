@@ -196,6 +196,28 @@ fn out_of_memory_it_is_loaded_again() {
     assert!(logged.len() == 1 && logged[0].contains("It is off."), "{logged:?}");
 }
 
+/// Also what the core still has for it, because there was no room here for so many.
+#[test]
+fn a_new_engine_hears_only_what_happens_from_then_on() {
+    let mut core = Core::new(&[]);
+    core.plans("plugin.store", later());
+    let source = r#"
+        deck.log("fresh");
+        deck.action("bomb", async () => { await deck.store.get(); new Uint8Array(32 << 20) });
+        deck.action("old", () => deck.log("old"));
+        deck.action("new", () => deck.log("new"));"#;
+    let mut host = Host::start(&core, &[worker(source, within(15_000, actions(&["bomb", "old", "new"])))]);
+    host.says("fresh");
+    core.action("bomb");
+    let store = core.runs("plugin.store");
+    (0..1100).for_each(|_| core.action("old"));
+    core.finishes(&store, done(json!({ "values": {} })));
+    assert_eq!(failed(&core.report(), "handler"), "memory limit exceeded");
+    host.says("fresh");
+    core.action("new");
+    host.says("new");
+}
+
 /// Its link is the same, and what it may is looked at each time.
 #[test]
 fn a_right_that_is_taken_away_counts_for_the_next_command() {

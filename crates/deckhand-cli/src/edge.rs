@@ -23,23 +23,30 @@ use deckhand_protocol::{
     text::{FileArg, FileKind, Line},
 };
 
+use crate::show::data::Hidden;
+
 /// All of it stands on the standard output now, or on whatever that leads to. An error: somebody has a part of it, or nothing.
 pub fn print(text: &str) -> io::Result<()> {
-    write(io::stdout().as_fd(), text)
+    write(io::stdout().as_fd(), cleaned(text).as_bytes())
 }
 /// For people, and beside the answer. If nobody hears it, there is nobody to tell.
 pub fn complain(text: &str) {
-    let _ = write(io::stderr().as_fd(), text);
+    let _ = write(io::stderr().as_fd(), cleaned(text).as_bytes());
 }
-fn write(to: BorrowedFd<'_>, text: &str) -> io::Result<()> {
+/// As it is: whoever has a text goes by [`print`].
+fn write(to: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
     // (the standard library's own handle takes a closed output for one that has it all)
     let mut to = File::from(to.try_clone_to_owned()?);
-    to.write_all(cleaned(text, env::var_os(deckhand_client::TOKEN).and_then(|token| token.into_string().ok()).as_deref()).as_bytes())?;
+    to.write_all(bytes)?;
     to.flush()
 }
-/// Without the token, wherever it came from: an error's text, a page that was made to show it.
-fn cleaned(text: &str, token: Option<&str>) -> String {
-    token.filter(|token| !token.is_empty()).map_or_else(|| text.into(), |token| text.replace(token, "<secret>"))
+/// Without the token. What is shown of an answer has lost it before (`show::data::Hidden`); this is for whatever else says it.
+fn cleaned(text: &str) -> String {
+    Hidden { token: token(), typed: None }.out_of(text.into())
+}
+/// Of this program, if it was given one that is text.
+pub fn token() -> Option<String> {
+    env::var_os(deckhand_client::TOKEN).and_then(|token| token.into_string().ok())
 }
 
 pub fn now() -> i64 {
@@ -51,21 +58,21 @@ pub struct Here;
 
 /// More never goes to the core in one message.
 const MOST: u64 = CLIENT_BYTES_MAX as u64;
-/// A plugin's folder has a few. One with a `node_modules` in it isn't meant.
+/// A plugin's folder has a few. One with a `node_modules` in it isn't meant. Whatever lies in it counts, also what isn't sent.
 const FILES_MAX: usize = 1000;
 
 impl Edge for Here {
     fn reader(&self) -> Reader<'_> {
         Reader::Line
     }
-    fn whole(&self, path: &str) -> String {
+    fn whole(&self, path: &str) -> Result<String, String> {
         // (`@` and 32 digits is what another machine calls a checkout of its own)
         let is_handle = || FileArg::new(path).is_ok_and(|path| matches!(path.kind(), FileKind::Handle { .. }));
         if path.starts_with('/') || path == "~" || path.starts_with("~/") || is_handle() {
-            return path.into();
+            return Ok(path.into());
         }
-        // (if the folder is gone, the core says what is wrong with the path as it is)
-        env::current_dir().ok().and_then(|folder| folder.join(path).into_os_string().into_string().ok()).unwrap_or_else(|| path.into())
+        let folder = env::current_dir().map_err(|why| format!("that can't be found: {why}. Give the whole path."))?;
+        folder.join(path).into_os_string().into_string().map_err(|_| "its own path isn't text in UTF-8. Go elsewhere, and give the whole path.".into())
     }
     fn input(&self) -> Result<String, String> {
         text(io::stdin().lock()).map_err(|why| format!("The standard input {why}."))
@@ -78,10 +85,16 @@ impl Edge for Here {
     fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
         let root = at(path)?;
         let mut files = BTreeMap::new();
-        let (mut folders, mut bytes) = (vec![root.clone()], 0);
+        let too_many = || format!("{path} has more than {FILES_MAX} files or {MOST} bytes. Name the folder that has only what is meant.");
+        let (mut folders, mut bytes, mut seen) = (vec![root.clone()], 0, 0);
         while let Some(folder) = folders.pop() {
-            let entries = fs::read_dir(&folder).and_then(Iterator::collect::<io::Result<Vec<_>>>).map_err(|why| format!("{} can't be read: {why}.", folder.display()))?;
-            for entry in entries {
+            let unread = |why: io::Error| format!("{} can't be read: {why}.", folder.display());
+            for entry in fs::read_dir(&folder).map_err(unread)? {
+                let entry = entry.map_err(unread)?;
+                seen += 1;
+                if seen > FILES_MAX {
+                    return Err(too_many());
+                }
                 let there = entry.path();
                 let bad = |why: &dyn std::fmt::Display| format!("{} {why}.", there.display());
                 let kind = entry.file_type().map_err(|why| bad(&format!("can't be read: {why}")))?;
@@ -100,8 +113,8 @@ impl Edge for Here {
                 let text = file(&there).and_then(text).map_err(|why| bad(&why))?;
                 bytes += text.len() as u64;
                 files.insert(name, text);
-                if files.len() > FILES_MAX || bytes > MOST {
-                    return Err(format!("{path} has more than {FILES_MAX} files or {MOST} bytes. Name the folder that has only what is meant."));
+                if bytes > MOST {
+                    return Err(too_many());
                 }
             }
         }

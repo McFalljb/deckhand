@@ -9,17 +9,16 @@
 //! | # Setup
 //! ```
 //!
-//! What is empty is left out, and so is a *no* in a list. A moment is how long ago it was.
+//! **What is there is shown.** Only in a list a field that is always there is left out if it says *no* or nothing
+//! (`Field::is_left_out`), and whoever prints this says which. A moment is how long ago it was.
 //!
-//! **Somebody else's words** (`fields`) stand between quotes, or behind a `|` at the beginning of each line. Neither can be
-//! ended from inside: a quote and a line end in them are written as `\"` and `\n`.
+//! **Somebody else's words** stand between quotes, or behind a `|` at the beginning of each line. Neither can be ended from
+//! inside: a quote and a line end in them are written as `\"` and `\n`. Their JSON always stands behind a `|`, so that `""`
+//! isn't taken for an empty text of theirs, nor `[]` for a list of Deckhand's.
 
-use deckhand_protocol::text::unseen;
+use deckhand_protocol::{catalogue::replies::By, text::unseen};
 
-use super::{
-    data::{Data, Part, quote},
-    fields::{Shown, is_word, moment, shown},
-};
+use super::data::{Data, Field, Name, Part, quote};
 
 /// What is longer has lines of its own.
 const SHORT: usize = 160;
@@ -27,111 +26,82 @@ const SHORT: usize = 160;
 pub const LINE: &str = "| ";
 pub const WITHIN: &str = "|…";
 
-/// The fields that say which kind of something it is.
-const KINDS: &[&str] = &["asks", "by", "end", "fact", "kind", "result", "state", "type"];
-
 pub struct Text {
     now: i64,
     pub out: String,
-    /// A row has left out a *no*.
-    pub left_out: bool,
 }
 
 impl Text {
     /// `now`: in milliseconds since 1970.
     pub fn new(now: i64) -> Self {
-        Self { now, out: String::new(), left_out: false }
-    }
-
-    /// The fields of the reply itself. Here a *no* is an answer, and so is an empty list.
-    pub fn reply(&mut self, data: &Data) {
-        let Data::Record(fields) = data else { return self.block("", data, 0, false) };
-        self.fields(fields, 0, false, false);
+        Self { now, out: String::new() }
     }
 
     /// The fields of a record: the short ones in one line, and then the others, each by itself. `inner`: it isn't the reply
     /// itself. `row`: it is in a list.
-    fn fields(&mut self, fields: &[(String, Data)], indent: usize, inner: bool, row: bool) {
+    pub fn fields(&mut self, fields: &[Field], indent: usize, inner: bool, row: bool) {
         let (mut line, mut long) = (vec![], vec![]);
-        for (i, (name, value)) in fields.iter().enumerate() {
-            match if inner && i == 0 { self.first(name, value, row) } else { self.short(name, value, inner, row) } {
+        for (i, field) in fields.iter().enumerate().filter(|(_, field)| !field.is_left_out(row)) {
+            match self.short(field, inner && i == 0, inner, row) {
                 Some(short) => line.push(short),
-                None => long.push((name, value)),
+                None => long.push(field),
             }
         }
-        line.retain(|short| !short.is_empty());
         if !line.is_empty() {
             self.out += &format!("{:indent$}{}\n", "", line.join(", "));
         }
-        for (name, value) in long {
-            self.block(name, value, if inner { indent + 2 } else { indent }, row);
-        }
-    }
-    /// The first field of a record says what it is about. If that is its id, or which kind it is, it needs no name.
-    fn first(&mut self, name: &str, value: &Data, row: bool) -> Option<String> {
-        match value {
-            Data::Text(text) if shown(name, text) == Shown::Bare && (KINDS.contains(&name) || is_id_of(name, text)) => Some(text.clone()),
-            _ => self.short(name, value, true, row),
+        for field in long {
+            self.block(&label(field), &field.value, if inner { indent + 2 } else { indent }, row);
         }
     }
 
-    /// The field in one piece of a line, or nothing if it says nothing. `None`: it needs lines of its own.
-    fn short(&mut self, name: &str, value: &Data, inner: bool, row: bool) -> Option<String> {
-        let label = label(name);
-        match value {
-            Data::Word(word) if word == "true" => Some(label),
-            Data::Word(word) if word == "false" && row => {
-                self.left_out = true;
-                Some(String::new())
-            }
-            Data::Word(word) if word == "false" => Some(format!("not {label}")),
-            Data::List(items) if items.is_empty() && !inner => Some(format!("no {label}")),
-            value if value.is_empty() => Some(String::new()),
+    /// The field in one piece of a line. `None`: it needs lines of its own. `first`: of its record.
+    fn short(&self, field: &Field, first: bool, inner: bool, row: bool) -> Option<String> {
+        let label = label(field);
+        Some(match &field.value {
+            // The first field says what the record is about. If that is its id, or which kind it is, it needs no name.
+            Data::Word(word, None) if first && field.is == Name::Must => word.clone(),
+            Data::Word(word, Some(of)) if first && *of == field.name => word.clone(),
+            Data::Truth(true) => label,
+            Data::Truth(false) => format!("not {label}"),
+            Data::List(items) if items.is_empty() => format!("no {label}"),
             // (a list of records of the reply itself is what was asked for)
-            Data::List(items) if !inner && matches!(items[0], Data::Record(_)) => None,
+            Data::List(items) if !inner && matches!(items[0], Data::Record(_)) => return None,
             value => {
-                let said = self.value(name, value, row)?;
-                (said.len() <= SHORT || matches!(value, Data::Text(text) if shown(name, text) == Shown::Bare)).then(|| format!("{label} {said}"))
+                let said = self.value(value, row)?;
+                if said.len() > SHORT && !matches!(value, Data::Word(..) | Data::Number(_)) {
+                    return None;
+                }
+                format!("{label} {said}")
             }
-        }
+        })
     }
 
-    /// In one line, however long. `None`: it has line ends, or is only a part.
-    fn value(&mut self, name: &str, value: &Data, row: bool) -> Option<String> {
+    /// In one line, however long. `None`: it has line ends, or is only a part, or is JSON.
+    fn value(&self, value: &Data, row: bool) -> Option<String> {
         Some(match value {
-            Data::Word(word) => moment(name, word).map_or(word.clone(), |ms| when(self.now, ms)),
-            Data::Text(text) if text.trim_end_matches('\n').contains('\n') => return None,
-            Data::Text(text) => self.words(name, text),
-            Data::Json(json) if json.contains('\n') => return None,
-            Data::Json(json) => json.clone(),
-            Data::Part(..) => return None,
+            Data::Truth(yes) => yes.to_string(),
+            Data::Number(word) | Data::Word(word, _) => word.clone(),
+            Data::Moment(ms) => when(self.now, *ms),
+            Data::Text(By::Deckhand, text) if !text.is_empty() => text.clone(),
+            Data::Text(_, text) if text.trim_end_matches('\n').contains('\n') => return None,
+            Data::Text(_, text) => quoted(text),
+            Data::Json(..) | Data::Part(..) => return None,
             Data::List(items) => {
-                let items: Option<Vec<_>> = items.iter().map(|item| self.value(name, item, true)).collect();
+                let items: Option<Vec<_>> = items.iter().map(|item| self.value(item, true)).collect();
                 format!("[{}]", items?.join(", "))
             }
             Data::Record(fields) => {
-                let mut said = vec![];
-                for (i, (name, value)) in fields.iter().enumerate() {
-                    said.push(if i == 0 { self.first(name, value, row) } else { self.short(name, value, true, row) }?);
-                }
-                said.retain(|said| !said.is_empty());
+                let shown = fields.iter().enumerate().filter(|(_, field)| !field.is_left_out(row));
+                let said: Vec<_> = shown.map(|(i, field)| self.short(field, i == 0, true, row)).collect::<Option<_>>()?;
                 if let [one] = &said[..] { one.clone() } else { format!("({})", said.join(", ")) }
             }
         })
     }
-    fn words(&self, name: &str, text: &str) -> String {
-        if shown(name, text) == Shown::Bare {
-            return text.into();
-        }
-        let mut quoted = String::new();
-        quote(text, &mut quoted);
-        quoted
-    }
 
     /// The field in lines of its own, under its name.
-    fn block(&mut self, name: &str, value: &Data, indent: usize, row: bool) {
+    fn block(&mut self, label: &str, value: &Data, indent: usize, row: bool) {
         let (value, part) = if let Data::Part(value, part) = value { (&**value, Some(*part)) } else { (value, None) };
-        let label = label(name);
         let head = match (value, part) {
             (Data::List(_), Some(Part { from, to, of, .. })) if from == to => format!("{label} ({from} of {of}):"),
             (Data::List(_), Some(Part { from, to, of, .. })) => format!("{label} ({from}-{to} of {of}):"),
@@ -142,68 +112,59 @@ impl Text {
         };
         self.out += &format!("{:indent$}{}\n", "", head.trim_start());
         match value {
-            Data::List(items) => items.iter().for_each(|item| self.item(name, item, indent + 2)),
+            Data::List(items) => items.iter().for_each(|item| self.item(item, indent + 2)),
             Data::Record(fields) => self.fields(fields, indent + 2, true, row),
-            Data::Text(text) | Data::Json(text) => self.marked(text, part.is_some_and(|part| part.within), indent),
-            Data::Word(_) | Data::Part(..) => unreachable!("a word is short, and a part isn't one of a part"),
+            Data::Text(by, text) | Data::Json(by, text) => self.marked(*by, text, part, indent),
+            value => self.out += &format!("{:indent$}{}\n", "", self.value(value, row).unwrap_or_default()),
         }
     }
-    fn item(&mut self, name: &str, item: &Data, indent: usize) {
+    fn item(&mut self, item: &Data, indent: usize) {
         match item {
             Data::Record(fields) => self.fields(fields, indent, true, true),
             // (only one that is larger than a page)
             Data::Part(..) => self.block("", item, indent, true),
             item => {
-                let said = match item {
-                    Data::Text(text) => self.words(name, text),
-                    item => self.value(name, item, true).unwrap_or_else(|| item.json()),
-                };
+                let said = self.value(item, true).unwrap_or_else(|| if let Data::Text(_, text) | Data::Json(_, text) = item { quoted(text) } else { item.json() });
                 self.out += &format!("{:indent$}{said}\n", "");
             }
         }
     }
-    fn marked(&mut self, text: &str, within: bool, indent: usize) {
-        for (i, line) in text.split_inclusive('\n').enumerate() {
-            let line = line.strip_suffix('\n').map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
-            let mark = if i == 0 && within { WITHIN } else { LINE };
-            self.out += &format!("{:indent$}{mark}", "");
+    /// Each line behind its mark. After the last line end stands an empty one, so that a text that ends with one can be told
+    /// from one that doesn't.
+    fn marked(&mut self, by: By, text: &str, part: Option<Part>, indent: usize) {
+        let line = |mark: &str, line: &str| {
+            let mut shown = format!("{:indent$}{}", "", if by == By::Deckhand { "" } else { mark });
             for c in line.chars() {
-                if unseen(c) && c != '\t' {
-                    self.out.extend(c.escape_unicode());
-                } else {
-                    self.out.push(c);
-                }
+                if unseen(c) && c != '\t' { shown.extend(c.escape_unicode()) } else { shown.push(c) }
             }
-            self.out.push('\n');
+            shown + "\n"
+        };
+        for (i, piece) in text.split_inclusive('\n').enumerate() {
+            let goes_on = i == 0 && part.is_some_and(|part| part.within);
+            self.out += &line(if goes_on { WITHIN } else { LINE }, piece.strip_suffix('\n').unwrap_or(piece));
+        }
+        if text.ends_with('\n') && part.is_none_or(|part| part.to == part.of) {
+            self.out += &line(LINE, "");
         }
     }
 }
 
 /// The reply with its short fields first, which are in the first line of the first page.
-pub fn in_order(reply: Data) -> Data {
-    let Data::Record(fields) = reply else { return reply };
-    let (short, long): (Vec<_>, Vec<_>) = fields.into_iter().partition(|(name, value)| Text::new(0).short(name, value, false, false).is_some());
-    Data::Record(short.into_iter().chain(long).collect())
+pub fn in_order(fields: Vec<Field>) -> Vec<Field> {
+    let (short, long): (Vec<_>, Vec<_>) = fields.into_iter().partition(|field| Text::new(0).short(field, false, false, false).is_some());
+    short.into_iter().chain(long).collect()
 }
 
-/// `tab` with `tab_7`, `agent` with `agt_5`: the id says itself of what it is one. In `active`, `tab_7` doesn't.
-fn is_id_of(name: &str, word: &str) -> bool {
-    let is_short_for = |kind: &str| {
-        let mut letters = name.chars();
-        name.starts_with(&kind[..kind.len().min(1)]) && kind.chars().all(|of| letters.any(|c| c == of))
-    };
-    word.split_once('_').is_some_and(|(kind, rest)| !kind.is_empty() && rest.contains(|c: char| c.is_ascii_digit()) && is_short_for(kind))
+/// The name of a field. One that somebody else gave is marked like all their words.
+fn label(field: &Field) -> String {
+    if matches!(field.is, Name::Must | Name::May) { field.name.clone() } else { quoted(&field.name) }
 }
 
-/// The name of a field. Where a reply has names of somebody else's instead, they are marked like all their words.
-fn label(name: &str) -> String {
-    let mut label = String::new();
-    if name.is_empty() || is_word(name) || name.starts_with('_') {
-        label.push_str(name)
-    } else {
-        quote(name, &mut label)
-    }
-    label
+/// Somebody else's words in one piece of a line, with their mark.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    quote(text, &mut out);
+    out
 }
 
 /// How long ago it was, or in how long it is. What is weeks away is said by its day.

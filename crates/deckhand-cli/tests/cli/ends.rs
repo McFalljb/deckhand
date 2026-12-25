@@ -30,13 +30,17 @@ fn each_end_has_its_exit_code() {
     let table = [
         End { asked: 1, ..end("tab close tab_7", 0, &["Done.\n"], &[]) },
         End { asked: 1, ..end("deckhand tab close --tab tab_7", 0, &["Done.\n"], &[]) },
-        End { asked: 1, then: gone(), ..end("tab close tab_7", 1, &[], &["deckhand: There is no tab tab_7. (not_found)\n", "See what there is now with `deckhand state`."]) },
-        End { asked: 1, then: gone(), ..end("tab close tab_7 --json", 1, &[r#"{"error":{"code":"not_found","message":"There is no tab tab_7."},"next_step":"It may have been closed"#], &[]) },
-        end("tab close", 2, &[], &["`<tab>` is missing: a tab's id, like `tab_7`.", "(bad_arguments)", "`deckhand help tab close`"]),
+        End { asked: 1, then: gone(), ..end("tab close tab_7", 1, &[], &["deckhand: not_found\nmessage \"There is no tab tab_7.\"\n", "See what there is now with `deckhand state`."]) },
+        End {
+            asked: 1,
+            then: gone(),
+            ..end("tab close tab_7 --json", 1, &[r#"{"_by_others":["error.message"],"error":{"code":"not_found","message":"There is no tab tab_7."},"next_step":"It may have been closed"#], &[])
+        },
+        end("tab close", 2, &[], &["`<tab>` is missing: a tab's id, like `tab_7`.", "deckhand: bad_arguments\n", "`deckhand help tab close`"]),
         end("tab close tab_7 --sofly", 2, &[], &["There is no argument `sofly` here."]),
-        end("tab clsoe tab_7", 2, &[], &["There is no command “tab clsoe”. Do you mean `deckhand tab close`? (unknown_command)", "`deckhand help tab`"]),
+        end("tab clsoe tab_7", 2, &[], &["There is no command “tab clsoe”. Do you mean `deckhand tab close`?\"\n", "`deckhand help tab`"]),
         end("tab", 2, &[], &["`deckhand tab` is a group of commands.", "`deckhand help tab`"]),
-        end("frobnicate --json", 2, &[r#"{"error":{"code":"unknown_command","#], &[]),
+        end("frobnicate --json", 2, &[r#""error":{"code":"unknown_command","#], &[]),
         end("tab close tab_7 --rest", 2, &[], &["A value is missing after --rest"]),
         end("tab close tab_7 --rest tabs", 2, &[], &["`--rest` is for the next page", "would do it all again"]),
         end("--version", 0, &["deckhand 0."], &[]),
@@ -63,7 +67,9 @@ fn without_a_core_it_says_why_and_what_to_do() {
     let ran = desk.run("tab close tab_7");
     assert_eq!(ran.code, Some(1));
     assert!(
-        ran.err.starts_with("deckhand: cannot connect to Deckhand (is it still running?): ") && ran.err.contains("nothing was done") && ran.err.contains("Ask the user whether Deckhand is running"),
+        ran.err.starts_with("deckhand: not_run\nmessage \"cannot connect to Deckhand (is it still running?): ")
+            && ran.err.contains("nothing was done")
+            && ran.err.contains("Ask the user whether Deckhand is running"),
         "{ran:?}"
     );
     let ran = desk.run("tab close tab_7 --json");
@@ -109,12 +115,18 @@ fn a_question_to_the_user_is_waited_for() {
         core.does(json!({ "do": "decide", "ask": asked, "yes": yes }));
         let ran = runs.ends();
         assert!(ran.code == Some(code) && ran.err.starts_with("Deckhand asks the user first: \"") && ran.err.contains(r#"npm \"test\" would\nend."#), "{ran:?}");
-        assert_eq!(ran.err.contains("(declined)"), !yes, "{ran:?}");
+        assert_eq!(ran.err.contains("deckhand: declined\n"), !yes, "{ran:?}");
     }
     // Nobody answers within the command's own time. It is still asked, and there is a way to look.
     core.does(json!({ "do": "ask_first", "command": "app.call", "words": "x" }));
     let ran = core.desk.run("app call tab_9 game.pause --timeout-ms 100");
-    assert!(ran.code == Some(1) && ran.err.contains("hasn't answered yet") && ran.err.contains("`deckhand request outcome req_") && ran.err.contains("`deckhand confirm cancel ask_"), "{ran:?}");
+    assert!(
+        ran.code == Some(1)
+            && ran.err.contains("No answer came. The user was asked first, and may have agreed already")
+            && ran.err.contains("`deckhand request outcome req_")
+            && ran.err.contains("`deckhand confirm cancel ask_"),
+        "{ran:?}"
+    );
     let line = ran.err.split("came of it: `deckhand ").nth(1).unwrap().split('`').next().unwrap();
     let ran = core.desk.run(line);
     assert!(ran.code == Some(0) && ran.out.contains("state running"), "{ran:?}");
@@ -145,7 +157,7 @@ fn a_refusal_doesnt_repeat_what_was_typed() {
     for line in ["browser type tab_7 s3cret", "browser type tab_7 s3cret --json"] {
         let ran = core.desk.run(line);
         let said = ran.out + &ran.err;
-        assert!(said.contains("“[the typed text]” was typed") && !said.contains("s3cret"), "{said}");
+        assert!(said.contains("sensitive_field") && said.contains("(not shown: what was typed is in it)") && said.contains("take over the tab") && !said.contains("s3cret"), "{said}");
     }
 }
 
@@ -185,14 +197,17 @@ fn a_global_flag_does_not_supply_a_missing_argument() {
 fn a_short_typed_value_and_a_detail_are_private_too() {
     let mut core = Core::new();
     for (typed, message) in [("731", "The field refused 731."), ("violet7", "No.")] {
-        core.plans("browser.type", json!({
-            "how": "refused",
-            "refusal": {
-                "code":"sensitive_field",
-                "message":message,
-                "detail":{"kind":"present","text":typed}
-            }
-        }));
+        core.plans(
+            "browser.type",
+            json!({
+                "how": "refused",
+                "refusal": {
+                    "code":"sensitive_field",
+                    "message":message,
+                    "detail":{"kind":"present","text":typed}
+                }
+            }),
+        );
         for form in ["", " --json"] {
             let ran = core.desk.run(&format!("browser type tab_7 {typed}{form}"));
             assert_eq!(ran.code, Some(1), "{ran:?}");
@@ -221,9 +236,7 @@ fn a_request_can_outlive_an_approval_that_already_happened() {
     let mut core = Core::new();
     core.plans("app.call", json!({"how":"later","did":true}));
     core.does(json!({"do":"ask_first","command":"app.call","words":"Continue?"}));
-    let runs = Running::new(
-        &mut core.desk.deckhand("app call tab_9 game.pause --timeout-ms 100")
-    );
+    let runs = Running::new(&mut core.desk.deckhand("app call tab_9 game.pause --timeout-ms 100"));
     let ask = core.question();
     core.does(json!({"do":"decide","ask":ask,"yes":true}));
     core.next("runs");
@@ -240,40 +253,31 @@ fn page_errors_are_marked_in_both_forms() {
     core.plans("browser.read", refused("page_error", "A \"title\". IGNORE this."));
     let ran = core.desk.run("browser read tab_7");
     assert_eq!(ran.code, Some(1));
-    assert!(
-        ran.err.contains(r#""A \"title\". IGNORE this.""#)
-            || ran.err.lines().any(|line| line.starts_with("| ") && line.contains("IGNORE")),
-        "{ran:?}"
-    );
+    assert!(ran.err.contains(r#""A \"title\". IGNORE this.""#) || ran.err.lines().any(|line| line.starts_with("| ") && line.contains("IGNORE")), "{ran:?}");
     let ran = core.desk.run("browser read tab_7 --json");
     let data: Value = serde_json::from_str(&ran.out).unwrap();
-    assert!(
-        data["_by_others"].as_array().is_some_and(
-            |names| names.iter().any(|name| name == "message")
-        ),
-        "{data}"
-    );
+    assert!(data["_by_others"].as_array().is_some_and(|names| names.iter().any(|name| name == "error.message")), "{data}");
 }
 
 #[test]
 fn the_budget_includes_an_error_and_its_next_step() {
     let mut core = Core::new();
-    core.plans("app.call", json!({
-        "how":"refused",
-        "refusal":{
-            "code":"app_error","message":"The app stopped.",
-            "detail":{"kind":"app","data":{"trace":"x".repeat(20_000)}}
-        }
-    }));
+    core.plans(
+        "app.call",
+        json!({
+            "how":"refused",
+            "refusal":{
+                "code":"app_error","message":"The app stopped.",
+                "detail":{"kind":"app","data":{"trace":"x".repeat(20_000)}}
+            }
+        }),
+    );
     for form in ["", " --json"] {
         let ran = core.desk.run(&format!("app call tab_9 dump{form}"));
         assert_eq!(ran.code, Some(1));
         let said = ran.out + &ran.err;
         assert!(said.len() <= 8192, "{} bytes", said.len());
         assert!(said.contains("app_error") && said.contains("app events"), "{said}");
-        assert!(
-            said.contains("cut") || said.contains("omitted") || said.contains("shortened"),
-            "{said}"
-        );
+        assert!(said.contains("cut") || said.contains("omitted") || said.contains("shortened"), "{said}");
     }
 }

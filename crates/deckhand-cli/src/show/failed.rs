@@ -1,18 +1,25 @@
-//! What is said where there is no reply: it was refused, nobody answered, or the user is still asked. Always why, what is known
-//! of the command, and what to do next.
+//! What is said where there is no reply: it was refused, nobody answered, or the user is still asked. Always a word for what it
+//! was, why, and what to do next.
+//!
+//! **The word and the next step are Deckhand's.** The message and the detail can have a file's name or a page's words in them,
+//! whichever refusal it is, so they always stand marked.
 
 use deckhand_client::{Fate, Question, Unanswered, Why};
 use deckhand_protocol::{
-    catalogue::names::{Names, Reader},
+    catalogue::{
+        given::Named,
+        names::{Names, Reader},
+        replies::{self, By},
+    },
     command::CommandName,
     error::{ErrorCode, Refusal},
 };
 
 use super::{
     Form,
-    data::Data,
-    fields, quoted,
-    text::{LINE, Text},
+    data::{Data, Field, Hidden},
+    field, marks, pages,
+    text::{LINE, Text, quoted},
 };
 
 /// How whoever reads it names a command. `None` for one that they haven't got: then it is the user's to do.
@@ -20,46 +27,26 @@ pub type Says<'a> = &'a dyn Fn(CommandName) -> Option<String>;
 
 /// The names that this reader has for those that they `may` use.
 pub fn says<'a>(reader: Reader<'a>, may: &'a dyn Fn(CommandName) -> bool) -> impl Fn(CommandName) -> Option<String> + 'a {
-    move |command| may(command).then(|| reader.says(Names::Named(deckhand_protocol::catalogue::given::Named::Command(command)), &[])).flatten()
+    move |command| may(command).then(|| reader.says(Names::Named(Named::Command(command)), &[])).flatten()
 }
 
 pub struct Failed {
-    /// A field for each thing there is to know. `message` is a sentence.
-    about: Vec<(&'static str, Data)>,
-    /// The message is of the app that was asked, and not Deckhand's.
-    by_app: bool,
+    /// `code` or `fate`, and then what there is to know, the longest last.
+    about: Vec<Field>,
     next: String,
 }
 
 impl Failed {
-    pub fn refused(refusal: &Refusal, says: Says<'_>) -> Self {
-        let mut about = vec![("code", text(refusal.code().as_str())), ("message", text(refusal.message()))];
-        let as_data = |json: serde_json::Result<String>| Data::read(&json.expect("it is JSON")).expect("it was written just now");
-        // (which setting it is stands in the protocol as what lifts the refusal)
-        if let Some(Data::Record(lift)) = refusal.lift().map(|lift| as_data(serde_json::to_string(lift))) {
-            about.extend(lift.into_iter().filter_map(|(name, value)| Some((["setting", "also", "capability"].into_iter().find(|known| *known == name)?, value))));
-        }
-        about.extend(refusal.detail().map(|detail| ("detail", fields::sorted(as_data(serde_json::to_string(detail))))));
-        Self { about, by_app: refusal.code() == ErrorCode::AppError, next: refusal.code().next_step().text(says) }
-    }
-
-    /// What was typed into a page can be a secret, and what is printed is kept in more places than what was typed. (Less than
-    /// four letters are a part of any sentence.)
-    pub fn without(mut self, typed: &str) -> Self {
-        for (_, value) in &mut self.about {
-            if let Data::Text(text) = value
-                && typed.len() >= 4
-            {
-                *text = text.replace(typed, "[the typed text]");
-            }
-        }
-        self
+    pub fn refused(refusal: &Refusal, says: Says<'_>, hidden: &Hidden) -> Self {
+        let json = serde_json::to_string(refusal).expect("a refusal is JSON");
+        let Data::Record(about) = Data::read(&json, replies::refusal(), hidden) else { unreachable!("it was written just now") };
+        Self { about, next: refusal.code().next_step().text(says) }
     }
 
     /// `reads`: it changes nothing, so whether it was done doesn't matter.
-    pub fn unanswered(end: &Unanswered, reads: bool, says: Says<'_>) -> Self {
+    pub fn unanswered(end: &Unanswered, reads: bool, says: Says<'_>, hidden: &Hidden) -> Self {
         if let (Why::Refused(refusal), Fate::NotRun) = (&end.why, end.fate) {
-            return Self::refused(refusal, says);
+            return Self::refused(refusal, says, hidden);
         }
         let step = |code: ErrorCode| code.next_step().text(says);
         let next = match (end.fate, &end.why) {
@@ -77,59 +64,60 @@ impl Failed {
             Fate::Done => "done",
             Fate::Unknown => "unknown",
         };
-        Self { about: vec![("fate", text(fate)), ("message", text(&format!("{end}.")))], by_app: false, next }
+        Self { about: vec![word("fate", fate), message(&format!("{end}."), hidden)], next }
     }
 
-    /// The command waits for the user, and longer than whoever sent it.
-    pub fn still_asked<R>(question: &Question<R>, outcome: &str, cancel: &str) -> Self {
-        let next = format!("It is done once they agree. See what came of it: {outcome}. Take it back: {cancel}.");
-        let message = format!("The user was asked, and hasn't answered yet: {}", quoted(question.summary.as_str()));
-        Self { about: vec![("fate", text("asked")), ("ask", text(&question.ask.to_string())), ("request", text(&question.request.to_string())), ("message", text(&message))], by_app: false, next }
+    /// The time was up, and the last that was heard is that the user is asked. They may have agreed since: only the end of a
+    /// command is told, and not when it begins.
+    pub fn still_asked<R>(question: &Question<R>, outcome: &str, cancel: &str, hidden: &Hidden) -> Self {
+        let next = format!("See what came of it: {outcome}. If it still waits for them, this takes it back: {cancel}.");
+        let said = format!("No answer came. The user was asked first, and may have agreed already: {}", question.summary);
+        Self { about: vec![word("fate", "asked"), word("ask", &question.ask.to_string()), word("request", &question.request.to_string()), message(&said, hidden)], next }
     }
 
-    pub fn show(&self, form: Form, now: i64) -> String {
-        match form {
-            Form::Text => self.as_text(now),
-            Form::Json => self.as_json(),
-        }
+    /// In at most so many bytes: what is too long is cut, and that is said.
+    pub fn show(&self, form: Form, now: i64, budget: usize) -> String {
+        let data = Data::Record(self.about.clone());
+        let shown = |to: Option<&[usize]>| {
+            let Data::Record(about) = pages::between(&data, &[], to) else { unreachable!("a part of a record is one") };
+            match form {
+                Form::Text => self.as_text(&about, to.is_some(), now),
+                Form::Json => self.as_json(about, to.is_some()),
+            }
+        };
+        let to = pages::furthest(&data, &[], budget, |to| shown(to).len() <= budget);
+        shown(to.as_deref())
     }
-    fn as_text(&self, now: i64) -> String {
-        let mut out = String::from("deckhand: ");
-        let of = |field: &str| self.about.iter().find_map(|(name, value)| if let Data::Text(text) = value { (*name == field).then_some(text.as_str()) } else { None }).unwrap_or_default();
-        let message = if self.by_app { format!("The app says: {}", quoted(of("message"))) } else { one_line(of("message")) };
-        out += &message;
-        if !of("code").is_empty() {
-            out += &format!(" ({})", of("code"));
-        }
-        out.push('\n');
-        let mut rest = Text::new(now);
-        let shown = |name: &str| !["code", "message", "fate", "ask", "request"].contains(&name);
-        rest.reply(&Data::Record(self.about.iter().filter(|(name, _)| shown(name)).map(|(name, value)| ((*name).into(), value.clone())).collect()));
-        out + &rest.out + &self.next + "\n"
+    fn as_text(&self, about: &[Field], cut: bool, now: i64) -> String {
+        let (what, about) = about.split_first().expect("it has its code");
+        let mut text = Text::new(now);
+        text.fields(about, 0, false, false);
+        let word = if let Data::Word(word, _) = &what.value { word } else { "" };
+        format!("deckhand: {word}\n{}{}{}\n", text.out, if cut { "It was longer, and is cut here.\n" } else { "" }, self.next)
     }
-    fn as_json(&self) -> String {
-        let error = Data::Record(self.about.iter().map(|(name, value)| ((*name).into(), value.clone())).collect());
-        let by_others: Vec<_> = fields::marked(&error).into_iter().filter(|name| *name != "message" || self.by_app).map(text).collect();
-        let mark = (!by_others.is_empty()).then(|| ("_by_others".to_string(), Data::List(by_others)));
-        Data::Record(mark.into_iter().chain([("error".into(), error), ("next_step".into(), text(&self.next))]).collect()).json() + "\n"
+    fn as_json(&self, about: Vec<Field>, cut: bool) -> String {
+        let error = vec![field("error", Data::Record(about))];
+        let mut said = marks(&Data::Record(error.clone()));
+        said.extend(cut.then(|| field("_cut", Data::Truth(true))));
+        said.extend(error);
+        said.push(field("next_step", Data::Text(By::Deckhand, self.next.clone())));
+        Data::Record(said).json() + "\n"
     }
 }
 
 /// What the user is asked, while whoever sent the command waits.
-pub fn asked<R>(question: &Question<R>) -> String {
-    let mut out = format!("Deckhand asks the user first: {}\n", quoted(question.summary.as_str()));
-    for line in question.detail.iter().flat_map(|detail| detail.as_str().lines()) {
-        out += &format!("{LINE}{}\n", one_line(line));
+pub fn asked<R>(question: &Question<R>, hidden: &Hidden) -> String {
+    let mut out = format!("Deckhand asks the user first: {}\n", quoted(&hidden.out_of(question.summary.to_string())));
+    for line in question.detail.iter().map(|detail| hidden.out_of(detail.to_string())).collect::<String>().lines() {
+        let shown = quoted(line);
+        out += &format!("{LINE}{}\n", &shown[1..shown.len() - 1]);
     }
     out
 }
 
-fn text(text: &str) -> Data {
-    Data::Text(text.into())
+fn word(name: &str, word: &str) -> Field {
+    field(name, Data::Word(word.into(), None))
 }
-/// A sentence of Deckhand's can have a name in it that somebody else gave. It stays within its line.
-fn one_line(text: &str) -> String {
-    let quoted = quoted(text);
-    let inside = &quoted[1..quoted.len() - 1];
-    inside.replace("\\\"", "\"").replace("\\\\", "\\")
+fn message(text: &str, hidden: &Hidden) -> Field {
+    field("message", Data::Text(By::Others, hidden.out_of(text.into())))
 }

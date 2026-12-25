@@ -115,7 +115,7 @@ fn lines() -> Vec<(&'static str, &'static str, Value)> {
         (
             "skill write --op update --name deploy --body-file - --expected-version 1 --unlock",
             "skill write update deploy --body - --version 1 --locked=false",
-            json!({ "type": "skill.write", "op": "update", "skill": "deploy", "body": "line 1\nline 2", "version": 1, "locked": false }),
+            json!({ "type": "skill.write", "op": "update", "skill": "deploy", "body": "line 1\nline 2\n", "version": 1, "locked": false }),
         ),
         ("skill lint --content '# a'", "skill lint '# a'", json!({ "type": "skill.lint", "text": "# a" })),
         ("skill graduate deploy --expected-version 1 --pinned", "skill graduate deploy --version 1 --pinned", json!({ "type": "skill.graduate", "skill": "deploy", "version": 1, "pinned": true })),
@@ -314,7 +314,7 @@ fn what_v1_showed_is_shown() {
         (
             "browser click tab_4 ref=e3 --double",
             json!({ "at": { "x": 10.4, "y": 20.6 }, "page": page }),
-            vec!["x 10.4", "y 20.6", r#"name "Buy""#, "role button", "reference \"ref=e3\"", "navigated", "loading", "tab_12", "dl_1"],
+            vec!["x 10.4", "y 20.6", r#"name "Buy""#, "role \"button\"", "reference \"ref=e3\"", "navigated", "loading", "tab_12", "dl_1"],
         ),
         ("browser type tab_4 hi --submit", json!({ "page": page, "chars": 2, "submitted": true }), vec!["chars 2", "submitted", "tab_12"]),
         ("browser press tab_4 Tab Enter", json!({ "page": page, "pressed": 1 }), vec!["pressed 1", "navigated"]),
@@ -419,8 +419,7 @@ fn each_of_v1s_errors_has_its_next_step() {
         }
         core.plans("agent.list", json!({ "how": "refused", "refusal": refusal }));
         let ran = core.desk.run("agent list");
-        let is_said = ran.err.starts_with("deckhand: No. (") || ran.err.starts_with("deckhand: The app says: \"No.\" (");
-        if ran.code != Some(1) || !is_said || !ran.err.contains(&format!(" ({code})\n")) || !ran.err.contains(step) {
+        if ran.code != Some(1) || !ran.err.starts_with(&format!("deckhand: {code}\nmessage \"No.\"")) || !ran.err.contains(step) {
             wrong.push(format!("{v1}: {step:?} isn't in {}", ran.err));
         }
     }

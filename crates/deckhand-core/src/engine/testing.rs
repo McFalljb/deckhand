@@ -1,17 +1,20 @@
 //! A core in memory, with everything around it made up: a store, files, workers, a clock and clients. Nothing happens in
 //! it by itself: a test says when a job ends, a commit fails, a link is slow or the power goes.
 
+pub mod answers;
 pub mod disk;
 pub mod holder;
 
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    path::Path,
     rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
+use deckhand_files::{acts::Gate, system};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     agent::Confinement,
@@ -143,6 +146,8 @@ pub struct World {
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
     pub files: disk::Disk,
+    /// What git says, and every program that a worker runs because it changes something.
+    pub answers: answers::Answers,
     /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
@@ -418,10 +423,13 @@ impl Log for There {
 }
 struct Worker {
     there: There,
-    cancelled: bool,
+    /// What happens in the middle of whatever it does, and whether its job is cancelled: one for its files, git and its programs.
+    steps: disk::Steps,
     disk: disk::Disk,
     /// Once it asks for them, as in `deckhand-serve`.
     files: Option<Box<dyn files::Files>>,
+    /// It has this machine's git and programs.
+    is_real: bool,
 }
 impl Outside for Worker {
     fn files(&mut self) -> &mut dyn files::Files {
@@ -430,6 +438,12 @@ impl Outside for Worker {
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
         Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
+    }
+    fn run(&mut self, run: &crate::launch::Run) -> Result<git::Ran, Refusal> {
+        if self.is_real { run.by(|run| system::run(run, &self.steps)) } else { self.answers().runs(&self.steps, run) }
+    }
+    fn git(&mut self, git: &crate::launch::UsersGit, within: Duration) -> Box<dyn git::Git> {
+        if self.is_real { Box::new(system::git(git.env().clone(), vec![], within, self.steps.clone())) } else { Box::new(self.answers().git(&self.steps)) }
     }
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
         let mut world = self.there.0.borrow_mut();
@@ -440,13 +454,41 @@ impl Outside for Worker {
         Ok(())
     }
     fn cancelled(&self) -> bool {
-        self.cancelled
+        self.steps.is_stopped()
+    }
+}
+impl Worker {
+    fn answers(&self) -> answers::Answers {
+        self.there.0.borrow().answers.clone()
     }
 }
 /// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
 /// and programs as in a `Desk`.
-pub fn a_worker(files: impl files::Files + 'static) -> impl Outside {
-    Worker { there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)) }
+pub fn a_worker(files: impl disk::Stepped + 'static) -> impl Outside {
+    a_worker_with(files, &answers::Answers::default())
+}
+/// The same, and git and the programs that change something say this.
+pub fn a_worker_with<F: disk::Stepped + 'static>(files: F, answers: &answers::Answers) -> impl Outside + use<F> {
+    let there = There::default();
+    there.0.borrow_mut().answers = answers.clone();
+    Worker { there, steps: files.steps(), disk: disk::Disk::default(), files: Some(Box::new(files)), is_real: false }
+}
+/// The same with this machine's disk ([`disk::real`]), its git and its programs, for a `Work` in a temporary folder: what the program
+/// gives its workers. The git is [`users_git`].
+pub fn a_real_worker(home: &Path, steps: &disk::Steps) -> impl Outside + use<> {
+    Worker { there: There::default(), steps: steps.clone(), disk: disk::Disk::default(), files: Some(Box::new(disk::real(home, steps))), is_real: true }
+}
+/// The git of somebody whose home this is, without any of this machine's settings, or with these of theirs too. `path`: this machine's
+/// `PATH`.
+pub fn users_git(home: &Path, path: &str, more: &[(&str, &str)]) -> crate::launch::UsersGit {
+    let home = home.to_str().expect("text");
+    let theirs = [("HOME", home), ("PATH", path), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", &format!("{home}/.gitconfig"))];
+    let (mut desk, mut git) = (Desk::new(), None);
+    desk.does(|cx| {
+        crate::launch::users_environment(cx, theirs.iter().chain(more).map(|(name, is)| (name.to_string(), is.to_string())).collect());
+        git = Some(crate::launch::git(cx).unwrap());
+    });
+    git.expect("it was made")
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
@@ -719,7 +761,7 @@ impl Desk {
             (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None }));
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), steps: disk.steps().clone(), disk: disk.clone(), files: None, is_real: false }));
         disk.works(false, false);
         let Some(made) = made else {
             self.restart(Ends::Killed);

@@ -86,7 +86,8 @@ docs/text.rs@impl engine::Handle for desk::TabClose {}@handlers: TabClose is han
 docs/text.rs@use desk::TabClose as It; impl Handle for It {}@handlers: TabClose is handled here
 engine/mod.rs@stubs! { files: DocSave; }@handlers: DocSave is handled here
 docs/text.rs@impl Handle for DocSave {} impl Unasked for TabClose {}@
-docs/text.rs@use deckhand_files::{git::Git as It, save::Saved};@files: deckhand_files::git::Git may reach files or programs
+docs/text.rs@use deckhand_files::{system::git as it, save::Saved};@files: deckhand_files::system::git may reach files or programs
+docs/text.rs@use deckhand_files::program::{Ran, act};@files: deckhand_files::program::act may reach files or programs
 docs/text.rs@use deckhand_files::save::{self, Why}; fn f() { save::save(it); save::save(it) }@files: deckhand_files::save::save may reach files or programs
 docs/text.rs@use deckhand_files::save::*;@files: deckhand_files::save::* may reach files or programs
 engine/mod.rs@fn f(deckhand_home: &Place) { deckhand_os::process::fork() }@files: deckhand_os::process::fork may reach files or programs

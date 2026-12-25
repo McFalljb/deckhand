@@ -251,6 +251,11 @@ impl Cx<'_> {
             self.model.engine.folders.insert(handle, folder.clone());
         }
     }
+    /// For the end of a name that nobody else may know, as in `task.removing-0123456789abcdef`. Whoever begins something with it stores it
+    /// before, so that a later core can find that.
+    pub fn nonce(&mut self) -> String {
+        hex(&self.io.random()[..8])
+    }
     /// Nobody can guess it.
     pub fn random_secret(&mut self) -> Secret {
         Secret::new(Sha256(self.io.random()).to_string())

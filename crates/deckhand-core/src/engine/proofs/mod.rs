@@ -2,6 +2,7 @@
 
 mod disk;
 mod ends;
+mod git;
 mod holder;
 mod life;
 mod limits;

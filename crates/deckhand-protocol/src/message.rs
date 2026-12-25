@@ -138,10 +138,17 @@ args! {
     pub struct EventsUnsubscribe {}
 
     /// The size of every pane on this client's screen, when it attaches and whenever one changes: by the
-    /// layout, the font or the screen's scale. All of them each time. It is a hint, never a permission.
-    pub struct Panes { panes: Vec<PaneSize> }
+    /// layout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they
+    /// share, on a client that lays panes out.
+    pub struct Panes { panes: Vec<PaneSize> ; room: PaneRoom }
     #[derive(Copy, Eq)]
     pub struct PaneSize { pane: PaneId, grid: Grid }
+    /// The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in
+    /// pixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.
+    /// `cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its
+    /// terminal, like its tabs.
+    #[derive(Copy)]
+    pub struct PaneRoom { width: u32, height: u32, cell_w: f64, cell_h: f64, around_w: f64, around_h: f64 }
     /// What only this client knows of itself, whenever it changes. A hint, too.
     pub struct Facts { focused: bool, hidden: bool ; usage_visible: bool, light: bool, scale: f64, fps: u32 }
 
@@ -569,6 +576,10 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
     let too_large = || (ErrorCode::TooLarge, format!("A message has at most {most} bytes, and this one {}.", bytes.len()));
     let read = if bytes.len() > most as usize { Err(too_large()) } else { json::check(bytes, limits).map_err(|BadJson(why)| (ErrorCode::BadMessage, format!("This can't be read: {why}."))) };
     let read = read.and_then(|()| json::parse(bytes).map_err(|why| wrong(bytes, &json::why(&why))));
+    let read = read.and_then(|message| match &message {
+        ClientMessage::Panes(Panes { room: Some(room), .. }) => room.check().map_err(|why| wrong(bytes, why)).map(|()| message),
+        _ => Ok(message),
+    });
     read.map_err(|(code, message)| {
         let [kind, id] = json::words(bytes, [&["type"], &["id"]]);
         let waits = match (id.as_str().and_then(|id| id.parse().ok()), kind.as_str()) {
@@ -580,6 +591,16 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
         };
         BadMessage { refusal: Refusal::new(code, message), waits }
     })
+}
+impl PaneRoom {
+    /// Whether panes can have this room: what isn't so would make a size of a new terminal that is none. (Asked here, as
+    /// it isn't a `checked!` type.)
+    pub fn check(&self) -> Result<(), &'static str> {
+        let Self { width, height, cell_w, cell_h, around_w, around_h } = *self;
+        let is_room = |points: f64| (0. ..=65_535.).contains(&points);
+        let fits = [width.into(), height.into(), around_w, around_h].into_iter().all(is_room) && [cell_w, cell_h].iter().all(|points| (1. ..=1000.).contains(points));
+        if fits { Ok(()) } else { Err("panes have a room of 0 to 65535 points, and a letter in them has 1 to 1000 points") }
+    }
 }
 /// What is wrong with JSON that isn't a message.
 fn wrong(bytes: &[u8], why: &str) -> (ErrorCode, String) {

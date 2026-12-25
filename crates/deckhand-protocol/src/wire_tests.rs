@@ -337,6 +337,31 @@ fn a_command_is_within_its_limits() {
     }
 }
 
+#[test]
+fn the_room_of_panes_makes_sense_or_isnt_read() {
+    let fits = json!({ "width": 1200, "height": 0, "cell_w": 7.8, "cell_h": 17, "around_w": 0, "around_h": 28.5 });
+    let read = |name: &str, value: Value| {
+        let mut room = fits.clone();
+        room[name] = value;
+        read_client(&write(&json!({ "type": "panes", "panes": [], "room": room })))
+    };
+    assert!(read("width", json!(65_535)).is_ok() && read("cell_w", json!(1)).is_ok() && read("cell_h", json!(1000)).is_ok());
+    for (name, value) in [
+        ("width", json!(65_536)),
+        ("height", json!(65_536)),
+        ("cell_w", json!(0)),
+        ("cell_h", json!(-7.8)),
+        ("cell_w", json!(1e-300)),
+        ("cell_h", json!(1000.5)),
+        ("around_w", json!(-1)),
+        ("around_h", json!(1e300)),
+    ] {
+        let refused = read(name, value).unwrap_err();
+        assert!(refused.refusal.code() == ErrorCode::BadMessage && refused.waits == Waits::Nobody, "{name}");
+        assert!(refused.refusal.message().contains("points"), "{name}: {}", refused.refusal.message());
+    }
+}
+
 /// An app gets the parameters byte for byte, and so does whoever asked it get the answer and the error's data.
 #[test]
 fn what_an_app_is_told_isnt_touched() {

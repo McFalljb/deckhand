@@ -6780,13 +6780,23 @@
         },
         {
           "additionalProperties": false,
-          "description": "The size of every pane on this client's screen, when it attaches and whenever one changes: by the\nlayout, the font or the screen's scale. All of them each time. It is a hint, never a permission.",
+          "description": "The size of every pane on this client's screen, when it attaches and whenever one changes: by the\nlayout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they\nshare, on a client that lays panes out.",
           "properties": {
             "panes": {
               "items": {
                 "$ref": "#/$defs/PaneSize"
               },
               "type": "array"
+            },
+            "room": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PaneRoom"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": {
               "const": "panes",
@@ -32034,7 +32044,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A tab that is there. Not the only one of its pane.",
+          "description": "A tab that is there. If it is the only one of its pane, that pane goes, and the new one has its room, too. But a pane's\nonly tab can't split that very pane.",
           "properties": {
             "move": {
               "$ref": "#/$defs/TabId"
@@ -32247,6 +32257,47 @@
       "required": [
         "split",
         "per_mille"
+      ],
+      "type": "object"
+    },
+    "PaneRoom": {
+      "additionalProperties": false,
+      "description": "The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in\npixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.\n`cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its\nterminal, like its tabs.",
+      "properties": {
+        "around_h": {
+          "format": "double",
+          "type": "number"
+        },
+        "around_w": {
+          "format": "double",
+          "type": "number"
+        },
+        "cell_h": {
+          "format": "double",
+          "type": "number"
+        },
+        "cell_w": {
+          "format": "double",
+          "type": "number"
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "cell_w",
+        "cell_h",
+        "around_w",
+        "around_h"
       ],
       "type": "object"
     },

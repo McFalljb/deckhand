@@ -77,8 +77,8 @@ impl Edge for Giving {
     fn reader(&self) -> Reader<'_> {
         self.0
     }
-    fn whole(&self, path: &str) -> String {
-        format!("/work/{path}")
+    fn whole(&self, path: &str) -> Result<String, String> {
+        Ok(format!("/work/{path}"))
     }
     fn input(&self) -> Result<String, String> {
         Ok("a text".into())
@@ -544,7 +544,7 @@ fn the_help_lists_what_the_caller_may_use() {
     let page = |may: bool| help(&["agent".into(), "send".into()], |named| may || named != Named::Command(Wait)).unwrap();
     assert!(page(true).contains("With `--expects-reply`, give the id that you get back to `deckhand wait`.") && !page(false).contains("deckhand wait") && page(false).contains("--expects-reply"));
     // Nobody may do anything: still no panic, and the ways to ask are there.
-    assert!(list(|_| false).lines().count() == 3);
+    assert!(list(|_| false).lines().count() == 5);
 }
 
 // ---- the texts that were written by hand: guides, skills, prompts and roles

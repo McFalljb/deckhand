@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_protocol::{
     authority::{Is, Plugins, row},
     catalogue::{
-        Arg, Does, Entry, Need, Offer, Own, READS_AND_MORE, Takes, commands,
+        Arg, Does, Entry, GoesOn, Need, Offer, Own, READS_AND_MORE, Takes, commands,
         given::{self, Named},
         mistake,
         names::Reader,
@@ -104,6 +104,10 @@ fn a_mistake_in_an_entry_is_found() {
             "a path that doesn't say from where",
             (more(FileShow, "path", &|arg| (arg.name, arg.about) = ("folder", "a folder")), "`folder` is from the folder of the `session` if there is one, and doesn't say so"),
         ),
+        ("a list that goes on, and doesn't say so", (check(MemorySearch, &Entry { goes_on: GoesOn::No, ..entry(MemorySearch) }), "its list goes on as No, and by its type as Some(After)")),
+        ("a list that grows, and doesn't say so", (check(BrowserConsole, &Entry { goes_on: GoesOn::After, ..entry(BrowserConsole) }), "by its type as Some(AfterAndNext)")),
+        ("one that goes on, and has no way to ask for that", (check(BrowserClick, &Entry { goes_on: GoesOn::After, ..click }), "its list goes on as After")),
+        ("something said about what isn't in the answer", (check(BrowserClick, &Entry { then: Some(("page.opened", "It is open.")), ..click }), "something is said if `page.opened` is yes")),
     ] {
         assert!(found.0.iter().any(|problem| problem.contains(found.1)), "{planted}: {:?}", found.0);
     }
@@ -242,8 +246,8 @@ impl given::Edge for Nowhere {
     fn reader(&self) -> Reader<'_> {
         Reader::Line
     }
-    fn whole(&self, path: &str) -> String {
-        path.into()
+    fn whole(&self, path: &str) -> Result<String, String> {
+        Ok(path.into())
     }
     fn input(&self) -> Result<String, String> {
         Ok("a text".into())

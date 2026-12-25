@@ -10,6 +10,7 @@
 //! | how a text names a command, a tool or an argument, and who can be told it | [`names`] |
 //! | what Deckhand's MCP server tells an agent's harness | [`mcp`] |
 //! | what `deckhand help` prints | [`help`] |
+//! | what stands in the answer to each command, and whose words those are | [`replies`] |
 //! | what the CLI does by itself, without the core | [`Own`] |
 //!
 //! **An agent gives flat arguments:** each has one name and one plain value, the same name as a flag (`--timeout-ms`) and
@@ -28,13 +29,20 @@ pub mod given;
 pub mod help;
 pub mod mcp;
 pub mod names;
+pub mod replies;
 mod table;
 pub mod tools;
 
+use std::{collections::BTreeMap, time::Duration};
+
+use serde_json::Value;
+
 use crate::{
     authority::{Agents, Effect, Row, row},
-    command::CommandName,
+    command::{Command, CommandName},
     error::ErrorCode,
+    json::Typed,
+    number::Count,
 };
 
 /// What agents get of a command.
@@ -56,8 +64,14 @@ pub struct Entry {
     /// What stands behind the command's words in an example that works: `tab_7 ref=e12`.
     pub example: &'static str,
     /// How many bytes one answer has at most, as text and as JSON. The rest is asked for with a cursor: with the command's
-    /// own `after`, or with that of whoever shows the answer.
+    /// own `after`, or with that of whoever shows the answer. **It is for what [`Does::Reads`].** The answer to anything else
+    /// is shown whole, however long it is: to ask for the rest would do it again. A refusal has no more than this either way.
     pub budget: u32,
+    pub goes_on: GoesOn,
+    /// How many seconds whoever sends it waits for the answer, if the command itself wasn't given a time ([`patience`]).
+    pub waits: u32,
+    /// What is said with an answer in which this field is *yes*, by its path: where an agent would go on wrong otherwise.
+    pub then: Option<(&'static str, &'static str)>,
     /// It is a tool of its own in every harness, besides being a command.
     pub native: bool,
     /// What it is refused with that other commands aren't. What any command can answer is in `EVERYWHERE`.
@@ -65,6 +79,18 @@ pub struct Entry {
     /// What to know about when and how to use it, each as whole sentences. Here another command may be named: whoever
     /// hasn't got that one isn't told the sentence.
     pub advice: &'static [&'static str],
+}
+
+/// How whoever reads a list gets what isn't in the answer. It is the command's own type that says it, and that is the same for
+/// all of them: `after` is in a reply only if there is more now, and `next` says where to ask again later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoesOn {
+    /// The answer has all there is.
+    No,
+    /// With the reply's `after` as the command's, for as long as there is one.
+    After,
+    /// The same. And what isn't there yet comes behind the `next` that every answer has.
+    AfterAndNext,
 }
 
 /// What a command changes. In order: each does more than the one before.
@@ -96,6 +122,48 @@ impl Does {
 pub const ANSWER_BYTES: u32 = 8 << 10;
 /// The same for what an agent asked for to read it: a page, an old chat, a report.
 pub const READING_BYTES: u32 = 24 << 10;
+
+impl Entry {
+    /// What the command takes as its `after` for what comes behind this answer, if there is more now.
+    pub fn after(&self, reply: &Typed) -> Option<Value> {
+        // (`next` of a list that doesn't grow: `notice.list`, until that is called `after`, too)
+        let names: &[&str] = match self.goes_on {
+            GoesOn::No => &[],
+            GoesOn::After => &["after", "next"],
+            GoesOn::AfterAndNext => &["after"],
+        };
+        names.iter().find_map(|name| field_of(reply, name))
+    }
+    /// What is said with this answer (`Entry::then`).
+    pub fn said_with(&self, reply: &Typed) -> Option<&'static str> {
+        let (yes, text) = self.then?;
+        (field_of(reply, yes)? == true).then_some(text)
+    }
+}
+fn field_of(reply: &Typed, path: &str) -> Option<Value> {
+    let (name, rest) = path.split_once('.').map_or((path, None), |(name, rest)| (name, Some(rest)));
+    let field = reply.read::<BTreeMap<String, Typed>>().ok()?.remove(name)?;
+    rest.map_or_else(|| field.read().ok(), |rest| field_of(&field, rest))
+}
+
+/// How long whoever sends a command waits for its answer: a little longer than whoever does it takes, so that their answer
+/// comes first. The CLI and the MCP server both go by this.
+pub fn patience(command: &Command) -> Duration {
+    const ON_THE_WAY: Duration = Duration::from_secs(5);
+    let given = match command {
+        Command::BrowserWait(it) => it.timeout_ms.map(Into::into),
+        Command::AppCall(it) => it.timeout_ms.map(Into::into),
+        Command::Wait(it) => it.timeout_ms.map(Count::get),
+        Command::AskUser(it) => it.timeout_ms.map(Count::get),
+        _ => None,
+    };
+    let usual = command.name().entry().map_or(WAITS, |entry| entry.waits);
+    given.map_or(Duration::from_secs(usual.into()), |ms| Duration::from_millis(ms).min(Duration::from_secs(FOR_USER.into())) + ON_THE_WAY)
+}
+/// In seconds, for most commands.
+pub const WAITS: u32 = 30;
+/// For what the user is asked: they can be away for days.
+const FOR_USER: u32 = 7 * 24 * 60 * 60;
 
 /// What any command can be refused with.
 pub const EVERYWHERE: &[ErrorCode] = {
@@ -143,6 +211,9 @@ pub struct Arg {
     pub with: &'static [(&'static str, &'static str)],
     /// A path that says what it is by a name. Not `.`, `..`, `~` or `/`: nobody puts away the folder they are in by mistake.
     pub from_outside: bool,
+    /// What the standard input has for it is taken as it came. Of any other text the end of its last line is left out:
+    /// whoever types or pipes a message doesn't mean that.
+    pub whole: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -397,6 +468,7 @@ pub const fn mistake(row: &Row, offer: &Offer) -> Option<&'static str> {
         Offer::Integration | Offer::Agents(_) if !may => Some("no row lets an agent use it"),
         Offer::Integration => None,
         Offer::Agents(entry) if entry.budget < 1 << 10 => Some("an answer needs some room"),
+        Offer::Agents(entry) if entry.budget != ANSWER_BYTES && !matches!(entry.does, Does::Reads) => Some("only what is read has a budget of its own"),
         Offer::Agents(entry) => {
             // (of what is an agent's own, reading may change what counts as read)
             let own = matches!(row.agents, Agents::Itself) && matches!(row.effect, Effect::Lasts) && matches!(entry.does, Does::Reads);

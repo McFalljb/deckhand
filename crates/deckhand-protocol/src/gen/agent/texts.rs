@@ -58,7 +58,8 @@ pub fn problems() -> Vec<String> {
     let tools = tools.map(|tool| (format!("the tool {}", tool.name()), About::Tool(tool), tool.about(), tool.advice(), tool.args()));
     for (of, about, is, advice, args) in named.chain(tools) {
         hold(&of, is, about, args, Kind::Is);
-        advice.iter().for_each(|text| hold(&of, text, about, args, Kind::Sentences));
+        let then = if let About::Named(named) = about { named.entry().then } else { None };
+        advice.iter().copied().chain(then.map(|(_, text)| text)).for_each(|text| hold(&of, text, about, args, Kind::Sentences));
         for arg in args {
             let without = if let Need::May(says) | Need::OneOf(says) = arg.need { Some(says) } else { None };
             [arg.about].into_iter().chain(without).for_each(|text| hold(&of, text, about, args, Kind::Arg));

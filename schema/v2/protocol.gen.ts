@@ -1018,7 +1018,7 @@ export type AppEnv = { tab: TabId, env: { [key in string]: Secret }, };
 export type AppErrorDetail = { data: Json, };
 export type AppEventRow = { seq: Count, event: Json, };
 export type AppEvents = { tab: TabId, topic: Line, after?: Count, limit?: number, };
-export type AppEventsReply = { events: Array<AppEventRow>, next: Count, };
+export type AppEventsReply = { events: Array<AppEventRow>, next: Count, after?: Count, };
 /**
  * Events as the app protocol has them.
  */
@@ -2005,8 +2005,9 @@ export type LedgerList = { kind?: LedgerKind, limit?: number, after?: ChangeId, 
 export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summary?: Line, };
 /**
  * `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
+ * `after`: the last of these, if there are more.
  */
-export type LedgerReply = { changes: Array<LedgerRow>, unreadable?: Line, recovered?: Line, };
+export type LedgerReply = { changes: Array<LedgerRow>, after?: ChangeId, unreadable?: Line, recovered?: Line, };
 /**
  * `group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that
  * `ledger.undo` takes back with it.
@@ -2364,9 +2365,12 @@ export type PageDialog = { ask: AskId, kind: DialogKind, message: Text, origin: 
 export type PageEvent = { "kind": "loaded" } & LoadedEvent | { "kind": "selector" } & SelectorEvent | { "kind": "text" } & TextEvent | { "kind": "url" } & UrlEvent;
 export type PageFind = { text: Line, matches: number, active: number, };
 export type PageHit = { role: string, name: string, tag: string, reference?: string, };
-export type PageLogReply = { entries: Array<PageLogRow>, next: Count, recording: PageRecording, };
+/**
+ * `after`: only if there is more now. `next`: from where to ask again later (`catalogue::GoesOn`).
+ */
+export type PageLogReply = { entries: Array<PageLogRow>, next: Count, recording: PageRecording, after?: Count, };
 export type PageLogRow = { seq: Count, level: LogLevel, text: string, source?: string, };
-export type PageNetworkReply = { entries: Array<PageRequestRow>, next: Count, recording: PageRecording, };
+export type PageNetworkReply = { entries: Array<PageRequestRow>, next: Count, recording: PageRecording, after?: Count, };
 export type PageNews = { tab: TabId, title: string, page: BrowserTab, };
 export type PageOption = { "by": "label" } & OptionLabel | { "by": "value" } & OptionValue;
 export type PagePermission = { ask: AskId, what: Array<Line>, origin: Line, };
@@ -2898,8 +2902,9 @@ export type ServiceLogs = { service: ServiceId, after?: StreamPlace, max_bytes?:
 /**
  * `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
  * `path` and `bytes`: of the log's file, and the path only at this machine.
+ * `after`: only if there is more now. `next`: from where to ask again later.
  */
-export type ServiceLogsReply = { text: string, from: StreamPlace, next: StreamPlace, gap: boolean, bytes: Count, path?: HostPath, };
+export type ServiceLogsReply = { text: string, from: StreamPlace, next: StreamPlace, gap: boolean, bytes: Count, after?: StreamPlace, path?: HostPath, };
 /**
  * `program`: what its first word was found to be, and what was approved with it. Only at this machine.
  */

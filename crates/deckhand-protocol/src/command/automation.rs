@@ -188,7 +188,8 @@ wire! {
     pub struct ServiceStateReply { service: ServiceId, status: ServiceStatus }
     /// `from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.
     /// `path` and `bytes`: of the log's file, and the path only at this machine.
-    pub struct ServiceLogsReply { text: String, from: StreamPlace, next: StreamPlace, gap: bool, bytes: Count ; path: HostPath }
+    /// `after`: only if there is more now. `next`: from where to ask again later.
+    pub struct ServiceLogsReply { text: String, from: StreamPlace, next: StreamPlace, gap: bool, bytes: Count ; after: StreamPlace, path: HostPath }
     /// `program`: what its first word was found to be, and what was approved with it. Only at this machine.
     pub struct ServiceReply { service: ServiceId, hash: Sha256 ; program: HostPath, note: Line }
 }

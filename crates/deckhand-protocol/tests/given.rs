@@ -26,8 +26,8 @@ impl Edge for Here {
     fn reader(&self) -> Reader<'_> {
         self.0
     }
-    fn whole(&self, path: &str) -> String {
-        if path.starts_with(['/', '~']) { path.into() } else { format!("/work/web/{path}") }
+    fn whole(&self, path: &str) -> Result<String, String> {
+        Ok(if path.starts_with(['/', '~']) { path.into() } else { format!("/work/web/{path}") })
     }
     fn input(&self) -> Result<String, String> {
         Ok("two\nlines\n".into())
@@ -396,11 +396,11 @@ fn json_that_is_somebody_elses_arrives_as_it_was_written() {
         assert!(sent.contains(&format!("\"events\":[{json}]")), "{sent}");
     }
     let action = format!(r#""plugin": "word-count", "action": "count", "package": "{}""#, "9f3c01aa".repeat(8));
-    for sent in typed_and_called(CommandName::PluginAction, &format!("word-count count {} --args", "9f3c01aa".repeat(8)), "args", &action, json) {
+    for sent in typed_and_called(CommandName::PluginAction, &format!("word-count count {} --params", "9f3c01aa".repeat(8)), "params", &action, json) {
         assert!(sent.contains(&format!("\"args\":{json}")), "{sent}");
     }
     // A text in a tool call is that text, and not what stands in it.
-    let text = r#"{"plugin": "word-count", "action": "count", "package": "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "args": "[draft] 5"}"#;
+    let text = r#"{"plugin": "word-count", "action": "count", "package": "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "params": "[draft] 5"}"#;
     assert_eq!(sent(given::command(CommandName::PluginAction, args(text), &CALL))["args"], "[draft] 5");
 }
 
@@ -483,7 +483,147 @@ fn a_wrong_word_names_the_nearest_command() {
         ("frobnicate --now", "There is no command “frobnicate”."),
         ("--now", "There is no command “”."),
     ] {
-        let refusal = given::no_command(&given::split(typed).unwrap());
+        let refusal = given::no_command(&given::split(typed).unwrap(), |_| true);
         assert_eq!((refusal.code(), refusal.message()), (ErrorCode::UnknownCommand, said));
+    }
+}
+
+// ---- the command line: what it takes with every command, and the line for what comes next
+
+fn understood(line: &str) -> Result<(CommandName, given::Understood), Refusal> {
+    let typed = given::split(line)?;
+    let Some((Named::Command(command), rest)) = given::find(&typed) else { panic!("no command: {line}") };
+    Ok((command, given::line(command.entry().unwrap().args, rest, &LINE)?))
+}
+
+/// They stand where an argument can begin, and never in place of a value.
+#[test]
+fn a_line_takes_a_few_arguments_with_any_command() {
+    let line = |text: &str| understood(text).map(|(_, line)| line);
+    let own = |text: &str| line(text).map(|it| (it.json, it.help, it.rest, it.wait_ms));
+    assert_eq!(own("tab close --json tab_7 --wait-ms 500 --rest=tabs:tab_7").unwrap(), (true, false, Some("tabs:tab_7".into()), Some(500)));
+    assert_eq!(own("tab close tab_7").unwrap(), (false, false, None, None));
+    assert_eq!((own("tab close -h").unwrap().1, own("tab close --x 1 --help").is_err(), own("tab close --help").unwrap().1), (true, true, true));
+    // What is a value stays one.
+    let a_text = line("browser type tab_7 -- --json").unwrap();
+    assert!(!a_text.json && a_text.given["text"].text() == "\"--json\"");
+    assert!(line("browser type tab_7 a --selector=--json").unwrap().given["selector"].text() == "\"--json\"");
+    for (text, said) in [
+        ("tab close --tab --json tab_7", "A value is missing after --tab: "),
+        ("tab close tab_7 --rest", "A value is missing after --rest: "),
+        ("tab close tab_7 --rest --json", "A value is missing after --rest: "),
+        ("tab close tab_7 --wait-ms 0", "`--wait-ms` is a number of milliseconds, and not \"0\"."),
+        ("tab close tab_7 --wait-ms soon", "`--wait-ms` is a number of milliseconds, and not \"soon\"."),
+        ("tab close tab_7 --args '{}'", "`--args` has all of the arguments in it, so nothing else goes with it."),
+        ("tab close --args tab_7", "`--args` isn't an object with the command's arguments: "),
+        ("tab close --args '{\"tab\":'", "`--args` isn't JSON: "),
+        // (from the input, which is no JSON here)
+        ("tab close --args -", "`--args` isn't an object with the command's arguments: "),
+    ] {
+        let is = line(text).unwrap_err();
+        assert!(is.code() == ErrorCode::BadArguments && is.message().starts_with(said), "{text}: {}", is.message());
+    }
+    // They are read as a tool's: with the same names, kinds and mistakes.
+    let by_args = |json: &str| understood(&format!("app call --args '{json}'")).and_then(|(command, line)| given::command(command, line.given, &LINE));
+    let same = r#"app call tab_9 game.pause '{"far":1e400}' --timeout-ms 5"#;
+    assert_eq!(by_args(r#"{"tab": "tab_9", "method": "game.pause", "params": {"far":1e400}, "timeout_ms": 5}"#), typed(same));
+    assert_eq!(why(by_args(r#"{"tab": "tab_9", "how": 1}"#)), why(typed("app call tab_9 --how 1")));
+}
+
+/// Read again, the line for what comes next is the same command with that one argument more, whatever its values are.
+#[test]
+fn the_next_line_is_what_was_understood() {
+    let again = |line: &str, next: &given::Next| {
+        let (command, line) = understood(line).unwrap();
+        line.again(command, next, 4096)
+    };
+    let odd = ["--next", "-", "it's a \"test\" of $HOME & `more`", "two\nlines", "", " ", "#a", "~", "a=b", "-1", "ä\\n"];
+    let (mut read, mut went_on) = (0, 0);
+    for (command, entry) in deckhand_protocol::catalogue::commands() {
+        let line = format!("deckhand {} {}", command.words(), entry.example);
+        let (_, first) = understood(&line).unwrap();
+        // (it says so when it was read from the input, below)
+        if first.from_input {
+            continue;
+        }
+        let (_, second) = understood(&again(&line, &given::Next::Rest("tabs:tab_7,text:2+5%0f".into()))).unwrap();
+        assert_eq!((&second.given, second.rest.as_deref()), (&first.given, Some("tabs:tab_7,text:2+5%0f")), "{line}");
+        read += 1;
+        if let Some(arg) = entry.args.iter().find(|arg| arg.name == "after") {
+            for after in odd {
+                let after = if arg.takes == Takes::Json { json!({ "at": after }) } else { after.into() };
+                let next = again(&format!("{line} --after 1"), &given::Next::After(after.clone()));
+                let mut given = understood(&next).unwrap().1.given;
+                assert_eq!(given.remove("after").unwrap().read::<Value>().unwrap(), after, "{next}");
+                assert_eq!(given, first.given, "{next}");
+                went_on += 1;
+            }
+        }
+    }
+    assert!(read > 180 && went_on > 80, "{read} {went_on}");
+    for text in odd {
+        let quoted = text.replace('\'', r"'\''");
+        for line in [format!("browser type tab_7 -- '{quoted}'"), format!("browser type tab_7 a '--selector={quoted}'")] {
+            // (a `-` of its own is the input)
+            if text == "-" && line.contains("-- ") {
+                continue;
+            }
+            let next = again(&line, &given::Next::Rest("a".into()));
+            assert_eq!(understood(&next).unwrap().1.given, understood(&line).unwrap().1.given, "{line}\n{next}");
+        }
+    }
+
+    let rest = given::Next::Rest("problems:4%0f".into());
+    assert_eq!(again("skill lint -", &rest), "the same command with --rest problems:4%0f, and with the same input");
+    assert_eq!(again("skill lint --text=-", &rest), "the same command with --rest problems:4%0f, and with the same input");
+    assert_eq!(again(&format!("skill lint {}", "a".repeat(5000)), &rest), "the same command with --rest problems:4%0f");
+    assert_eq!(again("skill lint a\u{202e}b", &rest), "the same command with --rest problems:4%0f");
+    // Where the arguments stand in one object, so does the next one's place. The CLI's own doesn't.
+    let line = r#"memory search --args '{"words": "it is", "after": "a"}' --json"#;
+    let next = again(line, &given::Next::After("--b".into()));
+    assert_eq!(next, r#"deckhand memory search --args '{"after":"--b","words":"it is"}' --json"#);
+    assert_eq!(again(line, &rest), format!("{} --rest problems:4%0f", r#"deckhand memory search --args '{"words": "it is", "after": "a"}' --json"#));
+}
+
+/// A file's text is taken as it came. What is typed or sent as a message loses the end of its last line.
+#[test]
+fn the_input_is_taken_as_its_argument_wants_it() {
+    let sent = |line: &str, input: &str| sent(tools::line(Tool::Run, line, Some(input), &CALL));
+    for (input, message) in [("a\nb\n", "a\nb"), ("a\r\nb\r\n", "a\r\nb"), ("a\n\n", "a\n"), ("a", "a"), ("a\r", "a\r")] {
+        assert_eq!(sent("agent reply mail_3 -", input)["text"], message);
+        assert_eq!(sent("agent send agt_5 -", input)["text"], message);
+        assert_eq!(sent("skill write add deploy --everywhere --description a --body -", input)["body"], input);
+        assert_eq!(sent("library instructions-set --everyone -", input)["text"], input);
+    }
+    let lint = tools::line(Tool::Read, "skill lint -", Some("a\n"), &CALL);
+    assert_eq!(self::sent(lint)["text"], "a\n");
+}
+
+/// A little longer than whoever does it takes, so that their answer comes first.
+#[test]
+fn each_command_is_waited_for_as_long_as_it_may_take() {
+    const WEEK: u64 = 7 * 24 * 60 * 60;
+    for (line, seconds) in [
+        ("state", 30),
+        ("browser tabs", 30),
+        ("browser read tab_7", 60),
+        ("browser screenshot tab_7", 40),
+        ("app screenshot tab_9", 40),
+        ("browser click tab_7 a", 40),
+        ("app input tab_9 '[{\"event\":\"key\"}]'", 40),
+        ("browser upload tab_7 a /b", 130),
+        ("browser wait tab_7 --loaded", 15),
+        ("browser wait tab_7 --loaded --timeout-ms 120000", 125),
+        ("app call tab_9 game.pause", 15),
+        ("app call tab_9 game.pause --timeout-ms 60000", 65),
+        ("memory open note_k3x9#9f3c01aa", 60),
+        ("memory sql 'SELECT 1'", 60),
+        ("memory rebuild", 300),
+        ("ask-user 'Which one?'", WEEK),
+        ("ask-user 'Which one?' --timeout-ms 1000", 6),
+        ("wait", WEEK),
+        ("wait --timeout-ms 600000", 605),
+    ] {
+        assert_eq!(deckhand_protocol::catalogue::patience(&typed(line).unwrap()).as_secs(), seconds, "{line}");
     }
 }

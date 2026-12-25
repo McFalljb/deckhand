@@ -5,9 +5,11 @@
 What an agent, a script or you can do with Deckhand from a shell. This is what `deckhand help` prints. There it has only what the one who asks may use.
 
 ```text
-  deckhand help browser        the commands of a group, and how to use them
-  deckhand help browser click  one command, with its arguments and an example
-  deckhand COMMAND --json      the answer as JSON
+  deckhand help browser          the commands of a group, and how to use them
+  deckhand help browser click    one command, with its arguments and an example
+  deckhand COMMAND --json        the answer as JSON
+  deckhand COMMAND --args -      its arguments as JSON, from the input
+  deckhand COMMAND --wait-ms MS  how long to wait for its answer
 
 Your work
   state        what is on the desk, and what waits for the user
@@ -810,7 +812,7 @@ Read what a page wrote to its console.
 Recording starts with the first call: call once before you reproduce a problem, and then pass the `next` you got as `--after`.
 
   <tab>           A browser tab's id, like `tab_7`. Needed.
-  --after NUMBER  Where to go on: the `next` of the last answer. Without it: from the oldest that is kept.
+  --after NUMBER  Where to go on: what the last answer ended with, or its `next` once more has come. Without it: from the oldest that is kept.
   --limit NUMBER  How many at most. Without it: `100`.
 
 Example:
@@ -826,7 +828,7 @@ Read which requests a page made.
 Recording starts with the first call: call once before you reproduce a problem, and then pass the `next` you got as `--after`.
 
   <tab>           A browser tab's id, like `tab_7`. Needed.
-  --after NUMBER  Where to go on: the `next` of the last answer. Without it: from the oldest that is kept.
+  --after NUMBER  Where to go on: what the last answer ended with, or its `next` once more has come. Without it: from the oldest that is kept.
   --limit NUMBER  How many at most. Without it: `100`.
 
 Example:
@@ -1044,7 +1046,7 @@ Read an app tab's last events.
 
   <tab>           An app tab's id, like `tab_7`. Needed.
   <topic>         Which events, like `log`. Needed.
-  --after NUMBER  Where to go on: the `next` of the last answer. Without it: from the oldest that is kept.
+  --after NUMBER  Where to go on: what the last answer ended with, or its `next` once more has come. Without it: from the oldest that is kept.
   --limit NUMBER  How many at most. Without it: `100`.
 
 Example:
@@ -3065,7 +3067,7 @@ deckhand service logs <service> [FLAGS]
 Read a service's log.
 
   <service>           A service's id, like `u/web`. Needed.
-  --after JSON        Where to go on: the `next` of the last answer. `-` reads it from the input. Without it: the newest lines.
+  --after JSON        Where to go on: what the last answer ended with, or its `next` once more has come. `-` reads it from the input. Without it: the newest lines.
   --max-bytes NUMBER  How much at most. Without it: 24 KB, as much as one answer has.
   --log TEXT          `current`, or `previous` for the one before the last start. Without it: `current`.
 
@@ -3177,7 +3179,7 @@ Run an action of a plugin, as that plugin.
   <plugin>        A plugin's id. Needed.
   <action>        One of its actions, by its name. Needed.
   <package>       The hash of the plugin's package, from the list of the plugins. Needed.
-  --args JSON     What the action takes. `-` reads it from the input. Without it: nothing.
+  --params JSON   What the action takes. `-` reads it from the input. Without it: nothing.
   --session TEXT  A session's id, like `ses_3`. Without it: your own session.
 
 Example:
@@ -3570,7 +3572,7 @@ List what was changed, by whom and why.
 
   --kind TEXT     Only these: `plugin`, `skill`, `memory`, `prompt`, `tools`, `grant` or `settings`. Without it: all kinds.
   --limit NUMBER  How many at most. Without it: `50`.
-  --after TEXT    Where to go on: the last change you have, like `chg_8`. Without it: from the start.
+  --after TEXT    Where to go on: what the last answer ended with, or the last change you have, like `chg_8`. Without it: from the start.
 
 Example:
   deckhand ledger list --kind skill

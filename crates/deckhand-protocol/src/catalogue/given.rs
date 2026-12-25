@@ -5,7 +5,7 @@
 //! |---|---|
 //! | a line into its words, where no shell did it | [`split`] |
 //! | the words into a command and what is left of them | [`find`] |
-//! | the rest into arguments by their names | [`words`] |
+//! | the rest into arguments by their names | [`words`], or [`line`] for the CLI, which takes a few of its own with every command |
 //! | the arguments, from there or from a tool call, into the command | [`command`] |
 //!
 //! Every mistake is said with the names that the agent used, and with what would be right.
@@ -19,14 +19,14 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{Arg, Entry, Many, Need, Own, Takes, names::Reader};
+use super::{Arg, Entry, Many, Need, Own, Takes, args, names::Reader};
 use crate::{
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
     json::{self, Json, Typed},
     limits::JSON,
     number::Count,
-    text::Line,
+    text::{Line, unseen},
 };
 
 /// Arguments by their names, as a tool call has them: each still as it was written. JSON that is for somebody else, like an
@@ -42,8 +42,9 @@ pub trait Edge {
     /// Who reads what is said of a mistake.
     fn reader(&self) -> Reader<'_>;
     /// A path as a whole one, from the folder the agent is in. One that begins with `~/` stays as it is. It isn't asked
-    /// about a path in a session that the agent named: that is from the session's folder, which the core knows.
-    fn whole(&self, path: &str) -> String;
+    /// about a path in a session that the agent named: that is from the session's folder, which the core knows. An error: that
+    /// folder can't be said. Then nothing is sent, since the core would take the path from another one.
+    fn whole(&self, path: &str) -> Result<String, String>;
     /// What stands on the standard input, for a `-`.
     fn input(&self) -> Result<String, String>;
     fn picture(&self, path: &str) -> Result<ImageData, String>;
@@ -172,8 +173,9 @@ fn no_such(args: &[Arg], name: &str, reader: Reader<'_>) -> Refusal {
 }
 
 /// These words begin no command. What was perhaps meant is said, also if only the last word of it is there: `read` for
-/// `browser read`. What stands behind the first two words isn't repeated: it can be anything.
-pub fn no_command(typed: &[String]) -> Refusal {
+/// `browser read`. What stands behind the first two words isn't repeated: it can be anything. `may`: what isn't theirs isn't
+/// what they meant.
+pub fn no_command(typed: &[String], may: impl Fn(Named) -> bool) -> Refusal {
     let typed: Vec<_> = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed).iter().take_while(|word| !word.starts_with('-')).cloned().collect();
     let near = |named: Named| {
         let words = named.words();
@@ -181,7 +183,7 @@ pub fn no_command(typed: &[String]) -> Refusal {
         let by_last = typed.first().filter(|first| words.ends_with(&format!(" {first}"))).map(|_| 1);
         (each.sum::<Option<usize>>().into_iter().chain(by_last).min(), format!("`deckhand {words}`"))
     };
-    let meant = nearest(Named::all().map(near));
+    let meant = nearest(Named::all().filter(|named| may(*named)).map(near));
     let said = typed[..typed.len().min(2)].join(" ");
     Refusal::new(ErrorCode::UnknownCommand, format!("There is no command “{}”. {meant}", json::short(&said)).trim_end())
 }
@@ -222,19 +224,128 @@ fn apart(one: &str, other: &str) -> Option<usize> {
     Some(row[other.len()]).filter(|apart| *apart <= most && *apart < other.len())
 }
 
+/// What the CLI itself takes with every command: where an argument can begin, and so never in place of a value.
+pub const WITH_ANY: &[Arg] = &[
+    args::on("json", "print the answer as JSON", "as text"),
+    args::may("rest", Takes::Text, "where an answer goes on that was longer than a page: what the last one ended with", "from its beginning"),
+    args::may("wait_ms", Takes::Number, "how long this program waits for the answer, in milliseconds", "as long as the command may take"),
+    args::may("args", Takes::Json, "all of the command's arguments as one JSON object, instead of any others", "they stand on the line"),
+    args::on("help", "print the command's help, and do nothing", "it is done"),
+];
+
+/// A command line that was understood.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Understood {
+    pub given: Given,
+    // Of `WITH_ANY`.
+    pub json: bool,
+    pub rest: Option<String>,
+    pub wait_ms: Option<u64>,
+    pub help: bool,
+    /// Something of it was read from the standard input.
+    pub from_input: bool,
+    /// What went by its place, and by its name: as it was typed.
+    places: Vec<String>,
+    flags: Vec<(&'static str, Option<String>)>,
+}
+
+impl Understood {
+    /// The same command as it can be typed for what comes next. If something was read from the input there is no such line, nor
+    /// if it had more than `most` bytes or characters that nobody sees: then it is said in words.
+    pub fn again(&self, command: CommandName, next: &Next, most: usize) -> String {
+        let (name, value) = match next {
+            Next::Rest(cursor) => ("rest", cursor.clone()),
+            Next::After(Value::String(after)) => ("after", after.clone()),
+            Next::After(after) => ("after", after.to_string()),
+        };
+        // (a value that begins like a flag would be taken for one, and a truth stands there only with a `=`)
+        let flag = |name: &str, value: Option<&str>| {
+            let name = format!("--{}", name.replace('_', "-"));
+            value.map_or_else(|| name.clone(), |value| if value.starts_with('-') || is_truth(value) { for_shell(&format!("{name}={value}")) } else { format!("{name} {}", for_shell(value)) })
+        };
+        let mut flags: Vec<_> = self.flags.iter().filter(|(there, _)| *there != name && *there != "rest").cloned().collect();
+        let all = flags.iter_mut().find(|(there, _)| *there == "args").and_then(|(_, all)| all.as_mut());
+        match (next, all.map(|all| (json::read::<BTreeMap<String, Json>>(all.as_bytes(), JSON), all))) {
+            // (it is an argument like the others, which all stand in there)
+            (Next::After(after), Some((Ok(mut object), all))) => {
+                object.extend(Json::of(after).map(|after| ("after".into(), after)));
+                *all = serde_json::to_string(&object).expect("it is JSON");
+            }
+            _ => flags.push((name, Some(value.clone()))),
+        }
+        let places = self.places.iter().map(|word| for_shell(word));
+        let flags = flags.iter().map(|(name, value)| flag(name, value.as_deref()));
+        let words: Vec<_> = if self.places.iter().any(|word| word.starts_with("--")) { flags.chain(["--".into()]).chain(places).collect() } else { places.chain(flags).collect() };
+        let line = format!("deckhand {} {}", command.words(), words.join(" "));
+        let in_words = format!("the same command with {}", flag(name, Some(&value)));
+        match line {
+            _ if self.from_input => in_words + ", and with the same input",
+            line if line.len() > most || line.contains(|c| unseen(c) && c != '\n') => in_words,
+            line => line,
+        }
+    }
+}
+/// What comes after an answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Next {
+    /// The rest of this answer, behind this cursor of whoever shows it.
+    Rest(String),
+    /// What the command's own list has behind it: its `after`.
+    After(Value),
+}
+/// The word as a shell takes it for one.
+fn for_shell(word: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-./:=@%+,#".contains(&b);
+    if !word.is_empty() && !word.starts_with(['#', '=']) && word.bytes().all(plain) { word.into() } else { format!("'{}'", word.replace('\'', r"'\''")) }
+}
+
 /// The arguments on a command line, by their names. Flags (`--timeout-ms 5`, `--on`, `--on=false`) and those that go by
 /// their place can stand in any order, and after `--` there are no flags any more.
 pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, Refusal> {
+    read(args, &[], typed, edge).map(|typed| typed.given)
+}
+/// The same for the CLI, with its own arguments among them ([`WITH_ANY`]).
+pub fn line(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Understood, Refusal> {
+    if typed == ["-h"] {
+        return Ok(Understood { help: true, ..Default::default() });
+    }
+    let mut line = read(args, WITH_ANY, typed, edge)?;
+    let all = line.given.remove("args");
+    let mut own = |name: &str| line.given.remove(name).map(|value| value.read::<Value>().unwrap_or_default());
+    let truth = |value: Option<Value>| value.is_some_and(|value| value == true || value == "true");
+    (line.json, line.help) = (truth(own("json")), truth(own("help")));
+    line.rest = own("rest").and_then(|rest| rest.as_str().map(Into::into));
+    if let Some(wait) = own("wait_ms") {
+        let ms = number(&wait).and_then(|ms| ms.as_u64()).filter(|ms| *ms > 0);
+        line.wait_ms = Some(ms.ok_or_else(|| bad(format!("`--wait-ms` is a number of milliseconds, and not {}.", json::short(&wait.to_string()))))?);
+    }
+    if let Some(all) = all {
+        if !line.given.is_empty() {
+            return Err(bad("`--args` has all of the arguments in it, so nothing else goes with it."));
+        }
+        let of = Of { arg: &WITH_ANY[3], args: WITH_ANY, reader: Reader::Line };
+        line.given = all.read().map_err(|why| of.bad(format!("isn't an object with the command's arguments: {why}.")))?;
+    }
+    Ok(line)
+}
+
+/// `own`: arguments of the program that reads the line, which stand between those of the command.
+fn read(args: &[Arg], own: &'static [Arg], typed: &[String], edge: &impl Edge) -> Result<Understood, Refusal> {
     // Under the names that were typed. Only what can be there more than once has several values.
     let mut given: BTreeMap<String, Vec<Typed>> = BTreeMap::new();
+    let mut line = Understood::default();
     let mut placed = vec![];
     let mut typed = typed.iter().peekable();
     // (whoever typed them reads what is wrong with them)
     let of = |arg| Of { arg, args, reader: Reader::Line };
-    let read = |arg: &Arg, text: &str| -> Result<Typed, Refusal> {
-        let from_input = text == "-" && matches!(arg.takes, Takes::Long | Takes::Json);
-        let text = if from_input { edge.input().map(|text| text.strip_suffix('\n').map_or(text.clone(), Into::into)).map_err(bad)? } else { text.into() };
-        Ok(if arg.takes == Takes::Json { Typed::of(&json_or_text(Of { arg, args, reader: Reader::Line }, &text)?) } else { Typed::of(&text) })
+    let mut from_input = false;
+    let mut value_of = |arg: &Arg, text: &str| -> Result<Typed, Refusal> {
+        let is_input = text == "-" && matches!(arg.takes, Takes::Long | Takes::Json);
+        from_input |= is_input;
+        let text = if is_input { edge.input().map_err(bad)? } else { text.into() };
+        // (whoever typed or piped a message didn't mean the end of its last line)
+        let text = if is_input && !arg.whole { text.strip_suffix('\n').map_or(&text[..], |text| text.strip_suffix('\r').unwrap_or(text)) } else { &text };
+        Ok(if arg.takes == Takes::Json { Typed::of(&json_or_text(Of { arg, args, reader: Reader::Line }, text)?) } else { Typed::of(&text) })
     };
     while let Some(word) = typed.next() {
         let Some(flag) = word.strip_prefix("--") else {
@@ -247,28 +358,31 @@ pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, 
         }
         let (name, value) = flag.split_once('=').map_or((flag, None), |(name, value)| (name, Some(value)));
         let name = name.replace('-', "_");
-        let arg = arg_of(args, &name).ok_or_else(|| no_such(args, &name, Reader::Line))?;
-        let value = match (value, arg.takes) {
-            (Some(value), _) => read(arg, value)?,
+        let arg = arg_of(args, &name).or_else(|| own.iter().find(|arg| arg.name == name)).ok_or_else(|| no_such(args, &name, Reader::Line))?;
+        let text = match (value, arg.takes) {
+            (Some(value), _) => Some(value),
             (None, Takes::Truth | Takes::Mark(_)) => match typed.peek() {
-                Some(word) if ["true", "false"].iter().any(|truth| word.eq_ignore_ascii_case(truth)) => {
+                Some(word) if is_truth(word) => {
                     return Err(bad(format!("`--{flag} {word}` can mean two things. Write `--{flag}={word}`. If “{word}” is a text of its own, put it after `--`: `--{flag} -- {word}`.")));
                 }
-                _ => Typed::of(&true),
+                _ => None,
             },
             // (what comes next can be meant as the value or as a flag, and guessing wrong does something else)
             (None, _) => match typed.next() {
-                Some(value) if !is_flag(value) => read(arg, value)?,
+                Some(value) if !is_flag(value) => Some(value.as_str()),
                 Some(value) => return Err(bad(format!("A value is missing after --{flag}: {}. One that begins with -- is given like this: `--{flag}={}`.", of(arg).about(), json::short(value)))),
                 None => return Err(bad(format!("A value is missing after --{flag}: {}.", of(arg).about()))),
             },
         };
+        let value = text.map_or_else(|| Ok(Typed::of(&true)), |text| value_of(arg, text))?;
+        line.flags.push((arg.name, text.map(Into::into)));
         let there = given.entry(name.clone()).or_default();
         there.push(value);
         if there.len() > 1 && arg.many != Many::Again {
             return Err(bad(format!("`{name}` is there twice.")));
         }
     }
+    line.places = placed.iter().map(|word| word.to_string()).collect();
     let mut placed = placed.into_iter();
     for arg in args.iter().filter(|arg| arg.by_place) {
         // One that was given by its name has no place any more.
@@ -279,7 +393,7 @@ pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, 
         let these = match (arg.many, &these[..]) {
             (_, []) => continue,
             (Many::Rest, several) if several.len() > 1 => vec![Typed::of(&several.join(" "))],
-            (_, several) => several.iter().map(|word| read(arg, word)).collect::<Result<_, _>>()?,
+            (_, several) => several.iter().map(|word| value_of(arg, word)).collect::<Result<_, _>>()?,
         };
         given.insert(arg.name.into(), these);
     }
@@ -287,9 +401,14 @@ pub fn words(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Given, 
         return Err(bad(format!("“{}” is too much here. Put a text with spaces between quotes.", json::short(more))));
     }
     let one_or_all = |name: &str, mut values: Vec<Typed>| if arg_of(args, name).is_some_and(|arg| arg.many == Many::Again) { Typed::of(&values) } else { values.remove(0) };
-    Ok(given.into_iter().map(|(name, values)| (name.clone(), one_or_all(&name, values))).collect())
+    line.given = given.into_iter().map(|(name, values)| (name.clone(), one_or_all(&name, values))).collect();
+    line.from_input = from_input;
+    Ok(line)
 }
 
+fn is_truth(word: &str) -> bool {
+    ["true", "false"].iter().any(|truth| word.eq_ignore_ascii_case(truth))
+}
 fn is_flag(word: &str) -> bool {
     word.strip_prefix("--").is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
@@ -544,13 +663,14 @@ fn value_of(of: Of<'_>, value: &Typed, in_session: bool, edge: &impl Edge) -> Re
 fn one_value(of: Of<'_>, value: Value, in_session: bool, edge: &impl Edge) -> Result<Value, Refusal> {
     let wrong = |wanted: &str| of.bad(format!("is {wanted}, and not {}.", json::short(&value.to_string())));
     let in_edge = |why: String| of.bad(format!("can't be read: {why}"));
+    let whole = |path: String| edge.whole(&path).map_err(|why| of.bad(format!("is from the folder you are in, and {why}")));
     Ok(match of.arg.takes {
         Takes::Text | Takes::Long => plain(of, &value)?.into(),
-        Takes::Line => line(of, &plain(of, &value)?)?.into(),
+        Takes::Line => a_line(of, &plain(of, &value)?)?.into(),
         Takes::Path if in_session => path(of, &value)?.into(),
-        Takes::Path => edge.whole(&path(of, &value)?).into(),
-        Takes::Picture => serde_json::to_value(edge.picture(&edge.whole(&path(of, &value)?)).map_err(in_edge)?).expect("a picture is JSON"),
-        Takes::Folder => serde_json::to_value(edge.folder(&edge.whole(&path(of, &value)?)).map_err(in_edge)?).expect("texts are JSON"),
+        Takes::Path => whole(path(of, &value)?)?.into(),
+        Takes::Picture => serde_json::to_value(edge.picture(&whole(path(of, &value)?)?).map_err(in_edge)?).expect("a picture is JSON"),
+        Takes::Folder => serde_json::to_value(edge.folder(&whole(path(of, &value)?)?).map_err(in_edge)?).expect("texts are JSON"),
         Takes::Number => number(&value).ok_or_else(|| wrong("a number"))?,
         Takes::Truth => truth(of, &value)?.into(),
         Takes::Time => value.as_str().and_then(moment).ok_or_else(|| wrong("a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`"))?.into(),
@@ -563,10 +683,10 @@ fn one_value(of: Of<'_>, value: Value, in_session: bool, edge: &impl Edge) -> Re
             };
             match value.as_str().and_then(|text| json::read::<Value>(text.as_bytes(), JSON).ok()).filter(is_one).unwrap_or(value) {
                 Value::Object(object) => {
-                    let field = |(name, value): (String, Value)| Ok((name, if let Value::String(text) = value { line(of, &text)?.into() } else { value }));
+                    let field = |(name, value): (String, Value)| Ok((name, if let Value::String(text) = value { a_line(of, &text)?.into() } else { value }));
                     object.into_iter().map(field).collect::<Result<Map<_, _>, Refusal>>()?.into()
                 }
-                text => Map::from_iter([(fields[0].to_string(), line(of, &plain(of, &text)?)?.into())]).into(),
+                text => Map::from_iter([(fields[0].to_string(), a_line(of, &plain(of, &text)?)?.into())]).into(),
             }
         }
         Takes::Numbers(names) => {
@@ -614,7 +734,7 @@ fn plain(of: Of<'_>, value: &Value) -> Result<String, Refusal> {
 }
 
 /// One line. (Kindness: breaks and characters that nobody sees are no mistake. The schema says only how long it can be.)
-fn line(of: Of<'_>, text: &str) -> Result<String, Refusal> {
+fn a_line(of: Of<'_>, text: &str) -> Result<String, Refusal> {
     Line::of(text).map(Line::into_string).map_err(|why| of.bad(format!("is {why}.")))
 }
 

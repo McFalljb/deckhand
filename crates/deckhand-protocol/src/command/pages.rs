@@ -108,9 +108,10 @@ wire! {
     /// What a page says and asks for is only kept once somebody wants it, and for `seconds` after the last time.
     /// `began_now`: so nothing from before is here.
     pub struct PageRecording { on: bool, began_now: bool, seconds: u32 }
-    pub struct PageLogReply { entries: Vec<PageLogRow>, next: Count, recording: PageRecording }
+    /// `after`: only if there is more now. `next`: from where to ask again later (`catalogue::GoesOn`).
+    pub struct PageLogReply { entries: Vec<PageLogRow>, next: Count, recording: PageRecording ; after: Count }
     pub struct PageLogRow { seq: Count, level: LogLevel, text: String ; source: String }
-    pub struct PageNetworkReply { entries: Vec<PageRequestRow>, next: Count, recording: PageRecording }
+    pub struct PageNetworkReply { entries: Vec<PageRequestRow>, next: Count, recording: PageRecording ; after: Count }
     pub struct PageRequestRow { seq: Count, method: String, url: String, kind: String, done: bool, failed: bool ; status: u16, mime: String }
     /// What an action hit, and what the page did. `download` and `dialog` wait for the user.
     pub struct PageAfter { url: String, navigated: bool, loading: bool ; hit: PageHit, download: DownloadId, popup: TabId, dialog: String, clipboard_changed: bool }
@@ -185,7 +186,7 @@ wire! {
     pub struct AppListReply { session: SessionId, apps: Vec<AppRow> }
     /// `folder`: of the list that declares it, where it runs.
     pub struct AppRow { name: Line, argv: Vec<String>, folder: FileArg }
-    pub struct AppEventsReply { events: Vec<AppEventRow>, next: Count }
+    pub struct AppEventsReply { events: Vec<AppEventRow>, next: Count ; after: Count }
     pub struct AppEventRow { seq: Count, event: Json }
     /// What the app answered, as it wrote it. Its error is a refusal: `app_error`, with the same in its detail.
     pub struct AppCallReply { result: Json }

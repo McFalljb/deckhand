@@ -3057,6 +3057,16 @@
     },
     "AppEventsReply": {
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "events": {
           "items": {
             "$ref": "#/$defs/AppEventRow"
@@ -27585,8 +27595,18 @@
       "type": "object"
     },
     "LedgerReply": {
-      "description": "`unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.",
+      "description": "`unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.\n`after`: the last of these, if there are more.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "changes": {
           "items": {
             "$ref": "#/$defs/LedgerRow"
@@ -31797,7 +31817,18 @@
       "type": "object"
     },
     "PageLogReply": {
+      "description": "`after`: only if there is more now. `next`: from where to ask again later (`catalogue::GoesOn`).",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "entries": {
           "items": {
             "$ref": "#/$defs/PageLogRow"
@@ -31845,6 +31876,16 @@
     },
     "PageNetworkReply": {
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "entries": {
           "items": {
             "$ref": "#/$defs/PageRequestRow"
@@ -43072,8 +43113,18 @@
       "type": "object"
     },
     "ServiceLogsReply": {
-      "description": "`from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.\n`path` and `bytes`: of the log's file, and the path only at this machine.",
+      "description": "`from`: where `text` begins. `gap`: what came between the place that was asked for and there is gone.\n`path` and `bytes`: of the log's file, and the path only at this machine.\n`after`: only if there is more now. `next`: from where to ask again later.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamPlace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "bytes": {
           "$ref": "#/$defs/Count"
         },

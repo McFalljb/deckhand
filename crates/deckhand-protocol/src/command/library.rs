@@ -380,7 +380,8 @@ union! {
 }
 wire! {
     /// `unreadable`: why the record on the disk wasn't taken, and `recovered`: what was taken instead.
-    pub struct LedgerReply { changes: Vec<LedgerRow> ; unreadable: Line, recovered: Line }
+    /// `after`: the last of these, if there are more.
+    pub struct LedgerReply { changes: Vec<LedgerRow> ; after: ChangeId, unreadable: Line, recovered: Line }
     /// `group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that
     /// `ledger.undo` takes back with it.
     pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; hash: Sha256, before: Sha256, why: Line, summary: Line, group: ChangeId, undone_with: Vec<ChangeId> }

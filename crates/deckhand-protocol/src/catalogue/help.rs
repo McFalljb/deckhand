@@ -52,7 +52,7 @@ pub fn help(typed: &[String], may: impl Fn(Named) -> bool) -> Result<String, Ref
     }
     let within: Vec<_> = Named::all().filter(|named| plain(&named.words()).starts_with(&format!("{wanted} "))).collect();
     if within.is_empty() {
-        return Err(no_command(typed));
+        return Err(no_command(typed, may));
     }
     let own: Vec<_> = within.iter().copied().filter(|named| may(*named)).collect();
     // (whoever may use none of them still learns what there is)
@@ -71,6 +71,8 @@ pub fn list(may: impl Fn(Named) -> bool) -> String {
         (names::line(Named::Command(CommandName::Help), &group), "the commands of a group, and how to use them"),
         (names::line(Named::Command(CommandName::Help), &one), "one command, with its arguments and an example"),
         ("deckhand COMMAND --json".into(), "the answer as JSON"),
+        ("deckhand COMMAND --args -".into(), "its arguments as JSON, from the input"),
+        ("deckhand COMMAND --wait-ms MS".into(), "how long to wait for its answer"),
     ];
     let mut out = columns(&ways.map(|(line, about)| (line, about.to_string())));
     for (heading, groups) in GROUPS {

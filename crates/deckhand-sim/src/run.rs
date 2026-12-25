@@ -924,7 +924,8 @@ impl Run {
                     self.book[other].notes(Was::Unwanted { by_rights: false });
                 }
             }
-            Some(About::Unwants(other, code)) => self.book[other].is_not(code),
+            // (unless another one was accepted before)
+            Some(About::Unwants(other, code)) if self.book[other].unwanted().is_none() => self.book[other].is_not(code),
             Some(About::Agrees(other, words)) if is_done => {
                 self.reached("the user said yes");
                 self.book[other].since = self.moves();

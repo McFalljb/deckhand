@@ -313,7 +313,7 @@ impl Asked {
         self.next(self.now()).is_some_and(|nth| !self.has_begun(nth) && matches!(self.does[nth].what, What::Acts(Left::Job(_)) | What::Looks(Left::Job(_)) | What::File { .. }))
     }
     /// Nobody wants it any more, since before it was over. Whether something of it was acting then: what that brings still counts.
-    fn unwanted(&self) -> Option<bool> {
+    pub fn unwanted(&self) -> Option<bool> {
         let now = self.now();
         let (at, by_rights) = now.iter().enumerate().find_map(|(at, it)| match it {
             Was::Unwanted { by_rights } => Some((at, *by_rights)),

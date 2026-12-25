@@ -18,7 +18,7 @@
 //! own settings, or the user's, ask for. Without them files would look changed that aren't. A guest can't write
 //! those settings. And the user's own commit isn't for this launcher: it runs their hooks, as in a terminal.
 
-pub use crate::program::{Output, RunLimits};
+pub use crate::program::{End, Output, Ran, RunLimits};
 
 use crate::program::{RunError, run};
 use crate::read::{Links, Of, Over, ReadError, open};
@@ -32,6 +32,7 @@ use std::{
     },
     path::{Component, Path, PathBuf},
     sync::atomic::AtomicBool,
+    time::Duration,
 };
 
 /// Larger than any of the files that say where a repository is.
@@ -315,6 +316,105 @@ impl Command {
     fn may_run_hooks(self) -> bool {
         matches!(self, Self::Apply | Self::Branch | Self::Diff | Self::Restore | Self::Rm | Self::SymbolicRef | Self::UpdateIndex | Self::Worktree)
     }
+}
+
+/// How long it takes at most, once git's time is up or its caller stopped it, until it is said what became of it: git is asked to end
+/// and tidies up, and then somebody looks.
+pub const AFTER: Duration = Duration::from_secs(3);
+
+/// What only looks. None of these reaches the network by itself, and an alias can't take their names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// A file as a commit or the index has it: `blob`, and `HEAD:a/b` or `:a/b`. (`git show` would do the same, and with a commit it
+    /// starts `gpg.program`, if the repository's settings want signatures shown.)
+    CatFile,
+    CheckIgnore,
+    Diff,
+    ForEachRef,
+    LsFiles,
+    MergeBase,
+    RevList,
+    RevParse,
+    ShowRef,
+    Status,
+    SymbolicRef,
+    Worktrees,
+}
+/// What changes something: the index, files, branches, or which checkouts there are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Change {
+    Apply,
+    /// Makes one, or deletes some.
+    Branch,
+    Restore,
+    Rm,
+    /// To stage files, in place of `git add` (the module says why).
+    UpdateIndex,
+    WorktreeAdd,
+    WorktreePrune,
+    WorktreeRemove,
+}
+
+/// One question to git, with what follows its name. What begins with `-` has to be one of the few options that this one may have,
+/// unless it comes after a `--`: put that before names that others choose, and always before the names of branches to delete. Paths
+/// mean the files with these very names.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Ask<C> {
+    what: C,
+    args: Vec<OsString>,
+    input: Vec<u8>,
+}
+/// What git said.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Answer {
+    /// Its exit code. Some questions are answered with it.
+    pub code: i32,
+    pub out: Vec<u8>,
+    /// Whether there was more than `out`.
+    pub cut: bool,
+    /// The start of what it said was wrong.
+    pub errors: String,
+}
+
+/// What came of a git that was to change something. It was begun.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Did<P = PathBuf> {
+    pub ran: Ran,
+    /// What is there now, if git didn't end well, and nobody takes away:
+    /// - `index.lock`, in the checkout's git folder. Git left it, or another git has it and is at work;
+    /// - what there is of a clone.
+    ///
+    /// (A checkout that was being made or removed is looked for where it was to be.)
+    pub left: Option<P>,
+}
+impl<P> Did<P> {
+    /// Whether git says that all of it is done.
+    pub fn is_done(&self) -> bool {
+        self.ran.end == End::Code(0)
+    }
+}
+/// What a checkout has checked out after a commit.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Head {
+    /// The new commit. It is there whatever became of git: a hook that comes after it can have failed, or taken too long.
+    New(String),
+    AsBefore,
+    /// Nobody could tell.
+    Unknown,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Committed<P = PathBuf> {
+    pub did: Did<P>,
+    pub head: Head,
+}
+
+/// What a clone is to be.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct CloneAs {
+    /// Which one it has checked out. `None`: whatever the other one has.
+    pub branch: Option<String>,
+    /// It has no objects of its own, so it is quickly made, and only good as long as the other one is there.
+    pub borrows: bool,
 }
 
 /// How `git` is started.

@@ -15,8 +15,12 @@ use std::{
 };
 
 use deckhand_core::{
-    engine::io::{Event, Job, Outside, Pool, ProcessId, Slot, files::Files},
-    launch::{Look, Looked},
+    engine::io::{
+        Event, Job, Outside, Pool, ProcessId, Slot,
+        files::Files,
+        git::{Git, Ran},
+    },
+    launch::{Look, Looked, Run, UsersGit},
     limits,
 };
 use deckhand_files::{
@@ -189,7 +193,7 @@ impl Worker {
     fn new(shared: Arc<Shared>, cancelled: Arc<AtomicBool>) -> Self {
         Self { going: Going { shared, cancelled }, files: None }
     }
-    fn run(&self, launch: &Launch) -> Result<Looked, Refusal> {
+    fn look_by(&self, launch: &Launch) -> Result<Looked, Refusal> {
         let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
         programs::look(launch, &self.going.cancelled)
     }
@@ -201,7 +205,13 @@ impl Outside for Worker {
         self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
     }
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
-        self.run(look.launch())
+        self.look_by(look.launch())
+    }
+    fn run(&mut self, run: &Run) -> Result<Ran, Refusal> {
+        todo!()
+    }
+    fn git(&mut self, git: &UsersGit, within: Duration) -> Box<dyn Git> {
+        todo!()
     }
     /// (It isn't cancelled: it takes a few seconds, and half of it is worth nothing.)
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {

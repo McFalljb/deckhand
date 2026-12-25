@@ -1,0 +1,50 @@
+//! What a worker has of the user's git: **questions to git itself, and nothing that is worked out from them.** No rule of a domain is
+//! in it: whose repository it is, what may be lost, what asks the user.
+//!
+//! | Act | Runs of the user's own programs | What an `Err` means | And an `Ok` |
+//! |---|---|---|---|
+//! | [`find`](Git::find), [`submodules`](Git::submodules) | none | nobody knows | |
+//! | [`ask`](Git::ask) | their filters, like Git LFS | nobody knows | git's own answer. `cut`: there was more |
+//! | [`change`](Git::change) | the same | **nothing was done** | it began. [`Did`] says how it ended |
+//! | [`clone_to`](Git::clone_to) | the same | nothing was done | the same |
+//! | [`commit`](Git::commit) | all that their terminal would: hooks, signing, their environment | nothing was done | the same, and whether there is a commit |
+//!
+//! **A question is one of two kinds,** [`Ask<Look>`](Ask) or [`Ask<Change>`](Ask), each with the few options that it may have
+//! (`deckhand_files::git`). So a repository can't make git run a program of its own, but in a commit, and nobody asks for anything
+//! else by accident. A commit isn't a question with an option more: it is an act of its own, which takes a message and nothing else.
+//!
+//! **Time.** All that one [`Outside::git`](super::Outside::git) is asked shares the time that it was given. When that is up, or when
+//! the job is cancelled, git is asked to end, and what is left of it is killed with all that it started. What became of it is said at
+//! most [`AFTER`] later. So a job's `AT_MOST` is that time and [`AFTER`], and what else it does. Whoever has to undo something keeps
+//! time for that: a git of its own.
+//!
+//! **What was to change something and was ended has done nothing, a part, or all of it.** Nobody undoes it. Look again.
+//!
+//! **If the core is killed,** a git that it began goes on to its end by itself. Nobody hears of that, and the next core can meet its
+//! lock.
+
+pub use deckhand_files::{
+    git::{AFTER, Answer, Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
+    program::{End, Ran},
+};
+use deckhand_files::git;
+use deckhand_protocol::error::Refusal;
+
+use crate::model::place::Place;
+
+pub type Did = git::Did<Place>;
+pub type Committed = git::Committed<Place>;
+
+pub trait Git {
+    /// The repository that a folder is in, if any. Once, for a folder that the user trusts: keep what it says.
+    fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal>;
+    /// Those of its submodules that are checked out. No answer says what was changed in one: ask each like any other repository.
+    fn submodules(&self, of: &Repository) -> Result<Vec<Submodule>, Refusal>;
+    /// So many bytes of the answer, at most. An exit code other than 0 is an answer, too.
+    fn ask(&self, of: &Repository, what: &Ask<Look>, most: usize) -> Result<Answer, Refusal>;
+    fn change(&self, of: &Repository, what: &Ask<Change>) -> Result<Did, Refusal>;
+    /// Makes a repository of its own from one that is here, where nothing is. Its folder has to be there.
+    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Did, Refusal>;
+    /// Commits what is staged, as if the user did it in their terminal.
+    fn commit(&self, of: &Repository, message: &str) -> Result<Committed, Refusal>;
+}

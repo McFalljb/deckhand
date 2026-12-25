@@ -1,6 +1,6 @@
 //! What is to be started. Whoever wants a program says all of this, and only `launch` makes a start of it.
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 use deckhand_holder_wire::launch::{Confinement, Launch, Role};
 use deckhand_protocol::{
@@ -59,7 +59,7 @@ macro_rules! not_printed {
         }
     )* };
 }
-not_printed! { Spec LaunchPlan Look }
+not_printed! { Spec LaunchPlan Look Run }
 impl LaunchPlan {
     fn name(&self) -> &str {
         self.spec.name()
@@ -111,5 +111,52 @@ impl Work for Look {
     const AT_MOST: Duration = Duration::from_secs(10);
     fn work(self, outside: &mut dyn Outside) -> Result<Looked, Refusal> {
         outside.look(&self)
+    }
+}
+
+/// Where a program is that a worker runs.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Program {
+    At(Place),
+    /// The first of this name on the `PATH` that it is given, as in a terminal. A folder on it that isn't a whole path doesn't count: what
+    /// is in there can be anybody's.
+    Named(String),
+}
+/// A program that changes something in a folder and then ends, like a check that a skill names. All else that does something is a
+/// [`LaunchPlan`]: nobody but the job that runs this one keeps it, and it can't outlive that.
+pub struct ToRun {
+    pub program: Program,
+    pub args: Vec<String>,
+    /// Where it starts. It isn't kept from going elsewhere.
+    pub folder: Place,
+    pub env: Env,
+    /// How long it may take. The job's own time is this and `engine::io::git::AFTER`, and what else it does.
+    pub within: Duration,
+}
+/// The same, with all of its environment. `launch::run` makes one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Run {
+    pub(super) program: Program,
+    pub(super) args: Vec<String>,
+    pub(super) folder: Place,
+    pub(super) env: UsersOwn,
+    pub(super) within: Duration,
+}
+impl Run {
+    fn name(&self) -> &str {
+        match &self.program {
+            Program::At(place) => place.name(),
+            Program::Named(name) => name,
+        }
+    }
+}
+
+/// The git that is first on the user's `PATH`, and their environment for it: it finds their settings, their filters and their signing
+/// program by that. `launch::git` makes one, and a job keeps it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UsersGit(pub(super) Arc<UsersOwn>);
+impl fmt::Debug for UsersGit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UsersGit")
     }
 }

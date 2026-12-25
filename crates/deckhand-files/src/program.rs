@@ -22,6 +22,36 @@ pub struct Ended {
     pub err: Vec<u8>,
 }
 
+/// How something came to its end that was begun. Whatever it says, a part of what it was to do can be done, or all of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum End {
+    /// By itself, with this exit code.
+    Code(i32),
+    /// By a signal that didn't come from here.
+    Signal(i32),
+    /// It took longer than it may.
+    TimeUp,
+    /// Its caller stopped it.
+    Stopped,
+}
+
+/// What came of a program that was to change something. It was begun, and nothing of it runs any more.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub end: End,
+    /// The last of what it said, on both its outputs, as it came. **There can be a secret in it,** and nothing here hides one yet: that
+    /// is `deckhand_files::secrets`, once it is there. It has to see this before anybody else does, and before it is cut again.
+    pub said: Vec<u8>,
+    /// Whether it said more before that.
+    pub cut: bool,
+}
+/// (what it said is for whoever asked, and this ends in logs)
+impl fmt::Debug for Ran {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Ran({:?}, and said {} bytes{})", self.end, self.said.len(), if self.cut { ", the last of them" } else { "" })
+    }
+}
+
 /// How long a program may take and how much it may say.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RunLimits {

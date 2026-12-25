@@ -428,6 +428,12 @@ impl Outside for Worker {
         let said = look.launch().argv.join(" ");
         Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
     }
+    fn run(&mut self, run: &crate::launch::Run) -> Result<git::Ran, Refusal> {
+        todo!()
+    }
+    fn git(&mut self, git: &crate::launch::UsersGit, within: Duration) -> Box<dyn git::Git> {
+        todo!()
+    }
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
         let mut world = self.there.0.borrow_mut();
         if world.cant_tell {

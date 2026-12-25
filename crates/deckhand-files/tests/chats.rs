@@ -7,6 +7,7 @@ const TIME: &str = "2026-12-01T10:00:00Z";
 const AT: i64 = 1_796_119_200;
 /// (In two parts: nobody is to find one here.)
 const SECRET: &str = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
+const ADDRESS: &str = "ada.lovelace@mail-canary.example";
 
 #[test]
 fn a_file_is_a_chat_by_its_way() {
@@ -305,9 +306,10 @@ fn a_secret_is_in_no_piece_and_no_state() {
     lines.extend([PIECE - 50, PIECE - 20, PIECE - 1].map(|n| claude("user", &json!(around(n)))));
     // (without a space where the text could be cut)
     lines.push(claude("user", &json!(format!("{}/{SECRET}", "x".repeat(PIECE - 10)))));
+    lines.push(claude("user", &json!(format!("{} {ADDRESS} said so", "x".repeat(PIECE - 15)))));
     for at in 1..=lines.len() {
         let (indexer, pieces) = read(Harness::Claude, &lines[..at]);
-        for part in (0..SECRET.len() - 12).map(|n| &SECRET[n..n + 12]) {
+        for part in (0..SECRET.len() - 12).map(|n| &SECRET[n..n + 12]).chain(ADDRESS.split(['.', '@']).filter(|part| part.len() > 7)) {
             assert!(!indexer.state().contains(part) && pieces.iter().all(|piece| !piece.text.contains(part)), "{part} after line {at}");
         }
     }

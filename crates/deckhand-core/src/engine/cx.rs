@@ -16,6 +16,7 @@ use deckhand_protocol::{
     message::{CallWhat, CoreMessage, Happened},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
+    view::NoticeRow,
 };
 
 use super::{
@@ -201,6 +202,10 @@ impl Cx<'_> {
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
     }
+    /// The program whose token this is, if Deckhand started it.
+    pub fn child(&self) -> Option<ChildKey> {
+        launch::whose(self.model, self.token.as_ref()?)
+    }
     /// Which run of a client that is. It is the same over every link that it has.
     pub fn client(&self) -> Option<ClientId> {
         self.asked.map(|asked| ClientId(asked.id.client))
@@ -261,6 +266,10 @@ impl Cx<'_> {
     /// An event, for whoever listens. Say it before you take away what it is about: whose that was is noted here.
     pub fn happened(&mut self, what: Happened) {
         self.turn.events.push((About::of(self.model, &what), what));
+    }
+    /// That of an entry of the bell. Whoever is shown the entry hears of it, and nobody else.
+    pub fn rang(&mut self, it: NoticeRow) {
+        self.turn.events.push(About::of_notice(self.model, it));
     }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {

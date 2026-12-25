@@ -5,7 +5,7 @@ use super::{Arg, Many, Need, Takes, names::Reader};
 
 /// One that has to be given, and goes by its place on a command line.
 pub const fn must(name: &'static str, takes: Takes, about: &'static str) -> Arg {
-    Arg { name, takes, many: Many::One, by_place: true, need: Need::Must, about, into: name, beside: None, with: &[], from_outside: false }
+    Arg { name, takes, many: Many::One, by_place: true, need: Need::Must, about, into: name, beside: None, with: &[], from_outside: false, whole: false }
 }
 /// One that can be left out: `without` says what happens then.
 pub const fn may(name: &'static str, takes: Takes, about: &'static str, without: &'static str) -> Arg {
@@ -52,6 +52,10 @@ impl Arg {
     }
     pub const fn from_outside(self) -> Self {
         Self { from_outside: true, ..self }
+    }
+    /// It is a file's text, of which the end of its last line is a part.
+    pub const fn whole(self) -> Self {
+        Self { whole: true, ..self }
     }
     pub const fn many(self, many: Many) -> Self {
         Self { many, ..self }
@@ -138,7 +142,7 @@ pub const SOURCE: Arg = must("source", Path, "the path of the harness's own file
 pub const TEXT: Arg = must("text", Long, "the text");
 pub const NAME: Arg = must("name", Line, "a name");
 pub const TITLE: Arg = must("title", Line, "a title of a few words");
-pub const URL: Arg = must("url", Line, "a web address: `example.com`, `http://localhost:3000`");
+pub const URL: Arg = must("url", Text, "a web address: `example.com`, `http://localhost:3000`");
 pub const LINE: Arg = must("line", Number, "a line's number, counted from 1");
 pub const ANCHOR: Arg = must("anchor", Line, "a heading's id: `setup` for `## Setup`");
 pub const MODEL: Arg = must("model", Line, "a model, as its harness names it");
@@ -156,7 +160,7 @@ pub const fn limit(usual: &'static str) -> Arg {
     must("limit", Number, "how many at most").usually(usual)
 }
 pub const AFTER: Arg = may("after", Line, "where to go on: what the last answer ended with", "from the start");
-pub const AFTER_SEQ: Arg = may("after", Number, "where to go on: the `next` of the last answer", "from the oldest that is kept");
+pub const AFTER_SEQ: Arg = may("after", Number, "where to go on: what the last answer ended with, or its `next` once more has come", "from the oldest that is kept");
 pub const TIMEOUT: Arg = must("timeout_ms", Number, "how long to wait at most, in milliseconds");
 pub const SINCE: Arg = must("since", Time, "a day or a time, like `2026-12-24`");
 

@@ -11,6 +11,7 @@ use std::{
 use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
+    activity::NonEmpty,
     authority::{Is, Target},
     caller::{Caller, Placement},
     command::{
@@ -23,9 +24,10 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, ServiceId, SessionId, TabId},
     message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
+    number::Positive,
     policy::Reach,
     table::Table,
-    text::{Line, Secret, Text, Wall},
+    text::{FileArg, Line, Secret, SomeLine, Text, Wall, WebAddress},
     view::{AskRow, Asked, AskedInTerminal, ViewName, Views},
 };
 
@@ -131,6 +133,10 @@ impl Domain for Probe {
                 cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
             }
             AnyNews::Launches(news) => launched(cx, news),
+            AnyNews::Activity(activity::News::Rang { notice, again, .. }) if cx.model.probe.row("listens").is_some() => {
+                let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
+            }
             _ => {}
         }
     }
@@ -209,7 +215,7 @@ pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusa
 }
 /// The same for a page that the window opens outside.
 pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refusal> {
-    cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(url).unwrap() })), Rest(then.into(), PhantomData))
+    cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(url).unwrap() })), Rest(then.into(), PhantomData))
 }
 fn a_new_file(to: &str, text: &str) -> Save {
     Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
@@ -248,7 +254,7 @@ pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
 }
 /// (Its text is in the command that is run.)
 struct Script;
-/// `gone`, `far` and `lost` say what a script finds. One that begins with `of x` finds `gone.x` and so on instead.
+/// `gone`, `far`, `lost` and `is` say what a script finds. One that begins with `of x` finds `gone.x` and so on instead.
 fn found<'a>(cx: &'a Cx<'_>, what: &str) -> Option<&'a str> {
     let script = cx.command_text();
     let of = script.strip_prefix("of ").and_then(|rest| rest.split(';').next());
@@ -267,8 +273,9 @@ impl AnyCommand for Script {
         let lost = found(cx, "lost")?;
         Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or(lost))))
     }
-    fn asks(&self, _: &Cx<'_>) -> String {
-        "Do it?".into()
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        // `is`: what stands behind the name that it was given
+        found(cx, "is").map_or("Do it?".into(), |it| format!("Do it to {it}?"))
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         let script = cx.command_text();
@@ -376,11 +383,11 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 cx.begin(on::word::<String>(Duration::from_secs(30)), Rest::<String>("round".into(), PhantomData))?;
             }
             "page" => {
-                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok() };
+                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok().and_then(Positive::new) };
                 return go_on(cx, on::window(TabId::here(1), wait), rest);
             }
             "upload" => {
-                let upload = BrowserUpload { tab: TabId::here(1), selector: Line::new("input").unwrap(), paths: vec![] };
+                let upload = BrowserUpload { tab: TabId::here(1), selector: SomeLine::new("input").unwrap(), paths: NonEmpty::new(vec![FileArg::new("a.txt").unwrap()]).unwrap() };
                 return go_on(cx, on::window(TabId::here(1), upload), rest);
             }
             "forgets" => drop(go_on(cx, on::work(Looks(with.into())), "")?),
@@ -402,7 +409,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let what = CallWhat::CopySecret(CopySecret { secret: Secret::new("s3"), clear_ms: 1.into() });
                 return go_on(cx, on::call(with.parse().map(LinkId).ok(), what), rest);
             }
-            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(with).unwrap() })), rest),
+            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(with).unwrap() })), rest),
             "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),

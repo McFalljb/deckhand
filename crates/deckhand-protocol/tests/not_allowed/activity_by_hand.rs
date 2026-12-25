@@ -2,8 +2,8 @@
 use deckhand_protocol::activity::{Activity, ActivityState};
 
 fn show(activity: &mut Activity) {
-    activity.turn.is = false;
-    activity.tasks.all.clear();
+    activity.kept.turn.at = 0;
+    activity.silent = None;
     activity.state = |_| ActivityState::Idle;
 }
 

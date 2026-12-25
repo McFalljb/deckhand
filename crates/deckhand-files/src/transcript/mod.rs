@@ -26,8 +26,9 @@ pub use lines::unpacked;
 pub use lines::{Limits, Line, Lines, LinesError, Place};
 pub use reader::{About, Part, Reader, What, is_notice};
 
+/// All of a text at once: what is cut off can say that the rest is a secret.
+use crate::secrets::hidden_with_addresses as hidden;
 use serde_json::{Map, Value};
-use std::borrow::Cow;
 
 pub type Object = Map<String, Value>;
 
@@ -54,19 +55,6 @@ impl Harness {
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|it| it.name() == name)
     }
-}
-
-/// The text without its secrets. All of it at once: what is cut off can say that the rest is one.
-///
-/// **A stand-in** until `secrets::hidden` is here: then that takes its place, and nothing else changes. It knows one kind of token.
-fn hidden(text: &str) -> Cow<'_, str> {
-    const TOKEN: &str = "ghp_";
-    if !text.contains(TOKEN) {
-        return Cow::Borrowed(text);
-    }
-    let mut parts = text.split(TOKEN);
-    let first = parts.next().unwrap_or_default().to_owned();
-    Cow::Owned(parts.fold(first, |clean, part| clean + concat!("[REDA", "CTED]") + part.trim_start_matches(|c: char| c.is_ascii_alphanumeric())))
 }
 
 /// The object on a line. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text

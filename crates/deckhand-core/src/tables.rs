@@ -8,7 +8,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    comments,
+    activity, comments,
     engine::{Cx, Now, command::AnyCommand},
     model::{
         Domain,
@@ -89,7 +89,7 @@ domains! {
     workspace: Workspace [Settings Policy];
     ledger: Ledger [Policy Workspace];
     docs: Docs [Workspace];
-    activity: Activity [Settings Terminals];
+    activity: Activity [Settings Policy Terminals Launches];
     usage: Usage [Settings Activity];
     memory: Memory [Settings Workspace Ledger];
     library: Library [Workspace Ledger];
@@ -117,7 +117,7 @@ domains! {
 }
 
 macro_rules! views {
-    ($( $field:ident $view:ident: $($make:ident)::* $($(#[$m:meta])* + $($fill:ident)::*)*; )*) => {
+    ($( $field:ident $view:ident $($shown:ident)?: $($make:ident)::* $($(#[$m:meta])* + $($fill:ident)::*)*; )*) => {
         /// Builds one view. What a domain has no view of yet is left out.
         pub(crate) fn build(view: ViewName, see: &See<'_>, into: &mut Views) {
             match view { $( ViewName::$view => {
@@ -126,6 +126,10 @@ macro_rules! views {
             } )* }
             #[cfg(any(test, feature = "sim"))]
             crate::probe::comes_or_goes(view, see, into);
+        }
+        /// Whether it can name an agent, or a tab that one is in.
+        pub(crate) fn names_agents(view: ViewName) -> bool {
+            match view { $( $( ViewName::$view => stringify!($shown) == "shown", )? )* _ => false }
         }
         /// Which there are.
         pub(crate) fn there(views: &Views) -> Vec<ViewName> {
@@ -139,19 +143,24 @@ macro_rules! views {
 }
 views! {
     // The first makes it. Where several domains know something of it, the others then fill in what is their own.
+    //
+    // **`shown` stands at each that names an agent, or a tab that one is in:** whoever makes it asks `activity::is_shown` of every one.
+    // `Shown::check` holds that, after each turn of every test, and that one without this word names none to anybody. So whoever
+    // puts the first agent into a view writes it here. Still to come are `tabs`, `chat`, `attention`, `jobs` and `atlas`,
+    // and what names those tabs.
     projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
     sessions Sessions: sessions::sessions + comments::in_sessions;
     tabs Tabs: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
     panes Panes: sessions::panes;
-    agents Agents: activity::agents;
+    agents Agents shown: activity::agents;
     history History: sessions::history;
     docs Docs: docs::docs;
     recoverable Recoverable: docs::recoverable;
     chat Chat: acp::chat;
     start Start: harness::start + machines::in_start;
-    confirmations Confirmations: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
+    confirmations Confirmations shown: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
-    notifications Notifications: activity::bell;
+    notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
     file_tree FileTree: workspace::file_tree + viewer::in_file_tree;
     jobs Jobs: jobs::jobs;
@@ -166,7 +175,7 @@ views! {
     status Status: updates::status + engine::in_status + harness::in_status;
     desk Desk: sessions::desk;
     navigation Navigation: sessions::navigation;
-    client Client: views::client;
+    client Client shown: views::client;
     actions Actions: views::actions;
 }
 
@@ -181,7 +190,7 @@ macro_rules! commands {
     };
 }
 commands! {
-    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome StateGet;
+    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome;
     settings: SettingSet TokenCopyControl;
     policy: PolicySet StandingApprovalAdd StandingApprovalRevoke;
     terminal: HolderReplace HolderRecover HolderRestart;
@@ -191,7 +200,7 @@ commands! {
     ledger: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList
         GrantPause GrantResume GrantRevoke GrantNarrow;
     docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
-    activity: NoticeList NoticeMarkRead NoticeClear NoticePost AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
+    activity: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
     usage: UsageRefresh UsageSetSources;
     memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
         MemoryLinkProjects ConversationSearch;
@@ -227,7 +236,7 @@ commands! {
     updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
     machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
         SessionMarkAllRead ConversationResumeCopy;
-    toolset: Help AtlasOverview;
+    toolset: StateGet Help NoticeList NoticeMarkRead NoticeClear NoticePost AtlasOverview;
 }
 
 /// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at
@@ -240,3 +249,7 @@ pub(crate) const fn stays_here(command: CommandName) -> bool {
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
+
+/// Whoever stands above `activity` and has something to tell an agent at its start, in the order in which it is told it: first the
+/// instructions of a harness that reads them from no file (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D).
+pub(crate) const TOLD_AT_START: &[&dyn activity::AtItsStart] = &[];

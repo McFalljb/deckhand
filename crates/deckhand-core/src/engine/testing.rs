@@ -21,12 +21,13 @@ use deckhand_protocol::{
         files::{DiskHas, DiskHasNothing, OnDisk},
     },
     frame::Channel,
-    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, ProgramHello, Welcome, WindowHello, write_hello},
+    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::{AgentId, ClientId, ProjectId},
     message::{Answer, CallWhat, FromCore, Received, ViewSubscribe, read_core},
+    plugin::PluginCapability,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
-    text::{Secret, Wall},
+    text::{Secret, Sha256, Wall},
     version::{PROTOCOL, Release},
     view::{OneView, Replica, Selector, ViewName},
     which,
@@ -792,6 +793,12 @@ impl Desk {
         self.does(|cx| may(cx, n, level, None));
         self.program(for_agent(n))
     }
+    pub fn plugin(&mut self, name: &str, may: &[PluginCapability]) -> Someone {
+        let (mut given, package) = (None, Sha256([5; 32]));
+        let caller = Caller::Plugin { plugin: name.parse().unwrap() };
+        self.does(|cx| given = Some(give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: Good::Anywhere })));
+        self.opens(Peer::Program { line: vec![program(9)], ours: None }, Kind::Plugin(PluginHello { package, token: given.unwrap() })).unwrap()
+    }
     /// Whoever has such a token.
     pub fn program(&mut self, token: Token) -> Someone {
         self.tries_program(token).unwrap()
@@ -1111,9 +1118,10 @@ impl Desk {
     /// What the user is asked now, by the engine, and what a yes needs.
     pub fn question(&mut self, window: &mut Someone) -> Option<(AskId, String, deckhand_protocol::authority::AcceptToken)> {
         self.hears(window);
-        let (ask, row) = window.views.views().confirmations.as_ref()?.0.first_key_value()?;
-        let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { panic!("{row:?}") };
-        Some((*ask, it.summary.to_string(), it.token.clone()?))
+        window.views.views().confirmations.as_ref()?.0.values().find_map(|row| {
+            let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { return None };
+            Some((row.ask, it.summary.to_string(), it.token.clone()?))
+        })
     }
     /// The answer to a `C`, which is all that it was sent.
     pub fn reply<C: deckhand_protocol::command::CommandArgs>(&mut self, client: &mut Someone) -> C::Reply {

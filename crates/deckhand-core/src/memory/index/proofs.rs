@@ -146,8 +146,11 @@ enum Does {
         words: Vec<usize>,
         long: usize,
     },
-    /// Has begun to write a line.
-    Half(usize),
+    /// Has begun to write a line, or has written all of it but its end.
+    Half {
+        file: usize,
+        whole: bool,
+    },
     /// Another text under this name. `anew`: in another file, as most programs save.
     Replaced {
         file: usize,
@@ -212,7 +215,7 @@ fn does() -> impl Strategy<Value = Does> {
     let long = || prop_oneof![4 => Just(0usize), 1 => 1..8usize];
     prop_oneof![
         5 => (file(), words(), long()).prop_map(|(file, words, long)| Does::Grows { file, words, long }),
-        1 => file().prop_map(Does::Half),
+        2 => (file(), any::<bool>()).prop_map(|(file, whole)| Does::Half { file, whole }),
         2 => (file(), words(), long(), any::<bool>()).prop_map(|(file, words, long, anew)| Does::Replaced { file, words, long, anew }),
         1 => (file(), 0..4usize).prop_map(|(file, lines)| Does::Cut { file, lines }),
         1 => (file(), 0..6usize).prop_map(|(file, line)| Does::ChangedWithin { file, line }),
@@ -264,10 +267,10 @@ impl Written {
                 text.push_str(&Self::more(*file, words, *long, text.is_empty()));
                 (*file, false)
             }
-            Does::Half(file) => {
+            Does::Half { file, whole } => {
                 let text = all.get_mut(file).filter(|text| text.ends_with('\n'))?;
                 let line = Self::more(*file, &[3], 0, false);
-                text.push_str(&line[..line.len() * 2 / 3]);
+                text.push_str(&line[..if *whole { line.len() - 1 } else { line.len() * 2 / 3 }]);
                 (*file, false)
             }
             Does::Replaced { file, words, long, anew } => {
@@ -339,11 +342,11 @@ fn a_world() -> Desk {
 /// another account has under that name is nowhere in it.
 fn is_what_was_written(desk: &Desk, written: &Written) -> Result<(), TestCaseError> {
     let said = |file: usize| -> Vec<&str> {
-        let whole = written.0.get(&file).map_or("", |text| &text[..text.rfind('\n').map_or(0, |at| at + 1)]);
+        let text = written.0.get(&file).map_or("", |text| text);
         let word = |line: &str| [&WORDS[..], &["kappa"]].concat().into_iter().find(|word| line.contains(&format!("\"{word}\"")));
-        // (without its first line one of Codex's is none)
-        let is_one = !(8..10).contains(&file) || whole.starts_with("{\"payload\":{\"cwd\"");
-        whole.lines().filter(|line| is_one && serde_json::from_str::<Value>(line).is_ok()).filter_map(word).collect()
+        // (without its first line one of Codex's is none, and a line that isn't whole is none)
+        let is_one = !(8..10).contains(&file) || text.starts_with("{\"payload\":{\"cwd\"");
+        text.lines().filter(|line| is_one && serde_json::from_str::<Value>(line).is_ok()).filter_map(word).collect()
     };
     let chats =
         [("/a", Harness::Claude, "c1", 0..2), ("/b", Harness::Claude, "c1", 2..4), ("/a", Harness::Claude, "c2", 4..6), ("/b", Harness::Claude, "c2", 6..8), ("/x", Harness::Codex, "x1", 8..10)];
@@ -756,6 +759,14 @@ fn a_broken_index_is_made_anew_and_a_full_disk_is_waited_for() {
         builds(&mut desk);
         assert_eq!(finds(&desk, &Sees::everything(), word).len(), 1, "{is_full}");
     }
+    // the user wants it built anew, and it can't be opened just then: that is still to be done
+    desk.there.0.borrow_mut().index_refuses = Some(refuses(false));
+    desk.does(|cx| looks(cx, true));
+    assert_eq!(steps(&mut desk, 9), 1);
+    desk.there.0.borrow_mut().index_refuses = None;
+    desk.later(REGULARLY);
+    assert!(desk.is_at_work("Empty"));
+    builds(&mut desk);
     // it is broken again and again: once more is too often for one round. (Its worker never comes back here)
     let does = |desk: &Desk| desk.model().memory.index.get(&()).unwrap().does;
     desk.does(|cx| looks(cx, false));
@@ -1054,6 +1065,8 @@ fn a_complete_last_record_needs_no_newline_and_is_not_counted_twice() {
     builds_more(&mut desk);
     assert_eq!(only(&desk).turns, 3);
     assert_eq!(finds(&desk, &Sees::everything(), "nextmarker"), [("c1".into(), 3)]);
+    let events = look(&desk, |index| index.snapshot(&Sees::everything(), None, 9, LIMITS).unwrap().0.query("SELECT body FROM events", || false).unwrap().rows);
+    assert_eq!(events.len(), 3, "{events:?}");
 }
 
 #[test]
@@ -1064,6 +1077,17 @@ fn a_cut_packed_chat_is_not_a_complete_new_chat() {
     disk(&desk).put(FILES[9], bytes);
     builds(&mut desk);
     assert!(names(&desk, &Sees::everything()).is_empty());
+    // nor is one that takes many steps, before anybody has seen its end
+    let long = packed(Written::more(9, &[0, 1], 40, true).as_bytes());
+    disk(&desk).put(FILES[9], long[..long.len() - 8].to_vec());
+    desk.does(has_more);
+    desk.later(APART);
+    let mut taken = 0;
+    while steps(&mut desk, 1) == 1 {
+        assert!(names(&desk, &Sees::everything()).is_empty());
+        taken += 1;
+    }
+    assert!(taken > 8, "{taken}");
     disk(&desk).put(FILES[9], packed(Written::more(9, &[0, 1], 0, true).as_bytes()));
     builds_more(&mut desk);
     assert_eq!(only(&desk).turns, 2);
@@ -1160,4 +1184,29 @@ fn a_user_can_still_ask_what_a_chat_cost_and_what_went_wrong() {
         )
     });
     assert_eq!(result.unwrap().rows.len(), 1);
+}
+
+/// Somebody looks whether what was read is still there, and that takes several steps. Meanwhile another file comes in its place, of which
+/// only the rest is the same.
+#[test]
+fn what_was_seen_of_one_file_says_nothing_of_the_next_one() {
+    let mut desk = a_world();
+    let text = |word: &str, more: &[Value]| {
+        let long = json!({"type": "nothing", "data": "x".repeat(50_000)});
+        lines(&[&[claude(word)], &vec![long; 30][..], &[claude("delta")], more].concat())
+    };
+    disk(&desk).put(FILES[0], text("alpha", &[]));
+    builds(&mut desk);
+    disk(&desk).put(FILES[0], text("alpha", &[claude("omega")]));
+    desk.does(has_more);
+    desk.later(APART);
+    let checks = |desk: &Desk| look(desk, |index| index.within.is_some());
+    while !checks(&desk) {
+        assert_eq!(steps(&mut desk, 1), 1, "it was looked at in one step");
+    }
+    disk(&desk).put_anew(FILES[0], text("gamma", &[claude("omega")]));
+    builds(&mut desk);
+    builds_more(&mut desk);
+    let found = |word| finds(&desk, &Sees::everything(), word).len();
+    assert_eq!(["alpha", "gamma", "delta", "omega"].map(found), [0, 1, 1, 1]);
 }

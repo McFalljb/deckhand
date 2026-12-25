@@ -9,7 +9,7 @@
 #                       window's (cargo test in window/, bun test in window/defaults), the binding tests
 #                       (tests/), the holder's, wires', parsers' and trust rules' (src/holder,
 #                       src/holderwire, src/corewire, src/parsers, src/trust), every guard
-#                       (test_guards), and the fake app for app tabs (build/fake-app, tests/fake-app/);
+#                       (test_guards); the window's build the app that app tabs' start (crates/deckhand-fake-app);
 #                       TEST_JOBS bounds build/check jobs
 #   ./build.sh test --changed [BASE]   only the test jobs, crates and test files that what changed since BASE
 #                       (default: main's merge base) can affect (tests/changed.py)
@@ -83,7 +83,7 @@ build_frames() {
 }
 
 # fake-app only links the frame channel and its renderer: don't prepare the app or its web client.
-# the fake app for app-tab scenes (tests/fake-app/): test builds only
+# the fake app for app-tab scenes (tests/fake-app/): test builds only. (The window's tests have v2's, crates/deckhand-fake-app)
 build_fake_render() {
   if [ ! -f build/fake_render.a ] || [ tests/fake-app/render_macos.m -nt build/fake_render.a ]; then
     clang -c -O2 -Wall -fobjc-arc tests/fake-app/render_macos.m -o build/fake_render.o
@@ -493,11 +493,10 @@ build_window() {
     return 1
   fi
 }
-# every crate of window/ (deckhand-app-tab's tests drive build/fake-app); a short TMPDIR, as tests/unit.py's: a Unix socket's path in macOS's default
+# every crate of window/ (tests/window.py builds the app that deckhand-app-tab's tests start); a short TMPDIR, as tests/unit.py's: a Unix socket's path in macOS's default
 # one is too long. (not --workspace: that takes in the vendored gpui-shell too, whose default features pull in
 # the other GPUI backend, which Rust 1.98.1 does not compile)
 test_window() {
-  build_fake_app
   TMPDIR=/tmp python3 tests/window.py "$@"
   # the crates it shares with the core
   python3 scripts/window_cargo.py --manifest Cargo.toml test --locked -p ghostty-sys -p deckhand-trust

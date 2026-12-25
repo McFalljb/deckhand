@@ -504,6 +504,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "deckhand-os",
+ "deckhand-protocol",
+ "proptest",
+ "rustix",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "deckhand-core"
 version = "0.1.0"
 dependencies = [
@@ -529,8 +544,11 @@ dependencies = [
 name = "deckhand-fake-app"
 version = "0.1.0"
 dependencies = [
+ "cc",
+ "deckhand-protocol",
  "libc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -648,11 +666,13 @@ dependencies = [
  "hyper-util",
  "libc",
  "process-wrap",
+ "proptest",
  "quinn",
  "rustix",
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tokio-rustls",

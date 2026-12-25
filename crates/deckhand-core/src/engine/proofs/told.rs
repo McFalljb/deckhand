@@ -90,7 +90,7 @@ fn nobody_sees_or_is_asked_what_isnt_for_them() {
         let given = Token { caller, gets: tokens::Gets::Plugin { package, may }, tab: None, session: None, good: tokens::Good::Anywhere };
         desk.does(|cx| secret = Some(tokens::give(cx, given)));
         let hello = Kind::Plugin(PluginHello { package, token: secret.unwrap() });
-        desk.opens(Peer::Program { line: vec![testing::program(9)], ours: false }, hello).unwrap()
+        desk.opens(Peer::Program { line: vec![testing::program(9)], ours: None }, hello).unwrap()
     };
     let (reads, displays) = (plugin("notes", vec![PluginCapability::ReadState]), plugin("clock", vec![PluginCapability::Display]));
     let (window, browser, mut agent) = (desk.window(), desk.browser(), desk.agent(1, Level::Free));

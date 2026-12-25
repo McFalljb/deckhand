@@ -204,7 +204,12 @@ pub(crate) enum Sync {
 /// Gives the disk what is in a file or a folder. It fails too on a disk that can't do it ([`promised`]).
 pub(crate) fn sync(file: &File, how: Sync) -> io::Result<()> {
     #[cfg(test)]
-    log::note(log::Did::Sync(how));
+    {
+        log::note(log::Did::Sync(how));
+        if log::ONLY_NOTED.get() {
+            return Ok(());
+        }
+    }
     let fsync = || rustix::fs::fsync(file).map_err(io::Error::from);
     let synced = match how {
         Sync::Given => return fsync(),
@@ -253,6 +258,8 @@ pub(crate) mod log {
     thread_local! {
         /// Whether the disk is one that can't put writes in order.
         pub(crate) static NO_BARRIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether a sync is only written down.
+        pub(crate) static ONLY_NOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static DID: std::cell::RefCell<Vec<Did>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 

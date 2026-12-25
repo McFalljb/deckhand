@@ -313,6 +313,43 @@ pub fn born(process: Pid) -> Option<u64> {
     about(process).ok().map(|it| it.born)
 }
 
+/// It, the one that started it, and so on, up to the system's first one: each with when it [began](born). Whoever outlives its
+/// parent has another one from then on, so this is no proof that somebody was *not* started by somebody else. Empty: it is gone.
+pub fn line(process: Pid) -> Vec<(Pid, u64)> {
+    const MOST: usize = 64;
+    let mut line = vec![];
+    let mut next = Some(process);
+    while let Some(process) = next.filter(|_| line.len() < MOST)
+        && let Ok(it) = about(process)
+    {
+        line.push((process, it.born));
+        next = Pid::from_raw(it.parent).filter(|parent| *parent != process);
+    }
+    line
+}
+
+/// The same of a group: whether anybody lives in it. `Unknown`: somebody may be in it whom this process can't look at.
+///
+/// `Ended` only if two looks in a row say it. One goes from process to process, and misses whoever has a child and ends
+/// meanwhile, and the child too, which wasn't there when it began.
+pub fn group_life(group: Pid) -> Life {
+    match look_at_group(group) {
+        Life::Ended => look_at_group(group),
+        its => its,
+    }
+}
+fn look_at_group(group: Pid) -> Life {
+    let all = lives(group);
+    let is_empty = || rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH);
+    if all.contains(&Life::Runs) {
+        Life::Runs
+    } else if !all.is_empty() && !all.contains(&Life::Unknown) || is_empty() {
+        Life::Ended
+    } else {
+        Life::Unknown
+    }
+}
+
 /// Whether a process has this number, also one that waits to be reaped. **As long as somebody is in the group that a process led,
 /// no other process gets its number.** So if one has it that isn't that process, nobody is left in its group.
 pub fn is_taken(number: Pid) -> bool {
@@ -328,6 +365,8 @@ pub fn program(process: Pid) -> Option<(u64, u64)> {
 
 struct About {
     born: u64,
+    /// 0: it has none.
+    parent: i32,
     ended: bool,
 }
 
@@ -354,8 +393,7 @@ mod linux {
     }
 
     pub fn about(process: Pid) -> io::Result<About> {
-        let text = std::fs::read(format!("/proc/{process}/stat"))?;
-        Ok(parse(&text).ok_or(io::ErrorKind::InvalidData)?.about)
+        Ok(stat(&process.to_string())?.about)
     }
 
     pub(super) struct Stat {
@@ -379,15 +417,42 @@ mod linux {
         let ticks = ticks_per_second();
         let used = number(14)?.checked_add(number(15)?)?;
         let cpu = Duration::from_millis(used.checked_mul(1000)? / ticks);
-        let about = About { born: number(22)?, ended: matches!(field(3)?, "Z" | "X") };
+        let about = About { born: number(22)?, parent: field(4)?.parse().ok()?, ended: matches!(field(3)?, "Z" | "X") };
         Some(Stat { about, group: field(5)?.parse().ok()?, cpu })
     }
 
+    fn stat(process: &str) -> io::Result<Stat> {
+        parse(&std::fs::read(format!("/proc/{process}/stat"))?).ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+    /// Of every process that there is. An error: of one that can't be looked at, or is gone by now.
+    fn stats() -> Vec<io::Result<Stat>> {
+        let all = match std::fs::read_dir("/proc") {
+            Ok(all) => all,
+            Err(why) => return vec![Err(why)],
+        };
+        let stats = all.filter_map(|entry| match entry {
+            Ok(entry) => entry.file_name().to_str().filter(|name| name.parse::<u32>().is_ok()).map(stat),
+            Err(why) => Some(Err(why)),
+        });
+        stats.collect()
+    }
     pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
-        let Ok(all) = std::fs::read_dir("/proc") else { return vec![] };
-        let pids = all.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok());
-        let stats = pids.filter_map(|pid| parse(&std::fs::read(format!("/proc/{pid}/stat")).ok()?));
-        stats.filter(|it| !it.about.ended && it.group == group.as_raw_nonzero().get()).map(|it| it.cpu).collect()
+        let group = group.as_raw_nonzero().get();
+        stats().into_iter().flatten().filter(|it| it.group == group && !it.about.ended).map(|it| it.cpu).collect()
+    }
+    pub fn lives(group: Pid) -> Vec<Life> {
+        // (a system can hide the processes of other users, and then the first one of all, too)
+        let hides = std::fs::read("/proc/1/stat").is_err().then_some(Life::Unknown);
+        stats().into_iter().filter_map(|it| life_in(group, it)).chain(hides).collect()
+    }
+    /// `None`: it is in another group, or gone. Whoever is there and can't be looked at may be in this one.
+    pub(super) fn life_in(group: Pid, stat: io::Result<Stat>) -> Option<Life> {
+        match stat {
+            Ok(it) if it.group != group.as_raw_nonzero().get() => None,
+            Ok(it) => Some(if it.about.ended { Life::Ended } else { Life::Runs }),
+            Err(why) if why.kind() == io::ErrorKind::NotFound || why.raw_os_error() == Some(libc::ESRCH) => None,
+            Err(_) => Some(Life::Unknown),
+        }
     }
 }
 
@@ -435,11 +500,14 @@ mod macos {
         // SAFETY: that is this kind's struct, of numbers only. The 1 asks for one that waits to be reaped, too.
         let it: libc::proc_bsdinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTBSDINFO, 1) }?;
         let born = it.pbi_start_tvsec * 1_000_000 + it.pbi_start_tvusec;
-        Ok(About { born, ended: it.pbi_status == libc::SZOMB })
+        Ok(About { born, parent: it.pbi_ppid as i32, ended: it.pbi_status == libc::SZOMB })
     }
 
     pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
         members(group).into_iter().filter_map(|process| cpu(process, group)).collect()
+    }
+    pub fn lives(group: Pid) -> Vec<Life> {
+        members(group).into_iter().map(|process| life(process, 0)).collect()
     }
 
     fn members(group: Pid) -> Vec<Pid> {
@@ -475,16 +543,30 @@ mod macos {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use super::*;
+
+    /// Nobody can bring this about for one process and not for the first of all, so it is made up here.
+    #[test]
+    fn whoever_cant_be_looked_at_may_be_in_the_group() {
+        let stat = |state: &str, group: u32| linux::parse(format!("42 (sh) {state} 1 {group} 5 0 -1 4194304 1 2 3 4 150 50 0 0 20 0 1 0 98765 1 2 3").as_bytes());
+        let its = |stat| linux::life_in(Pid::from_raw(77).unwrap(), stat);
+        assert_eq!([("S", 77), ("Z", 77), ("S", 78)].map(|(state, group)| its(Ok(stat(state, group).unwrap()))), [Some(Life::Runs), Some(Life::Ended), None]);
+        for (error, wanted) in [(libc::ENOENT, None), (libc::ESRCH, None), (libc::EACCES, Some(Life::Unknown)), (libc::EMFILE, Some(Life::Unknown)), (libc::EIO, Some(Life::Unknown))] {
+            assert_eq!(its(Err(io::Error::from_raw_os_error(error))), wanted, "{error}");
+        }
+        assert_eq!(its(Err(io::ErrorKind::InvalidData.into())), Some(Life::Unknown), "it says something else than ever");
+    }
+
     #[test]
     fn a_name_can_hold_anything() {
         let rest = "S 1 77 5 0 -1 4194304 1 2 3 4 150 50 0 0 20 0 1 0 98765 1 2 3";
         for name in ["sh", "a b", ") Z 9 9 (", "\u{1}"] {
-            let it = super::linux::parse(format!("42 ({name}) {rest}").as_bytes()).unwrap();
-            assert_eq!((it.about.born, it.about.ended, it.group), (98765, false, 77), "{name:?}");
-            assert_eq!(it.cpu.as_millis() as u64 * super::linux::ticks_per_second(), 200_000);
+            let it = linux::parse(format!("42 ({name}) {rest}").as_bytes()).unwrap();
+            assert_eq!((it.about.born, it.about.ended, it.about.parent, it.group), (98765, false, 1, 77), "{name:?}");
+            assert_eq!(it.cpu.as_millis() as u64 * linux::ticks_per_second(), 200_000);
         }
         for bad in ["", "42", "42 (sh)", "42 (sh) S 1 77", "42 (sh) S x"] {
-            assert!(super::linux::parse(bad.as_bytes()).is_none(), "{bad:?}");
+            assert!(linux::parse(bad.as_bytes()).is_none(), "{bad:?}");
         }
     }
 }

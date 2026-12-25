@@ -30,7 +30,7 @@ use super::{
     io::Peer,
     on,
     outbox::{Next, Sending},
-    testing::{Desk, Ends, is_on, program, setup},
+    testing::{Desk, Ends, is_on, program, setup, signed},
     tokens::{self, Gets, Good, Token},
 };
 use crate::{model::Model, tables, views::See};
@@ -313,7 +313,7 @@ impl Who {
                 cx.model.probe.pair(&device, key.as_ref().map(Secret::reveal));
                 return Peer::Browser { device };
             }
-            Self::Window => return Peer::Program { line: vec![program(100)], ours: true },
+            Self::Window => return Peer::Program { line: vec![program(100)], ours: signed("a build") },
             Self::Agent(agent, level, token) => {
                 has(Caller::Agent { agent, role: AgentRole::TabAgent }, Gets::Nothing, &token);
                 // (in a project of its own, so that no other has what the user chose for it)
@@ -322,7 +322,7 @@ impl Who {
             Self::Script(token) => has(Caller::Script {}, Gets::Nothing, &token),
             Self::Plugin(plugin, package, may, token) => has(Caller::Plugin { plugin }, Gets::Plugin { package, may }, &token),
         }
-        Peer::Program { line: vec![program(200)], ours: false }
+        Peer::Program { line: vec![program(200)], ours: None }
     }
 }
 pub struct StandIn {

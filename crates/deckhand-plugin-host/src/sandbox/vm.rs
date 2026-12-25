@@ -22,9 +22,9 @@ use serde_json::json;
 
 use super::command::Command;
 use super::ffi::{self, Context, Guard, Raw, Runtime};
-use super::{Budget, Host};
+use super::{Budget, Host, Manifest, NoReply};
 
-const PRELUDE: &str = include_str!("../../../../src/js_sandbox/prelude.js");
+const PRELUDE: &str = include_str!("prelude.js");
 const PRELUDE_NAME: &str = "deck:prelude";
 
 /// Of the thread's stack. The smallest that a thread gets by default is 512 KiB (macOS).
@@ -132,7 +132,7 @@ impl State {
         })
     }
 
-    /// The host's reply to a script's command, or why there is none.
+    /// What became of a script's command, as prelude.js reads it. An error: it didn't get to the host, or the script is stopped.
     fn call(&self, command: &[u8]) -> Result<String, String> {
         if command.len() > MAX_JSON_BYTES {
             return Err("the command exceeds 256 KiB".into());
@@ -140,12 +140,15 @@ impl State {
         let command = Command::read(command).ok_or("expected a command's JSON")?;
         self.check_time();
         let asked = Instant::now();
-        let reply = self.with_host(|host| host.call(&command.text));
+        let reply = self.with_host(|host| host.call(&command.text, self.started.get() + self.budget.time));
         if command.waits {
             self.started.set(self.started.get() + asked.elapsed());
         }
         self.check_time();
-        reply?
+        Ok(match reply? {
+            Ok(reply) => [r#"{"reply":"#, &reply, "}"].concat(),
+            Err(NoReply { code, message }) => json!({ "refusal": { "code": code, "message": message } }).to_string(),
+        })
     }
 
     fn log(&self, line: &[u8]) {
@@ -626,15 +629,17 @@ impl Vm {
         if state == ffi::PROMISE_FULFILLED { Ok(Some(result)) } else { Err(self.fail_with(&result)) }
     }
 
-    /// Installs prelude.js: the `deck` global, and its driver for [`Vm::drive`].
-    pub fn install_prelude(&self, mode: &str, args: &[String], events: Option<&[String]>) -> Result<(), Halt> {
+    /// Installs prelude.js: the `deck` global, and its driver for [`Vm::drive`]. Without a `manifest` it is a script.
+    pub fn install_prelude(&self, args: &[String], manifest: Option<&Manifest>) -> Result<(), Halt> {
         let js = self.js;
         let prelude = self.eval_script(PRELUDE, PRELUDE_NAME)?;
         // SAFETY: a new object, or an exception.
         let host = self.value(move || unsafe { ffi::JS_NewObject(js) })?;
         self.add_function(&host, c"call", on_call)?;
         self.add_function(&host, c"log", on_log)?;
-        let options = self.parse_json(&json!({ "mode": mode, "args": args, "events": events }).to_string())?;
+        let (events, handlers) = manifest.map_or((None, &[][..]), |it| (it.events.as_deref(), &it.handlers));
+        let mode = if manifest.is_some() { "worker" } else { "script" };
+        let options = self.parse_json(&json!({ "mode": mode, "args": args, "events": events, "handlers": handlers }).to_string())?;
         self.state.driver.set(self.call(&prelude, [&host, &options])?.into_raw());
         Ok(())
     }

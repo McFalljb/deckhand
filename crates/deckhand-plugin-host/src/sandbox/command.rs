@@ -1,7 +1,6 @@
 //! The check of a script's command before it reaches the host.
 
 use serde::Deserialize;
-use serde_json::Value;
 
 /// How deep a command's JSON may nest.
 const MAX_DEPTH: usize = 64;
@@ -20,8 +19,6 @@ pub struct Command {
 struct Head {
     #[serde(rename = "type")]
     kind: String,
-    #[serde(default, rename = "kind")]
-    prompt: Value,
 }
 
 impl Command {
@@ -33,8 +30,7 @@ impl Command {
             return None;
         }
         let head: Head = serde_json::from_str(&text).ok()?;
-        let waits = head.kind == "mod_ui_prompt" && (head.prompt == "input" || head.prompt == "pick");
-        Some(Command { text, waits })
+        Some(Command { text, waits: head.kind == "plugin.prompt" })
     }
 }
 

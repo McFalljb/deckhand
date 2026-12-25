@@ -6,23 +6,25 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use deckhand_protocol::message::read_command;
 use serde_json::{Value, json};
 
 use super::command::Command;
 use super::vm::{MAX_ERROR_BYTES, MAX_LOG_LINE, MAX_LOG_TOTAL, Stop, Vm};
 use super::*;
 
-/// Read from v1's folder, which the window's engine reads it from too.
-const FIXTURE: &str = include_str!("../../../../src/js_sandbox/conformance_fixture.js");
-const FIXTURE_EVENTS: [&str; 5] = ["tab.*", "session.idle", "check", "throws", "rejects"];
+const FIXTURE: &str = include_str!("../../tests/conformance.js");
+fn fixture() -> Manifest {
+    Manifest { handlers: vec!["shared".into()], ..events(&["tab.*", "core.tick", "check", "throws", "rejects"]) }
+}
 /// For a test of another limit, on a busy machine too.
 const AMPLE: Duration = Duration::from_secs(50);
 
 // ---- the hosts ----------------------------------------------------------------------------------------------------
 
-/// The host that conformance_fixture.js asks for.
+/// The host that conformance.js asks for.
 #[derive(Default)]
 struct Fixture {
     commands: Vec<String>,
@@ -31,23 +33,33 @@ struct Fixture {
 }
 
 impl Host for Fixture {
-    fn call(&mut self, command: &str) -> Result<String, String> {
+    fn call(&mut self, command: &str, _: Instant) -> Result<String, NoReply> {
         self.commands.push(command.into());
         std::thread::sleep(self.delay);
         let text = command;
         let command: Value = serde_json::from_str(command).unwrap();
-        let data = match command["type"].as_str().unwrap() {
-            "get_state" => json!({ "version": 7, "sessions": [{ "id": 1, "name": "é ✓" }] }),
-            "mod_register_action" if command["action_id"] == "aliased" => json!({ "actions": ["menu.one", "menu.two"] }),
-            "mod_register_action" => json!({ "actions": [command["action_id"]] }),
-            "mod_exec" => json!({ "exec_id": 41 }),
-            "mod_ui_prompt" if command["kind"] == "pick" => json!({ "ok": true, "value": "b" }),
-            "mod_ui_prompt" => json!({ "ok": false, "reason": "cancelled" }),
-            "echo" => return Ok(format!(r#"{{"ok":true,"data":{text}}}"#)),
-            "unreachable" => return Err("core closed connection".into()),
-            _ => return Ok(json!({ "ok": false, "error": "refused" }).to_string()),
+        let refused = |code, message: &str| Err(NoReply { code, message: message.into() });
+        let reply = match command["type"].as_str().unwrap() {
+            "state.get" => json!({ "sessions": [{ "session": "ses_1", "name": "é ✓" }] }),
+            "plugin.register_action" => json!({}),
+            "plugin.exec" => json!({ "exec": if command["command"]["line"] == "slow" { "exec_8" } else { "exec_7" }, "state": "queued" }),
+            "plugin.exec_status" => json!({ "exec": "exec_8", "state": "done", "exit": { "signal": 9 } }),
+            "plugin.prompt" => match command["question"].as_str().unwrap() {
+                "Which?" => json!({ "accepted": true, "value": "b" }),
+                "Sure?" => json!({ "accepted": true }),
+                "Name?" => json!({ "accepted": false }),
+                "Now?" => return refused("busy", "Another question is open."),
+                _ => return refused("bad_arguments", "This can't be asked."),
+            },
+            "plugin.store" => json!({ "values": match command["set"].as_object() {
+                Some(set) => set.iter().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect(),
+                None => json!({ "n": 0 }),
+            } }),
+            "echo" => return Ok(text.into()),
+            "unreachable" => return refused("interrupted", "Deckhand closed the connection."),
+            _ => return refused("not_found", "There is none."),
         };
-        Ok(json!({ "ok": true, "data": data }).to_string())
+        Ok(reply.to_string())
     }
 
     fn log(&mut self, line: &str) {
@@ -58,8 +70,8 @@ impl Host for Fixture {
 /// Answers every command the same way.
 struct Always<F>(F);
 
-impl<F: FnMut() -> Result<String, String>> Host for Always<F> {
-    fn call(&mut self, _: &str) -> Result<String, String> {
+impl<F: FnMut() -> Result<String, NoReply>> Host for Always<F> {
+    fn call(&mut self, _: &str, _: Instant) -> Result<String, NoReply> {
         (self.0)()
     }
     fn log(&mut self, _: &str) {
@@ -81,11 +93,12 @@ fn cpu_time() -> Duration {
 }
 
 fn load(source: &str, budget: Budget, host: &mut dyn Host) -> Result<Worker, String> {
-    Worker::load(source, "m/worker/main.js", None, budget, host)
+    Worker::load(source, "m/worker/main.js", &Manifest::default(), budget, host)
 }
 
-fn events(names: &[&str]) -> Option<Vec<String>> {
-    Some(names.iter().map(|name| name.to_string()).collect())
+/// A plugin.toml with these events.
+fn events(names: &[&str]) -> Manifest {
+    Manifest { events: Some(names.iter().map(|name| name.to_string()).collect()), handlers: vec![] }
 }
 
 /// One failure for every case that is wrong, so that a run shows them all.
@@ -100,23 +113,23 @@ fn right(ok: bool, what: impl FnOnce() -> String) -> Result<(), String> {
 
 // ---- what scripts and workers see -----------------------------------------------------------------------------------
 
-/// The steps are those at the top of conformance_fixture.js. window/crates/deckhand-shell/src/tests/conformance.rs is
-/// the same for the window's engine.
+/// The steps are those at the top of conformance.js.
 #[test]
 fn conformance() {
     let mut host = Fixture::default();
-    let mut worker = Worker::load(FIXTURE, "m/worker/main.js", events(&FIXTURE_EVENTS), Budget::default(), &mut host).unwrap();
-    for (event, json, action, fails) in [
-        ("tab.opened", r#"{"n":1}"#, "", ""),
-        ("tab.closed", r#"{"n":2}"#, "", ""),
-        ("session.idle", r#"{"n":3}"#, "", ""),
-        ("mod.action", r#"{"action_id":"menu.two"}"#, "menu.two", ""),
-        ("mod.exec.done", r#"{"exec_id":41,"code":0,"stdout":"out"}"#, "", ""),
+    let mut worker = Worker::load(FIXTURE, "m/worker/main.js", &fixture(), Budget::default(), &mut host).unwrap();
+    for (event, json, handler, fails) in [
+        ("tab.exited", r#"{"n":1}"#, "", ""),
+        ("tab.changed", r#"{"n":2}"#, "", ""),
+        ("core.tick", r#"{"n":3}"#, "", ""),
+        ("plugin.action", r#"{"action":"menu.two"}"#, "shared", ""),
+        ("plugin.exec_done", r#"{"status":{"exec":"exec_7","state":"done","exit":{"code":4},"stdout":"out"}}"#, "", ""),
+        ("missed", "{}", "", ""),
         ("throws", "{}", "", "TypeError: thrown on purpose"),
         ("rejects", "{}", "", "Error: rejected on purpose"),
         ("check", "{}", "", ""),
     ] {
-        match worker.dispatch(event, json, action, &mut host) {
+        match worker.dispatch(event, json, handler, &mut host) {
             Ok(ran) => assert!(ran && fails.is_empty(), "{event}"),
             Err(error) => {
                 assert!(!fails.is_empty() && error.starts_with(fails), "{event}: {error}");
@@ -125,14 +138,28 @@ fn conformance() {
         }
     }
     assert_eq!(host.logs, ["logged\t{\"a\":1}\t2", "conformance: ok"]);
-    let all = host.commands.join("\n");
+    let title = format!("hello {}", "x".repeat(506));
+    let sent: Vec<Value> = host.commands.iter().map(|command| serde_json::from_str(command).unwrap()).collect();
     for want in [
-        r#"{"type":"mod_register_action","action_id":"own","title":"Own","subtitle":"Mine"}"#,
-        r#"{"type":"mod_exec","argv":["git","status","1"],"cwd":"/w","timeout_s":9}"#,
-        r#"{"type":"mod_ui_prompt","kind":"pick","prompt":"Which?","items":["a","b"]}"#,
-        r#"{"type":"notify_post","title":"hello"}"#,
+        json!({ "type": "state.get" }),
+        json!({ "type": "plugin.register_action", "action": "own", "title": "Own", "subtitle": "Mine" }),
+        json!({ "type": "plugin.exec", "command": { "kind": "shell", "line": "slow" } }),
+        json!({ "type": "plugin.exec", "command": { "kind": "argv", "argv": ["git", "status", "1"] }, "folder": "/w", "env": { "A": "b" }, "timeout_ms": 1500 }),
+        json!({ "type": "plugin.exec_status", "exec": "exec_8" }),
+        json!({ "type": "plugin.prompt", "kind": "choice", "question": "Which?", "items": ["a", "b"] }),
+        json!({ "type": "plugin.prompt", "kind": "text", "question": "Name?", "placeholder": "x", "timeout_ms": 9 }),
+        json!({ "type": "plugin.store", "get": ["n", "none"] }),
+        json!({ "type": "plugin.store" }),
+        json!({ "type": "plugin.store", "set": { "a": [1], "b": null, "c": false } }),
+        json!({ "type": "notice.post", "title": title }),
     ] {
-        assert!(all.contains(want), "{want} in:\n{all}");
+        assert!(sent.contains(&want), "{want} in {sent:#?}");
+    }
+    // each that `deck` makes is one that the core has
+    for command in &host.commands {
+        if !command.contains(r#""type":"echo""#) && !command.contains(r#""type":"nope""#) {
+            assert_eq!(read_command(command.as_bytes()).map(drop), Ok(()), "{command}");
+        }
     }
     assert_eq!(worker.dispatch("job.finished", "{}", "", &mut host), Ok(false), "an event nobody listens for");
 }
@@ -145,7 +172,7 @@ fn script_results_and_errors() {
         [
             ("return {a: 1, b: [null, undefined], c: undefined}", r#"{"a":1,"b":[null,null]}"#),
             ("", "null"),
-            ("return (await deck.state()).version", "7"),
+            ("return (await deck.state()).sessions.length", "1"),
             ("return deck.args", r#"["alpha","--b\"\\\n\u0001é"]"#),
             ("#!/usr/bin/env deckhand\nreturn 1 // no newline at the end", "1"),
             (r#"return "\ud800""#, r#""\ud800""#),
@@ -177,11 +204,11 @@ fn script_results_and_errors() {
             ("const a = []; a.push(a); return a", "TypeError"),
             (r#"return "x".repeat(300000)"#, "exceeds 256 KiB"),
             // 300 KB in fewer characters than the limit
-            (r#"await deck.call({type: "echo", s: "✓".repeat(1e5)})"#, "Error: echo: the command exceeds 256 KiB"),
-            (r#"await deck.call({type: "unreachable"})"#, "Error: unreachable: core closed connection"),
-            (r#"await deck.call({type: "nope"})"#, "Error: nope: refused"),
-            (r#"deck.on("tab.opened", () => {})"#, "only in a mod"),
-            (r#"await deck.exec("ls")"#, "only in a mod"),
+            (r#"await deck.call({type: "echo", s: "✓".repeat(1e5)})"#, "Error: the command exceeds 256 KiB"),
+            (r#"await deck.call({type: "unreachable"})"#, "Error: Deckhand closed the connection."),
+            (r#"await deck.call({type: "nope"})"#, "Error: There is none."),
+            (r#"deck.on("tab.exited", () => {})"#, "only in a plugin's worker"),
+            (r#"await deck.exec("ls")"#, "only in a plugin's worker"),
         ]
         .map(|(source, want)| {
             let got = run(source);
@@ -368,7 +395,7 @@ fn step_budget_and_prompt_waits() {
         let mut host = Fixture { delay: Duration::from_millis(150), ..Fixture::default() };
         run_script(source, "test.js", &[], Budget { time: Duration::from_millis(100), ..Budget::default() }, &mut host)
     };
-    assert_eq!(slow(r#"return await deck.ui.pick({prompt: "?", items: ["a"]})"#).as_deref(), Ok(r#""b""#));
+    assert_eq!(slow(r#"return await deck.ui.pick({prompt: "Which?", items: ["a"]})"#).as_deref(), Ok(r#""b""#));
     let got = slow("return await deck.state()");
     assert!(got.as_ref().is_err_and(|error| error.starts_with(Stop::Time.text())), "{got:?}");
 }
@@ -412,7 +439,7 @@ fn memory_limit_at_every_size() {
     let (mut loaded, mut refused) = (0, 0);
     for memory_bytes in (16 * 1024..2 * 1024 * 1024).step_by(4001) {
         let budget = Budget { memory_bytes, ..Budget::default() };
-        match Worker::load(FIXTURE, "f", events(&FIXTURE_EVENTS), budget, &mut Fixture::default()) {
+        match Worker::load(FIXTURE, "f", &fixture(), budget, &mut Fixture::default()) {
             Ok(_) => loaded += 1,
             Err(error) => {
                 assert_eq!(error, Stop::Memory.text(), "{memory_bytes}");
@@ -546,9 +573,9 @@ struct Echo {
 }
 
 impl Host for Echo {
-    fn call(&mut self, command: &str) -> Result<String, String> {
+    fn call(&mut self, command: &str, _: Instant) -> Result<String, NoReply> {
         self.largest_command = self.largest_command.max(command.len());
-        Ok([r#"{"ok":true,"data":"#, command, "}"].concat())
+        Ok(command.into())
     }
 
     fn log(&mut self, line: &str) {
@@ -577,7 +604,7 @@ fn host_memory_is_bounded() {
     let source = r#"
         const s = "x".repeat(200 * 1024);
         let same = 0;
-        for (let i = 0; i < 100; i++) if ((await deck.call({type: "echo", s})).data.s === s) same++;
+        for (let i = 0; i < 100; i++) if ((await deck.call({type: "echo", s})).s === s) same++;
         return same"#;
     let (held, got, host) = most_held(source);
     assert_eq!(got.as_deref(), Ok("100"));
@@ -598,9 +625,10 @@ fn host_callback_stays_private() {
         Error.stackTraceLimit = 50;
         Error.prepareStackTrace = (_, s) => { const f = s.map((f) => f.getFunction()); taken.push(...f); return f };
         const keep = (e) => { if (typeof e.stack !== "string") taken.push(e.stack) };
-        for (const type of ["unreachable", "nope"]) await deck.call({type}).catch(keep); // thrown inside host.call
+        for (const type of ["unreachable", "nope"]) await deck.call({type}).catch(keep);
+        await deck.call({type: "nope", s: "✓".repeat(1e5)}).catch(keep); // thrown inside host.call
         deck.log({toJSON() { keep(new Error("in deck.log")); const o = {}; Error.captureStackTrace(o); keep(o); return 1 }});
-        for (const f of taken) if (typeof f === "function") try { f('{"type":"get_state"}\n{"type":"forged"}', true) } catch {}
+        for (const f of taken) if (typeof f === "function") try { f('{"type":"state.get"}\n{"type":"forged"}', true) } catch {}
         return taken.length"#;
     assert_eq!(run_script(source, "test.js", &[], Budget::default(), &mut host).as_deref(), Ok("0"));
     assert_eq!(host.commands.len(), 2, "{:?}", host.commands);
@@ -611,32 +639,29 @@ fn host_callback_stays_private() {
 fn only_one_command_passes() {
     let nested = |depth: usize| format!(r#"{{"type":"x","a":{}{}}}"#, "[".repeat(depth - 1), "]".repeat(depth - 1));
     for (text, waits) in [
-        (r#"{"type":"get_state"}"#, false),
-        (r#"{"type":"mod_ui_prompt","kind":"input","prompt":"?"}"#, true),
-        (r#"{"type":"mod_ui_prompt","kind":"pick","prompt":"?"}"#, true),
-        (r#"{"type":"mod_ui_prompt","kind":"other"}"#, false),
-        (r#"{"type":"mod_ui_prompt","kind":1}"#, false),
-        (r#"{"type":"mod_exec","kind":"pick","cmd":"mod_ui_prompt"}"#, false),
+        (r#"{"type":"state.get"}"#, false),
+        (r#"{"type":"plugin.prompt","kind":"text","question":"?"}"#, true),
+        (r#"{"type":"plugin.exec","kind":"text","command":"plugin.prompt"}"#, false),
         (r#"{"type":"x","a":"[[[\"{{{\\"}"#, false),
         (&nested(64), false),
     ] {
         assert_eq!(Command::read(text.as_bytes()), Some(Command { text: text.into(), waits }));
     }
     for text in [
-        r#"{"type":"get_state"},"id":"other""#, // closes the frame's command and goes on
-        r#"{"type":"get_state"} {"type":"x"}"#,
-        r#"{"type":"get_state"}}"#,
-        "{\"type\":\"get_state\"}\n", // ends the line
-        "{\n\"type\":\"get_state\"}",
-        r#"{"type":"get_state","type":"mod_exec"}"#, // which one counts depends on the reader
-        r#"{"type":"mod_ui_prompt","kind":"pick","kind":"other"}"#,
+        r#"{"type":"state.get"},"id":"other""#, // closes the frame's command and goes on
+        r#"{"type":"state.get"} {"type":"x"}"#,
+        r#"{"type":"state.get"}}"#,
+        "{\"type\":\"state.get\"}\n", // ends the line
+        "{\n\"type\":\"state.get\"}",
+        r#"{"type":"state.get","type":"plugin.exec"}"#, // which one counts depends on the reader
+        r#"{"type":"plugin.prompt","type":"state.get"}"#,
         r#"{"type":1}"#,
         "{}",
-        r#"[{"type":"get_state"}]"#,
-        r#"["get_state"]"#,
-        r#"["mod_ui_prompt","pick"]"#,
-        r#"{"type":"get_state""#,
-        r#""get_state""#,
+        r#"[{"type":"state.get"}]"#,
+        r#"["state.get"]"#,
+        r#"["plugin.prompt","text"]"#,
+        r#"{"type":"state.get""#,
+        r#""state.get""#,
         "",
         "\\",
         &nested(65),
@@ -650,21 +675,21 @@ fn only_one_command_passes() {
 #[test]
 fn half_characters_are_replaced() {
     let mut host = Fixture::default();
-    let source = r#"return (await deck.call({type: "echo", s: "🙂".slice(0, 1) + "a🙂\\ud83d", t: "🙂".slice(1)})).data"#;
+    let source = r#"return (await deck.call({type: "echo", s: "🙂".slice(0, 1) + "a🙂\\ud83d", t: "🙂".slice(1)}))"#;
     let got = run_script(source, "test.js", &[], Budget::default(), &mut host).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), json!({ "type": "echo", "s": "\u{fffd}a🙂\\ud83d", "t": "\u{fffd}" }));
     let whole = br#"{"type":"\ud83d\ude42"}"#;
     assert_eq!(Command::read(whole).unwrap().text.as_bytes(), whole);
 }
 
-/// Making the error that a refused call throws runs script code (the `valueOf` of Error.stackTraceLimit), which may call
-/// the host again: that must not change the first call's error.
+/// Making the error that a call throws which can't be sent runs script code (the `valueOf` of Error.stackTraceLimit), which may
+/// call the host: that must not change the first call's error.
 #[test]
 fn error_text_outlives_a_reentrant_call() {
     let mut calls = 0;
     let mut host = Always(|| {
         calls += 1;
-        Err(if calls == 1 { "a".repeat(16) } else { "z".repeat(16) })
+        Err(NoReply { code: "busy", message: "z".repeat(16) })
     });
     let source = r#"
         let inside = false, nested = 0;
@@ -678,10 +703,10 @@ fn error_text_outlives_a_reentrant_call() {
             return 10;
         }};
         let message = "";
-        try { await deck.call({type: "outer"}) } catch (e) { message = e.message }
+        try { await deck.call({type: "outer", s: "✓".repeat(1e5)}) } catch (e) { message = e.message }
         return [message, nested > 0]"#;
-    assert_eq!(run_script(source, "test.js", &[], Budget::default(), &mut host).as_deref(), Ok(r#"["outer: aaaaaaaaaaaaaaaa",true]"#));
-    assert!(calls > 1, "the call inside valueOf reached the host");
+    assert_eq!(run_script(source, "test.js", &[], Budget::default(), &mut host).as_deref(), Ok(r#"["the command exceeds 256 KiB",true]"#));
+    assert!(calls > 0, "the call inside valueOf reached the host");
 }
 
 /// The manifest's events hold against a worker that rewrites what the language gives everyone: `deck.on` doesn't use it,
@@ -709,7 +734,7 @@ fn undeclared_events_never_reach_the_worker() {
         for (const name of ["job.finished", "*", "tab", "t*"]) try { on(name, () => deck.log("leaked")) } catch { refused++ }
         on("tab.*", (event) => deck.log("tab " + event.n));
         if (refused !== 4 || taken.length !== 0) throw new Error("refused " + refused + ", taken " + taken.length);"#;
-    let mut worker = Worker::load(source, "m/worker/main.js", events(&["tab.*"]), Budget::default(), host).unwrap();
+    let mut worker = Worker::load(source, "m/worker/main.js", &events(&["tab.*"]), Budget::default(), host).unwrap();
     for event in ["job.finished", "tab", "session.idle", "xtab.opened"] {
         assert_eq!(worker.dispatch(event, "{}", "", host), Ok(false), "{event}");
     }
@@ -717,13 +742,13 @@ fn undeclared_events_never_reach_the_worker() {
     assert_eq!(host.logs, ["tab 1"]);
 
     // the sandbox's own filter, with a handler that would match
-    worker.events = events(&["session.idle"]);
+    worker.events = events(&["session.idle"]).events;
     assert_eq!(worker.dispatch("tab.opened", r#"{"n":2}"#, "", host), Ok(false));
     assert_eq!(host.logs.len(), 1);
 
-    let declared = |names: &[&str], event| is_declared(events(names).as_deref(), event);
+    let declared = |names: &[&str], event| is_declared(events(names).events.as_deref(), event);
     assert!(is_declared(None, "job.finished"), "a manifest that declares none: nothing is filtered");
-    assert!(!declared(&[], "job.finished") && declared(&[], "mod.action") && declared(&[], "mod.exec.done"));
+    assert!(!declared(&[], "job.finished") && declared(&[], "plugin.action") && declared(&[], "plugin.exec_done") && declared(&[], MISSED));
     assert!(declared(&["tab.opened"], "tab.opened") && !declared(&["tab.opened"], "tab.opened2") && declared(&["*"], "x"));
 }
 
@@ -736,7 +761,7 @@ fn a_panic_of_the_host_goes_on_to_the_caller() {
         deck.on("say", () => deck.log("said"));"#;
     let mut worker = load(source, Budget::default(), host).unwrap();
     let mut calls = 0;
-    let mut bad = Always(|| -> Result<String, String> {
+    let mut bad = Always(|| -> Result<String, NoReply> {
         calls += 1;
         panic!("in the host")
     });

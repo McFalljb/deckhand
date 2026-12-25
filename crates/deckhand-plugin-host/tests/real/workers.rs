@@ -1,0 +1,338 @@
+//! What a worker hears, what it may, and what the core is told of it.
+
+use std::{process::Command, thread, time::Duration};
+
+use serde_json::{Value, json};
+
+use crate::rig::{Core, Host, TOKEN, done, later, worker};
+
+fn actions(ids: &[&str]) -> Value {
+    json!({ "actions": ids.iter().map(|id| json!({ "id": id, "title": id })).collect::<Vec<_>>() })
+}
+fn within(ms: u64, mut more: Value) -> Value {
+    more["budget"] = json!({ "memory_bytes": 16 << 20, "steps": 1_u64 << 50, "time_ms": ms });
+    more
+}
+fn well() -> Value {
+    json!({ "how": "well" })
+}
+/// The error that was reported, of a run of this kind.
+#[track_caller]
+fn failed(report: &Value, during: &str) -> String {
+    assert_eq!((&report["how"], &report["during"]), (&json!("failed"), &json!(during)), "{report}");
+    report["error"].as_str().unwrap().into()
+}
+
+#[test]
+fn it_hears_what_its_manifest_names_and_does_its_actions() {
+    let mut core = Core::new(&["read_state", "display"]);
+    core.plans("plugin.register_action", done(json!({})));
+    let source = r#"
+        deck.on("tab.*", ({ event, tab, at }) => deck.log(event, tab, typeof at));
+        deck.action("sync", ({ action, args }) => deck.log("sync", action, args));
+        deck.action("plain", () => deck.log("plain"));
+        deck.action({ id: "own", title: "Own", handler: () => deck.log("own") });
+        try { deck.on("notice.posted", () => {}) } catch (e) { deck.log(e.message) }"#;
+    let manifest = json!({
+        "actions": [{ "id": "all", "title": "All", "handler": "sync" }, { "id": "one", "title": "One", "handler": "sync" }, { "id": "plain", "title": "Plain" }],
+        "events": [{ "event": "tab.*" }],
+    });
+    let mut host = Host::start(&core, &[worker(source, manifest)]);
+    host.says(r#"deck.on: "notice.posted" is not in plugin.toml's [[events]]"#);
+    core.runs("plugin.register_action");
+    core.happens(json!({ "event": "notice.posted", "kind": "job", "title": "Unheard" }));
+    core.happens(json!({ "event": "tab.exited", "tab": "tab_7", "session": "ses_1", "outcome": { "result": "lost" } }));
+    host.says("tab.exited\ttab_7\tnumber");
+    core.happens(json!({ "event": "plugin.action", "plugin": "notes", "action": "one", "args": { "n": 1 } }));
+    host.says(r#"sync	one	{"n":1}"#);
+    for (action, says) in [("all", "sync\tall\tundefined"), ("plain", "plain"), ("own", "own")] {
+        core.action(action);
+        host.says(says);
+    }
+    let registered = core.asked("plugin.register_action");
+    assert_eq!(registered, [json!({ "type": "plugin.register_action", "action": "own", "title": "Own" })], "the core has the others");
+    assert_eq!(core.asked("plugin.report"), [json!({ "type": "plugin.report", "ended": well() })], "once, and not of each");
+    let only = core.next_message("events.subscribe")["only"].to_string();
+    assert!(only.contains("tab.exited") && !only.contains("notice.posted"), "{only}");
+}
+
+/// Without a list it hears all that it listens for, if it may read what the desk shows. What is its own it hears in any case.
+#[test]
+fn who_may_not_read_hears_only_its_own() {
+    for (may, events, hears) in [(&["read_state"][..], Value::Null, true), (&["read_state"], json!([]), false), (&["display"], Value::Null, false)] {
+        let mut core = Core::new(may);
+        let mut manifest = actions(&["a"]);
+        if !events.is_null() {
+            manifest["events"] = events;
+        }
+        let source = if manifest["events"].is_null() { r#"deck.on("core.*", ({ event }) => deck.log(event));"# } else { "" };
+        let mut host = Host::start(&core, &[worker(&format!("{source} deck.action('a', () => deck.log('a')); deck.log('loaded')"), manifest)]);
+        host.says("loaded");
+        core.happens(json!({ "event": "core.tick" }));
+        core.action("a");
+        if hears {
+            host.says("core.tick");
+        }
+        host.says("a");
+    }
+}
+
+/// What happens while it is loaded waits for it, and so does what happens in the middle of a call.
+#[test]
+fn nothing_that_happens_before_it_is_ready_is_lost() {
+    let mut core = Core::new(&["read_state"]);
+    core.plans("plugin.store", later());
+    let source = r#"
+        deck.on("core.tick", () => deck.log("tick"));
+        deck.action("a", async () => { await deck.store.get(); deck.log("a") });
+        await deck.store.get();
+        deck.log("loaded");"#;
+    let mut host = Host::start(&core, &[worker(source, actions(&["a"]))]);
+    let store = core.runs("plugin.store");
+    core.action("a");
+    core.finishes(&store, done(json!({ "values": {} })));
+    host.says("loaded");
+    let store = core.runs("plugin.store");
+    core.happens(json!({ "event": "core.tick" }));
+    core.finishes(&store, done(json!({ "values": {} })));
+    host.says("a");
+    host.says("tick");
+}
+
+/// The core counts. So it is told of each failure, and of the first run after one that went well. The worker has no say in it.
+#[test]
+fn the_core_is_told_how_its_runs_end() {
+    let mut core = Core::new(&[]);
+    let source = r#"
+        let n = 0;
+        deck.action("good", () => {});
+        deck.action("bad", async () => { await null; throw new Error("no " + ++n) });
+        deck.action("lies", () => deck.call({ type: "plugin.report", ended: { how: "well" } }));"#;
+    let _host = Host::start(&core, &[worker(source, actions(&["good", "bad", "lies"]))]);
+    core.lets_in();
+    ["good", "good", "bad", "nothing", "lies", "good", "good", "bad"].iter().for_each(|action| core.action(action));
+    assert_eq!(core.report(), well());
+    let error = failed(&core.report(), "handler");
+    assert!(error.starts_with("Error: no 1\n") && error.contains("notes/worker/main.js:4:"), "{error}");
+    assert!(failed(&core.report(), "handler").starts_with("Error: Deckhand says itself"));
+    assert_eq!(core.report(), well());
+    assert!(failed(&core.report(), "handler").starts_with("Error: no 2\n"), "the engine is the same");
+}
+
+#[test]
+fn whoever_cant_be_counted_runs_no_more() {
+    let refused = json!({ "how": "refused", "refusal": { "code": "switched_off", "message": "It is off." } });
+    for (plan, says) in [(refused, "It is off."), (later(), "no answer")] {
+        let mut core = Core::new(&[]);
+        core.plans("plugin.report", plan);
+        let mut host = Host::start(&core, &[worker("deck.action('a', () => { deck.log('a'); throw 1 }); deck.log('loaded')", actions(&["a"]))]);
+        host.says("loaded");
+        core.action("a");
+        core.action("a");
+        host.says("a");
+        let (status, logged) = host.ended();
+        assert!(status.success() && logged.len() == 1 && logged[0].starts_with("[notes] its worker has ended") && logged[0].contains(says), "{logged:?}");
+    }
+}
+
+#[test]
+fn a_worker_that_cant_be_loaded_is_reported_and_ends() {
+    let long = "x".repeat((256 << 10) + 1);
+    for (source, says) in [
+        ("", "1 to 262144 bytes"),
+        (&long, "1 to 262144 bytes"),
+        ("\nthrow new Error('at load')", "Error: at load\n    at <anonymous> (notes/worker/main.js:2:"),
+        ("import 'x'", "could not load"),
+        ("deck.action({ id: 'own', title: 'Own', handler() {} })", "Error: Too many."),
+        ("deck.action('own', () => {})", "needs a title"),
+    ] {
+        let mut core = Core::new(&["display"]);
+        core.plans("plugin.register_action", json!({ "how": "refused", "refusal": { "code": "busy", "message": "Too many." } }));
+        let host = Host::start(&core, &[worker(source, json!({}))]);
+        let error = failed(&core.report(), "load");
+        assert!(error.contains(says), "{error}");
+        let (status, logged) = host.ended();
+        assert!(status.success() && logged.len() == 1, "{logged:?}");
+    }
+}
+
+/// The new engine begins anew, from the same source and on the same link. What waited for the old one is told to nobody.
+#[test]
+fn out_of_memory_it_is_loaded_again() {
+    let source = r#"
+        let n = 0;
+        deck.log("fresh");
+        deck.action("count", () => deck.log(++n));
+        deck.action("bomb", async () => { await deck.store.get(); const a = []; for (;;) a.push({}) });"#;
+    let start = |core: &mut Core| {
+        core.plans("plugin.store", later());
+        let mut host = Host::start(core, &[worker(source, actions(&["count", "bomb"]))]);
+        host.says("fresh");
+        core.action("count");
+        host.says("1");
+        core.action("bomb");
+        let store = core.runs("plugin.store");
+        core.action("count");
+        core.action("count");
+        (host, store)
+    };
+    let mut core = Core::new(&[]);
+    let (mut host, store) = start(&mut core);
+    core.finishes(&store, done(json!({ "values": {} })));
+    assert_eq!(failed(&core.report(), "handler"), "memory limit exceeded");
+    host.says("fresh");
+    core.action("count");
+    host.says("1");
+    assert_eq!(core.report(), well());
+    assert_eq!(core.asked("plugin.report").len(), 3, "of the first that went well, too");
+
+    // (it was switched off with this failure)
+    let mut core = Core::new(&[]);
+    let (host, store) = start(&mut core);
+    core.plans("plugin.report", json!({ "how": "refused", "refusal": { "code": "switched_off", "message": "It is off." } }));
+    core.finishes(&store, done(json!({ "values": {} })));
+    let (_, logged) = host.ended();
+    assert!(logged.len() == 1 && logged[0].contains("It is off."), "{logged:?}");
+}
+
+/// Its link is the same, and what it may is looked at each time.
+#[test]
+fn a_right_that_is_taken_away_counts_for_the_next_command() {
+    let mut core = Core::new(&["read_state"]);
+    core.plans("plugin.store", later());
+    core.plans("state.get", done(json!({ "projects": [], "sessions": [], "tabs": [], "agents": [], "asks": [], "machines": [] })));
+    let source = r#"
+        deck.action("a", async () => {
+            deck.log((await deck.state()).tabs.length);
+            await deck.store.get();
+            await deck.state().catch((e) => deck.log(e.code));
+        });
+        deck.log("loaded");"#;
+    let mut host = Host::start(&core, &[worker(source, actions(&["a"]))]);
+    host.says("loaded");
+    core.action("a");
+    host.says("0");
+    let store = core.runs("plugin.store");
+    core.may(&[]);
+    core.finishes(&store, done(json!({ "values": {} })));
+    host.says("user_only");
+    let links = core.said(|line| line["is"] == "opened").len();
+    assert_eq!(links, 2, "its own, and that of the test");
+
+    // Then it is switched off.
+    core.does(json!({ "do": "end_link", "link": 1, "why": { "code": "switched_off", "message": "The user switched it off." } }));
+    let (status, logged) = host.ended();
+    assert!(status.success() && logged == ["[notes] its worker has ended: The user switched it off."], "{logged:?}");
+}
+
+/// Nobody waits for the user in the middle of a run. What they agree to is done.
+#[test]
+fn what_the_user_has_to_agree_to_is_said_at_once() {
+    let mut core = Core::new(&["run_process"]);
+    core.plans("tab.close", done(json!({})));
+    core.does(json!({ "do": "ask_first", "command": "tab.close", "words": "A program still runs there." }));
+    let mut host = Host::start(&core, &[worker("await deck.call({ type: 'tab.close', tab: 'tab_1' }).catch((e) => deck.log(e.code, e.message)); deck.log('loaded')", json!({}))]);
+    let said = host.logs();
+    assert!(said.starts_with("[notes] needs_confirmation\tThe user is asked first: ") && said.contains("A program still runs there."), "{said}");
+    host.says("loaded");
+    let asked = core.next(|line| line["text"].as_str().is_some_and(|text| text.contains(r#""ask":"ask_"#)));
+    let (_, ask) = asked["text"].as_str().unwrap().split_once(r#""ask":""#).unwrap();
+    core.does(json!({ "do": "decide", "ask": ask.split('"').next(), "yes": true }));
+    core.runs("tab.close");
+}
+
+/// A run's time counts what it waits for, but not the user's. What isn't over by then is cancelled.
+#[test]
+fn a_command_has_as_much_time_as_its_run() {
+    let mut core = Core::new(&["read_state", "display"]);
+    core.plans("state.get", later());
+    core.plans("plugin.prompt", later());
+    let source = r#"
+        deck.action("asks", async () => deck.log(await deck.ui.input("Name?")));
+        deck.action("reads", () => deck.state());"#;
+    let mut host = Host::start(&core, &[worker(source, within(300, actions(&["asks", "reads"])))]);
+    core.lets_in();
+    core.action("asks");
+    let prompt = core.runs("plugin.prompt");
+    thread::sleep(Duration::from_millis(600));
+    core.finishes(&prompt, done(json!({ "accepted": true, "value": "Ada" })));
+    host.says("Ada");
+    assert_eq!(core.report(), well());
+    core.action("reads");
+    let read = core.runs("state.get");
+    assert!(failed(&core.report(), "handler").starts_with("execution deadline exceeded"));
+    assert_eq!(core.asked("request.cancel"), [json!({ "type": "request.cancel", "request": read["request"] })]);
+}
+
+/// Each output may have a megabyte, and here each byte of it takes six.
+#[test]
+fn the_end_of_a_program_comes_whole_and_whatever_its_code() {
+    let mut core = Core::new(&["exec"]);
+    core.plans("plugin.exec", done(json!({ "exec": "exec_7", "state": "running" })));
+    let source = r#"
+        deck.action("a", async () => {
+            const run = deck.exec("git", ["fetch"], { cwd: "/tmp", timeout_s: 9 });
+            deck.log("started", await run.started);
+            const { code, stdout, stderr } = await run;
+            deck.log(code, stdout.length, stderr.length, stdout === "\u0001".repeat(stdout.length));
+        });"#;
+    let mut host = Host::start(&core, &[worker(source, actions(&["a"]))]);
+    core.lets_in();
+    core.action("a");
+    host.says("started\texec_7");
+    let (out, bytes) = ("\u{1}".repeat(1 << 20), 1 << 20);
+    core.happens(json!({ "event": "plugin.exec_done", "plugin": "notes", "status": { "exec": "exec_7", "state": "done", "exit": { "code": 4 }, "stdout": out, "stderr": out } }));
+    host.says(&format!("4\t{bytes}\t{bytes}\ttrue"));
+    assert_eq!(core.runs("plugin.exec")["command"]["command"], json!({ "kind": "argv", "argv": ["git", "fetch"] }));
+}
+
+/// The core was started anew, so nobody knows what happened meanwhile. A program can have ended then.
+#[test]
+fn it_is_told_that_it_missed_some_and_still_hears_of_its_programs() {
+    let mut core = Core::new(&["exec", "read_state"]);
+    core.plans("plugin.exec", done(json!({ "exec": "exec_7", "state": "running" })));
+    core.plans("plugin.exec_status", done(json!({ "exec": "exec_7", "state": "done", "exit": { "code": 0 } })));
+    let source = r#"
+        deck.on("missed", () => deck.log("missed"));
+        deck.action("a", async () => { const run = deck.exec("true"); await run.started; deck.log("started"); deck.log((await run).code) });"#;
+    let mut host = Host::start(&core, &[worker(source, actions(&["a"]))]);
+    core.lets_in();
+    core.action("a");
+    host.says("started");
+    core.does(json!({ "do": "restart", "keeps_store": true }));
+    host.says("missed");
+    host.says("0");
+}
+
+#[test]
+fn one_that_hangs_holds_up_no_other() {
+    let mut core = Core::new(&[]);
+    let hangs = worker("deck.action('a', () => { for (;;); }); deck.log('loaded')", within(3_600_000, actions(&["a"])));
+    let goes_on = worker("let n = 0; deck.action('a', () => deck.log(++n)); deck.log('loaded')", actions(&["a"]));
+    let mut host = Host::start(&core, &[hangs, goes_on]);
+    host.says("loaded");
+    host.says("loaded");
+    for n in 1..=3 {
+        core.action("a");
+        host.says(&n.to_string());
+    }
+    assert_eq!(core.asked("plugin.report"), [json!({ "type": "plugin.report", "ended": well() })], "of the one that goes on");
+    assert_eq!(host.ends_within(Duration::ZERO), None);
+}
+
+#[test]
+fn its_token_is_nowhere_to_be_seen() {
+    let core = Core::new(&[]);
+    let source = "deck.log(JSON.stringify(Object.keys(deck)), typeof process); await deck.call({ type: 'nope' }).catch((e) => deck.log(e.message))";
+    let mut host = Host::start(&core, &[worker(source, json!({}))]);
+    let logged = [host.logs(), host.logs()].concat();
+    let shown = Command::new("ps").args(["-ww", "-E", "-o", "command=", "-p", &host.id().to_string()]).output().unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned() + &logged;
+    assert!(!shown.contains(TOKEN) && logged.contains("There is no command"), "{shown}");
+
+    // One that the core doesn't know.
+    let mut stranger = worker("deck.log('loaded')", json!({}));
+    stranger["token"] = json!(format!("{TOKEN}-of-yesterday"));
+    let (status, logged) = Host::start(&core, &[stranger]).ended();
+    assert!(status.success() && logged.len() == 1 && !logged[0].contains(TOKEN), "{logged:?}");
+}

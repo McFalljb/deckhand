@@ -914,7 +914,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         GrantCreate | GrantList | GrantPause | GrantResume | GrantRevoke | GrantNarrow | GrantUndoGroup => Offer::Never,
         JobFollowUp | JobSetPiPath | JobSetLimits | ServiceSave => Offer::Never,
         PluginReload | PluginApprove | PluginApproveRemotePanel | PluginRevokeRemotePanel | PluginDisable | PluginRevert | PluginOpen | PluginSetEnabled | PluginPauseAll | PluginAllowHideRows => Offer::Never,
-        PluginRegisterAction | PluginReportError | PluginPrompt | PluginPromptReply | PluginExec | PluginExecStatus | PluginExecCancel => Offer::Never,
+        PluginRegisterAction | PluginReport | PluginPrompt | PluginPromptReply | PluginExec | PluginExecStatus | PluginExecCancel => Offer::Never,
         PluginBarSet | PluginBarRemove | PluginStyleSet | PluginStyleClear | PluginStore => Offer::Never,
     }
 }

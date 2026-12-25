@@ -918,8 +918,8 @@ commands! {
     "plugin.action" PluginAction -> Done;
     #[doc = "Add an action to the palette. For plugins."]
     "plugin.register_action" PluginRegisterAction -> Done;
-    #[doc = "Report an error of a plugin. For plugins."]
-    "plugin.report_error" PluginReportError -> Done;
+    #[doc = "Say how a run of a plugin's code ended. For plugins."]
+    "plugin.report" PluginReport -> Done;
     #[doc = "Ask the user for a word or a choice. For plugins."]
     "plugin.prompt" PluginPrompt -> PluginPromptAnswer;
     #[doc = "Answer a plugin's question."]

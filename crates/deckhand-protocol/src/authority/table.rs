@@ -352,7 +352,7 @@ pub const fn of(command: CommandName) -> Row {
         // (its own store, and no capability: a plugin without a panel keeps its data, too)
         PluginStore => Row { plugins: Plugins::Itself, ..user(NOBODY) },
         // (a panel's code runs in the window, and reports as it)
-        PluginReportError => Row { plugins: Plugins::Itself, ..user(HERE) },
+        PluginReport => Row { plugins: Plugins::Itself, ..user(HERE) },
         PluginExec | PluginExecStatus | PluginExecCancel => plugins(Exec),
     }
 }

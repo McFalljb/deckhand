@@ -431,7 +431,7 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Here, Browser], "", "agent.list agent.dismiss_banner request.cancel", "the user reads and closes what is theirs"),
     ("more", &[Elsewhere], "@local", "agent.list agent.dismiss_banner request.cancel", "the same"),
     ("more", &[Here], "@local", "holder.restart", "§3.4: the user may end the holder; v1 did it when it had to"),
-    ("more", &[Here], "@local", "plugin.report_error", "§3.10 B: a panel's code runs in the window, and reports as it"),
+    ("more", &[Here], "@local", "plugin.report", "§3.10 B: a panel's code runs in the window, and reports as it"),
     // ---- new
     ("new", &[Here, Browser], "", "request.outcome", "§3.4: what became of one's own request"),
     ("new", &[Elsewhere, Atlas, Job, Tab, Script, Plugin], "@local", "request.outcome", "the same"),

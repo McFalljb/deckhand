@@ -32,7 +32,6 @@ token_kinds = "nobody shows them: only the sum of the tokens and what they cost"
 again = "the client still has its own command, and sends it again with `use_default_for_now`"
 words = "a fixed text of v1's core: a client of v2 words its own screens"
 replica = "v1's window and browser had a copy of the core's state, to make their views from. What is shown of it is answered at its view, and neither reads this from the copy itself"
-handler = "a plugin's worker is told the action's id, so its manifest names no function"
 
 # A word of v1 and the words for it in v2, the first that is there.
 [words.args]
@@ -2482,13 +2481,11 @@ answer."mods.host_mode" = "gone: §3.10: v2 runs every plugin in one way"
 answer."mods.contributes" = "plugins.adds"
 answer."mods.contributes.actions.label" = "plugins.adds.actions.title"
 answer."mods.contributes.actions.description" = "plugins.adds.actions.subtitle"
-answer."mods.contributes.actions.handler" = "gone: handler"
 answer."mods.contributes.panes.command" = "plugins.adds.panes.argv"
 answer."mods.contributes.panes.args" = "plugins.adds.panes.argv"
 answer."mods.pending_contributes" = "plugins.would_add"
 answer."mods.pending_contributes.actions.label" = "plugins.would_add.actions.title"
 answer."mods.pending_contributes.actions.description" = "plugins.would_add.actions.subtitle"
-answer."mods.pending_contributes.actions.handler" = "gone: handler"
 answer."mods.pending_contributes.panes.command" = "plugins.would_add.panes.argv"
 answer."mods.pending_contributes.panes.args" = "plugins.would_add.panes.argv"
 answer."mods.actions.action_id" = "plugins.actions.id"
@@ -2601,6 +2598,8 @@ answer.mod_id = "gone: self"
 answer.action_id = "gone: echo"
 answer.actions = "plugin.list: plugins.actions"
 [mod_report_error]
+args.error = "ended.error"
+args.kind = "ended.during"
 answer.mod_id = "gone: echo"
 answer.disabled = "plugin.list: plugins.state" # `quarantined`
 [mod_ui_prompt]

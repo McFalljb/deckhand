@@ -6593,7 +6593,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A plugin's worker, over the pipe its host gave it.",
+          "description": "A plugin's worker, over a link of its own. `package`: the hash of what the user approved. The core gave it both, through\nits host (`plugin::HostSettings`).",
           "properties": {
             "kind": {
               "const": "plugin",
@@ -16866,20 +16866,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Report an error of a plugin. For plugins.",
+          "description": "Say how a run of a plugin's code ended. For plugins.",
           "properties": {
-            "error": {
-              "$ref": "#/$defs/Text"
-            },
-            "kind": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Line"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "ended": {
+              "$ref": "#/$defs/PluginRunEnd"
             },
             "plugin": {
               "anyOf": [
@@ -16892,13 +16882,13 @@
               ]
             },
             "type": {
-              "const": "plugin.report_error",
+              "const": "plugin.report",
               "type": "string"
             }
           },
           "required": [
             "type",
-            "error"
+            "ended"
           ],
           "type": "object"
         },
@@ -18977,8 +18967,8 @@
           "type": "string"
         },
         {
-          "const": "plugin.report_error",
-          "description": "Report an error of a plugin. For plugins.",
+          "const": "plugin.report",
+          "description": "Say how a run of a plugin's code ended. For plugins.",
           "type": "string"
         },
         {
@@ -28865,7 +28855,18 @@
     },
     "ManifestAction": {
       "additionalProperties": false,
+      "description": "`handler`: the name under which its worker has what this one does, so that several can share it. Without it, that is\nits `id`.",
       "properties": {
+        "handler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "$ref": "#/$defs/Line"
         },
@@ -28901,7 +28902,7 @@
     },
     "ManifestEvent": {
       "additionalProperties": false,
-      "description": "Which events its worker hears. Without any: every one it may read.",
+      "description": "Which events its worker hears: one by its name, or each that begins like it if it ends with `*`. Without a list: every one\nthat it may read. What is the plugin's own (its actions, and the ends of what it ran) it hears in any case.",
       "properties": {
         "event": {
           "$ref": "#/$defs/Line"
@@ -33853,6 +33854,7 @@
     },
     "PluginRegisterAction": {
       "additionalProperties": false,
+      "description": "An action that its manifest doesn't have. It is there for as long as its worker runs.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -33949,21 +33951,12 @@
       ],
       "type": "object"
     },
-    "PluginReportError": {
+    "PluginReport": {
       "additionalProperties": false,
+      "description": "How a run of a plugin's own code ended. Whoever fails too often in a row is switched off: its token is gone then, and\nits links end. The core counts, and nobody else. A run that went well begins that count anew. So a worker's host says it\nof the first one after a load or a failure, and not of each.",
       "properties": {
-        "error": {
-          "$ref": "#/$defs/Text"
-        },
-        "kind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "ended": {
+          "$ref": "#/$defs/PluginRunEnd"
         },
         "plugin": {
           "anyOf": [
@@ -33977,7 +33970,7 @@
         }
       },
       "required": [
-        "error"
+        "ended"
       ],
       "type": "object"
     },
@@ -34202,6 +34195,65 @@
       ],
       "type": "object"
     },
+    "PluginRun": {
+      "oneOf": [
+        {
+          "enum": [
+            "panel"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "load",
+          "description": "Of its worker, which isn't there then.",
+          "type": "string"
+        },
+        {
+          "const": "handler",
+          "description": "What its worker does at an event.",
+          "type": "string"
+        }
+      ]
+    },
+    "PluginRunEnd": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "how": {
+              "const": "well",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`error`: what it threw, with the lines of its own file, or which limit it passed.",
+          "properties": {
+            "during": {
+              "$ref": "#/$defs/PluginRun"
+            },
+            "error": {
+              "$ref": "#/$defs/Text"
+            },
+            "how": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how",
+            "during",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PluginSetEnabled": {
       "additionalProperties": false,
       "properties": {
@@ -34289,7 +34341,7 @@
     },
     "PluginStore": {
       "additionalProperties": false,
-      "description": "The caller's own store. What `set` maps to `null` is removed.",
+      "description": "The caller's own store. What `set` maps to `null` is removed. The answer has the values as they are after that: of the\nkeys in `get` and `set`, or of all if neither is there. A key without a value isn't in it.",
       "properties": {
         "get": {
           "items": {
@@ -41838,7 +41890,7 @@
         {
           "properties": {
             "command": {
-              "const": "plugin.report_error",
+              "const": "plugin.report",
               "type": "string"
             },
             "reply": {
@@ -53361,10 +53413,10 @@
         "$ref": "#/$defs/PluginListReply"
       }
     },
-    "plugin.report_error": {
-      "about": "Report an error of a plugin. For plugins.",
+    "plugin.report": {
+      "about": "Say how a run of a plugin's code ended. For plugins.",
       "arguments": {
-        "$ref": "#/$defs/PluginReportError"
+        "$ref": "#/$defs/PluginReport"
       },
       "reply": {
         "$ref": "#/$defs/Done"

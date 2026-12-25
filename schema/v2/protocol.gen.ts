@@ -1478,9 +1478,13 @@ export type DocAnew = { doc: DocId, rev: Count, };
 export type DocAtPath = { path: FileArg, };
 export type DocChange = { at: Count, delete: Count, insert: string, };
 /**
- * `all`: every view of it that this client has. Nobody else's.
+ * `all`: every view of it that this client has. Nobody else's, and a tab that shows it still does. `losing`: the unsaved
+ * revision that may go if nobody has it open then. Only the user may say so, and whoever wrote all that is unsaved.
  */
 export type DocClose = { doc: DocId, which: OrAll<OneTab>, losing?: Count, };
+/**
+ * `closed`: the core doesn't have it any more.
+ */
 export type DocCloseReply = { closed: boolean, };
 export type DocCompare = { doc: DocId, with: CompareWith, };
 export type DocCompareReply = { with: CompareWith, text: Streamed, };
@@ -1512,7 +1516,8 @@ export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
 /**
  * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
- * go with `doc.close`. `interactive`: the one of its views that the user types in.
+ * go with `doc.close`. `interactive`: the one of its views that the user types in. **Patches of a document can come before
+ * its text is there: keep them, and apply those after its `rev`.**
  */
 export type DocOpen = { target: DocTarget, attach?: boolean, interactive?: boolean, };
 /**

@@ -20743,7 +20743,7 @@
     },
     "DocClose": {
       "additionalProperties": false,
-      "description": "`all`: every view of it that this client has. Nobody else's.",
+      "description": "`all`: every view of it that this client has. Nobody else's, and a tab that shows it still does. `losing`: the unsaved\nrevision that may go if nobody has it open then. Only the user may say so, and whoever wrote all that is unsaved.",
       "properties": {
         "doc": {
           "$ref": "#/$defs/DocId"
@@ -20769,6 +20769,7 @@
       "type": "object"
     },
     "DocCloseReply": {
+      "description": "`closed`: the core doesn't have it any more.",
       "properties": {
         "closed": {
           "type": "boolean"
@@ -20996,7 +20997,7 @@
     },
     "DocOpen": {
       "additionalProperties": false,
-      "description": "`attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets\ngo with `doc.close`. `interactive`: the one of its views that the user types in.",
+      "description": "`attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets\ngo with `doc.close`. `interactive`: the one of its views that the user types in. **Patches of a document can come before\nits text is there: keep them, and apply those after its `rev`.**",
       "properties": {
         "attach": {
           "type": [

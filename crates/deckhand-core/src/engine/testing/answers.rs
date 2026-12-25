@@ -3,7 +3,7 @@
 
 use std::{
     any::Any,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
     rc::Rc,
 };
@@ -37,6 +37,7 @@ type Says = Box<dyn FnOnce() -> Box<dyn Any>>;
 #[derive(Default)]
 struct Script {
     waiting: Vec<(String, Says)>,
+    is_late: bool,
     asked: Vec<(String, Vec<u8>)>,
 }
 
@@ -45,6 +46,10 @@ impl Answers {
     /// act gives: an [`Answer`], a [`Did`], a [`Cloned`], a [`Committed`], an `Option<Found>`, a `Vec<Submodule>`, or a [`Ran`].
     pub fn to<T: 'static>(&self, question: &str, says: impl FnOnce() -> Result<T, Refusal> + 'static) {
         self.0.borrow_mut().waiting.push((question.into(), Box::new(|| Box::new(says()))));
+    }
+    /// Called while something is said: that took all the time that this git had. Another one that the worker asks for has its own.
+    pub fn takes_all_the_time(&self) {
+        self.0.borrow_mut().is_late = true;
     }
     /// All that was asked since somebody looked, and what it was given to read: a patch, names, the message of a commit.
     pub fn asked(&self) -> Vec<(String, Vec<u8>)> {
@@ -75,17 +80,26 @@ impl Answers {
         run.by(|run| Ok(self.says(steps, format!("{}: {}", typed([run.folder.as_os_str()]), typed([&run.program].into_iter().chain(&run.args).map(OsStr::new))), b"")))?
     }
     pub(super) fn git(&self, steps: &Steps) -> impl Git + use<> {
-        MadeUp { answers: self.clone(), steps: steps.clone() }
+        MadeUp { answers: self.clone(), steps: steps.clone(), is_late: Cell::default() }
     }
 }
 
 struct MadeUp {
     answers: Answers,
     steps: Steps,
+    is_late: Cell<bool>,
 }
 impl MadeUp {
+    fn answers<T: 'static>(&self, question: String, input: &[u8]) -> Result<T, Refusal> {
+        if self.is_late.get() {
+            return Err(refusal(GitError::TimedOut));
+        }
+        let said = self.answers.says(&self.steps, question, input);
+        self.is_late.set(std::mem::take(&mut self.answers.0.borrow_mut().is_late));
+        said
+    }
     fn says<T: 'static>(&self, of: &Repository, question: &str, input: &[u8]) -> Result<T, Refusal> {
-        self.answers.says(&self.steps, format!("{}: {question}", typed([of.work_tree().as_os_str()])), input)
+        self.answers(format!("{}: {question}", typed([of.work_tree().as_os_str()])), input)
     }
     /// (what git may not be asked is refused here, too)
     fn asks<C: Kind, T: 'static>(&self, of: &Repository, ask: &Ask<C>) -> Result<T, Refusal> {
@@ -95,7 +109,7 @@ impl MadeUp {
 }
 impl Git for MadeUp {
     fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal> {
-        self.answers.says(&self.steps, typed(["find".as_ref(), folder.path().as_os_str()]), b"")
+        self.answers(typed(["find".as_ref(), folder.path().as_os_str()]), b"")
     }
     fn submodules(&self, of: &Repository) -> Result<Vec<Submodule>, Refusal> {
         self.says(of, "submodules", b"")

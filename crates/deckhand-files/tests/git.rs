@@ -1112,6 +1112,19 @@ fn a_clone_whose_checkout_was_skipped_is_not_done() {
     assert!(!made.is_done(), "{made:?}");
 }
 
+/// Git can say that a clone failed and leave a repository that looks whole.
+#[test]
+fn a_clone_that_failed_is_not_checked_out() {
+    let place = Place::new();
+    place.repository("r");
+    let of = place.find("r").repository;
+    let at = place.run(&of, Look::RevParse, &["--verify", "HEAD"], "").trim().to_owned();
+    let env = stand_in(&place, r#"case " $* " in *' clone '*) PATH="${PATH#*:}"; git "$@"; exit 7;; esac"#);
+    let made = system::git(env, vec![], LONG, Go).clone_to(&of, &place.at("copy"), &CloneAs { at: Some(at), ..CloneAs::default() }).unwrap();
+    assert!(place.at("copy/.git").is_dir() && made.is.is_some());
+    assert_eq!((made.ran.end, made.is_done(), place.at("copy/a").exists()), (End::Code(7), false, false));
+}
+
 #[test]
 fn a_commit_preserves_the_spaces_in_a_gitdir_pointer() {
     let place = Place::new();

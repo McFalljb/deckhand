@@ -279,6 +279,8 @@ enum Git2 {
     Finds,
     /// [`Answer::code`], and what it says of that checkout.
     Says(Option<i32>, &'static str),
+    /// It takes all the time that there was for taking back, and nothing comes of it.
+    IsSlow,
     Removes(i32),
     PutsItBack(i32),
     /// The commit of the branch.
@@ -307,6 +309,13 @@ fn takes_back(desk: &mut Desk, says: &[Git2], wanted: &str) {
             Git2::Says(code, out) => {
                 let question = to(format!("{aside}: status --porcelain=v2 --branch -z --untracked-files=all --ignored=matching"));
                 answers.to(&question, move || Ok(Answer { code, ..answer(out).unwrap() }));
+            }
+            Git2::IsSlow => {
+                let (question, late) = (to(format!("{aside}: status --porcelain=v2 --branch -z --untracked-files=all --ignored=matching")), answers.clone());
+                answers.to(&question, move || {
+                    late.takes_all_the_time();
+                    Err::<Answer, _>(Refusal::new(ErrorCode::Timeout, "too long"))
+                });
             }
             Git2::Removes(code) => answers.to(&to(format!("/w/r: worktree remove -- {aside}")), move || {
                 (code == 0).then(|| disk.delete(aside));
@@ -343,6 +352,8 @@ fn a_domains_git_is_what_its_test_says() {
             (&[MovesIt(0), Finds, Says(Some(0), untouched), Removes(128), IsAt(Some("c0\n")), Deletes(1), IsAt(Some("c0\n"))], "aside true"),
             (&[MovesIt(0), Finds, Says(None, untouched), PutsItBack(0), IsAt(Some("c0\n")), Deletes(1), IsAt(Some("c0\n"))], "task true"),
             (&[MovesIt(0), Finds, Says(None, untouched), PutsItBack(128), IsAt(Some("c1\n")), IsAt(Some("c1\n"))], "aside true"),
+            // (what the look took isn't missing when it is put back. Nobody can tell of the branch any more)
+            (&[MovesIt(0), Finds, IsSlow, PutsItBack(0)], "task true"),
             (&[MovesIt(128), IsAt(Some("c0\n")), Deletes(1), IsAt(Some("c0\n"))], "task true"),
         ] {
             let mut desk = making(|git, disk| {

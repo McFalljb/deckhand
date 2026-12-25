@@ -20,7 +20,7 @@ use deckhand_files::{
     credentials::{Credentials, Places, Sees},
     read::Stamp,
     save::{Saved, Why},
-    system::System,
+    system::{System, Trash},
 };
 use sha2::Digest as _;
 
@@ -176,7 +176,7 @@ pub fn until_killed<T>(does: impl FnOnce() -> T) -> Option<T> {
 /// This machine's disk, for a `Work` of a domain's in a temporary folder: the very hands that the program gives its workers.
 /// `home` is where the sign-ins are looked for, and what is trashed goes into a folder in it, never into the user's own Trash.
 pub fn real(home: &Path, steps: &Steps) -> impl Files + use<> {
-    Acts { drive: System::new(&places_of(home), Ok(trash_of(home))), gate: steps.clone() }
+    Acts { drive: System::new(&places_of(home), Trash::Folder(trash_of(home))), gate: steps.clone() }
 }
 fn places_of(home: &Path) -> Places {
     Places { home: Some(home.into()), data: home.join(".local/share/deckhand"), ..Places::default() }

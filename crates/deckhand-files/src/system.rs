@@ -29,18 +29,23 @@ use crate::{
 /// What a new file of a save may be, before the user's own mask takes from it.
 const NEW: u32 = 0o666;
 
-/// Asks the system to put it into the Trash: where it is there, if that is said.
-pub type SystemsTrash = fn(&Path) -> Result<Option<PathBuf>, Errno>;
+/// Where something goes that the user may want back.
+#[derive(Clone)]
+pub enum Trash {
+    /// [`Bin::Folder`]
+    Folder(PathBuf),
+    /// [`Drive::trash`]: the system does it.
+    Systems(fn(&Path) -> Result<Option<PathBuf>, Errno>),
+}
 
 pub struct System {
     /// As the disk was when this was made: so there is a new one for each longer piece of work.
     credentials: Credentials,
-    bin: Result<PathBuf, SystemsTrash>,
+    trash: Trash,
 }
 impl System {
-    /// `bin`: the user's folder for the Trash, as freedesktop.org has it, or the system's own way.
-    pub fn new(places: &Places, bin: Result<PathBuf, SystemsTrash>) -> Self {
-        Self { credentials: Credentials::new(places), bin }
+    pub fn new(places: &Places, trash: Trash) -> Self {
+        Self { credentials: Credentials::new(places), trash }
     }
 
     fn thing(&self, at: &Stat, link: Option<OsString>, path: &Path, above: Option<u64>) -> Thing {
@@ -318,10 +323,13 @@ impl Drive for System {
         }
     }
     fn bin(&self) -> Bin {
-        self.bin.as_ref().map_or(Bin::Systems, |folder| Bin::Folder(folder.clone()))
+        match &self.trash {
+            Trash::Folder(folder) => Bin::Folder(folder.clone()),
+            Trash::Systems(_) => Bin::Systems,
+        }
     }
     fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno> {
-        self.bin.as_ref().map_or_else(|trash| trash(path), |_| Err(Errno::NOTSUP))
+        if let Trash::Systems(trash) = self.trash { trash(path) } else { Err(Errno::NOTSUP) }
     }
 
     fn nonce(&mut self) -> String {

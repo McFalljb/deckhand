@@ -22,13 +22,13 @@ use deckhand_core::{
 use deckhand_files::{
     acts::{Acts, Gate},
     credentials::Places,
-    system::System,
+    system::{System, Trash},
 };
 use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
-use super::{files, programs};
+use super::programs;
 
 type Made = Result<Box<dyn Any + Send>, Refusal>;
 
@@ -44,6 +44,7 @@ struct Shared {
     waker: Waker,
     /// Where the sign-ins are, which no job may read.
     places: Places,
+    trash: Trash,
 }
 
 #[derive(Default)]
@@ -73,8 +74,8 @@ impl Shared {
 }
 
 impl Workers {
-    pub fn new(places: Places, waker: Waker) -> Self {
-        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places }))
+    pub fn new(places: Places, trash: Trash, waker: Waker) -> Self {
+        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places, trash }))
     }
 
     /// For [`Process::start`](deckhand_core::engine::io::Process::start).
@@ -195,7 +196,9 @@ impl Worker {
 }
 impl Outside for Worker {
     fn files(&mut self) -> &mut dyn Files {
-        self.files.get_or_insert_with(|| Acts { drive: files::system(&self.going.shared.places), gate: self.going.clone() })
+        let Going { shared, .. } = &self.going;
+        // (made anew for each job: accounts come and go)
+        self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
     }
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
         self.run(look.launch())

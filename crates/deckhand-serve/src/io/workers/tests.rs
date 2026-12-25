@@ -51,7 +51,7 @@ fn slot(pool: Pool, at: usize, generation: u64) -> Slot {
 
 fn workers(home: &Path) -> (Workers, Wakes) {
     let (waker, wakes) = wake::pair().unwrap();
-    (Workers::new(Places { home: Some(home.into()), data: home.join("data"), ..Places::default() }, waker), wakes)
+    (Workers::new(Places { home: Some(home.into()), data: home.join("data"), ..Places::default() }, Trash::Folder(home.join(".Trash")), waker), wakes)
 }
 /// As the core's loop does it: it sleeps until it is woken, and takes all that there is.
 fn ends(workers: &Workers, wakes: &Wakes, wanted: usize) -> Vec<(Slot, Made)> {
@@ -222,6 +222,28 @@ fn a_save_replaces_only_what_it_was_made_from() {
     assert!(matches!(does(&workers, &wakes, move |outside| outside.files().save(&sign_in)), Saved::Untouched(Why::Failed(_))) && !home.join(".codex/auth.json").exists());
 }
 
+/// Two jobs: what the first one put into the Trash, the second brings back.
+#[test]
+fn what_goes_into_the_trash_comes_back() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let (workers, wakes) = workers(&home);
+    fs::create_dir(home.join("a")).unwrap();
+    fs::write(home.join("a/b.md"), "text").unwrap();
+    let at = Place::new(home.join("a").to_str().unwrap()).unwrap();
+    let was = at.clone();
+    let trashed = does(&workers, &wakes, move |outside| {
+        let is = outside.files().at(&at, Last::Itself).unwrap().is.unwrap();
+        outside.files().trash(&Item { at, is }).unwrap()
+    });
+    let there = trashed.now.as_ref().unwrap().item.at.clone();
+    assert_eq!((there.path(), home.join("a").exists()), (&*home.join(".Trash/files/a"), false));
+    let back = does(&workers, &wakes, move |outside| outside.files().bring_back(&trashed).unwrap());
+    assert_eq!((back.at, fs::read(home.join("a/b.md")).unwrap()), (was, b"text".to_vec()));
+    let left = |folder: &str| fs::read_dir(home.join(folder)).unwrap().count();
+    assert_eq!((left(".Trash/files"), left(".Trash/info")), (0, 0));
+}
+
 /// Tries every other act that changes something.
 fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
     let to = there.folder().unwrap().inside("to").unwrap();
@@ -231,6 +253,7 @@ fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
         files.make(&to, &New::Folder(NewFolder { mode: 0o755, files: vec![] })).err().map(|not| not.why),
         files.move_to(&item, &to).err().map(|not| not.why),
         files.copy(&item, &[], &to).stopped,
+        files.trash(&item).err().map(|not| not.why),
         files.bring_back(&trashed).err().map(|not| not.why),
         files.remove(&item, Holding::Nothing).err().map(|not| not.why),
     ]
@@ -275,7 +298,7 @@ fn nothing_is_written_once_the_core_has_ended() {
     assert!(begun.elapsed() >= Duration::from_millis(50));
     let (slot_of_it, made) = ends(&workers, &wakes, 1).remove(0);
     let (others, Saved::Untouched(Why::Failed(why))) = *made.unwrap().downcast::<(Vec<Option<Hitch>>, Saved)>().unwrap() else { panic!("it was written") };
-    assert_eq!(others, [Some(Hitch::Stopped); 5]);
+    assert_eq!(others, [Some(Hitch::Stopped); 6]);
     assert_eq!(fs::read(home.join("there")).unwrap(), b"theirs");
     assert_eq!((slot_of_it.at, &*why.to_string(), home.join("a.md").exists()), (1, "This core of Deckhand is ending.", false));
     workers.start(slot(Pool::Files, 1, 3), job(|_| unreachable!("nothing is begun either")));

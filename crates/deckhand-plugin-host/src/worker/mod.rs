@@ -5,7 +5,6 @@
 //! one thread does nothing but wait for that to close. So no other wait in here has to look out for it.
 
 mod life;
-mod log;
 
 use std::{
     io::{self, Read},
@@ -15,7 +14,10 @@ use std::{
 
 use deckhand_protocol::{limits::HOST_SETTINGS_BYTES_MAX, plugin::HostSettings};
 
-use log::Log;
+use crate::log::Log;
+
+/// So many lines of the workers wait for whoever reads the log.
+const LOG_LINES_MAX: usize = 1024;
 
 /// Until the last worker has ended.
 pub fn run() -> ExitCode {
@@ -27,7 +29,7 @@ pub fn run() -> ExitCode {
         }
     };
     thread::spawn(ends_with_the_core);
-    let (log, written) = Log::open();
+    let (log, written) = Log::open(LOG_LINES_MAX);
     let workers: Vec<_> = settings
         .workers
         .into_iter()

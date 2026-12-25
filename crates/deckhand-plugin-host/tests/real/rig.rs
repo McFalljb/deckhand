@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// What is still to come after this never comes. No test waits for less, or measures who is faster.
-const SOON: Duration = Duration::from_secs(20);
+pub const SOON: Duration = Duration::from_secs(20);
 pub const TOKEN: &str = "hunter2-of-notes";
 const PACKAGE: &str = "0505050505050505050505050505050505050505050505050505050505050505";
 
@@ -30,13 +30,13 @@ impl Drop for Ends {
 }
 
 /// The lines that a program says, as they come.
-fn lines(of: impl Read + Send + 'static) -> Receiver<String> {
+pub fn lines(of: impl Read + Send + 'static) -> Receiver<String> {
     let (says, said) = channel();
     thread::spawn(move || BufReader::new(of).lines().map_while(Result::ok).try_for_each(|line| says.send(line)));
     said
 }
 
-/// The core, as the bridge plays it (`deckhand-bridge`), with one plugin that may connect: `notes`.
+/// The core, as the bridge plays it (`deckhand-bridge`), and who may connect to it: a plugin, `notes`, or whoever calls `do`.
 pub struct Core {
     _bridge: Ends,
     to: ChildStdin,
@@ -49,16 +49,20 @@ pub struct Core {
 impl Core {
     /// `may`: the capabilities that the user agreed to.
     pub fn new(may: &[&str]) -> Self {
+        let mut core = Self::with(json!({ "kind": "plugin", "plugin": "notes", "package": PACKAGE, "may": may, "token": TOKEN }));
+        core.plans("plugin.report", done(json!({})));
+        core
+    }
+    /// `peer`: who can connect, by `TOKEN`.
+    pub fn with(peer: Value) -> Self {
         let folder = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
         let mut bridge = Command::new(built("examples/deckhand-bridge", "deckhand-client --examples"));
         bridge.arg(built("deckhand-sim", "deckhand-sim")).arg(folder.path().join("core.sock"));
         let mut bridge = Ends(bridge.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
         let (to, from) = (bridge.0.stdin.take().unwrap(), lines(bridge.0.stdout.take().unwrap()));
-        let peer = json!({ "kind": "plugin", "plugin": "notes", "package": PACKAGE, "may": may, "token": TOKEN });
         let mut core = Self { _bridge: bridge, to, from, said: vec![], seen: 0, peer, folder };
         core.does(json!({ "do": "begin" }));
         core.all();
-        core.plans("plugin.report", json!({ "how": "done", "reply": {} }));
         core
     }
     pub fn socket(&self) -> PathBuf {
@@ -218,7 +222,7 @@ impl Host {
         ends_within(&mut self.program, time)
     }
 }
-fn ends_within(program: &mut Ends, time: Duration) -> Option<ExitStatus> {
+pub fn ends_within(program: &mut Ends, time: Duration) -> Option<ExitStatus> {
     let until = Instant::now() + time;
     loop {
         match program.0.try_wait().unwrap() {

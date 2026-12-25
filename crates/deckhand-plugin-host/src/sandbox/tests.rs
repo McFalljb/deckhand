@@ -8,10 +8,9 @@ use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use deckhand_protocol::message::read_command;
+use deckhand_protocol::json::Typed;
 use serde_json::{Value, json};
 
-use super::command::Command;
 use super::vm::{MAX_ERROR_BYTES, MAX_LOG_LINE, MAX_LOG_TOTAL, Stop, Vm};
 use super::*;
 
@@ -27,17 +26,16 @@ const AMPLE: Duration = Duration::from_secs(50);
 /// The host that conformance.js asks for.
 #[derive(Default)]
 struct Fixture {
-    commands: Vec<String>,
+    commands: Vec<Value>,
     logs: Vec<String>,
     delay: Duration,
 }
 
 impl Host for Fixture {
-    fn call(&mut self, command: &str, _: Instant) -> Result<String, NoReply> {
-        self.commands.push(command.into());
+    fn call(&mut self, command: Command, _: Instant) -> Result<String, NoReply> {
+        let command: Value = Typed::of(&command).read().unwrap();
+        self.commands.push(command.clone());
         std::thread::sleep(self.delay);
-        let text = command;
-        let command: Value = serde_json::from_str(command).unwrap();
         let refused = |code, message: &str| Err(NoReply { code, message: message.into() });
         let reply = match command["type"].as_str().unwrap() {
             "state.get" => json!({ "sessions": [{ "session": "ses_1", "name": "é ✓" }] }),
@@ -55,8 +53,7 @@ impl Host for Fixture {
                 Some(set) => set.iter().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect(),
                 None => json!({ "n": 0 }),
             } }),
-            "echo" => return Ok(text.into()),
-            "unreachable" => return refused("interrupted", "Deckhand closed the connection."),
+            "agent.list" => return refused("interrupted", "Deckhand closed the connection."),
             _ => return refused("not_found", "There is none."),
         };
         Ok(reply.to_string())
@@ -71,7 +68,7 @@ impl Host for Fixture {
 struct Always<F>(F);
 
 impl<F: FnMut() -> Result<String, NoReply>> Host for Always<F> {
-    fn call(&mut self, _: &str, _: Instant) -> Result<String, NoReply> {
+    fn call(&mut self, _: Command, _: Instant) -> Result<String, NoReply> {
         (self.0)()
     }
     fn log(&mut self, _: &str) {
@@ -139,7 +136,6 @@ fn conformance() {
     }
     assert_eq!(host.logs, ["logged\t{\"a\":1}\t2", "conformance: ok"]);
     let title = format!("hello {}", "x".repeat(506));
-    let sent: Vec<Value> = host.commands.iter().map(|command| serde_json::from_str(command).unwrap()).collect();
     for want in [
         json!({ "type": "state.get" }),
         json!({ "type": "plugin.register_action", "action": "own", "title": "Own", "subtitle": "Mine" }),
@@ -151,17 +147,52 @@ fn conformance() {
         json!({ "type": "plugin.store", "get": ["n", "none"] }),
         json!({ "type": "plugin.store" }),
         json!({ "type": "plugin.store", "set": { "a": [1], "b": null, "c": false } }),
+        json!({ "type": "plugin.bar_set", "bar": { "id": "b", "text": "t", "on": { "all": true } } }),
+        json!({ "type": "plugin.bar_remove", "bar": "b", "on": { "session": "ses_1" } }),
+        json!({ "type": "plugin.style_set", "style": { "on": { "kind": "session", "session": "ses_1" }, "color": "red" } }),
+        json!({ "type": "plugin.style_clear", "which": { "match": { "kind": "file" } } }),
         json!({ "type": "notice.post", "title": title }),
     ] {
-        assert!(sent.contains(&want), "{want} in {sent:#?}");
-    }
-    // each that `deck` makes is one that the core has
-    for command in &host.commands {
-        if !command.contains(r#""type":"echo""#) && !command.contains(r#""type":"nope""#) {
-            assert_eq!(read_command(command.as_bytes()).map(drop), Ok(()), "{command}");
-        }
+        assert!(host.commands.contains(&want), "{want} in {:#?}", host.commands);
     }
     assert_eq!(worker.dispatch("job.finished", "{}", "", &mut host), Ok(false), "an event nobody listens for");
+}
+
+/// Each value is read once, and what was looked at is what is sent. Otherwise this one would take the draft out.
+#[test]
+fn a_value_for_the_store_is_read_once() {
+    let mut host = Fixture::default();
+    let source = r#"const reads = ["draft", NaN]; await deck.store.set({ get draft() { return reads.shift() } })"#;
+    run_script(source, "test.js", &[], Budget::default(), &mut host).unwrap();
+    assert_eq!(host.commands, [json!({ "type": "plugin.store", "set": { "draft": "draft" } })]);
+}
+
+/// Without the action it would be another plugin than the one that the user approved.
+#[test]
+fn a_refused_registration_fails_the_load_whatever_the_worker_does() {
+    let mut said = ["Too many actions.", "Another one."].into_iter();
+    let mut host = Always(|| Err(NoReply { code: "busy", message: said.next().unwrap().into() }));
+    let source = r#"for (const id of ["own", "more"]) try { deck.action({ id, title: "Own", handler() {} }) } catch {}"#;
+    let error = load(source, Budget::default(), &mut host).err().unwrap();
+    assert!(error.starts_with("Error: Too many actions."), "{error}");
+}
+
+/// Whichever way the end of a program is heard, what waits for it goes on, and that is a run.
+#[test]
+fn the_end_of_a_program_counts_as_a_run_also_when_it_was_missed() {
+    for (event, json) in [("missed", "{}"), ("plugin.exec_done", r#"{"status":{"exec":"exec_8","state":"done","exit":{"code":0}}}"#)] {
+        let mut host = Fixture::default();
+        let mut worker = load(r#"deck.on("start", async () => deck.log((await deck.exec("slow")).exec))"#, Budget::default(), &mut host).unwrap();
+        assert_eq!(worker.dispatch("start", "{}", "", &mut host), Ok(true));
+        assert_eq!((worker.dispatch(event, json, "", &mut host), &*host.logs), (Ok(true), &["exec_8".to_string()][..]), "{event}");
+        assert_eq!(worker.dispatch(event, json, "", &mut host), Ok(false), "{event}: nobody waits for one any more");
+        // one that still runs
+        let mut host = Fixture::default();
+        assert_eq!(worker.dispatch("start", "{}", "", &mut host), Ok(true));
+        let mut runs = Always(|| Ok(r#"{"exec":"exec_8","state":"running"}"#.into()));
+        assert_eq!(worker.dispatch("missed", "{}", "", &mut runs), Ok(false), "it still runs");
+        assert_eq!(worker.dispatch(event, json, "", &mut host), Ok(true), "{event}: and is heard of later");
+    }
 }
 
 #[test]
@@ -204,9 +235,10 @@ fn script_results_and_errors() {
             ("const a = []; a.push(a); return a", "TypeError"),
             (r#"return "x".repeat(300000)"#, "exceeds 256 KiB"),
             // 300 KB in fewer characters than the limit
-            (r#"await deck.call({type: "echo", s: "✓".repeat(1e5)})"#, "Error: the command exceeds 256 KiB"),
-            (r#"await deck.call({type: "unreachable"})"#, "Error: Deckhand closed the connection."),
-            (r#"await deck.call({type: "nope"})"#, "Error: There is none."),
+            (r#"await deck.call({type: "plugin.store", set: {s: "✓".repeat(1e5)}})"#, "Error: the command exceeds 256 KiB"),
+            (r#"await deck.call({type: "agent.list"})"#, "Error: Deckhand closed the connection."),
+            (r#"await deck.call({type: "tab.close", tab: "tab_9"})"#, "Error: There is none."),
+            (r#"await deck.call({type: "nope"})"#, "Error: There is no command \"nope\"."),
             (r#"deck.on("tab.exited", () => {})"#, "only in a plugin's worker"),
             (r#"await deck.exec("ls")"#, "only in a plugin's worker"),
         ]
@@ -462,7 +494,7 @@ fn memory_limit_inside_the_host_functions() {
     // read back as UTF-8, this text takes twice its memory
     let log = r#"const s = "é".repeat(4e5); deck.log(s)"#;
     assert_eq!(run_script(log, "test.js", &[], small, &mut host), Err(Stop::Memory.text().into()));
-    let reply = r#"await deck.call({type: "x"})"#;
+    let reply = "await deck.state()";
     assert_eq!(run_script(reply, "test.js", &[], small, &mut host), Err(Stop::Memory.text().into()));
     assert_eq!(calls, 1, "only the command got to the host");
 }
@@ -573,9 +605,10 @@ struct Echo {
 }
 
 impl Host for Echo {
-    fn call(&mut self, command: &str, _: Instant) -> Result<String, NoReply> {
+    fn call(&mut self, command: Command, _: Instant) -> Result<String, NoReply> {
+        let command = Typed::of(&command).text().to_string();
         self.largest_command = self.largest_command.max(command.len());
-        Ok(command.into())
+        Ok(command)
     }
 
     fn log(&mut self, line: &str) {
@@ -604,7 +637,7 @@ fn host_memory_is_bounded() {
     let source = r#"
         const s = "x".repeat(200 * 1024);
         let same = 0;
-        for (let i = 0; i < 100; i++) if ((await deck.call({type: "echo", s})).s === s) same++;
+        for (let i = 0; i < 100; i++) if ((await deck.call({type: "plugin.store", set: {s}})).set.s === s) same++;
         return same"#;
     let (held, got, host) = most_held(source);
     assert_eq!(got.as_deref(), Ok("100"));
@@ -625,7 +658,7 @@ fn host_callback_stays_private() {
         Error.stackTraceLimit = 50;
         Error.prepareStackTrace = (_, s) => { const f = s.map((f) => f.getFunction()); taken.push(...f); return f };
         const keep = (e) => { if (typeof e.stack !== "string") taken.push(e.stack) };
-        for (const type of ["unreachable", "nope"]) await deck.call({type}).catch(keep);
+        for (const type of ["agent.list", "state.get"]) await deck.call({type}).catch(keep);
         await deck.call({type: "nope", s: "✓".repeat(1e5)}).catch(keep); // thrown inside host.call
         deck.log({toJSON() { keep(new Error("in deck.log")); const o = {}; Error.captureStackTrace(o); keep(o); return 1 }});
         for (const f of taken) if (typeof f === "function") try { f('{"type":"state.get"}\n{"type":"forged"}', true) } catch {}
@@ -637,24 +670,17 @@ fn host_callback_stays_private() {
 /// And the host's function refuses such text all the same.
 #[test]
 fn only_one_command_passes() {
-    let nested = |depth: usize| format!(r#"{{"type":"x","a":{}{}}}"#, "[".repeat(depth - 1), "]".repeat(depth - 1));
-    for (text, waits) in [
-        (r#"{"type":"state.get"}"#, false),
-        (r#"{"type":"plugin.prompt","kind":"text","question":"?"}"#, true),
-        (r#"{"type":"plugin.exec","kind":"text","command":"plugin.prompt"}"#, false),
-        (r#"{"type":"x","a":"[[[\"{{{\\"}"#, false),
-        (&nested(64), false),
-    ] {
-        assert_eq!(Command::read(text.as_bytes()), Some(Command { text: text.into(), waits }));
+    let deep = |depth: usize| format!(r#"{{"type":"plugin.store","set":{{"a":{}{}}}}}"#, "[".repeat(depth), "]".repeat(depth));
+    let prompt = r#"{"type":"plugin.prompt","kind":"text","question":"?"}"#;
+    for (text, name) in [(r#"{"type":"state.get"}"#, "state.get"), (prompt, "plugin.prompt"), (&deep(20), "plugin.store")] {
+        assert_eq!(command::read(text.as_bytes()).unwrap().name().as_str(), name);
     }
     for text in [
         r#"{"type":"state.get"},"id":"other""#, // closes the frame's command and goes on
-        r#"{"type":"state.get"} {"type":"x"}"#,
+        r#"{"type":"state.get"} {"type":"agent.list"}"#,
         r#"{"type":"state.get"}}"#,
-        "{\"type\":\"state.get\"}\n", // ends the line
-        "{\n\"type\":\"state.get\"}",
-        r#"{"type":"state.get","type":"plugin.exec"}"#, // which one counts depends on the reader
-        r#"{"type":"plugin.prompt","type":"state.get"}"#,
+        r#"{"type":"state.get","type":"agent.list"}"#, // which one counts depends on the reader
+        r#"{"type":"agent.list","type":"state.get"}"#,
         r#"{"type":1}"#,
         "{}",
         r#"[{"type":"state.get"}]"#,
@@ -664,22 +690,20 @@ fn only_one_command_passes() {
         r#""state.get""#,
         "",
         "\\",
-        &nested(65),
+        &deep(1000),
     ] {
-        assert_eq!(Command::read(text.as_bytes()), None, "{text}");
+        assert!(command::read(text.as_bytes()).is_err(), "{text}");
     }
-    assert_eq!(Command::read(b"{\"type\":\"\xff\"}"), None);
+    assert!(command::read(b"{\"type\":\"\xff\"}").is_err());
 }
 
 /// A script may cut an emoji in half. The host still gets text that any JSON reader takes.
 #[test]
 fn half_characters_are_replaced() {
     let mut host = Fixture::default();
-    let source = r#"return (await deck.call({type: "echo", s: "🙂".slice(0, 1) + "a🙂\\ud83d", t: "🙂".slice(1)}))"#;
+    let source = r#"return await deck.store.set({s: "🙂".slice(0, 1) + "a🙂\\ud83d", t: "🙂".slice(1)})"#;
     let got = run_script(source, "test.js", &[], Budget::default(), &mut host).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), json!({ "type": "echo", "s": "\u{fffd}a🙂\\ud83d", "t": "\u{fffd}" }));
-    let whole = br#"{"type":"\ud83d\ude42"}"#;
-    assert_eq!(Command::read(whole).unwrap().text.as_bytes(), whole);
+    assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), json!({ "s": "\u{fffd}a🙂\\ud83d", "t": "\u{fffd}" }));
 }
 
 /// Making the error that a call throws which can't be sent runs script code (the `valueOf` of Error.stackTraceLimit), which may
@@ -696,7 +720,7 @@ fn error_text_outlives_a_reentrant_call() {
         Error.stackTraceLimit = {valueOf() {
             if (!inside) {
                 inside = true;
-                deck.call({type: "again"}).catch(() => {});
+                deck.call({type: "state.get"}).catch(() => {});
                 nested++;
                 inside = false;
             }
@@ -757,7 +781,7 @@ fn undeclared_events_never_reach_the_worker() {
 fn a_panic_of_the_host_goes_on_to_the_caller() {
     let host = &mut Fixture::default();
     let source = r#"
-        deck.on("ask", () => { deck.call({type: "x"}).catch(() => {}); for (;;) { try { deck.log("again") } catch {} } });
+        deck.on("ask", () => { deck.state().catch(() => {}); for (;;) { try { deck.log("again") } catch {} } });
         deck.on("say", () => deck.log("said"));"#;
     let mut worker = load(source, Budget::default(), host).unwrap();
     let mut calls = 0;

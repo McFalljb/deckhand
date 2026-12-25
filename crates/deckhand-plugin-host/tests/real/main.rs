@@ -5,4 +5,5 @@
 mod check;
 mod ends;
 mod rig;
+mod scripts;
 mod workers;

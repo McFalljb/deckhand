@@ -9,7 +9,6 @@
 //      plugin.prompt           by its question: "Which?" {"accepted":true,"value":"b"}; "Sure?" {"accepted":true};
 //                              "Name?" {"accepted":false}; "Now?" the refusal busy; any other bad_arguments
 //      plugin.store            {"reply":{"values":…}}: what `set` has without its nulls, or {"n":0} without a `set`
-//      echo                    {"reply":<the command>}
 //      anything else           {"refusal":{"code":"not_found","message":"There is none."}}
 // 2. It dispatches, in this order, draining the job queue after the load and after each one:
 //      tab.exited {"n":1}; tab.changed {"n":2}; core.tick {"n":3}; plugin.action {"action":"menu.two"} for the handler shared;
@@ -69,14 +68,13 @@ expect("async iteration", collected, [1, 2]);
 
 // ---- JSON to the host and back ----
 
-const value = { s: "é ✓ \u{1f600} \"\\\n", n: [0, -1.5, 1e21, true, null], nested: { a: [{ b: [] }] } };
-const { type, ...echoed } = await deck.call({ type: "echo", ...value });
-expect("JSON round trip", echoed, value);
+const value = { n: [0, -1.5, 1e21, true, null], nested: { a: [{ b: [] }] }, s: "é ✓ \u{1f600} \"\\\n" };
+expect("JSON round trip", (await deck.call({ type: "plugin.store", set: { value } })).values, { value });
 expect("deck.state", (await deck.state()).sessions[0].name, "é ✓");
-await rejected("a refused command", deck.call({ type: "nope" }), "Error: There is none.", "not_found");
+await rejected("a refused command", deck.call({ type: "tab.close", tab: "tab_9" }), "Error: There is none.", "not_found");
 await rejected("a command without a type", deck.call({}), "deck.call");
 await rejected("a command that is not an object", deck.call("state.get"), "deck.call");
-await rejected("a command too large", deck.call({ type: "echo", s: "x".repeat(300 * 1024) }), "256 KiB");
+await rejected("a command too large", deck.call({ type: "plugin.store", set: { s: "x".repeat(300 * 1024) } }), "256 KiB");
 
 // ---- the sandbox ----
 

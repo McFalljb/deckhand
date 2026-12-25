@@ -15,7 +15,7 @@
 //
 // What a refused command comes to is an Error with the core's sentence and its `code`. What nobody has answered is one, too, and
 // its sentence says what is known. `needs_confirmation`: the user is asked first. The script isn't held up by that: the question
-// stays with the user, and what they agree to is done, as long as the script or the worker runs.
+// stays with the user, also when the script has ended, and what they agree to is done.
 //
 // This runs before the script does, and the script can change every global and prototype after it. So
 // what runs later here uses only what it took now (never a method looked up on a value, for...of or
@@ -129,6 +129,7 @@
 	const named = bare(); // the names of handlers that plugin.toml has
 	for (const name of options.handlers) named[name] = true;
 	const actions = bare(); // name -> handler
+	let refused; // the first registration that failed: {error}
 	const execs = bare(); // exec -> {resolve, reject}
 
 	const matches = (matcher, name) => (endsWith(matcher, "*") ? startsWith(name, slice(matcher, 0, -1)) : matcher === name);
@@ -161,8 +162,13 @@
 		check(typeof run === "function", "deck.action: expected a handler function");
 		if (named[id] !== true) {
 			check(isText(title, MAX_LINE), `deck.action: "${id}" is not in plugin.toml's [[actions]], so it needs a title`);
-			// a refusal fails the load
-			ask({ __proto__: null, type: "plugin.register_action", action: id, title, subtitle });
+			// a refusal fails the load, also if the worker catches it: without the action it would be another plugin
+			try {
+				ask({ __proto__: null, type: "plugin.register_action", action: id, title, subtitle });
+			} catch (error) {
+				refused ??= { __proto__: null, error };
+				throw error;
+			}
 		}
 		actions[id] = run;
 	}
@@ -208,15 +214,20 @@
 		its.resolve(status);
 		return true;
 	}
-	/** The end of one of them may be among what was missed. */
+	/** The end of one of them may be among what was missed. How many somebody hears of now, as with `ended`. */
 	function askForEnds() {
+		let heard = 0;
 		for (const id in execs) {
-			const { reject } = execs[id];
-			then(call({ __proto__: null, type: "plugin.exec_status", exec: id }), ended, (e) => {
+			try {
+				if (ended(ask({ __proto__: null, type: "plugin.exec_status", exec: id }))) heard++;
+			} catch (e) {
+				const { reject } = execs[id];
 				delete execs[id];
 				reject(e);
-			});
+				heard++;
+			}
 		}
+		return heard;
 	}
 
 	// The core has the values, and nobody here keeps a copy. Both give those that it answers, by their key: one that has no value
@@ -230,12 +241,14 @@
 		set: async (values) => {
 			check(isObject(values), "deck.store.set: expected {key: value}");
 			const names = keys(values);
+			const set = bare(); // each is read once, and what was looked at is what is sent
 			for (let i = 0; i < names.length; i++) {
 				const value = values[names[i]];
 				const json = stringify(value);
 				check(json !== undefined && (json !== "null" || value === null), `deck.store.set: "${names[i]}" has no JSON value (null takes it out)`);
+				set[names[i]] = parse(json);
 			}
-			return ask({ __proto__: null, type: "plugin.store", set: values }).values;
+			return ask({ __proto__: null, type: "plugin.store", set }).values;
 		},
 	};
 
@@ -271,6 +284,7 @@
 	return {
 		loaded() {
 			loading = false;
+			if (refused !== undefined) throw refused.error;
 		},
 		dispatch(name, event, handler) {
 			let ran = 0;
@@ -286,7 +300,7 @@
 				}
 			};
 			if (name === "plugin.exec_done" && ended(event.status)) ran++;
-			if (name === "missed") askForEnds();
+			if (name === "missed") ran += askForEnds();
 			for (let i = 0; i < listeners.length; i++) if (matches(listeners[i].matcher, name)) run(listeners[i].handler);
 			if (name === "plugin.action" && actions[handler]) run(actions[handler]);
 			if (failed) throw error;

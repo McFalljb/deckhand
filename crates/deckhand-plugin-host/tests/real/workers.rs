@@ -262,8 +262,23 @@ fn a_command_has_as_much_time_as_its_run() {
     assert_eq!(core.report(), well());
     core.action("reads");
     let read = core.runs("state.get");
-    assert!(failed(&core.report(), "handler").starts_with("execution deadline exceeded"));
+    assert!(host.logs().starts_with("[notes] state.get: no answer from Deckhand in time: "));
     assert_eq!(core.asked("request.cancel"), [json!({ "type": "request.cancel", "request": read["request"] })]);
+    assert_eq!(core.asked("plugin.report").len(), 1, "the core took too long, and not the script");
+}
+
+/// Its time runs out while a command is on its way, for it does nothing else. That is its own doing all the same.
+#[test]
+fn a_loop_over_commands_is_the_scripts_fault() {
+    let mut core = Core::new(&[]);
+    core.plans("plugin.store", done(json!({ "values": {} })));
+    let source = "deck.action('a', async () => { for (;;) await deck.store.get() })";
+    let _host = Host::start(&core, &[worker(source, within(200, actions(&["a"])))]);
+    core.lets_in();
+    for _ in 0..3 {
+        core.action("a");
+        assert!(failed(&core.report(), "handler").starts_with("execution deadline exceeded"));
+    }
 }
 
 /// Each output may have a megabyte, and here each byte of it takes six.
@@ -307,19 +322,79 @@ fn it_is_told_that_it_missed_some_and_still_hears_of_its_programs() {
     host.says("0");
 }
 
-/// Nobody can say then whether it is stored. So the worker is told that, and it isn't asked for twice.
+const UNKNOWN: &str = "Deckhand closed the connection: nobody can tell whether it was done.";
+
+/// Nobody can say then whether it is stored. So the worker is told that, and it isn't asked for twice. Such a run says nothing
+/// about the worker, whether it lets the error through or not, and the next one counts again.
 #[test]
 fn an_answer_that_is_lost_is_an_error_that_says_so() {
     let mut core = Core::new(&[]);
-    core.plans("plugin.store", json!({ "how": "later", "did": true }));
-    let source = "deck.action('a', () => deck.store.set({ n: 1 }).then(() => deck.log('stored'), (e) => deck.log(e.code, e.message)))";
-    let mut host = Host::start(&core, &[worker(source, actions(&["a"]))]);
+    let source = r#"
+        deck.action("lets", () => deck.store.set({ n: 1 }));
+        deck.action("takes", () => deck.store.set({ n: 2 }).catch((e) => deck.log(e.code, e.message)));
+        deck.action("bad", () => { throw new Error("its own") });
+        deck.action("good", () => {});"#;
+    let mut host = Host::start(&core, &[worker(source, actions(&["lets", "takes", "bad", "good"]))]);
     core.lets_in();
-    core.action("a");
+    core.action("bad");
+    failed(&core.report(), "handler");
+    for (times, action) in (1..).zip(["lets", "takes"]) {
+        core.plans("plugin.store", json!({ "how": "later", "did": true }));
+        core.action(action);
+        core.runs("plugin.store");
+        core.does(json!({ "do": "restart", "keeps_store": true }));
+        if action == "takes" {
+            host.says(&format!("interrupted\t{UNKNOWN}"));
+        }
+        let said = host.logs();
+        assert!(said.starts_with(&format!("[notes] plugin.store: {UNKNOWN} ")), "{said}");
+        core.lets_in();
+        assert_eq!(core.asked("plugin.store").len(), times);
+    }
+    core.action("good");
+    assert_eq!(core.report(), well(), "it is the first since a failure");
+    assert_eq!(core.asked("plugin.report").len(), 2, "of the bad one and of the good one");
+}
+
+/// Nobody knows what it lacks, so it isn't loaded. It didn't fail either.
+#[test]
+fn a_worker_that_gets_no_answer_while_it_loads_ends_without_a_report() {
+    for (command, source) in [
+        ("plugin.store", "await deck.store.set({ n: 1 }).catch(() => {}); deck.log('loaded')"),
+        ("plugin.register_action", "try { deck.action({ id: 'own', title: 'Own', handler() {} }) } catch {}; deck.log('loaded')"),
+    ] {
+        let mut core = Core::new(&["display"]);
+        core.plans(command, json!({ "how": "later", "did": true }));
+        let host = Host::start(&core, &[worker(source, json!({}))]);
+        core.runs(command);
+        core.does(json!({ "do": "restart", "keeps_store": true }));
+        let (status, logged) = host.ended();
+        let end = format!("[notes] its worker has ended: it can't be loaded now, through no fault of its own: {command}: {UNKNOWN}");
+        assert!(status.success() && logged == ["[notes] loaded".to_string(), end], "{logged:?}");
+        assert_eq!((core.asked(command).len(), core.asked("plugin.report")), (1, vec![]));
+    }
+}
+
+/// What waited for it is done by nobody, also if the script made nothing of the end.
+#[test]
+fn a_worker_that_is_let_in_no_more_begins_nothing() {
+    let mut core = Core::new(&[]);
+    core.plans("plugin.store", later());
+    let source = r#"
+        deck.action("warm", () => {});
+        deck.action("waits", () => deck.store.get().catch(() => {}));
+        deck.action("next", () => deck.log("next"));"#;
+    let host = Host::start(&core, &[worker(source, actions(&["warm", "waits", "next"]))]);
+    core.lets_in();
+    core.action("warm");
+    assert_eq!(core.report(), well());
+    core.action("waits");
     core.runs("plugin.store");
-    core.does(json!({ "do": "restart", "keeps_store": true }));
-    host.says("interrupted\tDeckhand closed the connection: nobody can tell whether it was done.");
-    assert_eq!(core.asked("plugin.store").len(), 1);
+    core.action("next");
+    core.does(json!({ "do": "end_link", "link": 1, "why": { "code": "switched_off", "message": "The user switched it off." } }));
+    let (_, logged) = host.ended();
+    assert_eq!(logged.last().unwrap(), "[notes] its worker has ended: The user switched it off.");
+    assert!(!logged.iter().any(|line| line.contains("next")), "{logged:?}");
 }
 
 #[test]

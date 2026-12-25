@@ -1,36 +1,12 @@
-//! The check of a script's command before it reaches the host.
+//! A script's command, as it reaches the host: read as the core would read it.
 
-use serde::Deserialize;
+use deckhand_protocol::{command::Command, error::Refusal, message::read_command};
 
-/// How deep a command's JSON may nest.
-const MAX_DEPTH: usize = 64;
-
-/// One command object, `{"type": …, …}`, on one line: what a host may put into a wire frame as it is.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Command {
-    pub text: String,
-    /// It asks the user, whose time to answer isn't the script's. Read from the command itself, so a script can't
-    /// claim it for another one.
-    pub waits: bool,
-}
-
-/// Twice in one object is an error, so nobody can read another type than the one checked here.
-#[derive(Deserialize)]
-struct Head {
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-impl Command {
-    /// `None`: anything else than exactly one command.
-    pub fn read(text: &[u8]) -> Option<Command> {
-        let text = mend_halves(str::from_utf8(text).ok()?);
-        // serde would take a list for the object, and skips what it doesn't know however deep it is
-        if text.bytes().any(|byte| byte < b' ') || !text.trim_start().starts_with('{') || depth(&text) > MAX_DEPTH {
-            return None;
-        }
-        let head: Head = serde_json::from_str(&text).ok()?;
-        Some(Command { text, waits: head.kind == "plugin.prompt" })
+/// What a script wrote, or why it is no command.
+pub fn read(text: &[u8]) -> Result<Command, Refusal> {
+    match str::from_utf8(text) {
+        Ok(text) => read_command(mend_halves(text).as_bytes()),
+        Err(_) => read_command(text),
     }
 }
 
@@ -57,23 +33,4 @@ fn mend_halves(text: &str) -> String {
 fn utf16_unit(text: &[u8]) -> Option<u32> {
     let digits = text.strip_prefix(br"\u")?.get(..4)?;
     u32::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()
-}
-
-/// How deep the JSON nests.
-fn depth(text: &str) -> usize {
-    let (mut depth, mut deepest, mut quoted, mut escaped) = (0_usize, 0, false, false);
-    for byte in text.bytes() {
-        match byte {
-            _ if escaped => escaped = false,
-            b'\\' => escaped = true,
-            b'"' => quoted = !quoted,
-            b'{' | b'[' if !quoted => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            b'}' | b']' if !quoted => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    deepest
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 /// The file has to be one itself: not a link to one, nor anything that could keep whoever reads it waiting.
-pub fn read_file(path: &Path, max: usize) -> Result<String, String> {
+pub fn read_file(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     let shown = path.display();
     let file = match File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
@@ -23,11 +23,15 @@ pub fn read_file(path: &Path, max: usize) -> Result<String, String> {
     }
 }
 
-pub fn read(from: impl Read, max: usize) -> Result<String, String> {
+pub fn read(from: impl Read, max: usize) -> Result<Vec<u8>, String> {
     let mut source = vec![];
     from.take(max as u64 + 1).read_to_end(&mut source).map_err(|why| why.to_string())?;
     if source.len() > max {
         return Err(format!("larger than {} KiB", max >> 10));
     }
-    String::from_utf8(source).map_err(|_| "not UTF-8".into())
+    Ok(source)
+}
+
+pub fn text(source: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(source).map_err(|_| "SyntaxError: it isn't UTF-8".into())
 }

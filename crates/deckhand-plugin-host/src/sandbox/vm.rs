@@ -18,9 +18,10 @@ use std::ptr::{self, NonNull};
 use std::rc::Rc;
 use std::time::Instant;
 
+use deckhand_protocol::command::Command;
 use serde_json::json;
 
-use super::command::Command;
+use super::command;
 use super::ffi::{self, Context, Guard, Raw, Runtime};
 use super::{Budget, Host, Manifest, NoReply};
 
@@ -132,23 +133,32 @@ impl State {
         })
     }
 
-    /// What became of a script's command, as prelude.js reads it. An error: it didn't get to the host, or the script is stopped.
+    /// What became of a script's command, as prelude.js reads it. An error: it is too large, or the script is stopped.
     fn call(&self, command: &[u8]) -> Result<String, String> {
         if command.len() > MAX_JSON_BYTES {
             return Err("the command exceeds 256 KiB".into());
         }
-        let command = Command::read(command).ok_or("expected a command's JSON")?;
-        self.check_time();
-        let asked = Instant::now();
-        let reply = self.with_host(|host| host.call(&command.text, self.started.get() + self.budget.time));
-        if command.waits {
-            self.started.set(self.started.get() + asked.elapsed());
-        }
-        self.check_time();
-        Ok(match reply? {
+        let ended = match command::read(command) {
+            Ok(command) => self.send(command)?,
+            Err(refusal) => Err(refusal.into()),
+        };
+        Ok(match ended {
             Ok(reply) => [r#"{"reply":"#, &reply, "}"].concat(),
             Err(NoReply { code, message }) => json!({ "refusal": { "code": code, "message": message } }).to_string(),
         })
+    }
+
+    fn send(&self, command: Command) -> Result<Result<String, NoReply>, String> {
+        // (it asks the user, whose time to answer isn't the script's)
+        let waits = matches!(command, Command::PluginPrompt(_));
+        self.check_time();
+        let asked = Instant::now();
+        let ended = self.with_host(|host| host.call(command, self.started.get() + self.budget.time));
+        if waits {
+            self.started.set(self.started.get() + asked.elapsed());
+        }
+        self.check_time();
+        ended
     }
 
     fn log(&self, line: &[u8]) {

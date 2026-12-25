@@ -4,7 +4,7 @@
 //! What holds, whatever the script does:
 //! - **It reaches the outside only through its [`Host`]**, behind `deck.*` (prelude.js). The engine is built without
 //!   os, std or a module loader, `import` finds nothing, and `eval` and the `Function` constructors throw, so only
-//!   the source given here ever runs. The host gets one JSON command on one line, never other text.
+//!   the source given here ever runs. The host gets a command that the core has, never other text.
 //! - **Memory:** a hard cap. The first allocation past it ends the engine (guard.c).
 //! - **Time:** a step budget and a deadline for each script, load or event, looked at in script code, long
 //!   built-ins, the parser and queued jobs alike. The script can't catch either: a run that passed one fails, even if
@@ -21,6 +21,9 @@ mod vm;
 
 use std::time::{Duration, Instant};
 
+use deckhand_protocol::{command::Command, error::Refusal};
+
+pub use vm::MAX_LOG_TOTAL;
 use vm::{MAX_JSON_BYTES, Vm};
 
 /// What one engine may use. Time and steps count anew for each script, load and event.
@@ -40,9 +43,9 @@ impl Default for Budget {
 
 /// The outside, as a script reaches it. If it panics, the script is stopped and the panic goes on to the caller.
 pub trait Host {
-    /// Sends one command, a JSON object on one line, and waits for its end. Gives its reply's JSON. `until`: when the script's
-    /// own time is over. A `plugin.prompt` may take longer: that is the user's time.
-    fn call(&mut self, command: &str, until: Instant) -> Result<String, NoReply>;
+    /// Sends a command, and waits for its end. Gives its reply's JSON. `until`: when the script's own time is over. A
+    /// `plugin.prompt` may take longer: that is the user's time.
+    fn call(&mut self, command: Command, until: Instant) -> Result<String, NoReply>;
     /// A line of the script's log, without control characters but tabs.
     fn log(&mut self, line: &str);
 }
@@ -54,9 +57,14 @@ pub struct NoReply {
     pub message: String,
 }
 
+impl From<Refusal> for NoReply {
+    fn from(refusal: Refusal) -> Self {
+        Self { code: refusal.code().as_str(), message: refusal.message().into() }
+    }
+}
+
 /// Runs `source` as the body of an async function, so `await` and `return` work at its top level. Gives the JSON of what
 /// it returns (`null` for undefined), or its error. `name` is what the error calls the file.
-#[cfg_attr(not(test), expect(dead_code, reason = "`run_do` is its user"))]
 pub fn run_script(source: &str, name: &str, args: &[String], budget: Budget, host: &mut dyn Host) -> Result<String, String> {
     run_script_in(&mut Vm::open(budget)?, source, name, args, host)
 }
@@ -150,7 +158,7 @@ pub fn is_declared(events: Option<&[String]>, event: &str) -> bool {
 pub fn check_syntax(source: &str, name: &str) -> Result<(), String> {
     struct NoHost;
     impl Host for NoHost {
-        fn call(&mut self, _: &str, _: Instant) -> Result<String, NoReply> {
+        fn call(&mut self, _: Command, _: Instant) -> Result<String, NoReply> {
             unreachable!("nothing runs")
         }
         fn log(&mut self, _: &str) {}

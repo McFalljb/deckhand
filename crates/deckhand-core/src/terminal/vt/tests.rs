@@ -53,7 +53,8 @@ fn rows(it: &Terminal, all: &mut String) {
         for x in 0..it.cols() {
             let cell = it.cell(PointSpace::Screen, ghostty_sys::Point::new(x, y)).unwrap();
             if x == 0 {
-                write!(all, "\n{y} {} {} {}: ", cell.row_wraps(), cell.row_continues(), cell.row_prompt()).unwrap();
+                // (not `row_continues`: on a new size the library forgets that of some rows, and the row above says it, too)
+                write!(all, "\n{y} {} {}: ", cell.row_wraps(), cell.row_prompt()).unwrap();
             }
             cell.push_grapheme(all);
             let more = (cell.wide(), cell.style(), cell.hyperlink(), cell.protected(), cell.semantic());
@@ -69,6 +70,11 @@ fn copy(terminal: &Terminal) -> Terminal {
     let mut copy = Terminal::restore(terminal.snapshot().unwrap(), CONTINUATION_MAX).unwrap();
     while copy.restore_history().unwrap() {}
     copy
+}
+/// The only thing that the library's picture loses: that the next character wraps, while the cursor waits for one at a right
+/// margin inside the screen. (Hardly any program sets one.) It would overwrite the last one of its line instead.
+fn a_picture_loses(terminal: &Terminal) -> bool {
+    terminal.cursor_pending_wrap() && terminal.cursor().x + 1 < terminal.cols()
 }
 #[track_caller]
 fn assert_same(one: &Terminal, other: &Terminal, what: &str) {
@@ -156,7 +162,7 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
 fn feed(vt: &mut Vt, text: &[u8], pieces: &[usize], through: Option<usize>) -> Vec<u8> {
     let (mut rest, mut answers) = (text, Vec::new());
     for at in 0.. {
-        if through == Some(at) {
+        if through == Some(at) && !a_picture_loses(vt.terminal()) {
             let look = Look::of("deckhand", false);
             *vt = Vt::of(copy(vt.terminal()), vt.marks().clone(), &look);
         }
@@ -203,6 +209,32 @@ fn a_text_cut_at_every_byte_is_the_same() {
                 let uncut = whole(&text);
                 (0..text.len().min(64 << 10)).for_each(|cut| assert_cut(name, &text, &uncut, &[cut], None));
             });
+        }
+    });
+}
+/// Takes a picture after each byte. How many of them lost something that they may lose.
+fn pictures(text: &[u8]) -> usize {
+    let mut vt = new();
+    let lose = text.iter().enumerate().filter(|(at, byte)| {
+        vt.feed(&[**byte], Read::First, now());
+        let copy = copy(vt.terminal());
+        let same = copy.snapshot().unwrap() == vt.terminal().snapshot().unwrap() || screen(&copy) == screen(vt.terminal());
+        assert_ne!(same, a_picture_loses(vt.terminal()), "after byte {at}, {:?}", String::from_utf8_lossy(&text[at.saturating_sub(20)..=*at]));
+        !same
+    });
+    lose.count()
+}
+#[test]
+fn a_picture_after_any_byte_is_the_same() {
+    let lost: usize = corpus().iter().map(|(_, text)| pictures(&text[..text.len().min(400)])).sum();
+    assert!(lost > 0, "if the library doesn't lose it any more, `a_picture_loses` can go");
+}
+#[test]
+#[ignore = "four minutes in a release build"]
+fn a_picture_after_every_byte_is_the_same() {
+    std::thread::scope(|threads| {
+        for (_, text) in corpus() {
+            threads.spawn(move || pictures(&text[..text.len().min(64 << 10)]));
         }
     });
 }

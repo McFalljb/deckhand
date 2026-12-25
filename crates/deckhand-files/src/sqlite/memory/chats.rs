@@ -140,7 +140,9 @@ pub struct Progress {
 /// What a step writes or deletes at most, in rows of ours: files of a list, chats whose text goes, and pieces.
 const FILES: usize = 500;
 const CHATS: i64 = 200;
-const PIECES: usize = 1000;
+const PIECES: usize = 500;
+/// And pages of the words' lists that it writes anew. (It reads as many more as have gone in between, so these are few.)
+const PAGES: i64 = 50;
 
 // ---- what there is
 
@@ -201,12 +203,11 @@ impl Index {
     /// Each file knows whether its text is here. So nobody has to remember for how long the index was built: whatever the user has set
     /// meanwhile, also right before a core was killed, holds with the next call.
     pub fn let_go(&mut self, named: &[Root], keeps: &Keeps) -> Result<Option<Progress>, Error> {
-        if self.drops_files(named)? || self.keeps(keeps)? || self.drops_pieces()? {
+        if self.drops_files(named)? || self.keeps(keeps)? || self.drops_pieces()? || self.purges()? {
             self.has_let_go = true;
             return Ok(None);
         }
         if std::mem::take(&mut self.has_let_go) {
-            // (what is gone can still stand in the log)
             self.index.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
             return Ok(None);
         }
@@ -268,8 +269,25 @@ impl Index {
         let nobodys = "FROM text WHERE chat IS NULL AND source IS NULL";
         let pieces = change.prepare_cached(&format!("DELETE FROM piece WHERE id IN (SELECT piece.id FROM piece WHERE text IN (SELECT id {nobodys}) LIMIT ?1)"))?.execute([PIECES as i64])?;
         let texts = if pieces < PIECES { change.prepare_cached(&format!("DELETE {nobodys}"))?.execute([])? } else { 0 };
+        if pieces > 0 {
+            change.execute("UPDATE purge SET is_owed = 1", [])?;
+        }
         change.commit()?;
         Ok(pieces + texts > 0)
+    }
+    /// Writes the lists of the words anew, a part at a time: then no word of what went is in them.
+    fn purges(&mut self) -> Result<bool, Error> {
+        if !self.index.query_row("SELECT is_owed FROM purge", [], |row| row.get(0))? {
+            return Ok(false);
+        }
+        // (a number below 0 begins that, as SQLite's manual has it, and once it changes no more than its own row it is done)
+        let (pages, before) = (if self.purges { PAGES } else { -PAGES }, self.index.total_changes());
+        self.index.prepare_cached("INSERT INTO words (words, rank) VALUES ('merge', ?1)")?.execute([pages])?;
+        self.purges = self.index.total_changes() - before >= 2;
+        if !self.purges {
+            self.index.execute("UPDATE purge SET is_owed = 0", [])?;
+        }
+        Ok(true)
     }
 
     /// An older copy of the store can have been put back, and a power cut can have taken its end. What it doesn't know is nobody's from the

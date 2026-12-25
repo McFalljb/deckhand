@@ -82,7 +82,9 @@ pub struct Index {
     look: Option<(i64, BTreeSet<i64>)>,
     /// Files that weren't there, and still are in the tables.
     gone: Vec<i64>,
-    /// Something went that its log can still have.
+    /// The lists of the words are being written anew, without those of pieces that went.
+    purges: bool,
+    /// Something went that the log can still have.
     has_let_go: bool,
 }
 impl Index {
@@ -103,13 +105,13 @@ impl Index {
         Self::of(super::open_in_memory(&STORE).expect("tables of ours"), index_in_memory().expect("tables of ours"))
     }
     fn of(store: Connection, index: Connection) -> Self {
-        Self { store, index, at: None, is_lost: false, within: None, look: None, gone: vec![], has_let_go: false }
+        Self { store, index, at: None, is_lost: false, within: None, look: None, gone: vec![], purges: false, has_let_go: false }
     }
     /// The index is empty then, and is built anew. Whose each chat is stays: that is in the store.
     ///
     /// If this fails there is no index: [`Index::is_lost`].
     pub fn begin_again(&mut self) -> Result<(), OpenError> {
-        (self.within, self.look, self.gone, self.has_let_go) = (None, None, vec![], false);
+        (self.within, self.look, self.gone, self.purges, self.has_let_go) = (None, None, vec![], false, false);
         self.index = if let Some((folder, wait)) = &self.at {
             // (its file can only go when it is closed. What is there meanwhile has no tables, so nobody takes it for one)
             (self.index, self.is_lost) = (Connection::open_in_memory()?, true);
@@ -138,7 +140,7 @@ fn open_index(folder: &Path, wait: Duration) -> Result<Connection, OpenError> {
 fn index_in_memory() -> Result<Connection, OpenError> {
     ours(super::open_in_memory(&INDEX)?)
 }
-/// What is deleted is overwritten with zeros. (In the tables of the words too: that is set in [`TABLES`].)
+/// What is deleted is overwritten with zeros. (The lists of the words only mark it as gone: see the table `purge`.)
 fn ours(index: Connection) -> Result<Connection, OpenError> {
     index.pragma_update_and_check(None, "secure_delete", "on", |_| Ok(()))?;
     Ok(index)
@@ -356,6 +358,11 @@ CREATE TABLE text (
 CREATE INDEX text_source ON text (source);
 CREATE INDEX text_gone ON text (id) WHERE chat IS NULL AND source IS NULL;
 
+-- Whether pieces went whose words are still in the lists, only marked as gone, until somebody writes these anew. (FTS5's `secure-delete`
+-- takes them out at once, and goes through the whole list of each word for that: milliseconds for one piece, more with each other one.)
+CREATE TABLE purge (is_owed INTEGER NOT NULL CHECK (is_owed IN (0, 1))) STRICT;
+INSERT INTO purge VALUES (0);
+
 CREATE TABLE piece (
   id      INTEGER PRIMARY KEY,
   text    INTEGER NOT NULL REFERENCES text (id) ON DELETE CASCADE,
@@ -388,8 +395,6 @@ CREATE INDEX note_error ON note (error) WHERE error IS NOT NULL;
 CREATE VIRTUAL TABLE words USING fts5 (
   title, body, content = 'piece', content_rowid = 'id', tokenize = 'porter unicode61 remove_diacritics 2'
 );
--- (a word that nothing has any more is not only marked as gone)
-INSERT INTO words (words, rank) VALUES ('secure-delete', 1);
 CREATE TRIGGER piece_added AFTER INSERT ON piece BEGIN
   INSERT INTO words (rowid, title, body) VALUES (new.id, new.title, new.body);
 END;

@@ -48,8 +48,8 @@ const SOON: Duration = Duration::from_secs(2);
 const APART: Duration = Duration::from_secs(30);
 /// Without any sign: somebody can have an agent outside of Deckhand. (As in v1.)
 const REGULARLY: Duration = Duration::from_secs(15 * 60);
-/// Pieces that can be searched in all, about a gigabyte. Of more than that those of the oldest chats go, as if they were too old. (v1 had
-/// 250,000, and cut each chat besides.)
+/// Pieces that can be searched in all: a file of about 800 MB, from some 6 GB of chats. Of more than that those of the oldest chats go, as
+/// if they were too old. (v1 had 250,000, and cut each chat besides.)
 const PIECES_MAX: u64 = 1_000_000;
 const SECOND: i64 = 1_000_000_000;
 const DAY: i64 = 86_400;

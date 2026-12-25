@@ -7,6 +7,7 @@ pub mod holder;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -140,6 +141,8 @@ pub struct World {
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
     pub files: disk::Disk,
+    /// The workers have this machine's files instead, in this folder: `Desk::on_this_machine`.
+    pub machine: Option<(PathBuf, disk::Steps)>,
     /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
@@ -592,6 +595,13 @@ impl Desk {
     pub fn new() -> Self {
         Self::of(setup(), probe::handlers)
     }
+    /// Its files are real ones, in this folder. The store and all else is made up as ever.
+    pub fn on_this_machine(root: &Path) -> Self {
+        let home = Place::new(root.join(&HOME[1..]).to_str().expect("a folder for tests")).unwrap();
+        let desk = Self::of(Setup { data: home.inside(".local/share/deckhand").unwrap(), home, ..setup() }, probe::handlers);
+        desk.there.0.borrow_mut().machine = Some((root.into(), disk::Steps::default()));
+        desk
+    }
     pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
         Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
@@ -708,13 +718,14 @@ impl Desk {
     }
     /// Ends the job in this place. `through`: it had done all of it before it heard that it should end. Whether it has done it.
     pub fn works_in(&mut self, slot: Slot, through: bool) -> bool {
-        let (job, cancelled, disk, is_full) = {
+        let (job, cancelled, disk, machine, is_full) = {
             let mut world = self.there.0.borrow_mut();
             let (job, cancelled) = (world.jobs.remove(&slot).expect("it runs"), world.cancelled.remove(&slot));
-            (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
+            (job, cancelled && !through, world.files.clone(), world.machine.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None }));
+        let files = machine.map(|(root, steps)| Box::new(disk::real(&root.join(&HOME[1..]), &steps)) as Box<dyn files::Files>);
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files }));
         disk.works(false, false);
         let Some(made) = made else {
             self.restart(Ends::Killed);

@@ -17,6 +17,8 @@ pub struct Steps(Rc<RefCell<Counted>>);
 struct Counted {
     /// Of the act that is done now.
     done: Option<usize>,
+    /// How many more there may be, in whichever act.
+    lives: Option<usize>,
     waiting: Vec<(usize, Meanwhile)>,
     is_cancelled: bool,
 }
@@ -41,6 +43,10 @@ impl Steps {
     /// `Ends::Killed` does. Without a `Desk`: [`until_killed`].
     pub fn dies(&self, after: usize) {
         self.0.borrow_mut().waiting.push((after, Meanwhile::Dies));
+    }
+    /// The core is killed after so many more changes, in whichever act.
+    pub fn dies_in_all(&self, after: usize) {
+        self.0.borrow_mut().lives = Some(after);
     }
     /// What waits doesn't happen.
     pub fn forget(&self) {
@@ -70,7 +76,8 @@ impl Gate for Steps {
             let counted = &mut *self.0.borrow_mut();
             let Some(done) = &mut counted.done else { return !counted.is_cancelled };
             *done += 1;
-            counted.waiting.extract_if(.., |(after, _)| *after + 1 == *done).collect()
+            let is_over = counted.lives.as_mut().is_some_and(|lives| lives.checked_sub(1).map(|less| *lives = less).is_none());
+            counted.waiting.extract_if(.., |(after, _)| *after + 1 == *done).chain(is_over.then_some((0, Meanwhile::Dies))).collect()
         };
         for (_, what) in now {
             match what {

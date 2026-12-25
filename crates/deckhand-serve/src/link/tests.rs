@@ -239,10 +239,21 @@ fn act() -> impl Strategy<Value = Act> {
         1 => who.clone().prop_map(Act::Break),
         4 => (who.clone(), long()).prop_map(|(who, long)| Act::Send(who, long)),
         1 => (who.clone(), long()).prop_map(|(who, long)| Act::Call(who, long)),
-        2 => (who.clone(), long()).prop_map(|(who, long)| Act::Stream(who, long)),
+        // (longer than what goes in one round and what the system keeps, so that much happens in the middle of one)
+        2 => (who.clone(), prop_oneof![long(), 500_000..900_000usize]).prop_map(|(who, long)| Act::Stream(who, long)),
         1 => who.prop_map(Act::Drop),
         8 => Just(Act::Round),
     ]
+}
+
+/// What the core says to a link.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum How {
+    /// It may go between two pieces of a stream, so before the end of one that was sent before it. Nothing else overtakes anything.
+    Message,
+    Call,
+    Stream,
+    Last,
 }
 
 /// What a link was told and has said, as it should be.
@@ -258,8 +269,8 @@ struct Model {
     breaks_at: usize,
     hung_up: bool,
     was_dropped: bool,
-    messages: Vec<Vec<u8>>,
-    streams: Vec<Vec<u8>>,
+    /// In the order in which it was sent.
+    told: Vec<(How, Heard)>,
 }
 
 fn text(long: usize, n: usize) -> Vec<u8> {
@@ -317,22 +328,23 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
             Act::Send(who, _) | Act::Call(who, _) | Act::Stream(who, _) if desk.said(clients[who].link).is_empty() => {}
             Act::Send(who, long) | Act::Call(who, long) => {
                 let message = text(long, n);
-                let sent = if matches!(act, Act::Send(..)) { bus.send(clients[who].link, message.clone()) } else { bus.call(clients[who].link, message.clone()) };
+                let (how, sent) = if matches!(act, Act::Send(..)) { (How::Message, bus.send(clients[who].link, message.clone())) } else { (How::Call, bus.call(clients[who].link, message.clone())) };
                 if sent == Sent::Yes {
-                    models[who].messages.push(message);
+                    models[who].told.push((how, Heard::Message(message)));
                 }
             }
             Act::Stream(who, long) => {
                 let bytes = text(long, n);
-                if bus.stream(clients[who].link, Channel::new(n as u32).unwrap(), bytes.clone().into()) == Sent::Yes {
-                    models[who].streams.push(bytes);
+                // (whoever speaks lines gets none)
+                if bus.stream(clients[who].link, Channel::new(n as u32).unwrap(), bytes.clone().into()) == Sent::Yes && clients[who].has_frames {
+                    models[who].told.push((How::Stream, Heard::Stream(bytes)));
                 }
             }
             Act::Drop(who) => {
                 bus.end_link(clients[who].link, LAST.into());
                 if !models[who].was_dropped && !desk.of(clients[who].link).iter().any(|what| matches!(what, What::Closed { .. })) {
                     models[who].was_dropped = true;
-                    models[who].messages.push(LAST.into());
+                    models[who].told.push((How::Last, Heard::Message(LAST.into())));
                 }
             }
             Act::Round => desk.round(),
@@ -347,7 +359,7 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
         for (client, model) in clients.iter_mut().zip(&mut models) {
             write(client, model, usize::MAX);
             client.hear(usize::MAX);
-            let has_all = model.written == 0 || client.heard.len() >= model.messages.len() + if client.has_frames { model.streams.len() } else { 0 };
+            let has_all = model.written == 0 || client.heard.len() >= model.told.len();
             if client.to_write.is_empty() && has_all && client.write.is_some() {
                 client.say_no_more();
                 model.hung_up = true;
@@ -371,14 +383,17 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
         }
         // Whoever read to the end has everything that was on its way.
         if client.is_over {
-            let messages: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Message(message) = heard { Some(message) } else { None }).collect();
-            let streams: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Stream(bytes) = heard { Some(bytes) } else { None }).collect();
-            let is_told_why = usize::from(messages.len() > model.messages.len() && model.broke.is_some());
             // (whoever never said anything can't be told anything)
-            let is_told = if model.written > 0 { model.messages.len() + is_told_why } else { 0 };
-            assert_eq!(messages.len(), is_told);
-            assert!(model.messages.iter().zip(&messages).all(|(sent, heard)| sent == *heard));
-            assert!(!client.has_frames || streams == model.streams.iter().collect::<Vec<_>>());
+            let mut told = if model.written > 0 { model.told.clone() } else { vec![] };
+            if model.broke.is_some() && client.heard.len() > told.len() {
+                told.push((How::Last, client.heard.last().unwrap().clone())); // (why it was ended)
+            }
+            assert_eq!(client.heard.len(), told.len());
+            let at: Vec<_> = told.iter().map(|(_, what)| client.heard.iter().position(|heard| heard == what).expect("it was sent, so it is heard")).collect();
+            for (before, then) in (0..told.len()).flat_map(|then| (0..then).map(move |before| (before, then))) {
+                let may_overtake = (told[before].0, told[then].0) == (How::Stream, How::Message);
+                assert!(at[before] < at[then] || may_overtake, "{:?} came before {:?}", told[then].0, told[before].0);
+            }
             assert!(client.bytes.is_empty() && client.streams.is_empty(), "and nothing is cut off");
         }
     }
@@ -417,6 +432,28 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
         assert!(!other.is_over);
         silent.hear(usize::MAX);
         assert!(silent.is_over, "and hears that, once it reads");
+    }
+}
+
+/// It is ended in the middle of a stream. Why comes behind all of that, and behind it nothing.
+#[test]
+fn the_last_word_is_the_last() {
+    for over in [Over::Socket, Over::Pipes] {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, true);
+        client.say(b"hello");
+        desk.until("it says hello", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let (mut bus, large, channel) = (desk.links.clone(), text(3 << 20, 1), Channel::new(1).unwrap());
+        assert_eq!(bus.stream(client.link, channel, large.clone().into()), Sent::Yes);
+        while client.streams.get(&channel).is_none_or(|stream| stream.len() < 1 << 20) {
+            desk.round();
+            client.hear(100_000);
+        }
+        assert_eq!(bus.send(client.link, b"between".into()), Sent::Yes);
+        bus.end_link(client.link, LAST.into());
+        desk.until("it has heard all", &mut [&mut client], |_, clients| clients[0].is_over);
+        // (each frame in the order in which it came)
+        assert!(client.heard == [Heard::Message(b"between".into()), Heard::Stream(large), Heard::Message(LAST.into())] && client.streams.is_empty(), "{:?} came", client.heard.len());
     }
 }
 

@@ -5,8 +5,8 @@
 //! ([`fake_app`]).
 //!
 //! [`Desk`] stands in for the core: its socket, the app's token and hello, and the messages both ways.
-//! To the app it speaks v2's (deckhand-protocol), to the window still v1's: all through
-//! `CoreMsg::parse` and the texts the window really sends.
+//! To the app it speaks the bridge's protocol, as every core does (`deckhand_protocol::bridge`), to the
+//! window still v1's: all through `CoreMsg::parse` and the texts the window really sends.
 #![cfg(target_os = "macos")]
 
 use std::cell::RefCell;
@@ -20,13 +20,11 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use deckhand_app_tab::{AppLink, AppStatus, AppTabEvent, AppTabView, AppTabs, AppTabsOptions};
-use deckhand_protocol::caller::Caller;
-use deckhand_protocol::hello::{AppHello, Client, CoreInfo, FirstMessage, Hello, Welcome, read_hello, write_hello};
-use deckhand_protocol::id::{MachineId, StoreEpoch, TabId};
-use deckhand_protocol::message::{self, AppDoor, CoreMessage};
+use deckhand_protocol::bridge;
+use deckhand_protocol::hello::{FirstMessage, read_hello};
+use deckhand_protocol::message::AppDoor;
 use deckhand_protocol::number::Count;
 use deckhand_protocol::text::{Line, Secret, Sha256};
-use deckhand_protocol::version::PROTOCOL;
 use deckhand_surfaces::{FrameService, testing};
 use deckhand_wire::CoreMsg;
 use gpui_kit::prelude::*;
@@ -97,7 +95,7 @@ impl AppLink for Link {
 /// By connection, in the order they came.
 enum FromApp {
     Hello(usize, UnixStream, String),
-    Line(String),
+    Line(usize, String),
     Closed(usize),
 }
 
@@ -117,6 +115,8 @@ struct Desk {
     token: Option<String>,
     keys: HashMap<u64, String>,
     app: Option<(usize, UnixStream)>,
+    /// What a connection said after another one had taken its place: nobody's any more
+    late: Vec<String>,
     calls: u64,
     answers: HashMap<String, Value>,
     done: HashMap<u64, Value>,
@@ -145,7 +145,7 @@ impl Desk {
                 std::thread::spawn(move || {
                     let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
                     let hello = lines.next().map(|line| FromApp::Hello(n, stream, line));
-                    for said in hello.into_iter().chain(lines.map(FromApp::Line)) {
+                    for said in hello.into_iter().chain(lines.map(|line| FromApp::Line(n, line))) {
                         if to_desk.send(said).is_err() {
                             return;
                         }
@@ -190,6 +190,7 @@ impl Desk {
             token: None,
             keys: HashMap::new(),
             app: None,
+            late: Vec::new(),
             calls: 0,
             answers: HashMap::new(),
             done: HashMap::new(),
@@ -243,7 +244,8 @@ impl Desk {
             match from_app {
                 FromApp::Closed(n) => drop(self.app.take_if(|(app, _)| *app == n)),
                 FromApp::Hello(n, stream, line) => self.app_came(n, stream, &line),
-                FromApp::Line(line) => self.app_said(&line),
+                FromApp::Line(n, line) if self.app.as_ref().is_some_and(|(app, _)| *app == n) => self.app_said(&line),
+                FromApp::Line(_, line) => self.late.push(line),
             }
         }
         let connected = self.app.is_some();
@@ -257,20 +259,15 @@ impl Desk {
     }
 
     fn app_came(&mut self, n: usize, mut stream: UnixStream, line: &str) {
-        let hello = match read_hello(line.as_bytes()) {
-            FirstMessage::Hello { hello, .. } => hello,
-            FirstMessage::Refuse(refused) => panic!("{} is no app of this Deckhand's. Its hello was refused: {}", fake_app().display(), refused.refusal.message()),
+        let (id, hello) = match read_hello(line.as_bytes()) {
+            FirstMessage::App { id, hello: Ok(hello) } => (id, hello),
+            other => panic!("{} says no hello of an app's: {other:?}", fake_app().display()),
         };
-        let Client::App(AppHello { token }) = hello.client else { panic!("{:?} instead of an app", hello.client) };
-        assert_eq!(Some(token.reveal()), self.token.take().as_deref(), "the token is good once");
+        assert_eq!(Some(hello.token.reveal()), self.token.take().as_deref(), "the token is good once");
         let service = self.service.borrow().clone().expect("the frame service was told before the token was asked for");
-        let word = |word: &str| Line::new(word).unwrap();
-        let machine = MachineId([1; 8]);
-        let core = CoreInfo { machine, name: word("desk"), epoch: "1".parse().unwrap(), os: word("macos"), arch: word("arm64"), managed: false, version: None, runs_without_login: None };
-        let door = AppDoor { service: word(&service.name), key: Secret::new(&*self.keys[&TAB]), device: Count::new(service.device).unwrap(), fps: 120, scale: 1.0 };
-        let caller = Caller::App { tab: TabId::here(TAB) };
-        let welcome = Welcome { protocol: PROTOCOL.speaks, core, store_epoch: StoreEpoch(1), caller, commands: vec![], answers_from: None, door: Some(door) };
-        stream.write_all(&[&message::write(&CoreMessage::Welcome(welcome))[..], b"\n"].concat()).unwrap();
+        // (another display than the one that the window tells it of then)
+        let door = AppDoor { service: Line::new(&*service.name).unwrap(), key: Secret::new(&*self.keys[&TAB]), device: Count::new(service.device).unwrap(), fps: 75, scale: 3.0 };
+        stream.write_all(&[&bridge::welcome(&id, TAB, &hello.token, &door)[..], b"\n"].concat()).unwrap();
         self.app = Some((n, stream));
     }
 
@@ -551,7 +548,8 @@ fn the_app_is_on_screen_and_answers() {
     assert!(!near(&img, 200, 300, GROUND) && !near(&img, 400, 100, GROUND), "only in its pane");
 
     let get = |params: &str, method: &str| json!({"app_call":{"tab_id":TAB,"method":method,"params":params,"timeout_ms":2000}});
-    assert_eq!(desk.result(get(r#"{"path":"display"}"#, "game.get"))["data"]["value"]["fps"], 120, "tab.display reached it");
+    assert!(desk.log().contains("display fps 75 scale 3.00"));
+    assert_eq!(desk.result(get(r#"{"path":"display"}"#, "game.get"))["data"]["value"], json!({"fps":120,"scale":1.0,"pace":60}), "tab.display reached it");
     let missing = desk.result(get(r#"{"path":"nope"}"#, "game.get"));
     assert_eq!((missing["ok"].as_bool(), missing["error"].as_str(), missing["data"]["at"].as_str()), (Some(false), Some("no such path"), Some("game")));
     assert_eq!(desk.result(get("", "no.such.method"))["data"]["code"], "not_supported");
@@ -950,10 +948,13 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
     assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":["/bin/sh", "-c", "sleep 300"],"cwd":"/","title":"silent"}}))["ok"], true);
     desk.show(true);
     desk.until("its token", |desk| desk.token.is_some() && !desk.pids.is_empty());
-    let mut socket = UnixStream::connect(&desk.socket).unwrap();
-    let client = Client::App(AppHello { token: Secret::new(desk.token.clone().unwrap()) });
-    socket.write_all(&[&write_hello(&Hello { protocol: PROTOCOL, client, version: None, resume: None })[..], b"\n"].concat()).unwrap();
-    desk.until("the hello", |desk| desk.app.is_some());
+    let connects = |desk: &mut Desk| {
+        let mut socket = UnixStream::connect(&desk.socket).unwrap();
+        writeln!(socket, "{}", json!({"id":"1","v":1,"type":"hello","token":desk.token})).unwrap();
+        desk.until("the hello", |desk| desk.token.is_none());
+        socket
+    };
+    let mut first = connects(&mut desk);
     let service = std::ffi::CString::new(desk.service.borrow().as_ref().unwrap().name.clone()).unwrap();
     let key: Vec<u8> = desk.keys[&TAB].as_bytes().chunks(2).map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap()).collect();
     desk.clock = None;
@@ -978,8 +979,24 @@ fn an_app_that_never_draws_is_told_from_one_that_starts() {
     assert_eq!(desk.reported, [("not_responding".to_string(), -1)]);
     // the bar has its buttons: the last one starts it again
     desk.click(point(px(400.0 - 40.0), px(BAR as f32 / 2.0)));
-    desk.until("another program", |desk| desk.pids.len() == 2);
+    desk.until("another program", |desk| desk.pids.len() == 2 && desk.token.is_some());
     assert_eq!(desk.status(), AppStatus::Starting);
+    // what the one before it still says is no answer of this one's
+    let mut second = connects(&mut desk);
+    desk.skip(2000); // (sooner after a start, that it is connected may still be said of that one)
+    let asked = desk.call(json!({"app_call":{"tab_id":TAB,"method":"tab.ping","params":"","timeout_ms":0}}), "ui");
+    desk.pump();
+    assert_eq!(desk.answers[&format!("h{asked}")]["pending"], true);
+    second.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut lines = BufReader::new(second.try_clone().unwrap()).lines().skip(1).map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let id = lines.find(|line| line["type"] == "tab.ping").unwrap()["id"].clone();
+    let answer = |of: u8| json!({"id":id,"v":1,"type":"result","result":{"ok":true,"data":{"of":of}}});
+    writeln!(first, "{}", answer(1)).unwrap();
+    desk.until("the late line", |desk| desk.late.len() == 1);
+    assert!(!desk.done.contains_key(&asked));
+    writeln!(second, "{}", answer(2)).unwrap();
+    desk.until("the answer", |desk| desk.done.contains_key(&asked));
+    assert_eq!(desk.done[&asked]["data"], json!({"of":2}));
     desk.close();
 }
 
@@ -1088,6 +1105,7 @@ fn a_screenshot_nobody_waits_for_any_more_leaves_nothing() {
 fn quitting_leaves_no_app_behind() {
     let mut desk = Desk::open();
     desk.start(&["--hang-after", "5"]);
+    desk.until("the hang", |desk| desk.log().contains("hanging after 5 frames"));
     desk.shell.clone().update(&mut desk.cx, |shell, _| shell.shown = None);
     let tabs = desk.tabs.clone();
     let quitting = Instant::now();

@@ -310,6 +310,9 @@ fn a_look_changes_what_the_program_didnt() {
     ask(&mut vt, b"\x1b]104;1\x07\x1b]111\x07");
     let ghostty = Look::of("ghostty", false);
     assert_eq!((vt.terminal().background(), vt.terminal().palette()[1]), (Some(ghostty.bg), ghostty.palette[1]), "until it gives them back");
+    // one that comes back from a picture has the colours of now, not those that it was taken in
+    let mut back = Vt::of(copy(vt.terminal()), Marks::default(), &light);
+    assert_eq!(ask(&mut back, b"\x1b[?996n\x1b]11;?\x07"), "\x1b[?997;2n\x1b]11;rgb:fbfb/f8f8/f3f3\x07");
 }
 
 // ---- what it says of itself

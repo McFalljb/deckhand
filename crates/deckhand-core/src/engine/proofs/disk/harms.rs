@@ -246,7 +246,9 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
             let done = history(&History { ignores_case: *ignores_case, systems_trash: *systems_trash, steps }, reached);
             if let Err(why) = done {
                 wrong.note(format!("{} {looks}: {what:?}", name(act)), format!("at {after}, case {ignores_case:?}, trash {systems_trash:?}: {why}"));
-            } else if reached.get(&name(what)).copied() == was {
+            }
+            // (also if it is wrong: one that always is would go on for ever)
+            if reached.get(&name(what)).copied() == was {
                 break;
             }
         }

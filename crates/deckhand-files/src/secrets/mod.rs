@@ -101,8 +101,8 @@ impl Rule {
             && let Some(before) = self.before.captures_read_at(&mut groups, &text.as_bytes()[..part.end], from)
         {
             let at = before.end();
-            let Read { mut hide, next } = match (self.read, (1..groups.len()).find_map(|group| groups.get(group))) {
-                (None, Some((start, end))) => Read { hide: vec![start..end], next: end },
+            let Read { mut hide, next } = match (self.read, (1..groups.len()).find_map(|group| groups.get(group)).map(|(start, end)| start..end)) {
+                (None, Some(value)) => Read { next: value.end, hide: vec![value] },
                 (Some(read), None) => {
                     quotes.go_to(text.as_bytes(), at);
                     read(text, at, quotes)

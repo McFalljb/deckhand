@@ -140,8 +140,8 @@ pub(super) fn word(text: &str, at: usize, quotes: &mut Quotes) -> Read {
                     }
                 }
                 None if at == first => {
-                    let line = text[quote..].find('\n').map_or(text.len(), |line| quote + line);
-                    return Read { hide: vec![quote + 1..line], next: line };
+                    let line = quote + 1..text[quote..].find('\n').map_or(text.len(), |line| quote + line);
+                    return Read { next: line.end, hide: vec![line] };
                 }
                 None => (at, closed) = (quote + 1, None),
             }
@@ -192,9 +192,7 @@ fn ends(bytes: &[u8]) -> bool {
 /// A word, or all that is left of the quotes that hold nothing but `name=` and it.
 pub(super) fn argument(text: &str, at: usize, quotes: &mut Quotes) -> Read {
     let mut all = word(text, at, quotes);
-    if text[..at].ends_with('=')
-        && let Some(end) = quotes.end_of_word(text.as_bytes())
-    {
+    if let Some(end) = text[..at].ends_with('=').then(|| quotes.end_of_word(text.as_bytes())).flatten() {
         all.hide[0].end = all.hide[0].end.max(end);
         all.next = all.next.max(end);
     }
@@ -241,8 +239,8 @@ pub(super) fn block(text: &str, at: usize, _: &mut Quotes) -> Read {
     let is_in = |line: &&str| is_empty(line) || margin(line) > name;
     let lines = &text[at..at + text[at..].split_inclusive('\n').take_while(is_in).map(str::len).sum::<usize>()];
     let start = at + lines.len() - lines.trim_start().len();
-    let end = start + lines.trim().len();
-    Read { hide: vec![start..end], next: end }
+    let value = start..start + lines.trim().len();
+    Read { next: value.end, hide: vec![value] }
 }
 
 /// A line without a word, also in a change.
@@ -272,6 +270,6 @@ pub(super) fn address(text: &str, at: usize, _: &mut Quotes) -> Read {
     let end = first + text[first..next(first, b"/?#")].rfind('@').unwrap_or_default();
     let (name, password) = text[at..end].split_once(':').unwrap_or((&text[at..end], ""));
     let is_token = matches!(password, "" | "x-oauth-basic") || name.len() >= 16 && !name.contains('[') && is_mixed(name) && name.bytes().any(|c| c.is_ascii_digit());
-    let from = if is_token { at } else { end - password.len() };
-    Read { hide: vec![from..end], next: end }
+    let value = if is_token { at..end } else { end - password.len()..end };
+    Read { hide: vec![value], next: end }
 }

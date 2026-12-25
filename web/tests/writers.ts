@@ -81,10 +81,10 @@ export const isLetter = (letter: string): boolean => letter.charCodeAt(0) >= FIR
 /** The so-many-th letter. */
 export const letter = (n: number): string => String.fromCharCode(FIRST + n);
 
-/** These many pages with this text open. */
+/** These many pages with this text open. A second tab shows it, too. */
 export async function writers(n: number, text: string): Promise<{ core: StandInCore; all: Writer[] }> {
-  const core = new StandInCore({ views: tabs(tab(shows)) });
-  core.files([{ path: `/home/ada/${FILE}`, text, tab: TAB }]);
+  const core = new StandInCore({ views: tabs(tab(shows), tab({ ...shows, view: "page" }, "tab_2")) });
+  core.files([TAB, "tab_2" as const].map((tab) => ({ path: `/home/ada/${FILE}`, text, tab })));
   const all = Array.from({ length: n }, (_, i) => new Writer(core, i + 1));
   await core.clock.pass(50);
   for (const it of all) assert.equal(given(it.text), text);

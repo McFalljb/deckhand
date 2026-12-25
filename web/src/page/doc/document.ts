@@ -163,6 +163,8 @@ export class Document {
   }
   private wants(wish: () => Promise<void>): void {
     if (this.core.shown.getState().link.is !== "live") return this.state.setState({ problem: words({ end: "not_run", why: "offline" }) });
+    // (it says already why nothing goes on)
+    if (this.state.getState().isStuck) return;
     this.wishes.push(wish);
     void this.work();
   }
@@ -268,8 +270,8 @@ export class Document {
 
   /** Something went wrong that another text may mend. */
   private again(problem: string | null): void {
-    if (++this.tries < TRIES_MAX) this.needsText = true;
-    else this.stops(problem);
+    this.needsText = true;
+    if (++this.tries >= TRIES_MAX) this.stops(problem);
   }
 
   /** Where the core finds it. A tab that shows another file by now isn't asked. */
@@ -287,7 +289,10 @@ export class Document {
     this.isOpening = false;
     if (this.isGone) return;
     this.isAttached ||= ended.end === "ok";
-    if (ended.end === "refused" || (ended.end === "not_run" && ended.why === "not_allowed")) return this.stops(words(ended));
+    if (ended.end === "refused" || (ended.end === "not_run" && ended.why === "not_allowed")) {
+      this.needsText = true;
+      return this.stops(words(ended));
+    }
     // (it was lost, or damaged: once more, on this link or on the next)
     if (ended.end !== "ok" || text?.end !== "whole") return this.again("The text of this document doesn't arrive.");
     this.opened(ended.reply, taken(textOf(text.bytes)));

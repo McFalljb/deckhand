@@ -4,7 +4,10 @@
 // selected changed.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { share } from "../net/replica.ts";
 import type { Replica, State, ViewName, Views } from "./types.ts";
+
+export { share };
 
 export const VIEW_NAMES = [
   "workspaces", "sessions", "tabs", "agents", "files", "desk", "navigation", "status", "settings", "jobs", "atlas", "notifications", "attention", "usage",
@@ -62,26 +65,6 @@ function apply(store: AppStore, rev: number, views: object): boolean {
   const state = store.getState();
   store.setState({ rev, ...Object.fromEntries(names.map((n) => [n, share(state[n], v[n])])) } as Partial<State>);
   return true;
-}
-
-// next, keeping every part of previous that is equal, so an unchanged row is the same object.
-export function share<T>(previous: unknown, next: T): T {
-  if (previous === next || typeof next !== "object" || next === null) return next;
-  const list = Array.isArray(next);
-  if (typeof previous !== "object" || previous === null || Array.isArray(previous) !== list) return next;
-  const before = previous as Record<string, unknown>, after = next as Record<string, unknown>;
-  const keys = Object.keys(after);
-  let same = keys.length === Object.keys(before).length;
-  const out: Record<string, unknown> = list ? ([] as any) : {};
-  for (const k of keys) {
-    const had = Object.hasOwn(before, k);
-    // defineProperty: a "__proto__" key is data like any other
-    const v = share(had ? before[k] : undefined, after[k]);
-    if (k === "__proto__") Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true, writable: true });
-    else out[k] = v;
-    same &&= had && Object.is(v, before[k]);
-  }
-  return (same ? previous : out) as T;
 }
 
 type Own = "replica" | "web_result" | "connection" | "ui";

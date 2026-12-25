@@ -9,13 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_client::{Answer, Client, Fate, LongText, Place, Unanswered, Who, Why};
+use deckhand_client::{Answer, Client, Fate, Heard, LongText, Place, Unanswered, Who, Why};
 use deckhand_protocol::{
     command::files::DocCompareReply,
     frame::{Channel, Frame, Grid},
     limits::{DOC_BYTES_MAX, FRAME_BYTES_MAX},
     stream::Streamed,
-    text::Secret,
+    text::{Secret, Sha256},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -71,6 +71,9 @@ impl Peer {
         self.serial += 1;
         self.says(json!({ "type": "finished", "id": what["id"], "serial": self.serial, "needs": { "epoch": "1", "rev": 1 }, "answer": { "end": "ok", "reply": reply } }));
     }
+    fn tells(&mut self, seq: u32) {
+        self.says(json!({ "type": "event", "place": { "epoch": "1", "seq": seq }, "at": 0, "what": { "event": "plugin.action", "plugin": "notes", "action": "x" } }));
+    }
     fn asks(&mut self, before: &Value) {
         self.answers(before, json!({ "state": "needs_confirmation", "ask": "ask_1", "summary": "Close it?", "may_cancel": true, "token": "accept-me" }));
     }
@@ -87,6 +90,7 @@ impl Peer {
 /// A server that has links one after the other. It ends with the test's program at the latest.
 struct Server<T> {
     folder: TempDir,
+    who: Who,
     serves: JoinHandle<T>,
 }
 fn server<T: Send + 'static>(serves: impl FnOnce(&mut dyn FnMut() -> Peer) -> T + Send + 'static) -> Server<T> {
@@ -99,11 +103,11 @@ fn server<T: Send + 'static>(serves: impl FnOnce(&mut dyn FnMut() -> Peer) -> T 
             Peer { link, came: vec![], serial: 0 }
         })
     });
-    Server { folder, serves }
+    Server { folder, who: Who::Program { token: Secret::new("hunter2") }, serves }
 }
 impl<T> Server<T> {
     fn place(&self) -> Place {
-        Place { socket: self.folder.path().join("core.sock"), who: Who::Program { token: Secret::new("hunter2") }, version: None }
+        Place { socket: self.folder.path().join("core.sock"), who: self.who.clone(), version: None }
     }
     fn client(&self) -> Client {
         Client::connect(self.place(), soon()).unwrap()
@@ -362,6 +366,39 @@ fn whoever_is_somebody_else_on_the_next_link_asks_nothing_there() {
     let ended = client.call(close(1), soon()).unwrap_err();
     assert!(ended.fate == Fate::NotRun && matches!(ended.why, Why::Stranger(_)), "{ended:?}");
     assert_eq!(server.serves.join().unwrap(), None);
+}
+
+/// A plugin is told of its own things on a new link before it has said from where on.
+#[test]
+fn a_plugin_misses_nothing_of_its_own_on_a_new_link() {
+    let plugin = || json!({ "kind": "plugin", "plugin": "notes" });
+    let mut server = server(move |next| {
+        let mut peer = next();
+        peer.welcomes(plugin());
+        peer.tells(1);
+        drop(peer);
+        let mut peer = next();
+        peer.welcomes(plugin());
+        peer.tells(4);
+        for _ in 0..2 {
+            let asks = peer.hears().unwrap();
+            if asks["type"] == "ping" {
+                peer.says(json!({ "type": "pong", "n": asks["n"] }));
+            } else {
+                assert_eq!((&asks["type"], &asks["since"]), (&json!("events.subscribe"), &json!({ "epoch": "1", "seq": 1 })));
+                (2..=4).for_each(|seq| peer.tells(seq));
+            }
+        }
+        peer.tells(5);
+        peer.hears()
+    });
+    server.who = Who::Plugin { token: Secret::new("hunter2"), plugin: "notes".parse().unwrap(), package: Sha256([5; 32]) };
+    let mut client = server.client();
+    let seqs = [(); 5].map(|()| match client.next_event(in_ms(2000)) {
+        Ok(Some(Heard::Event(event))) => event.place.seq.get(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(seqs, [1, 2, 3, 4, 5]);
 }
 
 /// Its own time is the client's, whatever it waits for.

@@ -6,6 +6,7 @@ use deckhand_protocol::{
     text::Secret,
 };
 use serde_json::json;
+use std::thread;
 
 use crate::rig::{CLOSE, Core, close, done, in_ms, soon};
 
@@ -43,6 +44,11 @@ fn they_come_in_their_order_also_in_the_middle_of_a_call() {
     assert!(matches!(client.call(close(5), soon()), Ok(Answer::Done(_))));
     assert_eq!([(); 3].map(|()| tab(&mut client)), ["tab_2", "tab_3", "tab_4"].map(|tab| Some(tab.into())));
     assert_eq!(client.next_event(in_ms(50)), Ok(None));
+    // Whoever has no time to wait is given what has come.
+    assert!(matches!(agent.call(close(6), soon()), Ok(Answer::Done(_))));
+    core.all();
+    assert!(matches!(client.next_event(in_ms(0)), Ok(Some(Heard::Event(_)))));
+    assert_eq!(client.next_event(in_ms(0)), Ok(None));
 }
 
 #[test]
@@ -62,4 +68,49 @@ fn those_that_a_lost_link_took_come_again_and_those_that_are_gone_are_said_to_be
     assert_eq!([(); 2].map(|()| tab(&mut client)), ["tab_2", "tab_3"].map(|tab| Some(tab.into())));
     core.does(json!({ "do": "restart", "keeps_store": true }));
     assert_eq!(tab(&mut client), None, "the next core knows nothing of those before it");
+}
+
+/// More happened than there is room for, and more happens after this client has asked for the rest and before the core has
+/// read that. That comes first, and what was asked for after it.
+#[test]
+fn those_that_found_no_room_come_before_what_happened_since() {
+    const ROOM: u64 = 1024;
+    let mut core = Core::new();
+    let (mut client, mut agent) = (core.client(), agent(&mut core));
+    core.plans(CLOSE, done());
+    client.listen(all(), soon()).unwrap();
+    let mut closes = |n| assert!(matches!(agent.call(close(n), soon()), Ok(Answer::Done(_))));
+    for n in 1..=ROOM + 2 {
+        closes(n);
+        if n % 100 == 0 || n > ROOM {
+            // (they are read in the middle of a call)
+            assert!(matches!(client.call(close(9999), soon()), Ok(Answer::Done(_))));
+        }
+    }
+    let is = |n: u64| Some(format!("tab_{n}"));
+    assert!((1..=ROOM).all(|n| tab(&mut client) == is(n)));
+    core.does(json!({ "do": "stops_before", "message": "events.subscribe" }));
+    let rest = thread::scope(|scope| {
+        let reads = scope.spawn(|| [(); 3].map(|()| tab(&mut client)));
+        core.next("stops");
+        closes(ROOM + 3);
+        core.does(json!({ "do": "goes_on" }));
+        reads.join().unwrap()
+    });
+    assert_eq!(rest, [is(ROOM + 1), is(ROOM + 2), is(ROOM + 3)]);
+    assert_eq!(client.next_event(in_ms(50)), Ok(None), "each once");
+}
+
+/// Those that wait here already are among what is asked for.
+#[test]
+fn whoever_says_which_it_knows_hears_each_later_one_once() {
+    let mut core = Core::new();
+    let (mut client, mut agent) = (core.client(), agent(&mut core));
+    core.plans(CLOSE, done());
+    client.listen(all(), soon()).unwrap();
+    (1..=3).for_each(|n| assert!(matches!(agent.call(close(n), soon()), Ok(Answer::Done(_)))));
+    let Ok(Some(Heard::Event(first))) = client.next_event(soon()) else { panic!() };
+    client.listen(EventsSubscribe { since: Some(first.place), ..all() }, soon()).unwrap();
+    assert_eq!([(); 2].map(|()| tab(&mut client)), ["tab_2", "tab_3"].map(|tab| Some(tab.into())));
+    assert_eq!(client.next_event(in_ms(50)), Ok(None));
 }

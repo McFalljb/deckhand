@@ -138,38 +138,40 @@ impl Client {
     /// (`since`), to be given what came after it.
     pub fn listen(&mut self, to: EventsSubscribe, until: Instant) -> Result<(), Why> {
         self.ready(None, until)?;
-        self.events.ask(to.clone());
+        self.events.ask(to.clone(), self.pings.0 + 1);
         self.tell(&ClientMessage::EventsSubscribe(to), until)
     }
-    /// The next one. `None`: the time is up.
+    /// The next one. `None`: the time is up. Without any time it is one that is here already.
     pub fn next_event(&mut self, until: Instant) -> Result<Option<Heard>, Why> {
-        let mut was_lost = false;
+        if let Some(heard) = self.events.take() {
+            return Ok(Some(heard));
+        }
+        let (mut was_lost, mut more) = (false, self.look());
         loop {
             if let Some(heard) = self.events.take() {
                 return Ok(Some(heard));
             }
-            match self.hear_more(until) {
-                Ok(()) => {}
+            more = match more {
+                Ok(()) => self.hear_more(until),
                 Err(Why::Late) => return Ok(None),
                 Err(why) if why.passes() && !was_lost => {
                     was_lost = true;
-                    match self.come_back(Some(&why), until) {
-                        Err(Why::Late) => return Ok(None),
-                        back => back?,
-                    }
+                    self.come_back(Some(&why), until)
                 }
                 Err(why) => return Err(why),
             }
         }
     }
     fn hear_more(&mut self, until: Instant) -> Result<(), Why> {
-        if self.events.is_behind()
-            && self.link.is_some()
-            && let Some(again) = self.events.again()
-        {
-            self.send(&[&write(&ClientMessage::EventsSubscribe(again))], until)?;
+        if self.events.is_behind() && self.link.is_some() {
+            self.listen_again(until)?;
         }
         self.step(Some(until))
+    }
+    /// Asks for what happened since the last event that is here, if somebody listens.
+    fn listen_again(&mut self, until: Instant) -> Result<(), Why> {
+        let Some(again) = self.events.again(self.pings.0 + 1) else { return Ok(()) };
+        self.say(&ClientMessage::EventsSubscribe(again), until)
     }
 
     /// The agent was shown all news up to this one (`wait`). Once this returns, the core knows.
@@ -177,10 +179,14 @@ impl Client {
         self.ready(None, until)?;
         self.tell(&ClientMessage::NewsSeen(NewsSeen { seq }), until)
     }
-    /// Says something that has no answer, and waits until the core has heard it. After an error it can be said again.
-    fn tell(&mut self, message: &ClientMessage, until: Instant) -> Result<(), Why> {
+    /// Says something that has no answer. The next pong says that the core has heard it.
+    fn say(&mut self, message: &ClientMessage, until: Instant) -> Result<(), Why> {
         self.pings.0 += 1;
-        self.send(&[&write(message), &write(&ClientMessage::Ping(Ping { n: self.pings.0.into() }))], until)?;
+        self.send(&[&write(message), &write(&ClientMessage::Ping(Ping { n: self.pings.0.into() }))], until)
+    }
+    /// The same, and waits for that. After an error it can be said again.
+    fn tell(&mut self, message: &ClientMessage, until: Instant) -> Result<(), Why> {
+        self.say(message, until)?;
         while self.pings.1 != self.pings.0 {
             self.step(Some(until))?;
         }
@@ -320,10 +326,7 @@ impl Client {
         }
         (self.link, self.welcome) = (Some(link), welcome);
         self.run.came(&self.welcome);
-        match self.events.again() {
-            Some(again) => self.send(&[&write(&ClientMessage::EventsSubscribe(again))], until),
-            None => Ok(()),
-        }
+        self.listen_again(until)
     }
     /// The link is gone, and this is what follows from why.
     fn ended(&mut self, why: &Why) {
@@ -388,7 +391,10 @@ impl Client {
             CoreMessage::Refused(it) => return Err(Why::Refused(it.refusal)),
             CoreMessage::Event(it) => self.events.came(it),
             CoreMessage::Missed(it) => self.events.missed(&it),
-            CoreMessage::Pong(it) => self.pings.1 = u32::try_from(it.n.get()).unwrap_or_default(),
+            CoreMessage::Pong(it) => {
+                self.pings.1 = u32::try_from(it.n.get()).unwrap_or_default();
+                self.events.pong(self.pings.1);
+            }
             CoreMessage::Welcome(_) => return Err(Why::Nonsense("a second welcome".into())),
             // Whoever could do it said so in its hello, and none of ours does.
             CoreMessage::Call(it) => {

@@ -1,8 +1,14 @@
 //! What happened, for whoever listens: in its order, and as much of it as there is room for.
 
-use std::collections::VecDeque;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    mem,
+};
 
-use deckhand_protocol::message::{Event, EventPlace, EventsSubscribe, Missed, write};
+use deckhand_protocol::{
+    message::{Event, EventPlace, EventsSubscribe, Missed, write},
+    number::Count,
+};
 
 /// So many wait here, or so many bytes of them. The core keeps as many for whoever missed some.
 const WAIT_MAX: usize = 1024;
@@ -22,45 +28,80 @@ pub(crate) struct Events {
     asked: Option<EventsSubscribe>,
     has_own: bool,
     waits: VecDeque<(Heard, usize)>,
+    /// What came since the core was asked for all after `last`, until it has answered `ping`: only then is all of it here. What
+    /// happened before the core read the question comes first, and once more in its place. (The ping stands behind the question:
+    /// between two messages of one client the core reads those of others.)
+    held: BTreeMap<Count, (Event, usize)>,
+    ping: Option<u32>,
+    /// Of both.
     bytes: usize,
-    /// Of the last one that was taken in, or is known to be gone.
+    /// Of the last one that waits or was given out, or is known to be gone.
     last: Option<EventPlace>,
-    /// There was no room. What has come since is dropped, and asked for again.
-    is_behind: bool,
+    /// There was no room for this one. It and all later ones are asked for again.
+    cut: Option<Count>,
 }
 
 impl Events {
     pub fn new(has_own: bool) -> Self {
         Self { has_own, ..Self::default() }
     }
-    pub fn ask(&mut self, what: EventsSubscribe) {
-        self.last = what.since.or(self.last);
+    /// `ping`: the one that stands behind it.
+    pub fn ask(&mut self, what: EventsSubscribe, ping: u32) {
+        if let Some(since) = what.since {
+            // (those that wait here come again)
+            *self = Self { has_own: self.has_own, last: Some(since), ping: Some(ping), ..Self::default() };
+        }
         self.asked = Some(what);
     }
 
     pub fn came(&mut self, event: Event) {
-        // (one that came before is among those that are asked for again)
-        let is_old = self.last.is_some_and(|last| last.epoch == event.place.epoch && event.place.seq <= last.seq);
-        let (place, bytes) = (event.place, if is_old || self.is_behind { 0 } else { write(&event).len() });
-        if !is_old && self.has_room() {
-            self.put(Heard::Event(Box::new(event)), bytes);
-            self.last = Some(place);
+        let seq = event.place.seq;
+        let is_old = self.last.is_some_and(|last| last.epoch == event.place.epoch && seq <= last.seq);
+        if is_old || self.cut.is_some_and(|cut| seq >= cut) {
+            return;
         }
-    }
-    pub fn missed(&mut self, missed: &Missed) {
-        if self.has_room() {
-            self.put(Heard::Missed, 0);
-            self.last = Some(missed.to);
-        }
-    }
-    fn has_room(&mut self) -> bool {
-        self.is_behind |= self.waits.len() >= WAIT_MAX || self.bytes >= WAIT_BYTES_MAX;
-        !self.is_behind
-    }
-    fn put(&mut self, heard: Heard, bytes: usize) {
+        let bytes = write(&event).len();
         self.bytes += bytes;
-        self.waits.push_back((heard, bytes));
+        if let Some((_, twice)) = self.held.insert(seq, (event, bytes)) {
+            self.bytes -= twice;
+        }
+        // The latest have to go, whichever came last. (One alone may be as large as it is.)
+        while let Some((seq, (_, bytes))) = self.held.last_key_value().map(|(seq, it)| (*seq, it))
+            && (self.waits.len() + self.held.len() > WAIT_MAX || self.bytes - bytes >= WAIT_BYTES_MAX)
+        {
+            self.bytes -= bytes;
+            self.held.pop_last();
+            self.cut = Some(seq);
+        }
+        if self.ping.is_none() {
+            self.give();
+        }
+    }
+    /// Nobody can say any more what came before `to`, and so before all that is here.
+    pub fn missed(&mut self, missed: &Missed) {
+        self.drop_held();
+        if self.waits.len() < WAIT_MAX {
+            self.waits.push_back((Heard::Missed, 0));
+            self.last = Some(missed.to);
+        } else {
+            self.cut = Some(Count::default());
+        }
+    }
+    pub fn pong(&mut self, ping: u32) {
+        if self.ping == Some(ping) {
+            self.ping = None;
+            self.give();
+        }
+    }
+    fn give(&mut self) {
+        for (event, bytes) in mem::take(&mut self.held).into_values() {
+            self.last = Some(event.place);
+            self.waits.push_back((Heard::Event(Box::new(event)), bytes));
+        }
         assert!(self.waits.len() <= WAIT_MAX, "there was room");
+    }
+    fn drop_held(&mut self) {
+        self.bytes -= mem::take(&mut self.held).into_values().map(|(_, bytes)| bytes).sum::<usize>();
     }
     pub fn take(&mut self) -> Option<Heard> {
         let (heard, bytes) = self.waits.pop_front()?;
@@ -70,19 +111,21 @@ impl Events {
 
     /// Everything that is here was given out, and there is more.
     pub fn is_behind(&self) -> bool {
-        self.is_behind && self.waits.is_empty()
+        self.cut.is_some() && self.waits.is_empty() && self.ping.is_none()
     }
-    /// What to ask the core for, from the last one on: on a new link, or once there is room again. It is asked once.
-    pub fn again(&mut self) -> Option<EventsSubscribe> {
-        let listens = self.asked.is_some() || self.has_own;
-        self.is_behind = false;
-        if !listens {
+    /// What to ask the core for, from the last one on: on a new link, or once there is room again. It is asked once. `ping`: the
+    /// one that stands behind it.
+    pub fn again(&mut self, ping: u32) -> Option<EventsSubscribe> {
+        self.drop_held();
+        self.cut = None;
+        if self.asked.is_none() && !self.has_own {
             return None;
         }
         if self.last.is_none() && self.waits.is_empty() {
             // (whether anything happened while the link was gone, nobody can say)
-            self.put(Heard::Missed, 0);
+            self.waits.push_back((Heard::Missed, 0));
         }
+        self.ping = self.last.map(|_| ping);
         // Whoever listens for nothing is still told of its own.
         let nothing = || EventsSubscribe { only: Some(vec![]), session: None, project: None, harness: None, since: None };
         Some(EventsSubscribe { since: self.last, ..self.asked.clone().unwrap_or_else(nothing) })
@@ -93,7 +136,6 @@ impl Events {
 mod tests {
     use deckhand_protocol::{
         message::{Happened, Tick},
-        number::Count,
         text::Wall,
     };
     use proptest::prelude::*;
@@ -113,59 +155,120 @@ mod tests {
         if let Heard::Event(event) = heard { Some(event.place.seq.get()) } else { None }
     }
 
-    /// Links are lost, and whoever listens is slow now and then. A core that has them all gives them again.
+    /// A core as it answers `events.subscribe`. It keeps as many as the real one.
+    #[derive(Default)]
+    struct Core {
+        happened: u64,
+    }
+    impl Core {
+        const KEPT: u64 = 1024;
+        fn happens(&mut self, events: &mut Events, more: u64) {
+            for _ in 0..more {
+                self.happened += 1;
+                events.came(event(1, self.happened));
+            }
+        }
+        /// It is asked on a link that has listened already, or for a plugin. So `before` more are told before it has read that,
+        /// and `after` more before it has read the ping.
+        fn answers(&mut self, events: &mut Events, before: u64, after: u64, ping: u32) {
+            let since = events.again(ping).unwrap().since.unwrap().seq.get();
+            self.happens(events, before);
+            let gone = self.happened.saturating_sub(Self::KEPT);
+            if since < gone {
+                events.missed(&Missed { since: place(1, since), to: place(1, gone) });
+            }
+            (since.max(gone) + 1..=self.happened).for_each(|seq| events.came(event(1, seq)));
+            self.happens(events, after);
+        }
+    }
+    /// Links are lost, also in the middle of an answer, and whoever listens is slow now and then.
     #[derive(Debug, Clone)]
     enum Now {
-        Happens(usize),
+        Happens(u64),
         IsRead(usize),
-        LinkIsLost,
+        LinkIsLost { before: u64, after: u64, once_more: bool },
+    }
+    fn now() -> impl Strategy<Value = Now> {
+        let few = || prop_oneof![3 => 0..4u64, 1 => 0..1500u64];
+        prop_oneof![
+            2 => (0..1500u64).prop_map(Now::Happens),
+            2 => (0..1500usize).prop_map(Now::IsRead),
+            1 => (few(), few(), any::<bool>()).prop_map(|(before, after, once_more)| Now::LinkIsLost { before, after, once_more }),
+        ]
     }
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
+        #![proptest_config(ProptestConfig::with_cases(128))]
         #[test]
-        fn each_is_heard_once_and_in_its_order(all in prop::collection::vec(prop_oneof![(0..1500usize).prop_map(Now::Happens), (0..1500usize).prop_map(Now::IsRead), Just(Now::LinkIsLost)], 1..12)) {
-            let mut events = Events::default();
-            events.ask(EventsSubscribe { since: Some(place(1, 0)), ..listens() });
-            let (mut happened, mut heard) = (0, vec![]);
-            let tell = |events: &mut Events, since: u64, to: u64| (since + 1..=to).for_each(|seq| events.came(event(1, seq)));
+        fn each_is_heard_once_and_in_its_order_or_said_to_be_missed(all in prop::collection::vec(now(), 1..12), late in (0..4u64, 0..4u64)) {
+            let (mut events, mut core) = (Events::default(), Core::default());
+            events.ask(EventsSubscribe { since: Some(place(1, 0)), ..listens() }, 1);
+            events.pong(1);
+            let (mut ping, mut last) = (1, 0);
             for now in all.into_iter().chain([Now::IsRead(usize::MAX)]) {
                 match now {
-                    Now::Happens(more) => {
-                        tell(&mut events, happened, happened + more as u64);
-                        happened += more as u64;
-                    }
-                    Now::LinkIsLost => {
-                        let since = events.again().unwrap().since.unwrap();
-                        // (it begins one too early: that one was heard)
-                        tell(&mut events, since.seq.get().saturating_sub(1), happened);
+                    Now::Happens(more) => core.happens(&mut events, more),
+                    Now::LinkIsLost { before, after, once_more } => {
+                        for _ in 0..=u32::from(once_more) {
+                            ping += 1;
+                            core.answers(&mut events, before, after, ping);
+                        }
+                        events.pong(ping);
                     }
                     Now::IsRead(most) => {
+                        let mut gone = false;
                         for _ in 0..most {
                             if events.is_behind() {
-                                let since = events.again().unwrap().since.unwrap();
-                                tell(&mut events, since.seq.get(), happened);
+                                ping += 1;
+                                core.answers(&mut events, late.0, late.1, ping);
+                                events.pong(ping);
                             }
                             let Some(it) = events.take() else { break };
-                            heard.push(seq(&it).expect("none is gone"));
+                            match seq(&it) {
+                                None => gone = true,
+                                Some(seq) => {
+                                    prop_assert!(if gone { seq > last } else { seq == last + 1 }, "{} after {}, and that some are gone was said: {}", seq, last, gone);
+                                    (last, gone) = (seq, false);
+                                }
+                            }
                         }
+                        // (what is said to be missed can be the last thing that is read)
+                        if gone { last = events.last.unwrap().seq.get(); }
                     }
                 }
-                prop_assert!(events.waits.len() <= WAIT_MAX);
+                prop_assert!(events.waits.len() + events.held.len() <= WAIT_MAX);
+                prop_assert_eq!(events.bytes, events.waits.iter().map(|it| it.1).chain(events.held.values().map(|it| it.1)).sum::<usize>());
             }
-            prop_assert_eq!(heard, (1..=happened).collect::<Vec<_>>());
+            prop_assert_eq!(last, core.happened);
         }
+    }
+
+    /// A small one that comes later doesn't slip in behind a large one that had to go.
+    #[test]
+    fn those_without_room_are_the_latest() {
+        let mut events = Events::default();
+        events.ask(EventsSubscribe { since: Some(place(1, 0)), ..listens() }, 1);
+        events.bytes += WAIT_BYTES_MAX - 1; // (as if something large waited)
+        for seq in [4, 1, 2, 3, 4] {
+            events.came(event(1, seq));
+        }
+        events.bytes -= WAIT_BYTES_MAX - 1;
+        events.came(event(1, 3));
+        events.pong(1);
+        assert_eq!(std::iter::from_fn(|| events.take()).map(|it| seq(&it)).collect::<Vec<_>>(), [Some(1)]);
+        assert!(events.is_behind());
+        assert_eq!(events.again(2).unwrap().since, Some(place(1, 1)));
     }
 
     #[test]
     fn whoever_missed_some_is_told_once() {
         let mut events = Events::default();
-        assert_eq!(events.again(), None, "nobody listens");
-        events.ask(listens());
-        assert_eq!((events.again().unwrap().since, events.take(), events.take()), (None, Some(Heard::Missed), None), "there was no place yet to ask from");
+        assert_eq!(events.again(1), None, "nobody listens");
+        events.ask(listens(), 1);
+        assert_eq!((events.again(1).unwrap().since, events.take(), events.take()), (None, Some(Heard::Missed), None), "there was no place yet to ask from");
         events.came(event(1, 5));
         events.missed(&Missed { since: place(1, 5), to: place(2, 3) });
         events.came(event(2, 4));
-        assert_eq!(events.again().unwrap().since, Some(place(2, 4)));
+        assert_eq!(events.again(2).unwrap().since, Some(place(2, 4)));
         assert_eq!(std::iter::from_fn(|| events.take()).map(|it| seq(&it)).collect::<Vec<_>>(), [Some(5), None, Some(4)]);
     }
 
@@ -174,7 +277,7 @@ mod tests {
     fn a_plugin_misses_nothing_of_its_own() {
         let mut events = Events::new(true);
         events.came(event(1, 7));
-        let again = events.again().unwrap();
+        let again = events.again(1).unwrap();
         assert_eq!((again.only, again.since), (Some(vec![]), Some(place(1, 7))));
     }
 
@@ -193,6 +296,6 @@ mod tests {
             });
             events.came(Event { what, ..event(1, seq) });
         }
-        assert!(events.is_behind && events.waits.len() < WAIT_MAX / 2, "{}", events.waits.len());
+        assert!(events.cut.is_some() && events.waits.len() < WAIT_MAX / 2, "{}", events.waits.len());
     }
 }

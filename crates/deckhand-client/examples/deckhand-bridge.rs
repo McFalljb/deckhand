@@ -13,10 +13,13 @@
 //! > {"do":"plans","command":"tab.close","does":{"then":…}}      what each such command does from now on: the test isn't asked
 //! > {"do":"cuts"}                                              the link is lost now, and no side is told
 //! > {"do":"cuts","to_client":9}                                the same once so many more bytes went that way. Or `from_client`
+//! > {"do":"stops_before","message":"events.subscribe"}          the next such message, and what that client says after it, waits
+//! > {"do":"goes_on"}                                           no more
 //! < {"is":"opened","link":1}
 //! < {"is":"said","link":1,"text":"{\"type\":\"command\",…}"}    a message of the client's, as it goes to the stand-in
 //! < {"is":"lost","link":1}                                     it was cut
 //! < {"is":"closed","link":1}                                   the client hung up
+//! < {"is":"stops","link":1}                                    it has said what `stops_before` names
 //! ```
 //!
 //! A `runs` that no plan answers waits for the test's `does`, and everything else waits with it. The program ends when its stdin
@@ -78,6 +81,9 @@ struct Bridge {
     links: BTreeMap<u64, UnixStream>,
     last: u64,
     cuts: Arc<Mutex<Cuts>>,
+    /// Before which message somebody is stopped, and who was, with what they have said since.
+    stops: Option<Value>,
+    stopped: Option<(u64, Vec<Came>)>,
 }
 
 fn main() {
@@ -110,6 +116,8 @@ fn main() {
         links: BTreeMap::new(),
         last: 0,
         cuts: Arc::default(),
+        stops: None,
+        stopped: None,
     };
     loop {
         let came = bridge.waits.pop_front().unwrap_or_else(|| bridge.came.recv().expect("it has a sender itself"));
@@ -142,8 +150,14 @@ impl Bridge {
                     sender.send(last).expect("the bridge runs");
                 });
             }
+            Came::Said(link, _) if self.stopped.as_ref().is_some_and(|(of, _)| *of == link) => self.stopped.as_mut().expect("just seen").1.push(came),
             Came::Said(link, message) if self.links.contains_key(&link) => {
                 let text = String::from_utf8(message).expect("a client sends text");
+                if self.stops.is_some() && self.stops == serde_json::from_str::<Value>(&text).ok().map(|it| it["type"].clone()) {
+                    self.stops = None;
+                    self.stopped = Some((link, vec![Came::Said(link, text.into())]));
+                    return says(&json!({ "is": "stops", "link": link }));
+                }
                 says(&json!({ "is": "said", "link": link, "text": text }));
                 self.tells(&json!({ "do": "say", "link": link, "text": text }).to_string(), false);
             }
@@ -169,6 +183,8 @@ impl Bridge {
                 }
                 *self.cuts.lock().expect("nobody failed") = cuts;
             }
+            Some("stops_before") => self.stops = Some(line["message"].clone()),
+            Some("goes_on") => self.stopped.take().expect("somebody was stopped").1.into_iter().for_each(|came| self.does(came)),
             _ => return Err(text.into()),
         }
         Ok(())

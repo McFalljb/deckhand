@@ -41,7 +41,7 @@ pub use self::{
     drive::{Bin, Drive, Open, Whole},
     look::{Entry, Found, Inside, Item, Listed, Reach},
     make::New,
-    trash::{InTrash, Trashed},
+    trash::InTrash,
 };
 use crate::save::Saved;
 pub use crate::{
@@ -167,12 +167,17 @@ impl From<Errno> for Hitch {
     }
 }
 
-/// Nothing came of an act on one thing. All is as it was, but for what is `left`.
+/// It isn't done. All is as it was, but for what is `left`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NotDone<P = PathBuf> {
     pub why: Hitch,
-    /// Where the thing, or something of it, is now: nobody could put it back, or take it away. What the act had made itself is under
-    /// a name that nobody is shown ([`crate::tree::is_unfinished`]) and can be thrown away. What was there before never is.
+    /// Where something is now that wasn't there. It can be whole:
+    /// - the thing itself, in a folder that somebody moved in the last moment;
+    /// - or what somebody put in its place then, which went in its stead;
+    /// - or what is left of a thing that was being removed, under another name;
+    /// - or what the act was making, under a name that nobody is shown ([`crate::tree::is_unfinished`]).
+    ///
+    /// Whoever wants to do something with it looks first what it is.
     pub left: Option<P>,
 }
 impl<P, E: Into<Hitch>> From<E> for NotDone<P> {
@@ -202,7 +207,8 @@ pub struct Acts<D, G> {
 type At<'a, F> = (&'a F, &'a OsStr);
 
 /// **Whatever can fail is done before a change. After it an act looks once, by the path that it is going to name, and otherwise only
-/// says what is so.** If the thing isn't there, the change is undone. If that can't be, it says where the thing is.
+/// says what is so.** Nothing is undone: whoever put something else there may have done so before the change or after it, and that
+/// looks the same. (Only [`Acts::remove`] gives a name back, as long as all of the thing is there.)
 impl<D: Drive, G: Gate> Acts<D, G> {
     /// Does all of this act, or nothing of it: `stopped`.
     fn through<T>(&mut self, act: impl FnOnce(&mut Self) -> T, stopped: impl FnOnce() -> T) -> T {
@@ -260,17 +266,20 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     }
 
     /// Gives the thing this name, where nothing is, so that `path` leads to it. If it doesn't then, somebody was faster: they put
-    /// something else in its place, or moved the folder. What was moved goes back.
+    /// something else in its place, or moved the folder. Then it says where that is which has the name now.
     fn rename(&mut self, is: &Thing, from: At<'_, D::Folder>, to: At<'_, D::Folder>, path: &Path) -> Done<Thing> {
+        if !is.is_it(&self.drive.about(from.0, from.1)?) {
+            return Err(Hitch::Changed.into());
+        }
         // (there is nothing else that is wrong with such a rename)
         self.drive.rename(from, to).map_err(|why| if why == Errno::INVAL { Hitch::IntoItself } else { why.into() })?;
-        self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.back(to, from) })
+        self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.left(to) })
     }
     /// Gives it its old name again, or says what is left.
     fn back(&mut self, now: At<'_, D::Folder>, was: At<'_, D::Folder>) -> Option<PathBuf> {
         if self.drive.rename(now, was).is_ok() { None } else { self.left(now) }
     }
-    /// Where something is that couldn't be put back or taken away. `None`: others did that.
+    /// Where that is which has this name. `None`: nothing has it any more.
     fn left(&mut self, at: At<'_, D::Folder>) -> Option<PathBuf> {
         let is_gone = matches!(self.drive.about(at.0, at.1), Err(Errno::NOENT));
         (!is_gone).then(|| self.drive.path(at.0).join(at.1))

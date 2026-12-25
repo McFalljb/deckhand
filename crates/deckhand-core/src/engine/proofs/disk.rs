@@ -545,7 +545,7 @@ fn masked(path: &Path) -> PathBuf {
     let one = |name: &OsStr| {
         let end = name.len().saturating_sub(16);
         let (start, nonce) = name.as_bytes().split_at(end);
-        let is_aside = [".tmp-", ".moving-", ".removing-"].iter().any(|doing| start.ends_with(doing.as_bytes()));
+        let is_aside = [".tmp-", ".removing-"].iter().any(|doing| start.ends_with(doing.as_bytes()));
         let is_nonce = nonce.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'));
         if is_aside && is_nonce { OsString::from_vec([start, b"*"].concat()) } else { name.into() }
     };

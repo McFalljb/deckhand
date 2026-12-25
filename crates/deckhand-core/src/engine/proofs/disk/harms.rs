@@ -345,22 +345,11 @@ impl Wrong {
 const KNOWN: &[&str] = &[
     r#"BringBack /w/a/a: AtCall(Edit("/home/ada/.local/share/Trash/info/a.trashinfo"))"#,
     r#"BringBack /w/a/a: AtCall(PutAnew("/home/ada/.local/share/Trash/info/a.trashinfo", [116, 104, 101, 105, 114, 115]))"#,
-    r#"BringBack /w/a/a: AtCall(PutAnew("/w/a/a", [111, 110, 101]))"#,
-    r#"BringBack /w/a/a: AtCall(Rename("/w/b", "/w/a/a"))"#,
     r#"BringBack /w/a: AtCall(Edit("/home/ada/.local/share/Trash/info/a.trashinfo"))"#,
     r#"BringBack /w/a: AtCall(PutAnew("/home/ada/.local/share/Trash/info/a.trashinfo", [116, 104, 101, 105, 114, 115]))"#,
-    r#"BringBack /w/a: AtCall(Rename("/w/b", "/w/a"))"#,
-    r#"BringBack /w/a: AtCall(Rename("/w/z", "/w/a"))"#,
-    r#"Copy /w/a/a: AtCall(PutAnew("/w/a/x", [116, 104, 101, 105, 114, 115]))"#,
-    r#"File /w/a: AtCall(PutAnew("/w/a/x", [116, 104, 101, 105, 114, 115]))"#,
     r#"Filled /w/a: AtCall(Within("a"))"#,
     r#"Filled /w/a: AtCall(WithinAnew("a"))"#,
     r#"Filled /w/a: AtCall(WithinAnew("b/c"))"#,
-    r#"Link /w/a: AtCall(PutAnew("/w/a/x", [116, 104, 101, 105, 114, 115]))"#,
-    r#"Move /w/a/a: AtCall(PutAnew("/w/c", [116, 104, 101, 105, 114, 115]))"#,
-    r#"Move /w/a/a: DiesAnywhere"#,
-    r#"Move /w/a: DiesAnywhere"#,
-    r#"Move /w/b: AtCall(PutAnew("/w/a/x", [116, 104, 101, 105, 114, 115]))"#,
     r#"Remove /w/a/a: Stops"#,
     r#"Remove /w/a/b: AtCall(Mode("/w/a", 0))"#,
     r#"Remove /w/a/b: AtCall(Rename("/w/a/b", "/w/a/d"))"#,
@@ -372,7 +361,6 @@ const KNOWN: &[&str] = &[
     r#"Remove /w/a: AtCall(WithinAnew("b/c"))"#,
     r#"Remove /w/a: AtCall(WithinAnew("c"))"#,
     r#"Remove /w/a: Stops"#,
-    r#"Trash /w/a/a: AtCall(PutAnew("/home/ada/.local/share/Trash/files/a", [116, 104, 101, 105, 114, 115]))"#,
 ];
 const KNOWN_WITHIN: &[&str] = &[r#"Copy: Within("x")"#, r#"Copy: WithinAnew("a")"#, r#"Filled: Within("b/x")"#, r#"Filled: Within("x")"#, r#"Filled: WithinAnew("a")"#];
 

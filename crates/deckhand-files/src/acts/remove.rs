@@ -27,7 +27,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     }
     fn take_away(&mut self, old: At<'_, D::Folder>, new: At<'_, D::Folder>, path: &Path, goes: &Goes<'_>) -> Done<()> {
         self.step()?;
-        self.rename(goes[Path::new("")], old, new, path)?;
+        self.rename(goes[Path::new("")], old, new, path).map_err(|not| NotDone { left: not.left.and_then(|_| self.back(new, old)), ..not })?;
         self.is_all(new, goes).map_err(|why| NotDone { why, left: self.back(new, old) })?;
         let Err(why) = self.clear(new, Path::new(""), Some(goes)) else { return Ok(()) };
         // (if others took the rest of it away, it is gone all the same)

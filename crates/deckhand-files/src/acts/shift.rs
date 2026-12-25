@@ -5,7 +5,8 @@ use std::{ffi::OsStr, path::Path};
 use super::{Acts, Done, Drive, Gate, Hitch, Kind, NotDone, Thing};
 
 impl<D: Drive, G: Gate> Acts<D, G> {
-    /// Moves it there, where nothing is. Another way to write its own name counts as nothing, on a disk that takes the two for one.
+    /// Moves it there, where nothing is. Another way to write its own name counts as nothing, on a disk that takes the two for one
+    /// and lists the new one then.
     pub fn move_to(&mut self, from: &Path, is: &Thing, to: &Path) -> Done<Thing> {
         self.act(|it| it.shift(from, is, to))
     }
@@ -18,7 +19,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
         let (new, new_name) = self.above_new(to)?;
         match self.is_free((&new, new_name)) {
-            Err(Hitch::Taken) if from.parent() == to.parent() && self.is_only_spelled(&new, new_name, is)? => self.spell(&old, [name, new_name], is, to),
+            Err(Hitch::Taken) if from.parent() == to.parent() && self.is_only_spelled(&new, new_name, is)? => self.respell(&old, [name, new_name], is, to),
             free => {
                 free?;
                 self.step()?;
@@ -35,28 +36,15 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     fn lists(&mut self, folder: &D::Folder, name: &OsStr) -> Result<bool, Hitch> {
         Ok(self.drive.names(folder, usize::MAX)?.0.iter().any(|other| other == name))
     }
-    /// In one step, as a Mac does it: so nothing is ever in between. Not every disk does, and what has two names may have the second
-    /// one here. Then it goes through a third name, and never over anything.
-    fn spell(&mut self, folder: &D::Folder, [name, new]: [&OsStr; 2], is: &Thing, to: &Path) -> Done<Thing> {
+    /// Not every disk does it: some only say that they did.
+    fn respell(&mut self, folder: &D::Folder, [name, new]: [&OsStr; 2], is: &Thing, to: &Path) -> Done<Thing> {
         self.step()?;
-        if self.look((folder, name), is)?.names > 1 {
-            return self.spell_in_two(folder, [name, new], is, to);
-        }
         self.drive.respell(folder, name, new)?;
-        let is_spelled = self.lists(folder, new);
-        if is_spelled == Ok(false) {
-            return self.spell_in_two(folder, [name, new], is, to);
+        let is_listed = self.lists(folder, new);
+        match (self.found(to, is), is_listed) {
+            (Some(now), Ok(true)) => Ok(now),
+            (Some(_), Ok(false)) => Err(Hitch::Taken.into()),
+            _ => Err(NotDone { why: Hitch::Changed, left: self.left((folder, new)) }),
         }
-        match self.found(to, is) {
-            Some(now) if is_spelled.is_ok() => Ok(now),
-            _ => Err(NotDone { why: Hitch::Changed, left: if self.drive.respell(folder, new, name).is_ok() { None } else { self.left((folder, new)) } }),
-        }
-    }
-    fn spell_in_two(&mut self, folder: &D::Folder, [name, new]: [&OsStr; 2], is: &Thing, to: &Path) -> Done<Thing> {
-        let aside = self.beside(name, "moving");
-        self.step()?;
-        self.rename(is, (folder, name), (folder, &aside), &to.with_file_name(&aside))?;
-        let done = self.step().map_err(NotDone::from).and_then(|()| self.rename(is, (folder, &aside), (folder, new), to));
-        done.map_err(|not| NotDone { why: not.why, left: not.left.or_else(|| self.back((folder, &aside), (folder, name))) })
     }
 }

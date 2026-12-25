@@ -284,11 +284,12 @@ impl Drive for Disk {
         let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, most));
         saved.unwrap_or_else(Saved::Untouched)
     }
-    fn bin(&self) -> Bin {
-        match self.tree.borrow().trash {
-            Trashes::Folder => Bin::Folder(trash_of(HOME.as_ref())),
-            Trashes::Systems { .. } => Bin::Systems,
+    fn bin(&mut self) -> Result<Bin, Errno> {
+        if matches!(self.looks()?.trash, Trashes::Systems { .. }) {
+            return Ok(Bin::Systems);
         }
+        let (tree, trash) = (&mut *self.changes()?, trash_of(HOME.as_ref()));
+        Ok(Bin::Folders { files: tree.make_folders(&trash.join("files"))?, info: tree.make_folders(&trash.join("info"))? })
     }
     fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno> {
         let says = {

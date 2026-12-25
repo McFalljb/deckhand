@@ -188,20 +188,20 @@ fn a_trash_can_keep_to_itself_where_something_is() {
 /// On most disks of a Mac, `Notes.md` is there if `notes.md` is. (The random steps show it on a Mac's own.)
 #[test]
 fn a_name_can_be_written_in_another_way() {
-    // (a disk that has to do it in two steps goes back in the middle)
-    for (respells, last) in [(true, 0), (false, 2)] {
+    // (a disk that takes the two for one, and leaves the name as it was, says that it did it)
+    for (respells, done) in [(true, Ok("Notes.md")), (false, Err(Hitch::Taken.into()))] {
         let disk = Disk::default();
         disk.ignores_case(respells);
         disk.put("/w/notes.md", "text");
-        let notes = item(&disk, "/w/notes.md");
+        disk.name("/w/notes.md", "/w/also");
+        let (notes, was) = (item(&disk, "/w/notes.md"), disk.tree("/w"));
         let mut files = disk.files();
-        disk.steps().stops(last);
-        let not = files.move_to(&notes, &place("/w/Notes.md")).unwrap_err();
-        assert_eq!((not.why, not.left, disk.tree("/w")), (Hitch::Stopped, None, vec!["notes.md 644: text".into()]), "it goes back");
+        disk.steps().stops(0);
+        assert_eq!((files.move_to(&notes, &place("/w/Notes.md")), disk.tree("/w")), (Err(Hitch::Stopped.into()), was.clone()));
         disk.steps().is_cancelled(false);
-        disk.steps().stops(last + 1);
-        files.move_to(&notes, &place("/w/Notes.md")).unwrap();
-        assert_eq!((disk.tree("/w"), disk.steps().all_happened()), (vec!["Notes.md 644: text".into()], false), "{respells}: so many steps, and no more");
+        let moved = files.move_to(&notes, &place("/w/Notes.md"));
+        assert_eq!(moved.as_ref().map(|it| it.at.name()).map_err(Clone::clone), done);
+        assert_eq!(disk.tree("/w") == was, done.is_err());
     }
     let disk = Disk::default();
     disk.ignores_case(true);

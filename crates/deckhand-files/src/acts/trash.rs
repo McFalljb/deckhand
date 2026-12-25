@@ -6,46 +6,44 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Acts, At, Bin, Done, Drive, Errno, Found, Gate, Hitch, Kind, NotDone, OWNERS, Open, Thing, cut};
+use super::{Acts, At, Bin, Done, Drive, Errno, Found, Gate, Hitch, Item, NotDone, Open, Thing, cut};
 
 /// So many things of one name the Trash holds.
 const NAMES: usize = 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Trashed {
-    pub was: PathBuf,
-    /// `None`: the system doesn't say where it is now, so only the user can bring it back.
-    pub now: Option<InTrash>,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InTrash {
-    pub at: PathBuf,
-    pub is: Thing,
-    /// The note beside it in a [`Bin::Folder`], which says where it was. It goes with it.
-    pub note: Option<(PathBuf, Thing)>,
+/// Something in the Trash.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InTrash<P = PathBuf> {
+    pub item: Item<P>,
+    /// What the Trash of Linux has beside it, which says where it was. It goes with it, if nobody has changed it since.
+    pub note: Option<Item<P>>,
 }
 
 impl<D: Drive, G: Gate> Acts<D, G> {
-    /// (The folders of the Trash stay, once they are made.)
-    pub fn trash(&mut self, at: &Path, is: &Thing) -> Done<Trashed> {
+    /// `None`: the system doesn't say where it is now, so only the user can bring it back.
+    pub fn trash(&mut self, at: &Path, is: &Thing) -> Done<Option<InTrash>> {
         self.act(|it| {
-            let now = match it.drive.bin() {
-                Bin::Folder(bin) => Some(it.trash_into(at, is, &bin)?),
-                Bin::Systems => it.trash_by_system(at, is)?,
-            };
-            Ok(Trashed { was: at.into(), now })
+            let (folder, name) = it.above(at)?;
+            it.step()?;
+            // (whatever is in the place of a folder of the Trash, it isn't one)
+            let bin = it.drive.bin().map_err(|why| if why == Errno::EXIST { Hitch::NoFolder } else { why.into() })?;
+            it.look((&folder, name), is)?;
+            match bin {
+                Bin::Folders { files, info } => it.trash_into((&folder, name), at, is, [&files, &info]).map(Some),
+                Bin::Systems => it.trash_by_system(at, is),
+            }
         })
     }
 
     /// To where it was, if nothing is there now and it is still that one.
-    pub fn bring_back(&mut self, was: &Path, now: &InTrash) -> Done<Thing> {
+    pub fn bring_back<P: AsRef<Path>>(&mut self, now: &InTrash<P>, was: &Path) -> Done<Thing> {
         self.act(|it| {
-            let is = it.shift(&now.at, &now.is, was)?;
+            let is = it.shift(now.item.at.as_ref(), &now.item.is, was)?;
             // (without the thing it says nothing any more. If it stays, the thing is back all the same)
-            if let Some((path, note)) = &now.note
-                && let Ok((folder, name)) = it.above(path)
+            if let Some(note) = &now.note
+                && let Ok((folder, name)) = it.above(note.at.as_ref())
             {
-                let _ = it.clear_note((&folder, name), note);
+                let _ = it.clear_note((&folder, name), &note.is);
             }
             Ok(is)
         })
@@ -54,72 +52,35 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// It goes by its name alone, so what went is looked at afterwards. If nobody may look there, it is where the user finds it, and so
     /// is what somebody put in its place in the last moment.
     fn trash_by_system(&mut self, at: &Path, is: &Thing) -> Done<Option<InTrash>> {
-        let (folder, name) = self.above(at)?;
-        self.look((&folder, name), is)?;
-        self.step()?;
         let Some(path) = self.drive.trash(at)? else { return Ok(None) };
         let Ok(Found { real, is: Some(now) }) = self.at(&path, false) else { return Ok(None) };
-        if is.is_it(&now) {
-            return Ok(Some(InTrash { at: real, is: now, note: None }));
-        }
-        let left = match self.above(&real) {
-            Ok((bin, its_name)) => self.back((&bin, its_name), (&folder, name)),
-            Err(_) => Some(real),
-        };
-        Err(NotDone { why: Hitch::Changed, left })
+        if is.is_it(&now) { Ok(Some(InTrash { item: Item { at: real, is: now }, note: None })) } else { Err(NotDone { why: Hitch::Changed, left: Some(real) }) }
     }
 
-    fn trash_into(&mut self, at: &Path, is: &Thing, bin: &Path) -> Done<InTrash> {
-        let (folder, name) = self.above(at)?;
-        self.look((&folder, name), is)?;
-        let (files_path, files_is) = self.bin_folder(&bin.join("files"))?;
-        let (info_path, _) = self.bin_folder(&bin.join("info"))?;
-        if files_is.id.dev != is.id.dev {
+    fn trash_into(&mut self, what: At<'_, D::Folder>, was: &Path, is: &Thing, [files_path, info_path]: [&Path; 2]) -> Done<InTrash> {
+        let (files, info) = (self.drive.open(files_path)?, self.drive.open(info_path)?);
+        if self.drive.about_open(Open::Folder(&files))?.id.dev != is.id.dev {
             return Err(Hitch::OtherDisk.into());
         }
-        let (files, info) = (self.drive.open(&files_path)?, self.drive.open(&info_path)?);
-        let text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", escaped(at), self.drive.local_time());
+        let text = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", escaped(was), self.drive.local_time());
         for n in 1..NAMES {
-            let new_name = if n == 1 { cut(name) } else { OsString::from_iter([cut(name), format!(".{n}").into()]) };
-            let note_name = OsString::from_iter([&*new_name, ".trashinfo".as_ref()]);
-            let (path, note_path) = (files_path.join(&new_name), info_path.join(&note_name));
+            let name = if n == 1 { cut(what.1) } else { OsString::from_iter([cut(what.1), format!(".{n}").into()]) };
+            let note_name = OsString::from_iter([&*name, ".trashinfo".as_ref()]);
+            let (path, note_path) = (files_path.join(&name), info_path.join(&note_name));
             // (the note comes first, and only where none is: so nobody else gets the name)
             let Some(note) = self.new_note((&info, &note_name), &note_path, &text)? else { continue };
-            let done = self.is_free((&files, &new_name)).and_then(|()| self.step()).map_err(NotDone::from);
-            match done.and_then(|()| self.rename(is, (&folder, name), (&files, &new_name), &path)) {
-                Ok(now) => {
-                    // (one that can't be seen now is still ours, and it is looked at again before it goes)
-                    let is_ours = self.above(&note_path).and_then(|at| self.look((&at.0, at.1), &note)).map_or_else(|why| !is_others(why), |_| true);
-                    return Ok(InTrash { at: path, is: now, note: is_ours.then_some((note_path, note)) });
-                }
-                // (what stays in the Trash keeps its note)
+            let done = self.step().map_err(NotDone::from).and_then(|()| self.rename(is, what, (&files, &name), &path));
+            let not = match done {
+                Ok(now) => return Ok(InTrash { item: Item { at: path, is: now }, note: Some(Item { at: note_path, is: note }) }),
+                // (what stays in the Trash keeps its note, so the user can take it back out)
                 Err(not) if not.left.is_some() => return Err(not),
-                Err(NotDone { why, .. }) => {
-                    let left = self.clear_note((&info, &note_name), &note);
-                    if why != Hitch::Taken || left.is_some() {
-                        return Err(NotDone { why, left });
-                    }
-                }
+                Err(not) => NotDone { left: self.clear_note((&info, &note_name), &note), ..not },
+            };
+            if not.why != Hitch::Taken || not.left.is_some() {
+                return Err(not);
             }
         }
         Err(Hitch::Taken.into())
-    }
-    /// A folder of the Trash, which is made if it isn't there, with those above it.
-    fn bin_folder(&mut self, path: &Path) -> Result<(PathBuf, Thing), Hitch> {
-        match self.drive.real(path) {
-            Err(Errno::NOENT) => {}
-            Ok((_, is)) if is.kind != Kind::Folder => return Err(Hitch::NoFolder),
-            found => return Ok(found?),
-        }
-        let (Some(above), Some(name)) = (path.parent(), path.file_name()) else { return Err(Hitch::NoFolder) };
-        let (above, _) = self.bin_folder(above)?;
-        let above = self.drive.open(&above)?;
-        self.step()?;
-        match self.drive.new_folder(&above, name, OWNERS) {
-            Err(Errno::EXIST) => {}
-            made => made?,
-        }
-        Ok(self.drive.real(path)?)
     }
 
     /// `None`: there is one with this name.

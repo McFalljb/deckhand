@@ -46,7 +46,7 @@ pub(super) struct Node {
     pub about: Thing,
     pub holds: Holds,
 }
-/// Which Trash there is: `deckhand_files::acts::Bin`.
+/// Which Trash there is: `deckhand_files::acts::Bin`. Its folders are made when something goes there.
 pub(super) enum Trashes {
     Folder,
     Systems { says: bool },
@@ -313,6 +313,18 @@ impl Tree {
         self.may(folder.node, WRITE)?;
         self.takes(1)?;
         Ok(self.new_in(folder.node, name.into(), holds, mode & !MASK, link))
+    }
+    /// The folder that this path leads to, which is made if it isn't there, with those above it.
+    pub fn make_folders(&mut self, path: &Path) -> Result<PathBuf, Errno> {
+        match self.walk(path, true, false) {
+            Ok((real, node)) if self.is_folder(node).is_ok() => return Ok(real),
+            _ => {}
+        }
+        let (above, name) = path.parent().zip(path.file_name()).ok_or(Errno::EXIST)?;
+        let above = self.make_folders(above)?;
+        let folder = self.open(&above)?;
+        self.add(&folder, name, Holds::folder(), 0o700, None)?;
+        Ok(above.join(name))
     }
     /// The one that is to go, as its folder has it.
     pub fn going(&self, folder: &Folder, name: &OsStr) -> Result<(OsString, u64), Errno> {

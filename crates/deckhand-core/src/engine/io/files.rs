@@ -162,12 +162,7 @@ pub struct Trashed {
     /// `None`: the system doesn't say where it is now, so only the user can bring it back.
     pub now: Option<InTrash>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct InTrash {
-    pub item: Item,
-    /// What the Trash of Linux has beside it. It goes with it, if nobody has changed it since.
-    pub note: Option<Item>,
-}
+pub type InTrash = acts::InTrash<Place>;
 
 /// Makes the folders above a place that aren't there, and says which, the outermost first: also if it breaks off. If one of them
 /// isn't a folder, or a link that leads nowhere, whatever is to come there fails.
@@ -241,18 +236,14 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         Ok(Copied { is: Item { at: to.clone(), is }, reached, missing, stopped })
     }
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone> {
-        let trashed = Acts::trash(self, item.at.path(), &item.is).map_err(not_done)?;
-        let there = |path: &Path, is| Some(Item { at: place(path, &item.at).ok()?, is });
-        let now = trashed.now.and_then(|now| {
-            let note = now.note.map(|(path, is)| there(&path, is));
-            Some(InTrash { item: there(&now.at, now.is)?, note: note.map_or(Some(None), |note| note.map(Some))? })
-        });
+        let now = Acts::trash(self, item.at.path(), &item.is).map_err(not_done)?;
+        let there = |it: acts::Item| Some(Item { at: place(&it.at, &item.at).ok()?, is: it.is });
+        let now = now.and_then(|now| Some(InTrash { item: there(now.item)?, note: now.note.map_or(Some(None), |note| there(note).map(Some))? }));
         Ok(Trashed { was: item.at.clone(), now })
     }
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone> {
-        let Some(InTrash { item, note }) = &trashed.now else { return Err(Hitch::Missing.into()) };
-        let now = acts::InTrash { at: item.at.path().into(), is: item.is.clone(), note: note.as_ref().map(|note| (note.at.path().into(), note.is.clone())) };
-        let is = Acts::bring_back(self, trashed.was.path(), &now).map_err(not_done)?;
+        let Some(now) = &trashed.now else { return Err(Hitch::Missing.into()) };
+        let is = Acts::bring_back(self, now, trashed.was.path()).map_err(not_done)?;
         Ok(Item { at: trashed.was.clone(), is })
     }
     fn remove(&mut self, what: &Listed) -> Result<(), NotDone> {

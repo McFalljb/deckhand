@@ -23,7 +23,7 @@ use crate::{
     read::{self, Links, Of, Over, ReadError, is_name},
     save::{self, Saved, Why},
     tree::{open_folder_as, unlock},
-    write::{Sync, nonce, permissions, rename_new_at, sync},
+    write::{Sync, make_folders, nonce, permissions, rename_new_at, sync},
 };
 
 /// What a new file of a save may be, before the user's own mask takes from it.
@@ -32,7 +32,7 @@ const NEW: u32 = 0o666;
 /// Where something goes that the user may want back.
 #[derive(Clone)]
 pub enum Trash {
-    /// [`Bin::Folder`]
+    /// [`Bin::Folders`], in this one.
     Folder(PathBuf),
     /// [`Drive::trash`]: the system does it.
     Systems(fn(&Path) -> Result<Option<PathBuf>, Errno>),
@@ -327,11 +327,13 @@ impl Drive for System {
             Err(why) => Saved::Untouched(Why::Failed(io::Error::other(why.to_string()))),
         }
     }
-    fn bin(&self) -> Bin {
-        match &self.trash {
-            Trash::Folder(folder) => Bin::Folder(folder.clone()),
-            Trash::Systems(_) => Bin::Systems,
-        }
+    fn bin(&mut self) -> Result<Bin, Errno> {
+        let Trash::Folder(trash) = &self.trash else { return Ok(Bin::Systems) };
+        let there = |name| {
+            let folder = trash.join(name);
+            make_folders(&folder, None).and_then(|()| folder.canonicalize()).map_err(errno)
+        };
+        Ok(Bin::Folders { files: there("files")?, info: there("info")? })
     }
     fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno> {
         if let Trash::Systems(trash) = self.trash { trash(path) } else { Err(Errno::NOTSUP) }

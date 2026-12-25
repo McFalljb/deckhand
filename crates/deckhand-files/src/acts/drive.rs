@@ -57,7 +57,8 @@ pub trait Drive {
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError>;
     /// [`crate::save`], if what is there has this SHA-256. `None`: if nothing is there. Neither may be larger than `most`.
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved;
-    fn bin(&self) -> Bin;
+    /// (Its folders stay, once they are made. `EXIST`: something else is in the place of one.)
+    fn bin(&mut self) -> Result<Bin, Errno>;
     /// Into the [`Bin::Systems`], and where it is there, if that is said.
     fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno>;
 
@@ -76,8 +77,8 @@ pub enum Open<'a, D: Drive + ?Sized> {
 /// Which Trash there is.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Bin {
-    /// A folder as freedesktop.org has it, with `files` and `info` in it. It is made if it isn't there.
-    Folder(PathBuf),
+    /// Folders as freedesktop.org has them. They are there, and this is where they really are.
+    Folders { files: PathBuf, info: PathBuf },
     /// The system does it: [`Drive::trash`].
     Systems,
 }

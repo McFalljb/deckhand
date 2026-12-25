@@ -41,6 +41,11 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
         crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
         window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
       esac
+      # the core that the web client's tests talk to (`deckhand-sim stand-in`): the crates it is built from, and
+      # what cargo builds them by (tests/window_test.py keeps this true)
+      case "$path" in
+        crates/deckhand-sim/*|crates/deckhand-core/*|crates/deckhand-files/*|crates/deckhand-holder/*|crates/deckhand-holder-wire/*|crates/deckhand-os/*|crates/deckhand-protocol/*|crates/deckhand-release/*|crates/deckhand-syntax/*|crates/deckhand-trust/*|crates/ghostty-sys/*|Cargo.toml|Cargo.lock|.cargo/*|rust-toolchain.toml) web=true ;;
+      esac
       case "$path" in
         # a crate that the window is built with too (its lockfile names it) counts as the window's own
         crates/*) crate=${path#crates/}; if grep -qx "name = \"${crate%%/*}\"" window/Cargo.lock; then window=true crates=true native=true; fi ;;

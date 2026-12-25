@@ -96,6 +96,8 @@ pub fn run_folder(data: &Path, home: &Path) -> PathBuf {
 const V2: &str = "v2";
 /// In [`run_v2`].
 pub const CORE_SOCKET: &str = "core.sock";
+/// Beside it: what the window of this machine shows the core. A new one for each run of the core.
+pub const WINDOW_TOKEN: &str = "window.token";
 
 /// The longest path that a socket can have, without the zero at its end.
 const SOCKET_PATH_MOST: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
@@ -195,6 +197,10 @@ pub(crate) fn own_folder(path: &Path) -> Result<Option<File>, String> {
 /// everything else that can take long. [`Cores::make`] makes it.
 pub fn data_v2(data: &Path) -> PathBuf {
     data.join(V2)
+}
+/// Everything that the core has to know after a restart. Only the core that has the lock opens it.
+pub fn store(data: &Path) -> PathBuf {
+    data_v2(data).join("core.db")
 }
 
 // ---- the installed cores

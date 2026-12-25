@@ -77,7 +77,8 @@ pub fn accept(listener: impl AsFd) -> io::Result<OwnedFd> {
     let socket = rustix::net::accept_with(listener, FLAGS)?;
     #[cfg(not(target_os = "linux"))]
     let socket = rustix::net::accept(listener)?;
-    prepare(&socket)?;
+    // (macOS prepares no socket whose other end has gone)
+    prepare(&socket).map_err(|e| if e.raw_os_error() == Some(libc::EINVAL) { io::ErrorKind::ConnectionAborted.into() } else { e })?;
     Ok(socket)
 }
 

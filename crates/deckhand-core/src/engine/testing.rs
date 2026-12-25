@@ -29,7 +29,7 @@ use deckhand_protocol::{
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
-    version::PROTOCOL,
+    version::{PROTOCOL, Release},
     view::{OneView, Replica, Selector, ViewName},
     which,
 };
@@ -363,6 +363,10 @@ pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, 
     let user = StartedBy::User { role: AgentRole::TabAgent };
     policy::begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
 }
+/// Signed as Deckhand's window. What isn't a release is a development build.
+pub fn signed(version: &str) -> Option<Signed> {
+    Some(Signed { version: Release::parse(version) })
+}
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
@@ -505,7 +509,7 @@ impl Desk {
     // ---- clients
     pub fn window(&mut self) -> Someone {
         let kind = Kind::Window(WindowHello { token: Secret::new(WINDOW) });
-        let mut window = self.opens(Peer::Program { line: vec![program(100)], ours: true }, kind).unwrap();
+        let mut window = self.opens(Peer::Program { line: vec![program(100)], ours: signed("1.0.0") }, kind).unwrap();
         self.watch(&mut window, &[ViewName::Notifications, ViewName::Confirmations, ViewName::Client]);
         window
     }
@@ -525,7 +529,7 @@ impl Desk {
     pub fn program(&mut self, token: Token) -> Someone {
         let mut secret = None;
         self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
-        self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
+        self.opens(Peer::Program { line: vec![program(200)], ours: None }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
     }
     /// The user in a paired browser.
     pub fn browser(&mut self) -> Someone {
@@ -659,7 +663,7 @@ impl Desk {
     }
     /// Its program connects, which was started by the one that the window started.
     pub fn app_says_hello(&mut self, link: LinkId, token: &Secret) {
-        self.turn(Event::Opened { link, peer: Peer::Program { line: vec![program(203), program(200)], ours: false } });
+        self.turn(Event::Opened { link, peer: Peer::Program { line: vec![program(203), program(200)], ours: None } });
         self.turn(Event::Said { link, bytes: serde_json::to_vec(&serde_json::json!({ "id": "h", "v": 1, "type": "hello", "token": token, "app": "an engine" })).unwrap() });
     }
     /// What `tabhost` heard of apps.

@@ -75,7 +75,7 @@ impl Good {
     }
 }
 
-/// What names a token without telling it.
+/// What names a token without telling it. It is all that is kept of one, of the window's (`Setup::window`), too.
 pub fn hash(secret: &Secret) -> Sha256 {
     Sha256(sha2::Sha256::digest(secret.reveal()).into())
 }

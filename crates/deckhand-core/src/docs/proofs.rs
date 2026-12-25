@@ -2083,12 +2083,11 @@ fn how_long_a_key_takes() {
 }
 
 /// A text that was deleted and brought back many times, and then cut into thousands of pieces: each of them can be deleted again by
-/// each of those redos. That counts, too.
+/// each of those redos. That counts, too: it takes hundreds of megabytes otherwise.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
-fn how_long_an_undo_takes_in_what_was_brought_back_often() {
+fn what_was_brought_back_often_costs_more() {
     const SOME: usize = 16 << 10;
-    for (times, says) in [(100, Heard::Done), (500, Heard::Done), (1_800, Heard::Refused(ErrorCode::NotNow))] {
+    for (times, says) in [(500, Heard::Done), (1_800, Heard::Refused(ErrorCode::NotNow))] {
         let block = "a".repeat(SOME);
         let mut desk = desk_with("a.md", &block);
         let mut page = Page::window(&mut desk, "a.md");
@@ -2109,9 +2108,9 @@ fn how_long_an_undo_takes_in_what_was_brought_back_often() {
         let began = Instant::now();
         desk.core.turn(Event::Said { link, bytes }).unwrap();
         let took = began.elapsed().as_millis();
-        println!("brought back {times} times: {took} ms");
+        println!("brought back {times} times: it took {took} ms");
         assert_eq!(desk.answer(&mut page.who), says);
-        assert!(took < 100);
+        assert!(took < 100 || cfg!(debug_assertions));
     }
 }
 

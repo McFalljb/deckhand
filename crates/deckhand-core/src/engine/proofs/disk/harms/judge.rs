@@ -242,7 +242,7 @@ impl Case<'_> {
         };
         match &self.said {
             None => is_from && is_to || is_aside(),
-            Some(said) if said.is_done => is_from && is_to && Some(n) == self.item(),
+            Some(said) if said.is_done => is_from && is_to && Some(n) == self.item() || matches!(self.act, Act::BringBack(_)) && is_aside(),
             Some(_) if self.left() == Some(n) => is_from,
             Some(_) => is_aside() && self.left().is_some_and(|left| self.now.is_within(n, left)),
         }
@@ -432,7 +432,7 @@ impl Case<'_> {
             let its = |world: &World| world.at(note.at.path()).map(|n| (n, world.all[&n].is.written, world.all[&n].is.mode));
             its(wanted) == Some((note.is.id.ino, note.is.written, note.is.mode)) && self.worlds().all(|world| world.is_open(note.at.path()))
         };
-        let is_left = |note: &Item| self.now.at(note.at.path()) == Some(note.is.id.ino);
+        let is_left = |note: &Item| self.now.all.contains_key(&note.is.id.ino);
         ensure!(self.broke || !note.as_ref().is_some_and(|note| is_known(note) && is_left(note)), "it is back, and its note is in the Trash");
         Ok(())
     }

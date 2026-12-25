@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Acts, At, Done, Drive, Entry, Gate, Hitch, Inside, Item, Kind, Listed, NotDone, Open, SignIn, Thing};
+use super::{Acts, At, Done, Drive, Entry, Gate, Hitch, Inside, Item, Kind, Listed, NotDone, Open, SignIn, Thing, make::Made};
 
 /// So much of a file is copied between two looks at whether it goes on.
 const PIECE: usize = 1 << 20;
@@ -52,12 +52,12 @@ impl<D: Drive, G: Gate> Acts<D, G> {
             }
             let (target, new_name) = it.above_new(to)?;
             it.is_free((&target, new_name))?;
-            let aside = it.aside();
+            let (aside, mut made) = (it.aside(), Made::new());
             let new = (&target, &*aside);
-            let both = it.copy_one((&source, name), is, new)?;
             let mut copied = Copied { is: is.clone(), reached: 0, missing: vec![], stopped: None };
-            let named = it.copy_all(new, both.as_ref(), holds, &mut copied).and_then(|made| it.rename(&made, new, (&target, new_name), to));
-            copied.is = named.map_err(|not| it.discard(new, not))?;
+            let done = it.copy_all((&source, name), is, new, holds, &mut made, &mut copied).and_then(|(is, both)| Ok((it.rename(&is, new, (&target, new_name), to)?, both)));
+            let (is, both) = done.map_err(|not| it.discard(new, Path::new(""), &made, not))?;
+            copied.is = is;
             // (macOS 15 gives a folder that its owner can't write to no other name)
             if let Some(mode) = both.and_then(|both| it.close(&both)) {
                 copied.is.mode = mode;
@@ -65,17 +65,25 @@ impl<D: Drive, G: Gate> Acts<D, G> {
             Ok(copied)
         })
     }
-    /// What is in it. The copy itself is known from here on by what it is, and not by what has its name.
-    fn copy_all<W: AsRef<Path>>(&mut self, new: At<'_, D::Folder>, both: Option<&Both<D::Folder>>, holds: &[Entry<W>], copied: &mut Copied) -> Done<Thing> {
-        let made = self.drive.about(new.0, new.1)?;
-        if let Some(both) = both {
-            self.copy_entries(both, holds, copied)?;
+    /// The copy itself, which one that is, and what is in it.
+    fn copy_all<'a, W: AsRef<Path>>(
+        &mut self,
+        from: At<'_, D::Folder>,
+        is: &Thing,
+        new: At<'_, D::Folder>,
+        holds: &'a [Entry<W>],
+        made: &mut Made<'a>,
+        copied: &mut Copied,
+    ) -> Done<(Thing, Option<Both<D::Folder>>)> {
+        let (copy, both) = self.copy_one(from, is, new, Path::new(""), made)?;
+        if let Some(both) = &both {
+            self.copy_entries(both, holds, made, copied)?;
         }
         // (one that was cancelled gets its name, too)
         let _ = self.step();
-        Ok(made)
+        Ok((copy, both))
     }
-    fn copy_entries<W: AsRef<Path>>(&mut self, first: &Both<D::Folder>, holds: &[Entry<W>], copied: &mut Copied) -> Done<()> {
+    fn copy_entries<'a, W: AsRef<Path>>(&mut self, first: &Both<D::Folder>, holds: &'a [Entry<W>], made: &mut Made<'a>, copied: &mut Copied) -> Done<()> {
         let mut levels: Vec<Level<'_, D::Folder>> = vec![];
         for Entry { way, is, inside } in holds {
             let way = way.as_ref();
@@ -88,12 +96,12 @@ impl<D: Drive, G: Gate> Acts<D, G> {
                 Some(Inside::Unreadable) => Err(Hitch::NoAccess.into()),
                 Some(Inside::Passed) => Err(Hitch::Unlisted.into()),
                 _ if above != within => Err(Hitch::NoFolder.into()),
-                _ => self.copy_one((&both.from, name), is, (&both.to, name)),
+                // (half of a file goes again)
+                _ => self.copy_one((&both.from, name), is, (&both.to, name), way, made).map_err(|why| self.discard((&both.to, name), way, made, why.into())),
             };
             match done {
-                Ok(None) => {}
-                Ok(Some(both)) => levels.push(Level { way, both }),
-                // (half of a file is there, and nobody can take it away)
+                Ok((_, both)) => levels.extend(both.map(|both| Level { way, both })),
+                // (nobody can take it away)
                 Err(not) if not.left.is_some() => return Err(not.why.into()),
                 Err(NotDone { why: why @ (Hitch::Stopped | Hitch::Full), .. }) => {
                     copied.stopped = Some(why);
@@ -114,34 +122,30 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.drive.set_mode(Open::Folder(&both.to), mode).ok().map(|()| mode)
     }
 
-    /// Whole, or not at all. Of a folder, only itself: it and its copy, open.
-    fn copy_one(&mut self, from: At<'_, D::Folder>, is: &Thing, to: At<'_, D::Folder>) -> Done<Option<Both<D::Folder>>> {
+    /// Of a folder, only itself: it and its copy, open. (If it breaks off, half of it is there.)
+    fn copy_one<'a>(&mut self, from: At<'_, D::Folder>, is: &Thing, to: At<'_, D::Folder>, way: &'a Path, made: &mut Made<'a>) -> Result<(Thing, Option<Both<D::Folder>>), Hitch> {
         if is.sign_in == SignIn::Is {
-            return Err(Hitch::Refused.into());
+            return Err(Hitch::Refused);
         }
         match (is.kind, &is.link) {
             (Kind::Folder, _) => {
-                let (source, Thing { mode, .. }) = self.open_it(from, is)?;
-                self.step()?;
-                self.drive.new_folder(to.0, to.1, 0o700)?;
-                let target = self.drive.enter(to.0, to.1).map_err(|why| self.discard(to, why.into()))?;
-                return Ok(Some(Both { from: source, to: target, mode }));
+                let (from, Thing { mode, .. }) = self.open_it(from, is)?;
+                let (to, copy) = self.new_folder(to, 0o700, way, made)?;
+                Ok((copy, Some(Both { from, to, mode })))
             }
             (Kind::File, _) => {
                 let source = self.drive.file(from.0, from.1)?;
                 self.is_still(&source, is)?;
-                self.step()?;
-                let target = self.drive.new_file(to.0, to.1, 0o600)?;
-                self.copy_bytes(source, is, target).map_err(|why| self.discard(to, why.into()))?;
+                let (target, copy) = self.new_file(to, 0o600, way, made)?;
+                self.copy_bytes(source, is, target)?;
+                Ok((copy, None))
             }
             (Kind::Link, Some(link)) => {
                 self.look(from, is)?;
-                self.step()?;
-                self.drive.new_link(to.0, to.1, link)?;
+                Ok((self.new_link(to, link, way, made)?, None))
             }
-            _ => return Err(Hitch::Refused.into()),
+            _ => Err(Hitch::Refused),
         }
-        Ok(None)
     }
     fn copy_bytes(&mut self, mut source: D::File, is: &Thing, mut target: D::File) -> Result<(), Hitch> {
         let (mut piece, mut size) = (vec![0; PIECE.min(is.size as usize + 1)], 0);

@@ -100,17 +100,11 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// Takes a note away that says nothing any more, if it is still ours. What is left if that can't be.
     fn clear_note(&mut self, at: At<'_, D::Folder>, note: &Thing) -> Option<PathBuf> {
         let _ = self.step();
-        match self.look(at, note) {
-            Err(why) if is_others(why) => None,
-            Ok(_) if self.drive.unlink(at.0, at.1).is_ok() => None,
-            _ => self.left(at),
+        match self.goes(at, note) {
+            Ok(()) | Err(NotDone { why: Hitch::Missing | Hitch::Changed, left: None }) => None,
+            Err(not) => not.left.or_else(|| self.left(at)),
         }
     }
-}
-
-/// Whether what was ours is gone, or somebody else's by now.
-fn is_others(why: Hitch) -> bool {
-    matches!(why, Hitch::Missing | Hitch::Changed)
 }
 
 /// As a note has it: each byte that isn't a letter, a digit or one of these as `%` and two digits.

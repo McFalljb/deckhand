@@ -276,7 +276,7 @@ fn what_others_put_into_what_is_being_made_stays() {
         }
     });
     wrong.is_as_known(KNOWN_WITHIN);
-    all_reached(&reached, ["AtCall", "Taken"].map(String::from));
+    all_reached(&reached, ["AtCall", "Taken", LEFT[1]].map(String::from));
 }
 
 /// Something that didn't happen, and an answer that says that it did.
@@ -343,26 +343,14 @@ impl Wrong {
     }
 }
 const KNOWN: &[&str] = &[
-    r#"BringBack /w/a/a: AtCall(Edit("/home/ada/.local/share/Trash/info/a.trashinfo"))"#,
-    r#"BringBack /w/a/a: AtCall(PutAnew("/home/ada/.local/share/Trash/info/a.trashinfo", [116, 104, 101, 105, 114, 115]))"#,
-    r#"BringBack /w/a: AtCall(Edit("/home/ada/.local/share/Trash/info/a.trashinfo"))"#,
-    r#"BringBack /w/a: AtCall(PutAnew("/home/ada/.local/share/Trash/info/a.trashinfo", [116, 104, 101, 105, 114, 115]))"#,
-    r#"Filled /w/a: AtCall(Within("a"))"#,
-    r#"Filled /w/a: AtCall(WithinAnew("a"))"#,
-    r#"Filled /w/a: AtCall(WithinAnew("b/c"))"#,
-    r#"Remove /w/a/a: Stops"#,
     r#"Remove /w/a/b: AtCall(Mode("/w/a", 0))"#,
     r#"Remove /w/a/b: AtCall(Rename("/w/a/b", "/w/a/d"))"#,
     r#"Remove /w/a/b: AtCall(Rename("/w/z", "/w/a/b"))"#,
-    r#"Remove /w/a/b: AtCall(WithinAnew("c"))"#,
     r#"Remove /w/a/b: Stops"#,
     r#"Remove /w/a/d: Stops"#,
-    r#"Remove /w/a: AtCall(WithinAnew("a"))"#,
-    r#"Remove /w/a: AtCall(WithinAnew("b/c"))"#,
-    r#"Remove /w/a: AtCall(WithinAnew("c"))"#,
     r#"Remove /w/a: Stops"#,
 ];
-const KNOWN_WITHIN: &[&str] = &[r#"Copy: Within("x")"#, r#"Copy: WithinAnew("a")"#, r#"Filled: Within("b/x")"#, r#"Filled: Within("x")"#, r#"Filled: WithinAnew("a")"#];
+const KNOWN_WITHIN: &[&str] = &[];
 
 /// All that an act can say, but for what only this machine's disk has.
 const WHYS: [Hitch; 10] =

@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
+    mem,
 };
 
 use deckhand_protocol::{
@@ -21,7 +22,9 @@ use deckhand_protocol::{
     message::{Final, Finished, NeedsConfirmation, Request, ResultMessage, Said, WithRefusal, WithReply},
     number::Count,
     stream::{Incoming, Streamed},
+    version::OrNew,
 };
+use serde::Deserialize;
 
 use crate::{Fate, LongText};
 
@@ -88,6 +91,13 @@ impl Run {
 
     // ---- links
 
+    /// Another run takes its place. The ends that are here stay for whoever asks for them. Of what is still open only the core
+    /// can say more.
+    pub fn begins_anew(&mut self) {
+        let mut asked = mem::take(&mut self.asked);
+        asked.retain(|_, it| matches!(it.state, State::Over(_)));
+        *self = Self { asked, ..Self::new() };
+    }
     /// Not always the last answer that is here: see `to_tell`.
     pub fn in_hello(&self) -> ClientRun {
         ClientRun { id: self.id, received: self.told }
@@ -158,19 +168,21 @@ impl Run {
         let it = self.asked.get(&id)?;
         if let State::Asks(question) = &it.state { Some((question, it.command)) } else { None }
     }
-    /// Its end, once: all of it is here.
+    pub fn has_end(&self, id: RequestId) -> bool {
+        self.asked.get(&id).is_some_and(|it| matches!(it.state, State::Over(_)))
+    }
+    /// Its end is here, and the text beside it is still on its way.
+    pub fn owes_text(&self, id: RequestId) -> bool {
+        self.texts.values().any(|(of, _)| *of == id)
+    }
+    /// Its end, once. If there is none, nobody waits for it any more.
     pub fn end(&mut self, id: RequestId) -> Option<End> {
-        let is_coming = self.texts.values().any(|(of, _)| *of == id);
-        if is_coming || !matches!(self.asked.get(&id)?.state, State::Over(_)) {
+        if !self.has_end(id) {
+            self.asked.get_mut(&id)?.is_left = true;
             return None;
         }
         let State::Over(end) = self.asked.remove(&id)?.state else { unreachable!("just seen") };
         Some(end)
-    }
-    pub fn leave(&mut self, id: RequestId) {
-        if let Some(it) = self.asked.get_mut(&id) {
-            it.is_left = true;
-        }
     }
 
     // ---- what came
@@ -194,7 +206,7 @@ impl Run {
     }
     /// `false`: it came again, and was here already.
     fn is_new(&mut self, id: RequestId, serial: Count) -> Result<bool, Nonsense> {
-        if id.client != self.id.0 || id.seq.get() > self.last {
+        if (id.epoch, id.client) != (self.epoch, self.id.0) || id.seq.get() > self.last {
             return Err("an answer to something that this program never asked".into());
         }
         if serial <= self.has {
@@ -213,26 +225,26 @@ impl Run {
         }
         // (nobody waits for the end of a cancel. And the first end counts, if there should be two)
         let Some(it) = self.asked.get_mut(&id).filter(|it| !matches!(it.state, State::Over(_))) else { return Ok(()) };
-        let command = it.command;
-        it.state = State::Over(match answer {
-            Final::Refused(WithRefusal { refusal }) => End::Refused(refusal),
-            Final::Ok(WithReply { reply }) => match text_of(command, &reply).map_err(|_| "a reply that isn't one to this command")? {
-                None => End::Done(reply, LongText::None),
+        let (end, text) = match answer {
+            Final::Refused(WithRefusal { refusal }) => (End::Refused(refusal), Ok(None)),
+            Final::Ok(WithReply { reply }) => match text_of(it.command, &reply) {
+                Ok(None) => (End::Done(reply, LongText::None), Ok(None)),
                 // It is lost until all of it is here.
-                Some(text) => {
-                    if serial > self.again {
-                        let channel = text.channel;
-                        let incoming = Incoming::new(text, DOC_BYTES_MAX).map_err(|_| "a text that is larger than any may be")?;
-                        if self.texts.insert(channel, (id, incoming)).is_some() {
-                            return Err("two texts on one channel".into());
-                        }
-                    }
-                    End::Done(reply, LongText::Lost)
-                }
+                Ok(text) => (End::Done(reply, LongText::Lost), Ok(text)),
+                Err(bad) => (End::Nobody(Fate::Done), Err(bad)),
             },
-        });
+        };
+        // (first of all: whatever is wrong with its text, it was done)
+        it.state = State::Over(end);
         if it.is_left {
             self.asked.remove(&id);
+        }
+        if let Some(text) = text.map_err(|_| "a reply that isn't one to this command")?.filter(|_| serial > self.again) {
+            let channel = text.channel;
+            let incoming = Incoming::new(text, DOC_BYTES_MAX).map_err(|_| "a text that is larger than any may be")?;
+            if self.texts.insert(channel, (id, incoming)).is_some() {
+                return Err("two texts on one channel".into());
+            }
         }
         Ok(())
     }
@@ -247,6 +259,7 @@ impl Run {
             return Ok(());
         };
         let bad = |_: BadJson| "a reply that isn't one to this command";
+        let is_its = |command| if command == OrNew::Known(it.command) { Ok(()) } else { Err("what became of another command than the one that was asked about") };
         it.state = State::Over(match reply.read().map_err(bad)? {
             RequestOutcomeReply::Running(_) => {
                 it.on = link;
@@ -254,14 +267,21 @@ impl Run {
             }
             RequestOutcomeReply::NotRun(_) => End::Nobody(Fate::NotRun),
             RequestOutcomeReply::Unknown(_) => End::Nobody(Fate::Unknown),
-            RequestOutcomeReply::Refused(it) => End::Refused(it.refusal),
-            RequestOutcomeReply::Done(_) => match reply_in(&reply).map_err(bad)? {
-                None => End::Nobody(Fate::Done),
-                Some(reply) => {
-                    let text = if text_of(it.command, &reply).map_err(bad)?.is_some() { LongText::Lost } else { LongText::None };
-                    End::Done(reply, text)
+            RequestOutcomeReply::Refused(its) => {
+                is_its(its.command)?;
+                End::Refused(its.refusal)
+            }
+            RequestOutcomeReply::Done(_) => {
+                let AsWritten { answer: its } = reply.read().map_err(bad)?;
+                is_its(its.command)?;
+                match its.reply {
+                    None => End::Nobody(Fate::Done),
+                    Some(reply) => {
+                        let text = if text_of(it.command, &reply).map_err(bad)?.is_some() { LongText::Lost } else { LongText::None };
+                        End::Done(reply, text)
+                    }
                 }
-            },
+            }
         });
         Ok(())
     }
@@ -288,10 +308,15 @@ fn text_of(command: CommandName, reply: &Typed) -> Result<Option<Streamed>, BadJ
         _ => None,
     })
 }
-/// The reply in a `request.outcome`, as it was written.
-fn reply_in(outcome: &Typed) -> Result<Option<Typed>, BadJson> {
-    let field = |of: &Typed, name| of.read::<BTreeMap<String, Typed>>().map(|mut fields| fields.remove(name));
-    field(outcome, "answer")?.map_or(Ok(None), |answer| field(&answer, "reply"))
+/// `desk::AnsweredRequest`, with the reply as it was written.
+#[derive(Deserialize)]
+struct AsWritten {
+    answer: Its,
+}
+#[derive(Deserialize)]
+struct Its {
+    command: OrNew<CommandName>,
+    reply: Option<Typed>,
 }
 
 /// Whether nobody can tell how it ended, in the core's own words.

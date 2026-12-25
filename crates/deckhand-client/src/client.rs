@@ -102,7 +102,7 @@ impl Client {
     /// The same for a command that is known only when the program runs. Its reply is JSON (`Done::whole`).
     pub fn call_any(&mut self, command: Command, until: Instant) -> Result<Answer<Typed>, Unanswered> {
         let not_run = |why| Unanswered { fate: Fate::NotRun, why };
-        self.ready(until).map_err(not_run)?;
+        self.ready(None, until).map_err(not_run)?;
         let request = self.run.next(command);
         let (id, name) = (request.id, request.command.name());
         let message = write(&ClientMessage::Command(request));
@@ -124,17 +124,17 @@ impl Client {
     pub fn wait_on<R: DeserializeOwned>(&mut self, question: Question<R>, until: Instant) -> Result<Answer<R>, Unanswered> {
         let (id, question) = (question.request, question.of());
         self.run.take_up(id, question.command);
-        match self.ready(until) {
-            Ok(()) => typed(self.wait(id, Some(question), until)?),
+        match self.ready(Some(id), until) {
             Err(Why::Late) => typed(Answer::Asks(question)),
-            Err(why) => Err(self.give_up(id, why)),
+            Err(why) => typed(self.leave(id, why)?),
+            Ok(()) => typed(self.wait(id, Some(question), until)?),
         }
     }
 
     /// Once this returns, `next_event` gives what happens from then on. Whoever listens anew says which place it knows
     /// (`since`), to be given what came after it.
     pub fn listen(&mut self, to: EventsSubscribe, until: Instant) -> Result<(), Why> {
-        self.ready(until)?;
+        self.ready(None, until)?;
         self.events.ask(to.clone());
         self.tell(&ClientMessage::EventsSubscribe(to), until)
     }
@@ -171,7 +171,7 @@ impl Client {
 
     /// The agent was shown all news up to this one (`wait`). Once this returns, the core knows.
     pub fn news_seen(&mut self, seq: Count, until: Instant) -> Result<(), Why> {
-        self.ready(until)?;
+        self.ready(None, until)?;
         self.tell(&ClientMessage::NewsSeen(NewsSeen { seq }), until)
     }
     /// Says something that has no answer, and waits until the core has heard it. After an error it can be said again.
@@ -189,32 +189,53 @@ impl Client {
     /// Until this request is over, or the user is asked. `asked`: they were already, and now it is waited for.
     fn wait(&mut self, id: RequestId, asked: Option<Question<Typed>>, until: Instant) -> Result<Answer<Typed>, Unanswered> {
         let mut lost = None;
-        loop {
-            if let Some(end) = self.run.end(id) {
-                return said(end, lost.unwrap_or(Why::Lost));
+        let mut why = loop {
+            if self.is_over(id) {
+                break lost.unwrap_or(Why::Lost);
             }
             if asked.is_none()
                 && let Some(question) = self.question(id)
             {
                 return Ok(Answer::Asks(question));
             }
-            let Err(mut why) = self.hear_of(id, until) else { continue };
-            // once more, on a new link
-            if lost.is_none() && why.passes() {
-                match self.come_back(Some(&why), until) {
-                    Ok(()) => {
-                        lost = Some(why);
-                        continue;
-                    }
-                    Err(last) => why = last,
-                }
+            let Err(why) = self.hear_of(id, until) else { continue };
+            if self.is_over(id) || lost.is_some() || !why.passes() {
+                break why;
             }
-            return match (why, asked) {
-                (Why::Late, Some(question)) => Ok(Answer::Asks(question)),
-                (Why::Late, None) => self.stop(id),
-                (why, _) => Err(self.give_up(id, why)),
-            };
+            // once more, on a new link
+            match self.come_back(Some(&why), until) {
+                Ok(()) => lost = Some(why),
+                Err(last) => break last,
+            }
+        };
+        if why == Why::Late && !self.run.has_end(id) {
+            match asked {
+                Some(question) => return Ok(Answer::Asks(question)),
+                None => why = self.stop(id),
+            }
         }
+        self.leave(id, why)
+    }
+    /// All of its end is here.
+    fn is_over(&self, id: RequestId) -> bool {
+        self.run.has_end(id) && !self.run.owes_text(id)
+    }
+    /// The one way out of a wait. **An end that is here is told, whatever became of the link,** and only without one nobody
+    /// knows. `why`: what kept it, or its text, from coming.
+    fn leave(&mut self, id: RequestId, why: Why) -> Result<Answer<Typed>, Unanswered> {
+        if self.run.owes_text(id) {
+            // (nobody will read the rest)
+            self.ended(&Why::Lost);
+        }
+        let (fate, why) = match self.run.end(id) {
+            Some(End::Done(reply, text)) => return Ok(Answer::Done(Done { reply, text })),
+            Some(End::Refused(refusal)) if refusal.code() == ErrorCode::Cancelled && why == Why::Late => (Fate::Stopped, why),
+            Some(End::Refused(refusal)) if is_unknown(&refusal) => (Fate::Unknown, Why::Refused(refusal)),
+            Some(End::Refused(refusal)) => return Ok(Answer::Refused(refusal)),
+            Some(End::Nobody(fate)) => (fate, why),
+            None => (Fate::Unknown, why),
+        };
+        Err(Unanswered { fate, why })
     }
     fn question(&self, id: RequestId) -> Option<Question<Typed>> {
         let (asked, command) = self.run.question(id)?;
@@ -229,31 +250,25 @@ impl Client {
         }
         self.step(until)
     }
-    /// It took too long. It may be over before the core hears that, and then that counts.
-    fn stop(&mut self, id: RequestId) -> Result<Answer<Typed>, Unanswered> {
+    /// It took too long. It may be over before the core hears that, and then that counts. Why it has no end, if it has none.
+    fn stop(&mut self, id: RequestId) -> Why {
         let until = Instant::now() + CANCEL_WAIT;
         let cancel = self.run.next(RequestCancel { request: id }.into());
         let mut heard = self.send(&[&write(&ClientMessage::Command(cancel))], until);
-        loop {
-            match self.run.end(id) {
-                Some(End::Refused(refusal)) if refusal.code() == ErrorCode::Cancelled => return Err(Unanswered { fate: Fate::Stopped, why: Why::Late }),
-                Some(end) => return said(end, Why::Late),
-                None if heard.is_err() => return Err(self.give_up(id, Why::Late)),
-                None => heard = self.step(until),
-            }
+        while heard.is_ok() && !self.is_over(id) {
+            heard = self.step(until);
         }
-    }
-    /// Its end may still come, and nobody waits for it.
-    fn give_up(&mut self, id: RequestId, why: Why) -> Unanswered {
-        self.run.leave(id);
-        Unanswered { fate: Fate::Unknown, why }
+        match heard {
+            Ok(()) | Err(Why::Late | Why::Lost) => Why::Late,
+            Err(why) => why,
+        }
     }
 
     // ---- links
 
     /// There is a link, as far as anybody can see: what came while nobody looked was read. So a command isn't lost to a core
-    /// that ended an hour ago.
-    fn ready(&mut self, until: Instant) -> Result<(), Why> {
+    /// that ended an hour ago. Or the end of `id` is here, and nobody needs one: it can have come with the last words of a link.
+    fn ready(&mut self, id: Option<RequestId>, until: Instant) -> Result<(), Why> {
         let mut why = None;
         while self.link.is_some() {
             if Instant::now() >= until {
@@ -262,11 +277,14 @@ impl Client {
             match self.step(Instant::now()) {
                 Ok(()) => {}
                 Err(Why::Late) => return Ok(()),
-                Err(ended) if ended.passes() => why = Some(ended),
-                Err(ended) => return Err(ended),
+                Err(ended) => why = Some(ended),
             }
         }
-        self.come_back(why.as_ref(), until)
+        match why {
+            _ if id.is_some_and(|id| self.run.has_end(id)) => Ok(()),
+            Some(why) if !why.passes() => Err(why),
+            why => self.come_back(why.as_ref(), until),
+        }
     }
     /// A new link of the same run, as soon as there is a core. `why`: what ended the last one.
     fn come_back(&mut self, why: Option<&Why>, until: Instant) -> Result<(), Why> {
@@ -307,11 +325,11 @@ impl Client {
         match why {
             Why::Refused(refusal) => match after(refusal.code()) {
                 After::Stop => self.over = Some(refusal.clone()),
-                After::NewRun => self.run = Run::new(),
+                After::NewRun => self.run.begins_anew(),
                 After::ComeBack => {}
             },
             // The core would send the same again to the same run.
-            Why::Nonsense(_) => self.run = Run::new(),
+            Why::Nonsense(_) => self.run.begins_anew(),
             Why::NoToken | Why::NotThere(_) | Why::Lost | Why::Late | Why::Stranger(_) => {}
         }
     }
@@ -414,13 +432,4 @@ fn read(message: &[u8]) -> Result<FromCore, Why> {
         let why = json::check(message, CORE_JSON).err().map_or("none of its messages".into(), |why| format!("not valid JSON: {why}"));
         Why::Nonsense(why)
     })
-}
-/// `why`: what kept its answer from coming, if nobody can say it.
-fn said(end: End, why: Why) -> Result<Answer<Typed>, Unanswered> {
-    match end {
-        End::Done(reply, text) => Ok(Answer::Done(Done { reply, text })),
-        End::Refused(refusal) if is_unknown(&refusal) => Err(Unanswered { fate: Fate::Unknown, why: Why::Refused(refusal) }),
-        End::Refused(refusal) => Ok(Answer::Refused(refusal)),
-        End::Nobody(fate) => Err(Unanswered { fate, why }),
-    }
 }

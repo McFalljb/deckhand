@@ -2,6 +2,7 @@
 
 use std::{
     io::{Read, Write},
+    net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     sync::mpsc::channel,
     thread::{self, JoinHandle},
@@ -66,6 +67,21 @@ impl Peer {
     fn is_done(&mut self, to: &Value, reply: Value) {
         self.answers(to, json!({ "state": "final", "answer": { "end": "ok", "reply": reply } }));
     }
+    fn finishes(&mut self, what: &Value, reply: Value) {
+        self.serial += 1;
+        self.says(json!({ "type": "finished", "id": what["id"], "serial": self.serial, "needs": { "epoch": "1", "rev": 1 }, "answer": { "end": "ok", "reply": reply } }));
+    }
+    fn asks(&mut self, before: &Value) {
+        self.answers(before, json!({ "state": "needs_confirmation", "ask": "ask_1", "summary": "Close it?", "may_cancel": true, "token": "accept-me" }));
+    }
+    fn refuses_the_link(&mut self, code: &str) {
+        self.says(json!({ "type": "refused", "protocol": { "speaks": 2, "accepts": 2 }, "refusal": { "code": code, "message": "It is so." } }));
+    }
+    /// The answer to `doc.compare`, and the beginning of its text.
+    fn begins_a_text(&mut self, to: &Value) {
+        self.is_done(to, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+        self.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"ab" });
+    }
 }
 
 /// A server that has links one after the other. It ends with the test's program at the latest.
@@ -98,11 +114,15 @@ fn script() -> Value {
 }
 
 type Says = fn(&mut Peer, &Value);
+type Ends = Result<Answer<DocCompareReply>, Unanswered>;
+fn has_lost_its_text(it: &Ends) -> bool {
+    matches!(it, Ok(Answer::Done(it)) if it.text == LongText::Lost)
+}
 
 /// The call ends at once, and says so. The core would tell the same run the same again, so the next call is of another.
 #[test]
 fn what_isnt_of_the_protocol_ends_the_call_at_once() {
-    let cases: [(&str, Says); 17] = [
+    let cases: [(&str, Says); 14] = [
         ("not valid JSON", |peer, _| peer.sends(&Frame::Message(b"{\"type\":\"resu"))),
         ("the key \"held\" twice", |peer, _| peer.sends(&Frame::Message(br#"{"type":"result","held":1,"held":2}"#))),
         ("none of its messages", |peer, _| peer.says(json!({ "type": "result", "id": "hunter2" }))),
@@ -111,6 +131,7 @@ fn what_isnt_of_the_protocol_ends_the_call_at_once() {
         ("larger than any may be", |peer, _| drop(peer.link.write_all(b"\0\0\0\0\x07\xff\xff\xff\xff"))),
         ("never asked", |peer, asked| peer.is_done(&json!({ "id": asked["id"].as_str().unwrap().replace("_1", "_9") }), json!({}))),
         ("never asked", |peer, _| peer.is_done(&json!({ "id": "req_0000000000000001_00000000000000a1_1" }), json!({}))),
+        ("never asked", |peer, asked| peer.is_done(&json!({ "id": asked["id"].as_str().unwrap().replace("req_0000000000000001", "req_0000000000000002") }), json!({}))),
         ("the one before it is missing", |peer, asked| {
             peer.serial += 1;
             peer.is_done(asked, json!({}));
@@ -122,22 +143,6 @@ fn what_isnt_of_the_protocol_ends_the_call_at_once() {
         ("a text that nobody asked for", |peer, _| peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"x" })),
         ("a text that nobody asked for", |peer, _| peer.sends(&Frame::Close { channel: Channel::MIN })),
         ("a terminal that nobody asked for", |peer, _| peer.sends(&Frame::Resize { channel: Channel::MIN, offset: 0, grid: Grid { cols: 1, rows: 1, cell_w: 1, cell_h: 1 } })),
-        ("larger than any may be", |peer, asked| {
-            let mut text = json!(Streamed::new(Channel::MIN, b""));
-            text["bytes"] = (DOC_BYTES_MAX + 1).into();
-            peer.is_done(asked, json!({ "with": "disk", "text": text }));
-        }),
-        ("a piece too many", |peer, asked| {
-            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
-            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abc" });
-            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 3, bytes: b"d" });
-        }),
-        ("isn't the one that was announced", |peer, asked| {
-            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
-            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abx" });
-            peer.sends(&Frame::Close { channel: Channel::MIN });
-        }),
-        ("a reply that isn't one to this command", |peer, asked| peer.is_done(asked, json!({ "with": "disk" }))),
     ];
     for (says, does) in cases {
         let server = server(move |next| {
@@ -162,18 +167,121 @@ fn what_isnt_of_the_protocol_ends_the_call_at_once() {
     }
 }
 
+/// What was said with the end is wrong, or never came. The command was done all the same.
+#[test]
+fn a_command_whose_text_is_wrong_or_cut_off_was_done() {
+    let cases: [(&str, Says); 5] = [
+        ("a text larger than any may be", |peer, asked| {
+            let mut text = json!(Streamed::new(Channel::MIN, b""));
+            text["bytes"] = (DOC_BYTES_MAX + 1).into();
+            peer.is_done(asked, json!({ "with": "disk", "text": text }));
+        }),
+        ("a piece too many", |peer, asked| {
+            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abc" });
+            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 3, bytes: b"d" });
+        }),
+        ("another text than the one that was announced", |peer, asked| {
+            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+            peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abx" });
+            peer.sends(&Frame::Close { channel: Channel::MIN });
+        }),
+        ("the link is lost", |peer, asked| {
+            peer.begins_a_text(asked);
+            let _ = peer.link.shutdown(Shutdown::Both);
+        }),
+        ("the rest never comes", |peer, asked| peer.begins_a_text(asked)),
+    ];
+    for (what, does) in cases {
+        let server = server(move |next| {
+            let mut peer = next();
+            peer.welcomes(script());
+            let asked = peer.hears().unwrap();
+            does(&mut peer, &asked);
+            // Nobody reads the rest of it, and there is nothing left to cancel. So that link ends.
+            assert_eq!(peer.hears(), None, "{what}");
+            let mut peer = next();
+            peer.welcomes(script());
+            let asked = peer.hears().unwrap();
+            peer.is_done(&asked, json!({}));
+        });
+        let mut client = server.client();
+        let (before, until) = (Instant::now(), if what == "the rest never comes" { in_ms(200) } else { soon() });
+        let ended = client.call(compare(), until);
+        assert!(has_lost_its_text(&ended) && before.elapsed() < SOON / 2, "{what}: {ended:?}");
+        assert!(matches!(client.call(close(1), soon()), Ok(Answer::Done(_))), "{what}");
+        server.serves.join().unwrap();
+    }
+}
+
+/// Whatever becomes of the link and of the run: an end that has come is told to whoever takes the question up, at once.
+#[test]
+fn an_end_that_is_here_is_told_though_its_link_is_gone() {
+    type Goes = fn(&mut Peer);
+    let cases: [(&str, Goes); 4] = [
+        ("the link is lost", |_| {}),
+        ("the run is somebody else's now", |peer| peer.refuses_the_link("already_exists")),
+        ("something that isn't of the protocol", |peer| peer.says(json!(7))),
+        ("nobody is let in any more", |peer| peer.refuses_the_link("unknown_token")),
+    ];
+    for (what, ends) in cases {
+        for is_known in [false, true] {
+            let (may_go, goes) = channel();
+            let server = server(move |next| {
+                let mut peer = next();
+                peer.welcomes(script());
+                let asked = peer.hears().unwrap();
+                peer.asks(&asked);
+                peer.finishes(&asked, json!({}));
+                goes.recv_timeout(SOON).unwrap();
+                ends(&mut peer);
+            });
+            let mut client = server.client();
+            let Ok(Answer::Asks(question)) = client.call(close(1), soon()) else { panic!("{what}") };
+            may_go.send(()).unwrap();
+            server.serves.join().unwrap();
+            if is_known {
+                // (another call finds out first)
+                assert!(client.call(close(2), in_ms(50)).is_err(), "{what}");
+            }
+            let before = Instant::now();
+            let ended = client.wait_on(question, soon());
+            assert!(matches!(ended, Ok(Answer::Done(_))) && before.elapsed() < SOON / 2, "{what}: {ended:?}");
+        }
+    }
+}
+
+/// Why the core lets this program in no more says more than that it took too long.
+#[test]
+fn a_refusal_that_comes_instead_of_the_cancelled_end_is_told() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        let (_asked, _cancel) = (peer.hears(), peer.hears());
+        peer.refuses_the_link("unknown_token");
+        peer.hears()
+    });
+    let ended = server.client().call(close(1), in_ms(100)).unwrap_err();
+    assert!(ended.fate == Fate::Unknown && matches!(&ended.why, Why::Refused(why) if why.message() == "It is so."), "{ended:?}");
+}
+
 /// A reply that this program can't read is a mistake, but the command was done.
 #[test]
 fn a_reply_of_another_shape_was_an_answer_all_the_same() {
     let server = server(|next| {
-        let mut peer = next();
-        peer.welcomes(script());
-        let asked = peer.hears().unwrap();
-        peer.is_done(&asked, json!([]));
-        peer.hears()
+        for reply in [json!([]), json!({ "with": "disk" })] {
+            let mut peer = next();
+            peer.welcomes(script());
+            let asked = peer.hears().unwrap();
+            peer.is_done(&asked, reply);
+            peer.hears();
+        }
     });
-    let ended = server.client().call(close(1), soon()).unwrap_err();
-    assert!(ended.fate == Fate::Done && matches!(ended.why, Why::Nonsense(_)), "{ended:?}");
+    let first = server.client().call(close(1), soon()).unwrap_err();
+    let second = server.client().call(compare(), soon()).unwrap_err();
+    for ended in [first, second] {
+        assert!(ended.fate == Fate::Done && matches!(ended.why, Why::Nonsense(_)), "{ended:?}");
+    }
 }
 
 #[test]
@@ -193,13 +301,17 @@ fn somebody_else_than_was_expected_is_asked_nothing() {
 /// the real one shows: `losses`.)
 #[test]
 fn what_was_done_is_said_to_be_done_as_far_as_the_core_can_say() {
-    type Is = fn(&Result<Answer<DocCompareReply>, Unanswered>) -> bool;
+    type Is = fn(&Ends) -> bool;
+    let is_nonsense: Is = |it| matches!(it, Err(Unanswered { fate: Fate::Unknown, why: Why::Nonsense(_) }));
     let text = json!(Streamed::new(Channel::MIN, b"abc"));
-    let cases: [(Value, Is); 4] = [
+    let cases: [(Value, Is); 6] = [
         (json!({ "state": "done", "answer": { "command": "doc.compare" } }), |it| matches!(it, Err(Unanswered { fate: Fate::Done, why: Why::Lost }))),
-        (json!({ "state": "done", "answer": { "command": "doc.compare", "reply": { "with": "disk", "text": text } } }), |it| matches!(it, Ok(Answer::Done(it)) if it.text == LongText::Lost)),
+        (json!({ "state": "done", "answer": { "command": "doc.compare", "reply": { "with": "disk", "text": text } } }), has_lost_its_text),
         (json!({ "state": "refused", "command": "doc.compare", "refusal": { "code": "busy", "message": "No." } }), |it| matches!(it, Ok(Answer::Refused(why)) if why.message() == "No.")),
-        (json!({ "state": "of a later build" }), |it| matches!(it, Err(Unanswered { fate: Fate::Unknown, why: Why::Nonsense(_) }))),
+        (json!({ "state": "of a later build" }), is_nonsense),
+        // Of another command than the one that was asked about.
+        (json!({ "state": "done", "answer": { "command": "tab.focus" } }), is_nonsense),
+        (json!({ "state": "refused", "command": "tab.focus", "refusal": { "code": "busy", "message": "No." } }), is_nonsense),
     ];
     for (says, is) in cases {
         let its = says.clone();
@@ -307,7 +419,7 @@ fn a_question_comes_without_its_token() {
         let mut peer = next();
         peer.welcomes(script());
         let asked = peer.hears().unwrap();
-        peer.answers(&asked, json!({ "state": "needs_confirmation", "ask": "ask_1", "summary": "Close it?", "may_cancel": true, "token": "accept-me" }));
+        peer.asks(&asked);
         peer.hears()
     });
     let Ok(Answer::Asks(question)) = server.client().call(close(1), soon()) else { panic!() };

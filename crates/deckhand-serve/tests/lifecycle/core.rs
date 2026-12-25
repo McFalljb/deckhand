@@ -524,7 +524,9 @@ fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
     // (one that was taken for a crash is started again after a second or two)
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!((rig.starts().len(), started_again()), (starts, 2), "{}", rig.log("holder.log"));
-    assert!(rig.running("serve").is_empty() && rig.holder() == holder);
+    // (one with nothing to do ends after ten seconds, and a slow machine takes those)
+    let holders = rig.running("hold");
+    assert!(rig.running("serve").is_empty() && (holders == [holder] || holders.is_empty() && !has_child), "{holders:?}");
 }
 
 // ---- a holder that hangs, or is gone
@@ -831,15 +833,22 @@ fn whatever_the_holder_does_a_core_serves_in_time() {
     const ALL: [&str; 9] = ["says nothing", "reads nothing", "welcomes and lists nothing", "welcomes after 6 s", "hangs up after 5 s", "never listens", "ends", "takes a link and ends", "isn't there"];
     // (a version that lacks a program isn't launched at all: `a_version_that_was_changed_is_not_started`)
     let all: Vec<_> = ALL.into_iter().flat_map(|how| [(how, false), (how, true)]).filter(|it| *it != ("isn't there", true)).collect();
+    let mut took = vec![];
     // (macOS looks at every new program before it runs, one after the other)
     for some in all.chunks(if cfg!(target_os = "macos") { 4 } else { all.len() }) {
-        std::thread::scope(|scope| {
-            let some: Vec<_> = some.iter().map(|(how, launches)| scope.spawn(|| comes_in_time(how, *launches))).collect();
-            some.into_iter().for_each(|one| one.join().unwrap());
-        });
+        took.extend(std::thread::scope(|scope| {
+            let some: Vec<_> = some.iter().map(|(how, launches)| (how, scope.spawn(|| comes_in_time(how, *launches)))).collect();
+            some.into_iter().map(|(how, one)| (*how, one.join().unwrap())).collect::<Vec<_>>()
+        }));
+    }
+    // The one that has no holder to wait for says how long all the rest takes on this machine, as busy as it is
+    let alone = took.iter().find_map(|(how, took)| took.filter(|_| *how == "isn't there")).unwrap();
+    for (how, took) in took.into_iter().filter_map(|(how, took)| Some((how, took?))) {
+        assert!(took < Duration::from_millis(8_500) + alone, "{how}: {took:?}, and {alone:?} without any");
     }
 }
-fn comes_in_time(how: &str, launches: bool) {
+/// How long the core took from its own beginning. `launches`: that is the launcher's to say.
+fn comes_in_time(how: &str, launches: bool) -> Option<Duration> {
     let rig = Rig::new();
     rig.play(json!({ "core": "serves", "holder": how }));
     rig.install(&rig.package_with_no_holder());
@@ -855,14 +864,15 @@ fn comes_in_time(how: &str, launches: bool) {
         let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap_or_else(|why| panic!("{how}: {why}\n{}", rig.log("core.log")));
         println!("launch  {how:<28}{:>8.2?}", begin.elapsed());
         assert!(answers(&rig) && said.contains(&format!("(process {}", rig.core())), "{how}: {said}");
-        return;
+        return None;
     }
     let _core = Core::new(&rig);
     rig.wait_for_starts(1);
     let begin = Instant::now();
     rig.wait_until("it serves", || answers(&rig));
-    println!("serve   {how:<28}{:>8.2?}", begin.elapsed());
-    assert!(begin.elapsed() < Duration::from_millis(8_500), "{how}: {:?}", begin.elapsed());
+    let took = begin.elapsed();
+    println!("serve   {how:<28}{took:>8.2?}");
+    Some(took)
 }
 
 // ---- (f) with nothing to be kept

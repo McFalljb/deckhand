@@ -148,6 +148,8 @@ pub(super) struct Turn {
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.
     pub has_happened: bool,
+    /// See `Cx::lasts`.
+    pub lasts: bool,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -157,8 +159,11 @@ impl Turn {
         self.all_begun().next().is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
-    /// The most that anything does which leaves.
+    /// The most that anything does which leaves, and so how well this unit has to be stored.
     pub fn effect(&self) -> Effect {
+        if self.lasts {
+            return Effect::Acts;
+        }
         self.all_begun().map(|begun| begun.what.effect()).chain(self.to_holder.iter().map(|word| word.effect)).max().unwrap_or(Effect::Looks)
     }
 }
@@ -282,6 +287,11 @@ impl Cx<'_> {
     /// be on the drive first.
     pub fn has_happened(&self) -> bool {
         self.turn.has_happened
+    }
+    /// This unit has to be on the drive before anybody hears of it, though nothing leaves that acts: it takes something away from
+    /// somebody, like a grant, and a power cut must not give it back.
+    pub fn lasts(&mut self) {
+        self.turn.lasts = true;
     }
     /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
     /// `terminal` can call this, and only for what neither starts a child nor lets it go.

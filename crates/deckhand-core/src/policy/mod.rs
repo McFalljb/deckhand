@@ -265,6 +265,8 @@ impl Handle for PolicySet {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let place = if let Place::Project(project) = &self.place { Some(*project) } else { None };
         cx.model.policy.choose(&place, self.change.clone())?;
+        // (most choices give one more and another less, so none is told apart)
+        cx.lasts();
         cx.tell(News::Set(self));
         Ok(Done {}.into())
     }
@@ -284,6 +286,7 @@ impl Handle for StandingApprovalRevoke {
         cx.model.policy.set().clone().revoke(&self)?;
         cx.model.policy.approvals.insert(self.approval, None);
         cx.model.policy.work_out();
+        cx.lasts();
         Ok(Done {}.into())
     }
 }

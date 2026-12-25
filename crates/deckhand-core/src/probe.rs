@@ -359,6 +359,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "bell" => activity::post(cx, NoticeKind::Finished, with, None),
             "see" => drop(cx.see().file(&Place::new(with).unwrap())),
             "of" => {}
+            "lasts" => cx.lasts(),
             "granted" => {
                 let granted = cx.granted().to_string();
                 cx.model.probe.set(with, &granted);

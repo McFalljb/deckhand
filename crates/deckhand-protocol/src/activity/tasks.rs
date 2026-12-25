@@ -106,9 +106,6 @@ impl Tasks {
     pub fn rows(&self) -> impl Iterator<Item = (&TaskRow, Option<AgentId>)> {
         self.all.iter().map(|task| (&task.row, if let Name::Agent(agent) = task.name { Some(agent) } else { None }))
     }
-    pub fn child(&self, agent: AgentId) -> Option<TaskId> {
-        self.all.iter().find(|task| task.name == Name::Agent(agent) && task.is_open()).map(|task| task.row.task)
-    }
 
     /// What nobody would say again, and what a hook that is on its way can still speak of. (What a task printed can be long, and
     /// whoever had to be told it has been.) `over`: when the program ended. What was lost with it is still a warning.

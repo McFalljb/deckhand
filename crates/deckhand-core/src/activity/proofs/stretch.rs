@@ -269,9 +269,12 @@ enum Step {
     IsRead {
         of: usize,
     },
+    /// `None`: nobody knows how.
     Ends {
-        well: bool,
+        well: Option<bool>,
     },
+    /// 1's own program ends. Or it goes on.
+    Turns,
     Waits {
         ms: u64,
     },
@@ -289,7 +292,8 @@ fn step() -> impl Strategy<Value = Step> {
         5 => Just(Step::Starts),
         4 => of().prop_map(|of| Step::Gives { of }),
         1 => of().prop_map(|of| Step::IsRead { of }),
-        4 => any::<bool>().prop_map(|well| Step::Ends { well }),
+        4 => any::<Option<bool>>().prop_map(|well| Step::Ends { well }),
+        1 => Just(Step::Turns),
         2 => (1..6_000_u64).prop_map(|ms| Step::Waits { ms }),
         1 => Just(Step::Restarts),
         1 => any::<bool>().prop_map(|child| Step::Clears { child }),
@@ -302,15 +306,16 @@ struct Run {
     gave: Option<u32>,
     was_read: bool,
     /// How it ended, and how long somebody may still read what it printed.
-    over: Option<(bool, u64)>,
+    over: Option<(Option<bool>, u64)>,
 }
 impl Run {
     /// What 1 hears of it in the end.
     fn told(&self, n: u64) -> String {
         match (self.gave, self.over) {
             (Some(gave), _) => format!("no {n} exited done: {gave}"),
-            (None, Some((true, _))) => format!("no {n} exited failed no_result"),
-            (None, _) => format!("no {n} exited failed program_failed"),
+            (None, Some((Some(true), _))) => format!("no {n} exited failed no_result"),
+            (None, Some((Some(false), _))) => format!("no {n} exited failed program_failed"),
+            (None, _) => format!("no {n} exited lost"),
         }
     }
     fn is_settled(&self, now: u64) -> bool {
@@ -329,7 +334,7 @@ proptest! {
         team.hook(1, began, &[talks(ONE, Some(false))]);
         // Of each program: whose it was, and its number. And the run that 1 waits for.
         let (mut programs, mut run, mut newest) = (vec![], None::<Run>, 2);
-        let mut is_there = false;
+        let (mut is_there, mut its_own, mut runs_itself) = (false, 1, true);
         for (gives, step) in steps.into_iter().enumerate() {
             let (gives, mut hears) = (gives as u32, vec![]);
             let which = |of: usize| (programs.len() > of).then(|| programs[programs.len() - 1 - of]);
@@ -360,10 +365,23 @@ proptest! {
                 }
                 Step::Ends { well } => {
                     let Some((n, key)) = which(0) else { continue };
-                    team.is_over(key, launch::Owner::Agent(agent(n)), Some(Exit::Code(i32::from(!well))));
+                    team.is_over(key, launch::Owner::Agent(agent(n)), well.map(|well| Exit::Code(i32::from(!well))));
                     if let Some(run) = run.as_mut().filter(|run| run.over.is_none()) {
                         run.over = Some((well, now + 5_000));
                     }
+                }
+                Step::Turns if runs_itself => {
+                    team.ends(its_own, None);
+                    runs_itself = false;
+                }
+                Step::Turns => {
+                    (its_own, runs_itself) = (1_000 + now, true);
+                    team.goes_on(1);
+                    team.begins(1, its_own);
+                    now += 1;
+                    team.waits(1);
+                    began = now;
+                    team.hook(1, began, &[talks(ONE, Some(true))]);
                 }
                 Step::Waits { ms } => {
                     now += ms;
@@ -387,6 +405,8 @@ proptest! {
                             continue;
                         }
                         hears.push(format!("no {n} can't be followed"));
+                    } else if !runs_itself {
+                        continue;
                     } else {
                         began = now;
                         team.hook(1, began, &[talks(ONE, Some(false))]);
@@ -401,7 +421,8 @@ proptest! {
                 hears.extend(run.take().map(|run| run.told(newest)));
             }
             prop_assert_eq!(team.told(1), hears);
-            prop_assert_eq!(team.state(1), if run.is_some() { "waiting_on_background" } else { "idle" });
+            let is = if !runs_itself { "exited lost" } else if run.is_some() { "waiting_on_background" } else { "idle" };
+            prop_assert_eq!(team.state(1), is);
             if run.is_some() {
                 prop_assert!(!team.state(newest).starts_with("exited"));
             }

@@ -309,7 +309,8 @@ pub fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
         cx.tell(News::Gone(agent));
     }
 }
-/// The user is asked something for it: its `ask_user`, or whether one of its commands may be done.
+/// The user is asked something for it: its `ask_user`, or whether one of its commands may be done. Whoever keeps a question for
+/// longer than a core lives says so again when the next one starts.
 pub fn asked(cx: &mut Cx<'_>, agent: AgentId, what: NeedsUser) {
     hears(cx, agent, [Report::Asked(what)]);
 }
@@ -506,7 +507,7 @@ fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
     let Some(parent) = parent else { return is_left(cx, agent) };
     let its = &cx.model.activity;
     let Some(ActivityState::Exited(it)) = its.doing.get(&agent).map(Doing::state) else { return };
-    if its.doing.get(&parent).is_some_and(|doing| doing.activity.child(agent).is_some()) {
+    if its.doing.get(&parent).is_some_and(|doing| doing.children().any(|child| child == agent)) {
         hears(cx, parent, [Report::ChildEnded { agent, outcome: it.outcome }]);
     }
     tells_of(cx, parent, agent);

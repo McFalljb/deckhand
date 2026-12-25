@@ -577,9 +577,12 @@ proptest! {
             for (i, (at, ms, said)) in comes.iter().enumerate() {
                 _ = l.hears(&mut activity, *ms, at - ms, said);
                 l.looks(&mut activity, Wall::at(*at as i64));
-                if restarts.is_some_and(|restarts| restarts[i] == 0) {
+                // (a core takes some time to start: nothing before that or after it is of the same moment)
+                let is_moment = comes.get(i + 1).is_none_or(|next| next.0 > *at);
+                if is_moment && restarts.is_some_and(|restarts| restarts[i] == 0) {
                     let stored = serde_json::to_string(&activity.kept()).unwrap();
-                    activity = Activity::again(serde_json::from_str(&stored).unwrap(), now(*at));
+                    let later = Now { wall: Wall::at(*at as i64), clock: Serial::new(at * 1_000_000 + 500_000).unwrap() };
+                    activity = Activity::again(serde_json::from_str(&stored).unwrap(), later);
                 }
             }
             // (a hook that says nothing of all this: the hooks work)

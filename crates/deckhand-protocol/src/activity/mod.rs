@@ -522,10 +522,6 @@ impl Activity {
     pub fn last_words(&self) -> Option<&Line> {
         self.last.as_ref().and_then(|(_, message)| message.as_ref())
     }
-    /// The task as which it has this agent that it started: while that runs for it, or until it is known how that ended.
-    pub fn child(&self, agent: AgentId) -> Option<TaskId> {
-        self.tasks.child(agent)
-    }
     /// What it started, as it became known: all that runs, and the last that ended.
     pub fn tasks(&self) -> impl Iterator<Item = &TaskRow> {
         self.tasks_and_agents().map(|(task, _)| task)

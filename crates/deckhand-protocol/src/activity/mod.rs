@@ -47,7 +47,6 @@
 mod kept;
 mod tasks;
 
-pub use kept::Kept;
 use serde::{Deserialize, Serialize};
 pub use tasks::{ENDED_MAX, RUNNING_MAX};
 use tasks::{End, Tasks};
@@ -336,29 +335,55 @@ pub enum Reporter {
 /// What a hook says is as old as the hook, which may have been overtaken. Everything else is newer than all before it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
-    who: Who,
-    run: Run,
+    kept: Kept,
     /// The newest moment that anything was said of.
     clock: u64,
-    stretch: Stretch,
-    folder: Newest<Option<HostPath>>,
     /// Nobody has said anything that counts since then.
     silent: Option<Wall>,
+    /// What Deckhand itself asks the user for it, each since then. That ends with the core that asked.
+    asks: Vec<(u64, NeedsUser)>,
+    /// (Some harnesses say these with each line they draw. So when that was isn't stored.)
+    folder_at: u64,
+    model_at: u64,
+    context: Newest<Option<ContextUse>>,
+}
+
+/// **All of it that outlives the core:** who it is, and what nobody would say again. It is stored whenever it is another one than
+/// before: with the beginning and the end of a turn, a task or a dialog, and not with what happens in one.
+///
+/// **Never what it does:** after a restart it is `Unknown` until somebody reports.
+///
+/// Its fields only grow: an older core can have written it, and a newer one may have to be read by an older.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    who: Who,
+    run: Run,
+    #[serde(default)]
+    stretch: Stretch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<HostPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<Model>,
+    #[serde(default)]
     turn: Newest<Turn>,
     /// Deckhand gave it a prompt then. It counts until a turn began or ended after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     prompted: Option<At>,
-    /// What Deckhand itself asks the user for it, each since then.
-    asks: Vec<(u64, NeedsUser)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dialogs: Vec<Dialog>,
     /// That a turn began, or that it goes on with another model, is the word that it has room.
+    #[serde(default)]
     quota: Newest<Option<Parked>>,
-    model: Newest<Option<Model>>,
-    context: Newest<Option<ContextUse>>,
     /// When it gave what it was started for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<Line>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped: Option<Caller>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     never_ran: Option<Failed>,
+    #[serde(default)]
     tasks: Tasks,
 }
 
@@ -461,7 +486,7 @@ struct At {
 enum Run {
     NotYet,
     Now,
-    Over(Option<Exit>, At),
+    Over(Option<Exit>),
 }
 /// One of the harness itself, by its own name, and the last word about it. If that isn't `open`, it closed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -477,68 +502,69 @@ impl Activity {
         Self::of(Who { agent, role, harness, reporter, answers })
     }
     fn of(who: Who) -> Self {
-        Self {
+        let kept = Kept {
             who,
             run: Run::NotYet,
-            clock: 0,
             stretch: Stretch::default(),
-            folder: Newest::default(),
-            silent: None,
+            folder: None,
+            model: None,
             turn: Newest::default(),
             prompted: None,
-            asks: vec![],
             dialogs: vec![],
             quota: Newest::default(),
-            model: Newest::default(),
-            context: Newest::default(),
             result: None,
             warnings: vec![],
             stopped: None,
             never_ran: None,
             tasks: Tasks::default(),
-        }
+        };
+        Self { kept, clock: 0, silent: None, asks: vec![], folder_at: 0, model_at: 0, context: Newest::default() }
+    }
+    /// To be stored beside what else is known of the agent, whenever it is another one than before.
+    pub fn kept(&self) -> &Kept {
+        &self.kept
     }
 
     pub fn agent(&self) -> AgentId {
-        self.who.agent
+        self.kept.who.agent
     }
     pub fn harness(&self) -> &HarnessId {
-        &self.who.harness
+        &self.kept.who.harness
     }
     pub fn role(&self) -> AgentRole {
-        self.who.role
+        self.kept.who.role
     }
     pub fn reporter(&self) -> Reporter {
-        self.who.reporter
+        self.kept.who.reporter
     }
     /// Whether it was started to give a result.
     pub fn answers(&self) -> bool {
-        self.who.answers
+        self.kept.who.answers
     }
     pub fn has_result(&self) -> bool {
-        self.result.is_some()
+        self.kept.result.is_some()
     }
     /// Whether a turn runs, as far as anybody said. That isn't what it is doing: a question can hide it, and a lost link.
     pub fn in_turn(&self) -> bool {
-        self.turn.is == Turn::Runs
+        self.kept.turn.is == Turn::Runs
     }
     /// How its last turn ended, if none runs and somebody said so.
     fn last(&self) -> Option<&(TurnEnd, Option<Line>)> {
-        if let Turn::Over(last) = &self.turn.is { last.as_ref() } else { None }
+        if let Turn::Over(last) = &self.kept.turn.is { last.as_ref() } else { None }
     }
     pub fn conversation(&self) -> Option<&ConversationId> {
-        self.stretch.conversation.as_ref()
+        self.kept.stretch.conversation.as_ref()
     }
     /// The folder that its conversation is in, as far as this program has said.
     pub fn folder(&self) -> Option<&HostPath> {
-        self.folder.is.as_ref()
+        self.kept.folder.as_ref()
     }
     /// The model that it has.
     pub fn model(&self) -> Option<&Line> {
-        self.model.is.as_ref().map(|it| &it.model)
+        self.kept.model.as_ref().map(|it| &it.model)
     }
     pub fn thinking(&self) -> Option<&Line> {
-        self.model.is.as_ref()?.thinking.as_ref()
+        self.kept.model.as_ref()?.thinking.as_ref()
     }
     /// How full its context is.
     pub fn context(&self) -> Option<&ContextUse> {
@@ -550,7 +576,7 @@ impl Activity {
     }
     /// What its harness runs, as it became known: all that runs, and the last that ended.
     pub fn tasks(&self) -> impl Iterator<Item = &TaskRow> {
-        self.tasks.rows()
+        self.kept.tasks.rows()
     }
     /// The moment of whatever happens to it now: later than all before it.
     pub fn moment(&self, now: Now) -> u64 {
@@ -563,26 +589,26 @@ impl Activity {
     /// **An open command is work, not a stall.** It takes both, no output and no computing time for `quiet_ms`, and the
     /// task's own limit has to be over if it has one. A timer and a server are never asked about.
     pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> Option<Wall> {
-        self.tasks.stalled(task, computed, now, quiet_ms)
+        self.kept.tasks.stalled(task, computed, now, quiet_ms)
     }
 
     /// What it is doing. If several fit, the first of the order at [`ActivityState`]. `children`: the agents that it started, that still
     /// run, and whose end will wake it, each by its line among its tasks.
     pub fn state(&self, now: Wall, children: &[TaskId]) -> ActivityState {
-        match self.run {
+        match self.kept.run {
             Run::NotYet => return ActivityState::NotStarted(NotStarted {}),
-            Run::Over(exit, _) => return ActivityState::Exited(Exited { outcome: self.outcome(exit) }),
+            Run::Over(exit) => return ActivityState::Exited(Exited { outcome: self.outcome(exit) }),
             Run::Now => {}
         }
         let begins = self.begins().map(|since| (since, (0..TURN_WAIT_MS).contains(&now.ms().saturating_sub(since.ms()))));
-        let overdue = begins.filter(|(_, soon)| !soon && self.who.reporter == Reporter::Hooks).map(|(since, _)| since);
+        let overdue = begins.filter(|(_, soon)| !soon && self.kept.who.reporter == Reporter::Hooks).map(|(since, _)| since);
         if let Some(since) = self.silent.or(overdue) {
             return ActivityState::Unknown(Unknown { since });
         }
         if let Some((_, first)) = self.questions().min_by_key(|(since, _)| *since) {
             return ActivityState::NeedsUser(first.clone());
         }
-        if let Some(parked) = &self.quota.is {
+        if let Some(parked) = &self.kept.quota.is {
             return ActivityState::Parked(parked.clone());
         }
         if self.in_turn() || begins.is_some_and(|(_, soon)| soon) {
@@ -593,15 +619,15 @@ impl Activity {
     }
     /// When to look again if nothing is reported until then: only time changes what it does then.
     pub fn changes_at(&self) -> Option<Wall> {
-        self.begins().filter(|_| self.run == Run::Now).map(|since| Wall::at(since.ms() + TURN_WAIT_MS))
+        self.begins().filter(|_| self.kept.run == Run::Now).map(|since| Wall::at(since.ms() + TURN_WAIT_MS))
     }
     /// It has a prompt since then, and its turn hasn't begun.
     fn begins(&self) -> Option<Wall> {
-        self.prompted.filter(|_| !self.in_turn()).map(|at| at.wall)
+        self.kept.prompted.filter(|_| !self.in_turn()).map(|at| at.wall)
     }
     /// What the user is asked, by Deckhand and by its harness, each since when.
     fn questions(&self) -> impl Iterator<Item = (u64, &NeedsUser)> {
-        let dialogs = self.dialogs.iter().filter_map(|dialog| Some((dialog.said, dialog.open.as_ref()?)));
+        let dialogs = self.kept.dialogs.iter().filter_map(|dialog| Some((dialog.said, dialog.open.as_ref()?)));
         self.asks.iter().map(|(since, ask)| (*since, ask)).chain(dialogs)
     }
     /// What its harness runs that it will be woken by.
@@ -614,13 +640,13 @@ impl Activity {
         let why = self.last().and_then(|(how, message)| message.clone().filter(|_| *how == TurnEnd::Failed));
         let failed = |code| Outcome::Failed(Failed { code, message: why.clone() });
         let done = || Outcome::Done(Succeeded { warnings: self.warnings(exit) });
-        match (exit, &self.stopped) {
+        match (exit, &self.kept.stopped) {
             _ if self.has_result() => done(),
             (_, Some(by)) => Outcome::Stopped(Stopped { by: Some(by.clone()) }),
-            (None, None) => self.never_ran.clone().map_or(Outcome::Lost(Lost {}), Outcome::Failed),
-            (Some(_), None) if self.quota.is.is_some() => failed(ErrorCode::QuotaExhausted),
+            (None, None) => self.kept.never_ran.clone().map_or(Outcome::Lost(Lost {}), Outcome::Failed),
+            (Some(_), None) if self.kept.quota.is.is_some() => failed(ErrorCode::QuotaExhausted),
             (Some(exit), None) if !exit.is_good() => failed(ErrorCode::ProgramFailed),
-            (Some(_), None) if self.who.answers => failed(ErrorCode::NoResult),
+            (Some(_), None) if self.kept.who.answers => failed(ErrorCode::NoResult),
             (Some(_), None) => done(),
         }
     }
@@ -628,8 +654,8 @@ impl Activity {
     fn warnings(&self, exit: Option<Exit>) -> Vec<Line> {
         let lost = self.tasks().filter(|row| row.kind.holds() && matches!(row.outcome, Some(Outcome::Lost(_))));
         let lost = lost.map(|row| Line::cleaned(&format!("“{}” was still running and ended with it.", row.title.as_str())));
-        let badly = exit.filter(|exit| !exit.is_good() && self.stopped.is_none()).map(|exit| Line::cleaned(&format!("Its program {exit} after that.")));
-        self.warnings.iter().cloned().chain(lost).chain(badly).collect()
+        let badly = exit.filter(|exit| !exit.is_good() && self.kept.stopped.is_none()).map(|exit| Line::cleaned(&format!("Its program {exit} after that.")));
+        self.kept.warnings.iter().cloned().chain(lost).chain(badly).collect()
     }
 
     /// Takes in what is reported, and gives back what came of it. Nothing that anybody reports, in whatever order, makes it
@@ -639,16 +665,12 @@ impl Activity {
         let clock = began.map_or(self.moment(now), |began| began.get().min(now.clock.get()));
         let ago = (now.clock.get().saturating_sub(clock) / 1_000_000) as i64;
         let at = At { clock, wall: Wall::at(now.wall.ms().saturating_sub(ago)), hook: began.is_some() };
-        let mut came = match report {
+        let came = match report {
             Report::Saw(seen) => self.saw(at, seen, ids),
             report => self.take(at, report),
         };
         self.clock = self.clock.max(clock);
-        if let (Run::Over(_, over), Ok(came)) = (self.run, &mut came) {
-            came.extend(self.tasks.lose(over).into_iter().map(Came::Task));
-        }
-        self.tasks.forget(At { clock: self.clock, ..at });
-        self.dialogs.retain(|dialog| dialog.open.is_some() || may_still_come(dialog.said, self.clock));
+        self.kept.fits(At { clock: self.clock, ..at });
         debug_assert_eq!(self.check(), Ok(()));
         came
     }
@@ -656,20 +678,20 @@ impl Activity {
     /// What holds after every report.
     pub fn check(&self) -> Result<(), &'static str> {
         let open: Vec<_> = self.questions().map(|(_, question)| question.ask).collect();
-        if matches!(self.run, Run::Over(..)) && self.tasks().any(|row| row.ended.is_none()) {
+        if matches!(self.kept.run, Run::Over(..)) && self.tasks().any(|row| row.ended.is_none()) {
             return Err("its program has ended, and a task still runs");
         }
         if (0..open.len()).any(|i| open[..i].contains(&open[i])) {
             return Err("the same question is asked twice");
         }
-        if self.dialogs.len() > WAITING_MAX {
+        if self.kept.dialogs.len() > WAITING_MAX {
             return Err("it grew too large");
         }
-        self.tasks.check()
+        self.kept.tasks.check()
     }
 
     fn take(&mut self, at: At, report: Report) -> Result<Vec<Came>, Odd> {
-        match (&report, self.run) {
+        match (&report, self.kept.run) {
             (Report::GoesOn, Run::Now) => return Err(Odd::Started),
             (Report::GoesOn | Report::Started | Report::Asked(_) | Report::AskEnded(_), _) | (Report::Warned(_), Run::NotYet) | (_, Run::Now) => {}
             (_, Run::NotYet) => return Err(Odd::NotStarted),
@@ -680,7 +702,7 @@ impl Activity {
             Report::Started => return Ok(self.another_run(at, Run::Now)),
             Report::Saw(_) => unreachable!("`report` takes it apart"),
             Report::LinkLost => _ = self.silent.get_or_insert(at.wall),
-            Report::Prompted => self.prompted = Some(at),
+            Report::Prompted => self.kept.prompted = Some(at),
             Report::Asked(ask) => {
                 if !self.asks.iter().any(|(_, there)| there.ask == ask.ask) {
                     self.asks.push((at.clock, ask));
@@ -691,59 +713,55 @@ impl Activity {
                 self.asks.remove(there.ok_or(Odd::Unknown)?);
             }
             Report::Warned(warning) => {
-                if self.warnings.len() < WAITING_MAX && !self.warnings.contains(&warning) {
-                    self.warnings.push(warning);
+                if self.kept.warnings.len() < WAITING_MAX && !self.kept.warnings.contains(&warning) {
+                    self.kept.warnings.push(warning);
                 }
             }
             // (whoever was first ended it)
-            Report::Stopping { by } => _ = self.stopped.get_or_insert(by),
-            // (and nothing of it runs any more: `report`)
-            Report::Ended { exit } => self.run = Run::Over(exit, at),
-            Report::NeverRan(why) => (self.run, self.never_ran) = (Run::Over(None, at), Some(why)),
+            Report::Stopping { by } => _ = self.kept.stopped.get_or_insert(by),
+            Report::Ended { exit } => self.kept.run = Run::Over(exit),
+            Report::NeverRan(why) => (self.kept.run, self.kept.never_ran) = (Run::Over(None), Some(why)),
         }
-        Ok(vec![])
+        // (nothing goes on in a program that is gone)
+        Ok(if matches!(self.kept.run, Run::Over(_)) { told(self.kept.tasks.lose(at)) } else { vec![] })
     }
 
-    /// Everything begins anew, but for its conversation, what it has to do without in the run that is to come, and the agents that go
-    /// on running for it.
+    /// Everything begins anew, but for its conversation, what it has to do without in the run that is to come, and what the user is asked
+    /// for it: they are asked until its requests end.
     fn another_run(&mut self, at: At, run: Run) -> Vec<Came> {
-        let warnings = if matches!(self.run, Run::Over(..)) { vec![] } else { std::mem::take(&mut self.warnings) };
-        let mut tasks = std::mem::take(&mut self.tasks);
-        let lost = tasks.another_run(at);
-        let stretch = Stretch { conversation: self.stretch.conversation.take(), ..Stretch::default() };
-        let silent = (run == Run::Now).then_some(at.wall);
-        // (what the user is asked for it, they are asked until its requests end)
-        let asks = std::mem::take(&mut self.asks);
-        *self = Self { run, clock: self.clock, stretch, silent, asks, warnings, tasks, ..Self::of(self.who.clone()) };
-        told(lost)
+        let mut before = std::mem::replace(self, Self::of(self.kept.who.clone()));
+        let warnings = if matches!(before.kept.run, Run::Over(..)) { vec![] } else { before.kept.warnings };
+        (self.clock, self.asks, self.silent) = (before.clock, before.asks, (run == Run::Now).then_some(at.wall));
+        (self.kept.run, self.kept.stretch.conversation, self.kept.warnings) = (run, before.kept.stretch.conversation, warnings);
+        told(before.kept.tasks.lose(at))
     }
     /// Another conversation runs in it since then. What is of an earlier moment was the one before's, but for what is the program's:
     /// its model, its quota, what it has to do without, and what Deckhand itself asks the user for it.
     fn anew(&mut self, since: u64) {
-        self.turn.anew(since);
-        self.prompted = self.prompted.filter(|prompt| prompt.clock >= since);
-        self.dialogs.retain(|dialog| dialog.said >= since);
+        self.kept.turn.anew(since);
+        self.kept.prompted = self.kept.prompted.filter(|prompt| prompt.clock >= since);
+        self.kept.dialogs.retain(|dialog| dialog.said >= since);
         self.context.anew(since);
-        self.result = self.result.filter(|result| *result >= since);
-        self.tasks.anew(since);
+        self.kept.result = self.kept.result.filter(|result| *result >= since);
+        self.kept.tasks.anew(since);
     }
     /// All that one report says, each thing of a moment of its own: so what stands in it later is newer, also if it comes again.
     fn saw(&mut self, at: At, seen: Seen, ids: &mut impl NewIds) -> Result<Vec<Came>, Odd> {
-        match self.run {
+        match self.kept.run {
             Run::NotYet => return Err(Odd::NotStarted),
             Run::Over(..) => return Err(Odd::Over),
             Run::Now => {}
         }
         let mut came = vec![];
-        if self.stretch.hears(at.clock, seen.conversation.as_ref())? {
+        if self.kept.stretch.hears(at.clock, seen.conversation.as_ref())? {
             self.anew(at.clock);
             came.push(Came::Anew { since: at.clock });
         }
-        if let Some(folder) = seen.conversation.and_then(|it| it.folder) {
-            self.folder.hears(at.clock, Some(folder));
+        if let Some(folder) = seen.conversation.and_then(|it| it.folder).filter(|_| self.folder_at < at.clock) {
+            (self.folder_at, self.kept.folder) = (at.clock, Some(folder));
         }
         // A hook that comes at all says that the hooks work. A link is good again once it said how everything is.
-        if self.who.reporter == Reporter::Hooks || seen.facts.iter().any(|fact| matches!(fact, Fact::Now(_))) {
+        if self.kept.who.reporter == Reporter::Hooks || seen.facts.iter().any(|fact| matches!(fact, Fact::Now(_))) {
             self.silent = None;
         }
         for (i, fact) in (0..).zip(seen.facts) {
@@ -759,26 +777,28 @@ impl Activity {
             Fact::Now(now) => return self.is_so(at, &now, ids),
             Fact::TurnBegan(turn) => return self.turn_began(at, turn.prompt).into_iter().collect(),
             Fact::TurnEnded(turn) => return self.turn_ended(at, turn).into_iter().collect(),
-            Fact::SubagentAsked(fact) => self.tasks.asked(at, fact),
-            Fact::TaskBegan(task) => self.tasks.begins(at, &task, ids),
-            Fact::TaskOutput(output) => self.tasks.output(at, &output.task),
+            Fact::SubagentAsked(fact) => self.kept.tasks.asked(at, fact),
+            Fact::TaskBegan(task) => self.kept.tasks.begins(at, &task, ids),
+            Fact::TaskOutput(output) => self.kept.tasks.output(at, &output.task),
             Fact::TaskEnded(end) => {
-                let (outcome, output) = self.who.outcome_of(&end);
-                return told(self.tasks.end(&end.task, End { at, exit: end.exit, outcome, output }));
+                let (outcome, output) = self.kept.who.outcome_of(&end);
+                return told(self.kept.tasks.end(&end.task, End { at, exit: end.exit, outcome, output }));
             }
-            Fact::Tasks(list) => return told(self.tasks.list(at, &list.running, list.background == Some(true), ids)),
+            Fact::Tasks(list) => return told(self.kept.tasks.list(at, &list.running, list.background == Some(true), ids)),
             Fact::DialogOpened(dialog) => self.dialog(at, &dialog.dialog, Some(dialog.waits_for), ids),
             Fact::DialogClosed(closed) => self.dialog(at, &closed.dialog, None, ids),
             Fact::QuotaExhausted(quota) => {
-                let why = Quota { harness: self.who.harness.clone(), account: quota.account };
-                self.quota.hears(at.clock, Some(Parked { why, until: quota.resets }));
+                let why = Quota { harness: self.kept.who.harness.clone(), account: quota.account };
+                self.kept.quota.hears(at.clock, Some(Parked { why, until: quota.resets }));
             }
             Fact::Model(ModelFact { model, thinking, .. }) => {
                 // It goes on with another one: what the user chose for this.
                 if self.model().is_some_and(|before| *before != model) {
-                    self.quota.hears(self.model.at.max(at.clock), None);
+                    self.kept.quota.hears(self.model_at.max(at.clock), None);
                 }
-                self.model.hears(at.clock, Some(Model { model, thinking }));
+                if self.model_at < at.clock {
+                    (self.model_at, self.kept.model) = (at.clock, Some(Model { model, thinking }));
+                }
             }
             Fact::Context(it) => _ = self.context.hears(at.clock, Some(ContextUse { used: it.used, window: it.window, estimated: false, at: at.wall })),
             // These don't change what it does.
@@ -789,8 +809,8 @@ impl Activity {
 
     /// Everything as it is now. That a turn runs of which nobody knew is told like its beginning.
     fn is_so(&mut self, at: At, now: &NowFact, ids: &mut impl NewIds) -> Vec<Came> {
-        let (mut before, newer): (Vec<_>, _) = std::mem::take(&mut self.dialogs).into_iter().partition(|dialog| dialog.said <= at.clock);
-        self.dialogs = newer;
+        let (mut before, newer): (Vec<_>, _) = std::mem::take(&mut self.kept.dialogs).into_iter().partition(|dialog| dialog.said <= at.clock);
+        self.kept.dialogs = newer;
         let mut came = None;
         if now.turn && !self.in_turn() {
             came = self.turn_began(at, None);
@@ -800,13 +820,13 @@ impl Activity {
         for dialog in &now.dialogs {
             // (one that was open is the same question)
             let there = before.iter().position(|there| there.name == dialog.dialog);
-            self.dialogs.extend(there.map(|there| before.swap_remove(there)));
+            self.kept.dialogs.extend(there.map(|there| before.swap_remove(there)));
             self.dialog(at, &dialog.dialog, Some(dialog.waits_for), ids);
         }
-        came.into_iter().chain(told(self.tasks.list(at, &now.running, false, ids))).collect()
+        came.into_iter().chain(told(self.kept.tasks.list(at, &now.running, false, ids))).collect()
     }
     fn turn_began(&mut self, at: At, prompt: Option<Line>) -> Option<Came> {
-        self.quota.hears(at.clock, None);
+        self.kept.quota.hears(at.clock, None);
         self.turns(at, Turn::Runs).then_some(Came::Began { prompt })
     }
     fn turn_ended(&mut self, at: At, turn: TurnEndedFact) -> Option<Came> {
@@ -814,19 +834,19 @@ impl Activity {
         // (somebody who only says that none runs knows nothing of how it ended: what was said of that stays)
         let last = turn.how.map(|how| (how, turn.message.clone())).or_else(|| self.last().cloned());
         let is_newer = self.turns(at, Turn::Over(last));
-        let result = turn.result.filter(|_| self.result < Some(at.clock));
+        let result = turn.result.filter(|_| self.kept.result < Some(at.clock));
         if result.is_some() {
-            self.result = Some(at.clock);
+            self.kept.result = Some(at.clock);
         }
         // (Over a link everything comes in its order. So there one that didn't begin is none. Nor is one of which nobody knows more.)
         (is_newer && (ran || at.hook && turn.how.is_some()) || result.is_some()).then_some(Came::Ended { how: turn.how, message: turn.message, result })
     }
     /// The last word on its turn, if it is that. Either way it doesn't stand at a question of its harness any more.
     fn turns(&mut self, at: At, turn: Turn) -> bool {
-        let is_last = self.turn.hears(at.clock, turn);
+        let is_last = self.kept.turn.hears(at.clock, turn);
         if is_last {
-            self.prompted = self.prompted.filter(|prompt| prompt.clock > at.clock);
-            self.dialogs.retain(|dialog| dialog.said > at.clock);
+            self.kept.prompted = self.kept.prompted.filter(|prompt| prompt.clock > at.clock);
+            self.kept.dialogs.retain(|dialog| dialog.said > at.clock);
         }
         is_last
     }
@@ -834,24 +854,24 @@ impl Activity {
     /// The last word about a dialog, if it is that: whether it is open, and then what for. One that is told again is still the same
     /// question.
     fn dialog(&mut self, at: At, name: &Line, opens: Option<Option<WaitsFor>>, ids: &mut impl NewIds) {
-        let there = self.dialogs.iter().position(|dialog| dialog.name == *name);
-        let before = there.map(|there| &self.dialogs[there]);
-        if at.clock < self.turn.at || before.is_some_and(|before| at.clock <= before.said) {
+        let there = self.kept.dialogs.iter().position(|dialog| dialog.name == *name);
+        let before = there.map(|there| &self.kept.dialogs[there]);
+        if at.clock < self.kept.turn.at || before.is_some_and(|before| at.clock <= before.said) {
             return;
         }
         let ask = before.and_then(|before| before.open.as_ref()).map(|open| open.ask);
         let open = opens.map(|waits_for| NeedsUser { ask: ask.unwrap_or_else(|| ids.ask(name)), waits_for });
         let dialog = Dialog { name: name.clone(), said: at.clock, open };
         if let Some(there) = there {
-            self.dialogs[there] = dialog;
+            self.kept.dialogs[there] = dialog;
             return;
         }
-        if self.dialogs.len() >= WAITING_MAX {
+        if self.kept.dialogs.len() >= WAITING_MAX {
             // (one that closed is kept only for a hook that comes late)
-            let Some(closed) = self.dialogs.iter().position(|dialog| dialog.open.is_none()) else { return };
-            self.dialogs.remove(closed);
+            let Some(closed) = self.kept.dialogs.iter().position(|dialog| dialog.open.is_none()) else { return };
+            self.kept.dialogs.remove(closed);
         }
-        self.dialogs.push(dialog);
+        self.kept.dialogs.push(dialog);
     }
 }
 fn told(ended: impl IntoIterator<Item = TaskRow>) -> Vec<Came> {

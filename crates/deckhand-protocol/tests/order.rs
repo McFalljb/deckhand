@@ -17,7 +17,6 @@ use deckhand_protocol::{
     number::Serial,
     text::{HarnessId, Line, Wall},
 };
-use proptest::{collection::vec, prelude::*};
 use serde_json::{Value, json};
 
 /// Tasks are counted up. A question has the same id whenever it is asked.
@@ -76,7 +75,6 @@ struct Listener {
     ids: Ids,
     told: BTreeMap<TaskId, TaskRow>,
     runs: BTreeSet<TaskId>,
-    stalls: BTreeMap<TaskId, Wall>,
     /// The turns: how many began, and how each ended.
     began: usize,
     ended: Vec<String>,
@@ -117,14 +115,6 @@ impl Listener {
             assert!(activity.tasks().any(|row| row.task == *task), "{task:?} is gone, and nobody was told");
         }
         came.map(|came| came.iter().filter(|came| matches!(came, Came::Task(_))).count())
-    }
-    /// Asks of each task whether it stalls.
-    fn looks(&mut self, activity: &mut Activity, at: Wall) {
-        for task in activity.held().collect::<Vec<_>>() {
-            if let Some(since) = activity.stalled(task, Wall::at(0), at, 60) {
-                assert!(self.stalls.insert(task, since).is_none_or(|before| before < since), "the same stall again");
-            }
-        }
     }
     /// All of it that others see: what it does and what runs, what ended, both with their times, and which turns were told.
     fn all(&self, activity: &Activity) -> [String; 4] {
@@ -580,123 +570,4 @@ fn no_hook_speaks_from_the_future() {
     };
     assert_eq!(says(1, 90_000, json!({ "fact": "turn_began" })), "working");
     assert_eq!(says(2, 2, json!({ "fact": "turn_ended", "how": "finished" })), "idle");
-}
-
-/// What a harness can do: a small world, in which each name is used once. One task never ends. `twice`: another end comes for
-/// some. From 16 on: what begins another conversation, and what ends with one. Each with when it is said.
-fn world(steps: &[(u8, u8)], twice: bool) -> Vec<(u64, Said)> {
-    let (mut runs, mut in_front) = (vec![], BTreeSet::new());
-    let (mut last, mut just_ended, mut turn, mut id, mut n, mut ms) = (None, None, false, None, 1, 1);
-    let mut all = vec![(1, begins("forever", "command"))];
-    for (what, which) in steps {
-        let which = usize::from(*which);
-        // (the core can say several things at once, and two hooks begin at two moments)
-        ms += u64::from(!(13..16).contains(what));
-        let mut said = match what {
-            0..=2 => {
-                n += 1;
-                let new = (format!("t{n}"), ["command", "watch", "subagent"][which % 3]);
-                runs.push(new.clone());
-                if new.1 == "subagent" && which % 2 == 0 {
-                    in_front.insert(new.0.clone());
-                }
-                begins(&new.0, new.1)
-            }
-            3..=5 if !runs.is_empty() => {
-                let (name, kind) = runs.remove(which % runs.len());
-                (last, just_ended) = (Some(name.clone()), Some((name.clone(), kind)));
-                hook(json!({ "fact": "task_ended", "task": name, "exit": { "code": which % 2 }, "result": format!("of {name}") }))
-            }
-            6 => hook(json!({ "fact": "task_output", "task": runs.get(which).map_or("forever", |(name, _)| name) })),
-            // Now and then a list that lacks all but one. And the next list after an end can still have what ended. One of the
-            // background lacks the subagents in front of the turn, and once one of those goes there. One of everything is made
-            // when the turn is over, and nothing is in front of it.
-            7 => {
-                let background = which % 3 == 0;
-                if which % 5 == 0 {
-                    in_front.pop_first();
-                }
-                runs.retain(|(name, _)| if in_front.contains(name) { background } else { which % 4 != 0 });
-                let still = just_ended.take().filter(|_| which % 4 == 1);
-                let there = runs.iter().filter(|(name, _)| !in_front.contains(name)).chain(&still);
-                let running: Vec<_> = there.map(|(name, kind)| task(name, kind)).chain([task("forever", "command")]).collect();
-                hook(json!({ "fact": "tasks", "running": running, "background": background }))
-            }
-            8 | 9 => {
-                turn = !turn;
-                hook(if turn { json!({ "fact": "turn_began" }) } else { json!({ "fact": "turn_ended", "how": "failed", "message": format!("at {ms}") }) })
-            }
-            10 => hook(json!({ "fact": "quota_exhausted" })),
-            11 if twice && last.is_some() => hook(json!({ "fact": "task_ended", "task": last.take().unwrap(), "result": "something else" })),
-            // Nothing for so long that what ended is let go of.
-            12 if which < 8 => {
-                ms += 25_000;
-                core(Report::Prompted)
-            }
-            16 => {
-                (runs, turn) = (vec![], false);
-                id = Some(json!(["conv_a", "conv_b"][which % 2]));
-                talks(["conv_a", "conv_b"][which % 2], Some(which % 3 == 0))
-            }
-            17 => hook(json!({ "fact": "dialog_opened", "dialog": "d".repeat(1 + which % 3), "question": "?" })),
-            18 => hook(json!({ "fact": "dialog_closed", "dialog": "d".repeat(1 + which % 3) })),
-            19 => hook(json!({ "fact": "turn_ended", "how": "finished", "result": format!("{n}") })),
-            20 => {
-                n += 1;
-                let name = format!("t{n}");
-                runs.push((name.clone(), "subagent"));
-                hook(json!({ "fact": "task_began", "task": name, "kind": "subagent", "title": "Explore", "agent_type": "Explore" }))
-            }
-            21 => hook(json!({ "fact": "subagent_asked", "agent_type": "Explore", "title": format!("Find {which}") })),
-            _ => core(Report::Prompted),
-        };
-        said.of = id.clone().filter(|_| said.by_hook && *what != 16);
-        all.push((ms, said));
-    }
-    all
-}
-
-/// When each comes, of which moment it is, and what is said. `late`: by so much, and whether it comes once more.
-fn comes(all: &[(u64, Said)], late: Option<&[(u64, bool)]>) -> Vec<(u64, u64, Said)> {
-    let mut comes = vec![];
-    for (i, (ms, said)) in all.iter().enumerate() {
-        let (by, again) = late.filter(|_| said.by_hook && i > 0).map_or((0, false), |late| late[i - 1]);
-        comes.push((ms + by, i));
-        comes.extend(again.then_some((ms + by + 7, i)));
-    }
-    // (at one moment: what the core says, and then the hooks)
-    comes.sort_by_key(|(at, i)| (*at, all[*i].1.by_hook, *i));
-    comes.into_iter().map(|(at, i)| (at, all[i].0, all[i].1.clone())).collect()
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 100, ..ProptestConfig::default() })]
-    /// **A core that is killed at any step, with hooks that come late or twice after that, knows in the end what one that went on
-    /// would know,** and has told the same, each thing once and under the same id.
-    #[test]
-    fn a_new_core_knows_what_the_old_one_would(steps in vec((0..22u8, any::<u8>()), 1..200), late in vec((0..90u64, any::<bool>()), 200), restarts in vec(0..8u8, 400), twice in any::<bool>()) {
-        let comes = comes(&world(&steps, twice), Some(&late));
-        let run = |restarts: Option<&[u8]>| {
-            let (mut activity, mut l) = (one(), Listener::default());
-            for (i, (at, ms, said)) in comes.iter().enumerate() {
-                _ = l.hears(&mut activity, *ms, at - ms, said);
-                l.looks(&mut activity, Wall::at(*at as i64));
-                // (a core takes some time to start: nothing before that or after it is of the same moment)
-                let is_moment = comes.get(i + 1).is_none_or(|next| next.0 > *at);
-                if is_moment && restarts.is_some_and(|restarts| restarts[i] == 0) {
-                    let stored = serde_json::to_string(&activity.kept()).unwrap();
-                    let later = Now { wall: Wall::at(*at as i64), clock: Serial::new(at * 1_000_000 + 500_000).unwrap() };
-                    activity = Activity::again(serde_json::from_str(&stored).unwrap(), later);
-                }
-            }
-            // (a hook that says nothing of all this: the hooks work)
-            let last = comes[comes.len() - 1].0;
-            l.hears(&mut activity, last, 0, &hook(json!({ "fact": "context", "used": 1, "window": 2 }))).unwrap();
-            (l.all(&activity), l.runs, l.told)
-        };
-        let (with, without) = (run(Some(&restarts)), run(None));
-        prop_assert_eq!(with.0, without.0);
-        prop_assert_eq!(with.1, without.1);
-        prop_assert_eq!(with.2, without.2);
-    }
 }

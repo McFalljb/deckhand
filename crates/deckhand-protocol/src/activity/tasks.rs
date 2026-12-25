@@ -30,7 +30,7 @@ pub(super) struct Tasks {
     /// As they became known. Of several with one name the last is the one that is spoken of: the others are over, and only shown.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     all: Vec<Task>,
-    /// The newest list of all that runs, and the newest of any kind.
+    /// The newest list of all that runs, and the newest of any kind. (Of a link's nothing stays: there nothing comes late.)
     #[serde(skip_serializing_if = "Option::is_none")]
     full: Option<At>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,7 +43,7 @@ pub(super) struct Tasks {
 struct Task {
     /// By which its harness knows it.
     name: Line,
-    /// The newest moment at which it began, and of a list that has it.
+    /// The newest moment at which it began, and of a hook's list that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     began: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,8 +51,8 @@ struct Task {
     /// The newest end that says how.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended: Option<At>,
-    /// As everybody was told it. None, if it had ended before anybody heard that it began.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// As everybody was told it. None, if it had ended before anybody heard that it began. (What it printed isn't stored.)
+    #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "without_output")]
     row: Option<TaskRow>,
     /// A subagent's, by which what was asked for finds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,14 +62,27 @@ struct Task {
     until: Option<Wall>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     elsewhere: bool,
-    /// When it last showed that something happens in it, and since when it was said to be quiet. (The first is asked anew.)
-    #[serde(skip, default = "nobody_saw")]
-    active: Wall,
+    #[serde(skip)]
+    active: Active,
+    /// Since when it was said to be quiet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     told: Option<Wall>,
 }
-fn nobody_saw() -> Wall {
-    Wall::at(0)
+/// When it last showed that something happens in it. Every line that it prints does, so this isn't stored, and makes no other row of it.
+#[derive(Debug, Clone, Copy)]
+struct Active(Wall);
+impl Default for Active {
+    fn default() -> Self {
+        Self(Wall::at(0))
+    }
+}
+impl PartialEq for Active {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+fn without_output<S: serde::Serializer>(row: &Option<TaskRow>, to: S) -> Result<S::Ok, S::Error> {
+    row.as_ref().map(|row| TaskRow { last_output: None, ..row.clone() }).serialize(to)
 }
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct End {
@@ -108,7 +121,7 @@ impl Tasks {
     /// The one that is spoken of by that name.
     fn named(&mut self, name: &Line) -> &mut Task {
         let there = self.all.iter().rposition(|task| task.name == *name).unwrap_or_else(|| {
-            self.all.push(Task { name: name.clone(), began: None, listed: None, ended: None, row: None, agent_type: None, until: None, elsewhere: false, active: nobody_saw(), told: None });
+            self.all.push(Task { name: name.clone(), began: None, listed: None, ended: None, row: None, agent_type: None, until: None, elsewhere: false, active: Active::default(), told: None });
             self.all.len() - 1
         });
         &mut self.all[there]
@@ -134,7 +147,22 @@ impl Tasks {
         // (first what ended: it makes room)
         let ended = self.close();
         running.iter().for_each(|says| self.shows(at, says, ids));
+        if !at.hook {
+            self.no_hook_comes();
+        }
         ended
+    }
+    /// What is said from now on is newer than all of this. So what is open runs, and no list has to be remembered, but that it had a
+    /// subagent: that one isn't in front of the turn.
+    pub fn no_hook_comes(&mut self) {
+        (self.full, self.any) = (None, None);
+        self.all.retain(|task| task.row.is_some());
+        for task in &mut self.all {
+            let is_open = task.is_open();
+            task.ended = task.ended.filter(|_| !is_open);
+            let is_behind = task.listed > task.began && task.row.as_ref().is_some_and(|row| row.kind == TaskKind::Subagent);
+            (task.began, task.listed) = if is_behind { (None, Some(0)) } else { (task.began, None) };
+        }
     }
     /// It gets a row if it runs and has none that is open. What was told of one before it stays.
     fn shows(&mut self, at: At, says: &TaskBeganFact, ids: &mut impl NewIds) {
@@ -152,7 +180,7 @@ impl Tasks {
         let until = says.timeout_ms.map(|ms| Wall::at(at.wall.ms().saturating_add_unsigned(ms.get())));
         let before = self.all[there].clone();
         let is_first = before.row.is_none();
-        let task = Task { row: Some(row), agent_type, until, elsewhere: says.elsewhere == Some(true), active: at.wall, told: None, ..before };
+        let task = Task { row: Some(row), agent_type, until, elsewhere: says.elsewhere == Some(true), active: Active(at.wall), told: None, ..before };
         if is_first { self.all[there] = task } else { self.all.push(task) }
     }
     /// What a list says is gone.
@@ -176,12 +204,12 @@ impl Tasks {
     /// Something happens in it.
     pub fn output(&mut self, at: At, name: &Line) {
         if let Some(task) = self.all.iter_mut().rfind(|task| task.name == *name) {
-            task.active = task.active.max(at.wall);
+            task.active = Active(task.active.0.max(at.wall));
         }
     }
     pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> Option<Wall> {
         let task = self.all.iter_mut().find(|there| there.is_open() && there.row.as_ref().is_some_and(|row| row.task == task))?;
-        let since = task.active.max(computed);
+        let since = task.active.0.max(computed);
         let quiet = now.ms().saturating_sub(since.ms()) >= quiet_ms.into() && task.until.is_none_or(|until| now >= until);
         let stalled = quiet && task.row.as_ref()?.kind.holds() && !task.elsewhere && task.told.is_none_or(|told| told < since);
         stalled.then(|| *task.told.insert(since))
@@ -210,12 +238,6 @@ impl Tasks {
         let lost = |task: &mut Task| task.is_open().then(|| task.ends(at.wall, Some(End { at, exit: None, outcome: Outcome::Lost(Lost {}), output: None })))?;
         self.all.iter_mut().filter_map(lost).collect()
     }
-    /// The program that ran these is gone, and another takes its place, which uses the same names anew. What was lost.
-    pub fn another_run(&mut self, at: At) -> Vec<TaskRow> {
-        let lost = self.lose(at);
-        *self = Self::default();
-        lost
-    }
     /// Another conversation began then. What was said before is of the one before.
     pub fn anew(&mut self, since: u64) {
         let is_since = |at: &u64| *at >= since;
@@ -229,7 +251,7 @@ impl Tasks {
     }
     /// Lets go of what ended long ago. Not while a hook can still speak of it: it would run again. (A list that was made just within
     /// the 20 s after an end can take 20 s to come.)
-    pub fn forget(&mut self, now: At) {
+    pub fn fits(&mut self, now: At) {
         let may_be_named = |task: &Task| {
             let last = task.began.max(task.listed).max(task.ended.map(|end| end.clock));
             last.is_some_and(|last| now.clock <= last + 2 * HOOK_MAX)
@@ -250,52 +272,36 @@ impl Tasks {
         self.asked_for.retain(|asked| may_still_come(asked.at, now.clock));
     }
 
-    /// What nobody would say again, and what a hook that is on its way can still speak of. (What a task printed can be long, and
-    /// whoever had to be told it has been. Over a link nothing comes late, so there it makes no difference when a list was made.)
-    pub fn kept(&self) -> Self {
-        let mut kept = self.clone();
-        let of_hooks = self.any.is_some_and(|list| list.hook);
-        (kept.full, kept.any) = (kept.full.filter(|_| of_hooks), kept.any.filter(|_| of_hooks));
-        for task in &mut kept.all {
-            (task.listed, task.active) = (task.listed.filter(|_| of_hooks), nobody_saw());
-            task.row.iter_mut().for_each(|row| row.last_output = None);
-        }
-        kept
+    pub fn moments(&mut self) -> impl Iterator<Item = &mut u64> {
+        let lists = [&mut self.full, &mut self.any].into_iter().flatten().map(|at| &mut at.clock);
+        let of_each = self.all.iter_mut().flat_map(|task| task.began.iter_mut().chain(&mut task.listed).chain(task.ended.iter_mut().map(|at| &mut at.clock)));
+        lists.chain(of_each).chain(self.asked_for.iter_mut().map(|asked| &mut asked.at))
     }
-    /// The same tasks go on, as of `now`: nobody saw whether something happened in them meanwhile. What can't be is left out, whoever
-    /// wrote it.
-    pub fn again(mut self, now: At) -> Self {
-        let words = |task: &Task| [task.began, task.listed, task.ended.map(|end| end.clock)];
-        let last = self.all.iter().flat_map(words).chain([self.any.map(|list| list.clock)]).flatten().max();
-        if last > Some(now.clock) {
-            // (the clock began anew with the machine: no hook from before that comes any more)
-            self.all.iter_mut().for_each(|task| (task.began, task.listed, task.ended) = (None, None, None));
-            (self.full, self.any) = (None, None);
+    /// The next core has them, whoever wrote that: what can't be is left out. Nobody saw whether something happened in them meanwhile,
+    /// and a stall that was told isn't told again for the core's sake.
+    pub fn go_on(&mut self, now: At) {
+        self.all.iter_mut().for_each(|task| task.active = Active(task.told.unwrap_or(now.wall)));
+        if self.check().is_err() {
             self.asked_for.clear();
+            for task in std::mem::take(&mut self.all).into_iter().take(2 * RUNNING_MAX) {
+                self.all.push(task);
+                if self.check().is_err() {
+                    self.all.pop();
+                }
+            }
         }
-        let (mut ids, mut names) = (BTreeSet::new(), BTreeSet::new());
-        let mut all = std::mem::take(&mut self.all);
-        all.truncate(2 * RUNNING_MAX);
-        // (from the last on: of several with one name that is the one that is spoken of)
-        all.retain(|task| task.row.as_ref().is_none_or(|row| ids.insert(row.task) && (row.ended.is_some() || row.outcome.is_none())));
-        all.reverse();
-        all.retain(|task| names.insert(task.name.clone()) && task.row.as_ref().is_none_or(|row| row.ended.is_some() || self.runs(task, row.kind)) || !task.is_open() && task.row.is_some());
-        all.reverse();
-        // (a stall that was told isn't told again for the core's sake)
-        all.iter_mut().for_each(|task| task.active = task.told.unwrap_or(now.wall));
-        Self { all, ..self }
     }
 
     pub fn check(&self) -> Result<(), &'static str> {
         let rows: Vec<_> = self.rows().collect();
-        let open = || self.all.iter().enumerate().filter(|(_, task)| task.is_open());
-        let is_last = |i: usize| self.all[i + 1..].iter().all(|later| later.name != self.all[i].name);
+        let open = || self.all.iter().filter(|task| task.is_open());
+        let mut later = BTreeSet::new();
         let runs = |task: &Task| task.row.as_ref().is_some_and(|row| self.runs(task, row.kind));
         let rules = [
             (rows.iter().map(|row| row.task).collect::<BTreeSet<_>>().len() < rows.len(), "two tasks have the same id"),
             (rows.iter().any(|row| row.outcome.is_some() && row.ended.is_none()), "a task has an outcome and runs"),
-            (open().any(|(i, _)| !is_last(i)), "one is open that nobody speaks of any more"),
-            (open().any(|(_, task)| !runs(task)), "one is open, and by what was said of it it doesn't run"),
+            (self.all.iter().rev().any(|task| !later.insert(&task.name) && task.is_open()), "one is open that nobody speaks of any more"),
+            (open().any(|task| !runs(task)), "one is open, and by what was said of it it doesn't run"),
             (open().count() > RUNNING_MAX, "it runs more than there can be"),
             (self.all.len() > 2 * RUNNING_MAX || self.asked_for.len() > WAITING_MAX, "it grew too large"),
         ];

@@ -1,116 +1,43 @@
-//! What of an agent outlives the core that kept it.
+//! What of an agent the next core finds, and what it makes of that.
 
-use serde::{Deserialize, Serialize};
-
-use super::{Activity, At, Dialog, Failed, Model, Newest, Now, Parked, Run, Stretch, Turn, Who, tasks::Tasks};
-use crate::{
-    caller::Caller,
-    text::{HostPath, Line},
-};
-
-/// Who an agent is, and what nobody would say again: that a turn runs or was asked for, its open dialogs, which of its tasks run, a
-/// result, a spent quota. And of what is newer than the slowest hook, when it was said: so what comes late finds its place with
-/// the next core as it would have with this one.
-///
-/// **Never what it does:** after a restart it is `Unknown` until somebody reports. It changes with the beginning and the end of a
-/// turn, a task or a dialog, and not with what happens in one.
-///
-/// Its fields only grow: an older core can have written it, and a newer one may have to be read by an older.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Kept {
-    who: Who,
-    run: Run,
-    #[serde(default)]
-    stretch: Stretch,
-    /// (This and the model without when they were said: some harnesses say them with each line they draw, and nothing of that
-    /// is stored.)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    folder: Option<HostPath>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model: Option<Model>,
-    #[serde(default)]
-    turn: Newest<Turn>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    prompted: Option<At>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    dialogs: Vec<Dialog>,
-    #[serde(default)]
-    quota: Newest<Option<Parked>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    result: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    warnings: Vec<Line>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    stopped: Option<Caller>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    never_ran: Option<Failed>,
-    #[serde(default)]
-    tasks: Tasks,
-}
+use super::{Activity, At, Kept, Now, Run, may_still_come};
 
 impl Activity {
-    /// To be stored beside what else is known of the agent, whenever it is another one than before.
-    pub fn kept(&self) -> Kept {
-        Kept {
-            who: self.who.clone(),
-            run: self.run,
-            stretch: self.stretch.clone(),
-            folder: self.folder.is.clone(),
-            model: self.model.is.clone(),
-            turn: self.turn.clone(),
-            prompted: self.prompted,
-            // (what Deckhand itself asks ends with the core that asked)
-            dialogs: self.dialogs.clone(),
-            quota: self.quota.clone(),
-            result: self.result,
-            warnings: self.warnings.clone(),
-            stopped: self.stopped.clone(),
-            never_ran: self.never_ran.clone(),
-            tasks: self.tasks.kept(),
-        }
-    }
-
     /// The same agent, for the next core. If its program ran, nothing is claimed of it until its integration has said how
-    /// everything is (`Fact::Now`), or until its first hook. What it had started is still there.
+    /// everything is (`Fact::Now`), or until its first hook. What it had started is still there. What can't be is left out, whoever
+    /// wrote it.
     ///
     /// Whether its program still runs, this can't know: whoever does reports its end.
     pub fn again(kept: Kept, now: Now) -> Self {
-        // (That clock begins anew with the machine. What is reported from now on is newer than all of this.)
-        let clock = now.clock.get();
-        let run = if let Run::Over(exit, at) = kept.run { Run::Over(exit, at.no_later_than(clock)) } else { kept.run };
-        let no_later = |at: u64| at.min(clock);
-        let mut again = Self {
-            run,
-            clock,
-            stretch: Stretch { first: kept.stretch.first.map(no_later), ..kept.stretch },
-            folder: Newest { is: kept.folder, at: 0 },
-            silent: (run == Run::Now).then_some(now.wall),
-            turn: kept.turn.no_later_than(clock),
-            prompted: kept.prompted.map(|at| at.no_later_than(clock)),
-            dialogs: kept.dialogs.into_iter().map(|dialog| Dialog { said: no_later(dialog.said), ..dialog }).collect(),
-            quota: kept.quota.no_later_than(clock),
-            model: Newest { is: kept.model, at: 0 },
-            result: kept.result.map(no_later),
-            warnings: kept.warnings,
-            stopped: kept.stopped,
-            never_ran: kept.never_ran,
-            tasks: kept.tasks.again(At { clock, wall: now.wall, hook: false }),
-            ..Self::of(kept.who)
-        };
-        if let Run::Over(_, at) = run {
-            again.tasks.lose(at);
+        let at = At { clock: now.clock.get(), wall: now.wall, hook: false };
+        let mut again = Self { clock: at.clock, silent: (kept.run == Run::Now).then_some(at.wall), ..Self::of(kept.who.clone()) };
+        again.kept = kept;
+        again.kept.fits(at);
+        again.kept.tasks.go_on(at);
+        if matches!(again.kept.run, Run::Over(_)) {
+            again.kept.tasks.lose(at);
+        }
+        if again.check().is_err() {
+            again.kept.dialogs.clear();
         }
         debug_assert_eq!(again.check(), Ok(()));
         again
     }
 }
-impl At {
-    fn no_later_than(self, clock: u64) -> Self {
-        Self { clock: self.clock.min(clock), ..self }
+impl Kept {
+    /// What there still is of it at that moment: after each report, and at the start.
+    pub(super) fn fits(&mut self, now: At) {
+        if self.moments().into_iter().any(|at| *at > now.clock) {
+            // (that clock began anew with the machine: no hook from before that comes any more)
+            self.tasks.no_hook_comes();
+            self.moments().into_iter().for_each(|at| *at = 0);
+        }
+        self.dialogs.retain(|dialog| dialog.open.is_some() || may_still_come(dialog.said, now.clock));
+        self.tasks.fits(now);
     }
-}
-impl<T> Newest<T> {
-    fn no_later_than(self, clock: u64) -> Self {
-        Self { at: self.at.min(clock), ..self }
+    fn moments(&mut self) -> Vec<&mut u64> {
+        let own = [&mut self.turn.at, &mut self.quota.at].into_iter().chain(&mut self.stretch.first).chain(&mut self.result);
+        let own = own.chain(self.prompted.iter_mut().map(|at| &mut at.clock)).chain(self.dialogs.iter_mut().map(|dialog| &mut dialog.said));
+        own.chain(self.tasks.moments()).collect()
     }
 }

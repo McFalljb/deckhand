@@ -6,13 +6,17 @@
 //! | always | nobody gets the id or a text of an agent that is hidden from them. (But whoever started it hears that it ended or can't be followed: that names it, and says no more) |
 //! | always | nobody is told at the start of a conversation what is for a newer one, and whoever begins one is told |
 //! | always | whoever started an agent hears of each turn and each run of it once, when it is over. No task's end is told twice |
-//! | when all has arrived | what 1 does, its conversation, what runs in it, and whose each agent is. After a restart, too |
+//! | when all has arrived | what 1 does, its conversation, what runs in it, and whose each agent is. After a restart, too, and what goes on has the id that it had |
+//! | when all has arrived | of each task that was seen to run and doesn't any more 1 was told. Nobody sees that an agent is over of which more can come |
 //!
 //! Each agent's texts have its mark. All are of one harness, so one is hidden from another if their accounts differ.
 
 use std::collections::BTreeSet;
 
-use deckhand_protocol::message::{ResultMessage, Said as Answered};
+use deckhand_protocol::{
+    id::TaskId,
+    message::{ResultMessage, Said as Answered},
+};
 
 use super::*;
 
@@ -139,7 +143,7 @@ fn step() -> impl Strategy<Value = Step> {
         3 => (0..4_usize).prop_map(|who| Step::Moves { who }),
         2 => Just(Step::Asks),
         2 => Just(Step::Answers),
-        1 => proptest::bool::weighted(0.3).prop_map(|many| if many { Step::Many } else { Step::Arrives }),
+        1 => proptest::bool::weighted(0.1).prop_map(|many| if many { Step::Many } else { Step::Arrives }),
         3 => Just(Step::Restarts),
         4 => prop_oneof![4 => 1..6_000_u64, 1 => Just(25_000)].prop_map(|ms| Step::Waits { ms }),
         2 => (any::<bool>(), way()).prop_map(|(same, way)| Step::Turns { same, way }),
@@ -155,12 +159,20 @@ struct Truth {
     id: String,
     turn: bool,
     dialogs: BTreeSet<&'static str>,
-    /// Whether it is in front of the turn.
-    running: BTreeMap<String, bool>,
+    running: BTreeMap<String, Task>,
+    /// What ran, and was seen.
+    over: Vec<TaskId>,
     /// The next list can still have it, for so many ms.
     just_ended: Option<(&'static str, u64)>,
     /// Its words so far.
     said: usize,
+}
+#[derive(Debug, Default)]
+struct Task {
+    /// Of the turn.
+    in_front: bool,
+    /// Once somebody has seen it.
+    id: Option<TaskId>,
 }
 impl Truth {
     /// What its harness says of it. Nothing, if it can't be.
@@ -174,24 +186,25 @@ impl Truth {
             Thing::TurnEnds(how) if self.turn => {
                 self.turn = false;
                 self.dialogs.clear();
-                self.running.retain(|_, in_front| !*in_front);
+                self.over.extend(self.running.extract_if(.., |_, task| task.in_front).filter_map(|(_, task)| task.id));
                 (self.said, self.just_ended) = (self.said + 1, None);
                 vec![json!({ "fact": "turn_ended", "how": how, "message": format!("{} said {}", mark(1), self.said) }), json!({ "fact": "tasks", "running": self.lists() })]
             }
             Thing::Begins(name) if !self.running.contains_key(*name) => {
-                self.running.insert((*name).into(), kind(name) == "subagent");
+                self.running.insert((*name).into(), Task { in_front: kind(name) == "subagent", id: None });
                 self.just_ended = self.just_ended.filter(|(ended, _)| ended != name);
                 let mut fact = task(name);
                 fact["fact"] = "task_began".into();
                 vec![fact]
             }
-            Thing::Ends(name) if self.running.remove(*name).is_some() => {
+            Thing::Ends(name) if let Some(ended) = self.running.remove(*name) => {
+                self.over.extend(ended.id);
                 self.just_ended = Some((name, 19_000));
                 vec![json!({ "fact": "task_ended", "task": name, "exit": { "code": 1 }, "message": format!("{} it broke", mark(1)) })]
             }
             Thing::GoesBehind(name) => {
-                let Some(in_front) = self.running.get_mut(*name) else { return vec![] };
-                *in_front = false;
+                let Some(task) = self.running.get_mut(*name) else { return vec![] };
+                task.in_front = false;
                 vec![self.background(false)]
             }
             Thing::Lists(stale) => vec![self.background(*stale)],
@@ -205,7 +218,7 @@ impl Truth {
         self.running.keys().map(|name| task(name)).collect()
     }
     fn background(&mut self, stale: bool) -> Value {
-        let behind = self.running.iter().filter(|(_, in_front)| !**in_front).map(|(name, _)| task(name));
+        let behind = self.running.iter().filter(|(_, task)| !task.in_front).map(|(name, _)| task(name));
         let stale = self.just_ended.take().filter(|_| stale).map(|(name, _)| task(name));
         json!({ "fact": "tasks", "running": behind.chain(stale).collect::<Vec<_>>(), "background": true })
     }
@@ -314,7 +327,7 @@ struct World {
     last_key: u64,
     last_child: u64,
     /// Each end of a task that was told, and whether how it ended was.
-    ends: BTreeMap<deckhand_protocol::id::TaskId, bool>,
+    ends: BTreeMap<TaskId, bool>,
     turns: BTreeSet<String>,
 }
 impl World {
@@ -490,13 +503,14 @@ impl World {
                 }
             }
             Step::Many if self.key.is_some() && !self.is_away && self.truth.running.len() < 10 => {
-                let (runs, still) = (self.truth.running.clone(), self.truth.lists());
+                let still = self.truth.lists();
                 let many = |n: usize, what: &str| (0..n).map(|i| task(&format!("{what}{i}"))).collect::<Vec<_>>();
                 let first = still.iter().cloned().chain(many(deckhand_protocol::activity::RUNNING_MAX - still.len(), "m")).collect::<Vec<_>>();
                 let then = still.iter().cloned().chain(many(33, "v")).collect::<Vec<_>>();
                 // (nothing is in front of the turn then)
                 self.truth.just_ended = None;
-                self.truth.running = runs.into_keys().chain((0..33).map(|i| format!("v{i}"))).map(|name| (name, false)).collect();
+                self.truth.running.values_mut().for_each(|task| task.in_front = false);
+                self.truth.running.extend((0..33).map(|i| (format!("v{i}"), Task::default())));
                 for list in [first, still, then] {
                     self.waits(1);
                     self.reports(vec![json!({ "fact": "tasks", "running": list })], (0, None));
@@ -733,12 +747,11 @@ impl World {
             *text += &serde_json::to_string(reader.views.views()).unwrap();
         }
         for (from, text) in [1, READER].into_iter().zip(&texts) {
-            let words: BTreeSet<_> = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect();
-            for n in [1, READER].into_iter().chain(self.children.iter().map(|child| child.n)).filter(|n| self.is_hidden(from, *n)) {
-                for word in [mark(n), format!("agt_{n}"), format!("tab_{n}")] {
-                    assert!(!words.contains(&*word), "{from} is told {word}, which is hidden from it: {text}");
-                }
-            }
+            let others = [1, READER].into_iter().chain(self.children.iter().map(|child| child.n));
+            let hidden: BTreeSet<_> = others.filter(|n| self.is_hidden(from, *n)).flat_map(|n| [mark(n), format!("agt_{n}"), format!("tab_{n}")]).collect();
+            let mut words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            let told = words.find(|word| hidden.contains(*word));
+            assert!(told.is_none(), "{from} is told {told:?}, which is hidden from it: {text}");
         }
     }
     /// All has arrived. Now everything is as it is.
@@ -750,7 +763,7 @@ impl World {
             self.waits(1);
             self.reports(vec![json!({ "fact": "context", "used": 1, "window": 2 })], (0, None));
         }
-        let truth = &self.truth;
+        let truth = &mut self.truth;
         let holds = |child: &&Child| !child.tab && child.run.is_some() && child.is_ours;
         let state = if self.key.is_none() {
             "exited"
@@ -766,12 +779,21 @@ impl World {
             "idle"
         };
         let row = self.team.row(1);
-        let running: Vec<_> = row.tasks.unwrap().into_iter().filter(|task| task.ended.is_none()).filter_map(|task| task.title.as_str().strip_suffix(" M1M").map(String::from)).collect();
         assert_eq!(short(&row.activity).split(' ').next().unwrap(), state, "{truth:?} {:?}", self.children);
-        assert_eq!(running.into_iter().collect::<BTreeSet<_>>(), truth.running.keys().cloned().collect(), "what runs in it");
+        let running = row.tasks.unwrap().into_iter().filter(|task| task.ended.is_none());
+        let running: BTreeMap<_, _> = running.filter_map(|task| Some((task.title.as_str().strip_suffix(" M1M")?.to_string(), task.task))).collect();
+        assert!(running.keys().eq(truth.running.keys()), "what runs in it is {running:?}, and not {:?}", truth.running);
+        for (task, id) in truth.running.values_mut().zip(running.values()) {
+            assert_eq!(task.id.get_or_insert(*id), id, "it goes on, and is another one: {running:?}");
+        }
+        // (one whose name is used again before anybody heard of its end is one that goes on)
+        let untold: Vec<_> = truth.over.iter().filter(|id| !self.ends.contains_key(id) && !running.values().any(|runs| runs == *id)).collect();
+        assert!(untold.is_empty(), "nobody was told that these ended: {untold:?}");
         assert_eq!(row.conversation.map(|it| it.to_string()), Some(truth.id.clone()));
         for child in &self.children {
-            assert_eq!(self.team.row(child.n).parent.is_some(), child.is_ours, "whose is it? {child:?}");
+            let row = self.team.row(child.n);
+            assert_eq!(row.parent.is_some(), child.is_ours, "whose is it? {child:?}");
+            assert_eq!(matches!(row.activity, ActivityState::Exited(_)), child.run.is_none(), "{:?} {child:?}", row.activity);
             assert_eq!(child.is_ours, child.is_ours && child.born == self.truth.stretch, "all has arrived: {child:?}");
         }
     }

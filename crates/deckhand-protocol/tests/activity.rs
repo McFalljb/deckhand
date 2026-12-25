@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use deckhand_protocol::{
-    activity::{Activity, ActivityState, Came, ENDED_MAX, Exit, HOOK_MAX_MS, NeedsUser, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, Seen, TURN_WAIT_MS},
+    activity::{Activity, ActivityState, Came, ENDED_MAX, Exit, HOOK_MAX_MS, Kept, NeedsUser, NewIds, Now, Odd, OutOfRoom, Outcome, RUNNING_MAX, Report, Reporter, Seen, TURN_WAIT_MS},
     agent::{Fact, Fit, Integration, TaskKind, WaitsFor},
     caller::{AgentRole, Caller},
     error::ErrorCode,
@@ -363,17 +363,19 @@ fn every_order(reporter: Reporter, answers: bool) {
     // (`Before` only a hook can be: `order.rs`)
 }
 
+/// As the next core finds it.
+fn stored(activity: &Activity) -> Kept {
+    serde_json::from_str(&serde_json::to_string(activity.kept()).unwrap()).unwrap()
+}
 /// The next core knows who it is and what it had started, and claims nothing. Once its integration has said how everything is,
 /// it is as if there had been no other core. `says_all`: nothing is asked that only the old core knew of.
 fn goes_on_after_a_restart(before: &Activity, children: &[TaskId], ids: &Ids, says_all: bool) -> Result<(), String> {
     fn same<T: PartialEq + std::fmt::Debug>(what: &str, was: T, is: T) -> Result<(), String> {
         if was == is { Ok(()) } else { Err(format!("after a restart its {what} is {is:?}, and was {was:?}")) }
     }
-    let kept = before.kept();
-    let stored = serde_json::to_string(&kept).unwrap();
-    let mut again = Activity::again(serde_json::from_str(&stored).unwrap(), now(1));
+    let mut again = Activity::again(stored(before), now(1));
     again.check()?;
-    same("row", &kept, &again.kept())?;
+    same("row", serde_json::to_string(before.kept()).unwrap(), serde_json::to_string(again.kept()).unwrap())?;
     let (was, is) = (before.state(at(1), children), again.state(at(1), children));
     match was {
         ActivityState::NotStarted(_) | ActivityState::Exited(_) => same("state", was, is)?,
@@ -397,7 +399,7 @@ fn a_program_that_never_ran_says_why() {
     let why = serde_json::from_value(json!({ "code": "not_installed", "message": "There is no pi." })).unwrap();
     let (activity, said) = after(Reporter::Link, true, [Report::Started, Report::NeverRan(why), Step::Exits(true).report()]);
     assert_eq!(said, [Ok(0), Ok(0), Err(Odd::Over)]);
-    let again = Activity::again(activity.kept(), now(0));
+    let again = Activity::again(stored(&activity), now(0));
     for activity in [activity, again] {
         let state = serde_json::to_value(activity.state(at(0), &[])).unwrap();
         assert_eq!(state, json!({ "state": "exited", "outcome": { "result": "failed", "code": "not_installed", "message": "There is no pi." } }));
@@ -564,7 +566,7 @@ fn a_warning_says_only_what_was_so() {
     let runs = [Report::Started, Step::Now.report(), saw(began("build", TaskKind::Command))];
     let (activity, _) = after(Reporter::Link, false, runs);
     assert!(serde_json::to_value(activity.kept()).unwrap().get("warnings").is_none(), "nothing went wrong yet");
-    let mut over = Activity::again(activity.kept(), now(10));
+    let mut over = Activity::again(stored(&activity), now(10));
     over.report(now(11), Step::Exits(true).report(), &mut Ids(100)).unwrap();
     let ActivityState::Exited(it) = over.state(at(11), &[]) else { panic!() };
     assert_eq!(serde_json::to_value(it.outcome).unwrap()["warnings"], json!(["“build” was still running and ended with it."]));
@@ -631,12 +633,12 @@ fn a_stall_takes_evidence_and_is_told_once() {
         let (mut activity, task) = start(kind, more);
         assert_eq!(activity.stalled(task, at(0), at(900_000), QUIET).is_some(), stalls, "{kind}");
         // The next core doesn't tell it again. It asks again whether nothing happens, from when it began.
-        let mut again = Activity::again(activity.kept(), now(900_000));
+        let mut again = Activity::again(stored(&activity), now(900_000));
         assert_eq!(again.stalled(task, at(0), at(9_000_000), QUIET), None, "{kind}");
         assert_eq!(again.stalled(task, at(1_000_000), at(9_000_000), QUIET).is_some(), stalls, "{kind}, after it computed again");
     }
     let (activity, task) = start("command", json!({}));
-    let mut again = Activity::again(activity.kept(), now(900_000));
+    let mut again = Activity::again(stored(&activity), now(900_000));
     assert_eq!([at(959_999), at(960_000)].map(|at| again.stalled(task, Wall::at(0), at, QUIET)), [None, Some(at(900_000))]);
     let (mut activity, task) = start("command", json!({ "timeout_ms": 600_000 }));
     assert_eq!(activity.stalled(task, at(0), at(601_999), QUIET), None, "its own limit isn't over");

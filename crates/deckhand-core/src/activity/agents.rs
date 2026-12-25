@@ -294,7 +294,7 @@ pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
     let doing = Doing::new(activity::Activity::new(agent, role, harness, reporter, answers), now);
     let its = &mut cx.model.activity;
     assert!(its.agents.get(&agent).is_none(), "{agent} is there already, and stays who it is");
-    let row = Agent { kept: doing.activity.kept(), known, program: None, muted: false, taken_over: false, whose: Whose::TheUsers, owes: false, ended: None };
+    let row = Agent { kept: doing.activity.kept().clone(), known, program: None, muted: false, taken_over: false, whose: Whose::TheUsers, owes: false, ended: None };
     its.agents.insert(agent, row);
     its.doing.insert(agent, doing);
     if let Some(parent) = parent {
@@ -452,7 +452,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<(
             }
         }
     }
-    let (runs, kept, has_result) = (doing.activity.in_turn(), doing.activity.kept(), doing.activity.has_result());
+    let (runs, kept, has_result) = (doing.activity.in_turn(), doing.activity.kept().clone(), doing.activity.has_result());
     let harness = doing.activity.harness().clone();
     let its = &mut cx.model.activity;
     its.doing.insert(agent, doing);
@@ -624,7 +624,7 @@ pub(super) fn start(cx: &mut Cx<'_>) {
         let mut doing = Doing::new(activity::Activity::again(row.kept.clone(), both_clocks(now)), now);
         doing.until = matches!(row.program, Some(Program::Over(..))).then(|| now.mono.after(RESULT_WAIT));
         // (the clock can have begun anew with the machine)
-        its.change(*agent, |row| row.kept = doing.activity.kept());
+        its.change(*agent, |row| row.kept = doing.activity.kept().clone());
         its.doing.insert(*agent, doing);
         let whose = if let Whose::Of(starter) = row.whose { Whose::Of(Starter { since: starter.since.min(now.mono.0), ..starter }) } else { row.whose };
         its.is_whose(*agent, whose);
@@ -693,7 +693,7 @@ pub(super) fn check(model: &Model) {
     for (agent, row) in its.agents.iter() {
         let doing = its.doing.get(agent).expect("just seen");
         assert_eq!(doing.activity.check(), Ok(()), "{agent}");
-        assert_eq!(row.kept, doing.activity.kept(), "the row of {agent} is old");
+        assert_eq!(&row.kept, doing.activity.kept(), "the row of {agent} is old");
         // (a prompt whose turn hasn't begun is all that time alone changes)
         let times = doing.activity.changes_at().map_or([doing.since; 2], |at| [Wall::at(at.ms() - 1), at]);
         assert!(times.into_iter().any(|at| its.state(*agent, at).as_ref() == Some(&doing.is)), "{agent} does something else than {:?}, and nobody was told", doing.is);

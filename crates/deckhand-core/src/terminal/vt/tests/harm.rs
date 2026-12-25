@@ -506,6 +506,45 @@ fn a_wider_window_leaves_every_image_where_it_is() {
     vt.resize(SIZE, Read::First).unwrap();
     assert_eq!(stand(vt.terminal()).len(), 300, "and back");
 }
+/// Another of its faults that ours is without. A row went from one page of the library's to another and needed more room there for
+/// its links than the one whose place it took. It was begun again without an end: what was copied of it stayed, and filled the room
+/// each time. It is rare (77,000 screens made for it didn't have it), so this is what `whatever_is_printed_it_holds_for_long` met,
+/// made as short as it goes.
+#[test]
+fn a_row_that_finds_no_room_in_another_page_is_not_begun_for_ever() {
+    const COMES_BACK: &[u8] = b"comes back from its picture";
+    const ONE_BY_EIGHT: &[u8] = b"a window of one column and eight rows";
+    let steps: &[&[u8]] = &[
+        b"94967296;79;2147483648;99999999999999999999;256:81;2147483647;3;;25;2147483648;23:999;80;",
+        b"073709551616;2147483647;256;422m24;80HX\x1b[?1049h",
+        b"\x1b[?1049r",
+        b"5;\x97\xa5\x9c\xac;t=q:i=5;104;s=2:w=3:file://Zq/Zq;file://Zq/Zq;file://[2031s112;t=A;file://Zq/Zq:=yrv065536;65536;18446744073709551616:-2147483648:18446744073709551616;18446744073709551616;25:256;3:99999999999999999999:24;65536;132;3;-1;8;2;4294967295;79:25;2147483648;32767;80;32767;23;132;2147483648:-2147483648;2147483647:255\"\\",
+        COMES_BACK,
+        b"99999999999:32767;81;2147483648;23;2;3;10000:3;0;65535;132;256;65535;99999999999999999999;32767;132:4294967296;3;10000:8:18446744073709551616;2;28446744073709551616;5;256;999999994294967295;]5;\x1b#8\xc217;\n[?3r4294967295:2147483647;1;10000;23;2147483648$",
+        ONE_BY_EIGHT,
+        b"B(); // t\x9c\xac\x9e, \xa3\x9f\x91\xa9\x80, e\n    sen.push(0x001f);\n    if far > 31 { Some(far) } else { None }\n\n\n/// _AAA\\\xf8\xbe\x95\xb2\x80\xc5)MU\x9b\"",
+        b"\n\n",
+        COMES_BACK,
+        b"`\x1b]8;;t\x1b\\",
+        b"=d,v=256,C=1,m=0,C=1,a=f,v=132,;text that wraps [>89999999999999reply=1\x1b[?40h\x1b[?3h",
+        b"\x1b8\r\n",
+        COMES_BACK,
+        b"SO/SI\ne\n\x1b[?69h\x1b[5;6s\x1b[5r\x1b",
+        b"[24;70H$\xa4",
+        b"=d,t=d,;AAAA\x1b\\65536:255;214740:=;WnE=B105;B:pw=WnE=:name=WnE=:",
+        b"8;1e\x1b[24s\x1b[16;61H\n \x1b]8;;t\x1b\\ \x1b]8;;1\x07;\n:0;79;65536;18446744073709551616;25;255;4294967296;10000:65536;10000*n\n",
+    ];
+    let (size, look) = (Size { columns: 40, rows: 1, ..SIZE }, Look::of("deckhand", false));
+    let mut vt = Vt::new(size, &look).unwrap();
+    for step in steps {
+        match *step {
+            COMES_BACK => vt = Vt::of(vt.terminal().snapshot().unwrap(), vt.size(), vt.marks().clone(), &look).unwrap(),
+            ONE_BY_EIGHT => _ = vt.resize(Size { columns: 1, rows: 8, ..size }, Read::First).unwrap(),
+            bytes => _ = read(&mut vt, bytes, Read::First),
+        }
+    }
+    vt.check();
+}
 #[test]
 fn whatever_is_printed_it_holds() {
     let corpus = corpus();

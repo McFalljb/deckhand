@@ -591,6 +591,7 @@ fn a_long_sequence_can_be_pictured_in_its_middle_and_costs_nothing_after_it() {
     ask(&mut vt, b"\x1b[3");
     assert_eq!(vt.terminal().continuation().unwrap(), b"\x1b[3");
 }
+/// It measures the whole process, so it needs one of its own, as nextest gives it: with `cargo test` its neighbours count too.
 #[test]
 #[cfg(target_os = "linux")]
 fn the_memory_of_a_long_sequence_is_given_back() {

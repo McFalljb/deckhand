@@ -9,10 +9,16 @@ fits. Two things go wrong there at the first that doesn't fit:
 2. The rows before it stay where they were copied to, but whatever points at them (an image, a selection, the cursor) isn't
    told: it goes on pointing at their old page, whose memory is given back a moment later.
 
-Held by `a_wider_window_leaves_a_picture_that_comes_back` (1), `a_wider_window_leaves_every_image_where_it_is` (2) and
-`whatever_is_printed_it_holds_for_long` (crates/deckhand-core/src/terminal/vt/tests/harm.rs): each fails with the library
-as it was. When a new Ghostty comes: build it without this first. If they pass, delete this file and what the script does
-with it.
+When a row goes from one page to another and doesn't fit, the page is made anew with more room, and the row is begun again:
+
+3. What was copied of it until then went into the new page, too. If there was room enough and it only had to be put in order,
+   the page isn't made larger, and what was copied takes the room that was won. The next time it breaks off at the same place,
+   for ever. So it is taken out first.
+
+Held by `a_wider_window_leaves_a_picture_that_comes_back` (1), `a_wider_window_leaves_every_image_where_it_is` (2),
+`a_row_that_finds_no_room_in_another_page_is_not_begun_for_ever` (3) and `whatever_is_printed_it_holds_for_long`
+(crates/deckhand-core/src/terminal/vt/tests/harm.rs): each fails, or never ends, with the library as it was. When a new
+Ghostty comes: build it without this first. If they pass, delete this file and what the script does with it.
 
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
@@ -55,3 +61,25 @@ with it.
                  new_page.size.rows -= 1;
                  break;
              }
+@@ -5159,6 +5165,9 @@
+             &cur_rows[dst_y],
+             src_row,
+         ) catch |err| {
++            // DECKHAND: without what was copied of the row until then
++            cur_page.clearCells(&cur_rows[dst_y], 0, @min(cur_page.size.cols, src_page.size.cols));
++
+             // Adjust our page capacity to make room for what we
+             // didn't have space for.
+             current = self.increaseCapacity(
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -773,6 +773,9 @@
+             x_start,
+             x_end,
+         ) catch |err| {
++            // DECKHAND: without what was copied of the row until then
++            cur_page.clearCells(&cur_rows[dst_y], x_start, @min(x_end, cur_page.size.cols, src_page.size.cols));
++
+             // Adjust our page capacity to make room for what we
+             // didn't have space for and retry the copy.
+             current = self.increaseCapacity(

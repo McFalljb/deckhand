@@ -34,7 +34,7 @@ pub fn complain(text: &str) {
     let _ = write(io::stderr().as_fd(), cleaned(text).as_bytes());
 }
 /// As it is: whoever has a text goes by [`print`].
-fn write(to: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
+pub fn write(to: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
     // (the standard library's own handle takes a closed output for one that has it all)
     let mut to = File::from(to.try_clone_to_owned()?);
     to.write_all(bytes)?;

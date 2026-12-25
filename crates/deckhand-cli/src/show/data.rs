@@ -92,7 +92,6 @@ impl Data {
     fn of(raw: &RawValue, is: &'static Is, hidden: &Hidden) -> Self {
         let json = raw.get();
         let text = || hidden.out_of(serde_json::from_str(json).unwrap_or_else(|_| json.into()));
-        let fields = || serde_json::from_str::<Fields<'_>>(json).map(|fields| fields.0).unwrap_or_default();
         let known = |fields: &'static [replies::Field], name: &str| -> (Name, &'static Is) {
             let field = fields.iter().find(|field| field.name == name);
             field.map_or((Name::New, &UNKNOWN), |field| (if field.needed { Name::Must } else { Name::May }, field.is))
@@ -102,10 +101,10 @@ impl Data {
                 let (named, is) = is(&name);
                 Field { name: if named == Name::Must { name } else { hidden.out_of(name) }, is: named, value: Self::of(value, is, hidden) }
             };
-            Self::Record(fields().into_iter().map(of).collect())
+            Self::Record(named(raw).into_iter().map(of).collect())
         };
         // The word in the field that tells several records apart.
-        let kind = |tag: &str| fields().iter().find(|(name, _)| name == tag).and_then(|(_, word)| serde_json::from_str::<String>(word.get()).ok()).unwrap_or_default();
+        let kind = |tag: &str| named(raw).iter().find(|(name, _)| name == tag).and_then(|(_, word)| serde_json::from_str::<String>(word.get()).ok()).unwrap_or_default();
         match (is, json.as_bytes()[0]) {
             (Is::Truth, b't' | b'f') => Self::Truth(json == "true"),
             (Is::Number, b'-' | b'0'..=b'9') | (Is::Nothing, b'n') => Self::Number(json.into()),
@@ -204,11 +203,7 @@ impl Data {
         found
     }
     fn find_places(&self, at: &str, wanted: Wanted, found: &mut Vec<String>) {
-        let is_one = |at: String, found: &mut Vec<String>| {
-            if !found.contains(&at) {
-                found.push(at)
-            }
-        };
+        let is_one = |at: String, found: &mut Vec<String>| found.extend(Some(at).filter(|at| !found.contains(at)));
         match self {
             Self::Text(by, text) if Wanted::By(*by) == wanted && !text.is_empty() => is_one(at.into(), found),
             Self::Json(by, _) if Wanted::By(*by) == wanted => is_one(at.into(), found),
@@ -265,6 +260,9 @@ fn can_begin(is: &Is, begin: u8) -> bool {
 fn items(raw: &RawValue) -> Vec<&RawValue> {
     serde_json::from_str(raw.get()).unwrap_or_default()
 }
+fn named(raw: &RawValue) -> Vec<(String, &RawValue)> {
+    serde_json::from_str::<Fields<'_>>(raw.get()).map(|fields| fields.0).unwrap_or_default()
+}
 fn between<T>(out: &mut String, ends: [char; 2], all: &[T], mut write: impl FnMut(&T, &mut String)) {
     out.push(ends[0]);
     for (i, one) in all.iter().enumerate() {
@@ -279,7 +277,7 @@ fn write_raw(raw: &RawValue, hidden: &Hidden, out: &mut String) {
     match json.as_bytes()[0] {
         b'"' => quote(&hidden.out_of(serde_json::from_str(json).unwrap_or_else(|_| json.into())), out),
         b'[' => between(out, ['[', ']'], &items(raw), |item, out| write_raw(item, hidden, out)),
-        b'{' => between(out, ['{', '}'], &serde_json::from_str::<Fields<'_>>(json).map(|fields| fields.0).unwrap_or_default(), |(name, value), out| {
+        b'{' => between(out, ['{', '}'], &named(raw), |(name, value), out| {
             quote(&hidden.out_of(name.clone()), out);
             out.push(':');
             write_raw(value, hidden, out);
@@ -296,9 +294,7 @@ fn in_lines(raw: &RawValue, hidden: &Hidden) -> String {
         write_raw(raw, hidden, &mut short);
         let (ends, inside): (_, Vec<(Option<String>, &RawValue)>) = match raw.get().as_bytes()[0] {
             b'[' if short.len() > SHORT => (['[', ']'], items(raw).into_iter().map(|item| (None, item)).collect()),
-            b'{' if short.len() > SHORT => {
-                (['{', '}'], serde_json::from_str::<Fields<'_>>(raw.get()).map(|fields| fields.0).unwrap_or_default().into_iter().map(|(name, value)| (Some(name), value)).collect())
-            }
+            b'{' if short.len() > SHORT => (['{', '}'], named(raw).into_iter().map(|(name, value)| (Some(name), value)).collect()),
             _ => return out.push_str(&short),
         };
         between(out, ends, &inside, |(name, value), out| {

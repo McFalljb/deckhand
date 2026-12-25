@@ -98,6 +98,7 @@ fn help_says_what_this_caller_may_use() {
         assert_eq!(help(&core, line), page, "{line}");
     }
     assert_eq!([help(&core, "--help"), help(&core, "-h")], [help(&core, "help"), help(&core, "help")]);
+    assert_eq!([help(&core, "skill --help"), help(&core, "skill -h")], [help(&core, "help skill"), help(&core, "help skill")]);
     // An agent isn't told of what it can't use, and hears so if it asks for just that.
     assert!(everything.out.contains("\n  quit ") && !help(&core, "help").contains("\n  quit "));
     assert!(help(&core, "help quit").contains("You may not use this now."));

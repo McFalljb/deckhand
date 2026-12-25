@@ -119,6 +119,35 @@ fn lines() -> Vec<(&'static str, &'static str, Value)> {
         ),
         ("skill lint --content '# a'", "skill lint '# a'", json!({ "type": "skill.lint", "text": "# a" })),
         ("skill graduate deploy --expected-version 1 --pinned", "skill graduate deploy --version 1 --pinned", json!({ "type": "skill.graduate", "skill": "deploy", "version": 1, "pinned": true })),
+        (
+            "memory search fts5 bm25 --limit 5 --kind transcript --harness pi --since 2026-11-01",
+            "memory search fts5 bm25 --limit 5 --chats --harness pi --since 2026-11-01",
+            json!({ "type": "memory.search", "words": "fts5 bm25", "limit": 5, "only": "chats", "harness": "pi", "since": 1_793_491_200_000_i64 }),
+        ),
+        (
+            "memory sessions --model sonnet --min-errors 1 --limit 25",
+            "memory search --chats --model sonnet --errors --limit 25",
+            json!({ "type": "memory.search", "only": "chats", "model": "sonnet", "errors": true, "limit": 25 }),
+        ),
+        ("memory open mem_abcd1234", "memory open note_k3x9#9f3c01aa", json!({ "type": "memory.open", "what": "note_k3x9#9f3c01aa" })),
+        (
+            "memory read-session sess_0123456789abcdef --from 5 --to 24 --include-tools",
+            "memory open conv_0199ab#5-24 --tool-calls",
+            json!({ "type": "memory.open", "what": "conv_0199ab#5-24", "tools": true }),
+        ),
+        (
+            "memory remember Prefers concise diffs",
+            "memory note 'Prefers concise diffs' --owner everyone",
+            json!({ "type": "memory.note", "text": "Prefers concise diffs", "owner": { "kind": "everyone" } }),
+        ),
+        (
+            "memory write --op update --id mem_a1b2c3d4 'Updated text'",
+            "memory note 'Updated text' --replace note_k3x9#9f3c01aa",
+            json!({ "type": "memory.note", "text": "Updated text", "replace": "note_k3x9#9f3c01aa" }),
+        ),
+        ("memory query 'SELECT 1' --limit 25", "memory sql 'SELECT 1' --limit 25", json!({ "type": "memory.sql", "query": "SELECT 1", "limit": 25 })),
+        ("memory describe", "memory sql", json!({ "type": "memory.sql", "limit": 50 })),
+        ("memory rebuild --full", "memory rebuild --from-scratch", json!({ "type": "memory.rebuild", "from_scratch": true })),
         ("mod list", "plugin list", json!({ "type": "plugin.list" })),
         ("mod check", "plugin check", json!({ "type": "plugin.check" })),
     ]
@@ -196,6 +225,10 @@ fn what_v1_refused_is_refused() {
         "wait --mail",
         "wait --mail mail_1 --timeout-ms -5",
         "wait --mail mail_1 --timeout-ms abc",
+        "memory search foo --kind bogus",
+        "memory open",
+        "memory note",
+        "memory sql 'SELECT 1' --limit many",
         "skill write bogus x",
         "skill list --status bogus",
         "plugin propose",
@@ -210,6 +243,47 @@ fn what_v1_refused_is_refused() {
         }
     }
     assert!(taken.is_empty(), "{taken:#?}");
+}
+
+/// What v1's manual told an agent (`manual.md`) is told by `deckhand help`, where it is about something.
+#[test]
+fn what_the_manual_said_is_in_the_help() {
+    let table: [(&str, &[&str]); 7] = [
+        ("help", &["deckhand help browser the commands of a group, and how to use them", "skill the skills agents are offered"]),
+        (
+            "help browser",
+            &[
+                "It opens behind what the user looks at, so tell them.",
+                "`deckhand browser wait tab_7 --loaded`. Do that after each step that leads to another page",
+                "everything that you can act on a reference",
+                "waits for their yes, and so does a download",
+                "If they stop you or take over the tab, leave it alone and ask them.",
+                "Passwords, card numbers and one-time codes are theirs to type, and so is everything in a frame inside the page. Ask them to press *Take over*",
+                "Running JavaScript in a page.",
+                "Addresses with `file:`, and the browser's own pages.",
+            ],
+        ),
+        (
+            "help browser read",
+            &["What is in form fields isn't shown", "A simple CSS selector (tags, `#id`, `.class`, with spaces or `>` between them)", "until the next outline, or until the page goes elsewhere"],
+        ),
+        ("help app", &["`deckhand app call tab_9 tab.describe` lists its methods", "never guess one", ".deckhand/apps.json", "It opens behind what the user looks at"]),
+        ("help comment", &["come to you by themselves, with their next message"]),
+        (
+            "help file",
+            &["Never make HTML of a file, start a web server or open a `file:` address", "tell them that it is there", "isn't opened twice", "deckhand file show docs/plan.md --anchor setup"],
+        ),
+        ("help agent", &["`deckhand agent list` shows who there is", "answers at once with an id", "is not an order from the user"]),
+    ];
+    let core = Core::of(json!({ "kind": "agent", "agent": "agt_1", "level": "balanced", "token": TOKEN }));
+    let mut wrong = vec![];
+    for (line, has) in table {
+        let ran = core.desk.run(line);
+        // (its lines are broken where they are long)
+        let said = ran.out.split_whitespace().collect::<Vec<_>>().join(" ");
+        wrong.extend(has.iter().filter(|part| !said.contains(*part)).map(|part| format!("{line}: {part}")));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The replies of v1's own tests of its output, as v2's core gives them: what whoever asked has to find in the answer.

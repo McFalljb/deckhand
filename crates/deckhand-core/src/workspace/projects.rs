@@ -171,6 +171,9 @@ pub fn found(cx: &mut Cx<'_>, found: &Found, talk: &Talk) {
     if whole {
         cx.model.workspace.read.insert((), talk.at);
         cx.model.workspace.talked.remove_each(|id, it| it.at <= talk.at && !there.contains(id));
+        if folders::is_one_on_its_way(cx, talk) {
+            return;
+        }
         let it = &cx.model.workspace;
         let ids = it.projects.iter().filter(|(id, project)| !there.contains(id) && it.talked.get(id).is_none() && !is_wanted(cx.model, **id, project));
         for id in ids.map(|(id, _)| *id).collect::<Vec<_>>() {

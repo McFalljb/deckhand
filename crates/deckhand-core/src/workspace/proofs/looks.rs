@@ -263,10 +263,11 @@ fn a_history(steps: &[Does]) -> [usize; 3] {
     assert_eq!(list(&desk), now);
     seen_that
 }
+/// (`PROPTEST_CASES=20000` tries more than the usual 256.)
 #[test]
 fn whatever_happens_while_workers_look_the_list_is_right_in_the_end() {
     let seen_that = std::cell::Cell::new([0; 3]);
-    let ran = TestRunner::new(ProptestConfig { cases: 256, ..ProptestConfig::default() }).run(&vec(a_step(), 1..60), |steps| {
+    let ran = TestRunner::default().run(&vec(a_step(), 1..60), |steps| {
         let (now, more) = (seen_that.get(), a_history(&steps));
         seen_that.set(std::array::from_fn(|n| now[n] + more[n]));
         Ok(())
@@ -322,6 +323,27 @@ fn a_project_stays_where_the_later_look_saw_its_folder() {
     sees(&mut desk, &mut looked, |cx| seen(cx, vec![], false).unwrap());
     come_backwards(&mut desk, &mut looked);
     assert_eq!(super::super::folder_of(desk.model(), site).unwrap(), &place("/w/site"));
+}
+/// All conversations there were deleted, and somebody has read that. Before it counts, there is a new one, by a name that nobody has
+/// looked at yet: it can be any project's.
+#[test]
+fn a_conversation_by_an_unknown_name_keeps_whatever_it_could_be_of() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.folder("/w/site");
+    disk.link("/aliases/it", "/w/site");
+    talked(&mut desk, &["/w/site"]);
+    let site = super::super::project_at(desk.model(), &place("/w/site"));
+    let mut looked = vec![];
+    sees(&mut desk, &mut looked, |cx| seen(cx, vec![], true).unwrap());
+    sees(&mut desk, &mut looked, |cx| seen(cx, vec![seen_at("/aliases/it", 6)], false).unwrap());
+    while !looked.is_empty() {
+        comes(&mut desk, &mut looked, 0);
+        assert_eq!(super::super::project_at(desk.model(), &place("/w/site")), site);
+    }
+    // The next reading of all takes it, if nobody talks there any more.
+    talked(&mut desk, &[]);
+    assert_eq!(super::super::project_at(desk.model(), &place("/w/site")), None);
 }
 /// Whoever reads all conversations unasked ends no scan that somebody else waits for.
 #[test]

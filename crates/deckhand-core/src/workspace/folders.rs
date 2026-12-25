@@ -292,6 +292,11 @@ pub fn looks_where(cx: &mut Cx<'_>, talk: Talk, settles: Option<Result<(), Refus
     let looks = Looks::at(cx, folders, BTreeSet::new());
     cx.begin(on::work(looks.clone()), Scanned { looks, talk, settles })
 }
+/// Whether somebody has told since of a conversation in a folder that is still being looked at for the first time: it can be any project's.
+pub fn is_one_on_its_way(cx: &Cx<'_>, talk: &Talk) -> bool {
+    let it = &cx.model.workspace;
+    cx.is_awaited(|later: &Scanned| later.talk.at > talk.at && later.talk.found.iter().any(|seen| it.leads(&seen.folder).is_none()))
+}
 #[derive(Debug, Clone, PartialEq)]
 struct Scanned {
     looks: Looks,

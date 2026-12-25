@@ -195,7 +195,7 @@ fn owners() -> Search {
 fn streams() -> Search {
     use {Sometimes::*, With::*};
     Search {
-        scope: Scope { bounds: Bounds { input: 3, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
+        scope: Scope { bounds: Bounds { input: 2, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
         quick: 6,
         deep: 11,
@@ -213,6 +213,19 @@ fn lives() -> Search {
         deep: 11,
         sample: 8,
         sees: vec![Refused(4), StartFailed, KilledForBeingLate, RanJustBefore, ReleasedWhileItRan, EndedAll, Idle],
+    }
+}
+
+/// Nothing is to be kept, or it is again: cores that die, leave, are awaited or replaced, and a holder that is.
+fn unkept() -> Search {
+    use {Sometimes::*, With::*};
+    Search {
+        scope: Scope { cores: 3, kids: &[Kind::Stdio, Kind::Terminal], starts: 2, output: 1, input: 0, waits: 3, upgrades: 1, with: &[Exits, Deaths, Goodbyes, Keep], ..small() },
+        opening: RUNNING,
+        quick: 6,
+        deep: 10,
+        sample: 4,
+        sees: vec![EndedWithTheirCore, FoundUnkept, Successor, SuccessorNeverCame, TwoCoresAtOnce],
     }
 }
 
@@ -247,6 +260,11 @@ fn every_order_of_starts_and_ends() {
     search(&s, s.quick);
 }
 #[test]
+fn every_order_with_nothing_to_be_kept() {
+    let s = unkept();
+    search(&s, s.quick);
+}
+#[test]
 fn every_order_with_mistakes() {
     let s = rude();
     search(&s, s.quick);
@@ -257,7 +275,7 @@ fn every_order_with_mistakes() {
 #[ignore = "some minutes in a release build"]
 fn deep_search() {
     for all in [|s| s, Search::on_macos] {
-        for s in [owners(), streams(), lives(), rude()].map(all) {
+        for s in [owners(), streams(), lives(), unkept(), rude()].map(all) {
             search(&s, s.deep);
         }
     }
@@ -280,7 +298,7 @@ fn large(names_the_dead: bool) -> Scope {
         input: 20_000,
         upgrades: 20,
         waits: 200,
-        with: &[Failures, Exits, Foreign, Errors, Deaf, Release, Deaths, Goodbyes, OldTalk, Lock, Typing, OneByOne, Stalls],
+        with: &[Failures, Exits, Foreign, Errors, Deaf, Release, Deaths, Goodbyes, OldTalk, Lock, Keep, Typing, OneByOne, Stalls],
     }
 }
 

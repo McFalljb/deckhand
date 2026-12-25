@@ -118,7 +118,7 @@ impl Scripted {
     pub fn attaches(&mut self) -> Attached {
         assert!(!self.linked, "the older link ends first");
         self.linked = true;
-        let holder = HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None };
+        let holder = HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true };
         let children = self.children.iter().map(|(key, child)| (*key, child.launch.kind(), child.record.clone())).collect();
         Attached { wire: WIRE.newest, instance: self.instance(), mark: vec![], holder, children, lock: false }
     }

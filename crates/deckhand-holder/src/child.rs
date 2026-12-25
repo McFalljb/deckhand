@@ -186,6 +186,9 @@ impl Child {
         self.closes_later = true;
         (self.output_over, self.errors_over) = (self.kind != Kind::Stdio, self.kind != Kind::Stdio);
     }
+    pub fn is_cleaning_up(&self) -> bool {
+        self.closes_later
+    }
     /// Whether its streams have to be closed now. Asked once: nothing is read of it then.
     pub fn closes(&mut self) -> bool {
         (self.output_over, self.errors_over) = (true, true);
@@ -406,7 +409,7 @@ impl Child {
             size: child.size,
             adopted: child.adopted || (adopted && runs),
             released: child.released,
-            closes_later: false, // a holder that ends everything does no upgrade
+            closes_later: false, // there is no upgrade while somebody cleans up
             // it was hung up or killed already; this makes sure of it
             deadline: (child.released && runs).then(|| now.after(HANG_UP_WAIT)),
             input: child.input,

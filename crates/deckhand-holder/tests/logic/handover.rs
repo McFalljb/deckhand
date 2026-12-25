@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use deckhand_holder::{Bounds, Over};
 use deckhand_holder_wire::Versions;
-use deckhand_holder_wire::io::{Exit, Source, Started};
+use deckhand_holder_wire::io::{Exit, LinkId, Source, Started};
 use deckhand_holder_wire::launch::Kind;
 use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::{Code, Leave, Supervise, ToHolder, Whom};
@@ -568,4 +568,128 @@ fn a_core_that_left_and_doesnt_close_is_closed() {
     t.say(core, &ToHolder::Hello { wire: SPOKEN, secret: None });
     t.settle();
     assert!(t.hear(core).is_empty(), "a refused HELLO was the only one");
+}
+
+// ---- nothing is to be kept
+
+const DONT_KEEP: ToHolder<'static> = ToHolder::Keep { sessions: false };
+
+/// One of each kind, and none of them ends by itself.
+fn with_three() -> (Run, LinkId) {
+    let mut t = Run::new(bounds());
+    let (core, news) = t.attach();
+    assert!(keeps(&news), "that is how a holder begins");
+    for (n, kind) in [(1, Kind::Terminal), (2, Kind::Service), (3, Kind::Stdio)] {
+        t.spawn(core, n, kind).stubborn = true;
+    }
+    (t, core)
+}
+fn keeps(news: &[News]) -> bool {
+    news.iter().find_map(|n| if let News::Holder(record) = n { Some(record.keeps_sessions) } else { None }).expect("the holder says what it is")
+}
+fn children(news: &[News]) -> usize {
+    count(news, |n| matches!(n, News::Child(..)))
+}
+
+/// However the core goes, and also if it said so with its last breath. They have a second to end by themselves, and the holder
+/// stays: it still brings back a core that crashed.
+#[test]
+fn with_nothing_to_keep_the_children_end_with_their_core() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Crash,
+        Stay,
+        Replaced,
+        NoSuccessor,
+    }
+    for end in [End::Crash, End::Stay, End::Replaced, End::NoSuccessor] {
+        let (mut t, core) = with_three();
+        t.ask(core, &ToHolder::Supervise(Supervise::Watch { program: "/core" }));
+        t.say(core, &DONT_KEEP);
+        match end {
+            End::Crash => t.hang_up(core),
+            End::Stay | End::NoSuccessor => {
+                t.say(core, &ToHolder::Goodbye(if end == End::Stay { Leave::Stay } else { Leave::Successor }));
+                t.settle();
+                t.hang_up(core);
+            }
+            End::Replaced => {
+                let (_, news) = t.attach();
+                assert_eq!((keeps(&news), children(&news)), (false, 0), "the next one is told of nobody who ends");
+            }
+        }
+        t.settle();
+        if end == End::NoSuccessor {
+            t.pass(Duration::from_millis(19_999));
+            assert!((1..=3).all(|n| t.kid(n).signals.is_empty()), "it is awaited");
+            t.pass(Duration::from_millis(1));
+        }
+        assert_eq!([1, 2, 3].map(|n| t.kid(n).signals.clone()), [vec![(1, Whom::Process)], vec![(15, Whom::Group)], vec![(15, Whom::Group)]], "{end:?}");
+        t.kid(3).print(b"still cleaning up");
+        t.pass(Duration::from_millis(999));
+        assert_eq!(t.world.kids.len(), 3);
+        t.pass(Duration::from_millis(1));
+        assert!(t.world.kids.is_empty(), "{end:?}: {:?}", t.world.kids);
+        assert_eq!((t.over, t.world.listening), (None, true));
+        t.pass(Duration::from_secs(5));
+        assert_eq!(t.world.cores_started.0.len(), usize::from(matches!(end, End::Crash | End::NoSuccessor)), "{end:?}");
+    }
+}
+
+/// Only for a core that is awaited: a successor that was named, or whoever comes to a holder that has just replaced itself. That
+/// one hears how it is, and with it they end, unless it says otherwise.
+#[test]
+fn with_nothing_to_keep_the_children_wait_for_a_core_that_is_awaited() {
+    for upgrade in [false, true] {
+        let (mut t, core) = with_three();
+        t.ask(core, &DONT_KEEP);
+        let next = if upgrade {
+            t.ask(core, &NEW);
+            None
+        } else {
+            let next = secret(&t.ask(core, &ToHolder::Goodbye(Leave::Successor)));
+            t.hang_up(core);
+            next
+        };
+        t.pass(Duration::from_secs(19));
+        let core = t.connect();
+        let news = t.ask(core, &ToHolder::Hello { wire: SPOKEN, secret: next.as_ref() });
+        assert_eq!((keeps(&news), children(&news)), (false, 3));
+        t.pass(Duration::from_secs(2));
+        assert!((1..=3).all(|n| t.kid(n).signals.is_empty()), "it came, so nobody ends when the time is over");
+        t.hang_up(core);
+        t.pass(Duration::from_secs(1));
+        assert!(t.world.kids.is_empty());
+    }
+    // the one that was awaited doesn't come to the new holder
+    let (mut t, core) = with_three();
+    t.ask(core, &DONT_KEEP);
+    t.ask(core, &NEW);
+    t.pass(Duration::from_secs(21));
+    assert!(t.world.kids.is_empty());
+}
+
+#[test]
+fn what_was_said_last_of_keeping_counts() {
+    let (mut t, core) = with_three();
+    t.ask(core, &DONT_KEEP);
+    t.say(core, &ToHolder::Keep { sessions: true });
+    t.hang_up(core);
+    t.pass(Duration::from_secs(60));
+    let (_, news) = t.attach();
+    assert_eq!((keeps(&news), children(&news)), (true, 3));
+}
+
+/// An older holder's pipes of a child that cleans up would go to a new one that doesn't know why they are open.
+#[test]
+fn there_is_no_upgrade_while_a_child_cleans_up() {
+    let (mut t, core) = with_three();
+    t.ask(core, &DONT_KEEP);
+    t.hang_up(core);
+    let (core, _) = t.attach();
+    assert_eq!(refusals(&t.ask(core, &NEW)), [(None, Code::Busy)]);
+    t.pass(Duration::from_secs(1));
+    t.ask(core, &NEW);
+    let (_, news) = t.attach();
+    assert_eq!((after(&news), keeps(&news)), (After::Upgrade, false));
 }

@@ -77,6 +77,10 @@
 //!   killed:* `everything_ends_within_a_limit_when_a_core_asks`, `the_end_of_everything_isnt_undone_by_a_newer_core`.
 //!   `a_core_that_left_and_doesnt_close_is_closed`. Until then a child that cleans up can still speak:
 //!   `who_is_told_to_end_can_still_speak`, as much as it likes.
+//! - Told that nothing is to be kept, the holder ends every child when no core is attached and none is awaited, and stays itself:*
+//!   `with_nothing_to_keep_the_children_end_with_their_core`,
+//!   `with_nothing_to_keep_the_children_wait_for_a_core_that_is_awaited`, `what_was_said_last_of_keeping_counts`. It isn't
+//!   replaced meanwhile: `there_is_no_upgrade_while_a_child_cleans_up`.
 //!
 //! **The watch over the core** (`watch`)
 //! - A core that went without a word is started again after 1, 2, 4, 8 and 16 seconds, and no more after the sixth failure in

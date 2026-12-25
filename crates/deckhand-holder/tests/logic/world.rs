@@ -671,7 +671,8 @@ impl Run {
         };
         let children = (1..=count as u64).map(failed).collect();
         let dir = String::from("/r");
-        let state = State { instance: Instance([1; 16]), mark: vec![], run_dir: dir.clone(), data_dir: dir.clone(), socket: dir, successor: None, watch: Default::default(), children };
+        let state =
+            State { instance: Instance([1; 16]), mark: vec![], keeps_sessions: true, run_dir: dir.clone(), data_dir: dir.clone(), socket: dir, successor: None, watch: Default::default(), children };
         Self::from(World::new(), Origin::Upgraded(state), bounds())
     }
 

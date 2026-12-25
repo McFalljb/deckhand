@@ -153,6 +153,17 @@ pub struct HolderRecord {
     /// its children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade_failed: Option<String>,
+    /// Whether its children go on without a core, as it was told last (`KEEP`). Left out if they do.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub keeps_sessions: bool,
+}
+
+// (for a field that a holder of before didn't have)
+pub(crate) fn yes() -> bool {
+    true
+}
+pub(crate) fn is_yes(it: &bool) -> bool {
+    *it
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

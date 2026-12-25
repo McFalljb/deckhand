@@ -152,7 +152,7 @@ impl<Io: HolderIo> Holder<Io> {
         match link.said.phase {
             Phase::Attached => {
                 io.log(format_args!("the core is gone: {why}"));
-                self.core_crashed(io.now());
+                self.core_crashed(io);
             }
             Phase::Unknown { .. } => io.log(format_args!("a link was closed: {why}")),
             Phase::Leaving { .. } => {}

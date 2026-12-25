@@ -36,6 +36,8 @@ impl<Io: HolderIo> Holder<Io> {
             Fault(Code::Busy, "the core doesn't read what it was sent before")
         } else if self.children.iter().any(|(_, c)| c.is_starting()) {
             Fault(Code::Busy, "a child is being started")
+        } else if self.children.iter().any(|(_, c)| c.is_cleaning_up()) {
+            Fault(Code::Busy, "a child is being ended") // (its pipes are open, and nobody would close them)
         } else {
             let state = self.lend(io);
             match io.upgrade(&program, speaks, &state) {
@@ -61,6 +63,7 @@ impl<Io: HolderIo> Holder<Io> {
         State {
             instance: self.instance,
             mark: self.mark.clone(),
+            keeps_sessions: self.keeps_sessions,
             run_dir: self.place.run_dir.clone(),
             data_dir: self.place.data_dir.clone(),
             socket: self.place.socket.clone(),

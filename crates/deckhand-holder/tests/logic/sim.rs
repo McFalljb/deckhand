@@ -54,6 +54,8 @@ pub enum With {
     Deaths,
     Goodbyes,
     EndAll,
+    /// Whether the children go on without a core.
+    Keep,
     /// An older core that goes on talking.
     OldTalk,
     Lock,
@@ -92,6 +94,7 @@ pub enum Act {
         works: bool,
     },
     Leave(Leave),
+    Keep(bool),
     GiveLock,
     /// See [`mistakes`].
     Mistake(usize),
@@ -141,7 +144,7 @@ impl Act {
     /// How seldom a long run does it: mostly the children and the cores go about their work.
     pub fn is_rare(self) -> u8 {
         match self {
-            Self::Wait | Self::Stall | Self::Leave(_) => 2,
+            Self::Wait | Self::Stall | Self::Leave(_) | Self::Keep(_) => 2,
             Self::Connect | Self::Die(_) | Self::DieInAWord(_) | Self::Spawn(_) | Self::Close(_) | Self::Release(_) | Self::Upgrade { .. } => 1,
             Self::GoesDeaf(_) | Self::Exits { .. } | Self::Starts(_, false) => 1,
             _ => 0,
@@ -173,6 +176,9 @@ pub enum Sometimes {
     ReleasedWhileItRan,
     Successor,
     SuccessorNeverCame,
+    EndedWithTheirCore,
+    /// Nothing is to be kept, and a core found children: it was awaited.
+    FoundUnkept,
     LockCameBack,
     SilentCoreDropped,
     EndedAll,
@@ -196,6 +202,8 @@ struct Core {
     alive: bool,
     welcome: bool,
     listed: bool,
+    /// What the holder said of itself: whether it keeps the children.
+    found_kept: bool,
     /// It said its last word: `UPGRADE` or `GOODBYE`.
     waits: bool,
     left: bool,
@@ -240,6 +248,8 @@ pub struct Sim {
     /// welcome, whichever of the two is heard first.
     pass: Option<(usize, [u8; 32])>,
     lock: Option<Token>,
+    /// What cores said of it last, whether it was heard or not, and if any of them ever said that nothing is to be kept.
+    keep: (bool, bool),
     cores: Vec<Core>,
     did: BTreeMap<u64, Did>,
     upgrades: usize,
@@ -281,6 +291,7 @@ impl Sim {
             store: BTreeMap::new(),
             pass: None,
             lock: None,
+            keep: (true, false),
             cores: vec![],
             did: BTreeMap::new(),
             upgrades: 0,
@@ -293,8 +304,8 @@ impl Sim {
 
     /// Everything that what happens next depends on.
     pub fn state(&self, mut into: impl std::fmt::Write) {
-        let Self { run, scope: _, store, pass, lock, cores, did, upgrades, waits, asks, guests, sometimes: _ } = self;
-        write!(into, "{run:?}{store:?}{pass:?}{lock:?}{cores:?}{did:?}{upgrades}{waits}{asks}{guests:?}").unwrap();
+        let Self { run, scope: _, store, pass, lock, keep, cores, did, upgrades, waits, asks, guests, sometimes: _ } = self;
+        write!(into, "{run:?}{store:?}{pass:?}{lock:?}{keep:?}{cores:?}{did:?}{upgrades}{waits}{asks}{guests:?}").unwrap();
     }
 
     fn has(&self, with: With) -> bool {
@@ -352,6 +363,7 @@ impl Sim {
                 acts.extend([Leave::Stay, Leave::Successor].map(Act::Leave));
             }
             acts.extend(self.has(With::EndAll).then_some(Act::Leave(Leave::EndAll)));
+            acts.extend(self.has(With::Keep).then_some(Act::Keep(!self.keep.0)));
             acts.extend((self.has(With::Lock) && self.lock.is_none()).then_some(Act::GiveLock));
             if self.has(With::Mistakes) && core.faults.len() < 2 {
                 // about a stream that is over, nothing is a mistake
@@ -461,6 +473,10 @@ impl Sim {
                 (core.waits, core.left) = (true, true);
                 self.run.say(core.link, &ToHolder::Goodbye(leave));
             }
+            Act::Keep(sessions) => {
+                self.keep = (sessions, self.keep.1 || !sessions);
+                self.run.say(self.cores.last().unwrap().link, &ToHolder::Keep { sessions });
+            }
             Act::GiveLock => self.lock = Some(self.run.say_lock(self.cores.last().unwrap().link, 1)),
             Act::Mistake(which) => {
                 let (words, key, code) = mistakes()[which].clone();
@@ -551,6 +567,7 @@ impl Sim {
         self.note(news && logged("the upgrade didn't happen"), Sometimes::RefusedUpgradeWithNewsUnread);
         self.note(logged("nothing came for too long"), Sometimes::SilentCoreDropped);
         self.note(logged("the core that was awaited didn't come"), Sometimes::SuccessorNeverCame);
+        self.note(logged("nothing is to be kept"), Sometimes::EndedWithTheirCore);
         self.note(self.closed() > closed, Sometimes::ReleasedWhileItRan);
         self.note(self.run.over == Some(Over::Idle), Sometimes::Idle);
         self.note(self.run.over == Some(Over::EndedAll), Sometimes::EndedAll);
@@ -578,7 +595,7 @@ impl Sim {
         let link = self.run.connect();
         self.run.world.links.get_mut(&link).unwrap().room = self.scope.link_room;
         self.run.say(link, &hello(self.pass.take().map(|p| p.1).as_ref()));
-        self.cores.push(Core { link, alive: true, welcome: false, listed: false, waits: false, left: false, seen: BTreeMap::new(), typed: BTreeSet::new(), faults: VecDeque::new() });
+        self.cores.push(Core { link, alive: true, welcome: false, listed: false, found_kept: true, waits: false, left: false, seen: BTreeMap::new(), typed: BTreeSet::new(), faults: VecDeque::new() });
     }
     fn die(&mut self, core: usize) {
         self.cores[core].alive = false;
@@ -628,7 +645,10 @@ impl Sim {
                 assert!(!older, "every older link has ended before this one is welcome");
                 self.sometimes.extend(self.cores[..c].iter().any(|b| b.left).then_some(Sometimes::Successor));
             }
-            News::Holder(_) => assert!(core.seen.is_empty()),
+            News::Holder(record) => {
+                assert!(core.seen.is_empty() && (record.keeps_sessions || self.keep.1), "nobody said that");
+                core.found_kept = record.keeps_sessions;
+            }
             News::Child(key, kind, record) => self.child(c, key.get(), kind, record),
             News::LockHeld(token) => {
                 assert!(!core.listed);
@@ -637,6 +657,7 @@ impl Sim {
             }
             News::Listed => {
                 core.listed = true;
+                self.sometimes.extend((!core.found_kept && !core.seen.is_empty()).then_some(Sometimes::FoundUnkept));
                 if owns {
                     self.recover(c);
                 }
@@ -766,6 +787,8 @@ impl Sim {
                     self.run.say(link, &ToHolder::Confirm { key: name(key), offset: stored.output });
                     self.send(c, key);
                 }
+                // it ended with the core that had it
+                (false, false) if self.keep.1 && self.run.world.started.0.contains(&name(key)) => self.store.get_mut(&key).unwrap().released = true,
                 (false, false) => {
                     assert!(!self.run.world.started.0.contains(&name(key)), "a child that nobody gave up is gone");
                     self.start(c, key);
@@ -787,7 +810,7 @@ impl Sim {
             assert!(input.len() as u64 <= meant, "{} bytes of {meant} for {key}", input.len());
             assert!(typed <= own.typed.0);
             assert!(!kid.got_end || (self.store[&key].closed && input.len() as u64 == self.store[&key].input), "and its end after the last one");
-            let given_up = self.store[&key].released || self.cores.iter().any(|c| c.left) || kid.late;
+            let given_up = self.store[&key].released || self.cores.iter().any(|c| c.left) || kid.late || self.keep.1;
             assert!(kid.signals.is_empty() || given_up, "nobody asked for its end");
             assert!(!(kid.named && kid.left && kid.kind == Kind::Stdio), "what it left in its group goes on");
         }

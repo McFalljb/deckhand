@@ -1,5 +1,5 @@
 //! How the holder ends: by itself when nobody needs it, or with everything when a core asks for that. Never while one of
-//! its children runs.
+//! its children runs. And how the children end when nothing is to be kept: with their core, and the holder stays for the next.
 
 use deckhand_holder_wire::Moment;
 use deckhand_holder_wire::io::HolderIo;
@@ -62,6 +62,22 @@ impl<Io: HolderIo> Holder<Io> {
         let all: Vec<_> = self.children.iter().filter(|(_, c)| !c.is_released()).map(|(key, _)| key).collect();
         all.into_iter().for_each(|key| self.let_go(io, key, TERMINATE));
         self.life = Life::Ending { until: io.now().after(END_WAIT), killed: false };
+    }
+
+    /// No core is attached any more, and none is expected.
+    pub(crate) fn end_unkept(&mut self, io: &mut Io) {
+        if self.keeps_sessions {
+            return;
+        }
+        let all: Vec<_> = self.children.iter().filter(|(_, c)| !c.is_released()).map(|(key, _)| key).collect();
+        if !all.is_empty() {
+            io.log(format_args!("nothing is to be kept, so {} children end with their core", all.len()));
+        }
+        let until = io.now().after(END_WAIT);
+        for key in all {
+            self.let_go(io, key, TERMINATE);
+            self.children.set_deadline(key, Some(until)); // (who is gone already has none)
+        }
     }
 
     pub(crate) fn end_in_time(&mut self, io: &mut Io) {

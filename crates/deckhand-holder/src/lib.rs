@@ -39,7 +39,7 @@ use crate::child::Child;
 use crate::children::Children;
 use crate::core::Core;
 use crate::end::Life;
-use crate::habits::READ_MAX;
+use crate::habits::{CORE_WAIT, READ_MAX};
 use crate::link::{Door, Link, Phase};
 use crate::watch::Watch;
 
@@ -47,7 +47,7 @@ pub use crate::end::Over;
 pub use crate::habits::Bounds;
 
 /// Rises with every change of the holder's code. An upgrade never goes to a lower one.
-pub const REVISION: u32 = 1;
+pub const REVISION: u32 = 2;
 
 /// Where a holder lives. It takes that along through its upgrades.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +81,8 @@ pub struct Holder<Io: HolderIo> {
     instance: Instance,
     /// The last mark of its store that a core told it.
     mark: Vec<u8>,
+    /// Whether the children go on when their core is gone.
+    keeps_sessions: bool,
     after: After,
     /// Why it has adopted its children.
     upgrade_failed: Option<String>,
@@ -91,6 +93,9 @@ pub struct Holder<Io: HolderIo> {
     core: Option<Core>,
     /// The only core that is welcome, until then.
     successor: Option<(Secret, Moment)>,
+    /// A core is on its way that goes on with the children, whatever is kept: a successor was named, or this holder has just
+    /// replaced another one. Until then they wait for it.
+    expected: Option<Moment>,
     watch: Watch,
 
     children: Children,
@@ -114,7 +119,7 @@ impl<Io: HolderIo> Holder<Io> {
             Origin::Nothing(Place { run_dir, data_dir, socket }) => {
                 let mut instance = Instance([0; 16]);
                 io.random(&mut instance.0);
-                let state = State { instance, mark: vec![], run_dir, data_dir, socket, successor: None, watch: Default::default(), children: vec![] };
+                let state = State { instance, mark: vec![], keeps_sessions: true, run_dir, data_dir, socket, successor: None, watch: Default::default(), children: vec![] };
                 return Self::with(state, After::Nothing, None, pid, bounds, now);
             }
             Origin::Upgraded(state) => (state, None),
@@ -127,7 +132,7 @@ impl<Io: HolderIo> Holder<Io> {
     fn with(state: State, after: After, upgrade_failed: Option<String>, pid: i32, bounds: Bounds, now: Moment) -> Self {
         let Bounds { wire: _, output, errors, input, queue } = bounds;
         assert!(output.min(errors).min(input).min(queue) > 0, "a holder has room for at least one byte of everything");
-        let State { instance, mark, run_dir, data_dir, socket, successor, watch, children } = state;
+        let State { instance, mark, keeps_sessions, run_dir, data_dir, socket, successor, watch, children } = state;
         let adopts = upgrade_failed.is_some();
         Self {
             bounds,
@@ -135,12 +140,14 @@ impl<Io: HolderIo> Holder<Io> {
             place: Place { run_dir, data_dir, socket },
             instance,
             mark,
+            keeps_sessions,
             after,
             upgrade_failed,
             door: Door::default(),
             links: BTreeMap::new(),
             core: None,
             successor,
+            expected: (after == After::Upgrade).then(|| now.after(CORE_WAIT)),
             watch: if adopts { Watch::off() } else { Watch::new(watch) },
             children: Children::new(children.into_iter().map(|c| Child::from_state(c, adopts, now))),
             life: Life::On { idle: Some(now) },
@@ -175,8 +182,9 @@ impl<Io: HolderIo> Holder<Io> {
     pub fn next_deadline(&self) -> Option<Moment> {
         let core = self.core.as_ref().and_then(|c| c.upgrade.as_ref()).map(|u| u.until);
         let successor = self.successor.as_ref().map(|s| s.1);
+        let expected = self.expected.filter(|_| !self.keeps_sessions);
         let links = self.links.values().map(|l| l.said.deadline()).min();
-        [self.children.next_deadline(), links, self.door.paused_until, self.watch.next_deadline(), successor, core, self.life.deadline()].into_iter().flatten().min()
+        [self.children.next_deadline(), links, self.door.paused_until, self.watch.next_deadline(), successor, expected, core, self.life.deadline()].into_iter().flatten().min()
     }
 
     /// Does what can be done now, and never waits. What is ready is only a hint, and what is missing in it comes later.
@@ -236,10 +244,12 @@ impl<Io: HolderIo> Holder<Io> {
         assert_eq!(attached, self.core.iter().map(|c| c.link).collect::<Vec<_>>(), "at most one core, and its link is there");
         if let Some(core) = &self.core {
             assert_eq!(self.links.first_key_value().map(|l| *l.0), Some(core.link), "every older link is closed");
-            assert!(self.successor.is_none(), "nobody is awaited while a core is there");
+            assert!(self.successor.is_none() && self.expected.is_none(), "nobody is awaited while a core is there");
             core.check(&self.children);
         }
         assert_eq!(self.watch.is_attached(), self.core.is_some());
+        let waits = self.keeps_sessions || self.core.is_some() || self.expected.is_some();
+        assert!(waits || self.children.iter().all(|(_, child)| child.is_released()), "nobody outlives the core that is to be kept by nobody");
         assert!(self.links.len() <= habits::OTHER_LINKS_MAX + 1, "more links than are let in");
         assert!(!self.life.is_ending() || (self.core.is_none() && self.door.shut), "nobody can come any more");
     }

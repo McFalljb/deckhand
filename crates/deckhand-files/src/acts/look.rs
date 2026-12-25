@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Acts, DEPTH_MAX, Drive, Errno, Gate, Kind, Thing};
+use super::{Acts, At, DEPTH_MAX, Drive, Errno, Gate, Hitch, Kind, Open, Thing};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Found {
@@ -44,19 +44,32 @@ pub struct Entry<W = PathBuf> {
     /// Of a folder.
     pub inside: Option<Inside>,
 }
-impl<W> Entry<W> {
-    pub(super) fn is_whole(&self) -> bool {
-        matches!(self.inside, None | Some(Inside::All))
-    }
+
+/// Something at a place, and not another that has its name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Item<P = PathBuf> {
+    pub at: P,
+    pub is: Thing,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct List {
-    pub real: PathBuf,
-    pub is: Thing,
+/// Something with all that is in it, as somebody saw it: what is copied, or goes for good.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Listed<P = PathBuf, W = PathBuf> {
+    pub item: Item<P>,
+    /// Whether that is all.
     pub inside: Inside,
-    /// Sorted by their names, and right after each folder what is in it.
-    pub entries: Vec<Entry>,
+    /// Sorted by their names, and right after each folder what is in it. What isn't to be in a copy is taken out here.
+    pub entries: Vec<Entry<W>>,
+}
+impl<P, W> Listed<P, W> {
+    /// Anything but a folder, or an empty one.
+    pub fn only(item: Item<P>) -> Self {
+        Self { item, inside: Inside::All, entries: vec![] }
+    }
+    /// Whether nothing more is in it than somebody knows of.
+    pub(super) fn is_whole(&self) -> bool {
+        self.inside == Inside::All && self.entries.iter().all(|entry| matches!(entry.inside, None | Some(Inside::All)))
+    }
 }
 
 impl<D: Drive, G: Gate> Acts<D, G> {
@@ -94,16 +107,26 @@ impl<D: Drive, G: Gate> Acts<D, G> {
 
     /// What is in a folder, and in those in it. The path may lead through links: the list says where it really is. An error if the
     /// folder itself can't be read, or if somebody ends it.
-    pub fn list(&mut self, path: &Path, reach: &Reach<'_>) -> Result<List, Errno> {
-        let (real, is) = self.drive.real(path)?;
+    pub fn list(&mut self, path: &Path, reach: &Reach<'_>) -> Result<Listed, Errno> {
+        let (at, is) = self.drive.real(path)?;
         if is.kind != Kind::Folder {
             return Err(Errno::NOTDIR);
         }
-        let folder = self.drive.open(&real)?;
-        let mut list = List { real, is, inside: Inside::All, entries: vec![] };
+        let folder = self.drive.open(&at)?;
+        if !is.is_it(&self.drive.about_open(Open::Folder(&folder))?) {
+            return Err(Errno::STALE);
+        }
+        let mut list = Listed::only(Item { at, is });
         list.inside = self.list_in(&folder, Path::new(""), reach, &mut { reach.entries }, &mut list.entries)?;
         // (what is in one below can be unreadable. The first is what was asked for)
         if list.inside == Inside::Unreadable { Err(Errno::ACCESS) } else { Ok(list) }
+    }
+    /// Opens the very folder that was seen, and says how it is now. (Not all of that: on a Mac an open one doesn't tell that another
+    /// disk is mounted there.)
+    pub(super) fn open_it(&mut self, at: At<'_, D::Folder>, is: &Thing) -> Result<(D::Folder, Thing), Hitch> {
+        let folder = self.drive.enter(at.0, at.1)?;
+        let now = self.drive.about_open(Open::Folder(&folder))?;
+        if is.is_it(&now) { Ok((folder, now)) } else { Err(Hitch::Changed) }
     }
     /// `way`: how one got here from the first. `left`: so many entries may still come.
     pub(super) fn list_in(&mut self, folder: &D::Folder, way: &Path, reach: &Reach<'_>, left: &mut usize, entries: &mut Vec<Entry>) -> Result<Inside, Errno> {
@@ -127,7 +150,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
             if is_folder && depth < reach.depth && (reach.enters)(&way) {
                 entries[at].inside = Some(if depth == DEPTH_MAX {
                     Inside::More
-                } else if let Ok(folder) = self.drive.enter(folder, &name) {
+                } else if let Ok((folder, _)) = self.open_it((folder, &name), &entries[at].is) {
                     self.list_in(&folder, &way, reach, left, entries)?
                 } else {
                     Inside::Unreadable

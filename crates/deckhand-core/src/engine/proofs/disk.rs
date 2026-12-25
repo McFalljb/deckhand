@@ -317,8 +317,7 @@ struct Side<'a> {
     /// What is before each path. Nothing on the made-up disk.
     root: PathBuf,
     files: &'a dyn Fn() -> Box<dyn Files>,
-    /// What was seen, and what was in it.
-    seen: Vec<(Item, Vec<Entry>)>,
+    seen: Vec<Listed>,
     trashed: Vec<Trashed>,
     /// In the order in which they came, each with the times at which it was written, as far as somebody saw them.
     things: Vec<(Id, Vec<i64>)>,
@@ -326,9 +325,8 @@ struct Side<'a> {
 /// What an act is about.
 #[derive(Clone)]
 struct Named {
-    item: Item,
-    /// What it is to take with it.
-    holds: Vec<Entry>,
+    /// With what it is to take with it.
+    what: Listed,
     /// Of something in the Trash.
     note: Option<Item>,
 }
@@ -392,7 +390,7 @@ impl<'a> Side<'a> {
     fn made(&mut self, made: Result<Item, NotDone>) -> Said {
         match made {
             Ok(it) => {
-                self.seen.push((it.clone(), vec![]));
+                self.seen.push(Listed::only(it.clone()));
                 Said::done(self.item(&it), &[&it])
             }
             Err(not) => self.not(not),
@@ -408,24 +406,24 @@ impl<'a> Side<'a> {
             Ok(Found { real, is: None }) => return format!("nothing at {}", self.path(real.path())),
             Err(why) => return why.to_string(),
         };
-        let listed = files.list(&found.at, &WHOLE);
-        let entries = if found.is.kind == Kind::Folder { listed.map(|listed| listed.entries).unwrap_or_default() } else { vec![] };
         let said = self.item(&found);
-        self.seen.push((found, entries));
+        let listed = files.list(&found.at, &WHOLE).ok().filter(|_| found.is.kind == Kind::Folder);
+        self.seen.push(listed.unwrap_or(Listed::only(found)));
         said
     }
     fn named(&self, act: &Act) -> Option<Named> {
-        let seen = |which| chosen(which, &self.seen).cloned().map(|(item, holds)| Named { item, holds, note: None });
+        let seen = |which| chosen(which, &self.seen).cloned().map(|what| Named { what, note: None });
         match act {
             Act::Move(which, _) | Act::Trash(which) => seen(*which),
-            Act::Remove(which, all) => seen(*which).map(|named| if *all { named } else { Named { holds: vec![], ..named } }),
+            Act::Remove(which, all) => seen(*which).map(|named| if *all { named } else { Named { what: Listed::only(named.what.item), ..named } }),
             Act::Copy(which, _, without) => seen(*which).map(|mut named| {
-                if let Some(which) = without.filter(|_| !named.holds.is_empty()) {
-                    named.holds.remove(usize::from(which) % named.holds.len());
+                let entries = &mut named.what.entries;
+                if let Some(which) = without.filter(|_| !entries.is_empty()) {
+                    entries.remove(usize::from(which) % entries.len());
                 }
                 named
             }),
-            Act::BringBack(which) => chosen(*which, &self.trashed)?.now.clone().map(|InTrash { item, note }| Named { item, holds: vec![], note }),
+            Act::BringBack(which) => chosen(*which, &self.trashed)?.now.clone().map(|InTrash { item, note }| Named { what: Listed::only(item), note }),
             _ => None,
         }
     }
@@ -471,7 +469,7 @@ impl<'a> Side<'a> {
             Act::List(at, entries, depth) => match files.list(&place(at)?, &Reach { entries: *entries, depth: *depth, enters: &|way| way.path() != Path::new("b") }) {
                 Ok(listed) => {
                     let entries: Vec<_> = listed.entries.iter().map(|entry| format!("\n  {:?} {} {:?}", masked(entry.way.path()), self.thing(&entry.is), entry.inside)).collect();
-                    Said { listed: Some(listed.clone()), ..Said::done(format!("{} {:?}{}", self.item(&listed.folder), listed.inside, entries.concat()), &[]) }
+                    Said { listed: Some(listed.clone()), ..Said::done(format!("{} {:?}{}", self.item(&listed.item), listed.inside, entries.concat()), &[]) }
                 }
                 Err(why) => Said::only(format!("no: {why}")),
             },
@@ -500,23 +498,23 @@ impl<'a> Side<'a> {
                 self.made(made)
             }
             Act::Move(_, to) => {
-                let made = files.move_to(&named?.item, &place(to)?);
+                let made = files.move_to(&named?.what.item, &place(to)?);
                 self.made(made)
             }
             Act::Copy(_, to, _) => {
-                let Named { item, holds, .. } = named?;
-                match files.copy(&item, &holds, &place(to)?) {
+                let what = named?.what;
+                match files.copy(&what, &place(to)?) {
                     Ok(copied) => {
                         let Copied { is, reached, missing, stopped } = &copied;
                         let missed: Vec<_> = missing.iter().map(|(way, why)| (way.path(), why)).collect();
-                        let text = format!("{} {reached} of {}, {missed:?}, {stopped:?}", self.item(is), holds.len());
+                        let text = format!("{} {reached} of {}, {missed:?}, {stopped:?}", self.item(is), what.entries.len());
                         let whys = missing.iter().map(|(_, why)| *why).chain(*stopped).collect();
                         Said { whys, ..Said { copied: Some(copied.clone()), ..Said::done(text, &[is]) } }
                     }
                     Err(not) => self.not(not),
                 }
             }
-            Act::Trash(_) => match files.trash(&named?.item) {
+            Act::Trash(_) => match files.trash(&named?.what.item) {
                 Ok(trashed) => {
                     let said = match &trashed.now {
                         None => Said::done("in the Trash".into(), &[]),
@@ -535,13 +533,10 @@ impl<'a> Side<'a> {
                 let made = files.bring_back(chosen(*which, &self.trashed)?);
                 self.made(made)
             }
-            Act::Remove(..) => {
-                let Named { item, holds, .. } = named?;
-                match files.remove(&item, &holds) {
-                    Ok(()) => Said::done("removed".into(), &[]),
-                    Err(not) => self.not(not),
-                }
-            }
+            Act::Remove(..) => match files.remove(&named?.what) {
+                Ok(()) => Said::done("removed".into(), &[]),
+                Err(not) => self.not(not),
+            },
         })
     }
 }

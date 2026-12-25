@@ -72,6 +72,11 @@ impl From<Place> for String {
     }
 }
 /// (its name alone: this ends in logs and in messages about mistakes)
+impl AsRef<Path> for Place {
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
 impl fmt::Debug for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Place(…/{})", self.name())

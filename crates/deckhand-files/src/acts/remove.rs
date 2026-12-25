@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use super::{Acts, At, DEPTH_MAX, Done, Drive, Entry, Errno, Gate, Hitch, Inside, Kind, NotDone, OWNERS, Open, Reach, Thing};
+use super::{Acts, At, DEPTH_MAX, Done, Drive, Entry, Errno, Gate, Hitch, Inside, Item, Kind, Listed, NotDone, OWNERS, Open, Reach, Thing};
 
 /// What goes, by its way from the item, which is there itself with none.
 type Goes<'a> = BTreeMap<&'a Path, &'a Thing>;
@@ -11,9 +11,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// The item, and exactly what is on this list of it. From the first change on nothing has its name, so half of it is never taken
     /// for the whole. There all of it is compared with the list, and only then does the first thing go. What comes meanwhile stays.
     /// A link goes itself, and what it leads to stays.
-    pub fn remove<W: AsRef<Path>>(&mut self, at: &Path, is: &Thing, holds: &[Entry<W>]) -> Done<()> {
+    pub fn remove<P: AsRef<Path>, W: AsRef<Path>>(&mut self, what: &Listed<P, W>) -> Done<()> {
         self.act(|it| {
-            let goes = goes(is, holds)?;
+            let (goes, Item { at, is }) = (goes(what)?, &what.item);
+            let at = at.as_ref();
             let (folder, name) = it.above(at)?;
             let aside = it.beside(name, "removing");
             let (old, new) = ((&folder, name), (&folder, &*aside));
@@ -42,7 +43,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         let folder = self.drive.enter(at.0, at.1)?;
         let (reach, mut now) = (Reach { entries: goes.len(), depth: DEPTH_MAX, enters: &|_| true }, vec![]);
         let inside = self.list_in(&folder, Path::new(""), &reach, &mut { reach.entries }, &mut now)?;
-        let is_same = |entry: &Entry| entry.is_whole() && goes.get(&*entry.way).is_some_and(|was| was.is_still(&entry.is));
+        let is_same = |entry: &Entry| matches!(entry.inside, None | Some(Inside::All)) && goes.get(&*entry.way).is_some_and(|was| was.is_still(&entry.is));
         if inside == Inside::All && now.len() + 1 == goes.len() && now.iter().all(is_same) { Ok(()) } else { Err(Hitch::Changed) }
     }
 
@@ -94,12 +95,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
 }
 
 /// By their ways, if the list is whole.
-fn goes<'a, W: AsRef<Path>>(is: &'a Thing, holds: &'a [Entry<W>]) -> Result<Goes<'a>, Hitch> {
-    if is.is_mount || holds.iter().any(|entry| entry.is.is_mount) {
+fn goes<P, W: AsRef<Path>>(what: &Listed<P, W>) -> Result<Goes<'_>, Hitch> {
+    let goes: Goes<'_> = [(Path::new(""), &what.item.is)].into_iter().chain(what.entries.iter().map(|entry| (entry.way.as_ref(), &entry.is))).collect();
+    if goes.values().any(|is| is.is_mount) {
         return Err(Hitch::OtherDisk);
     }
-    if !holds.iter().all(Entry::is_whole) {
-        return Err(Hitch::Unlisted);
-    }
-    Ok([(Path::new(""), is)].into_iter().chain(holds.iter().map(|entry| (entry.way.as_ref(), &entry.is))).collect())
+    if what.is_whole() { Ok(goes) } else { Err(Hitch::Unlisted) }
 }

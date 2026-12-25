@@ -252,10 +252,10 @@ fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
     vec![
         files.make(&to, &New::Folder(NewFolder { mode: 0o755, files: vec![] })).err().map(|not| not.why),
         files.move_to(&item, &to).err().map(|not| not.why),
-        files.copy(&item, &[], &to).err().map(|not| not.why),
+        files.copy(&Listed::only(item.clone()), &to).err().map(|not| not.why),
         files.trash(&item).err().map(|not| not.why),
         files.bring_back(&trashed).err().map(|not| not.why),
-        files.remove(&item, &[]).err().map(|not| not.why),
+        files.remove(&Listed::only(item.clone())).err().map(|not| not.why),
     ]
 }
 

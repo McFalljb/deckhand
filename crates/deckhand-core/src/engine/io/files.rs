@@ -68,31 +68,26 @@ pub trait Files {
     fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
-    /// Copies it there, where nothing is. Of a folder it copies `holds`, what [`Files::list`] said was in it, without what the
-    /// domain took out of that, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
+    /// Copies it there, where nothing is. Of a folder it copies the `entries` that [`Files::list`] said were in it, without what the
+    /// domain took out of them, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
     /// full disk ends it, and what was copied by then stays. It gets its name last.
-    fn copy(&mut self, item: &Item, holds: &[Entry], to: &Place) -> Result<Copied, NotDone>;
+    fn copy(&mut self, what: &Listed, to: &Place) -> Result<Copied, NotDone>;
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone>;
     /// To where it was, if nothing is there now, and it is still that one.
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone>;
-    /// For good: the item and exactly what it `holds`, as [`Files::list`] said. Only for what Deckhand made itself: all that is a
+    /// For good: the item and exactly the `entries` that [`Files::list`] said were in it. Only for what Deckhand made itself: all that is a
     /// user's goes into the [`trash`](Files::trash).
     ///
     /// The list has to be whole, with no other disk in it. If anything is more than on it, or was changed since, nothing goes
-    /// ([`Hitch::Changed`]). An empty list means an empty folder. What comes into it once it is being removed stays, and `left` says
+    /// ([`Hitch::Changed`]). [`Listed::only`] is a file, or an empty folder. What comes into it once it is being removed stays, and `left` says
     /// where. If others take the rest of it away meanwhile, it is removed. It never goes through a link: one in it goes itself, and
     /// what it leads to stays.
-    fn remove(&mut self, item: &Item, holds: &[Entry]) -> Result<(), NotDone>;
+    fn remove(&mut self, what: &Listed) -> Result<(), NotDone>;
 }
 
 /// Something at a place, and not another that has its name.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Item {
-    pub at: Place,
-    pub is: Thing,
-}
-/// `deckhand_files::acts::NotDone`, with places.
-pub type NotDone = deckhand_files::acts::NotDone<Place>;
+pub type Item = acts::Item<Place>;
+pub type NotDone = acts::NotDone<Place>;
 
 pub struct Read {
     pub bytes: Vec<u8>,
@@ -124,14 +119,9 @@ pub struct Reach<'a> {
     /// Whether to go into one.
     pub enters: &'a dyn Fn(&Way) -> bool,
 }
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Listed {
-    pub folder: Item,
-    pub inside: Inside,
-    /// Sorted by their names, and right after each folder what is in it.
-    pub entries: Vec<Entry>,
-}
-/// `deckhand_files::acts::Entry`: a way, the thing there, and of a folder whether all of it is on the list.
+/// Something with all that is in it, as somebody saw it.
+pub type Listed = acts::Listed<Place, Way>;
+/// A way, the thing there, and of a folder whether all of it is on the list.
 pub type Entry = acts::Entry<Way>;
 pub enum New {
     Folder(NewFolder),
@@ -227,7 +217,7 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let enters = |way: &Path| (enters)(&Way::new(way).expect("something in the folder"));
         let list = Acts::list(self, folder.path(), &acts::Reach { entries, depth, enters: &enters }).map_err(|why| refusal(folder, why))?;
         let entry = |it: acts::Entry| Entry { way: Way::new(it.way).expect("something in the folder"), is: it.is, inside: it.inside };
-        Ok(Listed { folder: Item { at: place(&list.real, folder)?, is: list.is }, inside: list.inside, entries: list.entries.into_iter().map(entry).collect() })
+        Ok(Listed { item: Item { at: place(&list.item.at, folder)?, is: list.item.is }, inside: list.inside, entries: list.entries.into_iter().map(entry).collect() })
     }
 
     fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone> {
@@ -245,8 +235,8 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let is = Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;
         Ok(Item { at: to.clone(), is })
     }
-    fn copy(&mut self, item: &Item, holds: &[Entry], to: &Place) -> Result<Copied, NotDone> {
-        let acts::Copied { is, reached, missing, stopped } = Acts::copy(self, item.at.path(), &item.is, holds, to.path()).map_err(not_done)?;
+    fn copy(&mut self, what: &Listed, to: &Place) -> Result<Copied, NotDone> {
+        let acts::Copied { is, reached, missing, stopped } = Acts::copy(self, what, to.path()).map_err(not_done)?;
         let missing = missing.into_iter().map(|(way, why)| (Way::new(way).expect("it came from one"), why)).collect();
         Ok(Copied { is: Item { at: to.clone(), is }, reached, missing, stopped })
     }
@@ -265,8 +255,8 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let is = Acts::bring_back(self, trashed.was.path(), &now).map_err(not_done)?;
         Ok(Item { at: trashed.was.clone(), is })
     }
-    fn remove(&mut self, item: &Item, holds: &[Entry]) -> Result<(), NotDone> {
-        Acts::remove(self, item.at.path(), &item.is, holds).map_err(not_done)
+    fn remove(&mut self, what: &Listed) -> Result<(), NotDone> {
+        Acts::remove(self, what).map_err(not_done)
     }
 }
 

@@ -151,7 +151,7 @@ impl Case<'_> {
         [&self.was].into_iter().chain(self.others.iter().flat_map(|(before, after)| [before, after])).chain([&self.now])
     }
     fn item(&self) -> Option<u64> {
-        self.named.as_ref().map(|named| named.item.is.id.ino)
+        self.named.as_ref().map(|named| named.what.item.is.id.ino)
     }
     /// The name that this path is, or was in the middle of the act.
     fn names(&self, path: &Path) -> BTreeSet<Name> {
@@ -159,7 +159,7 @@ impl Case<'_> {
     }
     /// Each name that is to go, and what has it.
     fn listed(&self) -> Vec<(Name, &Thing)> {
-        let Some(Named { item, holds, note }) = &self.named else { return vec![] };
+        let Some(Named { what: Listed { item, entries: holds, .. }, note }) = &self.named else { return vec![] };
         let one = |it: &Item| self.names(it.at.path()).into_iter().collect::<Vec<_>>();
         match self.act {
             Act::Remove(..) => {
@@ -208,7 +208,7 @@ impl Case<'_> {
         ensure!((&here.text, here.is.kind, &here.is.link) == (&it.text, it.is.kind, &it.is.link), "{:?} has another text", its());
         // (where somebody put it is their word)
         ensure!(new.is_empty() || self.now.paths(n).iter().all(|path| !path.iter().any(is_unfinished)), "{:?} is hidden", its());
-        let was_named = self.item() == Some(n) || self.named.as_ref().is_some_and(|named| named.holds.iter().any(|entry| entry.is.id.ino == n));
+        let was_named = self.item() == Some(n) || self.named.as_ref().is_some_and(|named| named.what.entries.iter().any(|entry| entry.is.id.ino == n));
         // (whoever removes a locked folder opens it. If that breaks off for good, nobody can lock it again)
         let was_opened = was_named && matches!(self.act, Act::Remove(..)) && it.is.kind == Kind::Folder && (self.said.is_none() || self.broke);
         ensure!(here.is.mode == it.is.mode || was_opened, "{:?} has other permissions: {:o}", its(), here.is.mode);
@@ -226,7 +226,7 @@ impl Case<'_> {
     }
     /// Whether the act may have given it this new name for that old one, by what it was asked for and what it says.
     fn may_have_put(&self, n: u64, old: &Name, new: &Name) -> bool {
-        let Some(Named { item, .. }) = &self.named else { return false };
+        let Some(Named { what: Listed { item, .. }, .. }) = &self.named else { return false };
         let is_from = self.names(item.at.path()).contains(old);
         let in_trash = |folder: u64| self.worlds().any(|world| world.paths(folder).iter().any(|path| path == Path::new(TRASH[3]) || path == Path::new("/home/ada/.Trash")));
         let is_to = match self.act {
@@ -321,7 +321,7 @@ impl Case<'_> {
         })
     }
     fn asked_to_copy(&self) -> Option<BTreeMap<PathBuf, Asked>> {
-        let Named { item, holds, .. } = self.named.as_ref()?;
+        let Listed { item, entries: holds, .. } = &self.named.as_ref()?.what;
         let copied = self.said.as_ref().and_then(|said| said.copied.as_ref());
         // (nobody heard how far it came, if anything else happened)
         let is_known = copied.is_some() || self.only_killed;
@@ -403,7 +403,7 @@ impl Case<'_> {
         let (to, n) = match self.act {
             Act::Move(..) | Act::BringBack(_) => (self.to.as_deref(), self.item()),
             Act::Trash(_) if said.there.is_empty() => {
-                let gone = self.item().is_none_or(|n| self.moments().any(|world| world.at(self.named.as_ref().unwrap().item.at.path()) != Some(n)));
+                let gone = self.item().is_none_or(|n| self.moments().any(|world| world.at(self.named.as_ref().unwrap().what.item.at.path()) != Some(n)));
                 ensure!(gone, "it says that it is in the Trash, and it is there");
                 return Ok(());
             }
@@ -417,7 +417,7 @@ impl Case<'_> {
             Act::Read(..) | Act::At(..) | Act::Nothing => return Ok(()),
         };
         ensure!(to.is_some() && first() == to.zip(n), "it was to be {n:?} at {to:?}, and it says {:?}", said.text);
-        let Some(Named { item, note, .. }) = self.named.as_ref().filter(|_| !matches!(self.act, Act::Copy(..))) else { return Ok(()) };
+        let Some(Named { what: Listed { item, .. }, note }) = self.named.as_ref().filter(|_| !matches!(self.act, Act::Copy(..))) else { return Ok(()) };
         let is_moved = |world: &World| {
             let (it, old) = (&world.all[&n.unwrap()], item.at.path());
             to == Some(old) || !world.at(old.parent().unwrap()).is_some_and(|folder| it.at.contains(&(folder, old.file_name().unwrap().into())))
@@ -486,7 +486,7 @@ impl Case<'_> {
     }
     /// Each thing had that name in that folder while somebody looked, and where all is on the list, all that was there the whole time is.
     fn list_is_true(&self, listed: &Listed) -> Checked {
-        let mut folders = BTreeMap::from([(PathBuf::new(), (listed.folder.is.id.ino, listed.inside))]);
+        let mut folders = BTreeMap::from([(PathBuf::new(), (listed.item.is.id.ino, listed.inside))]);
         folders.extend(listed.entries.iter().filter_map(|entry| Some((entry.way.path().to_owned(), (entry.is.id.ino, entry.inside?)))));
         let mut names = BTreeSet::new();
         for Entry { way, is, .. } in &listed.entries {

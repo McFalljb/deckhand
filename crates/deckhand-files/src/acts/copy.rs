@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Acts, At, Done, Drive, Entry, Gate, Hitch, Inside, Kind, NotDone, Open, SignIn, Thing};
+use super::{Acts, At, Done, Drive, Entry, Gate, Hitch, Inside, Item, Kind, Listed, NotDone, Open, SignIn, Thing};
 
 /// So much of a file is copied between two looks at whether it goes on.
 const PIECE: usize = 1 << 20;
@@ -34,13 +34,15 @@ struct Level<'a, F> {
 }
 
 impl<D: Drive, G: Gate> Acts<D, G> {
-    /// Copies it there, where nothing is, and of what is in it these entries, each folder before what is in it. Links stay links.
+    /// Copies it there, where nothing is, and of what is in it these entries. Links stay links.
     /// What can't be copied is said, and the rest goes on. A cancel or a full disk ends it, and what was copied stays. Half of a file
     /// is never in it. It gets its name last, so what has that is never the half of something that nobody told. Nobody waits for
     /// the disk to have it.
-    pub fn copy<W: AsRef<Path>>(&mut self, from: &Path, is: &Thing, holds: &[Entry<W>], to: &Path) -> Done<Copied> {
+    pub fn copy<P: AsRef<Path>, W: AsRef<Path>>(&mut self, what: &Listed<P, W>, to: &Path) -> Done<Copied> {
         self.act(|it| {
-            if holds.iter().any(|entry| entry.inside == Some(Inside::More)) {
+            let Listed { item: Item { at: from, is }, inside, entries: holds } = what;
+            let from = from.as_ref();
+            if *inside != Inside::All || holds.iter().any(|entry| entry.inside == Some(Inside::More)) {
                 return Err(Hitch::Unlisted.into());
             }
             let (source, name) = it.above(from)?;
@@ -119,8 +121,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
         match (is.kind, &is.link) {
             (Kind::Folder, _) => {
-                let source = self.drive.enter(from.0, from.1)?;
-                let mode = self.look(from, is)?.mode;
+                let (source, Thing { mode, .. }) = self.open_it(from, is)?;
                 self.step()?;
                 self.drive.new_folder(to.0, to.1, 0o700)?;
                 let target = self.drive.enter(to.0, to.1).map_err(|why| self.discard(to, why.into()))?;

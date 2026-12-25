@@ -285,3 +285,112 @@ fn the_budget_includes_an_error_and_its_next_step() {
         assert!(said.contains("cut") || said.contains("omitted") || said.contains("shortened"), "{said}");
     }
 }
+
+#[test]
+fn a_bad_request_for_help_never_runs_the_command() {
+    let mut core = Core::new();
+    core.replies("tab.close", &json!({}));
+    for line in ["tab close tab_7 --help=yes", "tab close tab_7 --help=TRUE", "tab close tab_7 --help=", "tab close tab_7 --json=maybe"] {
+        let ran = core.desk.run(line);
+        assert_eq!(ran.code, Some(2), "{line}: {ran:?}");
+        assert!(core.asked().is_empty(), "{line}");
+    }
+
+    let ran = core.desk.run("tab close --json=true");
+    assert_eq!(ran.code, Some(2));
+    let data: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(data["error"]["code"], "bad_arguments");
+    assert!(ran.err.is_empty());
+}
+
+#[test]
+fn typing_does_not_hide_the_refusal_code_or_expose_a_page_echo() {
+    let mut core = Core::new();
+    core.plans("browser.type", refused("sensitive_field", "The field refused field."));
+    let ran = core.desk.run("browser type tab_7 field");
+    assert_eq!(ran.code, Some(1));
+    assert!(ran.err.starts_with("deckhand: sensitive_field\n"), "{ran:?}");
+    assert!(!ran.err.contains("The field refused field."), "{ran:?}");
+
+    let ran = core.desk.run("browser type tab_7 field --json");
+    let data: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(data["error"]["code"], "sensitive_field");
+    assert!(!data["error"]["message"].as_str().unwrap().contains("field"));
+
+    core.replies(
+        "browser.type",
+        &json!({
+            "page":{
+                "url":"https://example.com/",
+                "navigated":false,
+                "loading":false,
+                "dialog":"You entered violet7"
+            },
+            "chars":7,
+            "submitted":true
+        }),
+    );
+    for form in ["", " --json"] {
+        let ran = core.desk.run(&format!("browser type tab_7 violet7 --submit{form}"));
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        assert!(!ran.out.contains("violet7") && !ran.err.contains("violet7"), "{ran:?}");
+    }
+}
+
+#[test]
+fn a_late_refusal_does_not_repeat_what_was_typed() {
+    let mut core = Core::new();
+    core.plans("browser.type", refused("sensitive_field", "Refused violet7."));
+    core.does(json!({
+        "do":"ask_first","command":"browser.type","words":"Type violet7?"
+    }));
+    let ran = core.desk.run("browser type tab_7 violet7 --wait-ms 1000");
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(!ran.err.contains("violet7"), "{ran:?}");
+    assert!(ran.err.contains("may have agreed already"), "{ran:?}");
+}
+
+/// Nobody has a reason to type it. So nothing of such a line is said again, cut short, or written another way.
+#[test]
+fn a_line_with_the_token_in_it_is_refused() {
+    let mut core = Core::new();
+    core.replies("memory.search", &json!({"hits":[],"after":"p2"}));
+    let prefix = &TOKEN[..TOKEN.len() - 1];
+    let escaped = format!(r"\u{:04x}{}", TOKEN.as_bytes()[0], &TOKEN[1..]);
+    let name = format!("{}{TOKEN}", "x".repeat(80 - prefix.len()));
+    let lines = [
+        (format!("tab close tab_7 --{name}"), ""),
+        (format!(r#"memory search --args '{{"words":"{escaped}"}}'"#), ""),
+        ("memory search --args -".into(), &*format!(r#"{{"words":"{escaped}"}}"#)),
+        ("app call --args -".into(), &format!(r#"{{"{name}":1}}"#)),
+        (format!(r#"app call tab_9 m '{{"{escaped}":1}}'"#), ""),
+        (format!(r#"app call tab_9 m --params='{{"a":["{escaped}"]}}'"#), ""),
+        (format!("browser type tab_7 -- 'my {TOKEN}'"), ""),
+        (format!("tab close {TOKEN}"), ""),
+        (format!("help {TOKEN}"), ""),
+        (TOKEN.into(), ""),
+    ];
+    for (line, input) in lines.iter().flat_map(|(line, input)| [(line.clone(), *input), (format!("--json {line}"), *input)]) {
+        let ran = Running::new(&mut core.desk.deckhand(&line)).feed(input).ends();
+        assert_eq!(ran.code, Some(2), "{line}: {ran:?}");
+        let said = ran.out + &ran.err;
+        assert!(!said.contains(prefix) && !said.contains(&escaped) && said.contains("DECKHAND_TOKEN"), "{line}: {said}");
+        assert_eq!(serde_json::from_str::<Value>(&said).is_ok(), line.starts_with("--json"), "{line}: {said}");
+        assert!(core.asked().is_empty(), "{line}");
+    }
+    // What is sent from the input as a text is shown nowhere, and is whatever it is.
+    core.is_busy("agent.reply");
+    let ran = Running::new(&mut core.desk.deckhand("agent reply mail_3 -")).feed(TOKEN).ends();
+    assert!(ran.code == Some(1) && !ran.err.contains(TOKEN) && core.asked()[0]["text"] == TOKEN, "{ran:?}");
+    // One that is empty is in every line.
+    core.desk.token = Some("");
+    assert!(core.desk.run("tab close tab_7").err.contains("DECKHAND_TOKEN is not set"));
+}
+
+/// There is one, and whoever reads it first has all of it.
+#[test]
+fn the_input_stands_for_one_text() {
+    let mut core = Core::new();
+    let ran = Running::new(&mut core.desk.deckhand("skill lint --text - --content -")).feed("a text").ends();
+    assert!(ran.code == Some(2) && ran.err.contains("standard input") && core.asked().is_empty(), "{ran:?}");
+}

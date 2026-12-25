@@ -232,3 +232,36 @@ fn an_equals_stdin_argument_is_not_replayed_as_empty_input() {
         assert!(next.contains("input") || next.contains("stdin"), "{next}");
     }
 }
+
+#[test]
+fn an_argument_object_keeps_the_cores_cursor_inside_it() {
+    let mut core = Core::new();
+    core.replies("memory.search", &json!({"hits":[],"after":"p2"}));
+    let ran = crate::rig::Running::new(&mut core.desk.deckhand("memory search --args - --json")).feed(r#"{"words":"login"}"#).ends();
+    let next = more(&ran).unwrap();
+    assert!(next.contains("after") && next.contains("p2"), "{next}");
+    assert!(next.contains("object") || next.contains("JSON"), "{next}");
+    assert!(!next.contains("--after "), "{next}");
+
+    core.replies("memory.search", &json!({"hits":[]}));
+    let ran = crate::rig::Running::new(&mut core.desk.deckhand("memory search --args - --json")).feed(r#"{"words":"login","after":"p2"}"#).ends();
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    let asked = core.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["words"], "login");
+    assert_eq!(asked[1]["after"], "p2");
+}
+
+#[test]
+fn equal_aliases_stay_one_argument_on_the_next_page() {
+    let mut core = Core::new();
+    let problems: Vec<_> = (0..100).map(|i| format!("{i}: {}", "a".repeat(120))).collect();
+    core.replies("skill.lint", &json!({"problems":problems}));
+    let first = core.desk.run("skill lint --content x --text x --json");
+    let next = more(&first).unwrap();
+    let second = core.desk.shell(&next);
+    assert_eq!(second.code, Some(0), "{next}: {second:?}");
+    let asked = core.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], asked[1]);
+}

@@ -739,3 +739,17 @@ fn what_makes_no_sense_is_refused_by_name() {
         assert!(why(typed(&format!("{sent} {}", address(1)))).contains("longer than a web address may be"), "{sent}");
     }
 }
+
+#[test]
+fn a_supplied_value_has_to_mean_something() {
+    for (line, field) in [("memory search '   '", "words"), (r#"app input tab_9 '[{"event":"  "}]'"#, "events")] {
+        let message = why(typed(line));
+        assert!(message.contains(field), "{line}: {message}");
+    }
+
+    assert!(typed("memory search").is_ok());
+    assert!(typed(r#"app input tab_9 '[{"event":"focus"}]'"#).is_ok());
+
+    assert!(called(CommandName::MemorySearch, json!({"words":"   "})).is_err());
+    assert!(called(CommandName::AppInput, json!({"tab":"tab_9","events":[{"event":"  "}]})).is_err());
+}

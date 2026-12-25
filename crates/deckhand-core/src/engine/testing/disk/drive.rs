@@ -20,11 +20,12 @@ use super::{
 /// What the user's clock says.
 const TODAY: &str = "2026-01-02T03:04:05";
 
+type Does = Box<dyn FnOnce(&Disk)>;
 /// What is to happen between two calls, counted from when it was said.
 #[derive(Default)]
 pub(super) struct Breaks {
     calls: usize,
-    others: Vec<(usize, Box<dyn FnOnce(&Disk)>)>,
+    others: Vec<(usize, Does)>,
     /// The first one that fails, and how many do.
     fails: Option<(usize, usize)>,
     changes: usize,

@@ -28,6 +28,8 @@ struct Both<F> {
     /// As it is now. The copy gets it last: it may not let anything be put into it.
     mode: u32,
 }
+/// The copy, and of a folder what is needed to go on in it.
+type One<F> = (Thing, Option<Both<F>>);
 struct Level<'a, F> {
     way: &'a Path,
     both: Both<F>,
@@ -66,15 +68,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         })
     }
     /// The copy itself, which one that is, and what is in it.
-    fn copy_all<'a, W: AsRef<Path>>(
-        &mut self,
-        from: At<'_, D::Folder>,
-        is: &Thing,
-        new: At<'_, D::Folder>,
-        holds: &'a [Entry<W>],
-        made: &mut Made<'a>,
-        copied: &mut Copied,
-    ) -> Done<(Thing, Option<Both<D::Folder>>)> {
+    fn copy_all<'a, W: AsRef<Path>>(&mut self, from: At<'_, D::Folder>, is: &Thing, new: At<'_, D::Folder>, holds: &'a [Entry<W>], made: &mut Made<'a>, copied: &mut Copied) -> Done<One<D::Folder>> {
         let (copy, both) = self.copy_one(from, is, new, Path::new(""), made)?;
         if let Some(both) = &both {
             self.copy_entries(both, holds, made, copied)?;
@@ -123,7 +117,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     }
 
     /// Of a folder, only itself: it and its copy, open. (If it breaks off, half of it is there.)
-    fn copy_one<'a>(&mut self, from: At<'_, D::Folder>, is: &Thing, to: At<'_, D::Folder>, way: &'a Path, made: &mut Made<'a>) -> Result<(Thing, Option<Both<D::Folder>>), Hitch> {
+    fn copy_one<'a>(&mut self, from: At<'_, D::Folder>, is: &Thing, to: At<'_, D::Folder>, way: &'a Path, made: &mut Made<'a>) -> Result<One<D::Folder>, Hitch> {
         if is.sign_in == SignIn::Is {
             return Err(Hitch::Refused);
         }

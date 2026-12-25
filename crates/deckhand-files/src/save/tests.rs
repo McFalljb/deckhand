@@ -419,7 +419,7 @@ fn what_a_killed_save_leaves_is_found() {
             self.0.step(step);
             if step == self.1 {
                 let files = fs::read_dir(self.0.path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path());
-                files.for_each(|file| drop(fs::copy(&file, self.2.join(file.file_name().unwrap())).unwrap()));
+                files.for_each(|file| assert!(fs::copy(&file, self.2.join(file.file_name().unwrap())).is_ok()));
             }
         }
     }

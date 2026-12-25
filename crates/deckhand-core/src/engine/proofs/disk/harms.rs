@@ -336,8 +336,8 @@ impl Wrong {
     fn note(&self, what: String, how: String) {
         self.0.lock().unwrap().entry(what).or_insert(how);
     }
-    fn is_nothing(self) {
-        let wrong = self.0.into_inner().unwrap();
+    fn is_nothing(&self) {
+        let wrong = self.0.lock().unwrap();
         assert!(wrong.is_empty(), "{} are wrong: {}", wrong.len(), wrong.iter().map(|(what, how)| format!("{what}\n  {how}")).collect::<Vec<_>>().join("\n\n"));
     }
 }

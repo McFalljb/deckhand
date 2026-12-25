@@ -509,5 +509,5 @@ impl Case<'_> {
 fn unescaped(text: &str) -> Vec<u8> {
     let mut parts = text.split('%');
     let first = parts.next().unwrap_or_default().as_bytes().to_vec();
-    parts.fold(first, |bytes, part| [&bytes[..], &[u8::from_str_radix(&part[..2], 16).unwrap()], part[2..].as_bytes()].concat())
+    parts.fold(first, |bytes, part| [&bytes[..], &[u8::from_str_radix(&part[..2], 16).unwrap()], &part.as_bytes()[2..]].concat())
 }

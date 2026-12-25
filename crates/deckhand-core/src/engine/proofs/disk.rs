@@ -7,6 +7,7 @@
 //!   link is taken for the one before it. The made-up disk gives each number once.
 //! - A Mac doesn't rename a folder that the user can't write to, wherever it goes. Linux and the made-up disk refuse that only if
 //!   it gets into another folder.
+//! - A Mac lets whoever has a folder open go on in it when it is locked meanwhile. Linux and the made-up disk ask each time.
 //! - A disk of a Mac takes only names that are text.
 //! - An account of an agent's that nobody listed is told by the files in it on this machine alone.
 //! - Room, other disks and what a power cut leaves: this shows nothing of them. Those are the made-up disk's word, or have a test
@@ -249,7 +250,7 @@ fn on_real(root: &Path, other: &Other) {
         Other::Folder(at) => with(at, &|at| fs::create_dir(at).unwrap()),
         Other::Link(at, to) => with(at, &|at| std::os::unix::fs::symlink(if to.starts_with('/') { in_root(to.as_ref()) } else { to.into() }, at).unwrap()),
         Other::Name(at, also) => with(at, &|at| with(also, &|also| fs::hard_link(at, also).unwrap())),
-        Other::Pipe(at) => with(at, &|at| rustix::fs::mknodat(rustix::fs::CWD, at, rustix::fs::FileType::Fifo, 0o644.into(), 0).unwrap()),
+        Other::Pipe(at) => with(at, &|at| assert!(std::process::Command::new("mkfifo").arg(at).status().unwrap().success())),
         Other::Rename(from, to) => with(from, &|from| {
             with(to, &|to| {
                 remove(to);
@@ -563,7 +564,10 @@ fn history(all: &[Does], reached: &mut Reached) -> Result<(), TestCaseError> {
         let done = std::rc::Rc::new(std::cell::RefCell::new(None));
         match meanwhile.clone() {
             None => {}
-            Some((after, Meanwhile::Does(other))) => {
+            Some((after, Meanwhile::Does(mut other))) => {
+                if let (Other::Mode(at, mode), true) = (&mut other, cfg!(target_vendor = "apple")) {
+                    *mode |= if disk.real(at).is_some_and(|at| disk.thing(at).unwrap().kind == Kind::Folder) { 0o100 } else { 0 };
+                }
                 let then = done.clone();
                 disk.meanwhile(after, move |disk| {
                     *then.borrow_mut() = as_done(disk, &other);
@@ -720,7 +724,8 @@ fn harms_nobody(steps: &[Does], reached: &mut Reached) -> Result<(), TestCaseErr
         }
         for (paths, thing, text) in now.iter().filter(|(id, _)| !was.contains_key(id)).map(|(_, it)| it) {
             let path = paths.iter().find(|path| !at_other(path)).unwrap_or(&paths[0]);
-            let is_trash = path.starts_with("/home/ada/.local") && matches!(act, Act::Trash(_));
+            // (its folders stay, the note of something that didn't go doesn't)
+            let is_trash = path.starts_with("/home/ada/.local") && matches!(act, Act::Trash(_)) && (!undone || thing.kind == Kind::Folder);
             // (the folders above one that is made count one by one)
             let is_above = matches!(act, Act::Folders(to) if disk.real(path).is_some_and(|path| to.starts_with(path)) || thing.kind == Kind::Folder);
             prop_assert!(at_other(path) || is_trash || is_above || (!undone && (into(path) || (said.is_none() && is_aside(path)))), "{:?} is new after {:?}: {:?}", path, act, said);
@@ -742,6 +747,31 @@ fn harms_nobody(steps: &[Does], reached: &mut Reached) -> Result<(), TestCaseErr
         sweep(&disk);
     }
     Ok(())
+}
+/// The last look is never the very moment of the change. So what was moved is looked at once more, and goes back.
+#[test]
+fn whoever_is_faster_keeps_theirs() {
+    for act in [Act::Move(None, "/w/c".into()), Act::Trash(None), Act::Remove(None, true)] {
+        for (after, theirs) in (0..).flat_map(|after| [(after, "/w/a"), (after, "/w/b")]) {
+            let disk = Disk::default();
+            let on_disk = || Box::new(disk.files()) as Box<dyn Files>;
+            let mut side = Side { root: "/".into(), files: &on_disk, steps: disk.steps().clone(), seen: vec![], trashed: vec![], ids: vec![] };
+            disk.put("/w/a/a", "ours");
+            disk.put("/w/b", "ours");
+            disk.meanwhile(after, move |disk| {
+                disk.real(theirs).inspect(|_| disk.delete(theirs));
+                disk.put(theirs, "theirs");
+            });
+            side.looks(theirs.as_ref());
+            let said = side.act(&act, &testing::on_disk(None)).unwrap();
+            if !disk.steps().all_happened() {
+                assert!(after > 0 && !said.starts_with("not"), "{act:?} {after}: {said}");
+                break;
+            }
+            assert_eq!(disk.get(theirs).as_deref(), Some(&b"theirs"[..]), "{act:?} {after}: {said}");
+            assert!(after > 0 || !matches!(act, Act::Move(..)) || said == "not done: Changed, left None", "{act:?}: {said}");
+        }
+    }
 }
 #[test]
 fn an_act_harms_nothing_that_it_does_not_name() {

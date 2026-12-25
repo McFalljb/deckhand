@@ -410,7 +410,7 @@ impl Is {
         matches!(self, Self::Extent { wide: true } | Self::Setting { window: true, .. })
     }
     /// Whether the user may at the window of a machine that this one is paired with. (Not to restart one certain agent.)
-    const fn from_elsewhere(&self) -> bool {
+    const fn may_come_from_elsewhere(&self) -> bool {
         !self.at_the_window() && !matches!(self, Self::Restart { several: false, .. })
     }
     const fn atlas(&self) -> bool {
@@ -470,7 +470,7 @@ pub fn decide_losing(asker: Asker<'_>, command: CommandName, target: &Target, lo
             if row.users.browser == InBrowser::AsksHere { may.map(|_| Verdict::Ask) } else { may }
         }
         // (from there, never on to a third machine)
-        Asker::UserElsewhere => user(row.users.elsewhere && target.is.from_elsewhere() && target.at < Reach::PairedMachines, &row, target),
+        Asker::UserElsewhere => user(row.users.elsewhere && target.is.may_come_from_elsewhere() && target.at < Reach::PairedMachines, &row, target),
         Asker::Agent(rights) => agent(rights, None, &row, target, lost),
         Asker::Stranded(it) => agent(&it.would, Some(it), &row, target, lost),
         Asker::Script(policy) => script(policy, &row, target),
@@ -552,7 +552,7 @@ fn users_only(message: &str) -> Refusal {
 
 fn user(here: bool, row: &Row, target: &Target) -> Outcome {
     // Another machine only takes what a user may send from elsewhere.
-    if here && (target.at < Reach::PairedMachines || row.users.elsewhere && target.is.from_elsewhere()) {
+    if here && (target.at < Reach::PairedMachines || row.users.elsewhere && target.is.may_come_from_elsewhere()) {
         return Ok(Verdict::Allow);
     }
     Err(users_only("This can only be done in Deckhand's own window, on the machine it is about."))

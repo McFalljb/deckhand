@@ -397,8 +397,9 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
     let most: Vec<_> = agents.iter().map(|(_, make)| Level::ALL.iter().map(|level| make(&Policies::new(all_allowed(*level)))).collect::<Vec<_>>()).collect();
     let (mut lifted, mut sizes, mut given_less) = (0, BTreeMap::new(), BTreeSet::new());
     let (mut in_a_project, mut in_both, mut placed_again, mut stranded) = (0, 0, 0, 0);
-    // (what became of an agent when these were set, by its place and that of the settings it had. Many refusals take the same)
-    let mut tried: BTreeMap<(usize, usize), Vec<(Vec<SettingRef>, Stands)>> = BTreeMap::new();
+    // What became of an agent when these were set. (By its place and that of the settings it had: many refusals take the same.)
+    type Tried = Vec<(Vec<SettingRef>, Stands)>;
+    let mut tried: BTreeMap<(usize, usize), Tried> = BTreeMap::new();
     let mut turn = 0;
     for command in kinds() {
         // The facts that no setting lifts have tests of their own.

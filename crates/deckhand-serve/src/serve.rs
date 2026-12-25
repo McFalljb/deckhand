@@ -80,6 +80,12 @@ fn installed(program: &Path, data: &Path) -> Option<Line> {
     let version = program.strip_prefix(cores).ok()?.components().next()?.as_os_str().to_str()?;
     is_version(version).then(|| Line::cleaned(version))
 }
+/// `TMPDIR`, as it is said and as it is.
+fn temporary() -> Vec<Place> {
+    let said = std::env::temp_dir();
+    let real = said.canonicalize().ok();
+    [Some(said), real].into_iter().flatten().filter_map(|path| Place::new(path.to_str()?).ok()).collect()
+}
 /// What a core says of itself. (Its window's token isn't made yet.)
 fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let account = system.account.as_ref().ok_or("the system has no account for this user, so nobody knows where their files are")?;
@@ -99,6 +105,7 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
         version: Some(Line::cleaned(VERSION)),
         managed: installed.is_some(),
         installed,
+        temporary: temporary(),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
         window: Sha256([0; 32]),

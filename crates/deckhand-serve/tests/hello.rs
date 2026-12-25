@@ -223,6 +223,7 @@ impl Home {
                     arch: text("x86_64"),
                     version: None,
                     installed: None,
+                    temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
                     managed: false,
                     runs_without_login: true,

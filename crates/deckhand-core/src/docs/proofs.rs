@@ -1900,7 +1900,7 @@ fn whoever_closes_a_tab_decides_only_about_what_they_may_write() {
         let said = desk.hears(&mut browser);
         assert_eq!(format!("{said:?}").contains("a.md"), reads, "{said:?}");
         assert_eq!(said.into_iter().map(Heard::of).map(is_refused).collect::<Vec<_>>(), [says], "{then:?}");
-        assert!(text(&desk, window.doc) == "xtext" && desk.there.0.borrow().jobs.is_empty());
+        assert!(text(&desk, window.doc) == "xtext" && !desk.is_at_work("Save"));
     }
 }
 /// Its file can't be written any more, or its project has gone, and the document is still open in front of them.
@@ -1936,7 +1936,9 @@ fn whoever_sits_here_can_close_whatever_is_open_here() {
         let (mut desk, mut window) = typed(|_, _| by_tab(1));
         let state = json!({ "doc": window.doc, "path": path("a.md"), "rev": 1, "line_end": "lf", "readonly": true, "disk": "same", "lines": 1, "bytes": 5 });
         // (the first says that something isn't saved, so that the window can ask)
-        for (then, says) in [(None, Some(ErrorCode::UnsavedChanges)), (Some(UnsavedFate::Save), Some(no)), (Some(UnsavedFate::Discard), None)] {
+        let steps = [(None, Some(ErrorCode::UnsavedChanges)), (Some(UnsavedFate::Save), Some(no)), (Some(UnsavedFate::Discard), None)];
+        // (v1's `doc_service:1231`: they save whatever they have open, in a project or not)
+        for (then, says) in steps.into_iter().filter(|(then, _)| no == ErrorCode::NoAccess || *then != Some(UnsavedFate::Save)) {
             desk.asks(&mut window.who, TabClose { tab, comments: None, unsaved: then.map(|then| vec![DocDecision { doc: window.doc, rev: count(1), then }]) });
             let heard = desk.heard(&mut window.who);
             let [Heard::Called(call), Heard::Pending] = heard[..] else { panic!("it is asked for what isn't here yet: {heard:?}") };

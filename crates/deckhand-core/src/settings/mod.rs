@@ -10,7 +10,7 @@ use deckhand_protocol::{
 
 use crate::{
     engine::command::stubs,
-    model::{Domain, rows::state},
+    model::{Domain, Model, rows::state},
     views::See,
 };
 
@@ -45,6 +45,12 @@ pub fn settings(_: &See<'_>) -> SettingsView {
         job_pi: None,
         choices_problem: None,
     }
+}
+
+/// Whether temporary and missing folders are left out of the list of projects, and the others nested. (Nobody can change it yet: it
+/// is as a new Deckhand has it.)
+pub fn tidies_projects(_: &Model) -> bool {
+    true
 }
 
 stubs! {

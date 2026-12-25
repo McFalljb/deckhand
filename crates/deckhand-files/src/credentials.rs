@@ -25,6 +25,8 @@ const SIGN_INS: [&str; 5] = [".credentials.json", ".claude.json", "acp_token.jso
 const ANTIGRAVITY_SIGN_IN: &str = "antigravity-acp/acp_token.json";
 /// In the data folder: the key and the browsers of Web Push.
 const WEB_PUSH: [&str; 2] = ["web_push_vapid.json", "web_push_subscriptions.json"];
+/// A file in the data folder with one of these in its name is Deckhand's own secret.
+const OWN_SECRETS: [&str; 8] = ["token", "secret", "credential", "auth", "pair", "push", "vapid", "key"];
 /// Copilot's folders with nothing but secrets.
 const COPILOT_SECRETS: [&str; 2] = ["mcp-oauth-config", "mcp-secrets"];
 
@@ -159,6 +161,8 @@ impl Sees for ThisMachine {
 pub struct Credentials {
     /// The home folder, as it is said and as it is.
     user: Vec<String>,
+    /// Deckhand's data folder, the same.
+    data: Vec<String>,
     homes: Vec<Home>,
     /// Refused whole, with what is in them.
     secrets: Vec<String>,
@@ -231,7 +235,7 @@ impl Credentials {
         // one that is the home folder, or above it, would hide everything. Pi's rules hide only secrets there
         let homes = homes.filter(|home| home.agent == Agent::Pi || !is_at_or_above(&home.dir, &user)).collect();
         let ids = sign_ins.iter().filter_map(|file| disk.file(file)).collect();
-        Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, marks: Mutex::default(), is_here: false }
+        Self { homes, secrets: hidden.iter().filter(|path| path.is_absolute()).flat_map(|path| both(path)).collect(), ids, user, data: both(&places.data), marks: Mutex::default(), is_here: false }
     }
 
     /// Whether `path`, as it is written, is an agent's or Deckhand's sign-in, or private to an agent. A path
@@ -281,6 +285,21 @@ impl Credentials {
             || is_key(name)
             || whole.contains("/library/keychains/")
             || self.user.iter().filter_map(|home| under(&whole, home)).any(|rel| SECRET_PLACES.iter().any(|place| is_in_or_at(rel, place)))
+    }
+
+    /// Whether what a file says is only for whoever sits here, and kept nowhere else, such as in a crash journal: by its name, or as
+    /// it is in an agent's folder or beside Deckhand's own keys. Its name can be told: a project's `.env` is one.
+    pub fn is_private(&self, path: &Path) -> bool {
+        let whole = lower(&clean(path));
+        let name = whole.rsplit('/').next().unwrap_or_default();
+        let in_data = || self.data.iter().filter_map(|data| under(&whole, data)).any(|rel| is_in_or_at(rel, "recovery") || OWN_SECRETS.iter().any(|word| name.contains(word)));
+        name == ".env"
+            || name.starts_with(".env.")
+            || name.starts_with("id_")
+            || name.contains(".keychain")
+            || self.is_secret_place(path)
+            || self.homes.iter().any(|home| is_in_or_at(&whole, &home.dir))
+            || in_data()
     }
 
     /// An account that nobody listed is told by its files: a copy of an agent's folder in a backup.

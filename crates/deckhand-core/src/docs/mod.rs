@@ -39,7 +39,7 @@ use sha2::Digest;
 
 use crate::{
     engine::{
-        Cx, Now, Outcome, Step, Unasked,
+        Cx, Now, Outcome, Step, Unasked, Warning,
         command::stubs,
         io::{LinkId, Save},
         links, on,
@@ -247,6 +247,16 @@ fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), R
         return Ok(());
     }
     Err(Refusal::new(ErrorCode::NoAccess, format!("{} has changes of somebody else that aren't saved. Only the user can give them up.", cx.see().named(&doc.place))))
+}
+
+/// The texts in a folder that aren't saved: whoever isn't at this machine gets at them no more once nobody works there.
+pub struct InFolders;
+impl workspace::Above for InFolders {
+    fn unsaved_in(&self, cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
+        let docs = cx.model.docs.open.iter().filter(|(_, doc)| doc.is_unsaved() && folder.way_to(&doc.place).is_some());
+        let warning = |(id, doc): (&DocId, &Doc)| Warning::new(&(id, doc.rev), format!("{} has changes that aren't saved.", cx.see().named(&doc.place)));
+        Warning::all(docs.map(warning))
+    }
 }
 
 /// How long somebody waits for `News::Saved`. It always comes: a save that takes too long is given up before that.

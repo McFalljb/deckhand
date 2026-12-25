@@ -193,6 +193,15 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
 pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> {
     model.policy.rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
 }
+/// The project that this agent works in.
+pub fn project_of(model: &Model, agent: &AgentId) -> Option<ProjectId> {
+    model.policy.origins.get(agent)?.project
+}
+/// Whether the user chose something for this project alone, or somebody works there: then it stays the one that it is, by its id.
+pub fn knows(model: &Model, project: ProjectId) -> bool {
+    let policy = &model.policy;
+    policy.chosen.get(&Some(project)).is_some() || policy.chosen.has_unread() || policy.origins.iter().any(|(_, origin)| origin.project == Some(project) && !origin.forgotten)
+}
 /// **This comes first, whoever starts an agent:** it writes down where its rights come from, in the unit that makes the agent and
 /// before `launch::start`. Without it the agent may nothing. Refused if whoever starts it may not start one there: it says which
 /// setting it takes, if one helps.

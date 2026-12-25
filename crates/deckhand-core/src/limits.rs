@@ -86,6 +86,12 @@ limits! {
     /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
     /// can still come back. One with text that isn't saved is never touched, and doesn't count.
     DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;
+    /// Checkouts of one repository that are shown. (v1: `WT_MAX`)
+    CHECKOUTS_MAX: usize = 32, Wire DropOldest;
+    /// Folders that were opened by themselves, for the list of the last ones. (v1: `RECENT_FOLDERS_MAX`)
+    RECENT_FOLDERS_MAX: usize = 12, Wire DropOldest;
+    /// Projects whose Files tree shows another checkout, for one viewer. (v1: `FILES_ROOTS_MAX`)
+    TREE_ROOTS_MAX: usize = 32, Wire DropOldest;
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;

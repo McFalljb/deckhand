@@ -322,7 +322,7 @@ commands! {
     "notice.mark_read" NoticeMarkRead -> Done;
     #[doc = "Remove every notice."]
     "notice.clear" NoticeClear -> Done;
-    #[doc = "Put a notice into the bell."]
+    #[doc = "Put a notice into the bell: one every 5 seconds at most."]
     "notice.post" NoticePost -> Done;
     #[doc = "Agree to what a question asks, and have it done."]
     "confirm.accept" ConfirmAccept -> Done;
@@ -930,13 +930,13 @@ commands! {
     "plugin.exec_status" PluginExecStatus -> ExecStatusReply;
     #[doc = "End a plugin's command."]
     "plugin.exec_cancel" PluginExecCancel -> Done;
-    #[doc = "Show a line of text beside a session. For plugins."]
+    #[doc = "Show a line of your own beside a session, or change it."]
     "plugin.bar_set" PluginBarSet -> Done;
-    #[doc = "Take a plugin's line of text away."]
+    #[doc = "Take a line of your own away."]
     "plugin.bar_remove" PluginBarRemove -> Done;
-    #[doc = "Give a session or file row a colour, icon or place. For plugins."]
+    #[doc = "Give a session's or file's row a colour, an icon or a place."]
     "plugin.style_set" PluginStyleSet -> Done;
-    #[doc = "Take the plugin's styles away: those that match, or all."]
+    #[doc = "Take your own styles away: those that match, or all."]
     "plugin.style_clear" PluginStyleClear -> Done;
     #[doc = "Read or write the plugin's own data. Its panels see a change at once."]
     "plugin.store" PluginStore -> StoreReply;

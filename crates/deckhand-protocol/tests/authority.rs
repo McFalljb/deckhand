@@ -892,6 +892,7 @@ fn what_is_about_the_caller_names_nothing_of_others() {
         (PanelSet, "the folders of its own subagents, to show in its own panel"),
         (LedgerCheck, "one of the files that Deckhand looks after: without it the answer is about all of them"),
         (PluginAction, "where the plugin's own code is to act, with the plugin's rights"),
+        (PluginBarRemove, "a line of its own, wherever that stands: it takes it away also where it doesn't reach any more"),
     ];
     let schema = schema();
     let of_somebody = ["FileArg", "HostPath", "ProjectId", "SessionId", "ConversationId", "TabId", "PaneId", "AgentId", "AgentRef"];

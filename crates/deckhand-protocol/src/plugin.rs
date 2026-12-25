@@ -164,7 +164,8 @@ wire! {
 }
 
 args! {
-    /// `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.
+    /// `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars. `action`: the plugin's own
+    /// that a click runs; the bar of anybody else has none.
     pub struct PluginBar { id: Line, text: Line, on: OrAll<OneSession> ; tone: crate::command::agents::Tone, action: Line }
     pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     pub struct StyledSession { session: SessionId }

@@ -570,7 +570,8 @@ declare module "deckhand" {
   export type Placement = "host" | { "sandbox": SandboxId };
   export type PluginActionEvent = { plugin: PluginId, action: Line, args?: Json, session?: SessionId, project?: ProjectId, };
   /**
-   * `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.
+   * `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars. `action`: the plugin's own
+   * that a click runs; the bar of anybody else has none.
    */
   export type PluginBar = { id: Line, text: Line, on: OrAll<OneSession>, tone?: Tone, action?: Line, };
   /**

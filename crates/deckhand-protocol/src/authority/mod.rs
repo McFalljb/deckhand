@@ -147,6 +147,8 @@ pub struct Row {
     pub effect: Effect,
     pub asks: Asks,
     pub scripts: bool,
+    /// Agents and scripts do it on their own machine alone, where nothing else in the row says so. See `local_only`.
+    pub here_only: bool,
     pub plugins: Plugins,
 }
 
@@ -164,10 +166,11 @@ impl Row {
     }
 
     /// Whether only this machine's own agents and scripts may: what looks after Deckhand itself, services, what
-    /// is remembered or told to every agent here, and what an agent says of itself.
+    /// is remembered or told to every agent here, what an agent says of itself, and what it shows of its own.
     pub const fn local_only(&self) -> bool {
         matches!(self.agents, Agents::Itself | Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
             || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
+            || self.here_only
     }
 
     /// Whether it changes something that is still there when the agent is gone. Nobody who may only read does, but for what
@@ -486,7 +489,7 @@ fn user(here: bool, row: &Row, target: &Target) -> Outcome {
 /// The rules that no setting loosens, for everybody but the user.
 fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
     if row.local_only() && target.at == Reach::PairedMachines {
-        return Err(users_only("On another machine only the user can do this."));
+        return Err(users_only("No agent or script does this on another machine than its own."));
     }
     match target.is {
         Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. } => Err(users_only("Only the user does this.")),

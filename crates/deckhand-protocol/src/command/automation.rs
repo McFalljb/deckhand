@@ -229,6 +229,8 @@ args! {
     pub struct PluginExec { command: ExecCommand ; folder: HostPath, stdin: Text, env: BTreeMap<String, String>, timeout_ms: Count }
     pub struct PluginExecStatus { exec: ExecId }
     pub struct PluginExecCancel { exec: ExecId }
+    /// **Whose a bar or a style is: the caller's.** Each plugin has its own, each agent has its own, and all scripts together have
+    /// theirs. Nobody changes or removes another's, whatever its `id`. An agent's go when the agent does.
     pub struct PluginBarSet { bar: crate::plugin::PluginBar }
     /// `on`: as it was set.
     pub struct PluginBarRemove { bar: Line, on: OrAll<OneSession> }

@@ -422,6 +422,15 @@ const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Tab], "started @own_session..linked_projects", "agent.resume", "§3.14 C: it goes on with a child of its own, as v1's skills taught with the harness's own tools"),
     ("more", &[Tab, Plugin], "@local", "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
     ("more", &[Atlas, Job, Tab, Script, Plugin], "@local", "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
+    (
+        "more",
+        &[Atlas, Job, Script],
+        "@local",
+        "notice.post plugin.bar_set plugin.style_set",
+        "§3.8: `deckhand do` could, whoever ran it, since `display` was among its three usual capabilities. Now they may themselves, and no more than that",
+    ),
+    ("more", &[Tab], "@own_session", "notice.post plugin.bar_set plugin.style_set", "the same, at its own session"),
+    ("more", &[Atlas, Job, Tab, Script], "@local", "plugin.bar_remove plugin.style_clear", "the same, for what is its own"),
     // ---- more, for the user
     ("more", &[Elsewhere], "@local", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "§3.11, D10: from the window of a paired machine"),
     ("more", &[Here], "@paired_machines", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "the same, as this window sees it"),

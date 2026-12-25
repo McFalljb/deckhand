@@ -145,7 +145,7 @@ export interface Commands {
   "notice.mark_read": { arguments: NoticeMarkRead; reply: Done };
   /** Remove every notice. */
   "notice.clear": { arguments: NoticeClear; reply: Done };
-  /** Put a notice into the bell. */
+  /** Put a notice into the bell: one every 5 seconds at most. */
   "notice.post": { arguments: NoticePost; reply: Done };
   /** Agree to what a question asks, and have it done. */
   "confirm.accept": { arguments: ConfirmAccept; reply: Done };
@@ -727,13 +727,13 @@ export interface Commands {
   "plugin.exec_status": { arguments: PluginExecStatus; reply: ExecStatusReply };
   /** End a plugin's command. */
   "plugin.exec_cancel": { arguments: PluginExecCancel; reply: Done };
-  /** Show a line of text beside a session. For plugins. */
+  /** Show a line of your own beside a session, or change it. */
   "plugin.bar_set": { arguments: PluginBarSet; reply: Done };
-  /** Take a plugin's line of text away. */
+  /** Take a line of your own away. */
   "plugin.bar_remove": { arguments: PluginBarRemove; reply: Done };
-  /** Give a session or file row a colour, icon or place. For plugins. */
+  /** Give a session's or file's row a colour, an icon or a place. */
   "plugin.style_set": { arguments: PluginStyleSet; reply: Done };
-  /** Take the plugin's styles away: those that match, or all. */
+  /** Take your own styles away: those that match, or all. */
   "plugin.style_clear": { arguments: PluginStyleClear; reply: Done };
   /** Read or write the plugin's own data. Its panels see a change at once. */
   "plugin.store": { arguments: PluginStore; reply: StoreReply };
@@ -2263,6 +2263,9 @@ export type NoticeKind = "finished" | "waiting" | "error" | "exited" | "job" | "
 export type NoticeList = { limit?: number, after?: NoticeId, };
 export type NoticeListReply = { unread: Count, notices: Array<NoticeRow>, next?: NoticeId, };
 export type NoticeMarkRead = { which: OrAll<NoticesOf>, };
+/**
+ * Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together.
+ */
 export type NoticePost = { title: Line, summary?: Line, kind?: NoticeKind, session?: SessionId, };
 export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
 /**
@@ -2482,13 +2485,18 @@ export type PluginApprove = { plugin: PluginId, package: Sha256, };
  */
 export type PluginApproveRemotePanel = { machine: MachineId, plugin: PluginId, package: Sha256, };
 /**
- * `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.
+ * `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars. `action`: the plugin's own
+ * that a click runs; the bar of anybody else has none.
  */
 export type PluginBar = { id: Line, text: Line, on: OrAll<OneSession>, tone?: Tone, action?: Line, };
 /**
  * `on`: as it was set.
  */
 export type PluginBarRemove = { bar: Line, on: OrAll<OneSession>, };
+/**
+ * **Whose a bar or a style is: the caller's.** Each plugin has its own, each agent has its own, and all scripts together have
+ * theirs. Nobody changes or removes another's, whatever its `id`. An agent's go when the agent does.
+ */
 export type PluginBarSet = { bar: PluginBar, };
 /**
  * A plugin's window code, as the core approved it.

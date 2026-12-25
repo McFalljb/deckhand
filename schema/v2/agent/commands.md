@@ -3184,6 +3184,75 @@ Example:
   deckhand plugin action word-count count 9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa
 ```
 
+### deckhand plugin bar-set
+
+```text
+deckhand plugin bar-set <bar> <text> [FLAGS]
+
+Show a line of your own beside a session, or change it.
+
+  <bar>           Your own name for the line, like `build`. Needed.
+  <text>          What the line says. Needed.
+  --session TEXT  The session it stands beside.
+  --all           Every session.
+                  One of these is needed: `--session`, or `--all`.
+  --tone TEXT     `neutral`, `accent`, `success`, `warning`, `danger` or `info`. Without it: `neutral`.
+
+Example:
+  deckhand plugin bar-set build 'Build: 3 of 7' --session ses_3 --tone info
+```
+
+### deckhand plugin bar-remove
+
+```text
+deckhand plugin bar-remove <bar> [FLAGS]
+
+Take a line of your own away.
+
+  <bar>           Your own name for the line, like `build`. Needed.
+  --session TEXT  The session it stands beside.
+  --all           The one for every session.
+                  One of these is needed: `--session`, or `--all`.
+
+Example:
+  deckhand plugin bar-remove build --session ses_3
+```
+
+### deckhand plugin style-set
+
+```text
+deckhand plugin style-set [FLAGS]
+
+Give a session's or file's row a colour, an icon or a place.
+
+  --session TEXT    The row of this session.
+  --path PATH       The row of this file.
+                    One of these is needed: `--session`, or `--path`.
+  --color TEXT      Its colour. Without it: it has the one that Deckhand gives it.
+  --icon TEXT       Its icon. Without it: it has the one that Deckhand gives it.
+  --order NUMBER    Its place: a lower number comes first. Without it: it stays where it is.
+  --hidden[=false]  The row isn't shown, if the user allows that. Without it: it is shown.
+
+Example:
+  deckhand plugin style-set --session ses_3 --color success
+```
+
+### deckhand plugin style-clear
+
+```text
+deckhand plugin style-clear [FLAGS]
+
+Take your own styles away: those that match, or all.
+
+  --of TEXT   Those of `session` rows, or of `file` rows.
+  --row TEXT  Those of one row: a session's id, or a file's whole path.
+  --all       All that you gave.
+              One of these is needed: `--of`, `--row` or both, or `--all`.
+
+Example:
+  deckhand plugin style-clear --of session
+```
+
 ## atlas
 
 Deckhand's own agent.
@@ -3293,6 +3362,22 @@ Remove every notice.
 
 Example:
   deckhand notice clear
+```
+
+### deckhand notice post
+
+```text
+deckhand notice post <title> [FLAGS]
+
+Put a notice into the bell: one every 5 seconds at most.
+
+  <title>         A title of a few words. Needed.
+  --summary TEXT  More of it, in one sentence. Without it: it has only its title.
+  --kind TEXT     Which sign and sound it has: `finished`, `waiting`, `error`, `exited`, `job`, `service`, `plugin` or `agent`. Without it: those of whoever posts it.
+  --session TEXT  The session that a click on it opens. Without it: your own session.
+
+Example:
+  deckhand notice post 'The build is green' --kind finished
 ```
 
 ## library

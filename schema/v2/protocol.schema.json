@@ -8780,7 +8780,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Put a notice into the bell.",
+          "description": "Put a notice into the bell: one every 5 seconds at most.",
           "properties": {
             "kind": {
               "anyOf": [
@@ -17068,7 +17068,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Show a line of text beside a session. For plugins.",
+          "description": "Show a line of your own beside a session, or change it.",
           "properties": {
             "bar": {
               "$ref": "#/$defs/PluginBar"
@@ -17086,7 +17086,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take a plugin's line of text away.",
+          "description": "Take a line of your own away.",
           "properties": {
             "bar": {
               "$ref": "#/$defs/Line"
@@ -17108,7 +17108,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Give a session or file row a colour, icon or place. For plugins.",
+          "description": "Give a session's or file's row a colour, an icon or a place.",
           "properties": {
             "style": {
               "$ref": "#/$defs/PluginStyle"
@@ -17126,7 +17126,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take the plugin's styles away: those that match, or all.",
+          "description": "Take your own styles away: those that match, or all.",
           "properties": {
             "type": {
               "const": "plugin.style_clear",
@@ -17543,7 +17543,7 @@
         },
         {
           "const": "notice.post",
-          "description": "Put a notice into the bell.",
+          "description": "Put a notice into the bell: one every 5 seconds at most.",
           "type": "string"
         },
         {
@@ -18998,22 +18998,22 @@
         },
         {
           "const": "plugin.bar_set",
-          "description": "Show a line of text beside a session. For plugins.",
+          "description": "Show a line of your own beside a session, or change it.",
           "type": "string"
         },
         {
           "const": "plugin.bar_remove",
-          "description": "Take a plugin's line of text away.",
+          "description": "Take a line of your own away.",
           "type": "string"
         },
         {
           "const": "plugin.style_set",
-          "description": "Give a session or file row a colour, icon or place. For plugins.",
+          "description": "Give a session's or file's row a colour, an icon or a place.",
           "type": "string"
         },
         {
           "const": "plugin.style_clear",
-          "description": "Take the plugin's styles away: those that match, or all.",
+          "description": "Take your own styles away: those that match, or all.",
           "type": "string"
         },
         {
@@ -30570,6 +30570,7 @@
     },
     "NoticePost": {
       "additionalProperties": false,
+      "description": "Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together.",
       "properties": {
         "kind": {
           "anyOf": [
@@ -33152,7 +33153,7 @@
     },
     "PluginBar": {
       "additionalProperties": false,
-      "description": "`on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.",
+      "description": "`on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars. `action`: the plugin's own\nthat a click runs; the bar of anybody else has none.",
       "properties": {
         "action": {
           "anyOf": [
@@ -33210,6 +33211,7 @@
     },
     "PluginBarSet": {
       "additionalProperties": false,
+      "description": "**Whose a bar or a style is: the caller's.** Each plugin has its own, each agent has its own, and all scripts together have\ntheirs. Nobody changes or removes another's, whatever its `id`. An agent's go when the agent does.",
       "properties": {
         "bar": {
           "$ref": "#/$defs/PluginBar"
@@ -53153,7 +53155,7 @@
       }
     },
     "notice.post": {
-      "about": "Put a notice into the bell.",
+      "about": "Put a notice into the bell: one every 5 seconds at most.",
       "arguments": {
         "$ref": "#/$defs/NoticePost"
       },
@@ -53279,7 +53281,7 @@
       }
     },
     "plugin.bar_remove": {
-      "about": "Take a plugin's line of text away.",
+      "about": "Take a line of your own away.",
       "arguments": {
         "$ref": "#/$defs/PluginBarRemove"
       },
@@ -53288,7 +53290,7 @@
       }
     },
     "plugin.bar_set": {
-      "about": "Show a line of text beside a session. For plugins.",
+      "about": "Show a line of your own beside a session, or change it.",
       "arguments": {
         "$ref": "#/$defs/PluginBarSet"
       },
@@ -53459,7 +53461,7 @@
       }
     },
     "plugin.style_clear": {
-      "about": "Take the plugin's styles away: those that match, or all.",
+      "about": "Take your own styles away: those that match, or all.",
       "arguments": {
         "$ref": "#/$defs/PluginStyleClear"
       },
@@ -53468,7 +53470,7 @@
       }
     },
     "plugin.style_set": {
-      "about": "Give a session or file row a colour, icon or place. For plugins.",
+      "about": "Give a session's or file's row a colour, an icon or a place.",
       "arguments": {
         "$ref": "#/$defs/PluginStyleSet"
       },

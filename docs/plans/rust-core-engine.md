@@ -105,6 +105,7 @@ let (made, folders) = folders_above(files, &to);                 // which it mad
 Ok(folders.and_then(|()| files.move_to(&Item { at: real, is }, &to)))  // `NotDone { why, left }`: see below
 ```
 (compiled and tested as `PutAway`, `engine/proofs/disk/single.rs`.) An act never replaces what you didn't name, and refuses if it isn't that very thing any more (`Changed`). Keep `Item`, not a path, for whatever is done later. A list says of each folder whether all of it is there: only then does a name that is missing mean that nothing has it. Who may, what is asked and what goes into the Trash instead is yours.
+- `save` is the one act that follows a folder which has become a link. Whoever saves after a look says in `Save::within` which folder that was (`files.at` of it): then it lands in no other.
 - `remove` and `copy` take the whole list, `files.list(&at, &reach)?`, or `Listed::only(item)` for a file: exactly that goes, or is copied. What isn't to be in a copy you take out of its `entries`. One that isn't whole is refused (`Unlisted`), and so is anything deeper than 256 folders. `remove` is only for what Deckhand made itself.
 - `Trashed`, `Item` and `Listed` can be stored, so undo can be another core's.
 - **`NotDone { why, left: None }`: all is as it was, or where others have put it.** Say `why`. After `Changed` or `Missing`, look again (`at`, `list`) and let the user decide again. Never repeat it by yourself with the new item: that is another thing than the one they meant.

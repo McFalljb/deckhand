@@ -268,7 +268,7 @@ pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
     }
     let (rev, text) = (doc.rev, doc.text.bytes());
     let hash = Sha256(sha2::Sha256::digest(&text).into());
-    let work = Save { to: doc.place.clone(), text, instead_of: doc.disk.clone() };
+    let work = Save { to: doc.place.clone(), text, instead_of: doc.disk.clone(), within: None };
     cx.begin(on::work(work), Saving { doc: id, rev, hash })?;
     cx.model.docs.open.change(&id).expect("just seen").saving = Some(rev);
     Ok(())

@@ -232,7 +232,7 @@ pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refus
     cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(url).unwrap() })), Rest(then.into(), PhantomData))
 }
 fn a_new_file(to: &str, text: &str) -> Save {
-    Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
+    Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}), within: None }
 }
 pub fn does(cx: &mut Cx<'_>, script: &str) {
     run(cx, script).map(drop).expect("nobody hears of a refusal");

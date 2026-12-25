@@ -569,3 +569,53 @@ fn a_save_into_a_folder_that_is_gone_fails() {
     let found = look(&path, &credentials, 100).unwrap();
     assert!(matches!(save(found, b"new", 0o644), Saved::Untouched(Why::Failed(_))));
 }
+
+/// Right at this step the folder goes somewhere else, and another one, or a link to it, has its name.
+struct FolderGoes {
+    at: Step,
+    folder: PathBuf,
+    is_link: bool,
+}
+impl Disk for FolderGoes {
+    fn step(&mut self, step: Step) {
+        if step == self.at {
+            fs::rename(&self.folder, self.folder.with_file_name("was")).unwrap();
+            let other = self.folder.with_file_name("other");
+            if self.is_link { symlink(&other, &self.folder).unwrap() } else { fs::rename(&other, &self.folder).unwrap() }
+        }
+    }
+    fn sync(&self, _: &File) -> io::Result<()> {
+        Ok(())
+    }
+    fn keep(&self, _: &Path) -> io::Result<()> {
+        Ok(())
+    }
+}
+/// The other folder has just such a file, or lacks it just so. Whoever says which folder they mean never changes anything in that one.
+#[test]
+fn a_save_within_a_folder_lands_in_no_other() {
+    let places = Credentials::new(&Places::default());
+    for step in [Step::Looked, Step::Syncing, Step::Written, Step::Again] {
+        for (is_link, is_new) in [(true, true), (true, false), (false, true), (false, false)] {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("folder");
+            for name in ["folder", "other"] {
+                fs::create_dir(root.path().join(name)).unwrap();
+                if !is_new {
+                    fs::write(root.path().join(name).join("a"), "text").unwrap();
+                }
+            }
+            let about = number(&folder.metadata().unwrap());
+            let found = look(&folder.join("a"), &places, 100).unwrap().within(Some(about));
+            let saved = save_on(&mut FolderGoes { at: step, folder: folder.clone(), is_link }, found, b"ours", 0o644);
+            // (a new file has no last look, so then nothing happened)
+            if step == Step::Again && is_new {
+                assert!(matches!(saved, Saved::Saved(_)));
+                continue;
+            }
+            assert!(matches!(saved, Saved::Untouched(Why::Changed)), "{step:?}, link: {is_link}, new: {is_new}: {saved:?}");
+            let there: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!((there.len(), text_at(&folder.join("a"))), if is_new { (0, None) } else { (1, Some("text".into())) }, "{step:?}, link: {is_link}, new: {is_new}");
+        }
+    }
+}

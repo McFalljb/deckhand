@@ -35,7 +35,7 @@
 //!   very moment before it does. It is lost. If the core is killed in that moment, an empty file has the name.
 //!
 //! **Places are real ones** in all acts that change something but `save`: [`Found::real`]. A folder on the way that has become a
-//! link is refused.
+//! link is refused. A `save` follows it, unless it is said which folder it is `within`.
 //!
 //! **A name that isn't text** is in no [`Place`], so nobody can name such a file by itself: only the folder that it is in. It is
 //! moved, copied and trashed with that. A list has it ([`Way`]), so that somebody can show it.
@@ -288,7 +288,7 @@ fn saved<D: Drive, G: Gate>(files: &mut Acts<D, G>, is: Option<Id>, save: &Save)
         OnDisk::Nothing(_) => None,
         OnDisk::File(file) => Some(Was { hash: file.hash.0, is }),
     };
-    let saved = files.save(save.to.path(), &save.text, instead_of, DOC_BYTES_MAX as usize);
+    let saved = files.save(save.to.path(), &save.text, instead_of, save.within, DOC_BYTES_MAX as usize);
     saved.unwrap_or_else(|| Saved::Untouched(Why::Failed(io::Error::other("This core of Deckhand is ending."))))
 }
 /// Where something really is, that somebody asked about by this place.

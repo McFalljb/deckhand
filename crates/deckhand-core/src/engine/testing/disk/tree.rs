@@ -363,7 +363,7 @@ impl Tree {
         let Holds::File(text) = &self.nodes[&node].holds else { panic!("it isn't a file") };
         text
     }
-    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, most: usize) -> Result<Saved, Why> {
+    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Result<Saved, Why> {
         let there = match self.open_file(to, false) {
             Err(ReadError::Missing) => None,
             Err(ReadError::Io(why)) => return Err(Why::Failed(why)),
@@ -384,6 +384,9 @@ impl Tree {
         let failed = |why: Errno| Why::Failed(why.into());
         let (path, _) = self.walk(to.parent().unwrap_or(to), true, false).map_err(failed)?;
         let folder = self.open(&path).map_err(failed)?;
+        if within.is_some_and(|within| within.ino != folder.node) {
+            return Err(Why::Changed);
+        }
         let (name, mode) = there.map_or((to.file_name().unwrap_or_default().into(), 0o666 & !MASK), |node| {
             (self.child(folder.node, to.file_name().unwrap_or_default(), false).expect("it is there").0, self.nodes[&node].about.mode)
         });

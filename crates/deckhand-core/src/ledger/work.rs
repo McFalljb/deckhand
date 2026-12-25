@@ -24,7 +24,7 @@
 use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 use deckhand_files::{
-    acts::is_own,
+    acts::first_name,
     save::{Saved, Why},
     tree::is_unfinished,
 };
@@ -654,7 +654,11 @@ fn save(files: &mut dyn Files, at: &Place, over: Option<&Thing>, text: Arc<[u8]>
     };
     let name = at.name();
     let refused = |code, why: String| Err(Refusal::new(code, why));
-    let save = Save { to: at.clone(), text, instead_of };
+    // (through a folder that is a link by now it would be another file)
+    let above = at.folder().expect("a file is in a folder");
+    let Found { real, is } = files.at(&above, Last::Itself)?;
+    let Some(within) = is.filter(|is| is.kind == Kind::Folder && real == above) else { return Err(changed(at)) };
+    let save = Save { to: at.clone(), text, instead_of, within: Some(within.id) };
     let saved = if let Some(is) = over { files.save_over(is, &save) } else { files.save(&save) };
     match saved {
         // (what it says now can be lost with the power on a disk that promises nothing. What it said before is kept.)
@@ -879,7 +883,8 @@ fn tidy(files: &mut dyn Files, folders: &[Place]) {
     }
 }
 /// Whether a folder of the ledger's own is gone. **Only what this change itself can have made goes:** its folder, and that with the ending
-/// which it gets while it is being removed, if the core was killed then. What a link leads to never does, whoever has put it there.
+/// which it gets while it is being removed, if the core was killed then. What a link leads to never does, whoever has put it there. (Whoever
+/// puts a copy of all that somewhere, with its random number, and a link to it above the ledger's own, has the store in their hands, too.)
 fn clear(files: &mut dyn Files, folder: &Place) -> bool {
     let all = folder.folder().expect("it is in the ledger's own");
     let all = match files.at(&all, Last::Itself) {
@@ -889,7 +894,7 @@ fn clear(files: &mut dyn Files, folder: &Place) -> bool {
     };
     let is_same = |list: &Listed, item: &Item| list.item.at == item.at && list.item.is.id == item.is.id;
     let Some(list) = files.list(&all.at, &Reach { entries: usize::MAX, depth: 0, enters: &|_| false }).ok().filter(|list| is_same(list, &all)) else { return false };
-    let is_its = |name: &str| name == folder.name() || name.strip_prefix(folder.name()).is_some_and(|rest| rest.len() == REMOVING_BYTES && is_own(name.as_ref()));
+    let is_its = |name: &str| first_name(name.as_ref()) == folder.name();
     let its = list.entries.iter().filter(|entry| entry.is.kind == Kind::Folder && entry.way.text().is_some_and(is_its));
     let its: Vec<_> = its.filter_map(|entry| Some(Item { at: entry.way.from(&all.at)?, is: entry.is.clone() })).collect();
     its.iter().all(|item| {
@@ -897,8 +902,6 @@ fn clear(files: &mut dyn Files, folder: &Place) -> bool {
         list.is_ok_and(|list| is_same(&list, item) && files.remove(&list).is_ok())
     })
 }
-/// `.removing-` and a number: `deckhand_files::acts::is_own`.
-const REMOVING_BYTES: usize = 10 + 16;
 
 // ---- what somebody is told
 pub(super) fn changed(at: &Place) -> Refusal {

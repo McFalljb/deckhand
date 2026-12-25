@@ -1238,6 +1238,58 @@ fn only_the_folder_of_the_change_itself_is_cleared() {
     assert!(files.thing(format!("{at}.removing-0123456789abcdef")).is_none());
 }
 
+/// Between the look and the work a folder on the way becomes a link to another one, with the very text that is to be replaced in it. That
+/// file is somebody else's.
+#[test]
+fn nothing_is_saved_through_a_folder_that_has_become_a_link() {
+    for (change, there) in [("/w/f/a:a>A", "a"), ("/w/f/a~a>A", "a")] {
+        for is_undone in [true, false] {
+            let mut desk = Desk::new();
+            let mut user = desk.window();
+            let files = desk.there.0.borrow().files.clone();
+            files.put("/w/f/a", there);
+            let is = if is_undone { "A" } else { there };
+            files.put("/w/other/a", is);
+            if is_undone {
+                runs(&mut desk, &mut user, &format!("change {change}")).unwrap();
+                desk.asks(&mut user, LedgerUndo { what: one(last(&desk)) });
+            } else {
+                desk.runs(&mut user, &format!("change {change}"));
+            }
+            desk.works("Prepare");
+            assert!(desk.is_at_work("Act("));
+            files.rename("/w/f", "/w/original");
+            files.link("/w/f", "/w/other");
+            rests(&mut desk);
+            assert_eq!([text(&desk, "/w/other/a"), text(&desk, "/w/original/a")], [is, is], "{change}, undone: {is_undone}");
+            assert_eq!(answered(&mut desk, &mut user).unwrap().map(drop), Err(ErrorCode::Stale));
+            is_at_rest(&desk);
+        }
+    }
+}
+/// The core is killed again and again while it clears away what nobody needs. In the end nothing of it is left.
+#[test]
+fn a_clearing_that_is_killed_twice_leaves_nothing() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.put("/w/a", "private");
+    desk.runs(&mut user, "purge /w/a:private>-");
+    desk.works("Prepare");
+    desk.works("Act(");
+    for _ in 0..3 {
+        desk.later(Duration::ZERO);
+        let cores = desk.cores();
+        files.dies(1);
+        desk.works("Clear");
+        files.is_well();
+        assert!(desk.cores() > cores);
+    }
+    rests(&mut desk);
+    assert!(!files.all().iter().any(|(_, _, bytes)| bytes == b"private"), "{:?}", files.tree(HOME));
+    is_at_rest(&desk);
+}
+
 /// The ledger notes a change's folder before that is there. If the change doesn't come to be, the note goes, and a disk that was full just
 /// then only makes that later.
 #[test]

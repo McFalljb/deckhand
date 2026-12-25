@@ -119,7 +119,7 @@ fn a_full_disk_ends_an_act_and_is_no_half_of_it() {
     disk.has_room(Some(5));
     let texts = ["a", "b"].map(|way| (Way::new(way).unwrap(), NewFile { text: b"123".to_vec().into(), mode: 0o666 }));
     let not = disk.files().make(&place("/w/new"), &New::Folder(NewFolder { mode: 0o777, files: texts.into() })).unwrap_err();
-    let save = Save { to: place("/w/from/a"), text: b"1234567890".to_vec().into(), instead_of: testing::on_disk(Some(b"123")) };
+    let save = Save { to: place("/w/from/a"), text: b"1234567890".to_vec().into(), instead_of: testing::on_disk(Some(b"123")), within: None };
     let saved = disk.files().save(&save);
     assert!((not.why, not.left) == (Hitch::Full, None) && matches!(&saved, Saved::Untouched(Why::Failed(_))), "{saved:?}");
     assert_eq!(disk.tree("/"), was);
@@ -258,7 +258,7 @@ fn a_save_can_be_over_one_very_file() {
     let one = |files: &mut dyn Files, root: &Path, puts_anew: &dyn Fn(&str)| {
         let at = Place::new(root.join("w/a").to_str().unwrap()).unwrap();
         let text = |text: &str| Sha256(sha2::Sha256::digest(text).into());
-        let save = |was: &str, to: &str| Save { to: at.clone(), text: to.as_bytes().into(), instead_of: OnDisk::File(DiskHas { hash: text(was) }) };
+        let save = |was: &str, to: &str| Save { to: at.clone(), text: to.as_bytes().into(), instead_of: OnDisk::File(DiskHas { hash: text(was) }), within: None };
         puts_anew("text");
         let is = files.at(&at, Last::Itself).unwrap().is.unwrap();
         puts_anew("text");

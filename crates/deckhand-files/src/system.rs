@@ -366,13 +366,13 @@ impl Drive for System {
         let read::Contents { bytes, cut } = file.read(most, over)?;
         Ok(Whole { bytes, cut, real, is })
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, most: usize) -> Saved {
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Saved {
         let is_it = |found: &save::Found| {
             let number = instead_of.and_then(|was| was.is).map(|is| (is.dev, is.ino));
             found.hash() == instead_of.map(|was| was.hash) && (number.is_none() || number == found.stamp().map(|is| (is.dev, is.ino)))
         };
         match save::look(to, &self.credentials, most) {
-            Ok(found) if is_it(&found) => save::save(found, text, NEW),
+            Ok(found) if is_it(&found) => save::save(found.within(within.map(|is| (is.dev, is.ino))), text, NEW),
             Ok(_) | Err(ReadError::Changed) => Saved::Untouched(Why::Changed),
             Err(ReadError::TooLarge) => Saved::Untouched(Why::TooLarge),
             Err(ReadError::Io(why)) => Saved::Untouched(Why::Failed(why)),

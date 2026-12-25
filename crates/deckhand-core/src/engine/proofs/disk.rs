@@ -454,7 +454,7 @@ impl<'a> Side<'a> {
             },
             Act::Save(at, text, _) => {
                 let to = place(at)?;
-                match files.save(&Save { to: to.clone(), text: text.as_slice().into(), instead_of: instead_of.clone() }) {
+                match files.save(&Save { to: to.clone(), text: text.as_slice().into(), instead_of: instead_of.clone(), within: None }) {
                     Saved::Saved(stamp) => Said::saved(format!("saved {} {:o}", stamp.size, stamp.mode), at, stamp),
                     Saved::NotKept(stamp, why) => Said::saved(format!("saved {} {:o}, and not kept: {why}", stamp.size, stamp.mode), at, stamp),
                     Saved::Untouched(Why::Failed(why)) => Said::only(format!("not saved: {why}")),

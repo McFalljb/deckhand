@@ -261,9 +261,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     fn aside(&mut self) -> OsString {
         format!(".tmp-{}", self.drive.nonce()).into()
     }
-    /// For what was there before and is about to go: everybody sees it, and what it was called.
+    /// For what was there before and is about to go: everybody sees it, and what it was called. (What has such a name already, since
+    /// somebody was killed while they removed it, gets another number, and never a second ending.)
     fn beside(&mut self, name: &OsStr) -> OsString {
-        let mut beside = cut(name);
+        let mut beside = cut(first_name(name));
         beside.push(format!("{REMOVING}{}", self.drive.nonce()));
         beside
     }
@@ -289,16 +290,20 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.drive.read_whole(path, most, over)
     }
     /// [`Drive::save`]. `None`: it is too late for it.
-    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, most: usize) -> Option<Saved> {
-        self.through(|it| Some(it.drive.save(to, text, instead_of, most)), || None)
+    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Option<Saved> {
+        self.through(|it| Some(it.drive.save(to, text, instead_of, within, most)), || None)
     }
 }
 
 const REMOVING: &str = ".removing-";
 /// Whether an act gave something this name, with a number in it that nobody else knows: only by such a name does anything go for good.
 pub fn is_own(name: &OsStr) -> bool {
+    is_unfinished(name) || first_name(name) != name
+}
+/// What something was called before somebody began to remove it. Any other name is its own first one.
+pub fn first_name(name: &OsStr) -> &OsStr {
     let (start, number) = name.as_bytes().split_at(name.len().saturating_sub(16));
-    is_unfinished(name) || (start.ends_with(REMOVING.as_bytes()) && is_nonce(number))
+    start.strip_suffix(REMOVING.as_bytes()).filter(|_| is_nonce(number)).map_or(name, OsStr::from_bytes)
 }
 
 /// So much of a name that there is room for what comes after it.

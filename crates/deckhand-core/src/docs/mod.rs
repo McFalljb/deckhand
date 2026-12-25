@@ -1,5 +1,10 @@
 //! Open documents: edits, undo, the crash journal, saving and the outline.
 
+mod edit;
+#[cfg(test)]
+mod edit_cases;
+mod text;
+
 use std::{sync::Arc, time::Duration};
 
 use deckhand_files::save::{Saved, Why};

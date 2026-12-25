@@ -283,4 +283,19 @@ impl Tree {
         };
         PaneLayout { nodes: self.0.iter().zip(within).map(node).collect(), focused, zoomed }
     }
+
+    /// Its splits and panes in their order: whether the one or the other, and which way a split goes.
+    #[cfg(test)]
+    pub(super) fn shape(&self) -> impl Iterator<Item = Option<bool>> {
+        self.0.iter().map(|node| if let Node::Split(split) = node { Some(split.side_by_side) } else { None })
+    }
+    /// The same with splits numbered from here on. (`panes_mut` has the panes.)
+    #[cfg(test)]
+    pub(super) fn number_splits(&mut self, from: u64) -> u64 {
+        let splits = self.0.iter_mut().filter_map(|node| if let Node::Split(split) = node { Some(split) } else { None });
+        splits.fold(from, |next, split| {
+            split.id = SplitId::here(next);
+            next + 1
+        })
+    }
 }

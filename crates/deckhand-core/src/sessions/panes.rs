@@ -27,7 +27,7 @@ use crate::{
 pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
     let sessions = &see.model.sessions;
     let told = |id: SessionId, layout: &Layout, side: Side| {
-        let covers = sessions.zoomed.get(&(id, side)).copied();
+        let covers = sessions.covers(id)[side as usize];
         Some(layout.tree(side)?.told(|pane| layout.strip(pane).collect(), layout.last_used(side)?, covers))
     };
     let of = |id: SessionId, layout: &Layout| SessionPanes { main: told(id, layout, Side::Main).expect("it is always there"), files: told(id, layout, Side::Files) };
@@ -230,7 +230,7 @@ impl Handle for PaneZoom {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (session, pane) = meant_pane(cx, self.pane)?;
-        let covers = cx.model.sessions.zoomed.iter().any(|(_, covers)| *covers == pane);
+        let covers = cx.model.sessions.covers(session).contains(&Some(pane));
         let on = self.zoom.unwrap_or(!covers);
         change(cx, session, Change::Zoom { pane, on })?;
         if on {

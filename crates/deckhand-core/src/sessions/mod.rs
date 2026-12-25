@@ -20,6 +20,9 @@ mod panes;
 mod repair;
 mod tree;
 
+#[cfg(test)]
+mod proofs;
+
 pub use close::{Closes, InTabs};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
@@ -37,6 +40,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use self::membership::Covers;
 use crate::{
     docs,
     engine::{Cx, command::stubs},
@@ -51,8 +55,7 @@ state! {
         tabs: Kept<TabId, Tab> = "tabs",
         /// Without an `Exit` nobody knows how.
         exits: Live<TabId, Option<Exit>>,
-        /// The pane that covers the others of its side.
-        zoomed: Live<(SessionId, Side), PaneId>,
+        covers: Live<SessionId, Covers>,
         /// What a test says, until `terminal` keeps it: `Sessions::room`.
         room: Live<(), PaneRoom>,
     }
@@ -105,9 +108,12 @@ impl Sessions {
     }
     /// The tabs that whoever looks at this side sees: one for each pane, or only that of the one that covers the others.
     pub fn visible(&self, session: SessionId, side: Side) -> Vec<TabId> {
-        let covers = self.zoomed.get(&(session, side)).copied();
+        let covers = self.covers(session)[side as usize];
         let panes = self.sessions.get(&session).into_iter().flat_map(|session| session.layout.panes_of(side));
         panes.filter(|leaf| covers.is_none_or(|pane| pane == leaf.id)).filter_map(|leaf| leaf.shows).collect()
+    }
+    fn covers(&self, session: SessionId) -> Covers {
+        self.covers.get(&session).copied().unwrap_or_default()
     }
     /// How large all panes together are for whoever looks at them. **A stand-in:** nobody keeps yet what clients say in `Panes`
     /// (`terminal::panes`, W2-E), so nobody knows, and every pane can be split.

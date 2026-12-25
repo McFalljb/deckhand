@@ -50,6 +50,8 @@ pub enum Side {
     Main,
     Files,
 }
+/// The pane that covers the others of its side, for each side. It isn't stored.
+pub type Covers = [Option<PaneId>; 2];
 /// Where a tab goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum To {
@@ -137,18 +139,13 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
     if let Change::New { to, .. } | Change::Move { to, .. } = &mut change {
         *to = as_it_stands(cx, row, *to);
     }
+    let covered = cx.model.sessions.covers(session);
     let (by_agent, room) = (matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. }), cx.model.sessions.room());
-    let mut now = was.clone();
-    now.apply(&change, room.as_ref(), cx)?;
-    now.settle(&was);
-    if by_agent {
-        for_an_agent(&change, &was, &now)?;
-    }
+    let (now, covers) = was.after(covered, &change, by_agent, room.as_ref(), cx)?;
     if let Err(why) = now.check() {
         panic!("{change:?} leaves {session} wrong: {why}\n{was:?}\n{now:?}");
     }
 
-    let zoomed = [Side::Main, Side::Files].map(|side| (side, still_covers(cx, session, side, &change, &was, &now, by_agent)));
     match &change {
         Change::New { tab, row, .. } => {
             assert_eq!(row.session, session, "{tab} is put into a session that isn't its own");
@@ -161,13 +158,10 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result
     if now != was {
         sessions.sessions.change(&session).expect("it was just there").layout = now;
     }
-    for (side, pane) in zoomed {
-        if sessions.zoomed.get(&(session, side)).copied() != pane {
-            let _ = match pane {
-                Some(pane) => sessions.zoomed.insert((session, side), pane),
-                None => sessions.zoomed.remove(&(session, side)),
-            };
-        }
+    if covers == Covers::default() {
+        sessions.covers.remove(&session);
+    } else if covers != covered {
+        sessions.covers.insert(session, covers);
     }
     if matches!(&change, Change::Close(closes) if closes.session.is_some()) {
         sessions.sessions.remove(&session);
@@ -211,17 +205,6 @@ fn for_an_agent(change: &Change, was: &Layout, now: &Layout) -> Result<(), Refus
         _ => return Ok(()),
     };
     Err(Refusal::new(ErrorCode::UserOnly, why))
-}
-
-/// Which pane covers the others of its side from now on. One that does has the keyboard there, and the user gets the others
-/// back with whatever they do to them. What an agent does beside it leaves it as it is.
-fn still_covers(cx: &Cx<'_>, session: SessionId, side: Side, change: &Change, was: &Layout, now: &Layout, by_agent: bool) -> Option<PaneId> {
-    let before = cx.model.sessions.zoomed.get(&(session, side)).copied();
-    let ids = |layout: &Layout| layout.panes_of(side).map(|leaf| leaf.id).collect::<Vec<_>>();
-    match change {
-        Change::Zoom { pane, on } if now.side_of(*pane) == Some(side) => on.then_some(*pane),
-        _ => before.filter(|pane| now.last_used(side) == Some(*pane) && ids(now).len() > 1 && (by_agent || ids(was) == ids(now))),
-    }
 }
 
 pub(super) fn no_such(what: impl std::fmt::Display) -> Refusal {
@@ -291,6 +274,26 @@ impl Layout {
     }
 
     // ---- what changes it
+    /// What becomes of it, and of the panes that cover others. It changes nothing: `change` writes that down.
+    pub(super) fn after(&self, covers: Covers, change: &Change, by_agent: bool, room: Option<&PaneRoom>, new: &mut impl Numbers) -> Result<(Self, Covers), Refusal> {
+        let mut now = self.clone();
+        now.apply(change, room, new)?;
+        now.settle(self);
+        if by_agent {
+            for_an_agent(change, self, &now)?;
+        }
+        let covers = [Side::Main, Side::Files].map(|side| now.still_covers(self, side, covers[side as usize], change, by_agent));
+        Ok((now, covers))
+    }
+    /// One that covers the others has the keyboard of its side, and the user gets the others back with whatever they do to
+    /// them. What an agent does beside it leaves it as it is.
+    fn still_covers(&self, was: &Self, side: Side, before: Option<PaneId>, change: &Change, by_agent: bool) -> Option<PaneId> {
+        let ids = |layout: &Self| layout.panes_of(side).map(|leaf| leaf.id).collect::<Vec<_>>();
+        match change {
+            Change::Zoom { pane, on } if self.side_of(*pane) == Some(side) => on.then_some(*pane),
+            _ => before.filter(|pane| self.last_used(side) == Some(*pane) && ids(self).len() > 1 && (by_agent || ids(was) == ids(self))),
+        }
+    }
     fn apply(&mut self, change: &Change, room: Option<&PaneRoom>, new: &mut impl Numbers) -> Result<(), Refusal> {
         match change {
             Change::New { tab, to, front, stays, preview, .. } => {
@@ -435,16 +438,19 @@ impl Layout {
         if self.panes_of(Side::Files).all(|leaf| leaf.shows.is_none()) {
             self.files = None;
         }
+        // The keyboard is never where nothing is, if there is something: it goes to the pane that had it before, on its own
+        // side as long as that has one.
+        let is_lost = self.used.last().is_none_or(|pane| self.shows(*pane).is_none());
         let there: Vec<_> = self.panes().map(|leaf| leaf.id).collect();
-        let has_lost_it = self.used.last().is_none_or(|pane| !there.contains(pane));
         self.used.retain(|pane| there.contains(pane));
         let unused: Vec<_> = there.into_iter().filter(|pane| !self.used.contains(pane)).collect();
         self.used.splice(0..0, unused);
-        // The keyboard stays on its side as long as there is a pane, and never is where nothing is if there is something.
-        let same_side = was.used.last().and_then(|pane| was.side_of(*pane)).and_then(|side| self.last_used(side));
-        let _ = same_side.filter(|_| has_lost_it).map(|pane| self.focus(pane));
-        let with_tab = self.used.iter().rev().copied().find(|pane| self.shows(*pane).is_some());
-        let _ = with_tab.filter(|_| self.in_front().is_none()).map(|pane| self.focus(pane));
+        if is_lost {
+            let own = was.used.last().and_then(|pane| was.side_of(*pane));
+            let with_tab = |side| self.used.iter().rev().copied().find(|pane| self.shows(*pane).is_some() && (side == None || self.side_of(*pane) == side));
+            let next = with_tab(own).or_else(|| with_tab(None));
+            let _ = next.map(|pane| self.focus(pane));
+        }
     }
 
     /// Its invariants. `change` holds them, and `repair` brings them about.
@@ -499,9 +505,11 @@ impl Sessions {
             let has = self.sessions.get(&tab.session).map(|session| session.layout.member(*id).is_some());
             assert!(has.unwrap_or_else(|| self.sessions.unread().any(|unread| unread == tab.session)), "{id} is in no pane of {}", tab.session);
         }
-        for ((id, side), pane) in self.zoomed.iter() {
+        for (id, covers) in self.covers.iter() {
             let layout = &self.sessions.get(id).unwrap_or_else(|| panic!("a pane of {id} covers others, and {id} is gone")).layout;
-            assert!(layout.last_used(*side) == Some(*pane) && layout.panes_of(*side).count() > 1, "{pane} covers others without the keyboard, or covers none");
+            for (side, pane) in [Side::Main, Side::Files].into_iter().filter_map(|side| Some((side, covers[side as usize]?))) {
+                assert!(layout.last_used(side) == Some(pane) && layout.panes_of(side).count() > 1, "{pane} covers others without the keyboard, or covers none");
+            }
         }
     }
 }

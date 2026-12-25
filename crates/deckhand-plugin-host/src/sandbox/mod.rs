@@ -56,6 +56,7 @@ pub struct NoReply {
 
 /// Runs `source` as the body of an async function, so `await` and `return` work at its top level. Gives the JSON of what
 /// it returns (`null` for undefined), or its error. `name` is what the error calls the file.
+#[cfg_attr(not(test), expect(dead_code, reason = "`run_do` is its user"))]
 pub fn run_script(source: &str, name: &str, args: &[String], budget: Budget, host: &mut dyn Host) -> Result<String, String> {
     run_script_in(&mut Vm::open(budget)?, source, name, args, host)
 }

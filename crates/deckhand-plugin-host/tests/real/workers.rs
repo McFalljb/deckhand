@@ -326,9 +326,12 @@ fn its_token_is_nowhere_to_be_seen() {
     let source = "deck.log(JSON.stringify(Object.keys(deck)), typeof process); await deck.call({ type: 'nope' }).catch((e) => deck.log(e.message))";
     let mut host = Host::start(&core, &[worker(source, json!({}))]);
     let logged = [host.logs(), host.logs()].concat();
-    let shown = Command::new("ps").args(["-ww", "-E", "-o", "command=", "-p", &host.id().to_string()]).output().unwrap();
-    let shown = String::from_utf8_lossy(&shown.stdout).into_owned() + &logged;
-    assert!(!shown.contains(TOKEN) && logged.contains("There is no command"), "{shown}");
+    // (its arguments and its environment, as `ps` of each system calls them)
+    let with_environment: &[&str] = if cfg!(target_os = "linux") { &["eww"] } else { &["-ww", "-E"] };
+    let shown = Command::new("ps").args(with_environment).args(["-o", "command=", "-p", &host.id().to_string()]).output().unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.contains("deckhand-plugin-host") && shown.contains("CARGO_PKG_NAME="), "{shown}");
+    assert!(![&*shown, &logged].iter().any(|said| said.contains(TOKEN)) && logged.contains("There is no command"), "{logged}");
 
     // One that the core doesn't know.
     let mut stranger = worker("deck.log('loaded')", json!({}));

@@ -2,7 +2,7 @@
 
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{Receiver, channel},
@@ -81,7 +81,9 @@ impl Running {
         Self { child, began: Instant::now(), out, err }
     }
     pub fn feed(mut self, input: &str) -> Self {
-        self.child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let fed = self.child.stdin.take().unwrap().write_all(input.as_bytes());
+        // (one that takes no input may have ended by now. If it should have read it, that shows in what it asked for)
+        assert!(fed.as_ref().map_or_else(|why| why.kind() == ErrorKind::BrokenPipe, |()| true), "{fed:?}");
         self
     }
     pub fn ends(mut self) -> Ran {

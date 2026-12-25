@@ -71,7 +71,7 @@ fn open(row: &Row) -> Option<Words> {
     Some(Words::new(&format!("It broke off, and one part isn't back: {}{more} {then}", first.why.told())))
 }
 /// What was changed, in a few words.
-pub(super) fn subject(row: &Row, named: impl Fn(&Place) -> String) -> Line {
+fn subject(row: &Row, named: impl Fn(&Place) -> String) -> Line {
     let one = match &row.parts[0] {
         Piece::Whole { at, .. } | Piece::Line { at, .. } | Piece::Moved { to: at, .. } => named(at),
         Piece::Choice { what, .. } => what.as_str().into(),

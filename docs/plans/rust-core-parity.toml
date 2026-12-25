@@ -1454,7 +1454,7 @@ row = [
   { id = "confirm:src/core/harness_project.odin:project_harness_apply:call", status = "kept", lane = "W3-C", fp = "aecc9eced05d6c32" },
   { id = "confirm:src/core/harness_project.odin:project_harness_apply:call#2", status = "kept", lane = "W3-C", fp = "ee74983d8b67449c" },
   { id = "confirm:src/core/jobs.odin:jobs_apply:call", status = "kept", lane = "W4-F", fp = "88d56d2b31bf043c" },
-  { id = "confirm:src/core/ledger.odin:apply_ledger_undo:undo-tracked-ledger-change", status = "kept", lane = "W4-D", progress = "done", test = ["v2:deckhand-core::ledger::proofs::single::who_may_undo_what"], no_v1_pass = "a question needs somebody at the window, and who asks is what it is about", v1_cases = ["test_odin:src/core/ledger_test.odin:ledger_undo_single_bulk_oob_and_refusals"], fp = "8249ba1da15b941c" },
+  { id = "confirm:src/core/ledger.odin:apply_ledger_undo:undo-tracked-ledger-change", status = "kept", lane = "W4-D", progress = "done", test = ["v2:deckhand-core::ledger::proofs::single::who_may_undo_what", "v2:deckhand-core::ledger::proofs::single::the_question_of_an_undo_is_the_same_until_its_end"], no_v1_pass = "a question needs somebody at the window, and who asks is what it is about", v1_cases = ["test_odin:src/core/ledger_test.odin:ledger_undo_single_bulk_oob_and_refusals"], fp = "8249ba1da15b941c" },
   { id = "confirm:src/core/machines.odin:machine_remove_apply:call", status = "kept", lane = "W4-G", fp = "7b34ba4249340538" },
   { id = "confirm:src/core/panel_action.odin:panel_action_apply:call", status = "kept", lane = "W4-E", fp = "11e559b577a3ee90" },
   { id = "confirm:src/core/reload.odin:reload_apply:call", status = "kept", lane = "W3-C", fp = "bfd3d6aa3208c7ab" },

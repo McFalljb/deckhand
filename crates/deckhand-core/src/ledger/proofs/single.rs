@@ -640,6 +640,12 @@ fn an_undo_over_somebody_elses_text_says_so() {
     assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["a", "b"]);
 }
 
+/// With the user's yes to each.
+fn lets_agents_undo(desk: &mut Desk) {
+    let role = AgentRole::TabAgent;
+    let all = [PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal })];
+    desk.does(|cx| is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, all));
+}
 /// One change the user undoes from anywhere. Many at once, and what a harness asks its user, only at this machine. An agent asks, and
 /// the user reads what it is about.
 #[test]
@@ -647,8 +653,7 @@ fn who_may_undo_what() {
     let mut desk = Desk::new();
     let (mut user, mut browser, mut agent) = (desk.window(), desk.browser(), desk.agent(1, Level::Free));
     desk.watch(&mut browser, &[ViewName::Confirmations]);
-    let all = [PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::AllLocal })];
-    desk.does(|cx| is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, all));
+    lets_agents_undo(&mut desk);
     let asks = |desk: &mut Desk, who: &mut Someone, what: UndoWhat| {
         desk.asks(who, LedgerUndo { what });
         rests(desk);
@@ -661,15 +666,15 @@ fn who_may_undo_what() {
             other => panic!("{other:?}"),
         }
     };
-    let asked = "asks: Undo a change: a and 1 more was saved.";
-    for (kind, said) in [("skill", ["done", "done", asked]), ("settings", ["done", "no: user_only", asked])] {
+    for (kind, said) in [("skill", ["done", "done", "asks"]), ("settings", ["done", "no: user_only", "asks"])] {
         for (n, said) in said.into_iter().enumerate() {
             puts(&desk, "/w/a", "a");
             puts(&desk, "/w/b", "b");
             runs(&mut desk, &mut user, &format!("set kind {kind}; change /w/a:a>1 & /w/b:b>2")).unwrap();
-            let what = one(last(&desk));
+            let (id, what) = (last(&desk), one(last(&desk)));
+            let said = if said == "asks" { format!("asks: Undo change {id}.") } else { said.into() };
             let who = [&mut user, &mut browser, &mut agent].into_iter().nth(n).unwrap();
-            assert_eq!((asks(&mut desk, who, what), text(&desk, "/w/a")), (said.into(), if said == "done" { "a".into() } else { "1".into() }), "{kind} {n}");
+            assert_eq!((asks(&mut desk, who, what), text(&desk, "/w/a")), (said.clone(), if said == "done" { "a".into() } else { "1".into() }), "{kind} {n}");
         }
         // (whoever may not undo it can't say yes to it either)
         desk.hears(&mut browser);
@@ -678,8 +683,8 @@ fn who_may_undo_what() {
     }
     let count = changes(&desk).len();
     assert_eq!(asks(&mut desk, &mut browser, since(Wall::at(0))), "no: user_only");
-    let words = asks(&mut desk, &mut agent, since(Wall::at(0)));
-    assert!(words.starts_with("asks: Undo the last changes, ") && count > 0, "{words}");
+    assert_eq!(asks(&mut desk, &mut agent, since(Wall::at(1_766_680_807_999))), "asks: Undo every change since 2025-12-25 16:40:07 UTC.");
+    assert_eq!(changes(&desk).len(), count);
 
     // What the agent wants is done once the user says yes, and they said it at this machine.
     puts(&desk, "/w/a", "a");
@@ -692,12 +697,79 @@ fn who_may_undo_what() {
     let accept = ConfirmAccept { ask, token: it.token.clone().unwrap() };
     desk.asks(&mut user, accept);
     rests(&mut desk);
-    let (undo, row) = changes(&desk).pop().unwrap();
+    let (_, row) = changes(&desk).pop().unwrap();
     assert_eq!((text(&desk, "/w/a"), row.undoes, row.by == desk.caller(&agent).unwrap()), ("a".into(), Some(id), true));
-    // Once somebody else has changed it, the question is about that.
-    puts(&desk, "/w/a", "theirs");
-    assert!(undoes(&mut desk, &mut user, one(undo)).unwrap().conflict.is_some());
-    assert_eq!(asks(&mut desk, &mut agent, one(undo)), "asks: Undo what somebody else did, and put back what a change of Deckhand's had left: a.");
+}
+/// The user's yes is to the words that they read, and each step of the command looks whether they are still the same. So nothing that the
+/// undo itself does changes them, and it goes through to its end: also where the change is gone by then.
+#[test]
+fn the_question_of_an_undo_is_the_same_until_its_end() {
+    use crate::engine::Handle;
+    let several = |desk: &mut Desk, user: &mut Someone| {
+        for script in ["change /w/a:a>1", "change /w/a:1>2 & /w/b:->b", "change /w/c:->c", "choose x 1", "set kind settings; change /w/s:->s", "unset kind; change /w/a:2>3"] {
+            runs(desk, user, script).unwrap();
+        }
+    };
+    type Begins<'a> = &'a dyn Fn(&mut Desk) -> (UndoWhat, usize);
+    let cases: [(&str, Begins<'_>); 5] = [
+        ("one", &|desk| {
+            let mut user = desk.window();
+            several(desk, &mut user);
+            (one(last(desk)), 1)
+        }),
+        ("one that somebody else has changed since", &|desk| {
+            let mut user = desk.window();
+            several(desk, &mut user);
+            puts(desk, "/w/a", "theirs");
+            checks(desk, &mut user, None);
+            (one(last(desk)), 1)
+        }),
+        // Its row goes with it.
+        ("one that broke off", &|desk| {
+            broken(desk);
+            puts(desk, "/w/a", "A");
+            (one(last(desk)), 1)
+        }),
+        // Its row goes, for the undo has one, too.
+        ("the oldest that is remembered", &|desk| {
+            let mut user = desk.window();
+            runs(desk, &mut user, "change /w/a:a>1").unwrap();
+            desk.does(|cx| (1..crate::limits::CHANGES_KEPT_MAX).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
+            (one(changes(desk)[0].0), 1)
+        }),
+        ("several", &|desk| {
+            let mut user = desk.window();
+            several(desk, &mut user);
+            puts(desk, "/w/c", "theirs");
+            (since(Wall::at(0)), 4)
+        }),
+    ];
+    for (case, begins) in cases {
+        let mut desk = Desk::new();
+        puts(&desk, "/w/a", "a");
+        let (what, count) = begins(&mut desk);
+        let (mut user, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+        lets_agents_undo(&mut desk);
+        let command = LedgerUndo { what };
+        desk.asks(&mut agent, command.clone());
+        let Some(Heard::Asks(ask, asked, _)) = desk.heard(&mut agent).pop() else { panic!("{case}: the user is asked") };
+        desk.hears(&mut user);
+        let Asked::Confirm(it) = &user.views.views().confirmations.as_ref().unwrap().0[&ask].asked else { panic!("a question of the engine's") };
+        let accept = ConfirmAccept { ask, token: it.token.clone().unwrap() };
+        desk.asks(&mut user, accept);
+        let mut steps = 0;
+        loop {
+            let mut words = String::new();
+            desk.does(|cx| words = command.asks(cx));
+            assert_eq!(words, asked, "{case}, after {steps} steps");
+            desk.later(Duration::ZERO);
+            let Some(slot) = desk.there.0.borrow().jobs.keys().next().copied() else { break };
+            desk.works_in(slot, false);
+            steps += 1;
+        }
+        let done = answered(&mut desk, &mut agent).unwrap_or_else(|| panic!("{case}: it is over")).unwrap().read::<LedgerUndo>().unwrap();
+        assert!(done.undone.len() == count && steps > 0, "{case}: {done:?}");
+    }
 }
 
 /// Something in the store goes back by the command that sets it, and that writes a change of its own.

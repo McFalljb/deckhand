@@ -11,12 +11,12 @@ use deckhand_protocol::{
     policy::Reach,
     text::{Line, Wall},
 };
+use jiff::Timestamp;
 
 use super::{
     Ledger, News, Piece, Row, Stands,
     change::{again, begin, forget_kept, isnt_over},
     image::Image,
-    list::subject,
     work::{Moves, Text, To, Todo, kept_at, left_at},
 };
 use crate::{
@@ -175,6 +175,12 @@ fn since(model: &Model, since: Wall) -> Vec<ChangeId> {
     changes.iter().rev().filter(|(id, row)| matches!(row.stands, Stands::Done) && is_since(id) && is_new(id) && is_more(row)).map(|(id, _)| *id).collect()
 }
 
+/// The same words everywhere: nobody knows where whoever reads them is.
+fn moment(at: Wall) -> String {
+    let at = Timestamp::from_millisecond(at.ms()).unwrap_or(if at.ms() < 0 { Timestamp::MIN } else { Timestamp::MAX });
+    format!("{} UTC", at.strftime("%Y-%m-%d %H:%M:%S"))
+}
+
 /// Settings of a harness can weaken what it asks the user. Whoever undoes a change of those says so of each one, at this machine.
 fn is_only_here(row: &Row) -> bool {
     row.kind == LedgerKind::Settings
@@ -192,15 +198,12 @@ impl Handle for LedgerUndo {
         };
         Ok(Target::new(Reach::AllLocal, Is::Extent { wide }))
     }
-    /// (Without a folder: the question is shown in a browser, too.)
-    fn asks(&self, cx: &Cx<'_>) -> String {
+    /// The user's yes is to these words, at each step anew. So they hold only what the command says itself: the undo changes how many are
+    /// left and how each of them stands, and the row with the files' names can be gone before the end.
+    fn asks(&self, _: &Cx<'_>) -> String {
         match &self.what {
-            UndoWhat::Since(UndoSince { since: at }) => format!("Undo the last changes, {} in all.", since(cx.model, *at).len()),
-            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change) {
-                Some(row) if !others(row).is_empty() => format!("Undo what somebody else did, and put back what a change of Deckhand's had left: {}.", subject(row, |at| at.name().into())),
-                Some(row) => format!("Undo a change: {} was {}.", subject(row, |at| at.name().into()), row.action),
-                None => "Undo a change that isn't there any more.".into(),
-            },
+            UndoWhat::Change(UndoChange { change }) => format!("Undo change {change}."),
+            UndoWhat::Since(UndoSince { since }) => format!("Undo every change since {}.", moment(*since)),
         }
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<UndoReply> {

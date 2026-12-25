@@ -763,6 +763,25 @@ fn a_missing_registration_is_not_the_checkout_now_at_its_path() {
     assert_eq!(registration.work, None);
 }
 
+/// The one repository has it on record still, as it was. The other was seen there since.
+#[test]
+fn what_git_says_is_of_the_repository_that_was_seen_there_last() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/a", &["/w/z"]);
+    projects(&mut desk, ["/w/a"]);
+    looks(&mut desk);
+    disk.rename("/w/z", "/w/was");
+    repository(&disk, "/w/z", &[]);
+    projects(&mut desk, ["/w/z"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+
+    desk.does(|cx| git_says(cx, "/w/z", 3));
+
+    assert_eq!(lists(&mut desk, &mut window, Some("/w/z")).unwrap().worktrees[0].work, Some(changed(3)));
+}
+
 /// Git facts follow a verified checkout move.
 #[test]
 fn git_facts_go_with_a_checkout_moved_in_its_repository() {

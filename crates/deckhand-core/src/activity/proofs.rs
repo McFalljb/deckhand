@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 mod shown;
 mod stretch;
+mod world;
 
 use super::{report, *};
 use crate::{

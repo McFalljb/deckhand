@@ -365,6 +365,7 @@ fn what_isnt_a_command_is_checked_too() {
     for (is, said) in [
         (own(Own::Diagnostics, "--log old"), "`--log` is one of core, window, holder"),
         (own(Own::Do, ""), "`<file>` is missing"),
+        (own(Own::Do, "steps.js --cap focus --cap=display"), "`cap` is there twice. Give it once, with commas between several: `--cap ONE,TWO`."),
         (own(Own::Do, "steps.js --max-steps 1.5"), "`--max-steps` can't be 1.5: "),
         (own(Own::Do, "steps.js --max-steps=-1"), "`--max-steps` can't be -1: "),
         (watch(json!({ "after_ms": 9_007_199_254_740_992_u64 })), "`after_ms` can't be 9007199254740992: "),

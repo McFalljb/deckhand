@@ -176,6 +176,11 @@ pub fn gets(path: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Somebody else than SQLite gives a file its name.
+pub fn names() -> io::Result<()> {
+    if DRIVE.with_borrow_mut(Drive::step) == Some(Trouble::Killed) { Err(io::ErrorKind::Other.into()) } else { Ok(()) }
+}
+
 /// The functions of the file that SQLite means, and its path.
 fn of(file: *mut ffi::sqlite3_file) -> (Methods, PathBuf) {
     DRIVE.with_borrow(|drive| drive.open[&(file as usize)].clone())

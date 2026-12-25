@@ -322,7 +322,7 @@ commands! {
     "notice.mark_read" NoticeMarkRead -> Done;
     #[doc = "Remove every notice."]
     "notice.clear" NoticeClear -> Done;
-    #[doc = "Put a notice into the bell."]
+    #[doc = "Put a notice into the bell: one every 5 seconds at most."]
     "notice.post" NoticePost -> Done;
     #[doc = "Agree to what a question asks, and have it done."]
     "confirm.accept" ConfirmAccept -> Done;
@@ -467,15 +467,15 @@ commands! {
     "agent.extension" AgentExtension -> Done;
     #[doc = "Show what each harness can do."]
     "agent.capabilities" AgentCapabilities -> AgentCapabilitiesReply;
-    #[doc = "List the rules for harnesses: the user's own, and those of plugins."]
+    #[doc = "List the rules for harnesses, and whose each is."]
     "agent.rule.list" AgentRuleList -> AgentRuleListReply;
-    #[doc = "Save one more rule for a harness. A plugin's waits for the user's approval."]
+    #[doc = "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs."]
     "agent.rule.set" AgentRuleSet -> AgentRuleReply;
-    #[doc = "Approve a rule that a plugin proposes."]
+    #[doc = "Approve a rule that a plugin, an agent or a script proposes."]
     "agent.rule.approve" AgentRuleApprove -> Done;
-    #[doc = "Turn down a rule that a plugin proposes."]
+    #[doc = "Turn down a rule that a plugin, an agent or a script proposes."]
     "agent.rule.reject" AgentRuleReject -> Done;
-    #[doc = "Remove a rule for a harness. Others for the same part stay."]
+    #[doc = "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs."]
     "agent.rule.remove" AgentRuleRemove -> Done;
 
     #[doc = "Tell Deckhand what happened in this agent. For integrations."]
@@ -918,8 +918,8 @@ commands! {
     "plugin.action" PluginAction -> Done;
     #[doc = "Add an action to the palette. For plugins."]
     "plugin.register_action" PluginRegisterAction -> Done;
-    #[doc = "Report an error of a plugin. For plugins."]
-    "plugin.report_error" PluginReportError -> Done;
+    #[doc = "Say how a run of a plugin's code ended. For plugins."]
+    "plugin.report" PluginReport -> Done;
     #[doc = "Ask the user for a word or a choice. For plugins."]
     "plugin.prompt" PluginPrompt -> PluginPromptAnswer;
     #[doc = "Answer a plugin's question."]
@@ -930,13 +930,13 @@ commands! {
     "plugin.exec_status" PluginExecStatus -> ExecStatusReply;
     #[doc = "End a plugin's command."]
     "plugin.exec_cancel" PluginExecCancel -> Done;
-    #[doc = "Show a line of text beside a session. For plugins."]
+    #[doc = "Show a line of your own beside a session, or change it."]
     "plugin.bar_set" PluginBarSet -> Done;
-    #[doc = "Take a plugin's line of text away."]
+    #[doc = "Take a line of your own away."]
     "plugin.bar_remove" PluginBarRemove -> Done;
-    #[doc = "Give a session or file row a colour, icon or place. For plugins."]
+    #[doc = "Give a session's or file's row a colour, an icon or a place."]
     "plugin.style_set" PluginStyleSet -> Done;
-    #[doc = "Take the plugin's styles away: those that match, or all."]
+    #[doc = "Take your own styles away: those that match, or all."]
     "plugin.style_clear" PluginStyleClear -> Done;
     #[doc = "Read or write the plugin's own data. Its panels see a change at once."]
     "plugin.store" PluginStore -> StoreReply;

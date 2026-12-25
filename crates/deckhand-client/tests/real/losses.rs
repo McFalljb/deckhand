@@ -2,7 +2,8 @@
 
 use std::thread;
 
-use deckhand_client::{Answer, Client, Fate, LongText, Unanswered, Why};
+use deckhand_client::{Answer, Client, Fate, Heard, LongText, Unanswered, Why};
+use deckhand_protocol::message::EventsSubscribe;
 use serde_json::{Value, json};
 
 use crate::rig::{CLOSE, COMPARE, Core, close, compare, done, in_ms, later, soon, text};
@@ -154,6 +155,7 @@ fn a_core_that_ends_the_link_says_what_to_do_then() {
             let is_told = matches!(&answer, Err(it) if it.fate == Fate::Unknown && it.why.to_string() == "It is so.");
             assert!(if comes_back { is_done(&answer) } else { is_told }, "{code}: {answer:?}");
         });
+        assert_eq!(client.over().is_some(), !comes_back, "{code}");
         // Nobody who isn't let in any more comes again, and this is all that is said from now on.
         core.plans(CLOSE, done());
         let next = client.call(close(2), soon());
@@ -161,6 +163,28 @@ fn a_core_that_ends_the_link_says_what_to_do_then() {
         assert!(if comes_back { is_done(&next) } else { is_told }, "{code}: {next:?}");
         assert_eq!(links(&mut core), 1 + usize::from(comes_back), "{code}");
     }
+}
+
+/// Somebody who does something for each event hears of it before the next one, and doesn't have to ask the core for anything.
+#[test]
+fn whoever_is_let_in_no_more_can_know_it_before_the_next_event() {
+    let mut core = Core::new();
+    let mut client = core.client();
+    client.listen(EventsSubscribe { only: None, session: None, project: None, harness: None, since: None }, soon()).unwrap();
+    core.does(json!({ "do": "happens", "what": { "event": "core.tick" } }));
+    assert_eq!(client.over(), None);
+    core.does(json!({ "do": "end_link", "link": 1, "why": { "code": "switched_off", "message": "It is off." } }));
+    let until = soon();
+    let why = loop {
+        assert!(std::time::Instant::now() < until);
+        if let Some(why) = client.over() {
+            break why;
+        }
+        thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert_eq!(why.to_string(), "It is off.");
+    assert!(matches!(client.next_event(soon()), Ok(Some(Heard::Event(_)))), "it came before");
+    assert_eq!(client.next_event(soon()), Err(why));
 }
 
 /// The run is somebody else's now. Whoever asks next begins a new one, and nobody can tell what became of the last call.

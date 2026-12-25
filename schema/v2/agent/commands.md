@@ -369,7 +369,7 @@ Example:
 ```text
 deckhand agent rule list
 
-List the rules for harnesses: the user's own, and those of plugins.
+List the rules for harnesses, and whose each is.
 
 Example:
   deckhand agent rule list
@@ -1754,12 +1754,12 @@ deckhand do <file> [<script_args>…] [FLAGS]
 
 Run a JavaScript file that uses Deckhand, for many steps in one go.
 
-  <file>                  The JavaScript file. Needed.
-  --cap TEXT,TEXT         What it may do: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network`. Without it: it may only compute.
-  --timeout-ms NUMBER     How long to wait at most, in milliseconds. Without it: it ends after 5 seconds.
-  --max-memory-mb NUMBER  How many megabytes it may take. Without it: 16.
-  --max-steps NUMBER      How many steps of its program it may take. Without it: 100 million.
-  <script_args>…          What the script gets as `deck.args`. Without it: it gets none.
+  <file>                  The JavaScript file, the body of an async function: `deck.call` runs a command, and `return` gives the result. Needed.
+  --cap TEXT,TEXT         What it may do, of what you may yourself: `display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`, `network` or `harness_rules`. Without it: the first three.
+  --timeout-ms NUMBER     How long it may run, in milliseconds: 100 to 600000. Without it: 5 seconds.
+  --max-memory-mb NUMBER  How many megabytes it may take: 1 to 256. Without it: 16.
+  --max-steps NUMBER      How many steps of its program it may take: 1000 to 1000000000. Without it: 100 million.
+  <script_args>…          What the script gets as `deck.args`: after `--` whatever stands there, also what looks like a flag. Without it: it gets none.
 
 Example:
   deckhand do steps.js --cap read_state
@@ -3184,6 +3184,75 @@ Example:
   deckhand plugin action word-count count 9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa
 ```
 
+### deckhand plugin bar-set
+
+```text
+deckhand plugin bar-set <bar> <text> [FLAGS]
+
+Show a line of your own beside a session, or change it.
+
+  <bar>           Your own name for the line, like `build`. Needed.
+  <text>          What the line says. Needed.
+  --session TEXT  The session it stands beside.
+  --all           Every session.
+                  One of these is needed: `--session`, or `--all`.
+  --tone TEXT     `neutral`, `accent`, `success`, `warning`, `danger` or `info`. Without it: `neutral`.
+
+Example:
+  deckhand plugin bar-set build 'Build: 3 of 7' --session ses_3 --tone info
+```
+
+### deckhand plugin bar-remove
+
+```text
+deckhand plugin bar-remove <bar> [FLAGS]
+
+Take a line of your own away.
+
+  <bar>           Your own name for the line, like `build`. Needed.
+  --session TEXT  The session it stands beside.
+  --all           The one for every session.
+                  One of these is needed: `--session`, or `--all`.
+
+Example:
+  deckhand plugin bar-remove build --session ses_3
+```
+
+### deckhand plugin style-set
+
+```text
+deckhand plugin style-set [FLAGS]
+
+Give a session's or file's row a colour, an icon or a place.
+
+  --session TEXT    The row of this session.
+  --path PATH       The row of this file.
+                    One of these is needed: `--session`, or `--path`.
+  --color TEXT      Its colour. Without it: it has the one that Deckhand gives it.
+  --icon TEXT       Its icon. Without it: it has the one that Deckhand gives it.
+  --order NUMBER    Its place: a lower number comes first. Without it: it stays where it is.
+  --hidden[=false]  The row isn't shown, if the user allows that. Without it: it is shown.
+
+Example:
+  deckhand plugin style-set --session ses_3 --color success
+```
+
+### deckhand plugin style-clear
+
+```text
+deckhand plugin style-clear [FLAGS]
+
+Take your own styles away: those that match, or all.
+
+  --of TEXT   Those of `session` rows, or of `file` rows.
+  --row TEXT  Those of one row: a session's id, or a file's whole path.
+  --all       All that you gave.
+              One of these is needed: `--of`, `--row` or both, or `--all`.
+
+Example:
+  deckhand plugin style-clear --of session
+```
+
 ## atlas
 
 Deckhand's own agent.
@@ -3293,6 +3362,22 @@ Remove every notice.
 
 Example:
   deckhand notice clear
+```
+
+### deckhand notice post
+
+```text
+deckhand notice post <title> [FLAGS]
+
+Put a notice into the bell: one every 5 seconds at most.
+
+  <title>         A title of a few words. Needed.
+  --summary TEXT  More of it, in one sentence. Without it: it has only its title.
+  --kind TEXT     Which sign and sound it has: `finished`, `waiting`, `error`, `exited`, `job`, `service`, `plugin` or `agent`. Without it: those of whoever posts it.
+  --session TEXT  The session that a click on it opens. Without it: your own session.
+
+Example:
+  deckhand notice post 'The build is green' --kind finished
 ```
 
 ## library

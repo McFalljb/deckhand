@@ -48,6 +48,24 @@ fn what_the_holder_is_told_comes_after_the_commit_and_in_its_order() {
     assert_eq!(desk.there.0.borrow().holder.unread(), 0);
 }
 
+/// Whoever has something started, and loses their token before it is known to run, isn't told that nothing was done.
+#[test]
+fn a_start_that_left_counts_as_done() {
+    let mut desk = Desk::new();
+    desk.attaches();
+    desk.does(|cx| {
+        launch::users_environment(cx, [].into());
+        testing::may(cx, crate::probe::AGENT, Level::Free, None);
+    });
+    let mut agent = desk.agent(1, Level::Free);
+    let id = desk.runs(&mut agent, "start child.1");
+    assert_eq!(desk.answer(&mut agent), Pending);
+    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| holder.starting().into_iter().map(|key| holder.starts(key)).collect());
+    assert_eq!((desk.answer(&mut agent), outcome(&mut desk, &mut agent, id)), (finished(Refused(ErrorCode::Interrupted)), "unknown"));
+}
+
 #[test]
 fn what_the_holder_says_is_news() {
     let mut desk = Desk::new();
@@ -91,6 +109,21 @@ fn a_new_link_brings_all_that_there_is() {
     let ran = Fate::Ran(io::ProcessId { pid: 1000, started: 1 });
     let all = [terminal::News::Attached { holder: Instance([1; 16]), children: vec![(key(1), ran), (key(2), Fate::Starting)] }, terminal::News::Exited { child: key(1), exit: None }];
     assert_eq!(heard(&desk), all.map(|news| format!("{news:?}")));
+}
+
+/// The disk was full, and what comes next is stored without a sync. That is enough for a command, and not for a start.
+#[test]
+fn a_start_waits_for_a_store_that_the_drive_has() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.attaches();
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.happens(|cx| cx.start_child(launch::Sole::of_a_test(), key(1), a_shell()).unwrap());
+    desk.there.0.borrow_mut().trouble = None;
+    desk.runs(&mut window, "set a 1");
+    assert_eq!((desk.answer(&mut window), desk.there.0.borrow().holder.on_its_way()), (Done, vec![]));
+    desk.later(crate::limits::WRITE_AGAIN);
+    assert_eq!(desk.there.0.borrow().holder.on_its_way(), [Asked::Spawn(key(1))]);
 }
 
 /// The world did something, and the disk is full. What only looks goes to the holder, and so does what is about another child.

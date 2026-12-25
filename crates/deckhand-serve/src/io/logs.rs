@@ -218,14 +218,17 @@ mod tests {
             for (name, ours, mut theirs) in outputs() {
                 let mut output = Output { missing: 0, is_broken_off: false };
                 let line = |n: usize| format!("{n}:{}", "x".repeat(long));
-                const ALL: usize = 20_000;
-                (0..ALL).for_each(|n| output.say(ours.as_fd(), &line(n)));
-                assert!(output.missing > 0, "{name} is full");
+                // (until it is full, and then a while longer)
+                let mut all = 0;
+                while output.missing < 1000 {
+                    output.say(ours.as_fd(), &line(all));
+                    all += 1;
+                }
                 if name.contains("stopped") {
                     rustix::termios::tcflow(&ours, rustix::termios::Action::OOn).unwrap();
                 }
                 let mut text = all_of(&mut theirs);
-                output.say(ours.as_fd(), &line(ALL));
+                output.say(ours.as_fd(), &line(all));
                 text += &all_of(&mut theirs);
                 let mut next = 0;
                 for text in text.lines() {
@@ -239,7 +242,7 @@ mod tests {
                         assert!((next..next + 2).any(|next| line(next).starts_with(text)) && !n.is_empty(), "{name}, {long}: {text:?} after {next}");
                     }
                 }
-                assert_eq!(next + output.missing as usize, ALL + 1, "{name}, {long}");
+                assert_eq!(next + output.missing as usize, all + 1, "{name}, {long}");
                 // (a slow one of macOS has no room for a line behind the one that says how many are missing)
                 assert!(output.missing == 0 || cfg!(target_os = "macos") && name == "a slow terminal", "{name}, {long}: somebody reads again, and it is still cut off");
             }

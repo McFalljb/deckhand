@@ -99,6 +99,8 @@ export async function safetyDial(table = load('safety_dial')) {
   ]));
   const levelOf = (name) => Int.val(on('level', name));
   const same_for_all = (it) => Object.fromEntries(WHOSE.map((whose) => [whose, it]));
+  const levels = table.scales.level.length;
+  if (new Set(table.chosen.map(({ before, chosen }) => [before, chosen.preset, chosen.role].join())).size !== levels * levels * (ROLES.length + 1)) throw new Error('safety-dial: not every choice of a preset is an example');
   await p.agrees('a preset is chosen as the program does it', table.chosen.flatMap((example) => {
     const role = 'role' in example.chosen ? Int.val(ROLES.indexOf(example.chosen.role)) : everybody;
     const made = chosen(same_for_all(levelOf(example.before)), levelOf(example.chosen.preset), role);

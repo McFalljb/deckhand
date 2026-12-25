@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use crate::{
-    engine::io::files::{Files, Inside, Kind, Last, New, NewFolder, Over, Reach, Thing},
+    engine::io::files::{Files, Found, Inside, Kind, Last, New, NewFolder, Over, Reach, Thing},
     limits::{FOLDER_BYTES_MAX, FOLDER_DEPTH_MAX, FOLDER_ENTRIES_MAX, HASHED_FILE_BYTES_MAX},
     model::place::{Place, Way},
 };
@@ -99,11 +99,18 @@ pub struct Seen {
     pub text: Option<Vec<u8>>,
 }
 
+/// As `Files::at`. The ledger remembers what files say, so it leaves alone what holds a secret: it doesn't even look.
+pub(super) fn at(files: &mut dyn Files, place: &Place, last: Last) -> Result<Found, Refusal> {
+    let found = files.at(place, last)?;
+    if files.is_secret(place) || files.is_secret(&found.real) { Err(secret(place)) } else { Ok(found) }
+}
+fn secret(at: &Place) -> Refusal {
+    Refusal::new(ErrorCode::CredentialsFile, format!("Deckhand leaves {} alone: it can hold a secret.", at.name()))
+}
 /// Looks at all of what is at a place. An error if that can't be told: then nobody may take it for gone.
 pub fn look(files: &mut dyn Files, place: &Place, last: Last) -> Result<Seen, Refusal> {
-    let found = files.at(place, last)?;
-    let at = found.real;
-    let Some(is) = found.is else { return Ok(Seen { at, is: None, image: Image::Nothing, text: None }) };
+    let Found { real: at, is } = at(files, place, last)?;
+    let Some(is) = is else { return Ok(Seen { at, is: None, image: Image::Nothing, text: None }) };
     let (image, text) = match is.kind {
         Kind::File => {
             let text = read(files, &at, HASHED_FILE_BYTES_MAX)?;
@@ -142,7 +149,11 @@ fn folder(files: &mut dyn Files, at: &Place) -> Result<Sha256, Refusal> {
                 if bytes > FOLDER_BYTES_MAX {
                     return Err(too_much());
                 }
-                let text = read(files, &entry.way.from(at).ok_or_else(unread)?, HASHED_FILE_BYTES_MAX)?;
+                let at = entry.way.from(at).ok_or_else(unread)?;
+                if files.is_secret(&at) {
+                    return Err(secret(&at));
+                }
+                let text = read(files, &at, HASHED_FILE_BYTES_MAX)?;
                 Held::File { runs: runs(entry.is.mode), hash: hash(&text) }
             }
             Kind::Other => return Err(unread()),

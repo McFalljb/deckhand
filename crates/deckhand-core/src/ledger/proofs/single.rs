@@ -35,6 +35,9 @@ fn one_part_that_isnt_as_it_was_said_to_be_stops_all() {
     let mut user = desk.window();
     puts(&desk, "/w/a", "a");
     puts(&desk, "/w/n", "one\ntwo\ntwo\n");
+    puts(&desk, "/home/ada/.ssh/id_rsa", "key");
+    puts(&desk, "/w/keys/x.pem", "k");
+    desk.there.0.borrow().files.link("/w/link", "/home/ada/.ssh/id_rsa");
     let before = tree(&desk);
     for (wrong, code) in [
         ("/w/b:x>y", ErrorCode::Stale),
@@ -42,6 +45,12 @@ fn one_part_that_isnt_as_it_was_said_to_be_stops_all() {
         ("/w/n~three>3", ErrorCode::Stale),
         ("/w/n~->one", ErrorCode::Stale),
         ("/w/n=>/w/a3 & /w/b:x>-", ErrorCode::Stale),
+        ("/home/ada/.ssh/id_rsa:key>x", ErrorCode::CredentialsFile),
+        ("/home/ada/.ssh/new:->x", ErrorCode::CredentialsFile),
+        ("/home/ada/.ssh/n~->x", ErrorCode::CredentialsFile),
+        ("/w/n=>/home/ada/.ssh/n", ErrorCode::CredentialsFile),
+        ("/w/link:key>x", ErrorCode::CredentialsFile),
+        ("/w/keys:{x.pem=k}>-", ErrorCode::CredentialsFile),
     ] {
         assert_eq!(runs(&mut desk, &mut user, &format!("change /w/a:a>b & {wrong}")), Err(code), "{wrong}");
         assert_eq!((tree(&desk), changes(&desk).len()), (before.clone(), 0), "{wrong}");
@@ -55,6 +64,7 @@ fn one_part_that_isnt_as_it_was_said_to_be_stops_all() {
     assert!(desk.there.0.borrow().files.unsynced(format!("{HOME}/{KEEPING}")).is_empty());
     rests(&mut desk);
     assert_eq!((text(&desk, "/w/a"), text(&desk, "/w/n")), ("b".into(), "1\ntwo\ntwo\n".into()));
+    assert_eq!(records(&mut desk, &mut user, "/home/ada/.ssh/id_rsa"), Err(ErrorCode::CredentialsFile));
 }
 
 /// An undo of a line finds it wherever it stands, and leaves what others wrote around it.

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Piece,
-    image::{Image, Seen, hash, look, read},
+    image::{self, Image, Seen, hash, look, read},
     line::{Edited, Stood, edit},
 };
 use crate::{
@@ -212,7 +212,7 @@ fn prepare(files: &mut dyn Files, order: &Order) -> Result<Ready, NotReady> {
                 (Piece::Whole { at: at.clone(), was: *was, is, from, folders }, thing.map(|is| Item { at, is }), keep)
             }
             Todo::Line { at, was, to, stood } => {
-                let at = files.at(at, Last::Followed)?.real;
+                let at = image::at(files, at, Last::Followed)?.real;
                 if !texts.contains_key(&at) {
                     texts.insert(at.clone(), text_at(files, &at)?);
                 }
@@ -227,13 +227,13 @@ fn prepare(files: &mut dyn Files, order: &Order) -> Result<Ready, NotReady> {
                 (Piece::Line { at, was: *was, is: new.map(|new| hash(&new)), stood, folders }, None, keep)
             }
             Todo::Move { from, is, to } => {
-                let Found { real: from, is: thing } = files.at(from, Last::Itself)?;
+                let Found { real: from, is: thing } = image::at(files, from, Last::Itself)?;
                 let its = thing.filter(|now| match is {
                     Moves::Seen(was) => was.is_still(now),
                     Moves::Itself(id, kind) => (now.id, now.kind) == (*id, *kind),
                 });
                 let Some(thing) = its else { return Err(changed(&from).into()) };
-                let Found { real: to, is: there } = files.at(to, Last::Itself)?;
+                let Found { real: to, is: there } = image::at(files, to, Last::Itself)?;
                 // (another way to write its own name is free)
                 if there.is_some_and(|there| there.id != thing.id) {
                     return Err(Refusal::new(ErrorCode::AlreadyExists, format!("There is a {} already.", to.name())).into());

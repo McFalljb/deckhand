@@ -81,15 +81,15 @@ pub struct Unanswered {
     pub fate: Fate,
     pub why: Why,
 }
-/// What is known of a command that has no answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What is known of a command that has no answer. The later one stands here, the less is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fate {
     /// It did nothing and never will, so it can be sent again. Nothing else can.
     NotRun,
-    /// It took too long or was stopped, and was cancelled. Something of it may have been done.
-    Stopped,
     /// It was done, and what it answered is lost.
     Done,
+    /// It took too long or was stopped, and was cancelled. Something of it may have been done.
+    Stopped,
     /// It may have been done, all or in part. Look before you ask again.
     Unknown,
 }

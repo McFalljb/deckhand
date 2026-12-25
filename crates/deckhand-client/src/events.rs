@@ -39,6 +39,10 @@ pub(crate) struct Events {
     last: Option<EventPlace>,
     /// There was no room for this one. It and all later ones are asked for again.
     cut: Option<Count>,
+    /// Of the last one that came, also if there was no room for it.
+    newest: Option<EventPlace>,
+    /// What comes now is told to nobody (`forget`).
+    forgets: bool,
 }
 
 impl Events {
@@ -54,9 +58,19 @@ impl Events {
         self.asked = Some(what);
     }
 
+    /// Whatever happened until `remember` is told to nobody: what is here, what comes meanwhile, and what there was no room for.
+    pub fn forget(&mut self) {
+        *self = Self { asked: self.asked.take(), has_own: self.has_own, last: self.newest.or(self.last), newest: self.newest, forgets: true, ..Self::default() };
+    }
+    pub fn remember(&mut self) {
+        self.forget();
+        self.forgets = false;
+    }
+
     pub fn came(&mut self, event: Event) {
         let seq = event.place.seq;
-        if self.is_old(event.place) || self.cut.is_some_and(|cut| seq >= cut) {
+        self.is_there(event.place);
+        if self.forgets || self.is_old(event.place) || self.cut.is_some_and(|cut| seq >= cut) {
             return;
         }
         let bytes = write(&event).len();
@@ -76,13 +90,19 @@ impl Events {
             self.give();
         }
     }
+    fn is_there(&mut self, place: EventPlace) {
+        if self.newest.is_none_or(|newest| newest.epoch != place.epoch || newest.seq < place.seq) {
+            self.newest = Some(place);
+        }
+    }
     /// This one, and all before it, is known. (It can still come: in the answer to an earlier question.)
     fn is_old(&self, place: EventPlace) -> bool {
         self.last.is_some_and(|last| last.epoch == place.epoch && place.seq <= last.seq)
     }
     /// Nobody can say any more what came before `to`, and so before all that is here.
     pub fn missed(&mut self, missed: &Missed) {
-        if self.is_old(missed.to) {
+        self.is_there(missed.to);
+        if self.forgets || self.is_old(missed.to) {
             return;
         }
         self.drop_held();
@@ -205,6 +225,12 @@ mod tests {
             more: u64,
             before: u64,
         },
+        /// Whoever listens wants none of what happened until now, and more happens before the core has read that. Maybe it was just
+        /// asked for some of it.
+        Forgets {
+            before: u64,
+            was_asked: bool,
+        },
     }
     fn now() -> impl Strategy<Value = Now> {
         let few = || prop_oneof![3 => 0..4u64, 1 => 0..1500u64];
@@ -213,6 +239,7 @@ mod tests {
             2 => (0..1500usize).prop_map(Now::IsRead),
             1 => (few(), few(), any::<bool>()).prop_map(|(before, after, once_more)| Now::LinkIsLost { before, after, once_more }),
             1 => (few(), few()).prop_map(|(more, before)| Now::KnowsMore { more, before }),
+            1 => (few(), any::<bool>()).prop_map(|(before, was_asked)| Now::Forgets { before, was_asked }),
         ]
     }
     proptest! {
@@ -244,6 +271,20 @@ mod tests {
                         core.says_from(&mut events, last, 0);
                         ping += 2;
                         events.pong(ping);
+                    }
+                    Now::Forgets { before, was_asked } => {
+                        ping += 1;
+                        let from = was_asked.then(|| events.again(ping).unwrap().since.unwrap().seq.get());
+                        events.forget();
+                        match from {
+                            Some(from) => core.says_from(&mut events, from, before),
+                            None => core.happens(&mut events, before),
+                        }
+                        events.pong(ping);
+                        events.remember();
+                        prop_assert_eq!(events.take(), None);
+                        prop_assert!(!events.is_behind(), "nobody asks for it again");
+                        (last, gone) = (core.happened, false);
                     }
                     Now::IsRead(most) => {
                         for _ in 0..most {

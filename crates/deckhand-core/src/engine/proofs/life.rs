@@ -39,6 +39,10 @@ fn started(d: &Desk, job: &str) -> bool {
 fn fill(d: &mut Desk) {
     d.does(|cx| (0..limits::workers(io::Pool::Programs).0).for_each(|n| probe::begin(cx, &format!("busy{n}"), "").unwrap()));
 }
+/// And not even room to wait.
+fn fill_queue(d: &mut Desk) {
+    d.does(|cx| _ = (0..).take_while(|n| probe::begin(cx, &format!("queued{n}"), "").is_ok()).count());
+}
 fn trouble(d: &Desk, on: bool) {
     d.there.0.borrow_mut().trouble = on.then(full);
 }
@@ -318,11 +322,10 @@ fn after_a_restart_no_more_answers_are_kept_than_before() {
 fn a_thousand_clients_that_go_together_cost_one_commit() {
     let mut d = Desk::new();
     let clients = limits::UNITS_PER_TURN_MAX as u64 + 1;
-    let until = Moment((limits::CLIENT_WAIT.as_millis() as u64) * 1_000_000);
     had_answers(&mut d, (1..=clients).map(|client| (client, 1)));
     assert_eq!(d.core.clients.0.len(), clients as usize);
     d.there.0.borrow_mut().trail.clear();
-    d.there.0.borrow_mut().now = until.0 / 1_000_000;
+    d.there.0.borrow_mut().now += limits::CLIENT_WAIT.as_millis() as u64;
     d.turn(Event::Deadline);
     let commits = |d: &Desk| d.there.0.borrow().trail.iter().filter(|it| it.starts_with("commit")).count();
     assert_eq!(commits(&d), 1);
@@ -437,6 +440,11 @@ fn what_an_earlier_step_did_isnt_called_undone_either() {
     let nobody: Then = |_, _| ();
     let window_leaves: Then = |d, w| d.leaves(w);
     let (no_place, asked): (Then, Then) = (|d, _| fill(d), |d, _| d.does(|cx| cx.model.probe.set("lost.y", "npm")));
+    let no_room: Then = |d, _| fill_queue(d);
+    let side_ends: Then = |d, _| {
+        d.works("side");
+        fill_queue(d);
+    };
     for (first, does, meanwhile, then, end) in [
         ("act x", true, is_full, "look y; set a 1", ErrorCode::DiskFull),
         ("act x", true, gone, "look y; set a 1", ErrorCode::NotFound),
@@ -447,10 +455,16 @@ fn what_an_earlier_step_did_isnt_called_undone_either() {
         ("set b 1; look x", true, gone, "look y; set a 1", ErrorCode::NotFound),
         ("do (act x)", true, gone, "look y; set a 1", ErrorCode::NotFound),
         ("act x", true, asked, "do (of y; act y); set a 1", ErrorCode::NotFound),
+        // (nobody waits for what began beside it, whether that is over by now or still in the queue)
+        ("begin side; look x", true, side_ends, "act y; set a 1", ErrorCode::QueueFull),
+        ("begin side; look x", true, no_room, "act y; set a 1", ErrorCode::QueueFull),
+        ("do (begin side; look x)", true, no_room, "act y; set a 1", ErrorCode::QueueFull),
+        ("begin side; look x", true, nobody, "wait y; set a 1", ErrorCode::Timeout),
         ("do (set b 1); look x", true, gone, "do (look y; set a 1)", ErrorCode::NotFound),
         ("look x", false, is_full, "look y; set a 1", ErrorCode::DiskFull),
         ("look x", false, gone, "do (look y; set a 1)", ErrorCode::NotFound),
         ("look x", false, no_place, "act y; set a 1", ErrorCode::Timeout),
+        ("look x", false, no_room, "act y; set a 1", ErrorCode::QueueFull),
         ("look x", false, window_leaves, "copy y; set a 1", ErrorCode::NoWindow),
         ("look x", false, nobody, "panic", ErrorCode::Internal),
         // (that the user is asked is nothing of it)
@@ -477,6 +491,55 @@ fn what_an_earlier_step_did_isnt_called_undone_either() {
         d.later(limits::WRITE_AGAIN);
         let known: &[&str] = if does { &["unknown"] } else { &["refused", "not run"] };
         assert!(known.contains(&outcome(&mut d, &mut a, id)), "{first}; {then}");
+    }
+}
+/// The same, if one more question to the user is one too many, or one more request that asks. (Whatever has done something is
+/// among the requests that there is room for, so of those two only the first can come later.)
+#[test]
+fn what_was_done_before_one_question_too_many_is_said() {
+    for (first, does) in [("act x", true), ("look x", false)] {
+        let mut d = Desk::new();
+        let mut a = d.agent(1, Level::Free);
+        d.does(|cx| ["lost.y", "lost.q"].into_iter().for_each(|key| cx.model.probe.set(key, "npm")));
+        let script = format!("{first}; do (of y; act y); set a 1");
+        let id = d.runs(&mut a, &script);
+        (0..limits::ASKS_PER_CALLER_MAX).for_each(|n| _ = d.runs(&mut a, &format!("of q; set q {n}")));
+        d.hears(&mut a);
+        d.works("x");
+        let Some(CoreMessage::Finished(crate::engine::Finished { answer: Final::Refused(it), .. })) = d.hears(&mut a).pop() else { panic!("{first}: it isn't refused") };
+        let why = "The user has too many of your questions to answer already.";
+        let said = if does { (ErrorCode::Interrupted, format!("Something of it was done, and the rest wasn't: {why}")) } else { (ErrorCode::QueueFull, why.into()) };
+        assert_eq!((it.refusal.code(), it.refusal.message().to_string(), row(&d, "a")), (said.0, said.1, None), "{first}");
+        if does {
+            d.says(&a, &ClientMessage::Command(Request { id, command: a_script(&script) }));
+            let acted = d.there.0.borrow().trail.iter().filter(|it| it.starts_with("start Acts")).count();
+            assert_eq!((d.heard(&mut a), acted, outcome(&mut d, &mut a, id)), (vec![Refused(ErrorCode::Interrupted)], 1, "unknown"));
+        }
+    }
+    let mut d = Desk::new();
+    let mut a = d.agent(1, Level::Free);
+    d.does(|cx| cx.model.probe.set("lost.y", "npm"));
+    (0..limits::PENDING_PER_CLIENT_MAX).for_each(|_| _ = d.runs(&mut a, "wait"));
+    d.hears(&mut a);
+    d.runs(&mut a, "of y; act y");
+    assert_eq!(d.heard(&mut a), [Refused(ErrorCode::QueueFull)]);
+}
+/// The window did it, and nobody can read what it says of it.
+#[test]
+fn what_a_window_did_isnt_called_undone_for_its_answer() {
+    for (script, end) in [("upload; set a 1", ErrorCode::Interrupted), ("page; set a 1", ErrorCode::Internal)] {
+        let mut d = Desk::new();
+        let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
+        let id = d.runs(&mut a, script);
+        let Some(Called(call)) = d.heard(&mut w).pop() else { panic!("the window isn't asked: {script}") };
+        d.answers(&w, call, Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"?") }));
+        assert_eq!((d.heard(&mut a), row(&d, "a")), (vec![Pending, finished(Refused(end))], None), "{script}");
+        assert_eq!(outcome(&mut d, &mut a, id), if end == ErrorCode::Interrupted { "unknown" } else { "not run" }, "{script}");
+        // Its own words stay as they are.
+        d.runs(&mut a, script);
+        let Some(Called(call)) = d.heard(&mut w).pop() else { panic!("the window isn't asked: {script}") };
+        d.answers(&w, call, Refusal::new(ErrorCode::NotNow, "The page is busy."));
+        assert_eq!(d.heard(&mut a), [Pending, finished(Refused(ErrorCode::NotNow))], "{script}");
     }
 }
 /// Nothing was done by a job that never began.

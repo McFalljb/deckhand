@@ -275,7 +275,8 @@ wire! {
 wire! {
     /// A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of
     /// the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
-    /// unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
+    /// unsent edits over the batch, and at one place the text of the lower serial comes first. **With the same serial what
+    /// is in the text already comes first:** one's own undo, before what one typed until it came back. Nobody gets their
     /// own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
     /// `saved`: `command::files::unsaved`.
     pub struct DocPatch { doc: DocId, rev: Count, by: Serial, changes: Vec<DocChange> ; saved: Count }
@@ -581,12 +582,25 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
 fn wrong(bytes: &[u8], why: &str) -> (ErrorCode, String) {
     let [kind, command] = json::words(bytes, [&["type"], &["command", "type"]]);
     match command.as_str() {
-        Some(name) if kind == "command" || kind == "agent_command" => match CommandName::from_name(name) {
-            Some(name) => (ErrorCode::BadArguments, format!("{name}: {why}.")),
-            None => (ErrorCode::UnknownCommand, format!("There is no command {:?}.", json::short(name))),
-        },
+        Some(name) if kind == "command" || kind == "agent_command" => wrong_command(name, why),
         _ => (ErrorCode::BadMessage, format!("This isn't a message that a client can send: {why}.")),
     }
+}
+fn wrong_command(name: &str, why: &str) -> (ErrorCode, String) {
+    match CommandName::from_name(name) {
+        Some(name) => (ErrorCode::BadArguments, format!("{name}: {why}.")),
+        None => (ErrorCode::UnknownCommand, format!("There is no command {:?}.", json::short(name))),
+    }
+}
+/// One command by itself, for a program of ours that sends what somebody else wrote: a plugin's worker, a script. It is
+/// refused as the core would refuse it.
+pub fn read_command(bytes: &[u8]) -> Result<Command, Refusal> {
+    let refuse = |(code, message): (_, String)| Refusal::new(code, message);
+    json::check(bytes, CLIENT_JSON).map_err(|BadJson(why)| refuse((ErrorCode::BadMessage, format!("This can't be read: {why}."))))?;
+    json::parse(bytes).map_err(|why| {
+        let ([kind], why) = (json::words(bytes, [&["type"]]), json::why(&why));
+        refuse(wrong_command(kind.as_str().unwrap_or_default(), &why))
+    })
 }
 
 /// What a client does with something that the core sent.

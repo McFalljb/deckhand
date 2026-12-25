@@ -108,6 +108,17 @@ pub enum Plugins {
     With(PluginCapability),
 }
 
+impl Plugins {
+    /// Whether one with these capabilities may.
+    pub fn lets(self, has: &[PluginCapability]) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Itself => true,
+            Self::With(capability) => has.contains(&capability),
+        }
+    }
+}
+
 /// What a command does outside Deckhand, so that no agent gets past what confines it by asking the core.
 ///
 /// `Programs` is for a command whose caller chooses the program, its arguments or what is typed into it. What only
@@ -147,6 +158,8 @@ pub struct Row {
     pub effect: Effect,
     pub asks: Asks,
     pub scripts: bool,
+    /// What agents and scripts got from v1's `deckhand do`: on their own machine alone, and never the agent of a job.
+    pub as_in_do: bool,
     pub plugins: Plugins,
 }
 
@@ -164,10 +177,11 @@ impl Row {
     }
 
     /// Whether only this machine's own agents and scripts may: what looks after Deckhand itself, services, what
-    /// is remembered or told to every agent here, and what an agent says of itself.
+    /// is remembered or told to every agent here, what an agent says of itself, and what it shows of its own.
     pub const fn local_only(&self) -> bool {
         matches!(self.agents, Agents::Itself | Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
             || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
+            || self.as_in_do
     }
 
     /// Whether it changes something that is still there when the agent is gone. Nobody who may only read does, but for what
@@ -486,7 +500,7 @@ fn user(here: bool, row: &Row, target: &Target) -> Outcome {
 /// The rules that no setting loosens, for everybody but the user.
 fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
     if row.local_only() && target.at == Reach::PairedMachines {
-        return Err(users_only("On another machine only the user can do this."));
+        return Err(users_only("No agent or script does this on another machine than its own."));
     }
     match target.is {
         Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. } => Err(users_only("Only the user does this.")),
@@ -502,6 +516,9 @@ fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
 /// The rules that no setting loosens, for agents.
 fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(), Refusal> {
     if rights.role == AgentRole::Job {
+        if row.as_in_do {
+            return Err(users_only("A job's agent can't do this."));
+        }
         if matches!(row.about, About::Job | About::JobText) {
             return Err(users_only("A job can't create, change, start or stop jobs."));
         }
@@ -777,12 +794,7 @@ fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {
 }
 
 fn plugin(capabilities: &[PluginCapability], row: &Row, target: &Target) -> Outcome {
-    let may = match row.plugins {
-        Plugins::Never => false,
-        Plugins::Itself => true,
-        Plugins::With(capability) => capabilities.contains(&capability),
-    };
-    if !may {
+    if !row.plugins.lets(capabilities) {
         return Err(users_only("This plugin wasn't approved for that."));
     }
     if target.at == Reach::PairedMachines {

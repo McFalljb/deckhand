@@ -85,6 +85,9 @@ limits! {
     CLIENTS_AWAY_MAX: usize = 4_096, Wire DropOldest;
     /// Agents that ended and have no tab, for each agent that started some: it can go on with those.
     ENDED_AGENTS_KEPT_MAX: usize = 32, Wire DropOldest;
+    /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
+    /// can still come back. One with text that isn't saved is never touched, and doesn't count.
+    DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;

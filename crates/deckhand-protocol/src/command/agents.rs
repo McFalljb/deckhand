@@ -6,8 +6,8 @@ use super::{desk::StartSize, library::Speaker};
 use crate::{
     activity::{Exit, NonEmpty},
     agent::{AgentRef, AgentRow, ConversationFact, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
-    caller::Placement,
-    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, PluginId, ProjectId, RuleId, SessionId, TabId},
+    caller::{Caller, Placement},
+    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, ProjectId, RuleId, SessionId, TabId},
     json::Json,
     macros::{args, choice, union, wire},
     number::{Count, Serial},
@@ -225,7 +225,7 @@ wire! {
     pub struct LibrarySupport { kind: Line, can: Vec<Line>, applies: Applies, managed_elsewhere: bool ; note: Line }
 }
 
-// ---- rules for a harness: the user's own, and those that plugins bring
+// ---- rules for a harness: the user's own, and those that a plugin, an agent or a script proposes
 args! {
     pub struct AgentRuleList {}
     /// One more rule, also if there is one for this row already. `row`: which part of the harness's setup it changes, like
@@ -241,9 +241,9 @@ wire! {
     pub struct AgentRuleListReply { rules: Vec<AgentRuleRow> }
     /// `pending`: it waits for the user's approval.
     pub struct AgentRuleReply { rule: RuleId, pending: bool }
-    /// `row`: what it is for. `plugin`: whose it is, if it isn't the user's own. `runs_install`, `runs_update`: the
+    /// `row`: what it is for. `by`: whose it is. It outlasts an agent. All scripts together count as one. `runs_install`, `runs_update`: the
     /// commands with everything filled in, as they would run.
-    pub struct AgentRuleRow { rule: RuleId, harness: HarnessId, row: Line, pending: bool, status: Vec<StatusRule> ; plugin: PluginId, min_version: Line, install: Line, update: Line, runs_install: Line, runs_update: Line, why: Line, created: Wall }
+    pub struct AgentRuleRow { rule: RuleId, harness: HarnessId, row: Line, pending: bool, status: Vec<StatusRule>, by: Caller ; min_version: Line, install: Line, update: Line, runs_install: Line, runs_update: Line, why: Line, created: Wall }
 }
 
 // ---- what an integration says and shows

@@ -24780,7 +24780,7 @@
         "anchor": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/Heading"
             },
             {
               "type": "null"
@@ -24788,19 +24788,23 @@
           ]
         },
         "column": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "line": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Positive"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "tab": {
@@ -31342,7 +31346,7 @@
     "OpenOutside": {
       "properties": {
         "url": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/WebAddress"
         }
       },
       "required": [

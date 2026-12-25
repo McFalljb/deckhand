@@ -1780,7 +1780,7 @@ export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | 
  * `steer`: into the turn that runs, instead of after it.
  */
 export type GivePrompt = { text: Text, wake: boolean, steer: boolean, images?: Array<ImageData>, from?: MailId, };
-export type GoTo = { tab: TabId, line?: number, column?: number, anchor?: Line, };
+export type GoTo = { tab: TabId, line?: Positive, column?: Positive, anchor?: Heading, };
 export type GrantAction = "layout" | "theme" | "keybinding" | "plugin_source" | "skill" | "agent_profile" | "instructions" | "memory";
 export type GrantCreate = { harness: HarnessId, profile: Line, actions: [GrantAction, ...Array<GrantAction>], targets: [Line, ...Array<Line>], lasts: GrantLasts, };
 export type GrantGroupRow = { group: ChangeId, grant: GrantId, target: Line, opened: Wall, last: Wall, changes: number, state: GrantGroupState, };
@@ -2333,7 +2333,7 @@ export type OneView = { view: ViewName, };
  * Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it.
  */
 export type OnlyHere<T> = T;
-export type OpenOutside = { url: Line, };
+export type OpenOutside = { url: WebAddress, };
 /**
  * A project or a session that a run opened.
  */

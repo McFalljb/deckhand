@@ -112,11 +112,11 @@ use crate::{
     json::{self, BadJson, Json, JsonLimits, Typed},
     limits::{CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, FRAME_BYTES_MAX, PASSED_ON_JSON},
     macros::{args, choice, names, union, wire},
-    number::{Count, Serial},
+    number::{Count, Positive, Serial},
     plugin::PluginBundle,
     policy::AgentRights,
     settings::NoticeSound,
-    text::{AppLine, FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
+    text::{AppLine, FileArg, HarnessId, Heading, HostPath, Line, Secret, Text, Wall, WebAddress},
     version::OrNew,
     view::{AppState, BrowserTab, Mark, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
 };
@@ -383,9 +383,9 @@ wire! {
     /// Marked as hidden. The window clears it again after `clear_ms`, if it is still what it put there.
     pub struct CopySecret { secret: Secret, clear_ms: Count }
     pub struct CopySelection { tab: TabId }
-    pub struct OpenOutside { url: Line }
+    pub struct OpenOutside { url: WebAddress }
     pub struct RevealPath { path: HostPath }
-    pub struct GoTo { tab: TabId ; line: u32, column: u32, anchor: Line }
+    pub struct GoTo { tab: TabId ; line: Positive, column: Positive, anchor: Heading }
     /// A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the
     /// system, `in_front` also while Deckhand is in front. Otherwise only its sound is played. A click leads to the tab, the
     /// session or the job. `ask`, or `item` of `agent` with its `rev`: the only question that is open there, if it takes a

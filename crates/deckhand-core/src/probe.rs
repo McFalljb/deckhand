@@ -26,7 +26,7 @@ use deckhand_protocol::{
     number::Positive,
     policy::Reach,
     table::Table,
-    text::{FileArg, Line, Secret, SomeLine, Text, Wall},
+    text::{FileArg, Line, Secret, SomeLine, Text, Wall, WebAddress},
     view::{AskRow, Asked, AskedInTerminal, ViewName, Views},
 };
 
@@ -379,7 +379,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let what = CallWhat::CopySecret(CopySecret { secret: Secret::new("s3"), clear_ms: 1.into() });
                 return go_on(cx, on::call(with.parse().map(LinkId).ok(), what), rest);
             }
-            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: Line::new(with).unwrap() })), rest),
+            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(with).unwrap() })), rest),
             "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),

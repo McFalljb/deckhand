@@ -6636,7 +6636,7 @@ row = [
   { id = "test_odin:src/core/agy_test.odin:agy_user_flags", status = "kept", lane = "W4-B", fp = "2c85bdf63ba15937" },
   { id = "test_odin:src/core/agy_test.odin:agy_wires", status = "kept", lane = "W4-B", fp = "75b2f9cee0bae0d3" },
   { id = "test_odin:src/core/agy_test.odin:agy_words", status = "kept", lane = "W4-B", fp = "44662ba1a781831c" },
-  { id = "test_odin:src/core/api_schema_test.odin:agent_memory_requires_local_opt_in", status = "kept", lane = "W3-D", fp = "44ae76375656a476" },
+  { id = "test_odin:src/core/api_schema_test.odin:agent_memory_requires_local_opt_in", status = "kept", lane = "W3-D", progress = "done", test = ["v2:deckhand-core::memory::proofs::what_the_user_set_lasts_and_is_told_once", "v2:deckhand-core::memory::proofs::nobody_else_sets_any_of_it", "v2:deckhand-core::memory::proofs::everybody_sees_and_changes_what_the_plan_says"], no_v1_pass = "what counts is that a paired browser can't switch it on, and a scenario acts only as the user here, Atlas, a script or an agent", v1_cases = ["test_odin:src/core/api_schema_test.odin:agent_memory_requires_local_opt_in"], fp = "44ae76375656a476" },
   { id = "test_odin:src/core/app_call_test.odin:app_boxes_are_parsed_and_capped", status = "kept", lane = "W3-E", fp = "6d2c4ff53fa5693c" },
   { id = "test_odin:src/core/app_call_test.odin:app_call_params_are_kept_raw", status = "kept", lane = "W3-E", fp = "95352e20037129bd" },
   { id = "test_odin:src/core/app_call_test.odin:app_call_refuses_raw_line_breaks", status = "kept", lane = "W3-E", fp = "f24648cd2ab27ac2" },

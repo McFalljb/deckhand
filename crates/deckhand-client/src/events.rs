@@ -301,6 +301,23 @@ mod tests {
         assert_eq!(std::iter::from_fn(|| events.take()).map(|it| seq(&it)).collect::<Vec<_>>(), [Some(5), None, Some(4)]);
     }
 
+    /// The link was lost at 1, so the core is asked for all since. But whoever listens knows 3 by now, and asks from there.
+    #[test]
+    fn the_answer_to_an_earlier_question_takes_nobody_back() {
+        let mut events = Events::default();
+        events.ask(EventsSubscribe { since: Some(place(1, 1)), ..listens() }, 1);
+        events.pong(1);
+        assert_eq!(events.again(2).unwrap().since, Some(place(1, 1)));
+        events.ask(EventsSubscribe { since: Some(place(1, 3)), ..listens() }, 3);
+        events.missed(&Missed { since: place(1, 1), to: place(1, 2) });
+        [3, 4].map(|seq| events.came(event(1, seq)));
+        events.pong(2);
+        assert_eq!(events.take(), None, "that was for the earlier question");
+        events.came(event(1, 4));
+        events.pong(3);
+        assert_eq!(std::iter::from_fn(|| events.take()).map(|it| seq(&it)).collect::<Vec<_>>(), [Some(4)]);
+    }
+
     /// Its actions, and what its programs did: it is told of them without having asked.
     #[test]
     fn a_plugin_misses_nothing_of_its_own() {

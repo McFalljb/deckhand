@@ -205,6 +205,12 @@ impl Row {
     fn is_under_way(&self) -> bool {
         matches!(self.stands, Stands::UnderWay { .. })
     }
+    /// The parts that a change under way still has to see to, each with its number: all of them, or what is left once it went back. The
+    /// others are free since, and somebody can have changed them.
+    fn at_work(&self) -> impl Iterator<Item = (u32, &Piece)> {
+        let left = if let Stands::UnderWay { left } = &self.stands { Some(left) } else { None };
+        (0..).zip(&self.parts).filter(move |(n, _)| left.is_some_and(|left| left.is_empty() || left.iter().any(|it| it.part == *n)))
+    }
 }
 impl Ledger {
     /// Where this change's folder is.

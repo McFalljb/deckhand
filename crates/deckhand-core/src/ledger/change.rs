@@ -22,7 +22,7 @@ use crate::{
         io::files::{Item, New},
         on,
     },
-    limits::{BACK_AGAIN, CHANGE_WAIT, CHANGES_KEPT_MAX, FOLDER_BYTES_MAX, HASHED_FILE_BYTES_MAX, PARTS_MAX, WRITE_AGAIN},
+    limits::{BACK_AGAIN, CHANGE_WAIT, CHANGES_KEPT_MAX, FOLDER_BYTES_MAX, HASHED_FILE_BYTES_MAX, PARTS_MAX},
     model::{
         Model,
         place::{Place, Words},
@@ -158,17 +158,13 @@ pub fn is_open(model: &Model, place: &Place) -> bool {
     open(model).any(|(_, its)| overlap(its, place))
 }
 fn open(model: &Model) -> impl Iterator<Item = (ChangeId, &Place)> {
-    // (once it has gone back, only what is left of it)
-    fn its<'a>(model: &Model, id: ChangeId, row: &'a Row) -> Vec<(ChangeId, &'a Place)> {
-        let Stands::UnderWay { left } = &row.stands else { return vec![] };
-        let is_all = left.is_empty() || model.ledger.begun.get(&id).is_some();
-        let parts = (0..).zip(&row.parts).filter(|(n, _)| is_all || left.iter().any(|it| it.part == *n));
-        parts.flat_map(|(_, part)| part.places()).map(|place| (id, place)).collect()
+    fn its(id: ChangeId, row: &Row) -> impl Iterator<Item = (ChangeId, &Place)> {
+        row.at_work().flat_map(|(_, part)| part.places()).map(move |place| (id, place))
     }
     let ledger = &model.ledger;
     let drafts = ledger.begun.iter().filter_map(|(id, begun)| if let Begun::Draft { order, .. } = begun { Some((*id, order)) } else { None });
     let drafted = drafts.flat_map(|(id, order)| order.todo.iter().flat_map(Todo::places).map(move |place| (id, place)));
-    drafted.chain(ledger.changes.iter().flat_map(|(id, row)| its(model, *id, row)))
+    drafted.chain(ledger.changes.iter().flat_map(|(id, row)| its(*id, row)))
 }
 fn is_free<'a>(model: &Model, own: Option<ChangeId>, places: impl IntoIterator<Item = &'a Place>) -> Result<(), Refusal> {
     let taken = places.into_iter().find(|place| open(model).any(|(id, its)| Some(id) != own && overlap(its, place)));
@@ -312,12 +308,9 @@ fn goes_back(cx: &mut Cx<'_>, id: ChangeId, why: Refusal) {
     let is_at_it = cx.is_at_work(|step: &Acting| step.0 == id) || cx.is_at_work(|step: &GoingBack| step.0 == id);
     let row = cx.model.ledger.changes.get(&id).expect("it is under way");
     let folder = Ledger::folder(cx.model, row.kept.as_ref().expect("it is under way"));
-    let Stands::UnderWay { left } = &row.stands else { unreachable!("it is under way") };
-    // (what has gone back once is free since, and somebody can have changed it)
-    let parts = (0..).zip(&row.parts).filter(|(n, _)| left.is_empty() || left.iter().any(|it| it.part == *n));
-    let job = Back(id, folder, parts.map(|(n, part)| (n, part.clone())).collect());
+    let job = Back(id, folder, row.at_work().map(|(n, part)| (n, part.clone())).collect());
     if is_at_it || cx.begin(on::work(job), GoingBack(id)).is_err() {
-        wakes(cx, Due::Back(id), WRITE_AGAIN);
+        wakes(cx, Due::Back(id), BACK_AGAIN);
     }
 }
 impl Unasked for GoingBack {
@@ -336,7 +329,7 @@ impl Step for GoingBack {
                 went_back(cx, id, &why, left);
             }
             // (nobody knows how far that came, and it can be done again)
-            Err(_) => wakes(cx, Due::Back(id), WRITE_AGAIN),
+            Err(_) => wakes(cx, Due::Back(id), BACK_AGAIN),
         }
         Ok(Done {}.into())
     }
@@ -430,11 +423,11 @@ fn clears(cx: &mut Cx<'_>) {
     let is_made = |name: &String| cx.is_at_work(|step: &Preparing| name.starts_with(&format!("{}-", step.0)));
     let (wait, names): (Vec<_>, Vec<_>) = ledger.unneeded.iter().map(|(name, ())| name.clone()).filter(|name| !begun.contains(name)).partition(is_made);
     if !wait.is_empty() {
-        wakes(cx, Due::Clear, WRITE_AGAIN);
+        wakes(cx, Due::Clear, BACK_AGAIN);
     }
     let folders: Vec<_> = names.iter().map(|name| Ledger::folder(cx.model, name)).collect();
     if !folders.is_empty() && cx.begin(on::work(Clear(folders)), Clearing(names)).is_err() {
-        wakes(cx, Due::Clear, WRITE_AGAIN);
+        wakes(cx, Due::Clear, BACK_AGAIN);
     }
 }
 impl Unasked for Clearing {
@@ -446,6 +439,9 @@ impl Step for Clearing {
     type Came = Vec<bool>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Vec<bool>, Refusal>) -> Outcome<Done> {
+        if came.is_err() {
+            wakes(cx, Due::Clear, BACK_AGAIN);
+        }
         // (what couldn't go is tried again by the next core, or with the next one that goes)
         for (name, is_gone) in self.0.iter().zip(came.unwrap_or_default()) {
             if is_gone {

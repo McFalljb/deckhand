@@ -71,12 +71,12 @@ fn rests(desk: &mut Desk) {
 }
 /// What somebody was told in the end, if they were.
 fn answered(desk: &mut Desk, who: &mut Someone) -> Option<Result<Final, ErrorCode>> {
-    let answers = desk.hears(who).into_iter().filter_map(|message| match message {
+    let mut answers = desk.hears(who).into_iter().filter_map(|message| match message {
         CoreMessage::Result(ResultMessage { result: Said::Final(it), .. }) => Some(it.answer),
         CoreMessage::Finished(Finished { answer, .. }) => Some(answer),
         _ => None,
     });
-    answers.last().map(|answer| match answer {
+    answers.next_back().map(|answer| match answer {
         Final::Refused(refused) => Err(refused.refusal.code()),
         ok => Ok(ok),
     })

@@ -129,7 +129,7 @@ limits! {
     WRITE_AGAIN: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a change of files, from its first look to its end or all the way back. Each of its jobs has a time of its own.
     CHANGE_WAIT: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
-    /// After a change couldn't go back, before the core tries that again by itself.
+    /// After a change couldn't go back, or its folder couldn't go, before the core tries that again by itself.
     BACK_AGAIN: Duration = Duration::from_secs(60), Wait GiveUp;
 }
 

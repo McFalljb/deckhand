@@ -244,14 +244,20 @@ fn what_broke_off_and_cant_go_back_says_so_and_waits_for_the_user() {
     // It isn't tried again and again: nobody but the user can change anything about it.
     desk.later(Duration::from_secs(3600));
     assert!(desk.there.0.borrow().jobs.is_empty());
-    // An undo tries, and it is still theirs. (And what is free since isn't touched any more.)
-    assert!(undoes(&mut desk, &mut user, one(id)).is_err());
-    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["theirs", "c"]);
+    // An undo tries, and it is still theirs. What is free since isn't touched any more, and somebody can change it at that very time.
+    desk.asks(&mut user, LedgerUndo { what: one(id) });
+    desk.later(Duration::ZERO);
+    assert_eq!((desk.is_at_work("Back"), open(&desk, "/w/a"), open(&desk, "/w/b")), (true, true, false));
+    desk.runs(&mut user, "change /w/b:c>d");
+    desk.works("Back");
+    assert_eq!(answered(&mut desk, &mut user).unwrap(), Err(ErrorCode::Interrupted));
+    rests(&mut desk);
+    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["theirs", "d"]);
 
     // They put back what the change had written: then it can go back.
     puts(&desk, "/w/a", "A");
     assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
-    assert_eq!(([text(&desk, "/w/a"), text(&desk, "/w/b")], open(&desk, "/w/a")), (["a".into(), "c".into()], false));
+    assert_eq!(([text(&desk, "/w/a"), text(&desk, "/w/b")], open(&desk, "/w/a")), (["a".into(), "d".into()], false));
     rests(&mut desk);
     is_at_rest(&desk);
 }
@@ -328,7 +334,7 @@ pub fn whoever_waits_too_long_doesnt_have_it() {
     // (it had done all of it before it heard that it should end)
     desk.works_in(slot, true);
     assert_eq!(text(&desk, "/w/a"), "A");
-    desk.later(crate::limits::WRITE_AGAIN);
+    desk.later(crate::limits::BACK_AGAIN);
     rests(&mut desk);
     assert_eq!((text(&desk, "/w/a"), changes(&desk).len()), ("a".into(), 0));
     is_at_rest(&desk);
@@ -429,7 +435,7 @@ fn many_undos_say_what_came_of_each() {
     desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
     rests(&mut desk);
     desk.there.0.borrow_mut().trouble = None;
-    desk.later(crate::limits::WRITE_AGAIN);
+    desk.later(crate::limits::BACK_AGAIN);
     rests(&mut desk);
     assert_eq!((answered(&mut desk, &mut user), texts(&desk)), (Some(Err(ErrorCode::Interrupted)), ["2".into(), "theirs".into(), "1".into()]));
     is_at_rest(&desk);
@@ -555,6 +561,27 @@ fn what_is_purged_is_kept_nowhere() {
     let other = changes(&desk)[2].0;
     assert_eq!(undoes(&mut desk, &mut user, one(other)).unwrap().undone, [other]);
     assert_eq!(text(&desk, "/w/n"), "one\n");
+    rests(&mut desk);
+    is_at_rest(&desk);
+}
+
+/// The ledger notes a change's folder before that is there. If the change doesn't come to be, the note goes, and a disk that was full just
+/// then only makes that later.
+#[test]
+fn what_no_change_needs_goes_once_the_store_can_take_it() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "theirs");
+    desk.runs(&mut user, "change /w/a:a>b");
+    desk.works("Prepare");
+    desk.later(std::time::Duration::ZERO);
+    let noted = |desk: &Desk| ledger(desk).unneeded.iter().count();
+    assert_eq!((answered(&mut desk, &mut user), noted(&desk)), (Some(Err(ErrorCode::Stale)), 1));
+    desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+    desk.works("Clear");
+    assert_eq!(noted(&desk), 1);
+    desk.there.0.borrow_mut().trouble = None;
+    desk.later(crate::limits::BACK_AGAIN);
     rests(&mut desk);
     is_at_rest(&desk);
 }

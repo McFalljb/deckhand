@@ -213,7 +213,8 @@ impl Link {
         }
     }
 
-    /// Sends what waits, then `sleeps` until something happens, here or there, but no longer than this. After that [`Self::hear`].
+    /// Sends what waits, then `sleeps` until something happens, here or there, but no longer than this, and does nothing else. After
+    /// that [`Self::hear`].
     pub fn wait(&self, most: Option<Duration>, sleeps: impl FnOnce(Option<Duration>, Option<Want<'_, ()>>) -> io::Result<Option<Ready<()>>>) -> io::Result<()> {
         let mut all = self.0.borrow_mut();
         let now = (all.clock)();

@@ -272,10 +272,11 @@ pub struct Links(Rc<RefCell<All>>);
 
 struct All {
     links: BTreeMap<LinkId, Link>,
+    /// What the last sleep has found, until it is taken in.
+    ready: Vec<poll::Ready<Ready>>,
     last: u64,
     inbox: Inbox,
-    /// Whose next message still belongs to this round. If all of them do ([`Links::hear_all`]), they begin anew until there is
-    /// none.
+    /// Whose next message still belongs to this round. If all of them do ([`Links::hear`]), they begin anew until there is none.
     round: VecDeque<LinkId>,
     hears_all: bool,
     /// The core hears of them before it hears from them.
@@ -308,6 +309,7 @@ impl Links {
         let this = process::born(me).map(|started| ProcessId { pid: me.as_raw_nonzero().get() as u32, started });
         Ok(Self(Rc::new(RefCell::new(All {
             links: BTreeMap::new(),
+            ready: vec![],
             last: 0,
             inbox: Inbox::default(),
             round: VecDeque::new(),
@@ -341,21 +343,26 @@ impl Links {
         self.0.borrow_mut().listening = listening;
     }
 
-    /// Sends what waits, and sleeps until something happens, but no longer than this. What the core is told of it, [`Self::next`]
-    /// says, until it says `None`: that is one round. `beside`: what else is waited for, and what comes back is what that is ready
-    /// for.
+    /// Sends what waits, and sleeps until something happens, but no longer than this. After that [`Self::hear`]: here nothing is
+    /// read from anybody, so whoever wants to know when nothing was there asks the clock right after it. `beside`: what else is
+    /// waited for, and what comes back is what that is ready for.
     pub fn wait(&self, most: Option<Duration>, beside: Option<Want<'_, ()>>) -> io::Result<Option<poll::Ready<()>>> {
         let mut all = self.0.borrow_mut();
         all.go_on();
-        let ready = all.sleep(most, beside)?;
-        all.take_in(&ready);
-        let ready = ready.iter().find(|it| matches!(it.name, Ready::Beside));
-        Ok(ready.map(|it| poll::Ready { name: (), read: it.read, write: it.write }))
+        all.ready = all.sleep(most, beside)?;
+        if all.ready.iter().any(|it| matches!(it.name, Ready::Wakes)) {
+            all.wakes.clear(); // (before anybody looks for the news: whoever wakes it later has some that nobody has seen)
+        }
+        let beside = all.ready.iter().find(|it| matches!(it.name, Ready::Beside));
+        Ok(beside.map(|it| poll::Ready { name: (), read: it.read, write: it.write }))
     }
-    /// Everything that was read belongs to this round, and nothing is read before the next. For a deadline: no answer comes too
-    /// late that was here before it, and whoever says more and more doesn't put it off.
-    pub fn hear_all(&self) {
-        self.0.borrow_mut().hears_all = true;
+    /// Takes in what has come: one round's share, or, with `all`, everything that was read. That is for a deadline: no answer comes
+    /// too late that was here before it, and whoever says more and more doesn't put it off. [`Self::next`] says what the core is told
+    /// of it, until it says `None`: that is one round.
+    pub fn hear(&self, all: bool) {
+        let mut links = self.0.borrow_mut();
+        links.take_in();
+        links.hears_all = all;
     }
     /// Not while somebody still works on the event before it.
     pub fn next(&self) -> Option<Event> {
@@ -438,11 +445,10 @@ impl All {
         poll::wait(&wants, most)
     }
 
-    fn take_in(&mut self, ready: &[poll::Ready<Ready>]) {
-        for it in ready {
+    fn take_in(&mut self) {
+        for it in std::mem::take(&mut self.ready) {
             match &it.name {
-                Ready::Beside => {}
-                Ready::Wakes => self.wakes.clear(),
+                Ready::Beside | Ready::Wakes => {}
                 Ready::Listener => self.let_in(),
                 Ready::Reads(id) => self.links.get_mut(id).expect("it was just asked for").read(*id, &mut self.space, &mut self.inbox),
                 Ready::Writes(id) => self.links.get_mut(id).expect("it was just asked for").is_stuck = false,
@@ -459,7 +465,7 @@ impl All {
             self.looked_at -= usize::from(arrival.was_looked_at.is_some());
             self.comes_in(arrival);
         }
-        (self.round, self.hears_all) = (self.inbox.links().collect(), false);
+        self.round = self.inbox.links().collect();
     }
 
     fn next(&mut self) -> Option<Event> {

@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use deckhand_core::engine::io::ProcessId;
+use deckhand_core::engine::io::{Peer, ProcessId};
 use deckhand_holder_wire::{
     ChildKey, Instance,
     message::Piece,
@@ -20,6 +20,7 @@ use deckhand_protocol::id::StoreEpoch;
 use proptest::prelude::*;
 
 use super::*;
+use crate::link::ByteStream;
 use std::os::fd::OwnedFd;
 
 const NOBODY: ProcessId = ProcessId { pid: 1, started: 1 };
@@ -374,6 +375,37 @@ fn somebody_elses_long_turn_makes_nobody_silent() {
     desk.tells(1, 5);
     desk.round();
     assert_eq!(holder.takes().last().unwrap(), "said 1");
+}
+
+/// Nobody spoke 1 ms before its time was over. It answers while a client is heard, and that takes 2 ms.
+#[test]
+fn whoever_answers_while_a_client_has_their_turn_isnt_silent() {
+    let mut desk = Desk::new();
+    let mut holder = desk.attached();
+    let begin = desk.now;
+    CLOCK.set(begin.after(SILENCE_MAX - Duration::from_millis(1)));
+    desk.link.0.borrow_mut().clock = || CLOCK.get();
+    let (client, there) = sock::pair().unwrap();
+    assert!(desk.clients.door().open(ByteStream::socket(there).unwrap(), Peer::Browser { device: "dev_a1".parse().unwrap() }));
+    let clients = desk.clients.clone();
+    let mut has_their_turn = || {
+        if clients.next().is_some() {
+            holder.says(&ToCore::Pong { ask: 1 });
+            CLOCK.set(begin.after(SILENCE_MAX + Duration::from_millis(1)));
+        }
+    };
+    let sleeps = |most, want: Option<Want<'_, ()>>| {
+        let ready = clients.wait(most, want);
+        has_their_turn();
+        ready
+    };
+    desk.link.wait(Some(Duration::ZERO), sleeps).unwrap();
+    clients.hear(false);
+    has_their_turn();
+    assert!(CLOCK.get() > begin.after(SILENCE_MAX), "the client was heard");
+    desk.hears();
+    assert!(desk.heard.is_empty(), "{}", desk.notes());
+    drop(client);
 }
 
 /// It has gone, or has closed only the half that it reads from. All that it said is heard, and what is said to it is lost: so the

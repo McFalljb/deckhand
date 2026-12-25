@@ -176,6 +176,7 @@ impl Desk {
     }
     fn waits(&mut self, most: Duration) {
         self.links.wait(Some(most), None).unwrap();
+        self.links.hear(false);
         self.round = 0;
         while let Some(event) = self.links.next() {
             self.round += 1;
@@ -534,7 +535,7 @@ fn all_that_was_read_is_heard_before_a_deadline() {
             client.to_write = all;
             assert!(client.write(usize::MAX) > 0 && client.to_write.is_empty(), "the system takes all of it at once");
             desk.links.wait(Some(Duration::ZERO), None).unwrap();
-            desk.links.hear_all();
+            desk.links.hear(true);
             let mut said = vec![];
             while let Some(event) = desk.links.next() {
                 let Event::Said { link, bytes } = event else { panic!("{event:?}") };

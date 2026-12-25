@@ -64,12 +64,10 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         }
         let due = core.next_deadline().map(|at| at.since((around.now)()));
         wait(links, holder, if has_more { Some(Duration::ZERO) } else { due })?;
-        // (what has come by now came before it, so it is heard before it)
+        // (what is there now came before it, so it is heard before it)
         let is_due = |core: &Core| core.next_deadline().is_some_and(|at| at <= (around.now)());
         let was_due = is_due(core);
-        if was_due {
-            links.hear_all();
-        }
+        links.hear(was_due);
         while let Some(event) = links.next() {
             turn(core, event)?;
         }
@@ -109,6 +107,7 @@ pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Res
             break;
         }
         wait(links, holder, Some(left))?;
+        links.hear(false);
         while links.next().is_some() {}
         if let Some(holder) = holder {
             holder.hear(true);

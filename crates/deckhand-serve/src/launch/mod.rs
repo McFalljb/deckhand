@@ -37,9 +37,9 @@ pub const LIMIT: Duration = Duration::from_secs(15);
 /// How long `systemd-run` may take to become the program that it is to start.
 const SCOPE_WAIT: Duration = Duration::from_secs(3);
 /// A launch waits so long for a holder that it has started. The core can do without: it goes on looking, and says so.
-const HOLDER_WAIT: Duration = Duration::from_secs(6);
-// (what is left is more than a core waits for its holder before it serves)
-const _: () = assert!(HOLDER_WAIT.as_secs() + crate::holder::FIRST.as_secs() < LIMIT.as_secs());
+const HOLDER_WAIT: Duration = Duration::from_secs(5);
+// (what is left is more than a core waits for its holder before it serves, with some time to start both)
+const _: () = assert!(HOLDER_WAIT.as_secs() + crate::holder::FIRST.as_secs() + 2 <= LIMIT.as_secs());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {

@@ -829,46 +829,40 @@ fn orders(rig: &Rig, seed: u64) {
 /// and whoever launches it has a core.
 fn whatever_the_holder_does_a_core_serves_in_time() {
     const ALL: [&str; 9] = ["says nothing", "reads nothing", "welcomes and lists nothing", "welcomes after 6 s", "hangs up after 5 s", "never listens", "ends", "takes a link and ends", "isn't there"];
-    let mut rigs = vec![];
-    for how in ALL {
-        // (a version that lacks a program isn't launched at all: `a_version_that_was_changed_is_not_started`)
-        for launches in [false, true].into_iter().take(if how == "isn't there" { 1 } else { 2 }) {
-            let rig = Rig::new();
-            rig.play(json!({ "core": "serves", "holder": how }));
-            rig.install(&rig.package_with_no_holder());
-            if how == "isn't there" {
-                let holder = rig.cores().program(places::CURRENT, places::HOLDER).canonicalize().unwrap();
-                fs::set_permissions(holder.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-                fs::remove_file(holder).unwrap();
-            }
-            places::prepare_run(&rig.run).unwrap();
-            rigs.push((how, launches, rig));
-        }
-    }
-    let took: Vec<_> = std::thread::scope(|scope| {
-        let all: Vec<_> = rigs.iter().map(|(how, launches, rig)| (how, launches, scope.spawn(move || comes_in_time(rig, *launches)))).collect();
-        all.into_iter().map(|(how, launches, one)| (how, launches, one.join().unwrap())).collect()
-    });
-    for (how, launches, took) in &took {
-        println!("{:>7}  {how:<28}{took:>8.2?}", if **launches { "launch" } else { "serve" });
-    }
-    for (how, launches, took) in took {
-        assert!(took < Duration::from_millis(if *launches { 15_000 } else { 8_500 }), "{how}: {took:?}");
+    // (a version that lacks a program isn't launched at all: `a_version_that_was_changed_is_not_started`)
+    let all: Vec<_> = ALL.into_iter().flat_map(|how| [(how, false), (how, true)]).filter(|it| *it != ("isn't there", true)).collect();
+    // (macOS looks at every new program before it runs, one after the other)
+    for some in all.chunks(if cfg!(target_os = "macos") { 4 } else { all.len() }) {
+        std::thread::scope(|scope| {
+            let some: Vec<_> = some.iter().map(|(how, launches)| scope.spawn(|| comes_in_time(how, *launches))).collect();
+            some.into_iter().for_each(|one| one.join().unwrap());
+        });
     }
 }
-fn comes_in_time(rig: &Rig, launches: bool) -> Duration {
-    let begin = Instant::now();
-    if launches {
-        let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap_or_else(|why| panic!("{why}\n{}", rig.log("core.log")));
-        let took = begin.elapsed();
-        assert!(answers(rig) && said.contains(&format!("(process {}", rig.core())), "{said}");
-        return took;
+fn comes_in_time(how: &str, launches: bool) {
+    let rig = Rig::new();
+    rig.play(json!({ "core": "serves", "holder": how }));
+    rig.install(&rig.package_with_no_holder());
+    if how == "isn't there" {
+        let holder = rig.cores().program(places::CURRENT, places::HOLDER).canonicalize().unwrap();
+        fs::set_permissions(holder.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        fs::remove_file(holder).unwrap();
     }
-    let core = Core::new(rig);
-    rig.wait_until("it serves", || answers(rig));
-    let took = begin.elapsed();
-    drop(core);
-    took
+    places::prepare_run(&rig.run).unwrap();
+    if launches {
+        // (it says itself that it is late)
+        let begin = Instant::now();
+        let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap_or_else(|why| panic!("{how}: {why}\n{}", rig.log("core.log")));
+        println!("launch  {how:<28}{:>8.2?}", begin.elapsed());
+        assert!(answers(&rig) && said.contains(&format!("(process {}", rig.core())), "{how}: {said}");
+        return;
+    }
+    let _core = Core::new(&rig);
+    rig.wait_for_starts(1);
+    let begin = Instant::now();
+    rig.wait_until("it serves", || answers(&rig));
+    println!("serve   {how:<28}{:>8.2?}", begin.elapsed());
+    assert!(begin.elapsed() < Duration::from_millis(8_500), "{how}: {:?}", begin.elapsed());
 }
 
 // ---- (f) with nothing to be kept

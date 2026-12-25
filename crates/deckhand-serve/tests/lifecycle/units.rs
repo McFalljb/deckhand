@@ -85,6 +85,7 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
                 ExitCode::FAILURE
             }
             ["daemon-reload"] => ExitCode::SUCCESS,
+            ["reset-failed", unit] => fails(&format!("Failed to reset failed state of unit {unit}: Unit {unit} not loaded.")),
             ["start", _] if is("unit", "fails") || is("unit", "starts and fails") => {
                 if is("unit", "starts and fails") {
                     start_the_unit(data);
@@ -230,14 +231,16 @@ fn the_core_is_the_unit_if_that_is_ours() {
     let one = rig.install(&rig.package("one"));
     rig.install(&rig.package("two"));
     calls(&rig);
-    // it is asked whose the core is that answers
-    let start = ["start OURS.unit.service", "show --property=ActiveState,MainPID,ExecMainStatus OURS.unit.service"].map(|words| format!("systemctl --user --no-ask-password {words}"));
+    // Whoever launches wants a core, however many have crashed in the last minute. (That fails here each time, as with a unit that
+    // never ran.) And it is asked whose the core is that answers
+    let all = ["reset-failed OURS.unit.service", "start OURS.unit.service", "show --property=ActiveState,MainPID,ExecMainStatus OURS.unit.service"];
+    let asked_for = all.map(|words| format!("systemctl --user --no-ask-password {words}"));
     let said = rig.launch().unwrap();
     assert!(said.contains("started the core") && said.contains(&format!("systemd's unit {}.unit.service", rig.family())), "{said}");
     rig.check_one_of_each();
     let (scopes, asked): (Vec<_>, Vec<_>) = calls(&rig).into_iter().partition(|call| call.starts_with("systemd-run "));
     assert!(scopes.len() == 1 && scopes[0].starts_with("systemd-run --user --scope --quiet --collect --unit OURS.holder-"), "{scopes:?}");
-    assert_eq!(asked, start);
+    assert_eq!(asked, asked_for);
     assert_eq!(rig.starts()[0]["environment"]["BY"], json!("the unit"));
 
     // the user goes back to the one before. The unit starts whatever is current
@@ -246,7 +249,7 @@ fn the_core_is_the_unit_if_that_is_ours() {
     let starts = rig.wait_for_starts(2);
     rig.check_one_of_each();
     assert!(starts[1]["program"].as_str().unwrap().contains(&one) && starts[1]["environment"]["BY"] == json!("the unit"), "{}", starts[1]);
-    assert_eq!(calls(&rig), start);
+    assert_eq!(calls(&rig), asked_for[1..], "what the holder starts by itself counts");
 
     // a unit that somebody else wrote stays, and isn't asked for
     let theirs = text(&rig).replace("Restart=on-failure", "Restart=no");

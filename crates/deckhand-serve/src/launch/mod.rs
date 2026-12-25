@@ -80,6 +80,8 @@ struct Launch<'a> {
     place: PathBuf,
     proof: NotForked,
     until: Instant,
+    /// Nobody asked for it: the last one crashed.
+    again: bool,
     /// How many files whoever is started may have open: what this process could before it had that raised for itself.
     files: Option<u64>,
     say: &'a mut dyn FnMut(String),
@@ -97,22 +99,22 @@ pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Fo
 /// which has to reap it. `files`: how many it may have open at first, if this process may have more than it was given.
 pub fn start_holder(system: &System, run: &Path, data: &Path, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<(Found, Option<Pid>), String> {
     let place = places::prepare_run(run)?;
-    Launch { system, run, data, place, proof: proof()?, until, files, say }.start(Part::Holder)
+    Launch { system, run, data, place, proof: proof()?, until, again: false, files, say }.start(Part::Holder)
 }
 fn proof() -> Result<NotForked, String> {
     NotForked::proof().ok_or_else(|| "this process is a copy of another one, and can't tell who is Deckhand's".into())
 }
 
-/// Has a core run for these folders until then. `say` hears what was done, line by line. An error: what is wrong
-/// and what to do.
-pub fn launch(system: &System, run: &Path, data: &Path, until: Instant, say: &mut dyn FnMut(String)) -> Result<(), String> {
+/// Has a core run for these folders until then. `again`: nobody asked for it, but the last one crashed. `say` hears what was done,
+/// line by line. An error: what is wrong and what to do.
+pub fn launch(system: &System, run: &Path, data: &Path, again: bool, until: Instant, say: &mut dyn FnMut(String)) -> Result<(), String> {
     let place = places::prepare_run(run)?;
     let proof = proof()?;
     // (whoever gets by this starts something that then finds the other one)
     let path = place.join("launch.lock");
     let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
     let _one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
-    Launch { system, run, data, place, proof, until, files: None, say }.everything()
+    Launch { system, run, data, place, proof, until, again, files: None, say }.everything()
 }
 
 impl Launch<'_> {
@@ -265,7 +267,7 @@ impl Launch<'_> {
             }
             Manager::Systemd { systemctl, systemd_run, .. } => {
                 if part == Part::Core && systemd::has_unit(self.system, self.run, self.data) {
-                    match systemd::start_unit(self.system, systemctl, until) {
+                    match systemd::start_unit(self.system, systemctl, self.again, until) {
                         Ok(()) => return Ok(Started::Unit),
                         Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
                     }

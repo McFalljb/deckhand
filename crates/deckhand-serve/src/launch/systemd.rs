@@ -18,7 +18,7 @@ use super::system::{System, V2};
 /// The unit's text. An error: what can't be written in one.
 ///
 /// `Restart`: the holder starts a core again that crashed, and this does it when no holder is there. Both start this same unit,
-/// so there is one. Not after 2, which is an argument that is wrong, and 3, which is another core that runs. `KillMode`: what the
+/// so there is one. The limit is for what those two do, and not for whoever asks for a core ([`start_unit`]). Not after 2, which is an argument that is wrong, and 3, which is another core that runs. `KillMode`: what the
 /// core started ends when the core says so, not with it.
 pub fn unit_text(core: &Path, run: &Path, data: &Path) -> Result<String, String> {
     if let Some(bad) = core.to_string_lossy().chars().find(|c| r#"$'"\"#.contains(*c)) {
@@ -88,8 +88,12 @@ fn systemctl_user(system: &System, systemctl: &Path, words: &[&str], until: Inst
     system.ask(systemctl, &words, until)
 }
 
-/// An error: systemd says that it didn't start it. If it did all the same, there is still one core.
-pub(super) fn start_unit(system: &System, systemctl: &Path, until: Instant) -> Result<(), String> {
+/// An error: systemd says that it didn't start it. If it did all the same, there is still one core. If it isn't started `again`
+/// by itself, somebody wants a core, and gets one however many have crashed in the last minute.
+pub(super) fn start_unit(system: &System, systemctl: &Path, again: bool, until: Instant) -> Result<(), String> {
+    if !again {
+        let _ = systemctl_user(system, systemctl, &["reset-failed", system.names.unit], until); // (it fails if there is nothing to forget)
+    }
     systemctl_user(system, systemctl, &["start", system.names.unit], until).map(drop)
 }
 

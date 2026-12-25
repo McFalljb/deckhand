@@ -142,7 +142,8 @@ until_is() { # PROPERTY PATTERN
 	done
 	fail "$1 is $(value "$1"), and not $2"
 }
-# systemd alone: the holder can do nothing meanwhile
+# systemd alone: the holder can do nothing meanwhile. (No launch starts the unit here, which would forget the starts before)
+systemctl --user reset-failed $unit 2>/dev/null || true
 systemctl --user restart $unit
 answers "$last"
 [ "$(value NRestarts)" = 0 ] || fail "a restart that was asked for counts"
@@ -157,10 +158,9 @@ is_core
 ok "it comes back after a crash without the holder's help"
 
 # Deckhand is closed, and opened again at once. The last core may still be at its end then, and for systemd the unit runs: starting
-# it does nothing, and has to be done again
+# it does nothing, and has to be done again. So many starts in a minute are the unit's limit, and none of whoever asks for a core
 again() {
 	last=$(pid_of)
-	systemctl --user reset-failed $unit 2>/dev/null || true # (so many starts in a minute are its limit)
 	kill -TERM "$last"
 	for _ in $(seq 1000); do [ -S "$run/v2/core.sock" ] || break; sleep 0.01; done
 	"$serve" launch --run "$run" --data "$data" > "$work/said" 2>&1 || fail "it isn't opened again: $(cat "$work/said")"

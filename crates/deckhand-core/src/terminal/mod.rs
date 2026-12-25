@@ -1,5 +1,9 @@
 //! Terminal emulators and the core's side of the holder's children.
 
+mod look;
+mod marks;
+mod vt;
+
 use deckhand_holder_wire::{
     ChildKey, Instance,
     attach::Attached,

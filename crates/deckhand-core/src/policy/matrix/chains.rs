@@ -166,7 +166,7 @@ fn after(store: &Store, it: It, met: &mut BTreeMap<&'static str, usize>) -> Opti
         }
         It::AtHome(level) => {
             lives(store, 1).filter(|there| *there == NOWHERE)?;
-            let had = serde_json::from_value::<Origin>(origin(store, 1)?).unwrap().at_home?;
+            let StartedBy::Elsewhere(AtHome { rights: Some(had) }) = serde_json::from_value::<Origin>(origin(store, 1)?).unwrap().by else { return None };
             let mut room = room();
             room.desk.does(|cx| visits(cx, &visitor(), at_home(had.role, level)));
             // It counts at once, for all of them.
@@ -322,7 +322,7 @@ fn each_order(first: (AgentId, AgentRole), begun: &[It], steps: usize) -> BTreeM
     let mut room = Room::new(&[]);
     let (one, role) = first;
     room.desk.does(|cx| {
-        let (by, place) = if one == visitor() { (StartedBy::Elsewhere, None) } else { (StartedBy::User { role }, Some(project(1))) };
+        let (by, place) = if one == visitor() { (StartedBy::Elsewhere(AtHome::default()), None) } else { (StartedBy::User { role }, Some(project(1))) };
         begins(cx, one, Origin::new(by, place, Confinement::None, true)).unwrap();
         visits(cx, &visitor(), at_home(role, Some(Level::Free)));
     });
@@ -390,8 +390,12 @@ fn what_a_visitor_holds_back_its_child_and_its_childs_child_lack() {
     type Limit = (CommandName, Target, fn(&mut Bounds));
     // (of each of these nothing else than the one limit is needed)
     let limits: [Limit; 4] = [
-        (CommandName::ChangesOpen, Target::new(Reach::OwnSession, thing), |to| drop(to.capabilities.insert(Capability::Git, Decision::Deny))),
-        (CommandName::SkillWrite, Target::new(Reach::OwnSession, Is::LibraryItem { granted: false }), |to| drop(to.acts.insert(Act::WriteSkill, Decision::Deny))),
+        (CommandName::ChangesOpen, Target::new(Reach::OwnSession, thing), |to| {
+            to.capabilities.insert(Capability::Git, Decision::Deny);
+        }),
+        (CommandName::SkillWrite, Target::new(Reach::OwnSession, Is::LibraryItem { granted: false }), |to| {
+            to.acts.insert(Act::WriteSkill, Decision::Deny);
+        }),
         (CommandName::FileList, Target::new(Reach::OwnSession, thing), |to| to.control = Control::OwnWork),
         (CommandName::AgentStatus, Target::new(Reach::AllLocal, other), |to| to.reach = Reach::SameProject),
     ];
@@ -400,7 +404,7 @@ fn what_a_visitor_holds_back_its_child_and_its_childs_child_lack() {
         let mut less = Bounds::none();
         limits[held_back].2(&mut less);
         room.desk.does(|cx| {
-            begins(cx, visitor(), Origin::new(StartedBy::Elsewhere, None, Confinement::None, true)).unwrap();
+            begins(cx, visitor(), Origin::new(StartedBy::Elsewhere(AtHome::default()), None, Confinement::None, true)).unwrap();
             visits(cx, &visitor(), at_home(ATLAS, Some(Level::Free)));
             for (n, starter, place) in [(2, visitor(), Reach::AllLocal), (3, agent(2), Reach::OwnSession)] {
                 let by = StartedBy::Agent { agent: starter, place, beside: false, for_job: false, asked: (n == of).then(|| Box::new(less.clone())) };

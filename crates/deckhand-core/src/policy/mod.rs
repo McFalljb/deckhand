@@ -53,7 +53,7 @@ use crate::{
     views::See,
 };
 use choice::Choice;
-pub use origin::{Origin, StartedBy};
+pub use origin::{AtHome, Origin, StartedBy};
 
 state! {
     pub struct Policy {
@@ -120,7 +120,7 @@ impl Policy {
         // (whoever would come from themselves has nothing)
         found.insert(*agent, None);
         let origin = self.origins.get(agent)?;
-        let is_visitors = origin.parent().and_then(|parent| self.origins.get(parent)).is_some_and(|starter| starter.by == StartedBy::Elsewhere);
+        let is_visitors = origin.parent().and_then(|parent| self.origins.get(parent)).is_some_and(|starter| matches!(starter.by, StartedBy::Elsewhere(_)));
         let parent = origin.parent().and_then(|parent| self.rights_from(parent, set, found));
         let rights = origin.rights(parent.as_ref(), is_visitors, set);
         found.insert(*agent, rights.clone());
@@ -211,7 +211,7 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     let may_start = before.is_some() || origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some());
     let goes = before.is_some_and(|before| before.project != origin.project);
     let origin = before.map_or_else(|| origin.clone(), |before| before.goes_on(&origin, before.parent().and_then(project_of)));
-    let is_visitor = origin.by == StartedBy::Elsewhere;
+    let is_visitor = matches!(origin.by, StartedBy::Elsewhere(_));
     if goes {
         policy.origins.change_each(|_, other| {
             if other.parent() == Some(&agent) {
@@ -236,8 +236,8 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
 /// and whenever something changed at home.
 pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: AgentRights) {
     let policy = &mut cx.model.policy;
-    if let Some(origin) = policy.origins.change(agent).filter(|origin| origin.by == StartedBy::Elsewhere) {
-        origin.at_home = Some(Box::new(rights));
+    if let Some(StartedBy::Elsewhere(at_home)) = policy.origins.change(agent).map(|origin| &mut origin.by) {
+        at_home.rights = Some(Box::new(rights));
         policy.work_out();
     }
 }

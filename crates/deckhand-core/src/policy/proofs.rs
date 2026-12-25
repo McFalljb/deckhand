@@ -60,7 +60,7 @@ fn at_home(home: &Policies, role: AgentRole) -> AgentRights {
 }
 /// It comes here, and starts one in the first project: nearer than it can be, which counts for nothing.
 fn comes(cx: &mut Cx<'_>, home: &Policies, role: AgentRole) {
-    begins(cx, visitor(), Origin::new(StartedBy::Elsewhere, None, Confinement::None, true)).unwrap();
+    begins(cx, visitor(), Origin::new(StartedBy::Elsewhere(AtHome::default()), None, Confinement::None, true)).unwrap();
     visits(cx, &visitor(), at_home(home, role));
     let by = StartedBy::Agent { agent: visitor(), place: Reach::OwnSession, beside: true, for_job: false, asked: None };
     begins(cx, agent(2), Origin::new(by, Some(project(1)), Confinement::None, true)).unwrap();
@@ -752,7 +752,7 @@ fn what_an_agent_from_elsewhere_has_at_home_counts_from_the_word_of_it() {
     use Decision::{Allow, Deny};
     let mut desk = Desk::new();
     let mut home = Policies::new(Rules::preset(Level::Free));
-    let again = Origin::new(StartedBy::Elsewhere, None, Confinement::None, true);
+    let again = Origin::new(StartedBy::Elsewhere(AtHome::default()), None, Confinement::None, true);
     // (before the first word it may nothing, and starts nobody)
     assert_eq!(tries(&mut desk, visitor(), &again), Ok(()));
     let child = Origin::new(StartedBy::Agent { agent: visitor(), place: Reach::AllLocal, beside: true, for_job: false, asked: None }, Some(project(1)), Confinement::None, true);

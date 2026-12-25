@@ -47,7 +47,7 @@ use deckhand_protocol::{
     view::{Asked, ViewName},
 };
 
-use super::{Origin, StartedBy, begins};
+use super::{AtHome, Origin, StartedBy, begins};
 use crate::{
     engine::{
         Cx, Outcome, Step, Warning,

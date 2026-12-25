@@ -221,7 +221,7 @@ fn what_the_proofs_read_of_mixed_limits_is_what_a_child_has() {
         let asked = Some(&case["asked"]).filter(|it| !it.is_null()).map(|it| Box::new(bounds(it)));
         let by = |agent| StartedBy::Agent { agent, place: is(&case["place"]), beside: is(&case["beside"]), for_job: is(&case["for_job"]), asked: asked.clone() };
         room.desk.does(|cx| {
-            begins(cx, visitor(), Origin::new(StartedBy::Elsewhere, None, Confinement::None, true)).unwrap();
+            begins(cx, visitor(), Origin::new(StartedBy::Elsewhere(AtHome::default()), None, Confinement::None, true)).unwrap();
             visits(cx, &visitor(), at_home);
         });
         assert_eq!(has(rights_of(room.desk.model(), &visitor())), case["visitor"], "{case}");

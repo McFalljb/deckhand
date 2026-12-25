@@ -42,7 +42,7 @@ pub struct Found {
 }
 
 /// The text as a terminal shows it, with a word in the place of each secret. Such a word is no secret, so doing it again changes
-/// nothing. (In what no program writes it may hide more. The test `hidden_twice_is_hidden_once` says where.)
+/// nothing. (In signs that no program writes in that order a second time may hide more, and never less.)
 pub fn hidden(text: &str) -> Cow<'_, str> {
     let text = plain(text);
     let found = found(&text);

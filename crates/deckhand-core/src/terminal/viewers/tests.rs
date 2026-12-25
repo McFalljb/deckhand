@@ -526,6 +526,30 @@ pub(crate) fn whoever_comes_back_in_time_goes_on_where_it_was() {
         assert_eq!((page.pictures, page.went_on), if goes_on { (1, 1) } else { (2, 0) }, "{missed} bytes were missed");
     }
 }
+/// Nobody knows which of the sizes at its offset it has read. One more time the same is harmless, and two aren't: the cursor can
+/// be in another row then.
+#[test]
+fn whoever_comes_back_where_two_sizes_came_gets_a_picture() {
+    for (sizes, goes_on) in [(&[(27, 4)][..], true), (&[(27, 4), (40, 5)], false)] {
+        let mut stage = Stage::new();
+        let [mut sizing, mut other] = [Page::browser(&mut stage, TAB), Page::window(&mut stage, TAB)];
+        sizing.attaches();
+        other.attaches();
+        settle(&mut stage, &mut [&mut sizing, &mut other]);
+        sizing.gets_keyboard(true);
+        stage.prints(1, "lines that are longer than the screen is wide\r\n".repeat(9).as_bytes());
+        for (cols, rows) in sizes {
+            sizing.has_room_for(*cols, *rows);
+            settle(&mut stage, &mut [&mut sizing, &mut other]);
+        }
+        other.loses_its_link(&mut stage);
+        other.comes_back(&mut stage);
+        other.attaches();
+        settle(&mut stage, &mut [&mut sizing, &mut other]);
+        assert_same(&stage.screen(1).vt, &other, "back");
+        assert_eq!(other.pictures, if goes_on { 1 } else { 2 }, "after {sizes:?}");
+    }
+}
 /// What its picture lacks shows while it is away, or in the one that takes its place and never arrives.
 #[test]
 fn whoever_comes_back_with_a_picture_that_lacks_something_gets_another() {

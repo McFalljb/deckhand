@@ -188,6 +188,45 @@ fn what_somebody_writes_meanwhile_is_never_lost() {
     assert!(moments > 1000, "{moments}");
 }
 
+/// What was there is in the ledger by now, and before the new one comes somebody puts theirs in that place. Theirs stays, and what was there
+/// before stays in the ledger until the user says what is right.
+#[test]
+fn what_was_moved_away_stays_kept_if_somebody_takes_its_place() {
+    let mut taken = 0;
+    for call in 0.. {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        puts(&desk, "/w/s/x", "x");
+        let files = desk.there.0.borrow().files.clone();
+        desk.runs(&mut user, "change /w/s:{x=x}>{x=X}");
+        desk.works("Prepare");
+        let (has_come, was_free) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (comes, is_free) = (has_come.clone(), was_free.clone());
+        files.at_call(call, move |disk| {
+            comes.set(true);
+            is_free.set(disk.thing("/w/s").is_none());
+            if is_free.get() {
+                disk.put("/w/s", "theirs");
+            }
+        });
+        rests(&mut desk);
+        if !has_come.get() {
+            break;
+        }
+        if was_free.get() {
+            taken += 1;
+            let (id, row) = changes(&desk).pop().unwrap();
+            assert!(matches!(&row.stands, Stands::UnderWay { left } if left.len() == 1 && left[0].theirs), "{call}: {:?}", row.stands);
+            assert_eq!(text(&desk, "/w/s"), "theirs", "{call}");
+            files.delete("/w/s");
+            assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, text(&desk, "/w/s/x")), (vec![id], "x".into()), "{call}");
+        }
+        rests(&mut desk);
+        is_at_rest(&desk);
+    }
+    assert!(taken > 0);
+}
+
 // ---- one place, one change
 
 /// A folder counts with all in it, a name in any case, and a link as what it leads to. Another place is free all the while.

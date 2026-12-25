@@ -1140,27 +1140,51 @@ fn what_somebody_did_to_what_was_kept_is_seen() {
         }
     }
 }
-/// They were at it in the last moment, after everything was looked at. Then it is theirs, and isn't put in the place of what was there.
+/// They were at it after everything was looked at, at any moment. Then it is theirs, and nobody is told that what was there before is back.
 #[test]
 fn what_is_kept_is_looked_at_again_in_its_place() {
-    let mut desk = Desk::new();
-    let mut user = desk.window();
-    puts(&desk, "/w/a", "a");
-    runs(&mut desk, &mut user, "change /w/a:a>-").unwrap();
-    let id = last(&desk);
-    let name = kept(&desk).into_iter().next().unwrap();
-    let at = format!("{HOME}/{KEEPING}/{name}/0");
-
-    desk.asks(&mut user, LedgerUndo { what: one(id) });
-    desk.works("Prepare");
-    assert!(desk.is_at_work("Act"));
-    desk.there.0.borrow().files.put_anew(&at, "other");
-    rests(&mut desk);
-
-    assert!(answered(&mut desk, &mut user).unwrap().is_err());
-    assert_eq!(text(&desk, "/w/a"), "-");
-    assert_eq!(text(&desk, &at), "other");
-    assert_ne!(row(&mut desk, &mut user, id).state, LedgerState::Reverted);
+    let (mut stayed, mut came) = (0, 0);
+    for call in 0.. {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        puts(&desk, "/w/a", "a");
+        runs(&mut desk, &mut user, "change /w/a:a>-").unwrap();
+        let id = last(&desk);
+        let at = format!("{HOME}/{KEEPING}/{}/0", kept(&desk).first().unwrap());
+        desk.asks(&mut user, LedgerUndo { what: one(id) });
+        desk.works("Prepare");
+        // (only while it is still in the keeping)
+        let files = desk.there.0.borrow().files.clone();
+        let is_theirs = Rc::new(Cell::new(false));
+        let (has, its) = (is_theirs.clone(), at.clone());
+        files.at_call(call, move |disk| {
+            if disk.thing(&its).is_some() {
+                disk.put_anew(&its, "other");
+                has.set(true);
+            }
+        });
+        desk.works("Act");
+        files.is_well();
+        rests(&mut desk);
+        let said = answered(&mut desk, &mut user).unwrap();
+        if !is_theirs.get() {
+            assert_eq!((said.is_ok(), &*text(&desk, "/w/a")), (true, "a"), "{call}");
+            break;
+        }
+        assert!(said.is_err(), "{call}");
+        assert_ne!(row(&mut desk, &mut user, id).state, LedgerState::Reverted);
+        // It is where they had put it, or it went from there in that very moment: then it stays there, and is named.
+        let there = [text(&desk, &at), text(&desk, "/w/a")];
+        match there.each_ref().map(|it| &**it) {
+            ["other", "-"] => stayed += 1,
+            ["-", "other"] => {
+                assert!(is_open(desk.model(), &Place::new("/w/a").unwrap()));
+                came += 1;
+            }
+            _ => panic!("{call}: {there:?}"),
+        }
+    }
+    assert!(stayed > 0 && came > 0, "{stayed} {came}");
 }
 /// The ledger clears away what it made itself, and by its exact name. A link in the place of that leads to somebody else's, and a name that only
 /// begins the same is somebody else's.

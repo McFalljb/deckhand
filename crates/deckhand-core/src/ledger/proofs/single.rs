@@ -216,7 +216,7 @@ fn what_was_moved_away_stays_kept_if_somebody_takes_its_place() {
         if was_free.get() {
             taken += 1;
             let (id, row) = changes(&desk).pop().unwrap();
-            assert!(matches!(&row.stands, Stands::UnderWay { left } if left.len() == 1 && left[0].theirs), "{call}: {:?}", row.stands);
+            assert!(matches!(&row.stands, Stands::UnderWay { left, .. } if left.len() == 1 && left[0].theirs), "{call}: {:?}", row.stands);
             assert_eq!(text(&desk, "/w/s"), "theirs", "{call}");
             files.delete("/w/s");
             assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, text(&desk, "/w/s/x")), (vec![id], "x".into()), "{call}");
@@ -229,7 +229,8 @@ fn what_was_moved_away_stays_kept_if_somebody_takes_its_place() {
 
 // ---- one place, one change
 
-/// A folder counts with all in it, a name in any case, and a link as what it leads to. Another place is free all the while.
+/// A folder counts with all in it, a name in any case where the disk does the same, and a link as what it leads to. Another place is free
+/// all the while.
 #[test]
 fn a_place_is_one_changes_at_a_time() {
     let place = |path: &str| Place::new(path).unwrap();
@@ -238,6 +239,7 @@ fn a_place_is_one_changes_at_a_time() {
     puts(&desk, "/w/s/a", "a");
     puts(&desk, "/w/b", "b");
     desk.there.0.borrow().files.link("/w/link", "/w/s");
+    desk.there.0.borrow().files.ignores_case(true);
     // (until everything was looked at, nobody knows where a link leads: then it is refused before anything is written)
     desk.runs(&mut user, "change /w/link/a:a>2");
     desk.runs(&mut user, "change /w/s/a:a>3");
@@ -249,14 +251,19 @@ fn a_place_is_one_changes_at_a_time() {
 
     desk.runs(&mut user, "change /w/s/a:3>4");
     for (step, is_left) in [("Prepare", true), ("Act", true), ("", false)] {
-        for (path, is) in [("/w/s/a", true), ("/w/s", true), ("/w", true), ("/w/S/A", true), ("/w/s/a/b", true), ("/w/s/ab", false), ("/w/b", false)] {
+        // (whether two names are one only a worker can ask the disk)
+        for (path, is) in [("/w/s/a", true), ("/w/s", true), ("/w", true), ("/w/S/A", step == "Act"), ("/w/s/a/b", true), ("/w/s/ab", false), ("/w/b", false)] {
             assert_eq!(is_open(desk.model(), &place(path)), is && is_left, "{step} {path}");
         }
         if is_left {
-            for other in ["/w/s/a:3>5", "/w/s:->{a=5}", "/w/S/A:->5", "/w/s/a~3>5", "/w=>/v"] {
+            for other in ["/w/s/a:3>5", "/w/s:->{a=5}", "/w/S/A:3>5", "/w/s/a~3>5", "/w=>/v"] {
                 desk.runs(&mut user, &format!("change {other}"));
                 if other.contains("=>") {
                     desk.works("Sees");
+                }
+                if other.contains("/w/S/A") && step == "Prepare" {
+                    let its = desk.model().ledger.begun.iter().next_back().map(|(id, _)| *id).unwrap();
+                    desk.works(&format!("Prepare({its})"));
                 }
                 assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Busy)), "{step} {other}");
             }
@@ -297,7 +304,7 @@ pub(super) fn broken(desk: &mut Desk) -> Someone {
     desk.runs(&mut user, "change /w/a:a>A & /w/b:b>B & /w/m=>/w/k");
     desk.works("Sees");
     desk.works("Prepare");
-    desk.there.0.borrow().files.dies(2);
+    desk.there.0.borrow().files.dies(2 * NOTE + 2);
     desk.works("Act");
     assert_eq!([text(desk, "/w/a"), text(desk, "/w/b"), text(desk, "/w/m/z")], ["A", "B", "z"]);
     puts(desk, "/w/a", "theirs");
@@ -357,64 +364,98 @@ fn the_user_says_that_what_is_there_is_right() {
     rests(&mut desk);
     is_at_rest(&desk);
 }
-/// They change a file that a change had left, and somebody sees that. Then the first undo takes back theirs, as a change of its own, and the
-/// next one the change. Many at once pass over it.
+/// Somebody changes, past Deckhand, what a change had left. That is a change of its own in each place, by nobody that is known. So it is
+/// undone first, by its own number, and no number ever means anything else than before.
 #[test]
 fn what_others_did_is_undone_first() {
     let mut desk = Desk::new();
     let mut user = desk.window();
     let files = desk.there.0.borrow().files.clone();
     let texts = |desk: &Desk| [text(desk, "/w/a"), text(desk, "/w/b")];
+    let theirs = |desk: &Desk| changes(desk).into_iter().filter(|(_, row)| row.is_theirs() && row.stands == Stands::Done).map(|(id, _)| id).collect::<Vec<_>>();
     puts(&desk, "/w/a", "a");
     runs(&mut desk, &mut user, "change /w/a:a>A & /w/b:->B").unwrap();
     let id = last(&desk);
     puts(&desk, "/w/a", "theirs");
     files.delete("/w/b");
-    assert!(undoes(&mut desk, &mut user, one(id)).unwrap().conflict.is_some());
-    checks(&mut desk, &mut user, None);
-    let listed = row(&mut desk, &mut user, id);
-    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, true));
-    let done = undoes(&mut desk, &mut user, since(Wall::at(0))).unwrap();
-    assert_eq!((done.undone.len(), done.skipped.len(), texts(&desk)), (0, 1, ["theirs".into(), "-".into()]));
+    // An undo finds the first of them, and changes nothing. The check finds both.
+    let found = undoes(&mut desk, &mut user, one(id)).unwrap();
+    assert!(found.undone.is_empty() && found.conflict.unwrap().why.as_str().contains(&theirs(&desk)[0].to_string()));
+    let checked = checks(&mut desk, &mut user, None);
+    let both = theirs(&desk);
+    assert_eq!((both.len(), checked.changed_outside.iter().map(|it| it.change).collect::<BTreeSet<_>>()), (2, both.iter().map(|id| Some(*id)).collect()));
+    let listed = [id, both[0], both[1]].map(|id| row(&mut desk, &mut user, id)).map(|it| (it.state, it.undoable, it.by.is_some()));
+    assert_eq!(listed, [(LedgerState::Active, false, true), (LedgerState::ChangedOutside, true, false), (LedgerState::ChangedOutside, true, false)]);
 
     // They change it once more. That is seen first, and nothing is written over it unseen.
     puts(&desk, "/w/a", "theirs2");
-    let conflict = undoes(&mut desk, &mut user, one(id)).unwrap().conflict.unwrap();
-    assert_eq!((conflict.now, texts(&desk)), (Image::of_text(b"theirs2").hash(), ["theirs2".into(), "-".into()]));
-    assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, texts(&desk)), (vec![id], ["A".into(), "B".into()]));
-    let put_back = last(&desk);
-    for id in [id, put_back] {
-        let listed = row(&mut desk, &mut user, id);
-        assert_eq!((listed.state, listed.undoable), (LedgerState::Active, true));
+    let of_a = checked.changed_outside.iter().find(|it| it.path.as_str() == "/w/a").unwrap().change.unwrap();
+    let conflict = undoes(&mut desk, &mut user, one(of_a)).unwrap().conflict.unwrap();
+    let hash = |text: &str| Image::of_text(text.as_bytes()).hash();
+    assert_eq!((conflict.now, conflict.by_agent, texts(&desk)), (hash("theirs2"), hash("A"), ["theirs2".into(), "-".into()]));
+    assert_eq!(undoes(&mut desk, &mut user, one(of_a)).unwrap_err(), ErrorCode::NotFound, "something new took its place");
+    let both = theirs(&desk);
+    assert_eq!(both.len(), 2);
+    for (n, id) in both.iter().enumerate() {
+        assert_eq!(undoes(&mut desk, &mut user, one(*id)).unwrap().undone, [*id], "{n}");
     }
-    assert!(checks(&mut desk, &mut user, None).changed_outside.is_empty());
-    // Theirs isn't lost, and neither is the way back to the first.
-    undoes(&mut desk, &mut user, one(put_back)).unwrap();
-    assert_eq!(texts(&desk), ["theirs2", "-"]);
-    let undo = last(&desk);
-    undoes(&mut desk, &mut user, one(undo)).unwrap();
     assert_eq!(texts(&desk), ["A", "B"]);
-
-    // (once more, and now all at once: what only put it back goes with the change)
-    let mut desk = Desk::new();
-    let mut user = desk.window();
-    puts(&desk, "/w/a", "a");
-    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
-    let id = last(&desk);
-    puts(&desk, "/w/a", "theirs");
-    checks(&mut desk, &mut user, None);
-    undoes(&mut desk, &mut user, one(id)).unwrap();
-    assert_eq!((undoes(&mut desk, &mut user, since(Wall::at(0))).unwrap().undone, text(&desk, "/w/a")), (vec![id], "a".into()));
-    // They put it right themselves: then there is nothing of theirs to take back.
+    assert!(checks(&mut desk, &mut user, None).changed_outside.is_empty() && row(&mut desk, &mut user, id).undoable);
+    // Theirs isn't lost, and neither is the way back to the first.
+    let put_back = last(&desk);
+    undoes(&mut desk, &mut user, one(put_back)).unwrap();
+    assert_eq!(texts(&desk), ["theirs2", "B"]);
     let undo = last(&desk);
     undoes(&mut desk, &mut user, one(undo)).unwrap();
-    let id = last(&desk);
-    puts(&desk, "/w/a", "theirs");
-    checks(&mut desk, &mut user, None);
-    puts(&desk, "/w/a", "A");
-    assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap_err(), ErrorCode::Stale);
-    assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, text(&desk, "/w/a")), (vec![id], "a".into()));
+    assert_eq!((undoes(&mut desk, &mut user, one(id)).unwrap().undone, texts(&desk)), (vec![id], ["a".into(), "-".into()]));
     is_at_rest(&desk);
+}
+/// Many at once: theirs is one of them, if somebody has seen it before. What nobody has seen yet stays, with all that lies under it.
+#[test]
+fn what_others_did_goes_with_the_rest_if_it_was_seen() {
+    for is_seen in [true, false] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        puts(&desk, "/w/a", "a");
+        runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+        puts(&desk, "/w/a", "theirs");
+        if is_seen {
+            checks(&mut desk, &mut user, None);
+        }
+        let done = undoes(&mut desk, &mut user, since(Wall::at(0))).unwrap();
+        let expected = if is_seen { (2, 0, "a") } else { (0, 1, "theirs") };
+        assert_eq!((done.undone.len(), done.skipped.len(), &*text(&desk, "/w/a")), expected);
+        is_at_rest(&desk);
+    }
+}
+/// They put it right themselves. Then there is nothing of theirs to undo, and the change can be undone at once, whether anybody has looked
+/// since or not.
+#[test]
+fn what_they_put_right_themselves_is_no_change_of_theirs() {
+    for looks in ["", "check", "undo theirs", "all"] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        puts(&desk, "/w/a", "a");
+        runs(&mut desk, &mut user, "change /w/a:a>A & /w/b:->B").unwrap();
+        let id = last(&desk);
+        for path in ["/w/a", "/w/b"] {
+            puts(&desk, path, "theirs");
+        }
+        checks(&mut desk, &mut user, None);
+        let theirs = last(&desk);
+        puts(&desk, "/w/a", "A");
+        puts(&desk, "/w/b", "B");
+        match looks {
+            "check" => assert!(checks(&mut desk, &mut user, None).changed_outside.is_empty()),
+            "undo theirs" => assert_eq!(undoes(&mut desk, &mut user, one(theirs)).unwrap_err(), ErrorCode::AlreadyDone),
+            _ => {}
+        }
+        let what = if looks == "all" { since(Wall::at(0)) } else { one(id) };
+        let done = undoes(&mut desk, &mut user, what).unwrap();
+        assert_eq!((done.undone, done.skipped.len(), text(&desk, "/w/a"), text(&desk, "/w/b")), (vec![id], 0, "a".into(), "-".into()), "{looks}");
+        assert!(changes(&desk).iter().all(|(_, row)| !row.is_theirs()), "{looks}");
+        is_at_rest(&desk);
+    }
 }
 /// Each text that the user has recorded is kept, and an undo goes from one to the one before. A record never writes the file, whenever it
 /// is broken off.
@@ -466,7 +507,7 @@ pub fn what_cant_go_back_is_tried_again() {
     desk.runs(&mut user, "change /w/s/b:b>- & /w/a:a>A");
     desk.works("Prepare");
     let files = desk.there.0.borrow().files.clone();
-    files.dies(1);
+    files.dies(NOTE + 1);
     desk.works("Act");
     files.is_well();
     files.mode("/w/s", 0o500);
@@ -650,8 +691,9 @@ fn an_undo_over_somebody_elses_text_says_so() {
     let hash = |text: &str| Image::of_text(text.as_bytes()).hash();
     assert_eq!((conflict.target.as_str(), conflict.before, conflict.by_agent, conflict.now), ("/w/b", hash("b"), Image::Nothing.hash(), hash("new")));
     assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["A", "new"]);
-    let listed = row(&mut desk, &mut user, id);
-    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, false));
+    let theirs = last(&desk);
+    let listed = [id, theirs].map(|id| row(&mut desk, &mut user, id)).map(|it| (it.state, it.undoable));
+    assert_eq!(listed, [(LedgerState::Active, false), (LedgerState::ChangedOutside, true)]);
     // Once that is gone, the whole change goes back, with the very text that was there.
     desk.there.0.borrow().files.delete("/w/b");
     assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
@@ -684,7 +726,7 @@ fn who_may_undo_what() {
             other => panic!("{other:?}"),
         }
     };
-    for (kind, said) in [("skill", ["done", "done", "asks"]), ("settings", ["done", "no: user_only", "asks"])] {
+    for (kind, said) in [("skill", ["done", "done", "asks"]), ("settings", ["done", "no: user_only", "no: user_only"])] {
         for (n, said) in said.into_iter().enumerate() {
             puts(&desk, "/w/a", "a");
             puts(&desk, "/w/b", "b");
@@ -694,14 +736,13 @@ fn who_may_undo_what() {
             let who = [&mut user, &mut browser, &mut agent].into_iter().nth(n).unwrap();
             assert_eq!((asks(&mut desk, who, what), text(&desk, "/w/a")), (said.clone(), if said == "done" { "a".into() } else { "1".into() }), "{kind} {n}");
         }
-        // (whoever may not undo it can't say yes to it either)
+        // (what only the user may undo, nobody else even asks about)
         desk.hears(&mut browser);
-        let Asked::Confirm(it) = &browser.views.views().confirmations.as_ref().unwrap().0.last_key_value().unwrap().1.asked else { panic!("a question of the engine's") };
-        assert_eq!(it.token.is_some(), kind == "skill", "{kind}");
+        assert_eq!(browser.views.views().confirmations.as_ref().unwrap().0.len(), 1, "{kind}");
     }
     let count = changes(&desk).len();
     assert_eq!(asks(&mut desk, &mut browser, since(Wall::at(0))), "no: user_only");
-    assert_eq!(asks(&mut desk, &mut agent, since(Wall::at(1_766_680_807_999))), "asks: Undo every change since 2025-12-25 16:40:07 UTC.");
+    assert_eq!(asks(&mut desk, &mut agent, since(Wall::at(1_766_680_807_999))), "asks: Undo every change since 2025-12-25 16:40:07 UTC, so that everything is as it was then.");
     assert_eq!(changes(&desk).len(), count);
 
     // What the agent wants is done once the user says yes, and they said it at this machine.
@@ -716,7 +757,7 @@ fn who_may_undo_what() {
     desk.asks(&mut user, accept);
     rests(&mut desk);
     let (_, row) = changes(&desk).pop().unwrap();
-    assert_eq!((text(&desk, "/w/a"), row.undoes, row.by == desk.caller(&agent).unwrap()), ("a".into(), Some(id), true));
+    assert_eq!((text(&desk, "/w/a"), row.undoes, row.by == Some(desk.caller(&agent).unwrap())), ("a".into(), Some(id), true));
 }
 /// The user's yes is to the words that they read, and each step of the command looks whether they are still the same. So nothing that the
 /// undo itself does changes them, and it goes through to its end: also where the change is gone by then.
@@ -748,11 +789,11 @@ fn the_question_of_an_undo_is_the_same_until_its_end() {
             puts(desk, "/w/a", "A");
             (one(last(desk)), 1)
         }),
-        // Its row goes, for the undo has one, too.
+        // There is no more room for it, and it stays until the undo is over.
         ("the oldest that is remembered", &|desk| {
             let mut user = desk.window();
             runs(desk, &mut user, "change /w/a:a>1").unwrap();
-            desk.does(|cx| (1..crate::limits::CHANGES_KEPT_MAX).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
+            desk.does(|cx| (0..=crate::limits::CHANGES_KEPT_MAX).for_each(|n| probe::does(cx, &format!("choose x {n}"))));
             (one(changes(desk)[0].0), 1)
         }),
         ("several", &|desk| {
@@ -851,7 +892,7 @@ fn what_somebody_did_to_what_was_kept_is_seen() {
             desk.runs(&mut user, &format!("change {change} & /w/z:z>Z"));
             desk.works("Prepare");
             if breaks {
-                files.dies(1);
+                files.dies(NOTE + 1);
                 desk.works("Act");
                 files.is_well();
             } else {
@@ -884,7 +925,7 @@ fn what_somebody_did_to_what_was_kept_is_seen() {
                 is_at_rest(&desk);
             } else {
                 assert_eq!(tree(&desk), before, "{case}");
-                assert!(matches!(&left[..], [Stands::UnderWay { left }] if left.len() == 1 && left[0].part == 0 && left[0].why.told().contains("isn't kept any more")), "{case}: {left:?}");
+                assert!(matches!(&left[..], [Stands::UnderWay { left, .. }] if left.len() == 1 && left[0].part == 0 && left[0].why.told().contains("isn't kept any more")), "{case}: {left:?}");
             }
         }
     }
@@ -971,12 +1012,13 @@ fn the_check_says_what_others_changed_and_writes_only_that() {
     let checked = checks(&mut desk, &mut user, None);
     assert_eq!((checked.checked.get(), checked.changed_outside.len(), stored(&desk) == clean), (5, 0, true));
 
-    // What can't be read isn't gone, and nobody says anything of it.
+    // What can't be read isn't gone and isn't changed. It is named, with the reason.
     let files = desk.there.0.borrow().files.clone();
     files.mode("/w/locked", 0);
     puts(&desk, "/w/n", "0\n1\n");
     let checked = checks(&mut desk, &mut user, None);
     assert_eq!((checked.checked.get(), checked.changed_outside.len(), stored(&desk) == clean), (4, 0, true), "somebody else's line is no change of this one");
+    assert!(matches!(&checked.unreadable.unwrap()[..], [it] if it.as_str().starts_with("/w/locked: ")));
 
     puts(&desk, "/w/b", "new");
     puts(&desk, "/w/s/more", "m");
@@ -984,8 +1026,12 @@ fn the_check_says_what_others_changed_and_writes_only_that() {
     let checked = checks(&mut desk, &mut user, None);
     let outside: Vec<_> = checked.changed_outside.iter().map(|it| (it.path.as_str(), it.now.is_some())).collect();
     assert_eq!(outside, [("/w/a", false), ("/w/b", true), ("/w/s", true)]);
-    let listed = row(&mut desk, &mut user, id);
-    assert_eq!((listed.state, listed.undoable), (LedgerState::ChangedOutside, true), "what it left at a is kept");
+    // (nobody has a text of the folder. So that can only be recorded as right, and the list says so)
+    let listed: Vec<_> = list(&mut desk, &mut user).changes.into_iter().filter(|it| it.state == LedgerState::ChangedOutside).map(|it| (it.path.to_string(), it.undoable)).collect();
+    assert_eq!(listed, [("/w/s".to_string(), false), ("/w/b".into(), true), ("/w/a".into(), true)]);
+    let of_s = last(&desk);
+    assert!(row(&mut desk, &mut user, of_s).summary.unwrap().as_str().contains("can't be put back"));
+    assert_eq!((stored(&desk).len(), changes(&desk)[0].0), (4, id));
     // The same again is nothing new.
     let once = stored(&desk);
     assert_eq!(checks(&mut desk, &mut user, None).changed_outside.len(), 3);
@@ -1021,32 +1067,44 @@ fn a_check_never_takes_the_middle_of_a_change_for_somebody_elses() {
         rests(&mut desk);
         let checked = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerCheck>().unwrap();
         assert!(checked.changed_outside.is_empty(), "{goes_back} {checked:?}");
-        assert!(changes(&desk).iter().all(|(_, row)| row.outside.is_empty()));
+        assert!(changes(&desk).iter().all(|(_, row)| !row.is_theirs()));
         assert_eq!(text(&desk, "/w/a"), if goes_back { "A" } else { "B" });
     }
 }
 
 // ---- the list
 #[test]
-pub fn the_list_comes_in_parts() {
+fn the_list_comes_in_parts() {
     let mut desk = Desk::new();
     let (mut user, mut browser) = (desk.window(), desk.browser());
-    desk.does(|cx| (0..crate::limits::CHANGES_LISTED_MAX).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
+    desk.does(|cx| (0..120).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
     let asks = |desk: &mut Desk, who: &mut Someone, limit: Option<u32>, after: Option<ChangeId>| {
         desk.asks(who, LedgerList { kind: None, limit: limit.and_then(Positive::new), after });
-        answered(desk, who).unwrap().unwrap().read::<LedgerList>().unwrap().changes
+        answered(desk, who).unwrap().unwrap().read::<LedgerList>().unwrap()
     };
-    assert_eq!(asks(&mut desk, &mut user, None, None).len(), 50);
-    assert_eq!(asks(&mut desk, &mut user, Some(u32::MAX), None).len(), crate::limits::CHANGES_LISTED_MAX);
-    let first = asks(&mut desk, &mut user, Some(3), None);
-    let next = asks(&mut desk, &mut user, Some(3), Some(first[2].change));
-    let ids: Vec<_> = first.iter().chain(&next).map(|row| row.change).collect();
-    assert!(ids.is_sorted_by(|a, b| a > b) && ids[0] == last(&desk) && ids.len() == 6, "{ids:?}");
+    // The newest first, and each part says where the next one goes on.
+    // (without a limit as many as there is room for, and never more than 50)
+    for (limit, parts) in [(None, 4), (Some(7), 18), (Some(u32::MAX), 4)] {
+        let (mut ids, mut after) = (vec![], None);
+        for n in 1.. {
+            let part = asks(&mut desk, &mut user, limit, after);
+            ids.extend(part.changes.iter().map(|row| row.change));
+            after = part.after;
+            if after.is_none() {
+                assert_eq!(n, parts, "{limit:?}");
+                break;
+            }
+            assert_eq!(after, ids.last().copied());
+        }
+        assert_eq!(ids, changes(&desk).into_iter().rev().map(|(id, _)| id).collect::<Vec<_>>());
+    }
 
     // Somebody in a browser gets names and no folders, and nothing of what was there before.
     puts(&desk, "/home/ada/site/a", "a");
     runs(&mut desk, &mut user, "change /home/ada/site/a:a>b & /w/b:->b").unwrap();
-    let (here, there) = (asks(&mut desk, &mut user, Some(1), None).remove(0), asks(&mut desk, &mut browser, Some(1), None).remove(0));
+    let (here, there) = (asks(&mut desk, &mut user, Some(1), None).changes.remove(0), asks(&mut desk, &mut browser, Some(1), None).changes.remove(0));
+    let places = |row: &LedgerRow| row.paths.iter().flatten().map(Line::to_string).collect::<Vec<_>>();
+    assert_eq!((places(&here), places(&there)), (vec!["/home/ada/site/a".into(), "/w/b".into()], vec!["a".to_string(), "b".into()]));
     assert_eq!((here.path.as_str(), here.before.is_some(), here.hash.is_some()), ("/home/ada/site/a and 1 more", true, true));
     assert_eq!((there.path.as_str(), there.before, there.hash.is_some()), ("a and 1 more", None, true));
     assert!(!there.summary.unwrap().to_string().contains("/home/ada"));
@@ -1071,24 +1129,33 @@ fn what_cant_be_read_is_said_and_left() {
 }
 
 // ---- how much
+/// First the oldest of those that say nothing of how anything is now. The last change of a thing has room of its own, but not without end.
 #[test]
 pub fn of_too_many_changes_the_oldest_goes_with_what_was_kept() {
+    use crate::limits::{CHANGES_KEPT_MAX, LAST_CHANGES_MAX};
     let mut desk = Desk::new();
     let mut user = desk.window();
     puts(&desk, "/w/a", "a");
     puts(&desk, "/w/b", "b");
+    runs(&mut desk, &mut user, "change /w/b:b>-").unwrap();
+    let removed = last(&desk);
     runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
     let first = last(&desk);
-    // One that isn't over stays, however old it is, and so does the one that it undoes.
+    // The one that is being undone stays, and so does its undo, however many come meanwhile.
     desk.asks(&mut user, LedgerUndo { what: one(first) });
-    desk.does(|cx| (0..=crate::limits::CHANGES_KEPT_MAX).for_each(|n| probe::does(cx, &format!("choose x{n} 1"))));
-    assert_eq!(changes(&desk)[0].0, first);
+    desk.does(|cx| (0..CHANGES_KEPT_MAX + 7).for_each(|n| probe::does(cx, &format!("choose x {n}"))));
     rests(&mut desk);
     assert_eq!(answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerUndo>().unwrap().undone, [first]);
-    assert_eq!((changes(&desk).len(), text(&desk, "/w/a")), (crate::limits::CHANGES_KEPT_MAX, "a".into()));
-    desk.does(|cx| (0..2).for_each(|n| probe::does(cx, &format!("choose y{n} 1"))));
+    let ids = |desk: &Desk| changes(desk).into_iter().map(|(id, _)| id).collect::<BTreeSet<_>>();
+    // (what is removed, the undo, and the last choice. The first one is undone by now, so it goes like any other)
+    desk.does(|cx| probe::does(cx, "choose y 1"));
     rests(&mut desk);
-    assert_eq!((changes(&desk).len(), kept(&desk).len()), (crate::limits::CHANGES_KEPT_MAX, 0));
+    assert_eq!((ids(&desk).len(), ids(&desk).contains(&removed), ids(&desk).contains(&first), kept(&desk).len()), (CHANGES_KEPT_MAX + 4, true, false, 2));
+    desk.does(|cx| (0..LAST_CHANGES_MAX - 4).for_each(|n| probe::does(cx, &format!("choose y{n} 1"))));
+    assert!(ids(&desk).contains(&removed) && ids(&desk).len() == CHANGES_KEPT_MAX + LAST_CHANGES_MAX);
+    desk.does(|cx| probe::does(cx, "choose z 1"));
+    rests(&mut desk);
+    assert_eq!((ids(&desk).contains(&removed), kept(&desk).len()), (false, 1));
     is_at_rest(&desk);
 }
 /// Each limit, and right under it.

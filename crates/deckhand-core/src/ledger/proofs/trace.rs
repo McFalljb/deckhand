@@ -98,10 +98,11 @@ impl Replay {
                 let files = world.0.borrow().files.clone();
                 match (now.is_undone(group), now.is_written(group)) {
                     (true, _) => {
-                        // It fails at the one after that.
-                        files.mode(format!("/w/{}", group + 1), 0);
+                        // It fails at the one after that, which has begun.
                         self.desk.works("Prepare");
-                        files.mode(format!("/w/{}", group + 1), 0o755);
+                        files.fails(0, 1);
+                        self.desk.works("Act");
+                        assert!(!files.is_well(), "it failed");
                     }
                     (false, true) => {
                         world.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));

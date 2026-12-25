@@ -9,15 +9,16 @@
 //! | [`change`] | the name of its folder, among those that go | |
 //! | everything was looked at | | the folder, with every text that is about to be replaced, and each new one |
 //! | then | the change as *under way*, with all its places: on the drive before the work leaves | |
-//! | the work | | one part after the other. What is to go is moved into the folder |
+//! | the work | | one part after the other, and before each how far it is. What is to go is moved into the folder |
 //! | then | the change as *done* | |
 //!
 //! Whatever ends this in the middle, `work::back` puts back what the change wrote, and the core does that by itself when it starts. What
 //! somebody else changed meanwhile stays: then the change stays open and says so, until the user undoes it once more or says that it is
 //! right as it is (`ledger.record`). **As long as a change is open its places are nobody else's:** [`is_open`].
 //!
-//! If somebody changes a file later, past Deckhand, the row says so once somebody looked, and the first undo then takes back that: it puts
-//! back what the change had left there. That is a change of its own, so theirs isn't lost either.
+//! **If somebody changes a file later, past Deckhand, that is a change like any other** once a look has found it: a row of its own, by nobody
+//! that is known. It lies over ours in that one place, so it is undone first, by its own number, and nothing of theirs is lost by it. The
+//! same thing seen again is the same row, something new takes its place, and if ours is there again the row is gone.
 //!
 //! What is kept is in `<data>/v2/ledger/<change>-<number>/`, and goes with the change's row. Nothing there is ever the only copy of
 //! something that a user may still look for elsewhere: what was taken away can be undone as long as the row says so.
@@ -29,6 +30,8 @@ mod line;
 mod list;
 #[cfg(test)]
 pub(crate) mod proofs;
+mod purge;
+mod spot;
 mod undo;
 mod work;
 
@@ -60,6 +63,7 @@ use crate::{
     views::See,
 };
 use line::Stood;
+use spot::Known;
 use work::Left;
 
 state! {
@@ -74,6 +78,8 @@ state! {
         due: Live<Due, Moment>,
         /// How often a worker has begun or ended a change of files.
         worked: Live<(), u64>,
+        /// Undos that somebody waits for, and that couldn't begin: nothing of them was done.
+        unbegun: Live<ChangeId, ()>,
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,7 +100,9 @@ struct Row {
     summary: Option<Words>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<Words>,
-    by: Caller,
+    /// Nobody: somebody has changed this one place past Deckhand, and `at` is when that was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<Caller>,
     at: Wall,
     stands: Stands,
     parts: Vec<Piece>,
@@ -104,12 +112,9 @@ struct Row {
     /// The change that this one undid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undoes: Option<ChangeId>,
-    /// The change whose own this one put back, after somebody else had changed it. That one still counts, too.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    puts_back: Option<ChangeId>,
-    /// Parts in whose place the last look found something else, and what.
+    /// Parts that a later change covers which is forgotten by now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    outside: Vec<(u32, Image)>,
+    covered: Vec<u32>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +123,9 @@ enum Stands {
     UnderWay {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         left: Vec<Left>,
+        /// Which things were at its places when it began.
+        #[serde(default, skip_serializing_if = "Known::is_empty")]
+        known: Known,
     },
     Done,
     /// By which change, if that is still known.
@@ -135,6 +143,7 @@ enum Piece {
         at: Place,
         was: Image,
         is: Image,
+        how: How,
         /// The place in the ledger's keeping where that came from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Place>,
@@ -169,6 +178,17 @@ enum Piece {
         /// It sets that back, by the rights of whoever undoes it.
         back: Box<Command>,
     },
+}
+/// How one thing came to be in the place of another, and so what is kept of the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum How {
+    /// A text took the place of a text, and the file stays. The old text is kept.
+    Saved,
+    /// What was there was moved into the ledger, if anything was, and something new came.
+    Moved,
+    /// Nobody here did it: it was seen there. The text that was there before is kept, if it is known.
+    Seen,
 }
 impl Piece {
     fn places(&self) -> impl Iterator<Item = &Place> {
@@ -214,8 +234,17 @@ impl Row {
     /// The parts that a change under way still has to see to, each with its number: all of them, or what is left once it went back. The
     /// others are free since, and somebody can have changed them.
     fn at_work(&self) -> impl Iterator<Item = (u32, &Piece)> {
-        let left = if let Stands::UnderWay { left } = &self.stands { Some(left) } else { None };
+        let left = if let Stands::UnderWay { left, .. } = &self.stands { Some(left) } else { None };
         (0..).zip(&self.parts).filter(move |(n, _)| left.is_some_and(|left| left.is_empty() || left.iter().any(|it| it.part == *n)))
+    }
+    /// The places of those, and where something of them went astray.
+    fn open(&self) -> impl Iterator<Item = &Place> {
+        let left: &[Left] = if let Stands::UnderWay { left, .. } = &self.stands { left } else { &[] };
+        self.at_work().flat_map(|(_, part)| part.places()).chain(left.iter().filter_map(|it| it.astray.as_ref()))
+    }
+    /// Somebody past Deckhand did it.
+    fn is_theirs(&self) -> bool {
+        self.by.is_none()
     }
 }
 impl Ledger {

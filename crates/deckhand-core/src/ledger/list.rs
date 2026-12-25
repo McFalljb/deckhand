@@ -1,7 +1,12 @@
 //! What somebody is told of the changes.
 
+use std::cmp::Reverse;
+
 use deckhand_protocol::{
-    command::library::{LedgerList, LedgerReply, LedgerRow, LedgerState},
+    command::{
+        CommandArgs,
+        library::{LedgerList, LedgerReply, LedgerRow, LedgerState},
+    },
     error::Refusal,
     id::ChangeId,
     text::Line,
@@ -10,45 +15,58 @@ use deckhand_protocol::{
 use super::{Piece, Row, Stands, change::is_at_work, undo};
 use crate::{
     engine::{Cx, Handle, Outcome},
-    limits::CHANGES_LISTED_MAX,
     model::place::{Place, Words},
-    views::See,
+    views::{
+        See,
+        pages::{self, Page},
+    },
 };
 
 /// So many without a wish, as in v1.
 const LISTED: usize = 50;
 
+impl pages::Row for LedgerRow {
+    /// `path` still says how many there are.
+    fn shorten(&mut self) -> bool {
+        self.paths.take().is_some()
+    }
+}
 impl Handle for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
         let changes = &cx.model.ledger.changes;
-        let most = self.limit.map_or(LISTED, |limit| limit.get() as usize).min(CHANGES_LISTED_MAX);
-        let is_wanted = |(id, row): &(&ChangeId, &Row)| self.after.is_none_or(|after| **id < after) && self.kind.is_none_or(|kind| kind == row.kind);
+        let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind);
         let (see, in_effect) = (cx.see(), undo::in_effect(cx.model));
         let line = |(id, row): (&ChangeId, &Row)| {
             let why_not: Option<Refusal> = undo::why_not(cx.model, *id, &in_effect);
             let is_over = !row.is_under_way() || !is_at_work(cx.model, *id);
-            listed(&see, *id, row, why_not.is_none() && (row.outside.is_empty() || !undo::others(row).is_empty()) && is_over)
+            (Reverse(*id), listed(&see, *id, row, why_not.is_none() && is_over))
         };
-        let listed = changes.iter().rev().filter(is_wanted).take(most).map(line).collect();
         let unreadable = changes.has_unread().then(|| Line::cleaned("A newer Deckhand wrote some changes that this one can't read. They are kept, and can't be undone here."));
-        Ok(LedgerReply { changes: listed, after: None, unreadable, recovered: None }.into())
+        let mut reply = LedgerReply { changes: vec![], after: None, unreadable, recovered: None };
+        let limit = self.limit.map_or(LISTED, |limit| limit.get() as usize);
+        let mut page = Page::new(Self::NAME, &reply, self.after.map(Reverse), limit, false);
+        reply.changes = page.rows(changes.iter().rev().filter(is_wanted).map(line))?;
+        reply.after = page.after().map(|Reverse(id)| id);
+        Ok(reply.into())
     }
 }
 fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerRow {
     let state = match &row.stands {
         Stands::UnderWay { .. } => LedgerState::Pending,
-        Stands::Done if row.outside.is_empty() => LedgerState::Active,
-        Stands::Done => LedgerState::ChangedOutside,
         Stands::Undone { .. } => LedgerState::Reverted,
+        Stands::Done if row.is_theirs() => LedgerState::ChangedOutside,
+        Stands::Done => LedgerState::Active,
     };
     let (before, hash) = row.parts[0].hashes();
     let line = |words: &Option<Words>| words.as_ref().map(|words| see.line(words));
+    let places = || row.parts.iter().flat_map(Piece::places).map(|at| Line::cleaned(&see.named(at)));
     LedgerRow {
         change,
         kind: row.kind,
         action: row.action.clone(),
         state,
         path: subject(row, |at| see.named(at)),
+        paths: (row.parts.len() > 1 || places().count() > 1).then(|| places().collect()),
         by: row.by.clone(),
         at: row.at,
         undoable,
@@ -56,19 +74,23 @@ fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerR
         // (it says what somebody had there, and nobody elsewhere needs it)
         before: before.and_then(|before| see.here(before)),
         why: line(&row.why),
-        summary: line(&open(row)).or_else(|| line(&row.summary)),
+        summary: line(&open(row).or_else(|| theirs(row))).or_else(|| line(&row.summary)),
         group: None,
         undone_with: None,
     }
 }
 /// Of one that broke off and isn't back: what is left, and what can be done.
 fn open(row: &Row) -> Option<Words> {
-    let Stands::UnderWay { left } = &row.stands else { return None };
+    let Stands::UnderWay { left, .. } = &row.stands else { return None };
     let first = left.first()?;
     let more = if left.len() > 1 { format!(" So are {} more.", left.len() - 1) } else { String::new() };
     let then =
         if left.iter().all(|it| it.theirs) { "Undo it once it is as this change left it, or record what is there as right." } else { "Deckhand tries again by itself, and undoing it tries at once." };
     Some(Words::new(&format!("It broke off, and one part isn't back: {}{more} {then}", first.why.told())))
+}
+fn theirs(row: &Row) -> Option<Words> {
+    let more = if row.kept.is_some() || row.stands != Stands::Done { "" } else { " What was there before isn't kept, so it can't be put back." };
+    row.is_theirs().then(|| Words::new(&format!("Somebody changed this, and not here.{more}")))
 }
 /// What was changed, in a few words.
 fn subject(row: &Row, named: impl Fn(&Place) -> String) -> Line {

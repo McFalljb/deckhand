@@ -6,43 +6,36 @@ use deckhand_protocol::{
     command::library::{ChangeReply, ChangedOutside, LedgerCheck, LedgerCheckReply, LedgerKind, LedgerRecord},
     error::{ErrorCode, Refusal},
     id::ChangeId,
-    text::{Line, Sha256},
+    text::Line,
 };
 
 use super::{
-    Image, Ledger, Piece, Row, Stands,
-    change::{begin, is_open, settle},
-    image::{hash, look, read},
+    Image, Ledger, Piece, Row,
+    change::{Start, begin, broken_at, is_open, retire, settle},
+    image::look,
     is_within,
     undo::{self, Part},
-    work::{Todo, left_at},
+    work::{Ours, Todo, instead},
 };
 use crate::{
     engine::{
-        Cx, Handle, Outcome, Step,
-        io::{
-            Effect, Outside, Pool, Work,
-            files::{Files, Last},
-        },
+        Cx, Handle, On, Outcome, Step,
+        io::{Effect, Outside, Pool, Work, files::Last},
         on,
     },
-    limits::HASHED_FILE_BYTES_MAX,
-    model::place::Place,
+    model::{
+        Model,
+        place::{Place, Words},
+    },
 };
 
 /// So often is it looked at again, if changes were under way in the meantime.
 const CHECK_TRIES: u32 = 3;
 
-/// What is at these places. Of a line: whether it is in the file, and else what the file is.
+/// Whether these places are as the changes left them.
 #[derive(Debug, Clone, PartialEq)]
-struct Compare(Vec<(Place, Is)>);
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Is {
-    Whole(Image),
-    Has(Sha256),
-    HasNot(Sha256),
-}
-/// `None`: it is as it should be.
+struct Compare(Vec<(Place, Ours)>);
+/// What is there instead, if something else is. An error: nobody can tell.
 type Differs = Result<Option<Image>, Refusal>;
 impl Work for Compare {
     type Made = Vec<Differs>;
@@ -51,27 +44,14 @@ impl Work for Compare {
     const AT_MOST: Duration = Duration::from_secs(60);
     fn work(self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
         let mut made = vec![];
-        for (at, is) in &self.0 {
+        for (at, ours) in &self.0 {
             if outside.cancelled() {
                 return Err(Refusal::new(ErrorCode::Timeout, "There is too much to look at."));
             }
-            made.push(compare(outside.files(), at, *is));
+            made.push(instead(outside.files(), at, ours));
         }
         Ok(made)
     }
-}
-fn compare(files: &mut dyn Files, at: &Place, is: Is) -> Differs {
-    let (line, has) = match is {
-        Is::Whole(image) => return Ok(Some(look(files, at, Last::Itself)?.image).filter(|now| *now != image)),
-        Is::Has(line) => (line, true),
-        Is::HasNot(line) => (line, false),
-    };
-    let text = match files.at(at, Last::Itself)?.is {
-        Some(_) => Some(read(files, at, HASHED_FILE_BYTES_MAX)?),
-        None => None,
-    };
-    let stands = text.as_ref().is_some_and(|text| text.split(|byte| *byte == b'\n').any(|its| hash(its) == line));
-    Ok((stands != has).then(|| text.map_or(Image::Nothing, |text| Image::of_text(&text))))
 }
 
 impl Handle for LedgerCheck {
@@ -90,12 +70,19 @@ struct Checks {
     worked: u64,
     tries: u32,
 }
-fn expected(row: &Row, part: u32) -> Option<(Place, Is)> {
-    match row.parts.get(part as usize)? {
-        Piece::Whole { at, is, .. } => Some((at.clone(), Is::Whole(*is))),
-        Piece::Line { at, was, is, .. } => Some((at.clone(), is.map_or_else(|| Is::HasNot(was.expect("one of them")), Is::Has))),
-        // (what somebody does with it there is theirs, and an undo takes it as it is)
-        Piece::Moved { .. } | Piece::Choice { .. } => None,
+/// What the ledger knows to be ours in that place.
+fn expected(model: &Model, (id, n): Part) -> Option<(Place, Ours)> {
+    let row = model.ledger.changes.get(&id)?;
+    let folder = row.kept.as_ref().map(|kept| Ledger::folder(model, kept));
+    undo::ours(folder.as_ref(), row, n)
+}
+/// Whether both say what is in the same place. (What an undo put back can be something else than an earlier change left there, and that one
+/// is in effect again, too: so the later one counts.)
+fn is_same(one: &Piece, other: &Piece) -> bool {
+    match (one, other) {
+        (Piece::Whole { at, .. }, Piece::Whole { at: there, .. }) => at == there,
+        (Piece::Line { .. }, Piece::Line { .. }) => one.covers(other),
+        _ => false,
     }
 }
 /// How often a worker has begun or ended a change of files in this core.
@@ -104,20 +91,18 @@ fn worked(cx: &Cx<'_>) -> u64 {
 }
 impl Checks {
     /// Every part that counts now, and isn't about to change.
-    fn all(&self, cx: &Cx<'_>) -> Vec<(Part, (Place, Is))> {
-        let changes = &cx.model.ledger.changes;
-        let is_asked = |row: &Row, at: &Place| self.kind.is_none_or(|kind| kind == row.kind) && self.only.as_ref().is_none_or(|only| is_within(only, at) || is_within(at, only));
-        let mut all: Vec<(Part, (Place, Is))> = vec![];
-        for (id, part) in undo::in_effect(cx.model).into_iter().rev() {
-            let row = changes.get(&id).expect("it is in effect");
-            let Some((at, is)) = expected(row, part) else { continue };
-            // (an undo and what shows under it again say the same)
-            if is_asked(row, &at) && !is_open(cx.model, &at) && !all.iter().any(|(_, other)| *other == (at.clone(), is)) {
-                all.push(((id, part), (at, is)));
+    fn all(&self, cx: &Cx<'_>) -> Vec<(Part, (Place, Ours))> {
+        let its = |(id, n): Part| &cx.model.ledger.changes.get(&id).expect("it is in effect").parts[n as usize];
+        let is_asked = |kind: LedgerKind, at: &Place| self.kind.is_none_or(|it| it == kind) && self.only.as_ref().is_none_or(|only| is_within(only, at) || is_within(at, only));
+        let mut last: Vec<Part> = vec![];
+        for part in undo::in_effect(cx.model).into_iter().rev() {
+            if !last.iter().any(|later| is_same(its(*later), its(part))) {
+                last.push(part);
             }
         }
-        all.sort_by_key(|(part, _)| *part);
-        all
+        last.sort();
+        let all = last.into_iter().filter_map(|part| Some((part, expected(cx.model, part)?)));
+        all.filter(|((id, _), (at, _))| is_asked(cx.model.ledger.changes.get(id).expect("it is in effect").kind, at) && !is_open(cx.model, at)).collect()
     }
     fn goes_on(mut self, cx: &mut Cx<'_>) -> Outcome<LedgerCheckReply> {
         let (parts, places): (Vec<_>, Vec<_>) = self.all(cx).into_iter().unzip();
@@ -135,25 +120,77 @@ impl Step for Checks {
             return if self.tries < CHECK_TRIES { self.goes_on(cx) } else { Err(Refusal::new(ErrorCode::Busy, "Changes are being made all the time. Check again later.")) };
         }
         let in_effect = undo::in_effect(cx.model);
-        let (mut checked, mut changed_outside) = (0u32, vec![]);
-        for ((id, part), differs) in self.parts.into_iter().zip(came) {
-            // (what can't be read isn't gone)
-            let (true, Ok(now)) = (in_effect.contains(&(id, part)), differs) else { continue };
-            checked += 1;
-            let row = cx.model.ledger.changes.get(&id).expect("it is in effect");
-            let mut outside: Vec<_> = row.outside.iter().filter(|(n, _)| *n != part).copied().collect();
-            outside.extend(now.map(|now| (part, now)));
-            outside.sort_by_key(|(n, _)| *n);
-            if let Some(now) = now {
-                let its = &row.parts[part as usize];
-                let path = Line::cleaned(&cx.see().named(its.places().next().expect("it is a place")));
-                changed_outside.push(ChangedOutside { path, kind: row.kind, expected: its.hashes().1, now: (now != Image::Nothing).then(|| now.hash()) });
-            }
-            if row.outside != outside {
-                cx.model.ledger.changes.change(&id).expect("just looked").outside = outside;
-            }
+        let mut notes = Notes { checked: 0, told: vec![], unreadable: vec![], now: None, rest: vec![] };
+        for (part, differs) in self.parts.into_iter().zip(came).filter(|(part, _)| in_effect.contains(part)) {
+            let row = cx.model.ledger.changes.get(&part.0).expect("it is in effect");
+            let its = &row.parts[part.1 as usize];
+            let path = cx.see().named(its.places().next().expect("it is a place"));
+            let now = match differs {
+                // (it is neither gone nor changed, as far as anybody knows)
+                Err(why) => {
+                    notes.unreadable.push(cx.see().line(&Words::new(&format!("{path}: {}", why.message()))));
+                    continue;
+                }
+                Ok(now) => now,
+            };
+            notes.checked += 1;
+            let Some(now) = now else {
+                // (it was somebody else's, and ours is there again)
+                retire(cx, part.0);
+                continue;
+            };
+            let is_known = row.is_theirs() && !matches!(its, Piece::Whole { is, .. } if *is != now);
+            let (before, is) = its.hashes();
+            let expected = if row.is_theirs() { before.unwrap_or(Image::Nothing.hash()) } else { is };
+            let told = ChangedOutside { path: Line::cleaned(&path), kind: row.kind, expected, now: (now != Image::Nothing).then(|| now.hash()), change: is_known.then_some(part.0) };
+            notes.rest.push((part, told));
         }
-        Ok(LedgerCheckReply { checked: checked.into(), changed_outside }.into())
+        notes.rest.reverse();
+        notes.goes_on(cx)
+    }
+}
+/// What somebody else did becomes a change of theirs, one after the other.
+#[derive(Debug, Clone, PartialEq)]
+struct Notes {
+    checked: u32,
+    told: Vec<ChangedOutside>,
+    unreadable: Vec<Line>,
+    now: Option<(ChangeId, ChangedOutside)>,
+    /// The next one is the last.
+    rest: Vec<(Part, ChangedOutside)>,
+}
+impl Notes {
+    fn goes_on(mut self, cx: &mut Cx<'_>) -> Outcome<LedgerCheckReply> {
+        while let Some((part, told)) = self.rest.pop() {
+            // (if it can't be noted now, it is only told)
+            if told.change.is_none()
+                && let Some((id, on)) = note(cx, part)
+            {
+                self.now = Some((id, told));
+                return cx.wait(on, self);
+            }
+            self.told.push(told);
+        }
+        let unreadable = Some(self.unreadable).filter(|all| !all.is_empty());
+        Ok(LedgerCheckReply { checked: self.checked.into(), changed_outside: self.told, unreadable }.into())
+    }
+}
+/// A worker looks what is there now instead of what this change left, or instead of what was there before it if it is somebody else's.
+pub(super) fn note(cx: &mut Cx<'_>, part: Part) -> Option<(ChangeId, On<ChangeId>)> {
+    let (at, ours) = undo::in_effect(cx.model).contains(&part).then(|| expected(cx.model, part))??;
+    let row = cx.model.ledger.changes.get(&part.0)?;
+    let (kind, theirs) = (row.kind, row.is_theirs().then_some(part.0));
+    let start = Start { takes_from: vec![part.0], instead_of: theirs, ..Start::new(Row::new(cx, kind, "changed"), vec![Todo::Look { at, ours }]) };
+    begin(cx, start).ok()
+}
+impl Step for Notes {
+    type Came = ChangeId;
+    type Reply = LedgerCheckReply;
+    // (a look is never done: it ends with what it found)
+    fn go_on(mut self, cx: &mut Cx<'_>, _: Result<ChangeId, Refusal>) -> Outcome<LedgerCheckReply> {
+        let (id, told) = self.now.take().expect("it waited for this one");
+        self.told.push(ChangedOutside { change: Some(id).filter(|id| cx.model.ledger.changes.get(id).is_some()), ..told });
+        self.goes_on(cx)
     }
 }
 
@@ -181,6 +218,13 @@ struct Records {
     what: LedgerRecord,
     begun: u64,
 }
+/// The last change that says what all of this place is.
+fn last_of(model: &Model, at: &Place) -> Option<(Part, bool)> {
+    undo::in_effect(model).into_iter().rev().find_map(|(id, n)| {
+        let row = model.ledger.changes.get(&id)?;
+        matches!(&row.parts[n as usize], Piece::Whole { at: its, .. } if its == at).then_some(((id, n), row.is_theirs()))
+    })
+}
 impl Step for Records {
     type Came = (Place, Image);
     type Reply = ChangeReply;
@@ -189,46 +233,33 @@ impl Step for Records {
         if self.begun != worked(cx) {
             return Err(Refusal::new(ErrorCode::Busy, "Something was changed here in the same moment. Look at it again."));
         }
-        // What a broken change has left there isn't open any more.
-        let closed = settle(cx, &at);
-        if is_open(cx.model, &at) {
-            return Err(Refusal::new(ErrorCode::Busy, format!("Another change of {} isn't over yet.", at.name())));
+        let known = |cx: &Cx<'_>, part| expected(cx.model, part).map(|(_, ours)| ours);
+        let is_ours = |ours: &Option<Ours>| matches!(ours, Some(Ours::Whole(image, _)) if *image == is);
+        let mut last = last_of(cx.model, &at);
+        if let Some(((theirs, _), true)) = last.filter(|(part, _)| is_ours(&known(cx, *part))) {
+            retire(cx, theirs);
+            last = last_of(cx.model, &at);
         }
-        let last = undo::in_effect(cx.model).into_iter().rev().find_map(|(id, n)| match &cx.model.ledger.changes.get(&id)?.parts[n as usize] {
-            Piece::Whole { at: its, is, .. } if *its == at => Some(((id, n), *is)),
-            _ => None,
-        });
-        if let Some(((change, _), was)) = last
-            && was == is
-            && !closed
-        {
+        let (broken, ours) = (broken_at(cx.model, &at), last.and_then(|(part, _)| known(cx, part)));
+        if let Some(((change, _), false)) = last.filter(|_| is_ours(&ours)) {
             // (it is as the last change left it, so there is nothing to write down)
+            if let Some(broken) = broken {
+                settle(cx, broken, &at);
+            }
             return Ok(ChangeReply { change }.into());
         }
-        if last.is_none() && is == Image::Nothing && !closed {
+        if last.is_none() && is == Image::Nothing && broken.is_none() {
             return Err(Refusal::new(ErrorCode::NotFound, format!("There is nothing at {}.", at.name())));
         }
-        let was = last.and_then(|((id, n), was)| {
-            let Image::File(hash) = was else { return None };
-            let kept = cx.model.ledger.changes.get(&id)?.kept.as_ref()?;
-            Some((left_at(&Ledger::folder(cx.model, kept), n), hash))
-        });
-        let words = |line: Option<Line>| line.map(|line| crate::model::place::Words::new(line.as_str()));
-        let row = Row {
-            kind: self.what.kind,
-            action: Line::new("recorded").expect("a word"),
-            summary: words(self.what.summary),
-            why: words(self.what.why),
-            by: cx.caller.clone(),
-            at: cx.now().wall,
-            stands: Stands::Done,
-            parts: vec![],
-            kept: None,
-            undoes: None,
-            puts_back: None,
-            outside: vec![],
+        let words = |line: Option<Line>| line.map(|line| Words::new(line.as_str()));
+        let row = Row { summary: words(self.what.summary), why: words(self.what.why), ..Row::new(cx, self.what.kind, "recorded") };
+        let start = Start {
+            takes_from: last.map(|((id, _), _)| id).into_iter().collect(),
+            instead_of: last.filter(|(_, is_theirs)| *is_theirs).map(|((id, _), _)| id),
+            settles: broken,
+            ..Start::new(row, vec![Todo::Right { at, known: ours }])
         };
-        let (_, on) = begin(cx, row, vec![Todo::Right { at, was }], vec![], true)?;
+        let (_, on) = begin(cx, start)?;
         cx.wait(on, Recorded)
     }
 }

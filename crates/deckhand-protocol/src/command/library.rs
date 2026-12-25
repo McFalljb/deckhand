@@ -395,11 +395,13 @@ wire! {
     /// `after`: the last of these, if there are more.
     pub struct LedgerReply { changes: Vec<LedgerRow> ; after: ChangeId, unreadable: Line, recovered: Line }
     /// `group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that
-    /// `ledger.undo` takes back with it.
-    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: bool ; hash: Sha256, before: Sha256, why: Line, summary: Line, group: ChangeId, undone_with: Vec<ChangeId> }
-    pub struct LedgerCheckReply { checked: Count, changed_outside: Vec<ChangedOutside> }
-    /// Without `now` the file is gone.
-    pub struct ChangedOutside { path: Line, kind: LedgerKind, expected: Sha256 ; now: Sha256 }
+    /// `ledger.undo` takes back with it. `paths`: all of its places, if there are several. `path` says how many, also if there is no
+    /// room for all. Without `by` somebody changed it past Deckhand, and `at` is when that was seen.
+    pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, at: Wall, undoable: bool ; by: Caller, paths: Vec<Line>, hash: Sha256, before: Sha256, why: Line, summary: Line, group: ChangeId, undone_with: Vec<ChangeId> }
+    /// `unreadable`: what nobody can say anything of, and why. It isn't among those that were checked.
+    pub struct LedgerCheckReply { checked: Count, changed_outside: Vec<ChangedOutside> ; unreadable: Vec<Line> }
+    /// Without `now` the file is gone. `change`: undoing that puts back what was expected.
+    pub struct ChangedOutside { path: Line, kind: LedgerKind, expected: Sha256 ; now: Sha256, change: ChangeId }
     /// `conflict`: somebody changed it since, so nothing was undone. `suspended`: the grant it was made under.
     pub struct UndoReply { undone: Vec<ChangeId>, skipped: Vec<Line> ; conflict: UndoConflict, suspended: GrantId }
     pub struct UndoConflict { target: Line, why: Line, before: Sha256, by_agent: Sha256, now: Sha256 }

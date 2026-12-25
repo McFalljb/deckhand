@@ -89,8 +89,10 @@ limits! {
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
-    /// Changes in the ledger that are over and can be looked up. With more the oldest goes, and what is kept to undo it.
+    /// Changes in the ledger that were undone, or that later ones cover. With more the oldest goes, and what is kept to undo it.
     CHANGES_KEPT_MAX: usize = 500, Wire DropOldest;
+    /// Changes that are the last ones of something. With more the oldest goes, too.
+    LAST_CHANGES_MAX: usize = 512, Wire DropOldest;
     /// Files, lines and folders that one change is about.
     PARTS_MAX: usize = 512, Wire Refuse;
     /// A text that a change replaces, in bytes: it is kept, to put it back.
@@ -103,8 +105,6 @@ limits! {
     FOLDER_ENTRIES_MAX: usize = 2_048, Wire Refuse;
     /// Folders within folders in it.
     FOLDER_DEPTH_MAX: usize = 16, Wire Refuse;
-    /// Changes that one answer lists.
-    CHANGES_LISTED_MAX: usize = 500, Wire Refuse;
     /// Entries of the bell.
     NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.

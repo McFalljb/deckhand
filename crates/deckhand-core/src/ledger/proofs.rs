@@ -5,6 +5,7 @@
 //! - [`trace`]: an undo of several that is killed again and again.
 //! - [`single`]: what those don't show.
 
+mod review;
 mod single;
 mod trace;
 mod whole;
@@ -47,6 +48,8 @@ use crate::{
     probe,
 };
 
+/// So many changes of the disk is one note of a worker on how far it is.
+const NOTE: usize = 3;
 /// Where the ledger keeps what it needs.
 const KEEPING: &str = ".local/share/deckhand/v2/ledger";
 

@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
+use deckhand_files::secrets::hidden;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{Command, desk::Done, library::LedgerKind},
@@ -13,27 +14,24 @@ use deckhand_protocol::{
 use super::{
     Due, Ledger, News, Piece, Row, Stands, folder,
     image::{Image, hash},
-    is_within, undo,
-    work::{Act, Back, Clear, Did, Left, Moves, NotReady, Order, Prepare, Ready, Text, To, Todo},
+    is_within, purge,
+    spot::{Known, Spot, UNSEEN},
+    undo,
+    work::{Act, Back, Clear, Did, Instead, Left, Moves, NotReady, Order, Prepare, Ready, Text, To, Todo},
 };
 use crate::{
     engine::{
         Cx, On, Outcome, Step, Unasked,
-        io::files::{Item, New},
+        io::files::{Item, New, NewFolder},
         on,
     },
-    limits::{BACK_AGAIN, CHANGE_WAIT, CHANGES_KEPT_MAX, FOLDER_BYTES_MAX, HASHED_FILE_BYTES_MAX, PARTS_MAX},
+    limits::{BACK_AGAIN, CHANGE_WAIT, CHANGES_KEPT_MAX, FOLDER_BYTES_MAX, FOLDER_DEPTH_MAX, FOLDER_ENTRIES_MAX, HASHED_FILE_BYTES_MAX, LAST_CHANGES_MAX, PARTS_MAX},
     model::{
         Model,
         place::{Place, Words},
     },
 };
 
-impl Begun {
-    fn draft(&self) -> Option<&Row> {
-        if let Self::Draft { row, .. } = self { Some(row) } else { None }
-    }
-}
 /// Something that somebody wants changed, whole.
 #[derive(Debug)]
 pub struct Change {
@@ -62,11 +60,7 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Begun {
     /// A worker looks at everything. It isn't stored yet, and has no parts.
-    Draft {
-        order: Arc<Order>,
-        row: Arc<Row>,
-        is_kept: bool,
-    },
+    Draft(Draft),
     Acts {
         is_kept: bool,
     },
@@ -74,55 +68,107 @@ pub(super) enum Begun {
         why: Refusal,
     },
 }
+/// What `Start` says, but for the work.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Draft {
+    order: Arc<Order>,
+    row: Arc<Row>,
+    /// Of its folder.
+    name: String,
+    is_kept: bool,
+    takes_from: Vec<ChangeId>,
+    instead_of: Option<ChangeId>,
+    settles: Option<ChangeId>,
+}
+impl Begun {
+    fn draft(&self) -> Option<&Draft> {
+        if let Self::Draft(draft) = self { Some(draft) } else { None }
+    }
+}
 
 /// Begins a change. `C` of the `On` is the same number once it is done, and it is the last thing of its unit that is stored: news says it in
 /// that very unit. A refusal instead: nothing was changed, or it says what is left. Whoever stops waiting for it doesn't have it.
 pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> {
     let Change { kind, action, summary, why, parts, is_kept } = change;
-    let row = Row { kind, action, summary, why, by: cx.caller.clone(), at: cx.now().wall, stands: Stands::Done, parts: vec![], kept: None, undoes: None, puts_back: None, outside: vec![] };
+    let row = Row { summary, why, ..Row::new(cx, kind, action.as_str()) };
     let todo = parts.into_iter().map(todo).collect::<Result<_, _>>()?;
-    begin(cx, row, todo, vec![], is_kept).map(|(_, on)| on)
+    begin(cx, Start { is_kept, ..Start::new(row, todo) }).map(|(_, on)| on)
 }
 fn todo(part: Part) -> Result<Todo, Refusal> {
-    let too_large = || Refusal::new(ErrorCode::TooLarge, "This is more than Deckhand can keep of one thing.");
     Ok(match part {
-        Part::Whole { at, was, to: Some(new) } => {
-            let (one, all) = match &new {
-                New::File(file) => (file.text.len(), 0),
-                New::Folder(folder) => (folder.files.iter().map(|(_, file)| file.text.len()).max().unwrap_or(0), folder.files.iter().map(|(_, file)| file.text.len()).sum()),
-                New::Link(_) => (0, 0),
-            };
-            if one > HASHED_FILE_BYTES_MAX || all > FOLDER_BYTES_MAX {
-                return Err(too_large());
-            }
-            Todo::Whole { at, was, to: To::New(new) }
+        Part::Whole { at, was, to } => {
+            to.iter().try_for_each(can_go_back)?;
+            Todo::Whole { at, was, to: to.map_or(To::Nothing, To::New), undoes: None }
         }
-        Part::Whole { at, was, to: None } => Todo::Whole { at, was, to: To::Nothing },
         Part::Line { at, was, to } => {
             assert!(was.is_some() || to.is_some(), "a line that isn't there becomes none");
             assert!(was.iter().chain(&to).all(|line| !line.is_empty() && !line.contains(&b'\n')), "that isn't one line");
-            Todo::Line { at, was: was.map(|line| hash(&line)), to: to.map(Text::New), stood: None }
+            Todo::Line { at, was: was.map(|line| hash(&line)), to: to.map(Text::New), stood: None, undoes: None }
         }
         Part::Move { item, to } => Todo::Move { from: item.at, is: Moves::Seen(item.is), to },
     })
 }
-pub(super) fn begin(cx: &mut Cx<'_>, row: Row, todo: Vec<Todo>, tidies: Vec<Place>, is_kept: bool) -> Result<(ChangeId, On<ChangeId>), Refusal> {
+/// An undo looks at all of what it takes away. So nothing new is larger than what can be looked at.
+fn can_go_back(new: &New) -> Result<(), Refusal> {
+    let is_small = match new {
+        New::File(file) => file.text.len() <= HASHED_FILE_BYTES_MAX,
+        New::Link(_) => true,
+        New::Folder(NewFolder { files, .. }) => {
+            let folders: BTreeSet<_> = files.iter().flat_map(|(way, _)| way.path().ancestors().skip(1)).filter(|way| !way.as_os_str().is_empty()).collect();
+            let depth = folders.iter().map(|way| way.iter().count()).max().unwrap_or(0);
+            let bytes = || files.iter().map(|(_, file)| file.text.len());
+            bytes().all(|bytes| bytes <= HASHED_FILE_BYTES_MAX) && bytes().sum::<usize>() <= FOLDER_BYTES_MAX && files.len() + folders.len() <= FOLDER_ENTRIES_MAX && depth <= FOLDER_DEPTH_MAX
+        }
+    };
+    if is_small { Ok(()) } else { Err(Refusal::new(ErrorCode::TooLarge, "This is more than Deckhand can keep of one thing.")) }
+}
+
+/// A change that is about to begin.
+pub(super) struct Start {
+    pub row: Row,
+    pub todo: Vec<Todo>,
+    pub tidies: Vec<Place>,
+    pub is_kept: bool,
+    /// Changes in whose keeping it looks: they stay until it is over.
+    pub takes_from: Vec<ChangeId>,
+    /// A change of somebody else's. If something new is found there now, or it is said to be right, that one is a thing of the past.
+    pub instead_of: Option<ChangeId>,
+    /// One that broke off, and left something in the only place that this is about. Once this is done, that is right as it is.
+    pub settles: Option<ChangeId>,
+}
+impl Start {
+    pub fn new(row: Row, todo: Vec<Todo>) -> Self {
+        Self { row, todo, tidies: vec![], is_kept: true, takes_from: vec![], instead_of: None, settles: None }
+    }
+}
+impl Row {
+    /// Of whoever asks now.
+    pub(super) fn new(cx: &Cx<'_>, kind: LedgerKind, action: &str) -> Self {
+        let action = Line::cleaned(action);
+        Self { kind, action, summary: None, why: None, by: Some(cx.caller.clone()), at: cx.now().wall, stands: Stands::Done, parts: vec![], kept: None, undoes: None, covered: vec![] }
+    }
+}
+pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<ChangeId>), Refusal> {
+    let Start { row, todo, tidies, is_kept, takes_from, instead_of, settles } = start;
     if todo.len() > PARTS_MAX {
         return Err(Refusal::new(ErrorCode::TooLarge, "This is too much for one change."));
     }
     assert!(!todo.is_empty(), "a change of nothing");
     let own = folder(cx.model);
-    for (n, one) in todo.iter().enumerate() {
-        if one.places().any(|place| overlap(place, &own)) {
-            return Err(Refusal::new(ErrorCode::WrongKind, "This is where Deckhand keeps its own."));
-        }
-        let is_apart = |other: &Todo| match (one, other) {
-            (Todo::Line { at, .. }, Todo::Line { at: there, .. }) if at == there => true,
-            _ => !one.places().any(|one| other.places().any(|other| overlap(one, other))),
-        };
-        assert!(todo[..n].iter().all(is_apart), "two parts of one change are about the same place");
+    let spots: Vec<Vec<_>> = todo.iter().map(|one| one.places().map(|at| Spot::new(at, &UNSEEN)).collect()).collect();
+    let is_one = |one: &[Spot<'_>], other: &[Spot<'_>]| one.iter().any(|one| other.iter().any(|other| one.overlaps(other)));
+    if spots.iter().any(|its| is_one(its, &[Spot::new(&own, &UNSEEN)])) {
+        return Err(Refusal::new(ErrorCode::WrongKind, "This is where Deckhand keeps its own."));
     }
-    is_free(cx.model, None, todo.iter().flat_map(Todo::places))?;
+    for (n, its) in spots.iter().enumerate() {
+        let are_lines = |other: usize| matches!((&todo[n], &todo[other]), (Todo::Line { at, .. }, Todo::Line { at: there, .. }) if at == there);
+        assert!((0..n).all(|other| are_lines(other) || !is_one(its, &spots[other])), "two parts of one change are about the same place");
+    }
+    // (which things those are, nobody has looked yet. It is asked again then: `prepared`)
+    is_free(cx.model, settles.as_slice(), todo.iter().flat_map(Todo::places), &UNSEEN)?;
+    // (whoever wrote them can have told a secret. It is taken out before anything is stored)
+    let clean = |words: Option<Words>| words.map(|words| Words::new(&hidden(words.told())));
+    let row = Row { summary: clean(row.summary), why: clean(row.why), ..row };
     let change: ChangeId = cx.new_id();
     // (a store that was put back gives a number twice. What the other one kept isn't this one's)
     let name = format!("{change}-{:016x}", cx.new_child().get());
@@ -131,53 +177,52 @@ pub(super) fn begin(cx: &mut Cx<'_>, row: Row, todo: Vec<Todo>, tidies: Vec<Plac
     // (else a power cut could forget the folder, with old texts in it for ever)
     cx.model.ledger.unneeded.insert(name.clone(), ());
     cx.lasts();
-    let row = Arc::new(Row { kept: Some(name), ..row });
-    cx.model.ledger.begun.insert(change, Begun::Draft { order, row, is_kept });
+    let draft = Draft { order, row: Arc::new(row), name, is_kept, takes_from, instead_of, settles };
+    cx.model.ledger.begun.insert(change, Begun::Draft(draft));
     Ok((change, on::end_of(&change, CHANGE_WAIT)))
 }
 /// Something was chosen that is only in the store, like a setting for agents: in this very unit. `what`: which one, the same each time.
-/// `back`: the command that sets it as it was before. An undo has that done by the rights of whoever wants it.
+/// `back`: the command that sets it as it was before. An undo has that done by the rights of whoever wants it, and then this is that undo.
 pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back: impl Into<Command>) -> ChangeId {
     let change = cx.new_id();
     let parts = vec![Piece::Choice { what, back: Box::new(back.into()) }];
-    let row = Row { kind, action, summary: None, why: None, by: cx.caller.clone(), at: cx.now().wall, stands: Stands::Done, parts, kept: None, undoes: None, puts_back: None, outside: vec![] };
-    Ledger::add(cx, change, row);
+    let is_same = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(|row| parts[0].covers(&row.parts[0]));
+    let undoes = undo::undone_by_this(cx).filter(is_same);
+    let row = Row { parts, undoes, ..Row::new(cx, kind, action.as_str()) };
+    cx.model.ledger.changes.insert(change, row);
+    if let Some(of) = undoes {
+        undo::is_undone(cx, of, Some(change));
+    }
+    drop_oldest(cx);
     cx.tell(News::Changed(change));
     change
 }
-impl Ledger {
-    /// A change that no worker has to make.
-    pub(super) fn add(cx: &mut Cx<'_>, id: ChangeId, row: Row) {
-        cx.model.ledger.changes.insert(id, row);
-        drop_oldest(cx);
-    }
-}
-
 /// Whether a change is at this place now, or at something in it or above it: nobody else changes it meanwhile, or hands it out.
 pub fn is_open(model: &Model, place: &Place) -> bool {
-    open(model).any(|(_, its)| overlap(its, place))
+    is_free(model, &[], [place], &UNSEEN).is_err()
 }
-fn open(model: &Model) -> impl Iterator<Item = (ChangeId, &Place)> {
-    fn its(id: ChangeId, row: &Row) -> impl Iterator<Item = (ChangeId, &Place)> {
-        row.at_work().flat_map(|(_, part)| part.places()).map(move |place| (id, place))
-    }
+/// All places that somebody is at, each with the change and with what is known of it.
+fn open(model: &Model) -> impl Iterator<Item = (ChangeId, &Place, &Known)> {
     let ledger = &model.ledger;
-    let drafts = ledger.begun.iter().filter_map(|(id, begun)| if let Begun::Draft { order, .. } = begun { Some((*id, order)) } else { None });
-    let drafted = drafts.flat_map(|(id, order)| order.todo.iter().flat_map(Todo::places).map(move |place| (id, place)));
-    drafted.chain(ledger.changes.iter().flat_map(|(id, row)| its(*id, row)))
+    let drafts = ledger.begun.iter().filter_map(|(id, begun)| Some((*id, &begun.draft()?.order)));
+    // (nobody has looked yet which things those are)
+    let drafted = drafts.flat_map(|(id, order)| order.todo.iter().flat_map(Todo::places).map(move |place| (id, place, &UNSEEN)));
+    let under_way = ledger.changes.iter().filter_map(|(id, row)| if let Stands::UnderWay { known, .. } = &row.stands { Some((*id, row, known)) } else { None });
+    drafted.chain(under_way.flat_map(|(id, row, known)| row.open().map(move |place| (id, place, known))))
 }
-fn is_free<'a>(model: &Model, own: Option<ChangeId>, places: impl IntoIterator<Item = &'a Place>) -> Result<(), Refusal> {
-    let taken = places.into_iter().find(|place| open(model).any(|(id, its)| Some(id) != own && overlap(its, place)));
-    let busy = |place: &Place| Refusal::new(ErrorCode::Busy, format!("Another change of {} isn't over yet.", place.name()));
-    taken.map_or(Ok(()), |place| Err(busy(place)))
-}
-/// Whether one is the other, or in it. Some disks take `Notes` for `notes`, and nobody here can ask which: so for whoever wants to change
-/// something at the same time they are the same everywhere.
-pub(super) fn overlap(one: &Place, other: &Place) -> bool {
-    let folded = |place: &Place| place.told().as_str().to_lowercase();
-    let (one, other) = (folded(one), folded(other));
-    let holds = |folder: &str, it: &str| it.strip_prefix(folder.trim_end_matches('/')).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    holds(&one, &other) || holds(&other, &one)
+/// Whether nobody else is at these places. `but`: the change that asks, and one that it settles.
+fn is_free<'a>(model: &Model, but: &[ChangeId], places: impl IntoIterator<Item = &'a Place>, known: &Known) -> Result<(), Refusal> {
+    let open: Vec<_> = open(model).filter(|(id, ..)| !but.contains(id)).map(|(id, at, known)| (id, Spot::new(at, known))).collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    for place in places {
+        let spot = Spot::new(place, known);
+        if let Some((id, _)) = open.iter().find(|(_, its)| its.overlaps(&spot)) {
+            return Err(Refusal::new(ErrorCode::Busy, format!("Another change of {} isn't over yet: {id}.", place.name())));
+        }
+    }
+    Ok(())
 }
 
 // ---- the steps
@@ -202,41 +247,95 @@ impl Step for Preparing {
     type Came = Result<Ready, NotReady>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        let id = self.0;
         let ready = came.unwrap_or_else(|why| Err(why.into()));
-        if let Err(NotReady { why, differs }) = ready.and_then(|ready| Ok(prepared(cx, self.0, ready)?)) {
-            let Some(Begun::Draft { row, .. }) = cx.model.ledger.begun.remove(&self.0) else { unreachable!("it is only looked at") };
-            if let Some((nth, now)) = differs {
-                undo::differs(cx.model, &row, nth, now);
+        if let Err(NotReady { why, found }) = ready.and_then(|ready| Ok(prepared(cx, id, ready)?)) {
+            let Some(Begun::Draft(draft)) = cx.model.ledger.begun.remove(&id) else { unreachable!("it is only looked at") };
+            if let Some(found) = found {
+                is_theirs(cx, id, draft, *found);
             }
             wakes(cx, Due::Clear, Duration::ZERO);
-            cx.end_of::<ChangeId>(&self.0, &Err(why));
+            if cx.is_awaited::<ChangeId>(&id) {
+                cx.model.ledger.unbegun.insert(id, ());
+            }
+            cx.end_of::<ChangeId>(&id, &Err(why));
         }
+        // (whoever waited has heard it by now, or never will)
+        let heard: Vec<_> = cx.model.ledger.unbegun.iter().map(|(id, ())| *id).filter(|other| *other != id && !cx.is_awaited::<ChangeId>(other)).collect();
+        heard.iter().for_each(|id| _ = cx.model.ledger.unbegun.remove(id));
         Ok(Done {}.into())
+    }
+}
+/// A look found something else than what a change had left. That is a change by nobody that is known, with the number of the one that
+/// looked: nobody was ever told of that. The same thing seen again is the same change.
+fn is_theirs(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, found: Instead) {
+    let last = draft.instead_of.and_then(|last| Some((last, cx.model.ledger.changes.get(&last)?)));
+    if let (Instead::Theirs { piece, is_kept }, Some((_, row))) = (&found, last)
+        && row.parts[..] == [piece.clone()]
+        && (row.kept.is_some() || !is_kept)
+    {
+        return;
+    }
+    if let Some((last, _)) = last {
+        retire(cx, last);
+    }
+    let Instead::Theirs { piece, is_kept } = found else { return };
+    if is_kept {
+        cx.model.ledger.unneeded.remove(&draft.name);
+    }
+    let row = Row { by: None, summary: None, why: None, undoes: None, parts: vec![piece], kept: is_kept.then_some(draft.name), ..Row::new(cx, draft.row.kind, "changed") };
+    cx.model.ledger.changes.insert(id, row);
+    drop_oldest(cx);
+}
+/// What somebody else had done isn't so any more. Its number undoes nothing from now on.
+pub(super) fn retire(cx: &mut Cx<'_>, id: ChangeId) {
+    if cx.model.ledger.changes.get(&id).is_some_and(|row| row.is_theirs() && row.stands == Stands::Done) {
+        forget_kept(cx, id);
+        cx.model.ledger.changes.remove(&id);
     }
 }
 /// It is stored with all its places, and then a worker does it.
 fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> {
-    // (only now is it known where they really are)
-    is_free(cx.model, Some(id), ready.pieces.iter().flat_map(Piece::places))?;
-    let Some(Begun::Draft { order, row, is_kept }) = cx.model.ledger.begun.get(&id).cloned() else { unreachable!("it is only looked at") };
-    let row = Row { stands: Stands::UnderWay { left: vec![] }, parts: ready.pieces.clone(), ..(*row).clone() };
-    // (then it is done with that: nothing of it is ever put back)
-    let is_right = order.todo.iter().all(|todo| matches!(todo, Todo::Right { .. }));
-    if !is_right {
-        cx.begin(on::work(Act(order, Arc::new(ready))), Acting(id))?;
-    } else if !cx.is_awaited::<ChangeId>(&id) {
-        return Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more."));
+    let Some(Begun::Draft(draft)) = cx.model.ledger.begun.get(&id).cloned() else { unreachable!("it is only looked at") };
+    // (only now is it known which things they really are)
+    let its = [Some(id), draft.settles].into_iter().flatten().collect::<Vec<_>>();
+    is_free(cx.model, &its, ready.pieces.iter().flat_map(Piece::places), &ready.known)?;
+    let row = Row { parts: ready.pieces.clone(), kept: Some(draft.name.clone()), ..(*draft.row).clone() };
+    if draft.order.todo.iter().all(|todo| matches!(todo, Todo::Right { .. })) {
+        // (nothing of it is ever put back: so this is all of it, in one unit)
+        if !cx.is_awaited::<ChangeId>(&id) {
+            return Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more."));
+        }
+        let ledger = &mut cx.model.ledger;
+        ledger.unneeded.remove(&draft.name);
+        ledger.begun.remove(&id);
+        ledger.changes.insert(id, row);
+        if let Some(broken) = draft.settles {
+            ready.pieces[0].places().for_each(|at| settle(cx, broken, at));
+        }
+        if let Some(theirs) = draft.instead_of {
+            retire(cx, theirs);
+        }
+        is_over(cx, id);
+        return Ok(());
     }
+    let row = Row { stands: Stands::UnderWay { left: vec![], known: ready.known.clone() }, ..row };
+    cx.begin(on::work(Act(draft.order, Arc::new(ready))), Acting(id))?;
     let ledger = &mut cx.model.ledger;
-    ledger.unneeded.remove(row.kept.as_ref().expect("each has a folder"));
+    ledger.unneeded.remove(&draft.name);
     ledger.changes.insert(id, row);
-    ledger.begun.insert(id, Begun::Acts { is_kept });
+    ledger.begun.insert(id, Begun::Acts { is_kept: draft.is_kept });
     worked(cx.model);
-    if is_right {
-        is_done(cx, id);
-        cx.end_of(&id, &Ok(id));
-    }
     Ok(())
+}
+/// In the unit in which it is done.
+fn is_over(cx: &mut Cx<'_>, id: ChangeId) {
+    // (else the next core could take back, after a power cut, what somebody was told is done)
+    cx.lasts();
+    worked(cx.model);
+    cx.tell(News::Changed(id));
+    drop_oldest(cx);
+    cx.end_of(&id, &Ok(id));
 }
 impl Unasked for Acting {
     fn still(&self, _: &Cx<'_>) -> bool {
@@ -252,11 +351,8 @@ impl Step for Acting {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Did, Refusal>) -> Outcome<Done> {
         let id = self.0;
         match came {
-            Ok(Did::All) if cx.is_awaited::<ChangeId>(&id) => {
-                is_done(cx, id);
-                cx.end_of(&id, &Ok(id));
-            }
-            Ok(Did::All) => goes_back(cx, id, Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
+            Ok(Did::All(places)) if cx.is_awaited::<ChangeId>(&id) => is_done(cx, id, places),
+            Ok(Did::All(_)) => goes_back(cx, id, Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
             Ok(Did::Broke { why, left }) => went_back(cx, id, &why, left),
             // It never began, or nobody knows how far it came, or the store doesn't take that it is done.
             Err(why) => goes_back(cx, id, why),
@@ -264,29 +360,23 @@ impl Step for Acting {
         Ok(Done {}.into())
     }
 }
-fn is_done(cx: &mut Cx<'_>, id: ChangeId) {
+fn is_done(cx: &mut Cx<'_>, id: ChangeId, places: Vec<Option<Place>>) {
     let Some(Begun::Acts { is_kept }) = cx.model.ledger.begun.remove(&id) else { unreachable!("this core does it") };
     let row = cx.model.ledger.changes.change(&id).expect("it is under way");
     row.stands = Stands::Done;
-    let row = row.clone();
-    // (else the next core could take back, after a power cut, what somebody was told is done)
-    cx.lasts();
-    if !is_kept {
-        keeps_nothing(cx, id, &row);
+    for (part, place) in row.parts.iter_mut().zip(places) {
+        if let (Piece::Whole { at, .. } | Piece::Moved { to: at, .. }, Some(place)) = (part, place) {
+            *at = place;
+        }
     }
-    if let Some(of) = row.undoes {
+    let undoes = row.undoes;
+    if !is_kept {
+        purge::of(cx.model, id).into_iter().for_each(|id| forget_kept(cx, id));
+    }
+    if let Some(of) = undoes {
         undo::is_undone(cx, of, Some(id));
     }
-    undo::is_seen_to(cx.model, id, &row);
-    worked(cx.model);
-    cx.tell(News::Changed(id));
-    drop_oldest(cx);
-}
-/// Nor does any earlier change of the same places.
-fn keeps_nothing(cx: &mut Cx<'_>, id: ChangeId, row: &Row) {
-    let of_it = |it: &Row| it.parts.iter().any(|part| row.parts.iter().any(|its| its.covers(part)));
-    let ids: Vec<_> = cx.model.ledger.changes.iter().filter(|(its, it)| **its == id || !it.is_under_way() && of_it(it)).map(|(id, _)| *id).collect();
-    ids.into_iter().for_each(|id| forget_kept(cx, id));
+    is_over(cx, id);
 }
 /// It can't be undone any more.
 pub(super) fn forget_kept(cx: &mut Cx<'_>, id: ChangeId) {
@@ -296,15 +386,31 @@ pub(super) fn forget_kept(cx: &mut Cx<'_>, id: ChangeId) {
         wakes(cx, Due::Clear, Duration::ZERO);
     }
 }
+/// First those go that say nothing any more of how anything is now: they were undone, or later ones cover all of them. **The last change of
+/// a thing has room of its own,** so a thousand others don't push it out. What a change under way needs, or an undo of many, isn't counted
+/// and doesn't go.
 fn drop_oldest(cx: &mut Cx<'_>) {
+    if cx.model.ledger.changes.len() <= CHANGES_KEPT_MAX.min(LAST_CHANGES_MAX) {
+        return;
+    }
     let ledger = &cx.model.ledger;
-    let more = ledger.changes.len().saturating_sub(CHANGES_KEPT_MAX);
-    let undone: BTreeSet<_> =
-        ledger.changes.iter().filter(|(_, row)| row.is_under_way()).filter_map(|(_, row)| row.undoes).chain(ledger.begun.iter().filter_map(|(_, it)| it.draft()?.undoes)).collect();
-    let gone: Vec<_> = ledger.changes.iter().filter(|(id, row)| !row.is_under_way() && !undone.contains(id)).map(|(id, _)| *id).take(more).collect();
-    for id in gone {
-        forget_kept(cx, id);
-        cx.model.ledger.changes.remove(&id);
+    let mut needed: BTreeSet<_> = undo::all_to_be_undone(cx).into_iter().chain(undo::undone_by_this(cx)).collect();
+    needed.extend(ledger.changes.iter().filter(|(_, row)| row.is_under_way()).flat_map(|(id, row)| [*id].into_iter().chain(row.undoes)));
+    needed.extend(ledger.begun.iter().filter_map(|(_, begun)| begun.draft()).flat_map(|draft| draft.takes_from.iter().chain(&draft.instead_of)));
+    let before = undo::in_effect(cx.model);
+    let is_last = |id: ChangeId| before.range((id, 0)..=(id, u32::MAX)).next().is_some();
+    let (last, over): (Vec<_>, Vec<_>) = ledger.changes.iter().map(|(id, _)| *id).filter(|id| !needed.contains(id)).partition(|id| is_last(*id));
+    let too_many = |all: Vec<ChangeId>, most: usize| all[..all.len().saturating_sub(most)].to_vec();
+    let gone = [too_many(over, CHANGES_KEPT_MAX), too_many(last, LAST_CHANGES_MAX)].concat();
+    for id in &gone {
+        forget_kept(cx, *id);
+        cx.model.ledger.changes.remove(id);
+    }
+    if !gone.is_empty() {
+        // (what those had covered doesn't show again: how it is there now nobody says any more)
+        for (id, part) in undo::in_effect(cx.model).difference(&before) {
+            cx.model.ledger.changes.change(id).expect("it is in effect").covered.push(*part);
+        }
     }
 }
 
@@ -319,7 +425,7 @@ fn goes_back(cx: &mut Cx<'_>, id: ChangeId, why: Refusal) {
     let is_at_it = cx.is_at_work(|step: &Acting| step.0 == id) || cx.is_at_work(|step: &GoingBack| step.0 == id);
     let row = cx.model.ledger.changes.get(&id).expect("it is under way");
     let folder = Ledger::folder(cx.model, row.kept.as_ref().expect("it is under way"));
-    let job = Back(id, folder, row.at_work().map(|(n, part)| (n, part.clone())).collect());
+    let job = Back { change: id, folder, parts: row.parts.len(), which: row.at_work().map(|(n, part)| (n, part.clone())).collect() };
     if is_at_it || cx.begin(on::work(job), GoingBack(id)).is_err() {
         wakes(cx, Due::Back(id), BACK_AGAIN);
     }
@@ -361,8 +467,10 @@ fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, left: Vec<Left>) {
     let row = cx.model.ledger.changes.change(&id).expect("it is under way");
     let named: Vec<_> = left.iter().map(|it| it.why.told()).collect();
     let told = Refusal::new(ErrorCode::Interrupted, format!("{} Not all of it could be put back: {} It is in the list of changes as {id}.", why.message(), named.join(" ")));
-    if row.stands != (Stands::UnderWay { left: left.clone() }) {
-        row.stands = Stands::UnderWay { left };
+    let known = if let Stands::UnderWay { known, .. } = &row.stands { known.clone() } else { Known::default() };
+    let stands = Stands::UnderWay { left, known };
+    if row.stands != stands {
+        row.stands = stands;
     }
     cx.end_of::<ChangeId>(&id, &Err(told));
 }
@@ -384,18 +492,17 @@ pub(super) fn isnt_over() -> Refusal {
 pub(super) fn is_at_work(model: &Model, id: ChangeId) -> bool {
     model.ledger.begun.get(&id).is_some()
 }
-/// The user has said that what is at this place is right. So a change that couldn't put it back needs nothing more there. Whether there
-/// was one.
-pub(super) fn settle(cx: &mut Cx<'_>, at: &Place) -> bool {
-    let is_its = |row: &Row, it: &Left| row.parts.get(it.part as usize).is_some_and(|part| part.places().any(|place| place == at));
-    let of = |(id, row): (&ChangeId, &Row)| match &row.stands {
-        Stands::UnderWay { left } if left.iter().any(|it| is_its(row, it)) && !is_at_work(cx.model, *id) => Some(*id),
-        _ => None,
-    };
-    let Some(id) = cx.model.ledger.changes.iter().find_map(of) else { return false };
-    let row = cx.model.ledger.changes.get(&id).expect("just found").clone();
-    let Stands::UnderWay { mut left } = row.stands.clone() else { return false };
-    left.retain(|it| !is_its(&row, it));
+/// The change that broke off and left something at this place, if nobody is at it now: only the user can say what is right there.
+pub(super) fn broken_at(model: &Model, at: &Place) -> Option<ChangeId> {
+    let is_it = |(id, row): &(&ChangeId, &Row)| matches!(&row.stands, Stands::UnderWay { left, .. } if !left.is_empty()) && !is_at_work(model, **id) && row.open().any(|its| its == at);
+    model.ledger.changes.iter().find(is_it).map(|(id, _)| *id)
+}
+/// The user has said that what is at this place is right. So that change needs nothing more there.
+pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
+    let Some(row) = cx.model.ledger.changes.get(&id).cloned() else { return };
+    let Stands::UnderWay { left, known } = row.stands else { return };
+    let is_its = |it: &Left| row.parts[it.part as usize].places().chain(&it.astray).any(|its| its == right);
+    let left: Vec<_> = left.into_iter().filter(|it| !is_its(it)).collect();
     if left.is_empty() {
         // (what it kept of that place is what the user doesn't want back)
         forget_kept(cx, id);
@@ -403,11 +510,9 @@ pub(super) fn settle(cx: &mut Cx<'_>, at: &Place) -> bool {
         cx.model.ledger.due.remove(&Due::Back(id));
         cx.tell(News::WentBack(id));
     } else {
-        // It is asked no more what is there, so the next try passes it over.
-        let row = cx.model.ledger.changes.change(&id).expect("just found");
-        row.stands = Stands::UnderWay { left };
+        // (the next try passes it over)
+        cx.model.ledger.changes.change(&id).expect("just found").stands = Stands::UnderWay { left, known };
     }
-    true
 }
 
 // ---- what the core does by itself
@@ -435,7 +540,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
 }
 fn clears(cx: &mut Cx<'_>) {
     let ledger = &cx.model.ledger;
-    let begun: BTreeSet<_> = ledger.begun.iter().filter_map(|(_, begun)| begun.draft()?.kept.clone()).collect();
+    let begun: BTreeSet<_> = ledger.begun.iter().filter_map(|(_, begun)| Some(begun.draft()?.name.clone())).collect();
     // (one whose worker didn't end in time can still make it)
     let is_made = |name: &String| cx.is_at_work(|step: &Preparing| name.starts_with(&format!("{}-", step.0)));
     let (wait, names): (Vec<_>, Vec<_>) = ledger.unneeded.iter().map(|(name, ())| name.clone()).filter(|name| !begun.contains(name)).partition(is_made);
@@ -477,19 +582,23 @@ fn worked(model: &mut Model) {
 /// What always holds.
 pub(super) fn check(model: &Model) {
     let ledger = &model.ledger;
-    assert!(ledger.changes.iter().filter(|(_, row)| !row.is_under_way()).count() <= CHANGES_KEPT_MAX + ledger.begun.len(), "more changes than are kept");
+    // (an undo of many can need all there are, and makes as many new ones)
+    assert!(ledger.changes.len() <= 2 * (CHANGES_KEPT_MAX + LAST_CHANGES_MAX) + ledger.begun.len(), "more changes than are kept");
     let mut kept = BTreeSet::new();
     for (id, row) in ledger.changes.iter() {
         assert!(!row.parts.is_empty(), "{id} changed nothing");
         assert!(row.kept.is_none() || kept.insert(row.kept.clone()) && ledger.unneeded.get(row.kept.as_ref().expect("just looked")).is_none(), "{id} shares its folder, or that goes");
         assert!(!row.is_under_way() || row.kept.is_some(), "{id} couldn't go back");
-        let Stands::UnderWay { left } = &row.stands else { continue };
+        assert!(!row.is_theirs() || row.parts.len() == 1 && !row.is_under_way(), "{id} is by nobody, and no single thing that somebody saw");
+        let Stands::UnderWay { left, .. } = &row.stands else { continue };
         let is_seen_to = ledger.begun.get(id).is_some() || ledger.due.get(&Due::Back(*id)).is_some();
         assert!(is_seen_to || !left.is_empty() && left.iter().all(|it| it.theirs), "{id} is under way, and nobody is at it");
     }
+    let settled = |id: ChangeId| ledger.begun.get(&id)?.draft()?.settles;
     let own: Vec<_> = open(model).collect();
-    for (n, (id, place)) in own.iter().enumerate() {
+    for (n, (id, place, _)) in own.iter().enumerate() {
         // (two drafts can turn out to be about one place. The second one is refused then)
-        assert!(own[..n].iter().all(|(other, its)| other == id || !(is_within(its, place) || is_within(place, its))), "{id} and another change are at one place");
+        let is_apart = |other: ChangeId, its: &Place| other == *id || settled(*id) == Some(other) || settled(other) == Some(*id) || !(is_within(its, place) || is_within(place, its));
+        assert!(own[..n].iter().all(|(other, its, _)| is_apart(*other, its)), "{id} and another change are at one place");
     }
 }

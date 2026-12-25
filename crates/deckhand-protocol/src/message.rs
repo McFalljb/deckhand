@@ -85,6 +85,25 @@
 //!    From link to link they go up as well, and so do the epochs, but for one case: the store isn't the one before, for an older
 //!    one was put back, *and* the clock was set back. So take the first whole as it is, whatever its number.
 //!
+//! 10. **Terminals** (proven in `terminal/viewers/tests.rs`).
+//!    - Each `terminal.attach` has one answer, in their order: `terminal.attached` or `terminal.gone`. Whoever has asked again
+//!      since goes by the last one. An `attached` that nobody asked for is of a tab that the client shows, and its older channel
+//!      is over: the tab has another terminal, or what was typed can't be taken.
+//!    - The same `run`: it is the terminal that the client had. What it typed from `input` on isn't there, so it sends that
+//!      again. But if it didn't ask, that was dropped, and stays so. Another `run`: it forgets all that it had and typed.
+//!    - If `output` is where the client is (`have`), the bytes go on there, and else a snapshot comes first. One can come later,
+//!      too, in the place of bytes that were too many. Then all goes on from its offset. Before the first one a client has
+//!      nothing to go on from: it types only once it has that.
+//!    - On each channel 256 KiB of `Data` can be on their way. The client gives them back with `Credit`, once it has read them,
+//!      and soon also the last few: a new snapshot waits for those. Nothing else counts. The core's own `Credit` says how much
+//!      more of what was typed it has taken.
+//!    - **How large a terminal is, only the core says:** its `Resize` holds from its offset on. A client's says how much room it
+//!      has there, whatever its offset: after each `attached`, and when that changes. Whoever typed or got the keyboard last
+//!      decides, and everybody else scales or scrolls. `panes` is for terminals that aren't there yet.
+//!    - `Focus` is said whether or not the program asked for it. What a client's own copy of the terminal would answer to the
+//!      program goes nowhere: the core has answered.
+//!    - `ghostty` is only for the window of the core's own machine. Everybody else has to read `vt`.
+//!
 //! **The core asks, too.** It sends `call` to the client that can do it, and gets one `answer`. If the link ends before,
 //! nobody waits for that any more.
 

@@ -544,6 +544,39 @@ fn what_was_undone_on_a_full_disk_is_behind_what_was_let_go_of() {
     }
     holds("what is said of a request is what is known of it", |t| is_undone(t, true), |t| is_undone(t, false));
 }
+/// The same of one that was to be done in that commit, and was refused for it. If it is sent again, nobody can tell. But that isn't
+/// said of the first time, nor of an end that was said and is owed.
+#[test]
+fn what_was_to_be_done_on_a_full_disk_is_behind_what_was_let_go_of() {
+    fn is_undone(t: &mut Told, is_behind: bool, said: ErrorCode, again: ErrorCode) {
+        let n = t.asks(writes());
+        t.judge.book[n].reaches(ErrorCode::DiskFull);
+        let later = t.wrote();
+        t.judge.has(RUN, count(1));
+        let owed = if is_behind { vec![t.gone(later), mark(2)] } else { vec![] };
+        t.fails(owed.clone());
+        t.fails(owed.into_iter().chain([row("k"), t.over(n, &done())]));
+        t.hears_the_end(n, no(said));
+        t.judge.is_sent(n, 0, &[]);
+        t.judge.book[n].reaches(ErrorCode::DiskFull);
+        t.hears_the_end(n, no(again));
+    }
+    use ErrorCode::{DiskFull, Interrupted};
+    let rule = "whoever hears that nobody knows had something begun";
+    holds(rule, |t| is_undone(t, true, DiskFull, Interrupted), |t| is_undone(t, false, DiskFull, Interrupted));
+    holds(rule, |t| is_undone(t, true, DiskFull, Interrupted), |t| is_undone(t, true, Interrupted, Interrupted));
+    fn is_owed(t: &mut Told, again: ErrorCode) {
+        let n = t.asks(writes());
+        let later = t.wrote();
+        t.judge.has(RUN, count(1));
+        t.judge.book[n].reaches(ErrorCode::Declined);
+        t.fails([t.gone(later), mark(2), t.over(n, &no(ErrorCode::Declined))]);
+        t.hears_the_end(n, no(ErrorCode::Declined));
+        t.judge.is_sent(n, 0, &[]);
+        t.hears_the_end(n, no(again));
+    }
+    holds("what is said of its end is what is known of it", |t| is_owed(t, ErrorCode::Declined), |t| is_owed(t, Interrupted));
+}
 /// What a request began beside itself has a time of its own: that it was in time says nothing of what the request waits for.
 #[test]
 fn only_what_is_waited_for_is_too_late() {

@@ -353,7 +353,8 @@ wire! {
     /// `waits_for`: what the user has to do, if `to` is `waiting` or `question` and it is known.
     pub struct TabChanged { tab: TabId, session: SessionId, from: Mark, to: Mark ; agent: AgentId, harness: HarnessId, waits_for: WaitsFor }
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
-    pub struct TurnFinished { agent: AgentId, harness: HarnessId, how: TurnEnd ; tab: TabId, session: SessionId, message: Line }
+    /// Without `how` nobody knows how.
+    pub struct TurnFinished { agent: AgentId, harness: HarnessId ; how: TurnEnd, tab: TabId, session: SessionId, message: Line }
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }
     pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: u32 ; last_exit: Outcome, exit: Exit }
     pub struct JobFinished { job: JobId, name: Line, run: RunRow }

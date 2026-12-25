@@ -8,7 +8,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
@@ -18,7 +18,7 @@ use rustix::process::Pid;
 use serde_json::{Value, json};
 
 use crate::installs::{said, small};
-use crate::rig::Rig;
+use crate::rig::{Rig, SOON};
 use crate::stand_in::system;
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -65,10 +65,21 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
         ExitCode::FAILURE
     };
     let is = |name: &str, how: &str| orders[name].as_str() == Some(how);
+    // (`waits`: until the test has done what it has to do meanwhile, however long that takes. It doesn't outlive a test that failed)
+    let waits = || {
+        let begin = Instant::now();
+        while !data.join("tools/go-on").exists() && begin.elapsed() < SOON {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
     match (tool, words) {
         ("systemd-run", _) if is("scope", "fails") => fails("Failed to connect to bus: No medium found"),
         ("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--unit", _, "--", program, rest @ ..]) if is("scope", "is slow") => {
             std::thread::sleep(Duration::from_millis(1500));
+            panic!("{}", Command::new(program).args(rest).exec())
+        }
+        ("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--unit", _, "--", program, rest @ ..]) if is("scope", "waits") => {
+            waits();
             panic!("{}", Command::new(program).args(rest).exec())
         }
         ("systemd-run", _) if is("scope", "hangs") => {
@@ -95,8 +106,8 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
             ["show", ..] if is("unit", "starts and fails") => fails("Failed to connect to bus: No medium found"),
             // (as the real one: that is done if it runs, or seems to)
             ["start", _] => {
-                if is("unit", "is slow") {
-                    std::thread::sleep(Duration::from_millis(1500));
+                if is("unit", "waits") {
+                    waits();
                 }
                 if !data.join("tools/unit").exists() || end_of_the_unit(data, is("unit", "notices late")).is_some() {
                     start_the_unit(data);
@@ -316,12 +327,13 @@ fn each_is_started_as_it_is_chosen_at_that_moment() {
     for has_unit in [true, false] {
         let rig = with_tools(if has_unit { Rig::at_home() } else { Rig::new() });
         let [one, two] = ["one", "two"].map(|mark| rig.install(&rig.package(mark)));
-        rig.play(json!({ "scope": "is slow", "unit": "is slow" }));
+        rig.play(json!({ "scope": "waits", "unit": "waits" }));
         calls(&rig);
         let said = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());
             rig.wait_until("the core is being started", || !calls(&rig).is_empty());
             assert_eq!(rig.use_previous().unwrap(), one);
+            fs::write(rig.data.join("tools/go-on"), "").unwrap();
             launch.join().unwrap()
         });
         rig.check_one_of_each();

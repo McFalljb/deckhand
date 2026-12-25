@@ -46,14 +46,19 @@ pub fn shows<'a>(see: See<'a>, own: Option<SessionId>, about: Reach) -> impl Fn(
             let at = near.at(&Of { session: it.session, project: it.project, away: is_on_another_machine(it.clone()), ..Of::default() });
             at <= about || may_look(&see, at)
         };
+        // (of an agent that they may not see they hear nothing at all, and once it is gone no other agent does)
+        let is_of_a_hidden_one = |it: &NoticeRow| match it.tab.and_then(|tab| activity::in_tab(see.model, tab)) {
+            Some(agent) => !activity::is_shown(&see, agent),
+            None => matches!(see.who, Caller::Agent { .. }) && (it.harness.is_some() || it.conversation.is_some()),
+        };
         see.who.is_user()
             || match &it.by {
-                None => is_near(),
+                None => is_near() && !is_of_a_hidden_one(it),
                 Some(Caller::Plugin { .. }) => false,
                 Some(Caller::Agent { agent, .. }) if !is_there(agent) => false,
                 Some(_) if !it.project.is_none_or(is_listed) => false,
                 Some(by) if by == see.who => true,
-                Some(Caller::Agent { agent, .. }) if !activity::is_agent_shown(&see, *agent) => false,
+                Some(Caller::Agent { agent, .. }) if !activity::is_shown(&see, *agent) => false,
                 Some(_) => is_near(),
             }
     }

@@ -228,6 +228,8 @@ fn what_happens_on_another_machine_is_for_whoever_reaches_there() {
     for (n, reach) in [(1, Reach::AllLocal), (2, Reach::PairedMachines)] {
         desk.does(|cx| may(cx, n, Level::Free, Some(reach)));
     }
+    // (of an agent that isn't there no other one hears)
+    desk.does(|cx| [1, 2, 9].into_iter().for_each(|n| crate::activity::comes(cx, deckhand_protocol::id::AgentId::here(n), crate::activity::proofs::new(n))));
     let mut all = [desk.window(), desk.program(testing::for_script()), desk.program(testing::for_agent(1)), desk.program(testing::for_agent(2)), desk.plugin("clock", &[])];
     all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
     let mut last = 0;
@@ -313,6 +315,7 @@ fn a_command_is_about_what_was_there_when_it_came() {
     // (it is in no tab)
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
+    desk.does(|cx| [1, 2].into_iter().for_each(|n| activity::comes(cx, AgentId::here(n), activity::proofs::new(n))));
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];
     for client in &all {
         let session = (client.link == all[2].link).then_some(session);

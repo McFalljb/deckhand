@@ -65,6 +65,8 @@ const HELD_MOST: usize = LINKS_MAX + 64;
 /// no longer than that. (Then the next one ends, and whoever launched it starts another.)
 const LAST_WORDS: Duration = Duration::from_secs(2);
 const _: () = assert!(LAST_WORDS.as_millis() < lock::OTHER_ENDS.as_millis());
+/// (nor does a program that a worker had begun, which is asked to end and then killed)
+const _: () = assert!(deckhand_files::program::AFTER.as_millis() < LAST_WORDS.as_millis());
 /// One read, and about as much is written to a link in one round.
 const AT_ONCE: usize = 64 << 10;
 /// So many wait at the door, and of so many the signature is looked at, at once.

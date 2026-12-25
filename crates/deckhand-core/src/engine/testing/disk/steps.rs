@@ -86,7 +86,10 @@ impl Gate for Steps {
                 Meanwhile::Dies => self.kill(),
             }
         }
-        !self.0.borrow().is_cancelled
+        !self.is_stopped()
+    }
+    fn is_stopped(&self) -> bool {
+        self.0.borrow().is_cancelled
     }
 }
 /// `None`: the core was killed in the middle ([`Steps::dies`]).

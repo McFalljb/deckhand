@@ -588,8 +588,9 @@ impl AgentRights {
         }
     }
 
-    /// The rights of an agent that this one starts: a subagent, a tab, a session, one on another machine, or
-    /// one for a job. Never more than its own, and never less confined. An error: it may not start one there.
+    /// The rights of an agent that this one starts: a subagent, a tab, a session, or one for a job. Never more than its own, and
+    /// never less confined. An error: it may not start one there. (On another machine it starts one as somebody who is
+    /// `visiting`: it is in no project there, so all of them are `AllLocal` from it.)
     ///
     /// The user can change the settings while the child runs, and it follows them (§3.13). So the core (W2-A) keeps
     /// `place`, `asked` and the rest of `Starting` with every agent. After a change it asks `Policies::rights` for those
@@ -598,15 +599,12 @@ impl AgentRights {
     pub fn child(&self, starting: &Starting<'_>) -> Result<Self, Stranded> {
         // Whoever a job starts has nobody to ask either.
         let role = if starting.for_job || self.role == AgentRole::Job { AgentRole::Job } else { AgentRole::TabAgent };
-        // (no setting of this machine counts on another one. If it doesn't get there, they may be why)
-        let is_away = starting.place == Reach::PairedMachines && self.reach() == starting.place;
-        let (bounds, parents) = if is_away { (self.all(), vec![]) } else { (self.bounds.clone(), self.set.clone()) };
-        let (mut bounds, in_bounds) = bounds.at(starting.place);
+        let (mut bounds, in_bounds) = self.bounds.clone().at(starting.place);
         let own = starting.policies.role_rights(starting.project, role);
         let for_good = !in_bounds || own.is_none();
         let from_there = |it: RoleRights| RoleRights { placed: it.placed.max(it.reach_for(starting.place)), over_link: it.over_link || starting.place == Reach::LinkedProjects, ..it };
         let mut set: Vec<RoleRights> = vec![];
-        for it in parents.into_iter().map(from_there).chain(own) {
+        for it in self.set.iter().cloned().map(from_there).chain(own) {
             // (each once, however many generations there are)
             match set.iter_mut().find(|there| **there == RoleRights { placed: there.placed, ..it.clone() }) {
                 Some(there) => there.placed = there.placed.max(it.placed),

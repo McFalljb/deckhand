@@ -15,7 +15,7 @@
 //! | an agent without a row, or with one that can't be read | it may nothing, and neither may those that it started |
 //!
 //! **An agent whose starter doesn't get to it may nothing either,** as long as that is so: a setting changed, or one of the two went to
-//! another project. It hears what would help.
+//! another project. It hears what would help. One from another machine is in no project here, so for it all of them are equally far.
 //!
 //! **An agent has what it was given for as long as it can come back,** and not only while its program runs. So nothing is said here
 //! when that ends: then its token is gone, and with it all that it could do. It goes on with the rights that follow by then.
@@ -120,12 +120,9 @@ impl Policy {
         // (whoever would come from themselves has nothing)
         found.insert(*agent, None);
         let origin = self.origins.get(agent)?;
-        let parent = origin.parent().and_then(|parent| match &self.origins.get(parent)?.by {
-            // What it starts here is on another machine for it, and gets no more than what it has at home. No setting here is why.
-            StartedBy::Elsewhere { rights } => Some(Ok(AgentRights { bounds: rights.all(), set: vec![], ..(**rights).clone() })),
-            _ => self.rights_from(parent, set, found),
-        });
-        let rights = origin.rights(parent.as_ref(), set);
+        let is_visitors = origin.parent().and_then(|parent| self.origins.get(parent)).is_some_and(|starter| matches!(starter.by, StartedBy::Elsewhere { .. }));
+        let parent = origin.parent().and_then(|parent| self.rights_from(parent, set, found));
+        let rights = origin.rights(parent.as_ref(), is_visitors, set);
         found.insert(*agent, rights.clone());
         rights
     }

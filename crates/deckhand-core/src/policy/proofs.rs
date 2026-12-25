@@ -697,34 +697,44 @@ fn a_start_that_isnt_allowed_leaves_nothing() {
     }
 }
 
-/// An agent of another machine has what both machines give it, and so have those that it starts here.
+/// An agent of another machine has what both machines give it, and whoever it starts here never has more: neither by a setting for
+/// their own role, nor by one that this machine takes from the other's.
 #[test]
 fn an_agent_from_elsewhere_follows_the_settings_here() {
+    const ATLAS: AgentRole = AgentRole::Atlas;
     let mut desk = Desk::new();
     let mut home = Policies::new(Rules::preset(Level::Free));
-    home.change(None, PolicyChange::Reach(PolicyReach { role: TAB, reach: Reach::PairedMachines })).unwrap();
-    home.change(None, files(TAB, Decision::Ask)).unwrap();
-    let rights_there = home.rights(None, TAB, Confinement::None, true).unwrap();
+    home.change(None, files(ATLAS, Decision::Ask)).unwrap();
     let visitor: AgentId = "agt_1@0707070707070707".parse().unwrap();
+    let says = |home: &Policies| Origin::new(StartedBy::Elsewhere { rights: Box::new(home.rights(None, ATLAS, Confinement::None, true).unwrap()) }, None, Confinement::None, true);
+    let has = |desk: &Desk| [&visitor, &agent(2)].map(|it| rights_of(desk.model(), it).map(|it| it.capability(Capability::Files)));
     desk.does(|cx| {
-        begins(cx, visitor, Origin::new(StartedBy::Elsewhere { rights: Box::new(rights_there.clone()) }, None, Confinement::None, true)).unwrap();
-        let by = StartedBy::Agent { agent: visitor, place: Reach::PairedMachines, beside: true, for_job: false, asked: None };
+        begins(cx, visitor, says(&home)).unwrap();
+        // (nearer than it can be, which counts for nothing)
+        let by = StartedBy::Agent { agent: visitor, place: Reach::OwnSession, beside: true, for_job: false, asked: None };
         begins(cx, agent(2), Origin::new(by, Some(project(1)), Confinement::None, true)).unwrap();
     });
-    for (decision, both) in [(Decision::Allow, Decision::Ask), (Decision::Deny, Decision::Deny)] {
-        desk.does(|cx| drop(choose(None, files(TAB, decision)).run(cx).unwrap()));
-        for it in [&visitor, &agent(2)] {
-            let rights = rights_of(desk.model(), it).unwrap();
-            assert_eq!((rights.capability(Capability::Files), rights.reach() < Reach::PairedMachines), (both, true));
-            assert!(rights.is_within(&rights_there));
-        }
+    use Decision::{Allow, Ask, Deny};
+    for (atlas, tab, both) in [(Allow, Allow, [Ask, Ask]), (Allow, Deny, [Ask, Deny]), (Deny, Allow, [Deny, Deny]), (Allow, Allow, [Ask, Ask])] {
+        desk.does(|cx| [files(ATLAS, atlas), files(TAB, tab)].into_iter().for_each(|it| drop(choose(None, it).run(cx).unwrap())));
+        assert_eq!(has(&desk), both.map(Some), "{atlas:?} {tab:?}");
+        assert!([&visitor, &agent(2)].iter().all(|it| rights_of(desk.model(), it).unwrap().reach() < Reach::PairedMachines));
     }
+    // It is in no project here. So with less than all of this machine it gets nowhere, and whoever it started may nothing.
+    let reach = |reach| choose(None, PolicyChange::Reach(PolicyReach { role: ATLAS, reach }));
+    let mut client = desk.program(Token { caller: Caller::Agent { agent: agent(2), role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    desk.does(|cx| drop(reach(Reach::LinkedProjects).run(cx).unwrap()));
+    assert_eq!(has(&desk), [Some(Ask), None]);
+    desk.runs(&mut client, "set a 1");
+    let refusal = refused(&mut desk, &mut client);
+    let lifts = refusal.lift().is_some_and(|lift| lift.also.contains(&SettingRef::Policy(reach(Reach::AllLocal))));
+    assert!(lifts && refusal.code() == ErrorCode::OutOfReach, "{refusal:?}");
+    desk.does(|cx| drop(reach(Reach::AllLocal).run(cx).unwrap()));
+    assert_eq!(has(&desk), [Some(Ask); 2]);
     // Its own machine says each time what it has by then.
-    desk.does(|cx| drop(choose(None, files(TAB, Decision::Allow)).run(cx).unwrap()));
-    home.change(None, files(TAB, Decision::Deny)).unwrap();
-    let less = StartedBy::Elsewhere { rights: Box::new(home.rights(None, TAB, Confinement::None, true).unwrap()) };
-    desk.does(|cx| begins(cx, visitor, Origin::new(less, None, Confinement::None, true)).unwrap());
-    assert_eq!([&visitor, &agent(2)].map(|it| rights_of(desk.model(), it).unwrap().capability(Capability::Files)), [Decision::Deny; 2]);
+    home.change(None, files(ATLAS, Decision::Deny)).unwrap();
+    desk.does(|cx| begins(cx, visitor, says(&home)).unwrap());
+    assert_eq!(has(&desk), [Some(Deny); 2]);
 }
 
 /// What an agent of another machine lacks at home, no setting here gives it. So neither it nor one that it starts is sent to one,
@@ -739,8 +749,10 @@ fn what_an_agent_from_elsewhere_lacks_at_home_no_setting_here_lifts() {
         home.change(None, reach(Reach::PairedMachines)).unwrap();
         let from = |home: &Policies| Origin::new(StartedBy::Elsewhere { rights: Box::new(home.rights(None, TAB, Confinement::None, true).unwrap()) }, None, Confinement::None, true);
         desk.does(|cx| {
+            // (nothing here is in its way)
+            drop(choose(None, reach(Reach::AllLocal)).run(cx).unwrap());
             begins(cx, visitor, from(&home)).unwrap();
-            let by = StartedBy::Agent { agent: visitor, place: Reach::PairedMachines, beside: true, for_job: false, asked: None };
+            let by = StartedBy::Agent { agent: visitor, place: Reach::AllLocal, beside: true, for_job: false, asked: None };
             begins(cx, agent(2), Origin::new(by, Some(project(1)), Confinement::None, true)).unwrap();
         });
         let mut clients = [visitor, agent(2)].map(|agent| desk.program(Token { caller: Caller::Agent { agent, role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));

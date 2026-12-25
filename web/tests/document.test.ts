@@ -154,6 +154,22 @@ test("what is typed without a pause is one step of the undo, and a pause or anot
   assert.equal(a.state.problem, null);
 });
 
+test("more than one edit may carry goes as several, one after the other, and no letter is cut", async () => {
+  const { core, all: [a, other] } = await writers(2, "ab");
+  const sizes = () => core.heard.flatMap((it) => (it.type === "command" && it.command.type === "doc.edit" ? [(it.command as unknown as DocEdit).changes] : []));
+  // (the first piece can end only inside of a letter, or before it)
+  a.types(`x${"👩".repeat(300_000)}`);
+  await core.clock.pass(100);
+  assert.deepEqual(sizes().map((changes) => changes.map((it) => new TextEncoder().encode(it.insert).length)), [[(1 << 20) - 3], [1_200_001 - (1 << 20) + 3]]);
+  const seen = () => [other.text === a.text, a.text.length];
+  assert.deepEqual(seen(), [true, 600_003]);
+  a.file.types(Array.from({ length: 1500 }, (_, n) => ({ at: n * 4 + 1, delete: 2, insert: "" })), { from: 0, to: 0 }, core.clock.now);
+  await core.clock.pass(100);
+  assert.deepEqual(sizes().slice(2).map((changes) => changes.length), [1000, 500]);
+  assert.deepEqual(seen(), [true, 597_003]);
+  core.check();
+});
+
 test("a page that shows a document in two tabs has it once, and lets go of it once neither does", async () => {
   const { core, all: [a] } = await writers(1, "ab");
   const again = Documents.get(a.page).open(DOC, "tab_2");

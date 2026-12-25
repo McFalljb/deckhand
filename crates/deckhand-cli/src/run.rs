@@ -284,3 +284,36 @@ fn for_shell(word: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-./:=@%+,#".contains(&b);
     if !word.is_empty() && !word.starts_with(['#', '=']) && word.bytes().all(plain) { word.into() } else { format!("'{}'", word.replace('\'', r"'\''")) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As v1 did: longer than the core itself takes for it, so that its own answer comes first.
+    #[test]
+    fn each_command_is_waited_for_as_long_as_it_may_take() {
+        const WEEK: u64 = 7 * 24 * 60 * 60;
+        for (line, seconds) in [
+            ("state", 30),
+            ("browser tabs", 30),
+            ("browser click tab_7 a", 40),
+            ("app input tab_9 [{}]", 40),
+            ("browser upload tab_7 a /b", 130),
+            ("browser wait tab_7 --loaded", 30),
+            ("browser wait tab_7 --loaded --timeout-ms 120000", 125),
+            ("app call tab_9 a", 30),
+            ("app call tab_9 a --timeout-ms 60000", 65),
+            ("app call tab_9 a --timeout-ms 0", 30),
+            ("ask-user 'Which one?'", WEEK),
+            ("ask-user 'Which one?' --timeout-ms 1000", 6),
+            ("wait", WEEK),
+            ("wait --timeout-ms 600000", 605),
+        ] {
+            let typed = given::split(line).unwrap();
+            let Some((Named::Command(name), rest)) = given::find(&typed) else { panic!("{line}") };
+            let entry = name.entry().unwrap();
+            let command = given::command(name, given::words(entry.args, rest, &Here).unwrap(), &Here).unwrap();
+            assert_eq!(patience(&command, entry.does), Duration::from_secs(seconds), "{line}");
+        }
+    }
+}

@@ -95,6 +95,10 @@ impl Domain for Jobs {
 ```
 `Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
 
+**What needs a core with nobody there** each domain says of itself: `fn keeps_awake(&self, now: Now) -> bool`, asked after every turn. It is false unless you write it. The engine counts whoever is connected, requests that aren't over and what isn't stored yet, and `launch` every program that somebody wants. So a run, a service or a plugin's command that is a program needs no word more. These have to answer for the rest: *W3-B* a held session that is no program of `launch`'s; *W4-F* (jobs) an enabled schedule, and a run that waits; *W4-F* (services) one that is due, waits to start again, or is away; *W4-I* (plugins) a plugin with `background = true`, and a command that waits in its queue; *W4-G* (machines) a linked machine that is online and has something running there; *W3-E* (web) that web access is on. A plugin's host that only idles keeps nobody.
+
+**How a core ends** is told apart in `engine/ends.rs`. For `quit` and *stop all* (*W4-H*) a handler calls `ends::quit(cx, &unsaved)` or `ends::stop_all(cx, &unsaved)` last: after the window has sent what was typed, what is to be saved is saved, and the services have ended.
+
 **A program** (`launch`). Whatever does something is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
 ```rust
 let plan = LaunchPlan {
@@ -245,6 +249,7 @@ Every one is in `limits.rs`, with its class and what happens when it is full. Wh
 | Units in one turn | 1,000 | the next turn goes on at once |
 | Clients without a link that can come back | 4,096 | the oldest goes, as after its hour |
 | Clients remembered | 20,000 | a new epoch. Whoever can still come back stays |
+| A core that nobody needs | 10 minutes without a break, while the machine is awake | it ends (`engine/ends.rs`) |
 | Workers | files 4, git 4, network 4, programs 8, index 1 | 64, 64, 32, 64, 16 more wait; then `queue_full`. The same work that nobody asked for, twice in the queue, is one |
 | Waiting for a worker's place | 60 s | `timeout`; it never started |
 

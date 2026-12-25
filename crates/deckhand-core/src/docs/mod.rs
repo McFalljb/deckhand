@@ -53,6 +53,10 @@ impl Docs {
     pub fn lost_with(&self, tab: TabId) -> Option<DocId> {
         self.open.iter().find(|(_, doc)| doc.tabs == [tab] && unsaved(doc.rev, doc.saved)).map(|(id, _)| *id)
     }
+    /// Those with text that isn't in their files.
+    pub fn unsaved(&self) -> impl Iterator<Item = DocId> {
+        self.open.iter().filter(|(_, doc)| unsaved(doc.rev, doc.saved)).map(|(id, _)| *id)
+    }
     pub fn is_shown_in(&self, tab: TabId) -> bool {
         self.open.iter().any(|(_, doc)| doc.tabs.contains(&tab))
     }

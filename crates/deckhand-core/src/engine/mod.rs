@@ -3,6 +3,7 @@
 
 pub mod command;
 pub mod cx;
+pub mod ends;
 mod events;
 mod gate;
 pub mod inbox;
@@ -61,7 +62,7 @@ pub(crate) use requests::{in_status, questions};
 
 use crate::{
     activity,
-    limits::{self, CLIENT_WAIT, UNITS_PER_TURN_MAX, WRITE_AGAIN},
+    limits::{self, CLIENT_WAIT, REST, UNITS_PER_TURN_MAX, WRITE_AGAIN},
     machines,
     model::{
         Domain, Model,
@@ -75,6 +76,7 @@ use crate::{
 };
 use command::{AnyCommand, Told};
 use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
+use ends::Ending;
 use events::{About, Events};
 use gate::Whose;
 use io::{Effect, Found, FromHolder, Lasts, Mark, Peer, Pool, Sent};
@@ -191,6 +193,9 @@ pub struct Core {
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
     not_before: Moment,
+    /// Since when nobody has needed it.
+    rests: Option<Moment>,
+    ending: Option<Ending>,
 }
 
 type Ran = Result<(), Broken>;
@@ -199,7 +204,7 @@ type Handlers = fn(&Command) -> &dyn AnyCommand;
 impl Core {
     /// Reads the store. An error: it can't be read, and nothing was changed. It never counts as empty.
     pub fn start(mut io: Box<dyn Io>, setup: Setup) -> Result<Self, String> {
-        let Found { rows, may_lack } = io.load()?;
+        let Found { rows, revision, may_lack, marked } = io.load()?;
         let mut model = Model::default();
         for row in rows {
             let table = model.tables_mut().into_iter().find(|table| table.kept() == Some(&row.table));
@@ -211,6 +216,7 @@ impl Core {
         if model.engine.store.unread().next().is_some() {
             return Err("a newer Deckhand has used this store".into());
         }
+        let may_lack = may_lack || marked.knows_of_more(model.engine.store.get(&()).map(|store| Mark { epoch: store.epoch, revision }));
         assert!(setup.large_view <= FRAME_BYTES_MAX as usize, "a message is one frame");
         model.engine.setup.insert((), setup);
         model.settle();
@@ -230,6 +236,8 @@ impl Core {
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
+            rests: None,
+            ending: None,
         };
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
         // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
@@ -241,6 +249,7 @@ impl Core {
             core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
         }
         core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");
+        core.look_whether_it_rests();
         Ok(core)
     }
 
@@ -258,7 +267,9 @@ impl Core {
         // (what breaks after a commit can't be taken back)
         catch_unwind(AssertUnwindSafe(|| {
             self.take(event)?;
-            self.go_on_with_all()
+            self.go_on_with_all()?;
+            self.look_whether_it_rests();
+            Ok(())
         }))
         .unwrap_or(Err(Broken))
     }
@@ -337,9 +348,10 @@ impl Core {
             return Some(now.mono);
         }
         let by_itself = self.model.next(now).map(|at| at.max(self.not_before));
-        let owed = (self.model.owes() || !self.held.is_empty()).then_some(self.not_before);
+        let owed = self.is_owed_something().then_some(self.not_before);
+        let rested = self.rests.filter(|_| self.ending.is_none()).map(|since| since.after(REST));
         let clients = self.clients.0.values().filter_map(|client| client.until);
-        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(clients).min()
+        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).min()
     }
     fn deadline(&mut self) -> Ran {
         let now = self.io.now();
@@ -349,11 +361,14 @@ impl Core {
         let gone = self.clients.0.iter().filter(|(_, client)| client.until.is_some_and(|until| until <= now.mono)).map(|(client, _)| *client);
         // (all in one unit: one commit. If they are too many, the next turn goes on at once.)
         self.forget(gone.take(UNITS_PER_TURN_MAX).collect())?;
+        if self.has_rested() {
+            self.ending.get_or_insert(Ending::Rest);
+        }
         if now.mono < self.not_before {
             return Ok(());
         }
         let lasts = if self.held.iter().any(|word| word.effect == Effect::Acts) { Lasts::PowerCut } else { Lasts::Crash };
-        if (self.model.owes() || !self.held.is_empty()) && self.pay(lasts).is_err() {
+        if self.is_owed_something() && self.pay(lasts).is_err() {
             return Ok(());
         }
         // Each in a unit of its own: what goes wrong in one costs the others nothing.
@@ -749,6 +764,7 @@ impl Core {
                 Ok(Told::Later) => self.not_yet(id),
             }
         }
+        self.ending = self.ending.or(turn.ends);
         turn.to_holder.into_iter().for_each(|word| self.tell_holder(word, of));
         turn.streams.into_iter().for_each(|stream| self.stream(stream));
         turn.decided.into_iter().for_each(|it| self.decided(it));
@@ -1014,6 +1030,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl Domain for Own {
+    /// (A client that only can come back isn't there.)
+    fn keeps_awake(&self, _: Now) -> bool {
+        self.links().next().is_some()
+    }
     fn next(&self, _: Now) -> Option<Moment> {
         let hellos = self.links.iter().filter_map(|(_, link)| link.until);
         let tick = self.has_listeners().then(|| self.ticked.get(&()).map_or(Moment(0), |last| last.after(TICK)));

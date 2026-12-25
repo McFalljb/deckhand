@@ -186,7 +186,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
   |---|---|---|---|---|
   | `settings` | – | | `claude`, `pi`, `agents` | terminal activity usage memory harness; `agents` also acp |
   | `policy` | – | | `acp_harness` | activity harness acp |
-  | `terminal` | – | | `sessions` | settings workspace docs terminal launch activity library harness |
+  | `terminal` | settings | | `sessions` | settings workspace docs terminal launch activity library harness |
   | `launch` | policy terminal | | `mail` | workspace activity harness sessions |
   | `workspace` | settings policy | | `viewer` | workspace docs sessions |
   | `ledger` | policy workspace | | `tabhost` | workspace terminal activity sessions |

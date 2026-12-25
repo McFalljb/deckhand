@@ -21,6 +21,7 @@ use deckhand_protocol::{
 use super::{
     Handlers,
     command::{Answer, Later, Outcome, Told, told},
+    ends::Ending,
     events::About,
     gate::Seen,
     hex,
@@ -148,6 +149,8 @@ pub(super) struct Turn {
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.
     pub has_happened: bool,
+    /// The core ends after it: `ends`.
+    pub ends: Option<Ending>,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -155,6 +158,7 @@ impl Turn {
     }
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
+            || self.ends.is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves.

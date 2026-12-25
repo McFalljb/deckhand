@@ -142,8 +142,42 @@ pub struct Stored {
 pub struct Found {
     /// Every row, as `commit` was given it.
     pub rows: Vec<Stored>,
-    /// Commits can be missing at its end: the machine was started anew since the last one, or the store was put back.
+    /// Of the last commit that is in it.
+    pub revision: u64,
+    /// Commits can be missing at its end, as the store itself knows: the machine was started anew since the last one, or it is a
+    /// copy.
     pub may_lack: bool,
+    /// The same as the session holder knows. **Ask it first,** and only then begin: after the first commit nobody can tell any
+    /// more.
+    pub marked: Marked,
+}
+/// What the session holder was told of a store (`Process::stored`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Marked {
+    /// There is no holder, or no core has told it anything.
+    #[default]
+    Nothing,
+    Last(Mark),
+    /// One is there, and doesn't answer, or nobody here can read what it says. That isn't nothing.
+    Unknown,
+}
+impl Marked {
+    /// `mark`: as `Mark::text` made it, or nothing.
+    pub fn read(mark: &[u8]) -> Self {
+        let read = |mark: &str| {
+            let (epoch, revision) = mark.split_once(' ')?;
+            Some(Mark { epoch: epoch.parse().ok()?, revision: revision.parse().ok()? })
+        };
+        if mark.is_empty() { Self::Nothing } else { str::from_utf8(mark).ok().and_then(read).map_or(Self::Unknown, Self::Last) }
+    }
+    /// Whether there was more in the store than now, or it was another one. `now`: `None` for a new store.
+    pub(super) fn knows_of_more(self, now: Option<Mark>) -> bool {
+        match (self, now) {
+            (Self::Nothing, _) => false,
+            (Self::Last(last), Some(now)) => last.epoch != now.epoch || last.revision > now.revision,
+            (Self::Last(_), None) | (Self::Unknown, _) => true,
+        }
+    }
 }
 
 /// Which state of the store something is about. It goes up with every commit.
@@ -151,6 +185,12 @@ pub struct Found {
 pub struct Mark {
     pub epoch: StoreEpoch,
     pub revision: u64,
+}
+impl Mark {
+    /// For the session holder, which keeps it for the next core and doesn't read it: `Marked::read`.
+    pub fn text(self) -> String {
+        format!("{} {}", self.epoch, self.revision)
+    }
 }
 
 pub trait Clock {

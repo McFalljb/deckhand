@@ -1,0 +1,201 @@
+//! When a core ends that nothing went wrong in, and what it says before.
+
+use deckhand_holder_wire::message::Leave;
+use deckhand_protocol::{
+    command::{
+        desk::{DocDecision, SettingSet, UnsavedFate},
+        files::{DiskHasNothing, OnDisk},
+    },
+    id::{DocId, TabId},
+    message::{Call, CallWhat},
+    settings::Setting,
+};
+
+use super::*;
+use crate::{engine::ends, launch};
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// What it is needed for, each by itself: it doesn't end while that lasts, and ten minutes after it.
+#[test]
+pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
+    type Does = fn(&mut Desk);
+    let window: Does = |desk| _ = desk.window();
+    let request: Does = |desk| {
+        // (whoever asked has hung up, and the user can still say yes: for an hour)
+        desk.does(|cx| cx.model.probe.set("lost", "x"));
+        let mut agent = desk.agent(1, Level::Free);
+        desk.runs(&mut agent, "set a 1");
+        desk.hangs_up(&agent);
+    };
+    let program: Does = |desk| {
+        desk.attaches();
+        desk.does(|cx| {
+            launch::users_environment(cx, [("HOME".to_string(), HOME.to_string())].into());
+            probe::launch(cx, "child.1", launch::LaunchPlan { speaks: None, ..probe::plan(launch::Speaker::Script) }).unwrap();
+        });
+        // (nobody can ask the holder now, and it may live on)
+        desk.cuts(1);
+    };
+    let owed: Does = |desk| {
+        desk.there.0.borrow_mut().trouble = Some(full());
+        desk.happens(|cx| cx.model.probe.set("a", "1"));
+    };
+    let of_a_domain: Does = |desk| desk.does(|cx| cx.model.probe.set("awake", "a schedule"));
+    let ends: [(&str, Does, Does); 5] = [
+        ("a client", window, |desk| {
+            let link = desk.model().engine.window().unwrap();
+            desk.turn(Event::Closed { link, by_them: true });
+        }),
+        ("a request", request, |desk| desk.does(|cx| cx.model.probe.set("gone", "x"))),
+        ("a program", program, |desk| {
+            desk.holder_dies();
+            desk.attaches();
+        }),
+        ("what isn't stored", owed, |desk| desk.there.0.borrow_mut().trouble = None),
+        ("a domain", of_a_domain, |desk| desk.does(|cx| cx.model.probe.unset("awake"))),
+    ];
+    for (what, begins, is_over) in ends {
+        let mut desk = Desk::new();
+        desk.later(REST - MINUTE);
+        begins(&mut desk);
+        (0..50).for_each(|_| desk.later(MINUTE));
+        assert_eq!(desk.core.ending(), None, "{what}");
+        is_over(&mut desk);
+        desk.later(REST - Duration::from_secs(1));
+        assert_eq!(desk.core.ending(), None, "{what}: not without a break");
+        desk.later(Duration::from_secs(6)); // (what is owed waits 5 s for the disk)
+        assert_eq!(desk.core.ending(), Some(Ending::Rest), "{what}");
+        assert!(desk.core.next_deadline().is_none(), "{what}: it is said once");
+    }
+}
+
+/// Whoever has asked hears that it is done, and then the window is told to close. Nobody else hears a word, and with a signal
+/// nobody does: whoever loses a link comes back.
+#[test]
+fn each_end_is_told_to_those_it_is_for() {
+    for how in [Ending::Quit, Ending::StopAll, Ending::Signal, Ending::Successor] {
+        let mut desk = Desk::new();
+        let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
+        desk.runs(&mut agent, "wait");
+        desk.heard(&mut agent);
+        desk.runs(&mut window, "set a 1");
+        desk.core.end(how);
+        desk.core.check();
+        assert_eq!(desk.core.ending(), Some(how));
+        let closes = |message: &CoreMessage| matches!(message, CoreMessage::Call(Call { what: CallWhat::CloseWindow(_), .. }));
+        let said = desk.hears(&mut window);
+        assert_eq!((said.len(), said.iter().position(closes)), if matches!(how, Ending::Quit | Ending::StopAll) { (2, Some(1)) } else { (1, None) }, "{how:?}: {said:?}");
+        assert_eq!(desk.hears(&mut agent), [], "{how:?}");
+    }
+}
+
+/// The two commands' own part. It says nothing of a document that isn't saved only if the user has let go of that very text.
+#[test]
+fn nothing_that_isnt_saved_goes_with_a_quit() {
+    let (doc, tab) = (DocId::here(1), TabId::here(1));
+    type By = fn(&mut Cx<'_>, &[DocDecision]) -> Result<(), Refusal>;
+    for (by, leave) in [(ends::quit as By, Leave::Stay), (ends::stop_all, Leave::EndAll)] {
+        let mut desk = Desk::new();
+        desk.does(|cx| cx.model.docs.put(doc, Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), tab));
+        let decided = |rev: u32, then| vec![DocDecision { doc, rev: rev.into(), then }];
+        for not_enough in [vec![], decided(2, UnsavedFate::Discard), decided(3, UnsavedFate::Save)] {
+            desk.does(|cx| assert_eq!(by(cx, &not_enough).unwrap_err().code(), ErrorCode::UnsavedChanges, "{not_enough:?}"));
+        }
+        assert_eq!(desk.core.ending(), None);
+        desk.does(|cx| by(cx, &decided(3, UnsavedFate::Discard)).unwrap());
+        assert_eq!(desk.core.ending().map(Ending::leave), Some(leave));
+    }
+}
+
+/// It isn't only said that the disk is full: what has happened is stored as soon as it can be, at the very end too. And a
+/// signal says in the log what isn't saved.
+#[test]
+fn what_is_owed_is_paid_before_the_end() {
+    for is_full in [false, true] {
+        let mut desk = Desk::new();
+        desk.window();
+        desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
+        desk.there.0.borrow_mut().trouble = Some(full());
+        desk.happens(|cx| cx.model.probe.set("a", "1"));
+        if !is_full {
+            desk.there.0.borrow_mut().trouble = None;
+        }
+        desk.core.end(Ending::Signal);
+        let world = desk.there.0.borrow();
+        assert_eq!(world.store.contains_key(&("probe".into(), "\"a\"".into())), !is_full);
+        assert_eq!(world.notes.iter().filter(|note| note.contains("can't be stored")).count(), usize::from(is_full));
+        assert!(world.notes.iter().any(|note| note.contains("1 documents") && note.contains("its window hasn't sent")), "{:?}", world.notes);
+    }
+}
+
+/// The user's choice is stored, shown, and said to the holder: when it changes, and first of all on each link.
+#[test]
+fn whether_programs_go_on_is_told_to_every_holder() {
+    let set = |keeps| SettingSet { setting: Setting::KeepSessions(keeps) };
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let told = |desk: &Desk| desk.there.0.borrow().holder.keeps.clone();
+    desk.asks(&mut window, set(false));
+    assert_eq!((desk.answer(&mut window), told(&desk)), (Done, vec![]), "nobody is there");
+    desk.attaches();
+    assert_eq!(told(&desk), [false]);
+    // (what is so already isn't said again)
+    for keeps in [false, true, true, false] {
+        desk.asks(&mut window, set(keeps));
+        assert_eq!((desk.answer(&mut window), desk.model().settings.keeps_sessions()), (Done, keeps));
+    }
+    assert_eq!(told(&desk), [false, true, false]);
+    // It is changed for good, or it isn't.
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.asks(&mut window, set(true));
+    assert_eq!((desk.answer(&mut window), told(&desk).len()), (Refused(ErrorCode::DiskFull), 3));
+    desk.there.0.borrow_mut().trouble = None;
+    desk.restart(Ends::Killed);
+    desk.attaches();
+    assert_eq!(told(&desk), [false]);
+    // Nobody else changes it, and the other settings aren't there yet.
+    let mut agent = desk.agent(1, Level::Free);
+    desk.asks(&mut agent, set(true));
+    assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::UserOnly));
+    let mut window = desk.window();
+    desk.asks(&mut window, SettingSet { setting: Setting::DimPanes(true) });
+    assert!(matches!(desk.answer(&mut window), Refused(_)));
+    assert_eq!(told(&desk), [false]);
+}
+
+/// The holder was told of every commit. So a store that has fewer than it knows of, or that is another one, was put back, whatever
+/// the store itself says; and then nobody is told of a request that it doesn't know that it never ran.
+#[test]
+fn a_store_that_was_put_back_is_known_by_what_the_holder_was_told() {
+    use io::Marked as T;
+    let mut desk = Desk::new();
+    desk.does(|cx| cx.model.probe.set("a", "1"));
+    let (epoch, revision) = (desk.core.model.engine.epoch(), desk.there.0.borrow().revision);
+    let mark = |epoch, revision| T::Last(Mark { epoch, revision });
+    assert_eq!(T::read(Mark { epoch, revision }.text().as_bytes()), mark(epoch, revision));
+    let other = StoreEpoch(epoch.0 ^ 1);
+    let cases = [
+        (T::read(b""), false),
+        (mark(epoch, revision), false),
+        // (the last core was killed before it could say it)
+        (mark(epoch, revision - 1), false),
+        (mark(epoch, revision + 1), true),
+        (mark(other, revision), true),
+        (mark(other, 1), true),
+        (T::Unknown, true),
+        (T::read(b"of a later core"), true),
+        (T::read(&[0xff]), true),
+    ];
+    let before = desk.there.0.borrow().store.clone();
+    for (told, may_lack) in cases {
+        {
+            let mut world = desk.there.0.borrow_mut();
+            (world.store, world.revision, world.marked_before) = (before.clone(), revision, told);
+        }
+        desk.restart(Ends::Killed);
+        assert_eq!(desk.core.model.engine.epoch() != epoch, may_lack, "{told:?}");
+    }
+    // Nothing is there any more, and the holder knows that something was.
+    assert!(T::Unknown.knows_of_more(None) && mark(epoch, 1).knows_of_more(None) && !T::Nothing.knows_of_more(None));
+}

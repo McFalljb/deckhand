@@ -84,7 +84,7 @@ impl Chance for World {
 impl Storage for World {
     fn load(&mut self) -> Result<Found, String> {
         let rows = self.rows.lock().unwrap().iter().map(|((table, key), row)| Stored { table: table.clone(), key: key.clone(), row: row.clone() }).collect();
-        Ok(Found { rows, may_lack: false })
+        Ok(Found { rows, ..Found::default() })
     }
     fn commit(&mut self, changes: &[Change], _: Lasts) -> Result<u64, Refusal> {
         let mut rows = self.rows.lock().unwrap();

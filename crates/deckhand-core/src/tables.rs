@@ -60,6 +60,10 @@ macro_rules! domains {
             pub(crate) fn next(&self, now: Now) -> Option<Moment> {
                 DUES.iter().filter_map(|(next, _)| next(self, now)).min()
             }
+            pub(crate) fn keeps_awake(&self, now: Now) -> bool {
+                $( $(#[$m])* if self.$name.keeps_awake(now) { return true; } )*
+                self.engine.keeps_awake(now)
+            }
             pub(crate) fn check(&self) {
                 $( $(#[$m])* <crate::$name::$state as Domain>::check(self); )*
             }
@@ -80,7 +84,7 @@ domains! {
     // them, is refused by `scripts/check-rust-domains.py`.
     settings: Settings [];
     policy: Policy [];
-    terminal: Terminals [];
+    terminal: Terminals [Settings];
     launch: Launches [Policy Terminals];
     workspace: Workspace [Settings Policy];
     ledger: Ledger [Policy Workspace];

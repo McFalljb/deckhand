@@ -203,7 +203,7 @@ fn is_the_window(cx: &mut Cx<'_>, this: ProcessId) -> Result<(), Refusal> {
     Ok(())
 }
 #[derive(Debug, Clone, PartialEq)]
-struct Closes;
+pub(super) struct Closes;
 impl Step for Closes {
     type Came = Done;
     type Reply = Done;

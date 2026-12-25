@@ -59,7 +59,9 @@ args! {
     pub struct UrlEvent { url: WebAddress }
 }
 checked! {
-    /// An empty text only empties the field (`clear`).
+    /// An empty text only empties the field (`clear`). Whoever does it never says the text again, in no refusal of it and in no
+    /// detail: what came of a request can be asked for by another program than the one that typed it, and that one can't know
+    /// what to leave out.
     pub struct BrowserType { tab: TabId, text: Text ; selector: SomeLine, clear: bool, submit: bool }
     /// Chords with a space between them: `Shift+Tab Enter`.
     pub struct BrowserPress { tab: TabId, keys: SomeLine ; selector: SomeLine }
@@ -227,7 +229,7 @@ impl AppInput {
     pub fn check(&self) -> Result<(), &'static str> {
         for event in self.events.as_slice() {
             let fields: BTreeMap<String, Json> = event.read().map_err(|_| "`events`: each is an object, like {\"event\": \"key\", \"action\": \"down\", \"key\": \"w\"}")?;
-            if !fields.get("event").is_some_and(|event| event.read::<String>().is_ok_and(|event| !event.is_empty())) {
+            if !fields.get("event").is_some_and(|event| event.read::<SomeLine>().is_ok()) {
                 return Err("`events`: each says which one it is, like \"event\": \"key\"");
             }
             if fields.keys().any(|key| ["type", "v", "id", "source"].contains(&key.as_str())) {

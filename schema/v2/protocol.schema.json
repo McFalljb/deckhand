@@ -5254,7 +5254,7 @@
     },
     "BrowserType": {
       "additionalProperties": false,
-      "description": "An empty text only empties the field (`clear`).",
+      "description": "An empty text only empties the field (`clear`). Whoever does it never says the text again, in no refusal of it and in no\ndetail: what came of a request can be asked for by another program than the one that typed it, and that one can't know\nwhat to leave out.",
       "properties": {
         "clear": {
           "type": [
@@ -13839,7 +13839,7 @@
             "words": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Line"
+                  "$ref": "#/$defs/SomeLine"
                 },
                 {
                   "type": "null"
@@ -29598,7 +29598,7 @@
         "words": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/SomeLine"
             },
             {
               "type": "null"

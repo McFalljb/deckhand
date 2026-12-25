@@ -10,7 +10,7 @@ use crate::{
     macros::{args, checked, choice, union, wire},
     memory::{MemoryRef, NoteRef},
     number::{Count, Positive},
-    text::{FileArg, HarnessId, HostPath, Line, Sha256, SomeText, Text, Wall},
+    text::{FileArg, HarnessId, HostPath, Line, Sha256, SomeLine, SomeText, Text, Wall},
     version::OrNew,
     which::{ForOneHarness, FromSource, OneSkill, OrAll, Place, TemplatePlace, TheseHarnesses, TheseProjects, TheseTools, ToolPlace},
 };
@@ -18,7 +18,7 @@ use crate::{
 // ---- memory
 args! {
     /// Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
-    pub struct MemorySearch { ; words: Line, only: MemoryKind, project: ProjectId, since: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: Positive }
+    pub struct MemorySearch { ; words: SomeLine, only: MemoryKind, project: ProjectId, since: Wall, harness: HarnessId, model: Line, errors: bool, after: Line, limit: Positive }
     pub struct MemoryOpen { what: MemoryRef ; tools: bool, after: Line }
     /// `error`: the exact error this answers. `pin`: at every start. `keep_both`: a similar one stays. Without `owner` it
     /// is the caller's own project's, and never everyone's.

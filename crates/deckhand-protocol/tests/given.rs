@@ -505,6 +505,7 @@ fn a_line_takes_a_few_arguments_with_any_command() {
     let own = |text: &str| line(text).map(|it| (it.json, it.help, it.rest, it.wait_ms));
     assert_eq!(own("tab close --json tab_7 --wait-ms 500 --rest=tabs:tab_7").unwrap(), (true, false, Some("tabs:tab_7".into()), Some(500)));
     assert_eq!(own("tab close tab_7").unwrap(), (false, false, None, None));
+    assert_eq!(own("tab close tab_7 --json=true --help=false").unwrap(), (true, false, None, None));
     assert_eq!((own("tab close -h").unwrap().1, own("tab close --x 1 --help").is_err(), own("tab close --help").unwrap().1), (true, true, true));
     // What is a value stays one.
     let a_text = line("browser type tab_7 -- --json").unwrap();
@@ -514,8 +515,11 @@ fn a_line_takes_a_few_arguments_with_any_command() {
         ("tab close --tab --json tab_7", "A value is missing after --tab: "),
         ("tab close tab_7 --rest", "A value is missing after --rest: "),
         ("tab close tab_7 --rest --json", "A value is missing after --rest: "),
-        ("tab close tab_7 --wait-ms 0", "`--wait-ms` is a number of milliseconds, and not \"0\"."),
-        ("tab close tab_7 --wait-ms soon", "`--wait-ms` is a number of milliseconds, and not \"soon\"."),
+        ("tab close tab_7 --wait-ms 0", "`--wait-ms` is a number of milliseconds, from 1 on."),
+        ("tab close tab_7 --wait-ms soon", "`--wait-ms` is a number, and not \"soon\"."),
+        ("tab close tab_7 --wait-ms=-1", "`--wait-ms` can't be -1: "),
+        ("tab close tab_7 --help=yes", "`--help` is true or false."),
+        ("tab close tab_7 --json=", "`--json` is true or false."),
         ("tab close tab_7 --args '{}'", "`--args` has all of the arguments in it, so nothing else goes with it."),
         ("tab close --args tab_7", "`--args` isn't an object with the command's arguments: "),
         ("tab close --args '{\"tab\":'", "`--args` isn't JSON: "),
@@ -584,7 +588,26 @@ fn the_next_line_is_what_was_understood() {
     let line = r#"memory search --args '{"words": "it is", "after": "a"}' --json"#;
     let next = again(line, &given::Next::After("--b".into()));
     assert_eq!(next, r#"deckhand memory search --args '{"after":"--b","words":"it is"}' --json"#);
-    assert_eq!(again(line, &rest), format!("{} --rest problems:4%0f", r#"deckhand memory search --args '{"words": "it is", "after": "a"}' --json"#));
+    assert_eq!(again(line, &rest), format!("{} --rest problems:4%0f", r#"deckhand memory search --args '{"after":"a","words":"it is"}' --json"#));
+    // Nor is there such a line, but what to change in the object is said.
+    let too_long = format!(r#"memory search --args '{{"words":"it is","model":"{}"}}'"#, "m".repeat(5000));
+    for line in ["memory search --args '{\"words\":\"a\u{202e}b\"}'", &too_long] {
+        assert_eq!(again(line, &given::Next::After("p2".into())), "the same command with \"after\": \"p2\" in its object");
+        assert_eq!(again(line, &rest), "the same command with --rest problems:4%0f");
+    }
+    // Each stands there once, under its own name: what has a place and isn't there leaves none for the next one.
+    for (line, next) in [
+        ("skill lint --content x --text x", "skill lint x"),
+        ("browser navigate --tabId tab_7 --tab_id=tab_7 --url example.com --wait-ms 5", "browser navigate tab_7 example.com --wait-ms 5"),
+        ("browser scroll tab_7 --dy=-600 --json", "browser scroll tab_7 --dy=-600 --json"),
+        ("memory search --limit 3 --notes it is", "memory search 'it is' --notes --limit 3"),
+        ("memory search --notes -- --x", "memory search --words=--x --notes"),
+        ("file trash a.md 'b c.md'", "file trash a.md 'b c.md'"),
+        ("file trash -- a.md --b.md", "file trash --paths a.md --paths=--b.md"),
+        (r#"app call tab_9 m '{"a": 1e400}' --timeout-ms 5"#, r#"app call tab_9 m '{"a": 1e400}' --timeout-ms 5"#),
+    ] {
+        assert_eq!(again(line, &rest), format!("deckhand {next} --rest problems:4%0f"), "{line}");
+    }
 }
 
 /// A file's text is taken as it came. What is typed or sent as a message loses the end of its last line.

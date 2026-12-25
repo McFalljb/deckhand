@@ -1226,7 +1226,9 @@ export type BrowserTabsReply = { tabs: Array<BrowserTabRow>, };
  */
 export type BrowserTakeOver = { tab: TabId, on: boolean, };
 /**
- * An empty text only empties the field (`clear`).
+ * An empty text only empties the field (`clear`). Whoever does it never says the text again, in no refusal of it and in no
+ * detail: what came of a request can be asked for by another program than the one that typed it, and that one can't know
+ * what to leave out.
  */
 export type BrowserType = { tab: TabId, text: Text, selector?: SomeLine, clear?: boolean, submit?: boolean, };
 export type BrowserUpload = { tab: TabId, selector: SomeLine, paths: [FileArg, ...Array<FileArg>], };
@@ -2188,7 +2190,7 @@ export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` 
 /**
  * Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
  */
-export type MemorySearch = { words?: Line, only?: MemoryKind, project?: ProjectId, since?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: Positive, };
+export type MemorySearch = { words?: SomeLine, only?: MemoryKind, project?: ProjectId, since?: Wall, harness?: HarnessId, model?: Line, errors?: boolean, after?: Line, limit?: Positive, };
 /**
  * `nowhere`: words that matched nothing at all. `indexed`: how much of everything was searched, in
  * thousandths, while the index is being built.

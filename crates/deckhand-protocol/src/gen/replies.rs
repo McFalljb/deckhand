@@ -46,7 +46,8 @@ struct Table<'a> {
 }
 
 /// # Panics
-/// If the schema has a form that isn't here, or if `WRITTEN_BY` names what isn't there.
+/// If the schema has a form that isn't here, or one that can't be read back by its fields, or if `WRITTEN_BY` names what isn't
+/// there.
 pub fn table() -> String {
     let schema = schema::whole();
     let mut table = Table { types: schema["$defs"].as_object().expect("it has types"), found: BTreeSet::new(), left: vec![], said: BTreeSet::new() };
@@ -165,19 +166,25 @@ impl Table<'_> {
         if is_choice(looked_up[0]) && looked_up[1..].iter().all(|one| one["type"] == "string") {
             return "Choice".into();
         }
+        let kinds: BTreeSet<_> = looked_up.iter().map(|one| one["type"].as_str().unwrap_or_else(|| panic!("{at}: one of several has no type of JSON: {one}"))).collect();
+        assert_eq!(kinds.len(), several.len(), "{at}: JSON doesn't tell these apart, so nobody knows whose words they are");
         format!("Either(&[{}])", several.iter().map(|one| self.is(one, at)).collect::<Vec<_>>().join(", "))
     }
     /// The fields of these: of several only some are there.
     fn record(&mut self, several: &[&Value], at: &str) -> String {
         let name = at.split('.').next().unwrap_or(at);
-        let mut fields = vec![];
+        let mut fields: Vec<(&String, String)> = vec![];
         for one in several {
             for (field, is) in one["properties"].as_object().into_iter().flatten() {
                 let needed = several.len() == 1 && one["required"].as_array().is_some_and(|needed| needed.iter().any(|needed| needed == field));
-                fields.push(format!("{}({field:?}, {})", if needed { "must" } else { "may" }, self.is(is, &format!("{name}.{field}"))));
+                let is = format!("{}({field:?}, {})", if needed { "must" } else { "may" }, self.is(is, &format!("{name}.{field}")));
+                match fields.iter().find(|(there, _)| *there == field) {
+                    Some((_, other)) => assert_eq!(*other, is, "{at}: `{field}` is in several of these, and only one can say whose words it has"),
+                    None => fields.push((field, is)),
+                }
             }
         }
-        format!("Record(&[{}])", fields.join(", "))
+        format!("Record(&[{}])", fields.into_iter().map(|(_, is)| is).collect::<Vec<_>>().join(", "))
     }
 }
 
@@ -191,4 +198,31 @@ fn kind_of_id(name: &str, of: &Value) -> String {
     let says = of["pattern"].as_str().and_then(|pattern| pattern[1..].split_once('_')).is_some_and(|(begin, _)| !begin.is_empty() && begin.bytes().all(|b| b.is_ascii_lowercase()));
     let Some(name) = name.strip_suffix("Id").filter(|_| says) else { return String::new() };
     name.chars().enumerate().flat_map(|(i, c)| (i > 0 && c.is_uppercase()).then_some('_').into_iter().chain(c.to_lowercase())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Whoever shows a reply takes a field by its name alone, and would take the words of one alternative for the other's.
+    #[test]
+    fn what_can_be_two_things_says_which() {
+        let types = json!({ "TabId": { "type": "string", "pattern": "^tab_" }, "Line": { "type": "string" } });
+        let of = |one: Value, other: Value| {
+            let types = types.as_object().unwrap().clone();
+            std::panic::catch_unwind(move || {
+                let mut table = Table { types: &types, found: BTreeSet::new(), left: vec![], said: BTreeSet::new() };
+                table.what(&json!({ "anyOf": [one, other] }), "Made.up")
+            })
+            .map_err(|why| why.downcast_ref::<String>().cloned().unwrap_or_default())
+        };
+        let record = |name: &str, of: &str| json!({ "type": "object", "properties": { name: { "$ref": format!("#/$defs/{of}") } } });
+        assert_eq!(of(record("a", "Line"), record("b", "TabId")).unwrap(), r#"Record(&[may("a", &Text(Others)), may("b", &Ident("tab"))])"#);
+        assert_eq!(of(record("a", "Line"), record("a", "Line")).unwrap(), r#"Record(&[may("a", &Text(Others))])"#);
+        assert!(of(record("a", "Line"), record("a", "TabId")).unwrap_err().contains("Made.up: `a` is in several of these"));
+        assert_eq!(of(json!({ "type": "string" }), json!({ "type": "integer" })).unwrap(), "Either(&[&Text(Others), &Number])");
+        assert!(of(json!({ "type": "string" }), json!({ "$ref": "#/$defs/TabId" })).unwrap_err().contains("Made.up: JSON doesn't tell these apart"));
+    }
 }

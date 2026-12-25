@@ -177,14 +177,17 @@ fn in_every_history_of_five_steps_too() {
 }
 
 /// `cargo nextest run --release --run-ignored only --no-capture -p deckhand-core how_long_a_list_of_many_takes`: with 1,000
-/// projects, from a command that names one of them anew until the window has its changed row.
+/// projects, a third of them repositories and the rest in groups, from a command that names one of them anew until the window has
+/// its changed row.
 #[test]
 #[ignore = "it says something only for an optimized build on a quiet machine"]
 fn how_long_a_list_of_many_takes() {
     let mut desk = Desk::new();
     let folder = |n: usize| if n.is_multiple_of(3) { format!("/w/g{:02}/p{n:04}", n / 30) } else { format!("/w/g{:02}/s/p{n:04}", n / 30) };
     let folders: Vec<_> = (0..1_000).map(folder).collect();
-    folders.iter().for_each(|folder| repository(&files(&desk), folder, &[]));
+    for (n, folder) in folders.iter().enumerate() {
+        if n.is_multiple_of(3) { repository(&files(&desk), folder, &[]) } else { files(&desk).folder(folder) }
+    }
     let began = Instant::now();
     talked(&mut desk, &folders.iter().map(String::as_str).collect::<Vec<_>>());
     println!("found in {} ms, with this test's own disk", began.elapsed().as_millis());

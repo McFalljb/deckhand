@@ -273,15 +273,22 @@ pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
         *names.entry(row.is.folder.name()).or_default() += 1;
     }
 
-    let made = all.iter().zip(&stands).map(|(row, stands)| {
+    let called = |row: &Listed<'_>| {
         let folder = &row.is.folder;
-        let others = names.get(folder.name()).map_or(0, |all| all - usize::from(row.shown && row.is.name.is_none()));
-        let above = stands.under.map(|n| all[n].is.folder.clone());
+        let others = names.get(folder.name()).map_or(0, |all| all - usize::from(row.shown));
+        let name = if others > 0 { longer(see, folder) } else { base(folder).into() };
+        Line::of(&name).unwrap_or_else(|_| Line::cleaned(&name))
+    };
+    // (many rows can be in one)
+    let mut groups: BTreeMap<&str, Line> = BTreeMap::new();
+    let made = all.iter().zip(&stands).map(|(row, stands)| {
+        let above = stands.under.map(|n| &all[n]);
+        let group = stands.group.map(|group| groups.entry(group).or_insert_with(|| Line::cleaned(&group_name(see, above.map(|row| &row.is.folder), group))).clone());
         let talked = it.talked.get(&row.id);
         let row = ProjectRow {
             project: row.id,
-            name: row.is.name.clone().unwrap_or_else(|| Line::cleaned(&if others > 0 { longer(see, folder) } else { base(folder).into() })),
-            folder: see.file(folder),
+            name: row.is.name.clone().unwrap_or_else(|| called(row)),
+            folder: see.file(&row.is.folder),
             repository: has_git(row),
             mark: Mark::Quiet,
             unseen: false,
@@ -289,8 +296,8 @@ pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
             temporary: row.temporary,
             hidden: row.is.hidden,
             pinned: row.pinned,
-            parent: stands.under.map(|n| all[n].id),
-            group: stands.group.as_ref().map(|group| Line::cleaned(&group_name(see, above.as_ref(), group))),
+            parent: above.map(|row| row.id),
+            group,
             branch: row.looked.and_then(|looked| it.branch(looked)),
             used: talked.and_then(|it| it.newest),
             created: talked.and_then(|it| it.oldest).or(row.is.since),
@@ -316,10 +323,11 @@ fn longer(see: &See<'_>, folder: &Place) -> String {
     }
 }
 /// The folders between the row that it stands under and the group's, or where the group is if it stands under none.
-fn group_name(see: &See<'_>, under: Option<&Place>, group: &Place) -> String {
-    match under.and_then(|under| under.way_to(group)) {
+fn group_name(see: &See<'_>, under: Option<&Place>, group: &str) -> String {
+    let group = Place::new(group).expect("it is above a place");
+    match under.and_then(|under| under.way_to(&group)) {
         Some(way) => way.into(),
-        None => longer(see, group),
+        None => longer(see, &group),
     }
 }
 impl Workspace {

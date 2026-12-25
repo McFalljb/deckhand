@@ -199,7 +199,11 @@ fn a_project_is_called_what_its_folder_is_until_somebody_names_it() {
     // v1's `tidy_name_ignores_hidden`: one that isn't shown takes no name from another.
     desk.does(|cx| super::hide(cx, other, true).unwrap());
     assert_eq!(row(&desk, site).name.as_str(), "site");
-    desk.does(|cx| super::hide(cx, other, false).unwrap());
+    // A scan leaves it hidden, and whoever adds it wants to see it.
+    talked(&mut desk, &["/w/two/site"]);
+    assert!(row(&desk, other).hidden);
+    assert_eq!(adds(&mut desk, &mut window, "/w/two/site"), Ok(other));
+    assert!(!row(&desk, other).hidden);
     does(&mut desk, &mut window, ProjectRename { project: other, name: Line::new("  Shop ").unwrap() }).unwrap();
     assert_eq!([site, other].map(|id| row(&desk, id).name.to_string()), ["site", "Shop"]);
     does(&mut desk, &mut window, ProjectRename { project: other, name: Line::new(" ").unwrap() }).unwrap();
@@ -413,7 +417,7 @@ fn stand(all: &[(&str, bool, bool)], home: &str) -> Vec<String> {
     let stands = tidy::stands(&rows, Some(&place(home)));
     let line = |((folder, ..), it): (&(&str, bool, bool), &tidy::Stands)| {
         let under = it.under.map_or("", |n| all[n].0);
-        format!("{folder} < {under} [{}]", it.group.as_ref().map_or("", |group| group.path().to_str().unwrap()))
+        format!("{folder} < {under} [{}]", it.group.unwrap_or_default())
     };
     all.iter().zip(&stands).map(line).collect()
 }
@@ -484,6 +488,48 @@ fn projects_are_nested_as_v1_does_it() {
         "/x/lone/b <  []",
     ];
     assert_eq!(stand(&all, "/h"), says);
+}
+/// v1's `projects_tidy`, step by step and with nothing but the list: first the groups, then what is above each row, and above each group.
+fn as_v1_nests(rows: &[(&str, bool, bool)], home: &str) -> Vec<String> {
+    let parent = |path: &str| path.rsplit_once('/').unwrap().0.to_owned();
+    let never = |folder: &str| folder.is_empty() || folder == home;
+    let is_in = |path: &str, folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+    let beside = |folder: &str| rows.iter().filter(|(it, top, shown)| !top && *shown && parent(it) == folder).count();
+    let mut groups: Vec<String> = rows.iter().filter(|(_, top, _)| !top).map(|(it, ..)| parent(it)).collect();
+    groups.retain(|folder| !never(folder) && rows.iter().all(|(it, ..)| it != folder) && beside(folder) > 1);
+    // (the project, or the group, whichever is deeper)
+    let above = |path: &str| {
+        let project = rows.iter().filter(|(it, _, shown)| *shown && !never(it) && is_in(path, it)).map(|(it, ..)| it.to_string()).max_by_key(String::len);
+        let group = groups.iter().filter(|group| is_in(path, group)).max_by_key(|it| it.len()).cloned();
+        if group.as_ref().map(String::len) > project.as_ref().map(String::len) { (None, group) } else { (project, None) }
+    };
+    let line = |(folder, top, _): &(&str, bool, bool)| {
+        let (mut under, group) = if *top { (None, None) } else { above(folder) };
+        let mut next = group.clone();
+        while let Some(group) = next {
+            (under, next) = above(&group);
+        }
+        format!("{folder} < {} [{}]", under.unwrap_or_default(), group.unwrap_or_default())
+    };
+    rows.iter().map(line).collect()
+}
+/// Seven folders, each of them no project, one that is plain or at the top, and shown or hidden.
+#[test]
+fn however_projects_lie_they_are_nested_as_v1_does_it() {
+    const ALL: [&str; 7] = ["/u", "/u/h/a", "/u/h/f", "/u/h/a/b", "/u/h/a/c", "/u/h/a/c/d", "/u/h/a/c/e"];
+    let (mut in_a_group, mut of_a_project) = (0, 0);
+    for n in 0..5_usize.pow(ALL.len() as u32) {
+        let is = |(place, folder): (usize, &&'static str)| match n / 5_usize.pow(place as u32) % 5 {
+            0 => None,
+            is => Some((*folder, is > 2, is % 2 == 1)),
+        };
+        let rows: Vec<_> = ALL.iter().enumerate().filter_map(is).collect();
+        let stands = stand(&rows, "/u/h");
+        assert_eq!(stands, as_v1_nests(&rows, "/u/h"), "{rows:?}");
+        in_a_group += usize::from(stands.iter().any(|it| it.ends_with("[/u/h/a/c]")));
+        of_a_project += usize::from(stands.iter().any(|it| it.ends_with("< /u/h/a [/u/h/a/c]")));
+    }
+    assert!(in_a_group > of_a_project && of_a_project > 0, "{in_a_group} and {of_a_project}");
 }
 /// v1's `tidy_paths`.
 #[test]

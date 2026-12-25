@@ -13,6 +13,7 @@
 //! Everything before and after that is the core's own: the link, the token, the policy, the gate, the question and its answer.
 
 mod commands;
+mod rules;
 mod since_v1;
 #[path = "../../../../deckhand-protocol/tests/v1/mod.rs"]
 #[allow(dead_code, reason = "the protocol's tests read the rest")]
@@ -28,10 +29,14 @@ use deckhand_protocol::{
     agent::Confinement,
     authority::{AcceptToken, Target},
     caller::{AgentRole, Caller},
-    command::{Command, CommandName, desk::ConfirmAccept},
+    command::{
+        Command, CommandName,
+        desk::{ConfirmAccept, Done, PolicySet},
+    },
     error::Refusal,
     hello::{Client, PluginHello, ProgramHello},
     id::{AgentId, AskId, ProjectId},
+    json::Typed,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     plugin::PluginCapability,
     text::Sha256,
@@ -41,10 +46,11 @@ use deckhand_protocol::{
 use super::{Origin, StartedBy, begins};
 use crate::{
     engine::{
-        Cx, Warning,
-        command::{AnyCommand, Told},
+        Cx, Outcome, Step, Warning,
+        command::{AnyCommand, Told, told},
         io::{Lasts, Peer, Storage as _},
-        testing::{Desk, Ends, Someone, a_machine, done, program, setup},
+        on,
+        testing::{Desk, Ends, Heard, Someone, a_machine, done, program, setup},
         tokens::{self, Gets, Good, Token},
     },
     model::rows::Change,
@@ -61,10 +67,12 @@ struct Play {
     ran: usize,
     /// It ran because a grant of the user's answered.
     granted: bool,
+    /// It has this one done, and is over when that is.
+    part: Option<Command>,
 }
 impl From<Target> for Play {
     fn from(about: Target) -> Self {
-        Self { about, lost: None, ran: 0, granted: false }
+        Self { about, lost: None, ran: 0, granted: false, part: None }
     }
 }
 thread_local! {
@@ -90,11 +98,33 @@ impl AnyCommand for Command {
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         play(self, |it| (it.ran, it.granted) = (it.ran + 1, cx.granted()));
-        Ok(Told::Reply(done()))
+        match play(self, |it| it.part.clone()) {
+            None => Ok(Told::Reply(done())),
+            Some(part) => cx.wait(on::command(part), Whole).map(told),
+        }
+    }
+}
+/// The rest of one that has another done.
+#[derive(Debug, Clone, PartialEq)]
+struct Whole;
+impl Step for Whole {
+    type Came = Typed;
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<Typed, Refusal>) -> Outcome<Done> {
+        came?;
+        Ok(Done {}.into())
     }
 }
 
 // ---- those who ask
+/// How a command comes in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum How {
+    /// It is sent.
+    ByItself,
+    /// Something else has it done for whoever sent that, like a proposal that the user approves.
+    AsAPart,
+}
 /// How a command ends for whoever sent it.
 #[derive(Debug, Clone, PartialEq)]
 enum End {
@@ -124,7 +154,7 @@ fn project(n: u64) -> ProjectId {
 }
 
 impl Room {
-    /// `store`: what a core before it left.
+    /// Only the window is there. `store`: what a core before it left.
     fn new(store: &[Change]) -> Self {
         PLAYS.take();
         let mut desk = Desk::of(setup(), handlers);
@@ -133,15 +163,26 @@ impl Room {
             desk.there.commit(store, Lasts::PowerCut).unwrap();
             desk.restart(Ends::Killed);
         }
-        let mut all = vec![desk.window(), desk.browser(), desk.pairs(a_machine()).unwrap()];
-        all.iter_mut().for_each(|it| desk.watch(it, &[ViewName::Confirmations]));
-        Self { desk, all, turn: 0 }
+        let window = desk.window();
+        let mut room = Self { desk, all: vec![], turn: 0 };
+        room.lets_in(window);
+        room
     }
-    fn comes(&mut self, caller: Caller, gets: Gets) -> Who {
-        let mut it = self.tries(caller, gets).unwrap();
+    /// With all places where the user can be.
+    fn with_users(store: &[Change]) -> Self {
+        let mut room = Self::new(store);
+        let (browser, machine) = (room.desk.browser(), room.desk.pairs(a_machine()).unwrap());
+        assert_eq!([browser, machine].map(|it| room.lets_in(it)), [BROWSER, MACHINE]);
+        room
+    }
+    fn lets_in(&mut self, mut it: Someone) -> Who {
         self.desk.watch(&mut it, &[ViewName::Confirmations]);
         self.all.push(it);
         self.all.len() - 1
+    }
+    fn comes(&mut self, caller: Caller, gets: Gets) -> Who {
+        let it = self.tries(caller, gets).unwrap();
+        self.lets_in(it)
     }
     /// Says hello with a token that is good.
     fn tries(&mut self, caller: Caller, gets: Gets) -> Result<Someone, Refusal> {
@@ -161,6 +202,12 @@ impl Room {
         self.comes(Caller::Plugin { plugin: "clock".parse().unwrap() }, Gets::Plugin { package: Sha256([7; 32]), may: PluginCapability::ALL.into() })
     }
 
+    /// The user sets something.
+    fn sets(&mut self, set: PolicySet) {
+        PLAYS.take();
+        self.desk.asks(&mut self.all[WINDOW], set);
+        assert_eq!(self.desk.heard(&mut self.all[WINDOW]), [Heard::Done]);
+    }
     /// Somebody sends a command that is about this.
     fn sends(&mut self, who: Who, command: &Command, play: impl Into<Play>) -> End {
         let name = command.name();
@@ -179,6 +226,26 @@ impl Room {
             other => panic!("{name}: {other:?}"),
         };
         assert_eq!(self.ran(command), usize::from(end == End::Done), "{name} was done, and {end:?} is said, or the other way round");
+        end
+    }
+    /// `whole`: what has it done, which its sender may in any case.
+    fn sends_as(&mut self, how: How, who: Who, whole: &Command, command: &Command, about: impl Into<Play>) -> End {
+        if how == How::ByItself {
+            return self.sends(who, command, about);
+        }
+        let whole_play = Play { part: Some(command.clone()), ..Target::easiest(whole.name()).into() };
+        PLAYS.set([(whole.name(), whole_play), (command.name(), about.into())].into());
+        self.desk.asks(&mut self.all[who], whole.clone());
+        let end = match &mut self.desk.hears(&mut self.all[who])[..] {
+            [CoreMessage::Result(ResultMessage { result: Said::Pending(_), .. }), rest @ ..] => match rest {
+                [] => End::Asked,
+                [CoreMessage::Finished(Finished { answer: Final::Ok(_), .. })] => End::Done,
+                [CoreMessage::Finished(Finished { answer: Final::Refused(refused), .. })] => End::Refused(refused.refusal.clone()),
+                other => panic!("{}: {other:?}", command.name()),
+            },
+            other => panic!("{}: {other:?}", command.name()),
+        };
+        assert_eq!((self.ran(whole), self.ran(command)), (1, usize::from(end == End::Done)), "{}: {end:?} is said", command.name());
         end
     }
     fn ran(&self, command: &Command) -> usize {
@@ -267,6 +334,11 @@ fn every_pair<const N: usize>(sizes: [usize; N]) -> Vec<[usize; N]> {
         }
     }
     all
+}
+
+/// Each number below the product of `sizes`, as a place on every axis.
+fn place<const N: usize>(mut n: usize, sizes: [usize; N]) -> [usize; N] {
+    sizes.map(|size| (n % size, n /= size).0)
 }
 
 /// How many cases ended how, for whoever reads the test's output.

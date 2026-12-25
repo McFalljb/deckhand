@@ -116,6 +116,12 @@ fn without_a_core_it_is_said_at_once_and_with_a_wrong_token_too() {
     assert!(matches!(&why, Why::Refused(refusal) if refusal.code() == ErrorCode::UnknownToken));
     assert!(![format!("{why}"), format!("{why:?}"), format!("{place:?}")].iter().any(|text| text.contains("hunter")), "{why:?}");
 
+    // Whoever has no time left says nothing.
+    let mut core = Core::new();
+    assert_eq!(Client::connect(core.place(), in_ms(0)).err(), Some(Why::Late));
+    let _next = core.client();
+    assert_eq!(core.all().iter().filter(|it| it["is"] == "opened").count(), 1, "links are opened one after the other, and that was the first");
+
     for (name, is_left_over) in [("gone.sock", false), ("dead.sock", true)] {
         place.socket.set_file_name(name);
         if is_left_over {

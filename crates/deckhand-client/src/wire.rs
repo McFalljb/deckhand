@@ -30,6 +30,8 @@ const REFUSED_TRIES: u32 = if cfg!(target_os = "macos") { 5 } else { 0 };
 
 pub(crate) struct Wire {
     socket: OwnedFd,
+    /// How often something was read from it.
+    pub reads: u64,
     came: Vec<u8>,
     /// What was read of it ends here.
     start: usize,
@@ -40,14 +42,12 @@ impl Wire {
     pub fn connect(path: &Path, until: Instant) -> Result<Self, Why> {
         let mut refused = 0;
         loop {
+            left(until)?;
             match sock::connect(path) {
-                Ok(socket) => return Ok(Self { socket, came: vec![], start: 0, piece: vec![0; PIECE] }),
+                Ok(socket) => return Ok(Self { socket, reads: 0, came: vec![], start: 0, piece: vec![0; PIECE] }),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) if e.kind() == ErrorKind::ConnectionRefused && refused != REFUSED_TRIES => refused += 1,
                 Err(e) => return Err(Why::NotThere(format!("{}: {e}", path.display()))),
-            }
-            if Instant::now() + LET_IN_PAUSE > until {
-                return Err(Why::Late);
             }
             pause(LET_IN_PAUSE);
         }
@@ -76,19 +76,21 @@ impl Wire {
         Ok(())
     }
 
-    /// The next frame. What has already come is given out whatever the time is.
-    pub fn next(&mut self, until: Instant) -> Result<Frame<'_>, Why> {
+    /// The next frame. The time is looked at before each and before each part of one, so a core that never stops sending can't
+    /// go beyond it. Without a time: only what has come, and nothing is waited for.
+    pub fn next(&mut self, until: Option<Instant>) -> Result<Frame<'_>, Why> {
         let bad = |bad: BadFrame| match bad {
             BadFrame::TooLarge => Why::Nonsense("a message that is larger than any may be".into()),
             BadFrame::WrongChannel | BadFrame::Malformed => Why::Nonsense("bytes that aren't a message".into()),
         };
         // (only the head of the frame is looked at until all of it is here, so a long one costs no more for its length)
         let length = loop {
+            until.map_or(Ok(Duration::ZERO), left)?;
             if let Some((_, length)) = Frame::split(&self.came[self.start..], FRAME_BYTES_MAX).map_err(bad)? {
                 break length;
             }
             if !self.read()? {
-                self.waits(true, false, until)?;
+                self.waits(true, false, until.ok_or(Why::Late)?)?;
             }
         };
         let start = self.start;
@@ -109,6 +111,7 @@ impl Wire {
         match sock::receive(&self.socket, &mut self.piece) {
             Ok(it) if it.bytes == 0 => Err(Why::Lost),
             Ok(it) => {
+                self.reads += 1;
                 self.came.extend_from_slice(&self.piece[..it.bytes]);
                 Ok(true)
             }
@@ -118,15 +121,15 @@ impl Wire {
     }
     /// Until there is something to read, or room to write. Whether there is something to read.
     fn waits(&self, read: bool, write: bool, until: Instant) -> Result<bool, Why> {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Why::Late);
-        }
-        let ready = poll::wait(&[Want { name: (), fd: self.socket.as_fd(), read, write }], Some(left)).map_err(|_: io::Error| Why::Lost)?;
+        let ready = poll::wait(&[Want { name: (), fd: self.socket.as_fd(), read, write }], Some(left(until)?)).map_err(|_: io::Error| Why::Lost)?;
         Ok(ready.iter().any(|ready| ready.read))
     }
 }
 
+/// How much time there is. None: that is an error.
+fn left(until: Instant) -> Result<Duration, Why> {
+    Some(until.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero()).ok_or(Why::Late)
+}
 pub(crate) fn pause(time: Duration) {
     let _ = poll::wait::<()>(&[], Some(time)); // (a signal ends it early, which does no harm)
 }

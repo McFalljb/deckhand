@@ -245,7 +245,7 @@ fn an_end_that_is_here_is_told_though_its_link_is_gone() {
                 assert!(client.call(close(2), in_ms(50)).is_err(), "{what}");
             }
             let before = Instant::now();
-            let ended = client.wait_on(question, soon());
+            let ended = client.wait_on(question, if is_known { in_ms(0) } else { soon() });
             assert!(matches!(ended, Ok(Answer::Done(_))) && before.elapsed() < SOON / 2, "{what}: {ended:?}");
         }
     }
@@ -388,6 +388,55 @@ fn silence_ends_when_it_was_said_to() {
     drop(client);
     let (cancel, end) = waits.serves.join().unwrap();
     assert_eq!((cancel.unwrap()["command"]["type"].clone(), end), (json!("request.cancel"), None));
+}
+
+/// Whatever a client waits for, and also when it only looks at what is there.
+#[test]
+fn a_core_that_never_stops_talking_holds_nobody_up() {
+    const LONG: Duration = Duration::from_secs(12);
+    /// Until the client hangs up.
+    fn floods(peer: &mut Peer, message: &Value) {
+        let mut bytes = vec![];
+        Frame::Message(message.to_string().as_bytes()).write(&mut bytes);
+        let (bytes, before) = (bytes.repeat(100), Instant::now());
+        while before.elapsed() < LONG && peer.link.write_all(&bytes).is_ok() {}
+    }
+    let toast = || json!({ "type": "toast", "text": "x".repeat(300), "tone": "info" });
+    let is_soon = |before: Instant| assert!(before.elapsed() < LONG / 2, "{:?}", before.elapsed());
+
+    let connects = server(|next| floods(&mut next(), &json!({ "type": "from.the.future" })));
+    let before = Instant::now();
+    assert_eq!(Client::connect(connects.place(), in_ms(50)).err(), Some(Why::Late));
+    is_soon(before);
+
+    let calls = server(move |next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        peer.hears();
+        floods(&mut peer, &toast());
+    });
+    let mut client = calls.client();
+    let before = Instant::now();
+    assert_eq!(client.call(close(1), in_ms(50)).unwrap_err(), Unanswered { fate: Fate::Unknown, why: Why::Late });
+    assert_eq!(client.next_event(in_ms(50)), Ok(None));
+    // (this one looks first whether there still is a link)
+    assert!(client.call(close(2), in_ms(50)).is_err());
+    is_soon(before);
+
+    // One that hears nothing any more, and may have said why.
+    let (is_deaf, was_told) = channel();
+    let sends = server(move |next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        peer.link.shutdown(Shutdown::Read).unwrap();
+        is_deaf.send(()).unwrap();
+        floods(&mut peer, &toast());
+    });
+    let mut client = sends.client();
+    was_told.recv_timeout(SOON).unwrap();
+    let before = Instant::now();
+    assert_eq!(client.call(close(1), soon()).unwrap_err(), Unanswered { fate: Fate::NotRun, why: Why::Lost });
+    is_soon(before);
 }
 
 /// Nothing may follow half a command, so that link is closed. The core never had it whole.

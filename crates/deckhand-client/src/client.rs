@@ -33,6 +33,9 @@ const HELLO_WAIT: Duration = Duration::from_secs(5);
 const CANCEL_WAIT: Duration = Duration::from_secs(1);
 /// A core that is started anew is there again by then. One that isn't was switched off.
 const COMES_BACK: Duration = Duration::from_secs(30);
+/// So often is read what came while nobody looked: two megabytes at most. A core that never stops sending can't keep anybody
+/// there.
+const LOOK_MAX: u64 = 32;
 /// Between two tries to reach it.
 const PAUSE_MIN: Duration = Duration::from_millis(20);
 const PAUSE_MAX: Duration = Duration::from_secs(1);
@@ -166,7 +169,7 @@ impl Client {
         {
             self.send(&[&write(&ClientMessage::EventsSubscribe(again))], until)?;
         }
-        self.step(until)
+        self.step(Some(until))
     }
 
     /// The agent was shown all news up to this one (`wait`). Once this returns, the core knows.
@@ -179,7 +182,7 @@ impl Client {
         self.pings.0 += 1;
         self.send(&[&write(message), &write(&ClientMessage::Ping(Ping { n: self.pings.0.into() }))], until)?;
         while self.pings.1 != self.pings.0 {
-            self.step(until)?;
+            self.step(Some(until))?;
         }
         Ok(())
     }
@@ -248,7 +251,7 @@ impl Client {
         {
             self.send(&[&write(&ClientMessage::Command(asks))], until)?;
         }
-        self.step(until)
+        self.step(Some(until))
     }
     /// It took too long. It may be over before the core hears that, and then that counts. Why it has no end, if it has none.
     fn stop(&mut self, id: RequestId) -> Why {
@@ -256,7 +259,7 @@ impl Client {
         let cancel = self.run.next(RequestCancel { request: id }.into());
         let mut heard = self.send(&[&write(&ClientMessage::Command(cancel))], until);
         while heard.is_ok() && !self.is_over(id) {
-            heard = self.step(until);
+            heard = self.step(Some(until));
         }
         match heard {
             Ok(()) | Err(Why::Late | Why::Lost) => Why::Late,
@@ -266,25 +269,29 @@ impl Client {
 
     // ---- links
 
-    /// There is a link, as far as anybody can see: what came while nobody looked was read. So a command isn't lost to a core
-    /// that ended an hour ago. Or the end of `id` is here, and nobody needs one: it can have come with the last words of a link.
+    /// There is a link, as far as anybody can see. So a command isn't lost to a core that ended an hour ago. Or the end of `id`
+    /// is here, and nobody needs one: it can have come with the last words of a link.
     fn ready(&mut self, id: Option<RequestId>, until: Instant) -> Result<(), Why> {
-        let mut why = None;
-        while self.link.is_some() {
-            if Instant::now() >= until {
-                return Err(Why::Late);
-            }
-            match self.step(Instant::now()) {
-                Ok(()) => {}
-                Err(Why::Late) => return Ok(()),
-                Err(ended) => why = Some(ended),
-            }
-        }
-        match why {
+        let ended = self.look().err();
+        match ended {
             _ if id.is_some_and(|id| self.run.has_end(id)) => Ok(()),
             Some(why) if !why.passes() => Err(why),
+            _ if Instant::now() >= until => Err(Why::Late),
+            None if self.link.is_some() => Ok(()),
             why => self.come_back(why.as_ref(), until),
         }
+    }
+    /// Takes in what came while nobody looked, and waits for nothing. An error: that was the end of the link.
+    fn look(&mut self) -> Result<(), Why> {
+        let reads = |it: &Self| it.link.as_ref().map(|link| link.reads);
+        let enough = reads(self).unwrap_or_default() + LOOK_MAX;
+        while reads(self).is_some_and(|reads| reads < enough) {
+            match self.step(None) {
+                Err(Why::Late) => break,
+                heard => heard?,
+            }
+        }
+        Ok(())
     }
     /// A new link of the same run, as soon as there is a core. `why`: what ended the last one.
     fn come_back(&mut self, why: Option<&Why>, until: Instant) -> Result<(), Why> {
@@ -339,12 +346,10 @@ impl Client {
         let sent = self.link.as_mut().ok_or(Why::Lost)?.send(messages, until);
         let Err(mut why) = sent else { return Ok(()) };
         // (whoever closed it may have said why)
-        while why == Why::Lost && self.link.is_some() {
-            match self.step(Instant::now()) {
-                Ok(()) => {}
-                Err(Why::Late) => break,
-                Err(last) => why = last,
-            }
+        if why == Why::Lost
+            && let Err(last) = self.look()
+        {
+            why = last;
         }
         if self.link.is_some() {
             self.ended(&why);
@@ -354,15 +359,15 @@ impl Client {
 
     // ---- what comes
 
-    /// The next thing that comes. After every error but `Late` the link is gone.
-    fn step(&mut self, until: Instant) -> Result<(), Why> {
+    /// The next thing that comes, or that is here already (`Wire::next`). After every error but `Late` the link is gone.
+    fn step(&mut self, until: Option<Instant>) -> Result<(), Why> {
         self.hears(until).inspect_err(|why| {
             if *why != Why::Late {
                 self.ended(why);
             }
         })
     }
-    fn hears(&mut self, until: Instant) -> Result<(), Why> {
+    fn hears(&mut self, until: Option<Instant>) -> Result<(), Why> {
         let heard = match self.link.as_mut().ok_or(Why::Lost)?.next(until)? {
             Frame::Message(message) => match read(message)? {
                 FromCore::Message(message) => return self.heard(message, until),
@@ -376,7 +381,7 @@ impl Client {
         };
         heard.map_err(Why::Nonsense)
     }
-    fn heard(&mut self, message: CoreMessage, until: Instant) -> Result<(), Why> {
+    fn heard(&mut self, message: CoreMessage, until: Option<Instant>) -> Result<(), Why> {
         match message {
             CoreMessage::Result(it) => return self.run.result(it).map_err(Why::Nonsense),
             CoreMessage::Finished(it) => return self.run.finished(it).map_err(Why::Nonsense),
@@ -396,9 +401,9 @@ impl Client {
         }
         Ok(())
     }
-    fn answers(&mut self, answer: Answered, until: Instant) -> Result<(), Why> {
+    fn answers(&mut self, answer: Answered, until: Option<Instant>) -> Result<(), Why> {
         // (nothing may follow half a message)
-        self.link.as_mut().ok_or(Why::Lost)?.send(&[&write(&ClientMessage::Answer(answer))], until).map_err(|_| Why::Lost)
+        self.link.as_mut().ok_or(Why::Lost)?.send(&[&write(&ClientMessage::Answer(answer))], until.unwrap_or_else(Instant::now)).map_err(|_| Why::Lost)
     }
 }
 
@@ -413,7 +418,7 @@ fn enter(place: &Place, run: &Run, until: Instant) -> Result<(Wire, Welcome), Wh
         Err(why) => return Err(why),
     }
     let welcome = loop {
-        match link.next(until)? {
+        match link.next(Some(until))? {
             Frame::Message(message) => match read(message)? {
                 FromCore::Message(CoreMessage::Welcome(welcome)) => break welcome,
                 FromCore::Message(CoreMessage::Refused(it)) => return Err(Why::Refused(it.refusal)),

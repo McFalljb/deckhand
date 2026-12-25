@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     domains::{self, NAMES},
+    judge::LET_GO,
     plan::{self, Broke, Ran, Step},
 };
 
@@ -75,7 +76,8 @@ pub fn mixed(part: u64) -> Result<Reached, String> {
     }
     Ok(reached)
 }
-/// Runs that broke once. Each line: what it was, and its steps after a `|`.
+/// Runs that broke once. Each line: what it was, and its steps after a `|`. In them the core uses everything that lets it
+/// forget an answer: else nobody would see that one of those rules allows too much.
 pub fn pinned() -> Result<Reached, String> {
     let mut reached = Reached::new();
     let lines = include_str!("../scenarios/pinned.txt").lines().enumerate();
@@ -85,7 +87,8 @@ pub fn pinned() -> Result<Reached, String> {
         let steps = plan::read(steps).map_err(|why| format!("{named}, {}: {why}", what.trim()))?;
         add(&mut reached, play(&steps, &format!("{named}, {}", what.trim()))?.reached);
     }
-    Ok(reached)
+    let never: Vec<_> = LET_GO.into_iter().filter(|why| !reached.contains_key(*why)).collect();
+    if never.is_empty() { Ok(reached) } else { Err(format!("in no run of scenarios/pinned.txt: {}", never.join(", "))) }
 }
 
 /// Everything of a pull request, as the tests do it: how often what was reached.

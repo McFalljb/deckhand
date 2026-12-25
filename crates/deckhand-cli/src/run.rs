@@ -44,9 +44,12 @@ pub const USAGE: u8 = 2;
 const HELLO: Duration = Duration::from_secs(5);
 
 pub fn run(typed: &[String]) -> u8 {
+    if let Some(why) = typed.iter().find_map(|word| edge::may_say(word).err()) {
+        return refused(&Refusal::new(ErrorCode::BadArguments, why), "", form(typed));
+    }
     let typed = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed);
     // (it is the same before the command and behind it)
-    let (first, words) = typed.split_at(typed.iter().take_while(|word| *word == "--json").count());
+    let (first, words) = typed.split_at(typed.iter().take_while(|word| word.split('=').next() == Some("--json")).count());
     match given::find(words) {
         Some((Named::Own(own), rest)) => by_itself(own, rest),
         Some((Named::Command(name), rest)) => one(name, &[first, rest].concat()),
@@ -67,7 +70,7 @@ fn no_command(typed: &[String]) -> u8 {
     let group = GROUPS.iter().flat_map(|(_, groups)| *groups).find(|group| words.first().is_some_and(|word| word == group.name));
     match (group, &words[..]) {
         _ if typed == ["--version"] => print(&format!("deckhand {}\n", env!("CARGO_PKG_VERSION"))),
-        _ if typed.iter().any(|word| word == "--help" || word == "-h") => explain(&words),
+        _ if given::asks(typed, "help") || typed.iter().any(|word| word == "-h") => explain(&words),
         (_, []) if typed.is_empty() => explain(&[]).max(USAGE),
         (Some(group), [_]) => refused(&Refusal::new(ErrorCode::UnknownCommand, format!("`deckhand {}` is a group of commands. Say which one of them.", group.name)), group.name, form(typed)),
         (group, _) => refused(&given::no_command(typed, |_| true), group.map_or("", |group| group.name), form(typed)),
@@ -76,10 +79,11 @@ fn no_command(typed: &[String]) -> u8 {
 
 /// The form that was asked for, by whoever made a mistake: everything that stands there can have been meant.
 fn form(typed: &[String]) -> Form {
-    if typed.iter().take_while(|word| *word != "--").any(|word| word == "--json") { Form::Json } else { Form::Text }
+    if given::asks(typed, "json") { Form::Json } else { Form::Text }
 }
-fn hidden() -> Hidden {
-    Hidden { token: edge::token(), typed: None }
+/// `typed`: into a page.
+fn hidden(typed: Option<String>) -> Hidden {
+    Hidden { token: edge::token(), typed }
 }
 
 /// How the command is typed, with these words behind its own.
@@ -90,7 +94,7 @@ fn typed(command: CommandName, rest: &str) -> String {
 /// Nothing was sent. `about`: what the help has more on.
 fn refused(refusal: &Refusal, about: &str, form: Form) -> u8 {
     let says = |command| Some(typed(command, if command == CommandName::Help { about } else { "" }));
-    fail(&Failed::refused(refusal, &says, &hidden()), form, ANSWER_BYTES as usize);
+    fail(&Failed::refused(refusal, &says, &hidden(None)), form, ANSWER_BYTES as usize);
     USAGE
 }
 /// A program reads its answers in one place, whatever they are. A person's answers and errors go different ways.
@@ -116,7 +120,7 @@ fn print(text: &str) -> u8 {
 fn explain(about: &[String]) -> u8 {
     let core = connect(Instant::now() + HELLO);
     let may = core.as_ref().map(|core| |command| core.welcome().has(command));
-    let help = help::help(about, may.as_ref().map(|may| may as &dyn Fn(CommandName) -> bool).map_err(|why| why.to_string()));
+    let help = help::help(about, may.as_ref().map(|may| may as &dyn Fn(CommandName) -> bool).map_err(|why| hidden(None).out_of(why.to_string())));
     help.map_or_else(|refusal| refused(&refusal, "", Form::Text), |text| print(&text))
 }
 
@@ -147,9 +151,10 @@ fn one(name: CommandName, rest: &[String]) -> u8 {
     let form = if line.json { Form::Json } else { Form::Text };
     let budget = entry.budget as usize;
     let patience = line.wait_ms.map_or_else(|| patience(&command), Duration::from_millis);
+    let hidden = hidden(if let Command::BrowserType(it) = &command { Some(it.text.to_string()) } else { None });
     // (it stays until everything is printed: whoever tells the core what was read needs it then)
     let mut core = None;
-    match ask(&mut core, command, reads, patience) {
+    match ask(&mut core, command, reads, patience, &hidden) {
         Ok(reply) => {
             let after = entry.after(&reply);
             let more = |rest: Option<&str>| {
@@ -161,7 +166,7 @@ fn one(name: CommandName, rest: &[String]) -> u8 {
                 budget: if reads { budget } else { usize::MAX },
                 now: edge::now(),
                 from: line.rest.as_deref(),
-                hidden: &hidden(),
+                hidden: &hidden,
                 more: &more,
                 then: entry.said_with(&reply).map(|text| Reader::Line.sentences(text, entry.args)),
             };
@@ -176,12 +181,10 @@ fn one(name: CommandName, rest: &[String]) -> u8 {
 
 /// The reply, as the core sent it. The user is waited for as long as the command itself would be. `link`: where the client
 /// stays.
-fn ask(link: &mut Option<Client>, command: Command, reads: bool, patience: Duration) -> Result<Typed, Failed> {
+fn ask(link: &mut Option<Client>, command: Command, reads: bool, patience: Duration, hidden: &Hidden) -> Result<Typed, Failed> {
     let begun = Instant::now();
-    // (what was typed into a page is in no refusal, no detail and no question)
-    let hidden = Hidden { typed: if let Command::BrowserType(it) = &command { Some(it.text.to_string()) } else { None }, ..hidden() };
     let not_run = |why| Unanswered { fate: Fate::NotRun, why };
-    let core = link.insert(connect(begun + HELLO.min(patience)).map_err(|why| Failed::unanswered(&not_run(why), reads, &failed::says(Reader::Line, &|_| true), &hidden))?);
+    let core = link.insert(connect(begun + HELLO.min(patience)).map_err(|why| Failed::unanswered(&not_run(why), reads, &failed::says(Reader::Line, &|_| true), hidden))?);
     let commands = core.welcome().clone();
     let may = |command| commands.has(command);
     let others = failed::says(Reader::Line, &may);
@@ -190,16 +193,16 @@ fn ask(link: &mut Option<Client>, command: Command, reads: bool, patience: Durat
     let until = begun + patience;
     let mut answer = core.call_any(command, until);
     if let Ok(Answer::Asks(question)) = answer {
-        edge::complain(&failed::asked(&question, &hidden));
+        edge::complain(&failed::asked(&question, hidden));
         answer = core.wait_on(question, until);
     }
     match answer {
-        Ok(Answer::Done(done)) => Done::whole(done).ok_or_else(|| Failed::unanswered(&Unanswered { fate: Fate::Done, why: Why::Lost }, reads, &says, &hidden)),
-        Ok(Answer::Refused(refusal)) => Err(Failed::refused(&refusal, &says, &hidden)),
+        Ok(Answer::Done(done)) => Done::whole(done).ok_or_else(|| Failed::unanswered(&Unanswered { fate: Fate::Done, why: Why::Lost }, reads, &says, hidden)),
+        Ok(Answer::Refused(refusal)) => Err(Failed::refused(&refusal, &says, hidden)),
         Ok(Answer::Asks(question)) => {
             let [outcome, cancel] = [(CommandName::RequestOutcome, question.request.to_string()), (CommandName::ConfirmCancel, question.ask.to_string())].map(|(command, id)| typed(command, &id));
-            Err(Failed::still_asked(&question, &outcome, &cancel, &hidden))
+            Err(Failed::still_asked(&question, &outcome, &cancel, hidden))
         }
-        Err(end) => Err(Failed::unanswered(&end, reads, &says, &hidden)),
+        Err(end) => Err(Failed::unanswered(&end, reads, &says, hidden)),
     }
 }

@@ -7,7 +7,9 @@ use deckhand_protocol::{
     error::Refusal,
 };
 
-/// `may`: what this caller may use, or why nobody could say.
+use crate::show::text::quoted;
+
+/// `may`: what this caller may use, or why nobody could say. (The system or the core said that.)
 pub fn help(typed: &[String], may: Result<&dyn Fn(CommandName) -> bool, String>) -> Result<String, Refusal> {
     let text = help::help(typed, |named| match (named, &may) {
         (Named::Command(command), Ok(may)) => may(command),
@@ -16,6 +18,6 @@ pub fn help(typed: &[String], may: Result<&dyn Fn(CommandName) -> bool, String>)
     })?;
     Ok(match may {
         Ok(_) => text,
-        Err(why) => format!("{text}\nThis is all there is, for Deckhand couldn't be asked what you may use of it: {}.\n", why.trim_end_matches('.')),
+        Err(why) => format!("{text}\nThis is all there is, for Deckhand couldn't be asked what you may use of it: {}\n", quoted(&why)),
     })
 }

@@ -46,7 +46,25 @@ fn cleaned(text: &str) -> String {
 }
 /// Of this program, if it was given one that is text.
 pub fn token() -> Option<String> {
-    env::var_os(deckhand_client::TOKEN).and_then(|token| token.into_string().ok())
+    env::var_os(deckhand_client::TOKEN).and_then(|token| token.into_string().ok()).filter(|token| !token.is_empty())
+}
+/// Whether this can be said again. Not if the token is in it, also written as JSON can write it. Nobody has a reason to type
+/// that, and a line that has it is refused before anything else is done with it: so no mistake, no shortened name and no next
+/// command has a part of it.
+pub fn may_say(typed: &str) -> Result<(), String> {
+    let mut parts = typed.split("\\u");
+    let mut plain = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let letter = part.get(..4).and_then(|digits| char::from_u32(u32::from_str_radix(digits, 16).ok()?));
+        plain.extend(letter);
+        plain += if letter.is_some() { &part[4..] } else { part };
+    }
+    match token() {
+        Some(token) if typed.contains(&token) || plain.contains(&token) => {
+            Err(format!("The value of {} is in what was typed. Leave it out: Deckhand takes it from the environment by itself, and others can see what is typed.", deckhand_client::TOKEN))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub fn now() -> i64 {
@@ -119,6 +137,9 @@ impl Edge for Here {
             }
         }
         Ok(files)
+    }
+    fn may_say(&self, json: &str) -> Result<(), String> {
+        may_say(json)
     }
 }
 

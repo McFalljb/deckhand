@@ -70,12 +70,17 @@ pub struct Hidden {
     pub typed: Option<String>,
 }
 impl Hidden {
+    /// What is shown of a text that somebody else wrote. Deckhand's own words are put beside it afterwards, and never looked at:
+    /// `field` can be typed, and is a part of `sensitive_field`.
     pub fn out_of(&self, text: String) -> String {
-        let has = |secret: &Option<String>| secret.as_ref().filter(|secret| !secret.is_empty() && text.contains(*secret)).cloned();
-        match (has(&self.typed), has(&self.token)) {
-            (Some(_), _) => "(not shown: what was typed is in it)".into(),
-            (None, Some(token)) => text.replace(&token, SECRET),
-            (None, None) => text,
+        let has_typed = self.typed.as_ref().is_some_and(|typed| !typed.is_empty() && text.contains(typed));
+        if has_typed { "(not shown: what was typed is in it)".into() } else { self.without_token(text) }
+    }
+    /// The same of one that Deckhand wrote.
+    fn without_token(&self, text: String) -> String {
+        match &self.token {
+            Some(token) if !token.is_empty() && text.contains(token) => text.replace(token, SECRET),
+            _ => text,
         }
     }
 }
@@ -91,6 +96,7 @@ impl Data {
     }
     fn of(raw: &RawValue, is: &'static Is, hidden: &Hidden) -> Self {
         let json = raw.get();
+        let own = || hidden.without_token(serde_json::from_str(json).unwrap_or_else(|_| json.into()));
         let text = || hidden.out_of(serde_json::from_str(json).unwrap_or_else(|_| json.into()));
         let known = |fields: &'static [replies::Field], name: &str| -> (Name, &'static Is) {
             let field = fields.iter().find(|field| field.name == name);
@@ -99,7 +105,7 @@ impl Data {
         let record = |is: &dyn Fn(&str) -> (Name, &'static Is)| {
             let of = |(name, value): (String, &RawValue)| {
                 let (named, is) = is(&name);
-                Field { name: if named == Name::Must { name } else { hidden.out_of(name) }, is: named, value: Self::of(value, is, hidden) }
+                Field { name: if matches!(named, Name::Must | Name::May) { hidden.without_token(name) } else { hidden.out_of(name) }, is: named, value: Self::of(value, is, hidden) }
             };
             Self::Record(named(raw).into_iter().map(of).collect())
         };
@@ -109,12 +115,12 @@ impl Data {
             (Is::Truth, b't' | b'f') => Self::Truth(json == "true"),
             (Is::Number, b'-' | b'0'..=b'9') | (Is::Nothing, b'n') => Self::Number(json.into()),
             (Is::Moment, b'-' | b'0'..=b'9') if json.parse::<i64>().is_ok() => Self::Moment(json.parse().unwrap_or_default()),
-            (Is::Ident(of), b'"') if is_word(&text()) => Self::Word(text(), Some(of)),
-            (Is::Choice, b'"') if is_word(&text()) => Self::Word(text(), None),
+            (Is::Ident(of), b'"') if is_word(&own()) => Self::Word(own(), Some(of)),
+            (Is::Choice, b'"') if is_word(&own()) => Self::Word(own(), None),
             (Is::Secret, _) => Self::Text(By::Deckhand, SECRET.into()),
             // (Deckhand writes no others)
-            (Is::Text(By::Deckhand), b'"') if text().contains(unseen) => Self::Text(By::Others, text()),
-            (Is::Text(by), b'"') => Self::Text(*by, text()),
+            (Is::Text(By::Deckhand), b'"') if !own().contains(unseen) => Self::Text(By::Deckhand, own()),
+            (Is::Text(By::User), b'"') => Self::Text(By::User, text()),
             (Is::List(of), b'[') => Self::List(items(raw).into_iter().map(|item| Self::of(item, of, hidden)).collect()),
             (Is::Names(by, of), b'{') => record(&|_| (if *by == By::Deckhand { Name::May } else { Name::Theirs }, of)),
             (Is::Record(fields), b'{') => record(&|name| known(fields, name)),
@@ -161,7 +167,7 @@ impl Data {
             Self::Word(text, _) | Self::Text(_, text) => quote(text, out),
             // (its line ends stand between its parts)
             Self::Json(_, json) => match serde_json::from_str(json) {
-                Ok(raw) => write_raw(raw, &Hidden::default(), out),
+                Ok(raw) => write_raw(raw, &Hidden::default(), None, out),
                 Err(_) => quote(json, out),
             },
             Self::List(items) => between(out, ['[', ']'], items, |item, out| item.write(out)),
@@ -271,46 +277,46 @@ fn between<T>(out: &mut String, ends: [char; 2], all: &[T], mut write: impl FnMu
     }
     out.push(ends[1]);
 }
-/// JSON of anybody's in one line.
-fn write_raw(raw: &RawValue, hidden: &Hidden, out: &mut String) {
-    let json = raw.get();
-    match json.as_bytes()[0] {
-        b'"' => quote(&hidden.out_of(serde_json::from_str(json).unwrap_or_else(|_| json.into())), out),
-        b'[' => between(out, ['[', ']'], &items(raw), |item, out| write_raw(item, hidden, out)),
-        b'{' => between(out, ['{', '}'], &named(raw), |(name, value), out| {
-            quote(&hidden.out_of(name.clone()), out);
-            out.push(':');
-            write_raw(value, hidden, out);
-        }),
-        _ if hidden.out_of(json.into()) == json => out.push_str(json),
-        _ => quote(&hidden.out_of(json.into()), out),
-    }
-}
-/// The same in lines: what is short stays in one.
-fn in_lines(raw: &RawValue, hidden: &Hidden) -> String {
+/// JSON of anybody's, in one line. With `lines` what is long is put into several, and so far to the right.
+fn write_raw(raw: &RawValue, hidden: &Hidden, lines: Option<usize>, out: &mut String) {
     const SHORT: usize = 120;
-    fn lines(raw: &RawValue, hidden: &Hidden, indent: usize, out: &mut String) {
-        let mut short = String::new();
-        write_raw(raw, hidden, &mut short);
-        let (ends, inside): (_, Vec<(Option<String>, &RawValue)>) = match raw.get().as_bytes()[0] {
-            b'[' if short.len() > SHORT => (['[', ']'], items(raw).into_iter().map(|item| (None, item)).collect()),
-            b'{' if short.len() > SHORT => (['{', '}'], named(raw).into_iter().map(|(name, value)| (Some(name), value)).collect()),
-            _ => return out.push_str(&short),
-        };
-        between(out, ends, &inside, |(name, value), out| {
-            let _ = write!(out, "\n{:indent$} ", "");
-            if let Some(name) = name {
-                quote(&hidden.out_of(name.clone()), out);
-                out.push_str(": ");
-            }
-            lines(value, hidden, indent + 1, out);
-        });
-        let end = out.pop();
-        let _ = write!(out, "\n{:indent$}", "");
-        out.extend(end);
+    let json = raw.get();
+    if lines.is_some() {
+        let begin = out.len();
+        write_raw(raw, hidden, None, out);
+        if out.len() - begin <= SHORT || !json.starts_with(['[', '{']) {
+            return;
+        }
+        out.truncate(begin);
     }
+    let (ends, inside): (_, Vec<(Option<String>, &RawValue)>) = match json.as_bytes()[0] {
+        b'[' => (['[', ']'], items(raw).into_iter().map(|item| (None, item)).collect()),
+        b'{' => (['{', '}'], named(raw).into_iter().map(|(name, value)| (Some(hidden.out_of(name)), value)).collect()),
+        b'"' => return quote(&hidden.out_of(serde_json::from_str(json).unwrap_or_else(|_| json.into())), out),
+        _ if hidden.out_of(json.into()) == json => return out.push_str(json),
+        _ => return quote(&hidden.out_of(json.into()), out),
+    };
+    let new_line = |indent: Option<usize>, out: &mut String| {
+        if let Some(indent) = indent {
+            write!(out, "\n{:indent$}", "").expect("it is a String")
+        }
+    };
+    let deeper = lines.map(|indent| indent + 1);
+    between(out, ends, &inside, |(name, value), out| {
+        new_line(deeper, out);
+        if let Some(name) = name {
+            quote(name, out);
+            out.push_str(if lines.is_some() { ": " } else { ":" });
+        }
+        write_raw(value, hidden, deeper, out);
+    });
+    let end = out.pop();
+    new_line(lines, out);
+    out.extend(end);
+}
+fn in_lines(raw: &RawValue, hidden: &Hidden) -> String {
     let mut out = String::new();
-    lines(raw, hidden, 0, &mut out);
+    write_raw(raw, hidden, Some(0), &mut out);
     out
 }
 

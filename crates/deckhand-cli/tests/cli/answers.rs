@@ -62,7 +62,7 @@ fn the_cores_own_cursor_goes_on_where_an_answer_ends() {
     while more(&last).unwrap().contains("--rest") {
         last = core.desk.shell(&more(&last).unwrap());
     }
-    assert_eq!(more(&last).unwrap(), "deckhand memory search login --limit 30 --after 'p 2'");
+    assert_eq!(more(&last).unwrap(), "deckhand memory search login --after 'p 2' --limit 30");
 }
 
 /// It is never asked again for a next page, so all of its answer is there at once: a list of methods, say.
@@ -186,7 +186,7 @@ fn an_answer_can_end_with_what_to_do_next() {
         assert!(more(&ran).is_none(), "{ran:?}");
     }
     core.replies("browser.console", &json!({ "entries": [], "next": 9, "after": 7, "recording": { "on": true, "began_now": false, "seconds": 600 } }));
-    assert_eq!(more(&core.desk.run("browser console tab_7 --limit 1")).unwrap(), "deckhand browser console tab_7 --limit 1 --after 7");
+    assert_eq!(more(&core.desk.run("browser console tab_7 --limit 1")).unwrap(), "deckhand browser console tab_7 --after 7 --limit 1");
 }
 
 #[test]

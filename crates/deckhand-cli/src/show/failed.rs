@@ -64,15 +64,23 @@ impl Failed {
             Fate::Done => "done",
             Fate::Unknown => "unknown",
         };
-        Self { about: vec![word("fate", fate), message(&format!("{end}."), hidden)], next }
+        // (what the system or the core said of it. All around it are Deckhand's own words)
+        let mut end = end.clone();
+        match &mut end.why {
+            Why::NotThere(said) | Why::Nonsense(said) => *said = hidden.out_of(std::mem::take(said)),
+            Why::Refused(refusal) => *refusal = Refusal::new(refusal.code(), hidden.out_of(refusal.message().into())),
+            Why::NoToken | Why::Lost | Why::Late | Why::Stopped | Why::Stranger(_) | Why::AnotherCore => {}
+        }
+        Self { about: vec![word("fate", fate), field("message", Data::Text(By::Others, format!("{end}.")))], next }
     }
 
     /// The time was up, and the last that was heard is that the user is asked. They may have agreed since: only the end of a
     /// command is told, and not when it begins.
     pub fn still_asked<R>(question: &Question<R>, outcome: &str, cancel: &str, hidden: &Hidden) -> Self {
         let next = format!("See what came of it: {outcome}. If it still waits for them, this takes it back: {cancel}.");
-        let said = format!("No answer came. The user was asked first, and may have agreed already: {}", question.summary);
-        Self { about: vec![word("fate", "asked"), word("ask", &question.ask.to_string()), word("request", &question.request.to_string()), message(&said, hidden)], next }
+        let said = Data::Text(By::Deckhand, "No answer came. The user was asked first, and may have agreed already.".into());
+        let asked = Data::Text(By::Others, hidden.out_of(question.summary.to_string()));
+        Self { about: vec![word("fate", "asked"), word("ask", &question.ask.to_string()), word("request", &question.request.to_string()), field("message", said), field("question", asked)], next }
     }
 
     /// In at most so many bytes: what is too long is cut, and that is said.
@@ -117,7 +125,4 @@ pub fn asked<R>(question: &Question<R>, hidden: &Hidden) -> String {
 
 fn word(name: &str, word: &str) -> Field {
     field(name, Data::Word(word.into(), None))
-}
-fn message(text: &str, hidden: &Hidden) -> Field {
-    field("message", Data::Text(By::Others, hidden.out_of(text.into())))
 }

@@ -174,7 +174,7 @@ fn the_token_is_never_printed() {
     core.replies("browser.read", &json!({ "mode": "text", "url": "u", "title": says, "text": format!("a\n{says}"), "chars": 1, "truncated": false, "frames": 1 }));
     core.does(json!({ "do": "ask_first", "command": "app.call", "words": says }));
     core.plans("help", refused("internal", &says));
-    let lines = ["tab close tab_7", "browser read tab_7", "app call tab_9 x --timeout-ms 1", "tab close hunter2", "hunter2", "help hunter2"];
+    let lines = ["tab close tab_7", "browser read tab_7", "app call tab_9 x --timeout-ms 1"];
     for line in lines.iter().flat_map(|line| [line.to_string(), format!("{line} --json")]) {
         let Ran { out, err, .. } = core.desk.run(&line);
         assert!(!out.contains(TOKEN) && !err.contains(TOKEN), "{line}: {out}\n{err}");

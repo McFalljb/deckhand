@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use deckhand_client::{Fate, Unanswered, Why};
 use deckhand_protocol::{
     catalogue::{
         self,
         replies::{self, By, Is},
     },
     command::{CommandName, Replied},
+    error::{ErrorCode, Refusal},
     text::{Line, unseen},
 };
 use serde_json::{Map, Value, json};
@@ -16,6 +18,7 @@ use serde_json::{Map, Value, json};
 use super::{
     Form, Look,
     data::{Data, Hidden},
+    failed::Failed,
     page, pages, text,
 };
 
@@ -803,6 +806,39 @@ fn the_users_free_text_in_action_item_news_is_theirs() {
 }
 
 /// What is secret is gone before a page is cut, also from names and from JSON of somebody else's, and in no part of it.
+/// Only what others wrote is looked through for what was typed. A name, a choice or an id that has it in it says what it said.
+#[test]
+fn what_was_typed_takes_nothing_of_deckhands() {
+    let reply = json!({
+        "page": { "url": "https://tab.example", "navigated": false, "loading": false, "popup": "tab_10", "dialog": "a tab", "later": "tab" },
+        "chars": 3, "submitted": true
+    });
+    let hidden = Hidden { token: None, typed: Some("tab".into()) };
+    let shown = |form| page(&reply.to_string(), replies::of(CommandName::BrowserType), &Look { hidden: &hidden, ..look(form, usize::MAX, None) }).text;
+    let gone = "(not shown: what was typed is in it)";
+    let data: Value = serde_json::from_str(&shown(Form::Json)).unwrap();
+    assert_eq!((&data["page"]["popup"], &data["chars"]), (&json!("tab_10"), &json!(3)));
+    assert_eq!(["url", "dialog", "later"].map(|name| &data["page"][name]), [gone; 3]);
+    let text = shown(Form::Text);
+    assert!(text.contains("popup tab_10") && text.matches(gone).count() == 3, "{text}");
+
+    // The same of what is said where there is no answer: the reason is somebody else's, and the sentence around it isn't.
+    let said = |fate, why, typed: &str| {
+        let hidden = Hidden { token: Some("hunter2".into()), typed: Some(typed.into()) };
+        Failed::unanswered(&Unanswered { fate, why }, false, &|_| None, &hidden).show(Form::Text, NOW, 8192)
+    };
+    let refusal = Refusal::new(ErrorCode::Internal, "The answer hunter2 is lost.");
+    for typed in ["a", "Deckhand", "nothing", "answer"] {
+        let lost = said(Fate::Unknown, Why::Late, typed);
+        assert!(lost.contains("no answer from Deckhand in time: nobody can tell whether it was done."), "{lost}");
+        let gone_there = said(Fate::NotRun, Why::NotThere(format!("{typed} said no")), typed);
+        assert!(gone_there.contains(&format!("cannot connect to Deckhand (is it still running?): {gone}: nothing was done.")), "{gone_there}");
+        assert!(said(Fate::Done, Why::Nonsense(typed.into()), typed).contains(&format!("cannot read ({gone}): it was done, but its answer is lost.")));
+    }
+    assert!(said(Fate::Unknown, Why::Refused(refusal.clone()), "answer").contains(&format!("{gone}: nobody can tell")));
+    assert!(said(Fate::Unknown, Why::Refused(refusal), "x").contains("The answer <secret> is lost: nobody can tell"));
+}
+
 #[test]
 fn a_secret_is_in_no_page() {
     let hidden = Hidden { token: Some("hunter2".into()), typed: None };

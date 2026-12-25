@@ -89,7 +89,7 @@ fn what_a_line_names_is_read() {
 #[test]
 fn help_says_what_this_caller_may_use() {
     let everything = Desk::new().run("help");
-    assert!(everything.code == Some(0) && everything.out.contains("\nThis is all there is, for Deckhand couldn't be asked what you may use of it: cannot connect"), "{everything:?}");
+    assert!(everything.code == Some(0) && everything.out.contains("\nThis is all there is, for Deckhand couldn't be asked what you may use of it: \"cannot connect"), "{everything:?}");
     let mut core = Core::of(json!({ "kind": "agent", "agent": "agt_1", "level": "strict", "token": TOKEN }));
     let help = |core: &Core, line: &str| {
         let ran = core.desk.run(line);

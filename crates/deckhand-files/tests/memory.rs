@@ -277,6 +277,61 @@ fn what_the_store_lacks_is_read_anew_and_nobodys_until_then() {
     assert_eq!(listed(&index, &Sees::everything(), &Filter::default()), [""; 0]);
 }
 
+/// So many chats, and each is read in so many steps, one piece in each.
+const CHATS: usize = 40;
+const STEPS: u64 = 8;
+const BUILDER: &str = "DECKHAND_TEST_MEMORY_BUILDER";
+
+/// Not a test: the program that [`whoever_is_killed_leaves_whole_steps`] starts, by this name.
+#[test]
+fn a_builder_of_its_own() {
+    let Ok(folder) = std::env::var(BUILDER) else { return };
+    let mut index = Index::open(folder.as_ref(), Duration::from_secs(20)).unwrap();
+    let pi = root(Harness::Pi, "");
+    let files: Vec<_> = (0..CHATS).map(|n| file(&pi, &format!("c{n}"), n as i64 + 1)).collect();
+    index.listed(&pi, &files, true).unwrap();
+    while let Some(behind) = index.next(0).unwrap() {
+        let at = behind.so_far.map_or(0, |so_far| so_far.at);
+        let name = &behind.is.conversation;
+        let step = whole(behind.id, chat(name, Some(project(name)), 10), vec![piece(Said::ByUser, at as u32 + 1, 10, &format!("word{at}"))]);
+        let so_far = step.so_far.map(|it| SoFar { at: at + 1, ..it });
+        index.take_in(&Step { so_far, begins: at == 0, is_end: at + 1 == STEPS, ..step }).unwrap();
+    }
+}
+#[test]
+fn whoever_is_killed_leaves_whole_steps() {
+    let folder = tempfile::tempdir().unwrap();
+    let start = || {
+        let mut builder = std::process::Command::new(std::env::current_exe().unwrap());
+        builder.args(["--exact", "a_builder_of_its_own"]).env(BUILDER, folder.path());
+        builder.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap()
+    };
+    let (mut killed_at_work, mut n) = (0, 0);
+    loop {
+        let mut builder = start();
+        // (at another moment each time, and in the end it may finish)
+        std::thread::sleep(Duration::from_millis(15 + n * 13 % 60 + n));
+        builder.kill().unwrap();
+        let was_through = builder.wait().unwrap().success();
+        let index = Index::open(folder.path(), Duration::from_secs(20)).unwrap();
+        index.check().unwrap();
+        let progress = index.progress().unwrap();
+        killed_at_work += u32::from(!was_through && progress.read > 0);
+        if was_through && progress.read == progress.all && progress.all > 0 {
+            break;
+        }
+        n += 1;
+        assert!(n < 2000, "it gets nowhere");
+    }
+    assert!(killed_at_work > 3, "it was killed at work {killed_at_work} times");
+    let index = Index::open(folder.path(), Duration::ZERO).unwrap();
+    let chats = index.chats(&Sees::everything(), &Filter::default(), 0, 100).unwrap();
+    assert!(chats.len() == CHATS && chats.iter().all(|it| it.owner == Some(project(&it.conversation))));
+    let mut all = index.snapshot(&Sees::everything(), None, 100, LIMITS).unwrap().0;
+    let rows = all.query("SELECT session_id, count(*), count(DISTINCT seq) FROM events GROUP BY 1 HAVING count(*) <> 8 OR count(DISTINCT seq) <> 8", || false).unwrap().rows;
+    assert_eq!(rows.len(), 0, "{rows:?}");
+}
+
 // ---- who sees what: against a plain reference
 
 #[derive(Clone, Debug)]

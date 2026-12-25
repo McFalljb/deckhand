@@ -705,6 +705,49 @@ fn a_broken_index_is_made_anew_once() {
     assert!(matches!(does(&desk), super::Does::Rests { .. }));
 }
 
+/// The same work on this machine's disk, in steps as they are there: a chat that goes on, one in a folder that a link leads to, and one
+/// that a link in it leads out of.
+#[test]
+fn on_a_real_disk() {
+    use crate::engine::testing::{a_worker, disk};
+    let folder = tempfile::tempdir().unwrap();
+    // (on a Mac there is a link above it)
+    let home = folder.path().canonicalize().unwrap();
+    let put = |path: &str, text: &str| {
+        let path = home.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let mut outside = a_worker(disk::real(&home, &disk::Steps::default()));
+    let in_home = |path: &str| at(home.join(path).to_str().unwrap());
+    let site = home.join("site").to_str().unwrap().to_owned();
+    std::fs::create_dir(&site).unwrap();
+    let mut text = lines(&(0..6).flat_map(|n| [json!({"type": "nothing", "data": "x".repeat(60_000)}), claude_in(&site, true, &format!("alpha{n}"))]).collect::<Vec<_>>());
+    put(".claude/projects/one/c1.jsonl", &text);
+    put("elsewhere/c2.jsonl", &lines(&[claude_in(&site, true, "gamma")]));
+    std::os::unix::fs::symlink(home.join("elsewhere/c2.jsonl"), home.join(".claude/projects/one/c2.jsonl")).unwrap();
+    std::os::unix::fs::symlink(home.join(".claude"), home.join("linked")).unwrap();
+    assert!(outside.files().at(&in_home("linked"), Last::Followed).unwrap().is.is_some());
+    let folders: Arc<[ChatsIn]> = [".claude", "linked"].map(|account| ChatsIn { harness: Harness::Claude, account: Some(in_home(account)), folder: in_home(&format!("{account}/projects")) }).into();
+    let all = |outside: &mut dyn Outside| {
+        let (mut with, mut steps) = (Do::Look(0), 0);
+        while let Came::More { with: next, .. } = (Build { with, folders: folders.clone(), homes: Arc::default(), since: 0 }).work(outside).unwrap() {
+            (with, steps) = (next, steps + 1);
+        }
+        outside.index().unwrap().check().unwrap();
+        steps
+    };
+    assert!(all(&mut outside) > 5);
+    text += &lines(&[claude_in(&site, true, "omega")]);
+    put(".claude/projects/one/c1.jsonl", &text);
+    all(&mut outside);
+    let index = outside.index().unwrap();
+    let chats = listed(index, &Sees::everything());
+    assert_eq!(chats.iter().map(|it| (&*it.conversation, it.turns, it.owner.clone())).collect::<Vec<_>>(), [("c1", 7, project(&site))]);
+    assert_eq!(listed(index, &sees(Harness::Claude, in_home("linked").path().to_str().unwrap())).len(), 1);
+    assert_eq!(index.search(&Sees::everything(), &["omega"], &Filter::default(), 0, 9).unwrap()[0].turn, 7);
+}
+
 // ---- secrets
 
 /// Not a byte of one is in either file, and not in their logs.

@@ -39,3 +39,33 @@ fn refusal(why: &OpenError) -> Refusal {
     };
     Refusal::new(code, format!("The memory's database can't be opened: {why}."))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_is_opened_once_and_the_next_job_has_the_same() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir(data_v2(data.path())).unwrap();
+        let memory = Memory::of(data.path());
+        assert!(!data_v2(data.path()).join("memory.db").exists(), "nobody has asked for it");
+        let index = memory.take().unwrap();
+        assert!(["memory.db", "memory-index.db"].iter().all(|name| data_v2(data.path()).join(name).exists()));
+        memory.put_back(index);
+        // (a file that is there no more: one that was opened anew would make it)
+        std::fs::remove_file(data_v2(data.path()).join("memory.db")).unwrap();
+        memory.put_back(memory.take().unwrap());
+        assert!(!data_v2(data.path()).join("memory.db").exists());
+    }
+
+    #[test]
+    fn one_that_is_not_ours_is_left_alone() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir(data_v2(data.path())).unwrap();
+        let file = data_v2(data.path()).join("memory.db");
+        std::fs::write(&file, "somebody else's").unwrap();
+        assert_eq!(Memory::of(data.path()).take().err().unwrap().code(), ErrorCode::NotReadable);
+        assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
+    }
+}

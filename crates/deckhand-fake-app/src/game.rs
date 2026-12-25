@@ -3,7 +3,7 @@
 //! In logical px: a wall at 20,120, a coin at 300,200, and a square that moves 2 px each tick along y = 40, or stays where
 //! `game.set` put it. Tests of the window go by these places, colours and texts.
 
-use deckhand_protocol::{json, limits::CORE_JSON};
+use deckhand_protocol::bridge::Message;
 use serde_json::Value;
 
 /// One of the things it draws.
@@ -58,38 +58,39 @@ impl Game {
 
     /// `pace`: how many pictures it makes in a second now.
     pub fn hear(&mut self, line: &[u8], pace: u32) -> Heard {
-        let request: Value = match json::read(line, CORE_JSON) {
+        let request = match Message::read(line) {
             Ok(request) => request,
-            Err(why) => return Heard { say: Some(format!("fake-app: a line that isn't JSON: {why}")), ..Heard::default() },
+            // (nobody can tell what it is the answer to)
+            Err(why) => return Heard { say: Some(format!("fake-app: a line that isn't of the protocol: {why}")), ..Heard::default() },
         };
-        let method = request["type"].as_str().unwrap_or_default();
-        if method == "input" {
+        if request.kind == "input" {
             return Heard { say: Some(format!("input: {}", String::from_utf8_lossy(line))), ..Heard::default() };
         }
-        let (say, result) = self.asked(method, &request, pace);
-        let answer = |id: &Value| format!(r#"{{"id":{id},"v":1,"type":"result","result":{result}}}"#);
-        Heard { say, answer: request.get("id").map(answer), quit: method == "tab.quit" }
+        let (say, result) = self.asked(&request, pace);
+        let answer = |id: &String| format!(r#"{{"id":{},"v":1,"type":"result","result":{result}}}"#, Value::from(&**id));
+        Heard { say, answer: request.id.as_ref().map(answer), quit: request.kind == "tab.quit" }
     }
 
     /// What it says to a request, and the `result` it answers with.
-    fn asked(&mut self, method: &str, request: &Value, pace: u32) -> (Option<String>, String) {
+    fn asked(&mut self, request: &Message, pace: u32) -> (Option<String>, String) {
         let ok = |data: &str| format!(r#"{{"ok":true,"data":{data}}}"#);
-        let path = request["path"].as_str().unwrap_or_default();
-        let no_path = |at: &str| format!(r#"{{"ok":false,"error":"no such path","code":"no_path","path":{}{at}}}"#, Value::from(path));
-        let say = match method {
+        let path = request.field::<String>("path").unwrap_or_default();
+        let number = |name: &str| request.field::<f64>(name);
+        let no_path = |at: &str| format!(r#"{{"ok":false,"error":"no such path","code":"no_path","path":{}{at}}}"#, Value::from(&*path));
+        let say = match &*request.kind {
             "tab.ping" | "tab.quit" => None,
             "tab.visible" => {
-                self.visible = request["visible"] == true;
+                self.visible = request.field("visible") == Some(true);
                 Some(format!("visible: {}", self.visible))
             }
             "tab.display" => {
-                self.fps = request["fps"].as_f64().map(|fps| fps as u32).filter(|fps| *fps > 0).unwrap_or(self.fps);
-                self.scale = request["scale"].as_f64().filter(|scale| *scale > 0.0).unwrap_or(self.scale);
+                self.fps = number("fps").map(|fps| fps as u32).filter(|fps| *fps > 0).unwrap_or(self.fps);
+                self.scale = number("scale").filter(|scale| *scale > 0.0).unwrap_or(self.scale);
                 Some(format!("display: fps {}, scale {:.2}", self.fps, self.scale))
             }
             "tab.describe" => return (None, ok(DESCRIBED)),
             "game.get" => {
-                let value = match path {
+                let value = match &*path {
                     "square" => self.square(),
                     "tick" => self.tick.to_string(),
                     "display" => format!(r#"{{"fps":{},"scale":{:.2},"pace":{pace}}}"#, self.fps, self.scale),
@@ -99,7 +100,7 @@ impl Game {
             }
             "game.set" if path != "square" => return (None, no_path("")),
             "game.set" => {
-                let value = &request["value"];
+                let value: Value = request.field("value").unwrap_or_default();
                 self.moving = !value.is_object();
                 if !self.moving {
                     let place = |field: &str| value[field].as_f64().unwrap_or_default() as i64;

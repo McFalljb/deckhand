@@ -7,13 +7,13 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     ptr,
+    time::Duration,
 };
-
-use deckhand_protocol::message::AppDoor;
 
 use crate::{
     engine::{Screen, Size, Stats},
     game::Thing,
+    link::Welcome,
 };
 
 const GROUND: u32 = 0x202830;
@@ -58,17 +58,17 @@ struct Held {
     texture: *mut c_void,
 }
 
-pub fn open(door: &AppDoor, tab: u64, key: [u8; 32]) -> Result<Box<dyn Screen>, String> {
-    let service = CString::new(door.service.as_str()).expect("a line has no zero byte");
+pub fn open(welcome: &Welcome, key: [u8; 32]) -> Result<Box<dyn Screen>, String> {
+    let service = CString::new(&*welcome.service).map_err(|_| "a name with a zero byte")?;
     let mut why = [0; 256];
     // SAFETY: the name, the key and the room for the error live until the call that takes them is over. The device and the queue
     // are given to us for good, and the first isn't null on any Mac that has a window.
     let (conn, queue) = unsafe {
-        let device = dh_frames_device_for(door.device.get());
-        if device.is_null() || fake_device_id(device) != door.device.get() {
-            return Err(format!("there is no graphics device {}, which the window uses", door.device));
+        let device = dh_frames_device_for(welcome.device);
+        if device.is_null() || fake_device_id(device) != welcome.device {
+            return Err(format!("there is no graphics device {}, which the window uses", welcome.device));
         }
-        (dh_frames_connect(service.as_ptr(), key.as_ptr(), tab, device, why.as_mut_ptr(), why.len() as c_int), fake_queue(device))
+        (dh_frames_connect(service.as_ptr(), key.as_ptr(), welcome.tab, device, why.as_mut_ptr(), why.len() as c_int), fake_queue(device))
     };
     // SAFETY: it ends with a zero, whether something was written there or not.
     let why = unsafe { CStr::from_ptr(why.as_ptr()) }.to_string_lossy();
@@ -85,14 +85,15 @@ impl Screen for Window {
         self.held.as_ref().map(|held| held.size)
     }
 
-    fn draw(&mut self, picture: &[Thing], seq: u64, tick: u64) {
+    fn draw(&mut self, picture: &[Thing], seq: u64, tick: u64, slow: Duration) {
         let Held { ring, slot, size: Size { width, height, scale }, texture } = self.held.take().expect("a surface to draw on");
         // (whoever put the square very far away: the C side adds to it, and cuts off what is outside)
         let px = |logical: i64| (logical as f32 * scale).clamp(-1e6, 1e6) as c_int;
         let rects: Vec<Rect> = picture.iter().map(|it| Rect { x: px(it.x), y: px(it.y), w: px(it.w), h: px(it.h), rgb: it.rgb }).collect();
+        let slow = c_int::try_from(slow.as_millis()).unwrap_or(c_int::MAX);
         // SAFETY: the texture is the held surface's, which stays until it is presented. The rects live until the call is over.
         unsafe {
-            fake_render(self.queue, texture, width as c_int, height as c_int, GROUND, rects.as_ptr(), rects.len() as c_int, 0);
+            fake_render(self.queue, texture, width as c_int, height as c_int, GROUND, rects.as_ptr(), rects.len() as c_int, slow);
             dh_frames_present(self.conn, ring, slot, seq, tick, self.queue);
         }
     }

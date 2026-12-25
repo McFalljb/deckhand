@@ -28,6 +28,8 @@ const TESTS: &[(&str, fn())] = &[
     ("a_copy_lets_go_of_all_but_what_is_kept", a_copy_lets_go_of_all_but_what_is_kept),
     #[cfg(target_os = "linux")]
     ("a_signal_reaches_a_watched_process_or_its_group", a_signal_reaches_a_watched_process_or_its_group),
+    #[cfg(target_os = "linux")]
+    ("a_group_is_known_when_whoever_led_it_is_gone", a_group_is_known_when_whoever_led_it_is_gone),
 ];
 
 fn main() {
@@ -287,7 +289,38 @@ fn a_signal_reaches_a_watched_process_or_its_group() {
             deckhand_os::process::signal_group(child, libc::SIGKILL).unwrap(); // as long as somebody is in it, the number is its own
         }
         assert_eq!(ends.read().unwrap(), [(child, None)]);
-        assert!(ends.signal(child, libc::SIGTERM, group).is_none(), "its end was read");
     }
     assert!(deckhand_os::process::signal_group(Pid::INIT, 0).is_err(), "that would be everybody");
+}
+
+/// It has ended, was reaped, and its end was read. By then its number can be anybody's, so nothing goes by that.
+#[cfg(target_os = "linux")]
+fn a_group_is_known_when_whoever_led_it_is_gone() {
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // (the one that it leaves ends with this pipe, also when the test fails)
+    let (input, _open) = std::io::pipe().unwrap();
+    let child = fork((writer, input), |(writer, input)| {
+        rustix::process::setsid().unwrap();
+        panic!("{}", Command::new("/bin/sh").args(["-c", "exec 3<&0; cat <&3 & echo ready; wait"]).stdin(input).stdout(writer).exec());
+    })
+    .unwrap();
+    let _guard = Guard(child);
+    let mut ends = Ends::new().unwrap();
+    ends.watch(child).unwrap();
+    std::io::Read::read_exact(&mut reader, &mut [0; 6]).unwrap();
+    kill_process(child, Signal::KILL).unwrap();
+    assert_eq!(ended(child), Exit { code: None, signal: Some(9) });
+    assert_eq!(ends.read().unwrap(), [(child, None)]);
+    let left = |most: u64| poll::wait(&[poll::Want { name: (), fd: reader.as_fd(), read: true, write: false }], Some(Duration::from_millis(most))).unwrap().is_empty();
+    assert!(left(100), "it has the pipe still");
+    assert_eq!(ends.signal(child, libc::SIGKILL, true).map(|sent| sent.is_ok()), Some(true));
+    assert!(!left(2000), "it is gone");
+    // (until somebody has reaped it, it is in the group still)
+    let until = Instant::now() + Duration::from_secs(5);
+    while ends.signal(child, libc::SIGKILL, true).unwrap().is_ok() {
+        assert!(Instant::now() < until, "nobody is left");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    ends.unwatch(child);
+    assert!(ends.signal(child, libc::SIGKILL, true).is_none());
 }

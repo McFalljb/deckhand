@@ -1,6 +1,7 @@
 //! A core in memory, with everything around it made up: a store, files, workers, a clock and clients. Nothing happens in
 //! it by itself: a test says when a job ends, a commit fails, a link is slow or the power goes.
 
+pub mod disk;
 pub mod holder;
 
 use std::{
@@ -11,10 +12,6 @@ use std::{
     time::Duration,
 };
 
-use deckhand_files::{
-    read::Stamp,
-    save::{Saved, Why},
-};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     agent::Confinement,
@@ -142,8 +139,8 @@ pub struct World {
     marked: u64,
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
-    pub files: BTreeMap<String, Vec<u8>>,
-    /// Why nothing can be written.
+    pub files: disk::Disk,
+    /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
     pub links: BTreeMap<LinkId, Outbox>,
@@ -419,24 +416,13 @@ impl Log for There {
 struct Worker {
     there: There,
     cancelled: bool,
+    disk: disk::Disk,
+    /// Once it asks for them, as in `deckhand-serve`.
+    files: Option<Box<dyn files::Files>>,
 }
 impl Outside for Worker {
-    fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal> {
-        let world = self.there.0.borrow();
-        let file = world.files.get(from.path().to_str().expect("a place is text")).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such file."))?;
-        if file.len() > most { Err(Refusal::new(ErrorCode::TooLarge, "It is too large.")) } else { Ok(file.clone()) }
-    }
-    fn save(&mut self, save: &Save) -> Saved {
-        let mut world = self.there.0.borrow_mut();
-        let to = save.to.path().display().to_string();
-        if let Some(why) = &world.trouble {
-            return Saved::Untouched(Why::Failed(std::io::Error::other(why.message().to_string())));
-        }
-        if on_disk(world.files.get(&to).map(|file| &**file)) != save.instead_of {
-            return Saved::Untouched(Why::Changed);
-        }
-        world.files.insert(to, save.text.to_vec());
-        Saved::Saved(Stamp { dev: 1, ino: 1, size: save.text.len() as u64, written: 0, mode: 0o644 })
+    fn files(&mut self) -> &mut dyn files::Files {
+        &mut **self.files.get_or_insert_with(|| Box::new(self.disk.files()))
     }
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
@@ -453,6 +439,11 @@ impl Outside for Worker {
     fn cancelled(&self) -> bool {
         self.cancelled
     }
+}
+/// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
+/// and programs as in a `Desk`.
+pub fn a_worker(files: impl files::Files + 'static) -> impl Outside {
+    Worker { there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)) }
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
@@ -712,11 +703,18 @@ impl Desk {
     }
     /// Ends the job in this place. `through`: it had done all of it before it heard that it should end. Whether it has done it.
     pub fn works_in(&mut self, slot: Slot, through: bool) -> bool {
-        let (job, cancelled) = {
+        let (job, cancelled, disk, is_full) = {
             let mut world = self.there.0.borrow_mut();
-            (world.jobs.remove(&slot).expect("it runs"), world.cancelled.remove(&slot))
+            let (job, cancelled) = (world.jobs.remove(&slot).expect("it runs"), world.cancelled.remove(&slot));
+            (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
         };
-        let made = job.run(&mut Worker { there: self.there.clone(), cancelled: cancelled && !through });
+        disk.works(cancelled, is_full);
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None }));
+        disk.works(false, false);
+        let Some(made) = made else {
+            self.restart(Ends::Killed);
+            return false;
+        };
         let is_done = made.is_ok();
         self.turn(Event::Done { slot, made });
         is_done

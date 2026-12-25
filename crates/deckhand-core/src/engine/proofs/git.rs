@@ -44,7 +44,8 @@ const MAKING: Duration = Duration::from_secs(60);
 struct Mine {
     of: Repository,
     folder: Item,
-    /// Only once git has said that it made it: it refuses one that is there.
+    /// Only once git has said that it made it: it refuses one that is there. (A git that was ended in that very moment says nothing, so
+    /// such a branch stays. It has no commit of its own.)
     branch: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq)]

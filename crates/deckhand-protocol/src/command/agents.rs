@@ -144,8 +144,9 @@ wire! {
     pub struct SaidRow { turn: u32, speaker: Speaker, text: Text }
     /// `watching`: what the caller watches.
     pub struct AgentListReply { agents: Vec<AgentRow> ; watching: Vec<WatchRow> }
-    /// What the caller watches now.
-    pub struct WatchReply { watching: Vec<WatchRow> }
+    /// What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens
+    /// unseen between a look and the watch. It isn't watched.
+    pub struct WatchReply { watching: Vec<WatchRow> ; already: Vec<WatchedFor> }
     pub struct WatchRow { what: Watched, on: Vec<WatchedFor> }
     pub struct AgentInboxReply { mail: Vec<MailRow> }
     pub struct MailRow { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: bool ; text: Text, expires: Wall }

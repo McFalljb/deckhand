@@ -90,5 +90,29 @@ export async function safetyDial(table = load('safety_dial')) {
   await p.sometimes('and sets something stricter, each time', level.eq(0), next.eq(1), Or(...keys.map((key) => value(level, key).lt(value(next, key)))));
   await p.sometimes('from Balanced to Free as well', level.eq(1), next.eq(2), Or(...keys.map((key) => value(level, key).lt(value(next, key)))));
 
+  // One after another, each for one role or for all of them. `off`: the role that was named is forgotten.
+  const ROLES = Object.keys(table.presets.free.roles);
+  const WHOSE = [...ROLES, 'scripts', 'level'];
+  const everybody = Int.val(-1);
+  const chosen = (before, preset, role, off = '') => Object.fromEntries(WHOSE.map((whose, n) => [
+    whose, If(Or(role.eq(everybody), n < ROLES.length && off !== 'role' ? role.eq(n) : off === 'role'), preset, before[whose]),
+  ]));
+  const levelOf = (name) => Int.val(on('level', name));
+  const same_for_all = (it) => Object.fromEntries(WHOSE.map((whose) => [whose, it]));
+  await p.agrees('a preset is chosen as the program does it', table.chosen.flatMap((example) => {
+    const role = 'role' in example.chosen ? Int.val(ROLES.indexOf(example.chosen.role)) : everybody;
+    const made = chosen(same_for_all(levelOf(example.before)), levelOf(example.chosen.preset), role);
+    return WHOSE.map((whose) => [made[whose], on('level', example.roles[whose] ?? example[whose])]);
+  }));
+  const each = Object.fromEntries(WHOSE.map((whose) => [whose, some('level', `before_${whose}`)]));
+  const before = Object.fromEntries(WHOSE.map((whose) => [whose, each[whose][0]]));
+  const [preset, there] = some('level', 'chosen');
+  const role = Int.const('chosen_role');
+  const any = And(there, ...WHOSE.map((whose) => each[whose][1]), role.ge(-1), role.lt(ROLES.length));
+  const others = (off) => Or(...WHOSE.map((whose, n) => And(Not(role.eq(n)), Not(chosen(before, preset, role, off)[whose].eq(before[whose])))));
+  await p.never('a preset for one role sets nothing of another, of scripts or of the level', any, role.ge(0), others());
+  await p.caught('a preset for one role sets nothing of another, if the role were forgotten', any, role.ge(0), others('role'));
+  await p.never('a preset for all of them leaves nothing as it was', any, role.eq(everybody), Or(...WHOSE.map((whose) => Not(chosen(before, preset, role)[whose].eq(preset)))));
+
   return p.done;
 }

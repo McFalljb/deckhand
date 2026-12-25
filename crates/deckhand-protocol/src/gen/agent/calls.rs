@@ -18,7 +18,10 @@ use crate::{
     },
     command::{Command, CommandName},
     error::Refusal,
-    r#gen::catalogue::{CALLED, TYPED, cached},
+    r#gen::{
+        agent::pages,
+        catalogue::{CALLED, TYPED, cached},
+    },
     limits::{LINE_CHARS_MAX, PATH_BYTES_MAX},
 };
 
@@ -37,9 +40,11 @@ pub struct Call {
 /// The file: for each tool its calls, with what was done to them and why Deckhand refuses one; and the examples.
 pub(in crate::r#gen) fn calls() -> String {
     let tools: BTreeMap<_, _> = Tool::all().into_iter().map(|tool| (tool.name(), tool)).collect();
+    let shown = pages::calls();
     let calls = tools.iter().map(|(name, tool)| {
-        let calls = of_tool(*tool).into_iter().map(|(how, call)| {
-            let refused = taken(*tool, &call).err().map(|why| why.message().to_string());
+        let shown = shown.iter().filter(|(of, _)| of == tool).map(|(_, given)| ("shown in a text", serde_json::from_str(given).expect("held by `problems`")));
+        let calls = of_tool(*tool).into_iter().chain(shown).map(|(how, call)| {
+            let refused = taken(*tool, as_given(&call)).err().map(|why| why.message().to_string());
             json!({ "how": how, "call": call, "refused": refused }).to_string()
         });
         format!("{}: [\n{}\n]", json!(name), calls.collect::<Vec<_>>().join(",\n"))
@@ -56,8 +61,8 @@ pub(in crate::r#gen) fn calls() -> String {
 }
 
 /// What Deckhand says to a call. A tool of the harness's own is asked only for its arguments.
-fn taken(tool: Tool, call: &Args) -> Result<(), Refusal> {
-    if let Tool::Local(_) = tool { given::values(tool.args(), as_given(call), &CALLED).map(drop) } else { tools::call(tool, as_given(call), &CALLED).map(drop) }
+pub(super) fn taken(tool: Tool, given: Given) -> Result<(), Refusal> {
+    if let Tool::Local(_) = tool { given::values(tool.args(), given, &CALLED).map(drop) } else { tools::call(tool, given, &CALLED).map(drop) }
 }
 
 /// Calls with every argument, and then each argument in every other way, wrong ones included.
@@ -277,8 +282,8 @@ fn words(command: CommandName, arg: &Arg) -> Vec<String> {
     cached().words(arg, &cached().at(cached().command(command), arg.into))
 }
 
-/// Of each kind that no text shows whole: a hash, a machine, a note, a notice.
-const TEXTS: &[&str] = &["a text", "a", "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "9f3c01aa9f3c01aa", "note_k3x9#9f3c01aa", "ntc_3"];
+/// Of each kind that no text shows whole: a hash, a machine, a note, a notice, a question.
+const TEXTS: &[&str] = &["a text", "a", "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "9f3c01aa9f3c01aa", "note_k3x9#9f3c01aa", "ntc_3", "ask_3"];
 const JSON: &[&str] = &[r#"[{"tool": "skill:deploy", "set": "on", "place": {"default": true}}]"#, r#"{"run": "3", "offset": 400}"#, "{}", "[]", "\"a text\"", "1"];
 
 /// What could be meant for an argument, the likeliest first. Nobody asked whether the command takes it.

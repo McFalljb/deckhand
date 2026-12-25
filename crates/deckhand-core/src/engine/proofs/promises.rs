@@ -11,7 +11,7 @@ use deckhand_protocol::{
     error::{Detail, Liftable, PresentDetail},
     frame::Channel,
     hello::{Again, BrowserHello, Client as Kind, ClientRun, Hello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
-    id::ClientId,
+    id::{AgentId, ClientId},
     message::{AgentRequest, CallWhat, CopyText, FromCore, Ping, Received, ViewSubscribe, read_core},
     plugin::PluginCapability,
     text::Text,
@@ -27,6 +27,7 @@ use super::{
     },
     *,
 };
+use crate::policy;
 
 // ---- 1. a link is of one run
 
@@ -287,13 +288,14 @@ fn what_cant_be_read_says_nothing_of_a_request_that_runs() {
     let mut window = desk.window();
     let mut agent = desk.agent(1, Level::Free);
     let mut machine = desk.pairs(a_machine()).unwrap();
+    let rights = policy::rights_of(desk.model(), &AgentId::here(1)).unwrap().clone();
     let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
     let unreadable = [r#"{"type":"tab.close"}"#, r#"{"type":"set_pi_inline","on":false}"#, "7", &format!(r#"{{"type":"tab.close","tab":{deep}}}"#)];
     let sent_as = |id: RequestId, command: &str| format!(r#"{{"type":"command","id":"{id}","command":{command}}}"#).into_bytes();
     // (or it is another command, or somebody else's)
     let others = |id: RequestId| {
         let another = ClientMessage::Command(Request { id, command: RequestOutcome { request: id }.into() });
-        let an_agents = ClientMessage::AgentCommand(AgentRequest { id, agent: AgentId::here(1), rights: rights(Level::Free, None), command: a_script("x") });
+        let an_agents = ClientMessage::AgentCommand(AgentRequest { id, agent: AgentId::here(1), rights: rights.clone(), command: a_script("x") });
         [another, an_agents].map(|it| write(&it))
     };
     for client in [&mut agent, &mut machine] {
@@ -975,10 +977,10 @@ fn kinds() -> impl Iterator<Item = Caller> {
 fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
     let mut desk = Desk::new();
     desk.does(|cx| cx.model.probe.set("lost", "x"));
+    desk.does(|cx| may(cx, 1, Level::Free, None));
     let mut runs = BTreeMap::new();
     for (run, caller) in (1..).zip(kinds()) {
         let gets = match &caller {
-            Caller::Agent { .. } => tokens::Gets::Rights(Box::new(rights(Level::Free, None))),
             Caller::Plugin { .. } => tokens::Gets::Plugin { package: Sha256([5; 32]), may: PluginCapability::ALL.into() },
             _ => tokens::Gets::Nothing,
         };

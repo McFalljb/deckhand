@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use deckhand_protocol::{
-    authority::{Target, Verdict, decide},
+    authority::{Target, Verdict, decide_losing},
     command::Command,
     error::{ErrorCode, Refusal},
     id::machine_of,
@@ -71,20 +71,22 @@ impl<'a> Cx<'a> {
         let asked = &task.asked;
         self.asked = Some(asked);
         // (whoever only hung up has theirs still)
-        if asked.token.is_some_and(|token| self.model.engine.tokens.get(&token).is_none()) {
+        let is_good = asked.token.is_none_or(|token| self.model.engine.tokens.get(&token).is_some_and(|it| it.good.is_now(&*self.io, None)));
+        if !is_good {
+            self.turn.dead.extend(asked.token);
             return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
         }
         let whose = Whose::of(&asked.command, self.handlers)?;
         let command = whose.it();
         let about = command.about(self)?;
-        let verdict = decide(asked.caller.asker(&Given(self.model)), asked.command.name(), &about);
+        let warning = command.warns(self);
+        let verdict = decide_losing(asked.caller.asker(&Given(self.model)), asked.command.name(), &about, warning.as_ref().map(|warning| &*warning.words));
         self.granted = verdict == Verdict::Granted;
         let asks = match verdict {
             Verdict::Refuse(refusal) => return Err(refusal),
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
-        let warning = command.warns(self);
         let seen = Seen { about, lost: warning.as_ref().map(|warning| warning.what.clone()).unwrap_or_default() };
         // (Also if it isn't what they agreed to any more. Sent anew it would be done without a question, so none is asked here.)
         if warning.is_none() && !asks || task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {

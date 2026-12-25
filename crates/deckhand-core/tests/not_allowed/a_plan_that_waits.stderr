@@ -1,0 +1,24 @@
+error[E0277]: the trait bound `LaunchPlan: Clone` is not satisfied
+ --> tests/not_allowed/a_plan_that_waits.rs:7:17
+  |
+7 |     is_a_step::<LaunchPlan>();
+  |                 ^^^^^^^^^^ the trait `Clone` is not implemented for `LaunchPlan`
+  |
+note: required by a bound in `is_a_step`
+ --> tests/not_allowed/a_plan_that_waits.rs:4:17
+  |
+4 | fn is_a_step<S: Clone + PartialEq>() {}
+  |                 ^^^^^ required by this bound in `is_a_step`
+
+error[E0277]: can't compare `LaunchPlan` with `LaunchPlan`
+ --> tests/not_allowed/a_plan_that_waits.rs:7:17
+  |
+7 |     is_a_step::<LaunchPlan>();
+  |                 ^^^^^^^^^^ no implementation for `LaunchPlan == LaunchPlan`
+  |
+  = help: the trait `PartialEq` is not implemented for `LaunchPlan`
+note: required by a bound in `is_a_step`
+ --> tests/not_allowed/a_plan_that_waits.rs:4:25
+  |
+4 | fn is_a_step<S: Clone + PartialEq>() {}
+  |                         ^^^^^^^^^ required by this bound in `is_a_step`

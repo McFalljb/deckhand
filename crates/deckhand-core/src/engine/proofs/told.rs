@@ -101,7 +101,7 @@ fn nobody_sees_or_is_asked_what_isnt_for_them() {
         assert_eq!(sees(&client), (bell, questions), "{:?}", client.welcome.caller);
     }
     // An agent sees the desk as soon as it reaches that far.
-    desk.does(|cx| tokens::change_rights(cx, &AgentId::here(1), &rights(Level::Free, Some(Reach::AllLocal))));
+    desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     assert_eq!((desk.hears(&mut agent), sees(&agent)), (vec![], (true, true)));
     // What only this machine's window is for goes to no other, whoever is named.
     let mut agent = desk.agent(3, Level::Free);
@@ -190,7 +190,8 @@ fn nobody_hears_of_themselves() {
     let mut desk = Desk::new();
     let script =
         |tab: u64, session: u64| Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(tab)), session: Some(SessionId::here(session)), good: tokens::Good::Anywhere };
-    let agent = Token { caller: an_agent(), gets: tokens::Gets::Rights(Box::new(rights(Level::Free, Some(Reach::AllLocal)))), ..script(1, 1) };
+    let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, ..script(1, 1) };
+    desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     // (the agent has two clients: its CLI is another one than its integration)
     let mut all = [desk.window(), desk.program(agent.clone()), desk.program(agent), desk.program(script(2, 1)), desk.program(script(3, 2))];
     all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
@@ -288,7 +289,8 @@ fn a_command_is_about_what_was_there_when_it_came() {
     desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| cx.model.sessions.put(tab, crate::sessions::Tab { session, title: Line::new("sh").unwrap(), child: None })));
     let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: tokens::Good::Anywhere };
     // (it is in no tab)
-    let agent = Token { caller: an_agent(), gets: tokens::Gets::Rights(Box::new(rights(Level::Free, Some(Reach::AllLocal)))), tab: None, session: None, good: tokens::Good::Anywhere };
+    let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
+    desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];
     for client in &all {
         let session = (client.link == all[2].link).then_some(session);

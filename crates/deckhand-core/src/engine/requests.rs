@@ -166,7 +166,7 @@ impl Own {
         let since = || self.links.iter().any(|(_, link)| link.client == Some(id.client) && link.epoch == id.epoch);
         !let_go && (id.epoch == self.epoch() || since()) && !self.requests.unread().any(|unread| unread == id)
     }
-    pub(super) fn epoch(&self) -> StoreEpoch {
+    pub fn epoch(&self) -> StoreEpoch {
         self.store.get(&()).expect("a core has a store").epoch
     }
     /// A request that is over needn't be kept any longer.

@@ -23306,7 +23306,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.",
+          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own\nagent did.",
           "properties": {
             "exit": {
               "anyOf": [
@@ -46376,6 +46376,7 @@
       ]
     },
     "Succeeded": {
+      "description": "At most 32 `warnings`.",
       "properties": {
         "warnings": {
           "items": {

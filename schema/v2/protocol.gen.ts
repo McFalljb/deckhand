@@ -3208,6 +3208,9 @@ export type StyledSession = { session: SessionId, };
 export type SubagentAskedFact = { agent_type: Line, title: Line, model?: Line, };
 export type Succeeded = { warnings: Array<Line>, };
 export type Support = "yes" | "no" | "partly";
+/**
+ * At most 32 `warnings`.
+ */
 export type SwitchSetting = { command: CommandName, };
 /**
  * `line`: where it begins, from 1. `depth`: how deep it is inside others; 0 is the top.
@@ -3271,7 +3274,8 @@ export type Target = { "kind": "selector" } & AtSelector | { "kind": "point" } &
 export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, elsewhere?: boolean, };
 /**
  * `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
- * `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
+ * `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
+ * agent did.
  */
 export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, warnings?: Array<Line>, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;

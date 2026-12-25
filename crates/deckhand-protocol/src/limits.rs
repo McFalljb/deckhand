@@ -46,6 +46,9 @@ pub const PATH_BYTES_MAX: usize = 4096;
 /// The part of an id a harness, a plugin or a person chose. `id::Name`.
 pub const ID_BYTES_MAX: usize = 128;
 
+/// What went wrong besides, of something that is done. More are refused. `activity::Succeeded`, `agent::TaskEndedFact`.
+pub const WARNINGS_MAX: usize = 32;
+
 /// The sentence of a refusal, and each text or value in its detail. Longer ones are cut, whoever made them, so that
 /// every request can be refused in one frame. `Refusal`.
 pub const REFUSAL_BYTES_MAX: usize = 4 << 10;

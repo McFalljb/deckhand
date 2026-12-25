@@ -832,6 +832,9 @@ declare module "deckhand" {
   export type StyledFile = { path: string, };
   export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "file" } & StyledFile;
   export type StyledSession = { session: SessionId, };
+  /**
+   * At most 32 `warnings`.
+   */
   export type Succeeded = { warnings: Array<Line>, };
   export type Support = "yes" | "no" | "partly";
   export type SwitchSetting = { command: CommandName, };

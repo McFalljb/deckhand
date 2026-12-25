@@ -560,6 +560,7 @@ dependencies = [
  "libc",
  "process-wrap",
  "proptest",
+ "regex",
  "rusqlite",
  "rustix",
  "serde",

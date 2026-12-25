@@ -41,6 +41,7 @@ yamux = "0.14.1"
 
 # data
 jiff = "1.1.1"
+regex = { version = "1.13.2", default-features = false, features = ["perf", "std"] }
 rusqlite = { version = "0.44.0", features = ["backup", "bundled", "hooks"] } # its flags: .cargo/config.toml
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -107,6 +108,15 @@ opt-level = 3
 [profile.dev.package.digest]
 opt-level = 3
 [profile.dev.package.block-buffer]
+opt-level = 3
+# what programs print is searched for secrets, all of it
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.aho-corasick]
+opt-level = 3
+[profile.dev.package.memchr]
 opt-level = 3
 
 # The core and the holder catch a panic at their boundaries, so everything but the CLI unwinds. Cargo

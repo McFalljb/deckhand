@@ -12,6 +12,7 @@ pub mod programs;
 pub mod read;
 pub mod save;
 pub mod sealed;
+pub mod secrets;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 pub mod transcript;

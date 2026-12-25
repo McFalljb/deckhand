@@ -140,7 +140,7 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
             // (the save that follows waits for the disk, and says if it can't promise anything)
             if_it_can(sync(&copy.file, Sync::InOrder))?;
         }
-        copy.keep = true;
+        copy.goes = None;
         Ok(copy.path.clone())
     }
 }

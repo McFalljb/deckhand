@@ -83,12 +83,26 @@ fn a_step_that_cant_be_stored_is_told_so() {
     desk.works("x");
     assert_eq!((desk.answer(&mut window), row(&desk, "a")), (finished(Refused(ErrorCode::DiskFull)), None), "its answer can't be stored either");
 
-    // Nobody waits for this one, so it says what to do then.
+    // Nobody waits for this one, so it says what to do then. It has to know that the job was done: else it would begin it again.
     desk.there.0.borrow_mut().trouble = None;
-    desk.does(|cx| probe::begin(cx, "y", "set a 1 or live why full").unwrap());
+    desk.does(|cx| probe::begin(cx, "y", "set a 1 or live why WHY").unwrap());
     desk.there.0.borrow_mut().trouble = Some(full());
     desk.works("y");
-    assert_eq!((row(&desk, "a"), desk.core.model.probe.live("why")), (None, Some("full")));
+    assert_eq!((row(&desk, "a"), desk.core.model.probe.live("why")), (None, Some("interrupted")));
+}
+
+/// Something has happened, and with a full disk the window isn't called for it. Whoever wanted that hears so at once.
+#[test]
+fn a_call_that_may_not_leave_is_refused() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.happens(|cx| {
+        cx.model.probe.set("a", "1");
+        probe::begin_to_open(cx, "https://a.example", "live why none or live why WHY").unwrap();
+    });
+    let is_called = desk.hears(&mut window).iter().any(|it| matches!(it, CoreMessage::Call(_)));
+    assert_eq!((is_called, desk.core.model.probe.live("why")), (false, Some("disk_full")));
 }
 
 /// It is said, and the store has it as soon as it can be written again, whether anybody does something or not.

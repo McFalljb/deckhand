@@ -2,7 +2,13 @@
 //! by accident: a `Place` can't be printed, and only `views::See`, which knows who reads, makes a path of the protocol
 //! from it. The same goes for `Words`, in which somebody else can have named one.
 
-use std::{fmt, path::Path, sync::Arc};
+use std::{
+    ffi::OsString,
+    fmt,
+    os::unix::ffi::OsStringExt,
+    path::{Component, Path},
+    sync::Arc,
+};
 
 use deckhand_protocol::text::{BadText, HostPath};
 use serde::{Deserialize, Serialize};
@@ -42,6 +48,10 @@ impl Place {
         let rest = other.0.strip_prefix(self.0.trim_end_matches('/'))?;
         if rest.is_empty() { Some("") } else { rest.strip_prefix('/') }
     }
+    /// The folder that it is in. The root is in none.
+    pub fn folder(&self) -> Option<Self> {
+        self.path().parent()?.to_str().map(|folder| Self(folder.into()))
+    }
     /// Its last part.
     pub fn name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
@@ -61,10 +71,70 @@ impl From<Place> for String {
         (*place.0).into()
     }
 }
+impl AsRef<Path> for Place {
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
 /// (its name alone: this ends in logs and in messages about mistakes)
 impl fmt::Debug for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Place(…/{})", self.name())
+    }
+}
+
+/// The way from a folder to something in it, as a disk has it: it may not be text, which every [`Place`] is.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "StoredWay", into = "StoredWay")]
+pub struct Way(Box<Path>);
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredWay {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+impl From<Way> for StoredWay {
+    fn from(way: Way) -> Self {
+        way.0.into_path_buf().into_os_string().into_string().map_or_else(|way| Self::Bytes(way.into_vec()), Self::Text)
+    }
+}
+impl TryFrom<StoredWay> for Way {
+    type Error = &'static str;
+    fn try_from(stored: StoredWay) -> Result<Self, Self::Error> {
+        let way = match stored {
+            StoredWay::Text(way) => way.into(),
+            StoredWay::Bytes(way) => OsString::from_vec(way),
+        };
+        Self::new(way).ok_or("no way to something in a folder")
+    }
+}
+impl AsRef<Path> for Way {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+impl Way {
+    /// `None` if it leads out of the folder, or is the folder itself.
+    pub fn new(way: impl AsRef<Path>) -> Option<Self> {
+        let way = way.as_ref();
+        let is_one = way.components().next().is_some() && way.components().all(|part| matches!(part, Component::Normal(_)));
+        is_one.then(|| Self(way.into()))
+    }
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+    pub fn text(&self) -> Option<&str> {
+        self.0.to_str()
+    }
+    /// What it leads to from this folder.
+    pub fn from(&self, folder: &Place) -> Option<Place> {
+        folder.inside(self.text()?)
+    }
+}
+/// (its name alone, as for a `Place`)
+impl fmt::Debug for Way {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Way(…/{})", self.0.file_name().unwrap_or_default().to_string_lossy())
     }
 }
 
@@ -111,6 +181,8 @@ mod tests {
         let way = |to: &str| folder.way_to(&Place::new(to).unwrap()).map(String::from);
         assert_eq!((way("/w/site/a/b"), way("/w/site"), way("/w/site-2/a"), way("/w")), (Some("a/b".into()), Some("".into()), None, None));
         assert_eq!(Place::new("/").unwrap().way_to(&folder), Some("w/site"));
+        let above: Vec<_> = std::iter::successors(folder.folder(), Place::folder).map(String::from).collect();
+        assert_eq!(above, ["/w", "/"]);
     }
 
     #[test]

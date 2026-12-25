@@ -204,7 +204,7 @@ fn count(n: usize) -> Count {
 
 /// A file that everybody may read and write.
 fn there_is(desk: &mut Desk, name: &str, text: impl Into<Vec<u8>>) {
-    desk.there.0.borrow_mut().files.insert(path(name), text.into());
+    desk.there.0.borrow().files.put(path(name), text);
     desk.does(|cx| {
         cx.model.workspace.allow(place(""), true, false);
         cx.show_folder(&place(""));
@@ -1736,7 +1736,7 @@ fn reading_a_file_opens_nothing() {
         let (reply, copy) = asks_to_open(&mut desk, &mut looks, target, false);
         assert_eq!((copy.as_str(), is_open(&desk, reply.doc), desk.model().docs.is_shown_in(TabId::here(1))), ("text", false, false));
         // The next one gets what is in the file then.
-        desk.there.0.borrow_mut().files.insert(path("a.md"), b"new".into());
+        desk.there.0.borrow().files.put(path("a.md"), "new");
         assert_eq!(Page::window(&mut desk, "a.md").copy, "new");
     }
 }
@@ -2029,7 +2029,7 @@ fn a_document_is_a_text_with_the_line_ends_of_its_file() {
     let mut desk = desk_with("a.md", "");
     let mut window = desk.window();
     let opens = |desk: &mut Desk, window: &mut Someone, text: &[u8]| {
-        desk.there.0.borrow_mut().files.insert(path("a.md"), text.into());
+        desk.there.0.borrow().files.put(path("a.md"), text);
         let target = by_path(desk, window, &place("a.md"));
         desk.asks(window, DocOpen { target, attach: None, interactive: None });
         desk.works("Reads");
@@ -2048,7 +2048,7 @@ fn a_document_is_a_text_with_the_line_ends_of_its_file() {
     }
     opens(&mut desk, &mut window, &vec![b'x'; DOC_BYTES_MAX as usize + 1]);
     assert_eq!(is_refused_at_last(&mut desk, &mut window), ErrorCode::TooLarge);
-    desk.there.0.borrow_mut().files.clear();
+    desk.there.0.borrow().files.delete(path("a.md"));
     let target = by_path(&desk, &window, &place("a.md"));
     desk.asks(&mut window, DocOpen { target, attach: None, interactive: None });
     desk.works("Reads");
@@ -2070,7 +2070,7 @@ fn a_text_that_isnt_all_utf_8_is_shown_and_never_written() {
     desk.asks(&mut window, DocEdit { doc: reply.doc, base_rev: reply.rev, changes: change(0, 0, "x"), group: None });
     assert_eq!(is_refused(desk.answer(&mut window)), ErrorCode::NoAccess);
     desk.does(|cx| assert_eq!(save(cx, reply.doc).unwrap_err().code(), ErrorCode::NoAccess));
-    assert_eq!(desk.there.0.borrow().files[&path("a.md")], was);
+    assert_eq!(desk.there.0.borrow().files.get(path("a.md")).unwrap(), was);
 }
 
 /// Each sees what is so now, with the file as they may know it.

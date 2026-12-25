@@ -508,3 +508,224 @@ test("a tab that is closed while something typed in it is on its way: it is take
   await it.core.clock.pass(20);
   assert.deepEqual([docs.all.getState().length, it.page.hasUnsent()], [0, false]);
 });
+
+test("an open that resolves to another file never transfers unsent typing", async () => {
+  const it = await opened("ab");
+  it.core.on("doc.open", () => LATER);
+  it.core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
+  it.core.say({ type: "doc.anew", doc: DOC, rev: 2 });
+  await it.core.clock.pass(20);
+  it.types("x");
+  const other = { ...shows, doc: "doc_2", path: "b.txt" } as const;
+  it.core.show({
+    ...tabs(tab(other)),
+    docs: { doc_2: { ...ROW, doc: "doc_2", path: "b.txt" } },
+  });
+  it.core.finish(it.core.running("doc.open"), reply("other", { doc: "doc_2" }));
+  await it.core.clock.pass(50);
+  assert.equal(it.heard("doc.edit"), 0);
+  assert.equal(it.page.hasUnsent(), true);
+  assert.equal(it.state().mine ?? it.text(), "abx");
+  it.core.check();
+});
+
+test("a bare name after a restart is not proof that this is the same file", async () => {
+  const it = await opened("ab");
+  it.core.isDown = true;
+  it.core.restart();
+  await it.core.clock.pass(5);
+  it.types("x");
+  it.core.show({
+    ...tabs(tab({ ...shows, doc: "doc_2" })),
+    docs: { doc_2: { ...ROW, doc: "doc_2" } },
+  });
+  it.core.on("doc.open", () => reply("other", { doc: "doc_2" }));
+  it.core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
+  it.core.isDown = false;
+  await it.core.clock.pass(BACK);
+  assert.equal(it.heard("doc.edit"), 0);
+  assert.equal(it.page.hasUnsent(), true);
+  assert.equal(it.state().mine ?? it.text(), "abx");
+  it.core.check();
+});
+
+test("a reader and editor opened together see this page's own edits too", async () => {
+  const { core, page } = await connected({ views: tabs(tab(shows)) });
+  const docs = Documents.get(page);
+  core.on("doc.open", () => LATER);
+  const reader = docs.reads(FILE);
+  const leaveReader = reader.enters(null, false);
+  await core.clock.pass(5);
+  const editor = docs.open(DOC, TAB);
+  const leaveEditor = editor.enters(TAB, true);
+  await core.clock.pass(5);
+  core.show(row());
+  for (const id of core.runningAll("doc.open")) core.finish(id, reply("ab"));
+  await core.clock.pass(20);
+  core.on("doc.edit", () => ({ rev: 2, rebased: false }));
+  editor.types([{ at: 1, delete: 0, insert: "x" }], { from: 2, to: 2 }, core.clock.now);
+  await core.clock.pass(20);
+  assert.equal(reader.state.getState().layers?.text, "axb");
+  assert.equal(editor.state.getState().layers?.text, "axb");
+  assert.equal(docs.all.getState().length, 1);
+  core.on("doc.close", () => ({ closed: true }));
+  leaveReader();
+  leaveEditor();
+  await core.clock.pass(20);
+  core.check();
+});
+
+test("leaving a path whose opening payload was damaged still releases the attachment", async () => {
+  const { core, browser, page } = await connected();
+  core.on("doc.open", () => reply("a document long enough for a piece"));
+  core.on("doc.close", () => ({ closed: true }));
+  browser.holds("pieces");
+  const file = Documents.get(page).reads(`@${"0".repeat(32)}/a.txt`);
+  const leave = file.enters(null, false);
+  await core.clock.pass(20);
+  assert.equal(file.state.getState().layers, null);
+  leave();
+  browser.loses("piece");
+  browser.holds("nothing");
+  await core.clock.pass(50);
+  const closes = core.heard.flatMap((it) =>
+    it.type === "command" && it.command.type === "doc.close" ? [it.command.doc] : []);
+  assert.deepEqual(closes, [DOC]);
+  assert.equal(Documents.get(page).all.getState().length, 0);
+  core.check();
+});
+
+test("undo acts on what was typed before the undo, not while it waited", async () => {
+  const { core, all: [a] } = await writers(1, "");
+  a.types("x");
+  await turn();
+  assert.ok(a.state.layers?.sent);
+  a.file.undo();
+  a.types("y");
+  await core.clock.pass(100);
+  assert.equal(a.text, "y");
+  assert.equal(await textAt(core), "y");
+  assert.equal(a.file.holds, false);
+  core.check();
+});
+
+test("returning to an editor starts a fresh undo group in the same client run", async () => {
+  const { core, all: [a] } = await writers(1, "");
+  a.types("x");
+  await core.clock.pass(50);
+  a.leaves();
+  await core.clock.pass(1500);
+  const docs = Documents.get(a.page);
+  const file = docs.open(DOC, TAB);
+  const leave = file.enters(TAB, true);
+  await core.clock.pass(50);
+  assert.equal(file.state.getState().layers?.text, "x");
+  file.types([{ at: 1, delete: 0, insert: "y" }], { from: 2, to: 2 }, core.clock.now);
+  await core.clock.pass(50);
+  file.undo();
+  await core.clock.pass(50);
+  assert.equal(file.state.getState().layers?.text, "x");
+  assert.equal(await textAt(core), "x");
+  leave();
+  await core.clock.pass(20);
+  core.check();
+});
+
+test("a broad replacement must not silently cancel a deletion in its unchanged middle", async () => {
+  const old = "a".repeat(501) + "K" + "b".repeat(501);
+  const next = "x".repeat(501) + "K" + "y".repeat(501);
+  const it = await opened(old);
+  it.core.isDown = true;
+  it.browser.cut();
+  await it.core.clock.pass(5);
+  it.file.types([{ at: 501, delete: 1, insert: "" }], { from: 501, to: 501 }, it.core.clock.now);
+  it.core.on("doc.open", () => reply(next, { rev: 2 }));
+  it.core.on("doc.edit", () => ({ rev: 3, rebased: false }));
+  it.core.isDown = false;
+  await it.core.clock.pass(BACK);
+  if (it.state().mine !== null) {
+    assert.equal(it.state().mine, old.replace("K", ""));
+    assert.equal(it.page.hasUnsent(), true);
+  } else {
+    assert.equal(it.text(), next.replace("K", ""));
+    assert.deepEqual(it.edits(), [[2, "501-1+"]]);
+  }
+  it.core.check();
+});
+
+test("closing the first tab waits also when the second was last to show this document", async () => {
+  const { core, all: [a] } = await writers(1, "ab");
+  const docs = Documents.get(a.page);
+  const leave = docs.open(DOC, "tab_2").enters("tab_2", false);
+  a.leaves();
+  await core.clock.pass(20);
+  a.browser.holds("everything");
+  a.types("x");
+  let answer: boolean | undefined;
+  const settled = docs.settled(TAB).then((it) => { answer = it; });
+  await turn();
+  await core.clock.pass(20);
+  assert.equal(answer, undefined, "the edit still has no answer");
+  a.browser.holds("nothing");
+  await core.clock.pass(50);
+  await settled;
+  assert.equal(answer, true);
+  leave();
+  await core.clock.pass(20);
+  core.check();
+});
+
+test("a save queued behind typing does not silently include later typing", async () => {
+  const it = await opened("ab");
+  it.core.on("doc.edit", () => LATER);
+  it.types("x");
+  await it.core.clock.pass(5);
+  it.file.save();
+  it.types("y");
+  it.core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
+  it.core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
+  it.core.finish(it.core.running("doc.edit"), { rev: 2, rebased: false });
+  await it.core.clock.pass(100);
+  const saved = it.core.did.flatMap(({ command }) =>
+    command.type === "doc.save" ? [command.rev] : []);
+  assert.deepEqual(saved, [2]);
+  assert.equal(it.text(), "abxy");
+  it.core.check();
+});
+
+test("a late success cannot erase the refusal of a newer save", async () => {
+  const it = await opened("ab");
+  it.core.on("doc.save", () => LATER);
+  it.file.save();
+  await it.core.clock.pass(10);
+  const first = it.core.running("doc.save");
+  it.core.on("doc.save", () => refuse("conflict", "The file changed again."));
+  it.file.save();
+  await it.core.clock.pass(10);
+  const secondWasSent = it.heard("doc.save") === 2;
+  it.core.finish(first, { saved: 1, disk: "11".repeat(32) });
+  await it.core.clock.pass(50);
+  if (secondWasSent || it.heard("doc.save") === 2) {
+    assert.equal(it.state().problem, "The file changed again.");
+  } else {
+    assert.equal(it.heard("doc.save"), 1, "duplicate press suppressed");
+  }
+  it.core.check();
+});
+
+test("picture loading yields when the socket closes before its close event", async (t) => {
+  const { Pictures } = await import("../src/page/doc/pictures.ts");
+  const { core, browser, page } = await connected();
+  const calls = t.mock.method(page, "run");
+  browser.cut();
+  assert.equal(page.shown.getState().link.is, "live");
+  const cancel = new Pictures(page).wants(DOC, "a.png", () => {});
+  try {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.ok(calls.mock.callCount() <= 1, "do not spin on an offline socket");
+  } finally {
+    cancel();
+  }
+  await core.clock.pass(10);
+  core.check();
+});

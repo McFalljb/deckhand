@@ -170,3 +170,23 @@ test("lines are compared, also of texts that have nothing in common", () => {
   });
   assert.equal(lineDifference(lines("a", 4000), lines("b", 4000)).length, 8000);
 });
+
+test("BOM, lone CR, LF-CR, a final CR and the snake survive the wire round trip", () => {
+  for (const original of [
+    "\ufeffa\r\nb\n\rc\r",
+    "\r",
+    "\n\r",
+    "\r\r\n",
+    "🐍\r\n🐍\r",
+    "e\u0301\r\n\ufeff",
+  ]) {
+    const text = taken(original);
+    assert.equal(given(text), original);
+    assert.equal(bytesIn(text), Buffer.byteLength(original));
+    assert.equal(shown(text), original.replace(/\r\n?/g, "\n"));
+    const edit = { at: text.length, delete: 0, insert: "!" };
+    const wire = told([edit], text);
+    assert.equal(wire[0].at, Buffer.byteLength(original));
+    assert.deepEqual(heard(wire, text), [edit]);
+  }
+});

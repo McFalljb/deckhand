@@ -523,3 +523,210 @@ test("text whose tab is gone is shown until the user has what they need of it", 
     assert.deepEqual([root.textContent, page.hasUnsent()], ["", false]);
   });
 });
+
+test("unpairing an editor or reader while mounted completes teardown", async () => {
+  for (const isPhone of [false, true]) {
+    await madeUp({}, async ({ page, draw, pass, root }) => {
+      if (isPhone) await draw({ isPhone: true });
+      await pass();
+      assert.doesNotThrow(() => page.unpaired());
+      assert.equal(page.shown.getState().link.is, "unpaired");
+      await flush();
+      assert.equal(root.one("ed-code"), null);
+      assert.equal(page.hasUnsent(), false);
+    });
+  }
+});
+
+test("an unresolved edit remains accessible after leaving its tab", async () => {
+  await madeUp({}, async ({ b, root, core, page, types, pass }) => {
+    core.on("doc.edit", () => LATER);
+    await types("ab\nmine");
+    await pass(5);
+    b.render(b.h(b.Unsent, { core: page }), root as unknown as Element);
+    await flush();
+    core.on("doc.open", () => ({
+      doc: DOC, rev: 9, line_end: "lf", readonly: false, serial: "5",
+      oldest_base: 5, text: large("ab\ntheirs"),
+    }));
+    core.restart();
+    await pass(3000);
+    assert.equal(page.hasUnsent(), true);
+    const copy = root.find((it) => it.localName === "textarea");
+    assert.ok(copy?.value.includes("mine") || root.textContent.includes("mine"),
+      "the user can recover their draft without finding the old tab");
+    assert.equal(sent(core, "doc.edit").length, 1);
+  });
+});
+
+test("marked text stays visible in a coloured editor and never reaches the core", async () => {
+  await madeUp({ text: "abc" }, async ({ root, area, core, types, pass }) => {
+    core.say({ type: "doc.syntax", doc: DOC, rev: 1, runs: [3 * 16 + 2] });
+    await pass();
+    assert.ok(root.one("ed-painted"));
+    area().dispatchEvent(new FakeEvent("compositionstart"));
+    await types("a日bc", 2);
+    await pass();
+    assert.equal(area().value, "a日bc");
+    assert.equal(root.one("ed-painted"), null, "the actual field must be visible");
+    assert.equal(sent(core, "doc.edit").length, 0);
+    core.on("doc.edit", () => ({ rev: 2, rebased: false }));
+    area().dispatchEvent(new FakeEvent("compositionend"));
+    await pass();
+    assert.equal(sent(core, "doc.edit").length, 1);
+  });
+});
+
+test("a known patch keeps its actual position during composition in repeated text", async () => {
+  await editing("aa", async ({ area, pass, types, other, core }) => {
+    area().setSelectionRange(1, 1);
+    area().dispatchEvent(new FakeEvent("select"));
+    area().dispatchEvent(new FakeEvent("compositionstart"));
+    await types("a日a", 2);
+    other.goes(0);
+    other.types("a");
+    await pass();
+    assert.equal(area().value, "a日a");
+    area().dispatchEvent(new FakeEvent("compositionend"));
+    await pass();
+    assert.equal(area().value, "aa日a");
+    assert.equal(await textAt(core), "aa日a");
+    assert.equal(area().selectionStart, 3);
+  });
+});
+
+test("changing layout during composition does not silently dispose of marked text", async () => {
+  await madeUp({ text: "ab" }, async ({ area, draw, page, core, types, pass, root }) => {
+    area().dispatchEvent(new FakeEvent("compositionstart"));
+    await types("a日b", 2);
+    assert.equal(page.hasUnsent(), true);
+    await draw({ isPhone: true });
+    await pass();
+    assert.equal(sent(core, "doc.edit").length, 0, "marked text is not committed");
+    assert.equal(page.hasUnsent(), true, "it can still be recovered");
+    await draw({ isPhone: false });
+    await pass();
+    assert.ok(area()?.value.includes("日") || root.textContent.includes("日"));
+  });
+});
+
+test("changing only the actions view immediately changes what the editor permits", async () => {
+  const actions = (...can: string[]): Views => ({ actions: { can } });
+  await madeUp({ views: actions("doc.open", "doc.edit", "doc.save") },
+    async ({ area, root, core, pass }) => {
+      assert.equal(area().readOnly, false);
+      assert.ok(root.button("Save"));
+      core.show(actions("doc.open"));
+      await pass();
+      assert.equal(area().readOnly, true);
+      assert.equal(root.button("Save"), null);
+      core.show(actions("doc.open", "doc.edit", "doc.save"));
+      await pass();
+      assert.equal(area().readOnly, false);
+      assert.ok(root.button("Save"));
+    });
+});
+
+test("the disk comparison of identical CRLF texts has no inserted or deleted lines", async () => {
+  const text = "a\r\nb\r\n";
+  await madeUp({ text, views: row({ line_end: "crlf", disk: "changed" }),
+    opens: { line_end: "crlf" } }, async ({ root, core, press }) => {
+    core.on("doc.compare", () => ({ with: "disk", text: large(text) }));
+    await press("Compare");
+    assert.ok(root.one("ed-compare"));
+    const changed = root.all("diff-line").filter((it) => it.getAttribute("data-op") !== " ");
+    assert.equal(changed.length, 0);
+  });
+});
+
+test("a comparison cannot authorize writing a different revision than its plus lines", async () => {
+  await madeUp({ text: "mine", views: row({ disk: "changed" }) },
+    async ({ root, core, press, pass }) => {
+      core.on("doc.compare", () => ({ with: "disk", text: large("disk") }));
+      core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
+      await press("Compare");
+      assert.match(root.one("ed-compare")!.textContent, /\+mine/);
+      core.say({ type: "doc.patch", doc: DOC, rev: 2, by: "9",
+        changes: [{ at: 0, delete: 4, insert: "new" }] });
+      core.show(row({ disk: "changed", rev: 2 }));
+      await pass();
+      const write = root.button("Write mine over it");
+      const comparison = root.one("ed-compare");
+      if (write && !write.disabled && !comparison?.textContent.includes("+new")) {
+        write.click();
+        await pass();
+        assert.equal(sent(core, "doc.save").length, 0,
+          "old plus lines do not authorize a new revision");
+      }
+    });
+});
+
+test("an older comparison cannot replace the newer comparison", async () => {
+  await madeUp({ text: "mine", views: row({ disk: "changed" }) },
+    async ({ root, core, press, pass }) => {
+      core.on("doc.compare", () => LATER);
+      await press("Compare");
+      const first = core.running("doc.compare");
+      const another = root.button("Compare");
+      if (another && !another.disabled) {
+        core.on("doc.compare", () => ({ with: "disk", text: large("newer") }));
+        another.click();
+        await pass();
+      }
+      const newer = sent(core, "doc.compare").length === 2;
+      core.finish(first, { with: "disk", text: large("older") });
+      await pass();
+      if (newer) {
+        assert.match(root.one("ed-compare")!.textContent, /newer/);
+        assert.doesNotMatch(root.one("ed-compare")!.textContent, /older/);
+      } else {
+        assert.equal(sent(core, "doc.compare").length, 1);
+      }
+    });
+});
+
+test("a loaded picture releases its blob when scrolled away, before unmount", async () => {
+  const g = globalThis as any;
+  const before = [g.IntersectionObserver, URL.createObjectURL, URL.revokeObjectURL];
+  let see!: (visible: boolean) => void;
+  let live = 0;
+  g.IntersectionObserver = class {
+    constructor(callback: (rows: object[]) => void) {
+      see = (isIntersecting) => callback([{ isIntersecting }]);
+    }
+    observe() {}
+    disconnect() {}
+  };
+  URL.createObjectURL = () => (live++, "blob:picture");
+  URL.revokeObjectURL = () => { live--; };
+  try {
+    await madeUp({
+      text: "![one](1.png)",
+      tabShows: { ...shows, view: "page", path: "a.md" },
+      views: row({ path: "a.md" }),
+    }, async ({ root, core, pass }) => {
+      core.on("doc.image", () => ({ kind: "png", image: large(new Uint8Array(3)) }));
+      see(true);
+      await pass();
+      assert.equal(live, 1);
+      assert.ok(root.find((it) => it.localName === "img"));
+      see(false);
+      await pass();
+      assert.equal(live, 0, "the page is still mounted");
+      assert.equal(root.find((it) => it.localName === "img"), null);
+    });
+  } finally {
+    [g.IntersectionObserver, URL.createObjectURL, URL.revokeObjectURL] = before;
+  }
+});
+
+test("Find focuses the existing search field on every shortcut", async () => {
+  await madeUp({}, async ({ root, area, key }) => {
+    await key("f");
+    const field = root.one("ed-find-input")!;
+    assert.equal((globalThis as any).document.activeElement, field);
+    area().focus();
+    await key("f");
+    assert.equal((globalThis as any).document.activeElement, field);
+  });
+});

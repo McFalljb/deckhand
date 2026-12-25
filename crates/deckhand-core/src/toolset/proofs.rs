@@ -1,0 +1,349 @@
+//! What somebody is told by `state.get`, over the bytes of the messages.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use deckhand_protocol::{
+    caller::{AgentRole, Caller},
+    command::{
+        CommandArgs,
+        desk::{StateGet, StateGetReply, StateSelect},
+    },
+    error::ErrorCode,
+    hello::{Client as Kind, PluginHello},
+    id::{AgentId, SessionId},
+    message::{CoreMessage, Final, Finally, ResultMessage, Said, write},
+    plugin::PluginCapability,
+    policy::{Level, Reach},
+    text::{Line, Sha256},
+    view::{ViewName, Views},
+};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+
+use crate::engine::{
+    io::Peer,
+    testing::{self, Desk, Heard, Someone, may},
+    tokens::{self, Gets, Good, Token},
+};
+
+/// What the views have from now on, in place of what the domains make.
+pub(super) fn shows(desk: &mut Desk, views: &Value) {
+    desk.does(|cx| {
+        cx.model.probe.set_live("stand-in", "");
+        for (name, view) in views.as_object().unwrap() {
+            let all: Views = serde_json::from_value(json!({ name: view })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            cx.model.probe.show(ViewName::from_name(name).unwrap(), Some(all));
+        }
+    });
+}
+/// An agent of this number, in the session of the same number.
+pub(super) fn agent_in(desk: &mut Desk, n: u64, reach: Reach) -> Someone {
+    desk.does(|cx| may(cx, n, Level::Balanced, Some(reach)));
+    let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
+    desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: Some(SessionId::here(n)), good: Good::Anywhere })
+}
+pub(super) fn plugin(desk: &mut Desk, name: &str, may: &[PluginCapability]) -> Someone {
+    let (mut given, package) = (None, Sha256([5; 32]));
+    let caller = Caller::Plugin { plugin: name.parse().unwrap() };
+    desk.does(|cx| given = Some(tokens::give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: Good::Anywhere })));
+    let hello = Kind::Plugin(PluginHello { package, token: given.unwrap() });
+    desk.opens(Peer::Program { line: vec![testing::program(9)], ours: None }, hello).unwrap()
+}
+/// The only answer, and its length as it was sent.
+pub(super) fn answer<C: CommandArgs>(desk: &mut Desk, who: &mut Someone) -> (C::Reply, usize) {
+    let said = desk.hears(who);
+    let [message @ CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] = &said[..] else { panic!("{said:?}") };
+    let Final::Ok(_) = answer else { panic!("{answer:?}") };
+    (answer.clone().read::<C>().unwrap(), write(message).len())
+}
+
+/// What stands in a row besides what it has to have.
+#[derive(Debug, Clone, Copy)]
+struct Size {
+    text: usize,
+    list: usize,
+}
+const KINDS: [&str; 6] = ["ask", "prj", "ses", "tab", "agt", "machine"];
+type Rows = BTreeMap<(usize, u64), Size>;
+
+fn id(kind: usize, n: u64) -> String {
+    if kind == 5 { format!("{n:016x}") } else { format!("{}_{n}", KINDS[kind]) }
+}
+/// Every second session is in project 1. All else is in the session that its number says.
+fn views(rows: &Rows) -> Value {
+    // (each of these takes two bytes in the answer)
+    let line = |size: &Size| "\"".repeat(size.text.min(500));
+    let text = |size: &Size| "\\".repeat(size.text);
+    let session = |n: u64| format!("ses_{}", 1 + n % 4);
+    let row = |kind: usize, n: u64, size: &Size| {
+        let own = id(kind, n);
+        match kind {
+            0 => json!({ "ask": own, "by": { "kind": "agent", "agent": "agt_1", "role": "tab_agent" }, "at": 0, "session": session(n),
+                "asked": { "kind": "question", "question": text(size), "options": vec![json!({ "label": line(size) }); size.list], "several": false, "free_text": true } }),
+            1 => json!({ "project": own, "name": line(size), "folder": "/w/a", "repository": true, "mark": "quiet", "unseen": false, "missing": false, "temporary": false, "hidden": false }),
+            2 => json!({ "session": own, "title": line(size), "mark": "quiet", "unseen": false, "placement": "host", "missing": false, "hidden": false, "tabs": vec!["tab_1"; size.list],
+                "created": 0, "unsent_comments": 0, "project": format!("prj_{}", 1 + n % 2) }),
+            3 => json!({ "tab": own, "session": session(n), "title": line(size), "mark": "quiet", "unseen": false, "placement": "host", "preview": false, "pinned": false,
+                "shows": { "kind": "agent", "agent": format!("agt_{n}"), "held": vec![json!({ "text": text(size), "at": 0, "from": { "kind": "user_here" } }); size.list] } }),
+            4 => {
+                json!({ "agent": own, "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": session(n), "tab": id(3, n), "title": line(size),
+                "tasks": vec![json!({ "task": "task_1", "kind": "command", "title": line(size), "started": 0, "last_output": text(size) }); size.list] })
+            }
+            _ => json!({ "machine": own, "name": line(size), "state": "online", "os": "linux", "arch": "arm64", "said": text(size) }),
+        }
+    };
+    let of = |kind: usize| rows.iter().filter(move |((of, _), _)| *of == kind);
+    let table = |kind: usize| Value::Object(of(kind).map(|((_, n), size)| (id(kind, *n), row(kind, *n, size))).collect());
+    // (the machines are a list, in whichever order)
+    let machines: Vec<_> = of(5).rev().map(|((_, n), size)| row(5, *n, size)).collect();
+    let here = json!({ "machine": id(5, 0xffff), "name": "desk", "state": "here", "os": "linux", "arch": "arm64" });
+    json!({ "confirmations": table(0), "projects": table(1), "sessions": table(2), "tabs": table(3), "agents": table(4),
+        "workspaces": { "here": here, "machines": machines, "order": [], "recent": [], "docks": [], "recipes": [] } })
+}
+/// Which rows an answer has, in its order.
+fn told(reply: &StateGetReply) -> Vec<String> {
+    let asks = reply.asks.iter().map(|row| row.ask.to_string());
+    let rest = reply.projects.iter().map(|row| row.project.to_string()).chain(reply.sessions.iter().map(|row| row.session.to_string()));
+    let rest = rest.chain(reply.tabs.iter().map(|row| row.tab.to_string())).chain(reply.agents.iter().map(|row| row.agent.to_string()));
+    asks.chain(rest).chain(reply.machines.iter().map(|row| row.machine.to_string())).collect()
+}
+fn select(json: Value) -> Option<StateSelect> {
+    serde_json::from_value(json).unwrap()
+}
+
+fn sizes() -> impl Strategy<Value = Size> {
+    let text = prop_oneof![4 => 0..60_usize, 2 => 400..900_usize, 1 => 3_000..12_000_usize];
+    (text, prop_oneof![3 => 0..3_usize, 1 => 20..400_usize]).prop_map(|(text, list)| Size { text, list: list.min(20_000 / (text + 20)) })
+}
+fn row_ids() -> impl Strategy<Value = (usize, u64)> {
+    (0..KINDS.len(), 1..14_u64)
+}
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+    /// Whatever the rows are and however long, and whatever comes, goes and changes between two answers: each fits its budget as it is
+    /// sent, none is empty but the last, and following the cursors tells everything that stayed exactly once, and nothing twice.
+    #[test]
+    fn whoever_follows_the_cursors_is_told_every_row_that_stayed(
+        first in proptest::collection::btree_map(row_ids(), sizes(), 0..50),
+        then in proptest::collection::vec((row_ids(), proptest::option::of(sizes())), 0..40),
+        of_a_project in any::<bool>(),
+    ) {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        let mut rows = first;
+        // (of these it depends which of the others belong to the project)
+        (1..5).for_each(|n| _ = rows.entry((2, n)).or_insert(Size { text: 3, list: 1 }));
+        rows.entry((1, 2)).or_insert(Size { text: 3, list: 1 });
+        let is_asked = |kind: usize, n: u64| !of_a_project || match kind { 1 => n == 2, 2 => 1 + n % 2 == 2, 5 => false, _ => 1 + (1 + n % 4) % 2 == 2 };
+        let select = select(if of_a_project { json!({ "kind": "project", "project": "prj_2" }) } else { Value::Null });
+        let mut stayed: BTreeSet<_> = rows.keys().copied().filter(|(kind, n)| is_asked(*kind, *n)).collect();
+        let mut then = then.into_iter().filter(|((kind, _), _)| !of_a_project || !matches!(kind, 1 | 2));
+
+        let (mut all, mut after) = (vec![], None);
+        for answers in 1.. {
+            prop_assert!(answers < 400, "it never ends");
+            shows(&mut desk, &views(&rows));
+            desk.asks(&mut window, StateGet { select: select.clone(), after: after.clone() });
+            let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
+            prop_assert!(bytes <= 8 << 10, "{bytes} bytes");
+            let its = told(&reply);
+            prop_assert!(its.iter().all(|it| rows.keys().any(|(kind, n)| id(*kind, *n) == *it && is_asked(*kind, *n))), "{its:?}");
+            prop_assert!(!its.is_empty() || reply.after.is_none(), "an answer that brings nothing on");
+            all.extend(its);
+            after = reply.after;
+            if after.is_none() {
+                break;
+            }
+            for (row, size) in then.by_ref().take(3) {
+                match size {
+                    Some(size) => _ = rows.insert(row, size),
+                    None => {
+                        rows.remove(&row);
+                        stayed.remove(&row);
+                    }
+                }
+            }
+        }
+        let twice: BTreeSet<_> = all.iter().collect();
+        prop_assert_eq!(twice.len(), all.len(), "told twice: {:?}", all);
+        for (kind, n) in stayed {
+            prop_assert!(all.contains(&id(kind, n)), "{} stayed, and nobody was told", id(kind, n));
+        }
+    }
+}
+
+/// A desk of three projects: 1 is linked to 2. Sessions 1 and 2 are in 1, 3 in 2, 4 in 3, and 5 in none. Each has a tab, an agent
+/// and a question of its own number.
+fn three_projects() -> Value {
+    let project = |n: u64, linked: &[&str]| {
+        json!({ "project": id(1, n), "name": "p", "folder": "/w/a", "repository": true, "mark": if n == 2 { "waiting" } else { "quiet" }, "unseen": false, "missing": false, "temporary": false,
+            "hidden": false, "linked": linked })
+    };
+    let mut all = views(&(0..6).flat_map(|kind| (1..6).map(move |n| ((kind, n), Size { text: 2, list: 1 }))).filter(|((kind, n), _)| *kind != 5 || *n == 1).collect());
+    all["projects"] = json!({ "prj_1": project(1, &["prj_2"]), "prj_2": project(2, &["prj_1"]), "prj_3": project(3, &[]) });
+    for n in 1..6 {
+        let session = &mut all["sessions"][id(2, n)];
+        session["project"] = [Value::Null, "prj_1".into(), "prj_1".into(), "prj_2".into(), "prj_3".into(), Value::Null][n as usize].clone();
+        session["mark"] = if n == 3 { "question".into() } else { "unseen".into() };
+        for view in ["tabs", "agents", "confirmations"] {
+            let kind = ["confirmations", "", "", "tabs", "agents"].iter().position(|it| *it == view).unwrap();
+            all[view][id(kind, n)]["session"] = id(2, n).into();
+        }
+        all["confirmations"][id(0, n)]["by"]["agent"] = id(4, n).into();
+    }
+    all["agents"]["agt_4"]["activity"] = json!({ "state": "needs_user", "ask": "ask_4" });
+    all["agents"]["agt_2"]["parent"] = "agt_1".into();
+    all["agents"]["agt_1"]["last_message"] = "Done.".into();
+    all["agents"]["agt_1"]["tasks"] = json!([
+        { "task": "task_1", "kind": "command", "title": "over", "started": 0, "ended": 1, "last_output": "x" },
+        { "task": "task_2", "kind": "command", "title": "runs", "started": 0, "last_output": "y" },
+    ]);
+    all["desk"] = json!({ "atlas_open": false, "left_tab": "sessions", "project": "prj_2", "session": "ses_3" });
+    let leaf = json!({ "nodes": [{ "kind": "pane", "pane": "pane_1", "tabs": ["tab_1"] }], "focused": "pane_1" });
+    all["panes"] = json!({ "ses_1": { "main": leaf }, "ses_3": { "main": leaf } });
+    all
+}
+fn asks(desk: &mut Desk, who: &mut Someone, of: Value) -> StateGetReply {
+    desk.asks(who, StateGet { select: select(of), after: None });
+    answer::<StateGet>(desk, who).0
+}
+fn ids(rows: &[&str]) -> Vec<String> {
+    rows.iter().flat_map(|row| row.split(' ')).map(Into::into).collect()
+}
+
+/// The user's settings say how far, and nothing beyond that is told: no row, no name in front, and not by asking for it.
+#[test]
+fn an_agent_is_told_of_what_it_reaches_and_of_nothing_else() {
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
+    let near: [(Reach, &[&str]); 5] = [
+        (Reach::OwnSession, &["ask_1 ses_1 tab_1 agt_1"]),
+        (Reach::SameProject, &["ask_1 ask_2 prj_1 ses_1 ses_2 tab_1 tab_2 agt_1 agt_2"]),
+        (Reach::LinkedProjects, &["ask_1 ask_2 ask_3 prj_1 prj_2 ses_1 ses_2 ses_3 tab_1 tab_2 tab_3 agt_1 agt_2 agt_3"]),
+        (Reach::AllLocal, &["ask_1 ask_2 ask_3 ask_4 ask_5 prj_1 prj_2 prj_3 ses_1 ses_2 ses_3 ses_4 ses_5 tab_1 tab_2 tab_3 tab_4 tab_5 agt_1 agt_2 agt_3 agt_4 agt_5"]),
+        (Reach::PairedMachines, &["ask_1 ask_2 ask_3 ask_4 ask_5 prj_1 prj_2 prj_3 ses_1 ses_2 ses_3 ses_4 ses_5 tab_1 tab_2 tab_3 tab_4 tab_5 agt_1 agt_2 agt_3 agt_4 agt_5", "0000000000000001"]),
+    ];
+    for (reach, wanted) in near {
+        let mut agent = agent_in(&mut desk, 1, reach);
+        let reply = asks(&mut desk, &mut agent, Value::Null);
+        assert_eq!(told(&reply), ids(wanted), "{reach:?}");
+        assert_eq!((reply.project.is_some(), reply.session.is_some()), (reach >= Reach::LinkedProjects, reach >= Reach::LinkedProjects), "{reach:?}");
+        for (at, select) in [
+            (Reach::OwnSession, json!({ "kind": "session", "session": "ses_1" })),
+            (Reach::OwnSession, json!({ "kind": "agent", "agent": "tab_1" })),
+            (Reach::OwnSession, json!({ "kind": "needs_me" })),
+            (Reach::SameProject, json!({ "kind": "project", "project": "prj_1" })),
+            (Reach::SameProject, json!({ "kind": "agent", "agent": "agt_2" })),
+            (Reach::LinkedProjects, json!({ "kind": "session", "session": "ses_3" })),
+            (Reach::AllLocal, json!({ "kind": "session", "session": "ses_5" })),
+            (Reach::AllLocal, json!({ "kind": "project", "project": "prj_3" })),
+        ] {
+            desk.asks(&mut agent, StateGet { select: self::select(select.clone()), after: None });
+            let wanted = if reach >= at { Heard::Done } else { Heard::Refused(ErrorCode::OutOfReach) };
+            assert_eq!(desk.answer(&mut agent), wanted, "{select} for {reach:?}");
+        }
+    }
+    // Its own question is its own, wherever the user is asked.
+    let mut elsewhere = three_projects();
+    elsewhere["confirmations"]["ask_4"]["by"]["agent"] = "agt_1".into();
+    shows(&mut desk, &elsewhere);
+    let mut agent = agent_in(&mut desk, 1, Reach::OwnSession);
+    assert_eq!(told(&asks(&mut desk, &mut agent, Value::Null)), ids(&["ask_1 ask_4 ses_1 tab_1 agt_1"]));
+}
+
+#[test]
+fn everybody_else_is_told_what_is_for_them() {
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
+    let (mut window, mut browser) = (desk.window(), desk.browser());
+    let mut script = desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let (mut reads, mut displays) = (plugin(&mut desk, "notes", &[PluginCapability::ReadState]), plugin(&mut desk, "clock", &[PluginCapability::Display]));
+    let count = |reply: &StateGetReply| (reply.asks.len(), reply.projects.len(), reply.sessions.len(), reply.tabs.len(), reply.agents.len(), reply.machines.len());
+    assert_eq!(count(&asks(&mut desk, &mut window, Value::Null)), (5, 3, 5, 5, 5, 1));
+    assert_eq!(count(&asks(&mut desk, &mut browser, Value::Null)), (5, 3, 5, 5, 5, 1));
+    assert_eq!(count(&asks(&mut desk, &mut script, Value::Null)), (5, 3, 5, 5, 5, 0));
+    let reply = asks(&mut desk, &mut reads, Value::Null);
+    assert_eq!((reply.asks.len(), reply.tabs.len()), (0, 5), "no question to the user is a plugin's");
+    desk.asks(&mut displays, StateGet { select: None, after: None });
+    assert!(matches!(desk.answer(&mut displays), Heard::Refused(_)));
+}
+
+#[test]
+fn one_part_of_the_desk_is_told_whole_and_all_of_it_in_short() {
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
+    let (mut window, mut agent) = (desk.window(), agent_in(&mut desk, 2, Reach::AllLocal));
+    for (of, rows) in [
+        (json!({ "kind": "needs_me" }), "ask_1 ask_2 ask_3 ask_4 ask_5 prj_2 ses_3 agt_4"),
+        (json!({ "kind": "project", "project": "prj_1" }), "ask_1 ask_2 prj_1 ses_1 ses_2 tab_1 tab_2 agt_1 agt_2"),
+        (json!({ "kind": "session", "session": "ses_1" }), "ask_1 prj_1 ses_1 tab_1 agt_1"),
+        (json!({ "kind": "session", "session": "ses_5" }), "ask_5 ses_5 tab_5 agt_5"),
+        (json!({ "kind": "agent", "agent": "agt_4" }), "ask_4 tab_4 agt_4"),
+    ] {
+        assert_eq!(told(&asks(&mut desk, &mut window, of.clone())), ids(&[rows]), "{of}");
+    }
+    let parent = asks(&mut desk, &mut agent, json!({ "kind": "agent", "agent": "parent" }));
+    assert_eq!(told(&parent), ids(&["ask_1 tab_1 agt_1"]));
+    for (nobody, who) in [("parent", &mut window), ("atlas", &mut agent)] {
+        desk.asks(who, StateGet { select: select(json!({ "kind": "agent", "agent": nobody })), after: None });
+        assert_eq!(desk.answer(who), Heard::Refused(ErrorCode::NotFound));
+    }
+    for gone in [json!({ "kind": "project", "project": "prj_9" }), json!({ "kind": "session", "session": "ses_9" })] {
+        desk.asks(&mut window, StateGet { select: select(gone), after: None });
+        assert_eq!(desk.answer(&mut window), Heard::Refused(ErrorCode::NotFound));
+    }
+
+    let (all, one) = (asks(&mut desk, &mut window, Value::Null), asks(&mut desk, &mut window, json!({ "kind": "session", "session": "ses_1" })));
+    let said = |reply: &StateGetReply| {
+        let row = serde_json::to_value(reply).unwrap();
+        let (tasks, held) = (row["agents"][0]["tasks"].as_array().unwrap().clone(), &row["tabs"][0]["shows"]["held"]);
+        (tasks.len(), tasks.last().unwrap()["last_output"].is_string(), row["agents"][0]["last_message"].is_string(), held.is_array(), row["panes"].is_object())
+    };
+    assert_eq!((said(&all), said(&one)), ((1, false, false, false, false), (2, true, true, true, true)));
+    assert!(asks(&mut desk, &mut window, json!({ "kind": "session", "session": "ses_2" })).panes.is_none());
+}
+
+/// A cursor names the last row, also one that is gone, and the question. It is nobody's secret: whoever has another's gets
+/// their own rows behind it.
+#[test]
+fn an_answer_goes_on_only_for_the_same_question() {
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
+    let mut window = desk.window();
+    let mut goes_on = |of: Value, after: &str| {
+        desk.asks(&mut window, StateGet { select: select(of), after: Some(Line::new(after).unwrap()) });
+        match &desk.hears(&mut window)[..] {
+            [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(it) }), .. })] => Err(it.refusal.code()),
+            [CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. })] => Ok(told(&answer.clone().read::<StateGet>().unwrap()).first().cloned()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let session = json!({ "kind": "session", "session": "ses_3" });
+    assert_eq!(goes_on(Value::Null, "all:prj_2"), Ok(Some("prj_3".into())));
+    assert_eq!(goes_on(Value::Null, "all:tab_99"), Ok(Some("agt_1".into())), "a row that isn't there has a place, too");
+    assert_eq!(goes_on(session.clone(), "ses_3:panes"), Ok(Some("prj_2".into())));
+    assert_eq!(goes_on(session.clone(), "ses_3:agt_3"), Ok(None));
+    for (of, after) in
+        [(Value::Null, "ses_3:tab_1"), (session.clone(), "all:tab_1"), (session, "ses_1:tab_1"), (Value::Null, "all:"), (Value::Null, "all:doc_1"), (Value::Null, "tab_1"), (Value::Null, "all")]
+    {
+        assert_eq!(goes_on(of.clone(), after), Err(ErrorCode::BadArguments), "{after} for {of}");
+    }
+}
+
+/// What no answer has room for ends early, and says so. The rest of the row is there.
+#[test]
+fn a_row_that_is_too_long_for_any_answer_ends_early() {
+    let mut desk = Desk::new();
+    let mut all = three_projects();
+    all["agents"]["agt_1"]["tasks"][1]["last_output"] = "ü\"".repeat(50_000).into();
+    all["agents"]["agt_2"]["tasks"] = vec![all["agents"]["agt_2"]["tasks"][0].clone(); 900].into();
+    shows(&mut desk, &all);
+    let mut window = desk.window();
+    let row = asks(&mut desk, &mut window, json!({ "kind": "agent", "agent": "agt_1" })).agents.remove(0);
+    let tasks = row.tasks.unwrap();
+    let output = tasks[1].last_output.as_ref().unwrap().as_str();
+    assert!(output.starts_with("ü\"ü") && output.ends_with('…') && output.len() > 2_000, "{} bytes", output.len());
+    assert_eq!((tasks.len(), tasks[1].title.as_str(), row.last_message.as_ref().map(Line::as_str)), (2, "runs", Some("Done.")));
+    let row = asks(&mut desk, &mut window, json!({ "kind": "agent", "agent": "agt_2" })).agents.remove(0);
+    assert!((20..900).contains(&row.tasks.unwrap().len()));
+}

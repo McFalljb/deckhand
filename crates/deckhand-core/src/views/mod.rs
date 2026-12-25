@@ -58,10 +58,15 @@ type Read = Vec<(usize, u64)>;
 
 /// Whether somebody may be shown a view at all. What of it is each view's own matter.
 fn may_see(see: &See<'_>, view: ViewName) -> bool {
-    match see.who {
+    is_for(see.who, view) && (see.who.is_user() || may_look_everywhere(see))
+}
+/// Whether there is a view for such a caller, however far they may look. (`state.get` has its rows for those who may not look
+/// everywhere, too, each asked by itself.)
+pub(crate) fn is_for(who: &Caller, view: ViewName) -> bool {
+    match who {
         Caller::UserHere {} | Caller::UserInBrowser { .. } | Caller::UserElsewhere { .. } => true,
-        Caller::Plugin { .. } => view.is_for_plugins() && may_look_everywhere(see),
-        Caller::Agent { .. } | Caller::Script {} => view != ViewName::Plugins && may_look_everywhere(see),
+        Caller::Plugin { .. } => view.is_for_plugins(),
+        Caller::Agent { .. } | Caller::Script {} => view != ViewName::Plugins,
         Caller::Sandboxed { .. } | Caller::App { .. } | Caller::TabHost { .. } | Caller::Core {} => false,
     }
 }

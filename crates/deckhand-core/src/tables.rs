@@ -177,7 +177,7 @@ macro_rules! commands {
     };
 }
 commands! {
-    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome StateGet;
+    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome;
     settings: SettingSet TokenCopyControl;
     policy: PolicySet StandingApprovalAdd StandingApprovalRevoke;
     terminal: HolderReplace HolderRecover HolderRestart;
@@ -223,7 +223,7 @@ commands! {
     updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
     machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
         SessionMarkAllRead ConversationResumeCopy;
-    toolset: Help AtlasOverview;
+    toolset: StateGet Help AtlasOverview;
 }
 
 /// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at

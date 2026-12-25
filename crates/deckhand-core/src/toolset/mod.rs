@@ -1,5 +1,10 @@
 //! The commands and native tools of each caller, with their budgets and pages.
 
+mod pages;
+#[cfg(test)]
+mod proofs;
+mod state;
+
 use crate::{
     engine::command::stubs,
     model::{Domain, rows::state},

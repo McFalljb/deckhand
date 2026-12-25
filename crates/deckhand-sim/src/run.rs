@@ -226,7 +226,7 @@ impl Run {
         let is_there = about.is_none_or(|about| match about {
             About::Became(_) => true,
             About::Unwants(other, ErrorCode::Cancelled) => self.book[other].surely_lives(),
-            About::Unwants(other, _) | About::Agrees(other, _) => is_new && self.book[other].surely_lives() && self.may_ask(other),
+            About::Unwants(other, _) | About::Agrees(other, _) => is_new && self.book[other].surely_lives() && self.book[other].may_ask(),
         });
         let asked = &mut self.book[n];
         if !is_there {
@@ -240,7 +240,7 @@ impl Run {
         }
         // (the same twice is one question, for the one that comes to it later)
         let command = self.book[n].command.clone();
-        let same: Vec<_> = (0..self.book.len()).filter(|n| self.book[*n].who == who && self.may_ask(*n) && self.book[*n].command == command).collect();
+        let same: Vec<_> = (0..self.book.len()).filter(|n| self.book[*n].who == who && self.book[*n].may_ask() && self.book[*n].command == command).collect();
         if same.len() > 1 {
             same.into_iter().for_each(|n| self.book[n].reaches(ErrorCode::Cancelled));
         }
@@ -285,10 +285,6 @@ impl Run {
     }
     fn live(&mut self, which: impl Fn(&Asked) -> bool) -> impl Iterator<Item = &mut Asked> {
         self.book.iter_mut().filter(move |asked| asked.lives() && which(asked))
-    }
-    /// The user can still be asked about it.
-    pub fn may_ask(&self, n: usize) -> bool {
-        self.book[n].may_ask(&self.store)
     }
     /// Whoever has this view, and what they see.
     pub fn who_see(&self, view: ViewName) -> Vec<(usize, &Views)> {
@@ -945,7 +941,7 @@ impl Run {
             Some(About::Agrees(other, words)) if is_done => {
                 self.reached("the user said yes");
                 self.book[other].since = self.moves();
-                self.book[other].notes(Was::Agreed(words));
+                self.book[other].is_agreed(words, &self.store);
             }
             _ => {}
         }
@@ -970,7 +966,7 @@ impl Run {
         let others = |which: &dyn Fn(&Asked) -> bool| self.book.iter().filter(|asked| asked.id != *id && which(asked)).count();
         let is_user = matches!(self.people[*who].kind, Kind::Window | Kind::Browser);
         match () {
-            () if !is_user && others(&|asked| asked.who == *who && asked.may_ask(&self.store)) >= ASKS_PER_CALLER_MAX => Some("somebody had too many questions open"),
+            () if !is_user && others(&|asked| asked.who == *who && asked.may_ask()) >= ASKS_PER_CALLER_MAX => Some("somebody had too many questions open"),
             () if others(&|asked| asked.id.client == id.client && asked.lives()) >= PENDING_PER_CLIENT_MAX => Some("a client had too many requests open"),
             () => None,
         }

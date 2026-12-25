@@ -169,7 +169,7 @@ impl Scripts {
     }
     /// Once more, with an id of its own, while the user hasn't answered the first.
     fn asks_the_same(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let older = *dice.one_of(self.asked.keys().filter(|n| run.may_ask(**n) && run.is_here(run.book[**n].who)))?;
+        let older = *dice.one_of(self.asked.keys().filter(|n| run.book[**n].may_ask() && run.is_here(run.book[**n].who)))?;
         let script = self.asked[&older].clone();
         // (if both are done after all, the second finds the rows as they should be)
         let does = does(&script).into_iter().map(Does::with_others).collect();

@@ -126,3 +126,33 @@ fn what_was_all_done_before_the_cancel_is_done() {
     assert_eq!(asked(act(), &[sent.clone(), Written, Left(0), Came(0, true), no.clone()]).may(&done, &Store::default()), Ok(()));
     assert!(asked(act(), &[sent, Written, Left(0), no, Came(0, true)]).may(&done, &Store::default()).is_err());
 }
+/// It asks again, and that question stays open, also when it would lose again what the first yes was for.
+#[test]
+fn a_yes_that_is_out_of_date_leaves_a_question_open() {
+    let would_lose = |what: &str| Store::from([(("probe".into(), "\"lost\"".into()), json!(what).to_string())]);
+    let act = Does::acts(Leaves::Job("a".into())).loses("probe", &"lost");
+    let mut asked = asked(vec![act], &[Was::Sent { anew: true }, Was::Asks]);
+    asked.is_agreed("npm would be lost".into(), &would_lose("vim"));
+    assert!(asked.may_ask());
+    asked.is_agreed("vim would be lost".into(), &would_lose("npm"));
+    assert!(asked.may_ask(), "only the last yes counts");
+    asked.is_agreed("npm would be lost".into(), &would_lose("npm"));
+    assert!(!asked.may_ask());
+    assert!(asked.begins(0, &would_lose("npm")).is_ok() && asked.begins(0, &would_lose("vim")).is_err());
+}
+/// The disk was full, so only the core that ended knew of the cancel. That a later one lets go of it says nothing of that.
+#[test]
+fn a_cancel_that_was_never_stored_wasnt_stored_by_a_later_core() {
+    use Was::*;
+    let (sent, killed) = (Sent { anew: true }, CoreEnded { older: false, lacks: false });
+    let done = End(super::End::Done(Some(json!({}))));
+    let interrupted = Says::End(refused(ErrorCode::Interrupted));
+    let cancel = |record: &[Was]| {
+        let mut asked = asked(Does::nothing("it only cancels"), record);
+        asked.about = Some(About::Unwants(0, ErrorCode::Cancelled));
+        asked.may(&interrupted, &Store::default())
+    };
+    let end = [Passed, Written, CoreEnded { older: true, lacks: false }, Sent { anew: false }];
+    assert_eq!(cancel(&[&[sent.clone(), NotWritten, done.clone(), killed.clone()][..], &end].concat()), Ok(()));
+    assert!(cancel(&[&[sent, Written, done, killed][..], &end].concat()).is_err(), "it was stored, and nothing says why it is gone");
+}

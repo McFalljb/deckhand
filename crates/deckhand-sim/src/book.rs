@@ -255,16 +255,24 @@ impl Asked {
         self.lives() && !self.is_alone && !self.now().contains(&Was::LetGo)
     }
     /// It can have a question to the user open, for it has something to lose and nobody has agreed to that yet.
-    pub fn may_ask(&self, store: &Store) -> bool {
-        let is_agreed = || self.now().iter().any(|it| matches!(it, Was::Agreed(_)));
-        self.lives() && self.does.iter().find(|does| does.loses.is_some()).is_some_and(|does| !is_agreed() || !self.may_lose(does, store))
+    pub fn may_ask(&self) -> bool {
+        let word = self.now().iter().rev().find(|it| matches!(it, Was::Asks | Was::Agreed(_)));
+        self.lives() && self.does.iter().any(|does| does.loses.is_some()) && !matches!(word, Some(Was::Agreed(_)))
     }
-    /// Nothing is lost by it, or the user has agreed to what is.
+    /// The user says yes to these words. If they are out of date by now, the user is asked again at once.
+    pub fn is_agreed(&mut self, words: String, store: &Store) {
+        self.notes(Was::Agreed(words));
+        if !self.does.iter().all(|does| self.may_lose(does, store)) {
+            self.notes(Was::Asks);
+        }
+    }
+    /// Nothing is lost by it, or that is what the user agreed to last.
     fn may_lose(&self, does: &Does, store: &Store) -> bool {
         let Some(lost) = does.loses.as_ref().and_then(|(table, key)| store.get(&(table.to_string(), key.clone()))) else { return true };
         let lost: Value = serde_json::from_str(lost).expect("a row is JSON");
         let lost = lost.as_str().map_or(lost.to_string(), String::from);
-        self.now().iter().any(|it| matches!(it, Was::Agreed(words) if words.contains(&lost)))
+        let last = self.now().iter().rev().find_map(|it| if let Was::Agreed(words) = it { Some(words) } else { None });
+        last.is_some_and(|words| words.contains(&lost))
     }
     fn acts(&self, nth: usize) -> bool {
         matches!(self.does[nth].what, What::Acts(_) | What::Runs(_) | What::File { .. })
@@ -292,8 +300,11 @@ impl Asked {
         record.iter().any(|it| match it {
             Was::Left(nth) => self.acts(*nth),
             Was::Came(nth, done) => *done && (self.acts(*nth) || matches!(self.does[*nth].what, What::Row { .. })),
-            // (a no counts also if the disk is full. Then only this core knows of it.)
-            Was::End(End::Done(_)) => matches!(self.about, Some(About::Unwants(..) | About::Agrees(..))) && record.contains(&Was::Written),
+            // (a no counts also if the disk is full. Then only this core knows of it, and what a later one writes isn't that.)
+            Was::End(End::Done(_)) => {
+                let mut cores = record.split(|it| matches!(it, Was::CoreEnded { .. }));
+                matches!(self.about, Some(About::Unwants(..) | About::Agrees(..))) && cores.any(|core| core.contains(it) && core.contains(&Was::Written))
+            }
             _ => false,
         })
     }

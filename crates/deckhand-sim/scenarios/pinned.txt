@@ -11,3 +11,4 @@ the user agreed to words that were out of date, and is asked again: that counts 
 something had acted, and because the user had too many questions already it was told as if nothing had | scripts.asks:a4b4 scripts.asks_too_much:fbb2
 one request too many was refused, and the core ended before it said so: the next one says it | faults.killed:8bbb people.comes_back:6673 scripts.asks_too_much:26ca scripts.breaks_off:8b3b scripts.asks:566a
 an older store knows the end of a request of which nobody knew any more | scripts.breaks_off:fad0 faults.later:93c9 faults.copies:c9f faults.later:3f78 people.comes_back:a9cb people.again:d18b faults.put_back:ad56
+the yes was out of date, so the question is asked again, and stays open when the first words are right once more | scripts.asks:b24f scripts.loses:3e0d people.yes:be43 scripts.loses:2a9f scripts.asks_too_much:a2b9

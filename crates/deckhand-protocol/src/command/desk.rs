@@ -326,10 +326,11 @@ union! {
 wire! {
     /// The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
     /// `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
-    /// asked for. A row that is too long for any answer has its longest lists and texts end early, and such a text ends with `…`.
+    /// asked for. `shortened`: one of the rows is too long for any answer, so its longest lists and texts end early here, such a
+    /// text with `…`.
     pub struct StateGetReply {
         projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow>, asks: Vec<AskRow>, machines: Vec<MachineRow>
-        ; project: ProjectId, session: SessionId, panes: SessionPanes, after: Line
+        ; project: ProjectId, session: SessionId, panes: SessionPanes, after: Line, shortened: bool
     }
     /// `text`: what `deckhand help` prints. `commands`: those of what was asked for that this caller may use. One command alone
     /// comes with the schemas of its arguments and its reply, and an example.

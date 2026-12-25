@@ -45914,7 +45914,7 @@
       "type": "object"
     },
     "StateGetReply": {
-      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for. A row that is too long for any answer has its longest lists and texts end early, and such a text ends with `…`.",
+      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for. `shortened`: one of the rows is too long for any answer, so its longest lists and texts end early here, such a\ntext with `…`.",
       "properties": {
         "after": {
           "anyOf": [
@@ -45985,6 +45985,12 @@
             "$ref": "#/$defs/SessionRow"
           },
           "type": "array"
+        },
+        "shortened": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "tabs": {
           "items": {

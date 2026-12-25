@@ -22,13 +22,15 @@ pub(super) struct Page<K> {
     after: Option<K>,
     last: Option<K>,
     is_full: bool,
+    /// A row of it is there only in part.
+    pub shortened: bool,
 }
 impl<K: Ord + Clone> Page<K> {
     /// `empty`: the reply without its rows. `limit`: so many rows at most.
     pub fn new(command: CommandName, empty: &impl Serialize, after: Option<K>, limit: usize) -> Self {
         let budget = command.entry().expect("what has pages is in the catalogue").budget as usize;
         let room = budget - AROUND - bytes(empty);
-        Self { room, left: room, limit, after, last: None, is_full: false }
+        Self { room, left: room, limit, after, last: None, is_full: false, shortened: false }
     }
     /// Those that go into this answer. They come in the order of their ids, and behind all that came before.
     pub fn rows<R: Serialize + DeserializeOwned>(&mut self, rows: impl IntoIterator<Item = (K, R)>) -> Vec<R> {
@@ -42,13 +44,15 @@ impl<K: Ord + Clone> Page<K> {
             }
             assert!(self.last.as_ref().is_none_or(|last| *last < id), "rows out of their order: one would be left out");
             // (and a comma)
-            let row = if self.fits(&row) { row } else { shorter(row, self.room - 1) };
+            let is_whole = self.fits(&row);
+            let row = if is_whole { row } else { shorter(row, self.room - 1) };
             let takes = bytes(&row) + 1;
             if takes > self.left || self.limit == 0 {
                 self.is_full = true;
                 break;
             }
             (self.left, self.limit, self.last) = (self.left - takes, self.limit - 1, Some(id));
+            self.shortened |= !is_whole;
             told.push(row);
         }
         told

@@ -360,13 +360,19 @@ fn a_row_that_is_too_long_for_any_answer_ends_early() {
     all["agents"]["agt_2"]["tasks"] = vec![all["agents"]["agt_2"]["tasks"][0].clone(); 900].into();
     shows(&mut desk, &all);
     let mut window = desk.window();
-    let row = asks(&mut desk, &mut window, json!({ "kind": "agent", "agent": "agt_1" })).agents.remove(0);
+    let mut whole = |of: &str| {
+        let mut reply = asks(&mut desk, &mut window, json!({ "kind": "agent", "agent": of }));
+        (reply.shortened, reply.agents.remove(0))
+    };
+    let (shortened, row) = whole("agt_1");
+    assert_eq!(shortened, Some(true));
     let tasks = row.tasks.unwrap();
     let output = tasks[1].last_output.as_ref().unwrap().as_str();
     assert!(output.starts_with("ü\"ü") && output.ends_with('…') && output.len() > 2_000, "{} bytes", output.len());
     assert_eq!((tasks.len(), tasks[1].title.as_str(), row.last_message.as_ref().map(Line::as_str)), (2, "runs", Some("Done.")));
-    let row = asks(&mut desk, &mut window, json!({ "kind": "agent", "agent": "agt_2" })).agents.remove(0);
-    assert!((20..900).contains(&row.tasks.unwrap().len()));
+    let (shortened, row) = whole("agt_2");
+    assert_eq!((shortened, (20..900).contains(&row.tasks.unwrap().len())), (Some(true), true));
+    assert_eq!(whole("agt_3").0, None);
 }
 
 // ---- the bell

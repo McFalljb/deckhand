@@ -268,6 +268,7 @@ impl Handle for StateGet {
             session: desk.as_ref().and_then(|desk| desk.session).filter(|it| near.may_look(near.how_far(Some(*it), None))),
             panes: None,
             after: None,
+            shortened: None,
         };
         let mut page = Page::new(Self::NAME, &reply, after, usize::MAX);
         reply.asks = page.rows(views.confirmations.unwrap_or_default().0.into_values().filter(|row| is_told(Of::ask(row, who))).map(|row| (At::Ask(row.ask), row)));
@@ -286,6 +287,7 @@ impl Handle for StateGet {
         machines.retain(|_| is_told(Of { away: true, ..Of::default() }));
         machines.sort_by_key(|row| row.machine);
         reply.machines = page.rows(machines.into_iter().map(|row| (At::Machine(row.machine), row)));
+        reply.shortened = page.shortened.then_some(true);
         reply.after = page.after().map(|last| Line::new(format!("{}:{last}", asked(select))).expect("two ids"));
         Ok(reply.into())
     }

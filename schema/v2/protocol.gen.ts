@@ -3122,9 +3122,10 @@ export type StateGet = { select?: StateSelect, after?: Line, };
 /**
  * The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
  * `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
- * asked for. A row that is too long for any answer has its longest lists and texts end early, and such a text ends with `…`.
+ * asked for. `shortened`: one of the rows is too long for any answer, so its longest lists and texts end early here, such a
+ * text with `…`.
  */
-export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, asks: Array<AskRow>, machines: Array<MachineRow>, project?: ProjectId, session?: SessionId, panes?: SessionPanes, after?: Line, };
+export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, asks: Array<AskRow>, machines: Array<MachineRow>, project?: ProjectId, session?: SessionId, panes?: SessionPanes, after?: Line, shortened?: boolean, };
 /**
  * What of the desk is asked for. There is no "everything".
  */

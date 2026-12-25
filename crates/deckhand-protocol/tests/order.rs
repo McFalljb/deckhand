@@ -1,10 +1,8 @@
 //! Hooks are programs side by side: one can overtake another, and come twice. Of each thing the newest word counts, by when
-//! its hook began. A task has a beginning and an end, in whichever order they come. An end that was told stays.
+//! its hook began. An end that was told stays.
 //!
-//! So whoever listens knows the same in the end as if each had come at once, but for what is `WEAK`. What the core says
-//! itself (a prompt, a question of `ask_user`) is known at once, so no hook that began later came before it.
-//!
-//! And a core that is killed on the way, wherever that is, makes no difference: `a_new_core_knows_what_the_old_one_would`.
+//! So what runs, and what the agent does, is in the end the same as if each had come at once, but for what is `WEAK`. What the
+//! core says itself (a prompt, a question of `ask_user`) is known at once, so no hook that began later came before it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,7 +10,7 @@ use std::{
 };
 
 use deckhand_protocol::{
-    activity::{Activity, Came, NewIds, Now, Odd, Report, Reporter, Seen},
+    activity::{Activity, Came, NewIds, Now, Odd, RUNNING_MAX, Report, Reporter, Seen},
     agent::TaskRow,
     caller::AgentRole,
     id::{AskId, TaskId},
@@ -128,11 +126,13 @@ impl Listener {
             }
         }
     }
-    /// All of it that others see: without the times, with them, and which turns were told.
-    fn all(&self, activity: &Activity) -> [String; 3] {
+    /// All of it that others see: what it does and what runs, what ended, both with their times, and which turns were told.
+    fn all(&self, activity: &Activity) -> [String; 4] {
         let mut ended = self.ended.clone();
         ended.sort();
-        [self.knows(activity, false), self.knows(activity, true), format!("{} turns began, and ended: {ended:?}", self.began)]
+        let knows = self.knows(activity, false);
+        let (is, told) = knows.split_once("told").unwrap();
+        [is.into(), told.into(), self.knows(activity, true), format!("{} turns began, and ended: {ended:?}", self.began)]
     }
     /// Which id a task has, and which of them comes first, is a matter of who came first.
     fn knows(&self, activity: &Activity, times: bool) -> String {
@@ -147,21 +147,145 @@ impl Listener {
             if state.starts_with("WaitingOnBackground") { "WaitingOnBackground".into() } else { state }
         };
         let talks = (activity.conversation(), activity.model(), activity.context().map(|it| it.used), activity.last_words());
-        format!("{} | {} | {:?}, held: {}, {talks:?}\n     told {told:#?}\n     runs {runs:#?}", state(10_000), state(9_000_000), activity.changes_at(), activity.held().count())
+        format!("{} | {} | {:?}, held: {}, {talks:?}\n     runs {runs:#?}\n     told {told:#?}", state(10_000), state(9_000_000), activity.changes_at(), activity.held().count())
     }
 }
 
-/// One task and everything that can be said of it.
-fn of_tasks() -> Vec<Said> {
-    vec![
-        begins("t", "command"),
-        hook(json!({ "fact": "task_ended", "task": "t", "exit": { "code": 1 }, "message": "no such file" })),
-        hook(json!({ "fact": "task_ended", "task": "t", "exit": { "code": 1 }, "result": "42" })),
-        hook(json!({ "fact": "tasks", "running": [task("t", "command")] })),
-        hook(json!({ "fact": "tasks", "running": [] })),
-        begins("u", "watch"),
-    ]
+// ---- one task
+
+/// What a harness says of one task. A list of the background can only lack one that isn't in front of its turn.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+enum Word {
+    ListLacks { background: bool },
+    ListHas { background: bool },
+    Begins,
+    Ends,
 }
+const WORDS: [Word; 6] =
+    [Word::Begins, Word::Ends, Word::ListHas { background: false }, Word::ListLacks { background: false }, Word::ListHas { background: true }, Word::ListLacks { background: true }];
+impl Word {
+    fn said(self, kind: &str) -> Said {
+        match self {
+            Self::Begins => begins("t", kind),
+            Self::Ends => hook(json!({ "fact": "task_ended", "task": "t", "exit": { "code": 1 }, "message": "no such file" })),
+            Self::ListHas { background } => hook(json!({ "fact": "tasks", "running": [task("t", kind)], "background": background })),
+            Self::ListLacks { background } => hook(json!({ "fact": "tasks", "running": [], "background": background })),
+        }
+    }
+    /// Of the same moment: this one was first. (They are so told apart in `activity::tasks`.)
+    fn can_be_before(self, next: Self) -> bool {
+        let rank = |word| match word {
+            Self::ListLacks { .. } => 0,
+            Self::ListHas { .. } => 1,
+            Self::Begins => 2,
+            Self::Ends => 3,
+        };
+        rank(self) < rank(next)
+    }
+}
+/// **What is so,** kept as the harness itself would: how many of its runs are over, and whether one goes on. None: no harness
+/// says these in this order.
+fn truth(words: &[Word], is_subagent: bool) -> Option<(usize, bool)> {
+    let (mut over, mut runs, mut in_front, mut just_ended) = (0, false, false, false);
+    for word in words {
+        match word {
+            Word::Begins if runs => return None,
+            Word::Begins => (runs, in_front) = (true, is_subagent),
+            Word::Ends if !runs => return None,
+            Word::Ends => (runs, over) = (false, over + 1),
+            // (what no turn waits for any more, a list has)
+            Word::ListHas { .. } if runs => in_front = false,
+            // (the hook that says that it stopped sends a list right after that)
+            Word::ListHas { .. } if !just_ended => return None,
+            Word::ListHas { .. } => {}
+            // (its end was lost)
+            Word::ListLacks { background } if runs && !(*background && in_front) => (runs, over) = (false, over + 1),
+            Word::ListLacks { .. } => {}
+        }
+        just_ended = *word == Word::Ends;
+    }
+    Some((over, runs))
+}
+/// Every way to say so many words, one after the other or at the same moment.
+fn each_moment(words: &[Word], look: &mut impl FnMut(&[u64])) {
+    let gaps: Vec<_> = (1..words.len()).filter(|i| words[i - 1].can_be_before(words[*i])).collect();
+    for at_once in 0..1_u32 << gaps.len() {
+        let mut ms = 1;
+        let moments = (0..words.len()).map(|i| {
+            let same = gaps.iter().position(|gap| *gap == i).is_some_and(|gap| at_once >> gap & 1 == 1);
+            ms += u64::from(i > 0 && !same);
+            ms
+        });
+        look(&moments.collect::<Vec<_>>());
+    }
+}
+/// **Whether a task runs is never a matter of which hook came first,** and it is what is so. Every story of up to so many words that a
+/// harness can say of a name, also one that is used again, in every order.
+#[test]
+fn a_task_runs_if_it_does() {
+    const LONG: u32 = 5;
+    let looked = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for (kind, first) in ["subagent", "command"].into_iter().flat_map(|kind| WORDS.map(|first| (kind, first))) {
+            let looked = &looked;
+            threads.spawn(move || {
+                for (long, n) in (0..LONG).flat_map(|long| (0..6_usize.pow(long)).map(move |n| (long, n))) {
+                    let words: Vec<_> = std::iter::once(first).chain((0..long).map(|digit| WORDS[n / 6_usize.pow(digit) % 6])).collect();
+                    let Some((over, runs)) = truth(&words, kind == "subagent") else { continue };
+                    let said: Vec<_> = words.iter().map(|word| word.said(kind)).collect();
+                    each_moment(&words, &mut |moments| {
+                        let said: Vec<_> = moments.iter().copied().zip(&said).collect();
+                        each_order_at(&one(), &Listener::default(), &said, &mut (0..said.len()).collect(), &mut vec![], &mut |activity, l, order| {
+                            assert_eq!(activity.held().count() == 1, runs, "{kind}: {words:?} at {moments:?}, came as {order:?}");
+                            // (used again, and with only a list that says so before anybody heard that it had ended, one can look like two)
+                            let is_used_again = words.iter().filter(|word| **word == Word::Begins).count() > 1;
+                            assert!(l.told.len() <= over || is_used_again, "{kind}: {words:?} at {moments:?}, came as {order:?}: told {:?}", l.told);
+                            assert!(!order.is_sorted() || l.told.len() == over, "{kind}: {words:?} at {moments:?}: an end that nobody was told of");
+                            looked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        });
+                    });
+                }
+            });
+        }
+    });
+    println!("{looked:?} orders");
+}
+
+/// What everybody was told, and under which id. Each word: when its hook began, and how much later it came.
+#[test]
+fn an_end_that_was_told_stays() {
+    let id = |n: u32| format!("task_{n}").parse::<TaskId>().unwrap();
+    let story = |kind: &str, said: &[(u64, u64, Word)]| {
+        let (mut activity, mut l) = (one(), Listener::default());
+        said.iter().for_each(|(ms, late, word)| _ = l.hears(&mut activity, *ms, *late, &word.said(kind)));
+        (l.told.values().map(|row| (row.task, row.ended.unwrap().ms())).collect::<Vec<_>>(), activity.held().collect::<Vec<_>>())
+    };
+    let (begins, ends, has, lacks) = (Word::Begins, Word::Ends, Word::ListHas { background: false }, Word::ListLacks { background: true });
+    assert_eq!(story("command", &[(1, 9, begins), (2, 9, ends), (4, 9, has), (3, 20, begins)]), (vec![(id(1), 2)], vec![id(2)]), "another run is another task");
+    assert_eq!(story("subagent", &[(1, 9, begins), (3, 9, lacks), (2, 20, has)]), (vec![(id(1), 3)], vec![]), "it was in the background, and then it was gone");
+    // Two that ran under one name, and nobody had heard of the first one's end before the second one began: one goes on.
+    assert_eq!(story("command", &[(1, 9, begins), (3, 9, begins), (2, 20, ends)]), (vec![], vec![id(1)]));
+    // Its end was faster than its beginning: nobody is told.
+    assert_eq!(story("command", &[(2, 9, ends), (1, 20, begins)]), (vec![], vec![]));
+
+    // A list that still has it counts from 20 s after its end on, by when each was seen, however late it comes.
+    assert_eq!(story("subagent", &[(1, 0, begins), (2, 0, ends), (20_001, 19_000, has)]), (vec![(id(1), 2)], vec![]));
+    assert_eq!(story("subagent", &[(1, 0, begins), (2, 0, ends), (30_000, 0, Word::ListLacks { background: false }), (20_001, 19_999, has)]), (vec![(id(1), 2)], vec![]));
+    assert_eq!(story("subagent", &[(1, 0, begins), (2, 0, ends), (20_002, 0, has)]), (vec![(id(1), 2)], vec![id(2)]));
+}
+
+/// What ended last is the last to be forgotten, whatever else ended before that. Else a list from right after its end begins it again.
+#[test]
+fn no_list_brings_back_what_ended_just_now() {
+    let (mut activity, mut l) = (one(), Listener::default());
+    let lists = |many: usize| hook(json!({ "fact": "tasks", "running": (0..many).map(|i| task(&format!("m{many}_{i}"), "watch")).chain([task("t", "command")]).collect::<Vec<_>>() }));
+    let said = [Word::Begins.said("command"), lists(RUNNING_MAX - 1), lists(0), lists(33), lists(0), Word::Ends.said("command"), lists(0)];
+    (1..).zip(&said).for_each(|(ms, said)| _ = l.hears(&mut activity, ms, 0, said));
+    assert_eq!((activity.held().count(), l.told.len()), (0, RUNNING_MAX - 1 + 33 + 1));
+}
+
+// ---- everything
+
 fn of_turns() -> Vec<Said> {
     let asked = json!({ "ask": "ask_1000", "waits_for": "question" });
     vec![
@@ -169,6 +293,7 @@ fn of_turns() -> Vec<Said> {
         hook(json!({ "fact": "turn_ended", "how": "finished" })),
         hook(json!({ "fact": "turn_ended", "how": "failed", "message": "overloaded" })),
         hook(json!({ "fact": "turn_ended", "how": "finished", "result": "42" })),
+        hook(json!({ "fact": "turn_ended" })),
         hook(json!({ "fact": "dialog_opened", "dialog": "d", "question": "?", "waits_for": "permission" })),
         hook(json!({ "fact": "dialog_closed", "dialog": "d" })),
         hook(json!({ "fact": "quota_exhausted" })),
@@ -181,9 +306,11 @@ fn of_turns() -> Vec<Said> {
 }
 fn of_everything() -> Vec<Said> {
     let explores = |name: &str| hook(json!({ "fact": "task_began", "task": name, "kind": "subagent", "title": "Explore", "agent_type": "Explore" }));
-    let mut all = of_tasks();
-    all.extend(of_turns());
+    let mut all = of_turns();
+    all.extend(WORDS[..4].iter().map(|word| word.said("command")));
     all.extend([
+        hook(json!({ "fact": "task_ended", "task": "t", "exit": { "code": 1 }, "result": "42" })),
+        begins("u", "watch"),
         hook(json!({ "fact": "task_output", "task": "t" })),
         begins("s", "subagent"),
         hook(json!({ "fact": "tasks", "running": [task("s", "subagent")], "background": true })),
@@ -197,35 +324,42 @@ fn of_everything() -> Vec<Said> {
     all
 }
 
-/// What can still depend on the order, and why it is left so.
-type Weak = (&'static str, Part, fn(&[&Said]) -> bool);
-#[derive(Clone, Copy, PartialEq)]
+/// What can still depend on the order in which these came, and why it is left so.
+type Weak = (&'static str, Part, fn(&[&Said], &[usize]) -> bool);
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Part {
+    /// What it does, and what runs in it.
     What,
+    /// What was told as ended.
+    Told,
     /// Only when something was.
     When,
     Turns,
 }
-use Part::{Turns, What, When};
-const WEAK: [Weak; 8] = [
-    ("two different ends of one task: the first that comes was told, and stays", What, |said| each_task(said, |t| t.matches('E').count() > 1)),
-    ("a name that is used again at once, or of which a list says something else: two runs look like one", What, |said| {
-        each_task(said, |t| {
-            t.find('B').is_some_and(|begins| begins > 0 && !t[..begins].bytes().all(|c| c == b'-')) || t.matches('B').count() > 1 || t.find('-').is_some_and(|gone| t[gone..].contains('L'))
-        })
+use Part::{Told, Turns, What, When};
+const WEAK: [Weak; 9] = [
+    ("the title of a subagent that ended before the hook came that asked for it", Told, |said, _| has(said, "subagent_asked") > 0 && each_task(said, &[], |t| t.contains("B-"))),
+    ("two subagents of one type at once: nobody says which of them was asked for", What, |said, _| has(said, "subagent_asked") > 0 && has(said, "Explore\",\"fact\":\"task_began") > 1),
+    ("two changes of the model beside a spent quota: which of them it was exhausted with", What, |said, _| has(said, "quota_exhausted") > 0 && has(said, "\"fact\":\"model\"") > 2),
+    ("how a turn ended, if a later hook that only says that none runs came first", What, |said, order| has(said, "\"turn_ended\"}") > 0 && !in_order(said, order, "\"turn_")),
+    ("two different ends of one task: the first that comes was told, and stays", Told, |said, _| each_task(said, &[], |t| t.matches('E').count() > 1)),
+    ("a task whose end came before its beginning, or after the next one's: nobody is told of that end", Told, |said, order| each_task(said, order, |t| t.contains('!'))),
+    ("when it began, if its beginning comes after its end was told, or never: by the first word on it that came", When, |said, order| {
+        each_task(said, order, |t| t.matches('L').count() > 1 || t.contains('!') && t.matches(['B', 'L']).count() > 1)
     }),
-    ("the title of a subagent that ended before the hook came that asked for it", What, |said| has(said, "subagent_asked") > 0 && each_task(said, |t| t.contains('B') && t.ends_with('-'))),
-    ("two subagents of one type at once: nobody says which of them was asked for", What, |said| has(said, "subagent_asked") > 0 && has(said, "Explore\",\"fact\":\"task_began") > 1),
-    ("two changes of the model beside a spent quota: which of them it was exhausted with", What, |said| has(said, "quota_exhausted") > 0 && has(said, "\"fact\":\"model\"") > 2),
-    ("when it began, if a list had it and its end was told before its beginning came", When, |said| each_task(said, |t| t.contains('L') && (t.contains('B') || t.contains("LL")))),
-    ("when it ended, if more than one says so: by the first that comes", When, |said| each_task(said, |t| t.contains("-E") || t.contains("--"))),
-    ("the first of two turns that began, or ended, if it comes after the second: only the newer is told", Turns, |said| has(said, "turn_began") > 1 || has(said, "turn_ended") > 1),
+    ("when it ended, if more than one says so: by the first that comes, and by its end once that comes", When, |said, _| each_task(said, &[], |t| t.matches(['E', '-']).count() > 1)),
+    ("of two words on a turn the first, if it comes after the second: nothing is told of it", Turns, |said, order| !in_order(said, order, "\"turn_")),
 ];
+/// Whether those that say something of `what` came in their order.
+fn in_order(said: &[&Said], order: &[usize], what: &str) -> bool {
+    order.iter().filter(|i| said[**i].fact.to_string().contains(what)).is_sorted()
+}
 fn has(said: &[&Said], what: &str) -> usize {
     said.iter().filter(|said| said.fact.to_string().contains(what)).count()
 }
-/// Of each task what is said of it: `B`egins, `E`nds, `L`isted, and `-` for a list without it.
-fn each_task(said: &[&Said], look: fn(&str) -> bool) -> bool {
+/// Of each task what is said of it: `B`egins, `E`nds, `L`isted, and `-` for a list without it. `!`: of one that says that it runs and one
+/// that says that it doesn't, the later one came first.
+fn each_task(said: &[&Said], order: &[usize], look: fn(&str) -> bool) -> bool {
     ["t", "u", "s", "server", "timer", "e", "f"].into_iter().any(|name| {
         let is_subagent = !["t", "u", "server", "timer"].contains(&name);
         let mut was_listed = false;
@@ -240,25 +374,34 @@ fn each_task(said: &[&Said], look: fn(&str) -> bool) -> bool {
             Some("tasks") => (said.fact["background"] != true || !is_subagent || was_listed).then_some('-'),
             _ => None,
         };
-        look(&said.iter().filter_map(&mut says).collect::<String>())
+        let says: Vec<_> = said.iter().map(&mut says).collect();
+        let runs = |i: usize| says[i].map(|word| "BL".contains(word));
+        let turned = |a: usize, b: usize| order[a] > order[b] && runs(order[a]).zip(runs(order[b])).is_some_and(|(a, b)| a != b);
+        let is_turned = (0..order.len()).any(|b| (0..b).any(|a| turned(a, b)));
+        look(&says.iter().flatten().chain(is_turned.then_some(&'!')).collect::<String>())
     })
 }
 
 /// Every order in which these can come. `left`: which aren't there yet.
-fn each_order(activity: &Activity, l: &Listener, said: &[&Said], left: &mut Vec<usize>, order: &mut Vec<usize>, then: &mut impl FnMut(&Activity, &Listener, &[usize])) {
+fn each_order(said: &[&Said], then: &mut impl FnMut(&Activity, &Listener, &[usize])) {
+    let said: Vec<_> = (1..).zip(said.iter().copied()).collect();
+    each_order_at(&one(), &Listener::default(), &said, &mut (0..said.len()).collect(), &mut vec![], then);
+}
+/// The same of what was said at such moments.
+fn each_order_at(activity: &Activity, l: &Listener, said: &[(u64, &Said)], left: &mut Vec<usize>, order: &mut Vec<usize>, then: &mut impl FnMut(&Activity, &Listener, &[usize])) {
     if left.is_empty() {
         return then(activity, l, order);
     }
     for at in 0..left.len() {
         // (what the core says is there before every hook that began later)
-        if left[..at].iter().any(|i| !said[*i].by_hook) {
+        if left[..at].iter().any(|i| !said[*i].1.by_hook) {
             break;
         }
         let i = left.remove(at);
         let (mut next, mut l) = (activity.clone(), l.clone());
-        _ = l.hears(&mut next, i as u64 + 1, if said[i].by_hook { 100 } else { 0 }, said[i]);
+        _ = l.hears(&mut next, said[i].0, if said[i].1.by_hook { 100 } else { 0 }, said[i].1);
         order.push(i);
-        each_order(&next, &l, said, left, order, then);
+        each_order_at(&next, &l, said, left, order, then);
         order.pop();
         left.insert(at, i);
     }
@@ -289,14 +432,14 @@ fn only_what_is_named_depends_on_the_order() {
         each_story(of, long, |said| {
             let mut wanted = None;
             // (the first order is the one in which they began)
-            each_order(&one(), &Listener::default(), said, &mut (0..said.len()).collect(), &mut vec![], &mut |activity, l, order| {
+            each_order(said, &mut |activity, l, order| {
                 let knows = l.all(activity);
-                let wanted: &[String; 3] = wanted.get_or_insert_with(|| knows.clone());
+                let wanted: &[String; 4] = wanted.get_or_insert_with(|| knows.clone());
                 let differs = |part: Part| knows[part as usize] != wanted[part as usize];
-                // (whatever makes something else of it makes it of another time)
-                let parts = [What, When, Turns].into_iter().filter(|part| differs(*part) && !(*part == When && differs(What)));
+                // (whatever makes something else of it makes it of another time, and of another title)
+                let parts = [What, Told, When, Turns].into_iter().filter(|part| differs(*part) && !(*part == When && (differs(What) || differs(Told))));
                 for part in parts {
-                    let why: Vec<_> = (0..WEAK.len()).filter(|i| (WEAK[*i].1 == part || part == When && WEAK[*i].1 == What) && WEAK[*i].2(said)).collect();
+                    let why: Vec<_> = (0..WEAK.len()).filter(|i| (WEAK[*i].1 == part || [Told, When].contains(&part) && WEAK[*i].1 == What) && WEAK[*i].2(said, order)).collect();
                     match why[..] {
                         [] => _ = unnamed.lock().unwrap().entry(names(said)).or_insert_with(|| format!("came as {order:?}\n   {}\n   in order {}", knows[part as usize], wanted[part as usize])),
                         [why] => needed.lock().unwrap()[why] += 1,
@@ -306,7 +449,6 @@ fn only_what_is_named_depends_on_the_order() {
             });
         });
     };
-    stories(&of_tasks(), 5);
     stories(&of_turns(), 4);
     stories(&of_everything(), 3);
     let (unnamed, needed) = (unnamed.into_inner().unwrap(), needed.into_inner().unwrap());
@@ -384,16 +526,16 @@ fn another_conversation_begins_with_nothing() {
             for (i, said) in said.iter().enumerate().filter(|(i, said)| *i >= since || with_the_programs && said.fact["fact"] == "model") {
                 _ = l.hears(&mut plain, i as u64 + 1, if said.by_hook { 100 } else { 0 }, said);
             }
-            l.knows(&plain, false).split("told").next().unwrap().to_string()
+            l.knows(&plain, false).split("runs").next().unwrap().to_string()
         });
-        each_order(&one(), &Listener::default(), said, &mut (0..said.len()).collect(), &mut vec![], &mut |activity, l, order| {
+        each_order(said, &mut |activity, l, order| {
             let mut twice = (activity.clone(), l.clone());
             for i in (0..said.len()).filter(|i| said[*i].by_hook) {
                 assert_eq!(twice.1.hears(&mut twice.0, i as u64 + 1, 100, said[i]).unwrap_or(0), 0);
             }
             let in_order = order.is_sorted();
             for (activity, l) in [(activity, l), (&twice.0, &twice.1)] {
-                let knows = l.knows(activity, false).split("told").next().unwrap().to_string();
+                let knows = l.knows(activity, false).split("runs").next().unwrap().to_string();
                 if !wanted[..if in_order { 1 } else { 2 }].contains(&knows) && (in_order || !there_and_back) {
                     unlike.lock().unwrap().entry(names(said)).or_insert_with(|| format!("came as {order:?}\n   {knows}\n   and not {}", wanted[0]));
                 }
@@ -438,31 +580,6 @@ fn no_hook_speaks_from_the_future() {
     };
     assert_eq!(says(1, 90_000, json!({ "fact": "turn_began" })), "working");
     assert_eq!(says(2, 2, json!({ "fact": "turn_ended", "how": "finished" })), "idle");
-}
-
-/// A subagent can be asked something more after it stopped, and goes on under its name.
-#[test]
-fn an_id_stays_with_the_run_it_was_given_to() {
-    let [begins, ends, _, listed, gone, _] = &of_tasks()[..] else { panic!() };
-    let id = |n: u32| format!("task_{n}").parse::<TaskId>().unwrap();
-    // Each: when its hook began. What comes is what is told then, and what runs in the end.
-    let story = |said: &[(u64, &Said)]| {
-        let (mut activity, mut l) = (one(), Listener::default());
-        said.iter().for_each(|(ms, said)| _ = l.hears(&mut activity, *ms, 100, said));
-        (l.told.values().map(|row| (row.task, row.ended.unwrap().ms())).collect::<Vec<_>>(), activity.held().collect::<Vec<_>>())
-    };
-    assert_eq!(story(&[(1, begins), (2, ends), (3, begins)]), (vec![(id(1), 2)], vec![id(2)]));
-    assert_eq!(story(&[(1, begins), (3, begins), (2, ends)]), (vec![(id(1), 2)], vec![id(2)]), "its first end comes late");
-    assert_eq!(story(&[(3, begins), (2, ends), (1, begins)]), (vec![(id(2), 2)], vec![id(1)]), "and so does its first beginning");
-    assert_eq!(story(&[(1, begins), (2, ends), (4, ends), (3, begins)]), (vec![(id(1), 2), (id(2), 4)], vec![]), "its second end comes early");
-    assert_eq!(story(&[(1, begins), (2, ends), (3, ends), (4, begins)]), (vec![(id(1), 2)], vec![id(2)]), "it was said twice that it ended");
-    assert_eq!(story(&[(1, begins), (3, begins), (2, gone), (4, ends)]), (vec![(id(1), 4)], vec![]), "a list from between");
-
-    // The hook that says it stopped sends a list right after that, and it is still in there.
-    assert_eq!(story(&[(1, begins), (2, ends), (3, listed), (20_001, listed)]), (vec![(id(1), 2)], vec![]));
-    assert_eq!(story(&[(1, begins), (3, listed), (2, ends)]), (vec![(id(1), 2)], vec![]));
-    assert_eq!(story(&[(1, begins), (2, ends), (20_002, listed)]), (vec![(id(1), 2)], vec![id(2)]), "no hook is that slow");
-    assert_eq!(story(&[(1, begins), (2, gone), (3, listed)]), (vec![(id(1), 2)], vec![id(2)]), "a list against a list: the newer one");
 }
 
 /// What a harness can do: a small world, in which each name is used once. One task never ends. `twice`: another end comes for
@@ -581,22 +698,5 @@ proptest! {
         prop_assert_eq!(with.0, without.0);
         prop_assert_eq!(with.1, without.1);
         prop_assert_eq!(with.2, without.2);
-    }
-
-    /// The same over a long time. On the way nothing is told twice, neither an end nor a stall, and nothing is lost.
-    #[test]
-    fn who_listens_knows_the_same(steps in vec((0..16u8, any::<u8>()), 1..600), late in vec((0..90u64, any::<bool>()), 600), twice in any::<bool>()) {
-        let all = world(&steps, twice);
-        let run = |late: Option<&[(u64, bool)]>| {
-            let (mut activity, mut l) = (one(), Listener::default());
-            for (at, ms, said) in comes(&all, late) {
-                _ = l.hears(&mut activity, ms, at - ms, &said);
-                l.looks(&mut activity, Wall::at(at as i64));
-            }
-            let knows = l.knows(&activity, false);
-            // (which of two ends was told is weak, and then so is what it said)
-            if twice { knows.split("exit: ").map(|part| part.split_once("last_output: ").map_or(part, |(_, rest)| rest.split_once(" }").unwrap().1)).collect() } else { knows }
-        };
-        prop_assert_eq!(run(Some(&late)), run(None));
     }
 }

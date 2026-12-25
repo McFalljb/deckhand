@@ -2,9 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Activity, Ask, At, Failed, Model, Newest, Now, Parked, Run, Stretch, Turn, Who, tasks::Tasks};
+use super::{Activity, At, Dialog, Failed, Model, Newest, Now, Parked, Run, Stretch, Turn, Who, tasks::Tasks};
 use crate::{
-    agent::TurnEnd,
     caller::Caller,
     text::{HostPath, Line},
 };
@@ -30,17 +29,13 @@ pub struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<Model>,
     #[serde(default)]
-    turn: Turn,
+    turn: Newest<Turn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompted: Option<At>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last: Option<(TurnEnd, Option<Line>)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    dialogs: Vec<Ask>,
+    dialogs: Vec<Dialog>,
     #[serde(default)]
     quota: Newest<Option<Parked>>,
-    #[serde(default)]
-    room: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,16 +59,14 @@ impl Activity {
             model: self.model.is.clone(),
             turn: self.turn.clone(),
             prompted: self.prompted,
-            last: self.last.clone(),
             // (what Deckhand itself asks ends with the core that asked)
-            dialogs: self.asks.iter().filter(|ask| ask.dialog.is_some()).cloned().collect(),
+            dialogs: self.dialogs.clone(),
             quota: self.quota.clone(),
-            room: self.room,
             result: self.result,
             warnings: self.warnings.clone(),
             stopped: self.stopped.clone(),
             never_ran: self.never_ran.clone(),
-            tasks: self.tasks.kept(self.clock, if let Run::Over(_, at) = self.run { Some(at.clock) } else { None }),
+            tasks: self.tasks.kept(),
         }
     }
 
@@ -92,13 +85,11 @@ impl Activity {
             stretch: Stretch { first: kept.stretch.first.map(no_later), ..kept.stretch },
             folder: Newest { is: kept.folder, at: 0 },
             silent: (run == Run::Now).then_some(now.wall),
-            turn: Turn { runs: kept.turn.runs.no_later_than(clock), began: kept.turn.began.map(no_later), ended: kept.turn.ended.map(no_later) },
+            turn: kept.turn.no_later_than(clock),
             prompted: kept.prompted.map(|at| at.no_later_than(clock)),
-            last: kept.last,
-            asks: kept.dialogs.into_iter().map(|ask| Ask { said: no_later(ask.said), ..ask }).collect(),
+            dialogs: kept.dialogs.into_iter().map(|dialog| Dialog { said: no_later(dialog.said), ..dialog }).collect(),
             quota: kept.quota.no_later_than(clock),
             model: Newest { is: kept.model, at: 0 },
-            room: no_later(kept.room),
             result: kept.result.map(no_later),
             warnings: kept.warnings,
             stopped: kept.stopped,
@@ -111,6 +102,11 @@ impl Activity {
         }
         debug_assert_eq!(again.check(), Ok(()));
         again
+    }
+}
+impl At {
+    fn no_later_than(self, clock: u64) -> Self {
+        Self { clock: self.clock.min(clock), ..self }
     }
 }
 impl<T> Newest<T> {

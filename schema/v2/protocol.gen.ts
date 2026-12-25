@@ -892,8 +892,8 @@ export type AgentReloadLater = { harness: HarnessId, offer: OfferKind, };
 export type AgentReply = { mail: MailId, text: Text, };
 /**
  * `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
- * can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
- * beginning (`activity`).
+ * can come after a later one. Of each thing the newest word counts, and a task whose end comes before its
+ * beginning is never shown (`activity`).
  * `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
  * that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
  * **Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over

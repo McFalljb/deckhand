@@ -16,12 +16,6 @@ use deckhand_protocol::message::{ResultMessage, Said as Answered};
 
 use super::*;
 
-/// What doesn't hold yet, so the world leaves it out. Each line goes with the change that makes it hold:
-/// a dialog twice in a snapshot; 512 tasks at once; a task's name that is used again, or that a list has right after its end.
-const NOT_YET: &[&str] = &["twice", "many", "again"];
-fn is_on(what: &str) -> bool {
-    !NOT_YET.contains(&what)
-}
 /// Who looks on: an agent that may see all of its own account.
 const READER: u64 = 50;
 /// How `Truth` names a hook that is on its way.
@@ -163,9 +157,8 @@ struct Truth {
     dialogs: BTreeSet<&'static str>,
     /// Whether it is in front of the turn.
     running: BTreeMap<String, bool>,
-    /// A list can still have it, for so many ms.
+    /// The next list can still have it, for so many ms.
     just_ended: Option<(&'static str, u64)>,
-    used: BTreeSet<&'static str>,
     /// Its words so far.
     said: usize,
 }
@@ -182,11 +175,12 @@ impl Truth {
                 self.turn = false;
                 self.dialogs.clear();
                 self.running.retain(|_, in_front| !*in_front);
-                self.said += 1;
+                (self.said, self.just_ended) = (self.said + 1, None);
                 vec![json!({ "fact": "turn_ended", "how": how, "message": format!("{} said {}", mark(1), self.said) }), json!({ "fact": "tasks", "running": self.lists() })]
             }
-            Thing::Begins(name) if !self.running.contains_key(*name) && (self.used.insert(name) || is_on("again")) => {
+            Thing::Begins(name) if !self.running.contains_key(*name) => {
                 self.running.insert((*name).into(), kind(name) == "subagent");
+                self.just_ended = self.just_ended.filter(|(ended, _)| ended != name);
                 let mut fact = task(name);
                 fact["fact"] = "task_began".into();
                 vec![fact]
@@ -212,23 +206,17 @@ impl Truth {
     }
     fn background(&mut self, stale: bool) -> Value {
         let behind = self.running.iter().filter(|(_, in_front)| !**in_front).map(|(name, _)| task(name));
-        let stale = self.just_ended.take().map(|(name, _)| name).filter(|name| stale && is_on("again") && !self.running.contains_key(*name)).map(task);
+        let stale = self.just_ended.take().filter(|_| stale).map(|(name, _)| task(name));
         json!({ "fact": "tasks", "running": behind.chain(stale).collect::<Vec<_>>(), "background": true })
     }
     /// Everything as it is now, and each dialog twice.
     fn snapshot(&self) -> Value {
-        let dialogs: Vec<_> = self
-            .dialogs
-            .iter()
-            .flat_map(|name| [name; 2].into_iter().take(if is_on("twice") { 2 } else { 1 }))
-            .map(|name| json!({ "dialog": name, "question": format!("{} may it?", mark(1)) }))
-            .collect();
+        let dialogs: Vec<_> = self.dialogs.iter().flat_map(|name| [name; 2]).map(|name| json!({ "dialog": name, "question": format!("{} may it?", mark(1)) })).collect();
         json!({ "fact": "now", "turn": self.turn, "running": self.lists(), "dialogs": dialogs })
     }
     /// Nothing of it is left, but that there were others.
     fn begins_anew(&mut self, id: String) {
-        let used = if is_on("again") { BTreeSet::new() } else { std::mem::take(&mut self.used) };
-        *self = Self { stretch: self.stretch + 1, id, said: self.said, used, ..Self::default() };
+        *self = Self { stretch: self.stretch + 1, id, said: self.said, ..Self::default() };
     }
 }
 fn mark(n: u64) -> String {
@@ -501,12 +489,13 @@ impl World {
                     self.team.desk.hears(&mut self.team.window);
                 }
             }
-            Step::Many if is_on("many") && self.key.is_some() && !self.is_away && self.truth.running.len() < 10 => {
+            Step::Many if self.key.is_some() && !self.is_away && self.truth.running.len() < 10 => {
                 let (runs, still) = (self.truth.running.clone(), self.truth.lists());
                 let many = |n: usize, what: &str| (0..n).map(|i| task(&format!("{what}{i}"))).collect::<Vec<_>>();
                 let first = still.iter().cloned().chain(many(deckhand_protocol::activity::RUNNING_MAX - still.len(), "m")).collect::<Vec<_>>();
                 let then = still.iter().cloned().chain(many(33, "v")).collect::<Vec<_>>();
                 // (nothing is in front of the turn then)
+                self.truth.just_ended = None;
                 self.truth.running = runs.into_keys().chain((0..33).map(|i| format!("v{i}"))).map(|name| (name, false)).collect();
                 for list in [first, still, then] {
                     self.waits(1);
@@ -672,7 +661,7 @@ impl World {
                 child.run.as_mut().unwrap().gave = None;
                 self.says(which, 0, &[talks(ONE, Some(false))]);
                 self.settles(hears);
-                return self.children[which].is_ours = false;
+                return self.children.iter_mut().filter(|child| child.n == n).for_each(|child| child.is_ours = false);
             }
             _ => {}
         }

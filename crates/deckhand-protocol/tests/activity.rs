@@ -595,9 +595,9 @@ fn it_stays_small_and_forgets_nothing_that_runs() {
     let mut say = |report| activity.report(now(0), report, &mut ids).map(ended);
     // All that a list ends is there to be read, and gone when no hook can speak of it any more.
     assert_eq!(say(saw(json!({ "fact": "tasks", "running": [task("t0", TaskKind::Command)] }))), Ok(RUNNING_MAX - 1));
-    activity.report(now(HOOK_MAX_MS as u32), Report::Warned(line("later")), &mut ids).unwrap();
+    activity.report(now(2 * HOOK_MAX_MS as u32), Report::Warned(line("later")), &mut ids).unwrap();
     assert_eq!(activity.tasks().count(), RUNNING_MAX);
-    activity.report(now(HOOK_MAX_MS as u32 + 1), Report::Warned(line("later")), &mut ids).unwrap();
+    activity.report(now(2 * HOOK_MAX_MS as u32 + 1), Report::Warned(line("later")), &mut ids).unwrap();
     assert_eq!((activity.tasks().count(), activity.held().count()), (ENDED_MAX + 1, 1));
 }
 

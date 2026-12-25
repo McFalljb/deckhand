@@ -2,15 +2,17 @@
 //!
 //! - [`whole`]: every short run of changes, undos and somebody else's edits, with everything that can break in the middle of each: at the
 //!   end each place has the text that whole changes give it, or the change says which part hasn't.
-//! - [`single`]: what that doesn't show.
+//! - [`trace`]: an undo of several that is killed again and again.
+//! - [`single`]: what those don't show.
 
 mod single;
+mod trace;
 mod whole;
 
 pub use single::*;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -39,6 +41,7 @@ use crate::{
         },
         testing::{Desk, Ends, HOME, Heard, Someone, is_on},
     },
+    limits::BACK_AGAIN,
     model::place::{Place, Way},
     probe,
 };

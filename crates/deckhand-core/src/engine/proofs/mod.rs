@@ -1,5 +1,6 @@
 //! The engine's own promises, from frame to frame. What a real domain does with it is proved beside that domain.
 
+mod disk;
 mod ends;
 mod holder;
 mod life;

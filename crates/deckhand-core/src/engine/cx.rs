@@ -349,6 +349,10 @@ impl Cx<'_> {
     }
     /// Begins something that nobody asked for: from `hear`, `due` or beside a request, which doesn't wait for it. The same
     /// again, while the first hasn't started, is one. If there is no room, keep a mark and come back in `due`.
+    ///
+    /// Beside a request, what does more than look counts as done by that request from this unit on, also if it isn't wanted any
+    /// more before it has started. So if the rest can't be done, whoever asked hears `interrupted`. That is too careful in a rare
+    /// case, and better than a second record of who still wants what.
     pub fn begin<S: Unasked>(&mut self, on: On<S::Came>, step: S) -> Result<(), Refusal> {
         let step = Nobodys(step);
         if let What::Job { job, pool, .. } = &on.what {

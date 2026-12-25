@@ -28,7 +28,7 @@
 //! SQLite has no checksums in the file. Damage that leaves a text a text isn't seen here.
 
 use super::{OpenError, Schema, begin, beside, connect, is_full, open_foreign, remove, without_links};
-use crate::write::{Lasts, Moved, rename, rename_new};
+use crate::write::{Lasts, rename};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params};
 use std::{
     fs::File,
@@ -256,14 +256,14 @@ fn make(path: &Path, start: &str) -> Result<(), OpenError> {
     // (an error of this one isn't told by a close)
     connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     connection.close().map_err(|(_, error)| error)?;
-    // (whoever opens it now has the disk keep the name)
-    match rename_new(&new, path) {
-        Moved::Done => Ok(()),
-        Moved::Failed(error) => Err(error.into()),
-        // a disk that can't: a look, then a rename
-        Moved::Unsupported if length(path)?.is_none() => Ok(rename(&new, path)?),
-        _ => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+    // (in one step on every disk, also on one that can only rename over something: nobody else puts anything here)
+    if length(path)?.is_some() {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
     }
+    #[cfg(test)]
+    super::drive::names()?;
+    // (whoever opens it now has the disk keep the name)
+    Ok(rename(&new, path)?)
 }
 
 /// Which store it is and its revision, as the file itself says, whatever its log does. `None` if it can't be read like that: a power

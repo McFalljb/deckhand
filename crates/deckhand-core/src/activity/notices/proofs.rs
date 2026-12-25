@@ -136,7 +136,6 @@ fn what_the_user_looks_at_is_read_and_rings_no_more() {
 fn the_newest_of_a_session_or_a_job_takes_the_place_of_its_last_one() {
     let mut desk = Desk::new();
     let mut window = desk.window();
-    desk.there.0.borrow_mut().ahead = 100_000;
     let job = |title: &str, job: &str, ended| Notice { job: Some(job.parse().unwrap()), ended: Some(ended), ..Notice::new(NoticeKind::Job, title) };
     let (finished, waiting) = (NoticeKind::Finished, NoticeKind::Waiting);
     desk.does(|cx| cx.model.probe.set("listens", "yes"));
@@ -158,7 +157,7 @@ fn the_newest_of_a_session_or_a_job_takes_the_place_of_its_last_one() {
     ] {
         desk.later(after);
         // (somebody sets the clock on the wall back by as much: that is nobody's time here)
-        desk.there.0.borrow_mut().ahead -= after.as_millis() as u64;
+        desk.there.0.borrow_mut().wall -= after.as_millis() as i64;
         rings(&mut desk, notice);
         assert_eq!(titles(&mut desk, &mut window), then);
     }

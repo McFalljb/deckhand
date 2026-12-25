@@ -331,7 +331,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AtlasSetName => gets!(Changes [NAME] "Jarvis"),
         AtlasOverview => gets!(Reads [] ""),
 
-        NoticeList => gets!(Reads [limit("20"), AFTER.takes(Text).about("where to go on: the `next` of the last answer")] "--limit 10"),
+        NoticeList => gets!(Reads [limit("20"), AFTER.takes(Text)] "--limit 10"),
         NoticeMarkRead => gets!(Changes [
             must("notice", Text, "a notice's id, like `ntc_3`").into("which.notice").one_of("{--notice}, {--session} or {--all}").placed(),
             SESSION.into("which.session").one_of("{--notice}, {--session} or {--all}"),

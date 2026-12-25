@@ -42,8 +42,8 @@ fn newest_first(see: See<'_>) -> impl Iterator<Item = NoticeRow> {
     see.model.activity.notices.iter().rev().map(move |(id, notice)| row(&see, *id, notice))
 }
 fn row(see: &See<'_>, id: NoticeId, it: &Notice) -> NoticeRow {
-    let (summary, conversation, tab, job, ended, service, plugin, project, harness) = Default::default();
-    NoticeRow { notice: id, kind: it.kind, title: see.line(&it.title), at: it.at, read: it.read, session: it.session, summary, conversation, tab, job, ended, service, plugin, project, harness }
+    let (by, summary, conversation, tab, job, ended, service, plugin, project, harness) = Default::default();
+    NoticeRow { notice: id, kind: it.kind, title: see.line(&it.title), at: it.at, read: it.read, session: it.session, by, summary, conversation, tab, job, ended, service, plugin, project, harness }
 }
 
 pub fn bell(see: &See<'_>) -> NotificationsView {
@@ -52,10 +52,10 @@ pub fn bell(see: &See<'_>) -> NotificationsView {
 
 impl Handle for NoticeList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoticeListReply> {
-        let after = newest_first(cx.see()).skip_while(|row| self.after.is_some_and(|after| row.notice >= after));
-        let mut notices: Vec<_> = after.take(self.limit.unwrap_or(50) as usize + 1).collect();
-        let next = (notices.len() > self.limit.unwrap_or(50) as usize).then(|| notices.pop()).and(notices.last()).map(|row| row.notice);
-        Ok(NoticeListReply { unread: cx.model.activity.unread(), notices, next }.into())
+        let older = newest_first(cx.see()).skip_while(|row| self.after.is_some_and(|after| row.notice >= after));
+        let mut notices: Vec<_> = older.take(self.limit.unwrap_or(50) as usize + 1).collect();
+        let after = (notices.len() > self.limit.unwrap_or(50) as usize).then(|| notices.pop()).and(notices.last()).map(|row| row.notice);
+        Ok(NoticeListReply { unread: cx.model.activity.unread(), notices, after }.into())
     }
 }
 
@@ -100,7 +100,7 @@ mod tests {
             desk.asks(&mut agent, NoticeList { limit: Some(2), after });
             let reply = desk.reply::<NoticeList>(&mut agent);
             all.extend(reply.notices.iter().map(|row| row.notice.local.get()));
-            after = reply.next;
+            after = reply.after;
             if after.is_none() {
                 break;
             }

@@ -245,7 +245,8 @@ args! {
     pub struct NoticeList { ; limit: u32, after: NoticeId }
     pub struct NoticeMarkRead { which: OrAll<NoticesOf> }
     pub struct NoticeClear {}
-    pub struct NoticePost { title: Line ; summary: Line, kind: NoticeKind, session: SessionId }
+    /// Without `kind`: `finished`.
+    pub struct NoticePost { title: Line ; summary: Line, kind: PostedKind, session: SessionId }
     /// The user agrees, with the token that only a client gets which may ask them. What runs is the command as
     /// it was asked about, for whoever sent it.
     pub struct ConfirmAccept { ask: AskId, token: AcceptToken }
@@ -257,9 +258,21 @@ args! {
 }
 choice! {
     pub enum NoticeKind { Finished, Waiting, Error, Exited, Job, Service, Plugin, Agent }
+    /// Those that a plugin, an agent or a script can post. The others say what Deckhand itself has seen.
+    pub enum PostedKind { Finished, Waiting, Error }
+}
+impl From<PostedKind> for NoticeKind {
+    fn from(kind: PostedKind) -> Self {
+        match kind {
+            PostedKind::Finished => Self::Finished,
+            PostedKind::Waiting => Self::Waiting,
+            PostedKind::Error => Self::Error,
+        }
+    }
 }
 wire! {
-    pub struct NoticeListReply { unread: Count, notices: Vec<crate::view::NoticeRow> ; next: NoticeId }
+    /// Newest first, those that the caller is shown, and `unread` counts no others. `after`: there are older ones.
+    pub struct NoticeListReply { unread: Count, notices: Vec<crate::view::NoticeRow> ; after: NoticeId }
     pub struct AnsweredRequest { answer: Box<super::Replied> }
     pub struct RefusedRequest { command: OrNew<super::CommandName>, refusal: Refusal }
     pub struct NoAnswer {}
@@ -288,7 +301,9 @@ impl RequestOutcomeReply {
 
 // ---- asking about the desk
 args! {
-    /// Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.
+    /// Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,
+    /// and of its tab not its panels, lists and texts that wait. A long answer ends with a cursor for the rest: it goes on only with
+    /// the same `select`.
     pub struct StateGet { ; select: StateSelect, after: Line }
     pub struct Help { ; command: Line }
 
@@ -311,14 +326,15 @@ union! {
 wire! {
     /// The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
     /// `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
-    /// asked for.
+    /// asked for. A row that is too long for any answer has its longest lists and texts end early, and such a text ends with `…`.
     pub struct StateGetReply {
         projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow>, asks: Vec<AskRow>, machines: Vec<MachineRow>
         ; project: ProjectId, session: SessionId, panes: SessionPanes, after: Line
     }
-    pub struct HelpReply { commands: Vec<HelpRow> }
-    /// A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
-    /// and an example.
+    /// `text`: what `deckhand help` prints. `commands`: those of what was asked for that this caller may use. One command alone
+    /// comes with the schemas of its arguments and its reply, and an example.
+    pub struct HelpReply { text: String, commands: Vec<HelpRow> }
+    /// `asks_first`: the user is asked each time, unless nothing is lost by it.
     pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: bool ; arguments: Typed, reply: Typed, example: Typed }
 }
 

@@ -467,3 +467,18 @@ fn every_argument_that_takes_words_takes_only_those() {
         }
     }
 }
+
+/// `help` shows an example as the core takes it. A real validator holds the same ones to the schema, from the file.
+#[test]
+fn the_example_of_a_command_is_the_one_that_the_validator_sees() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/smt/tool_calls.json");
+    let shown: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let mut seen = 0;
+    for name in CommandName::ALL {
+        let mut sent = given::example(*name).map(|command| serde_json::to_value(command).unwrap());
+        sent.iter_mut().for_each(|sent| assert_eq!(sent.as_object_mut().unwrap().remove("type"), Some(name.as_str().into())));
+        assert_eq!(sent.as_ref(), shown["examples"].get(name.as_str()), "{name}");
+        seen += usize::from(sent.is_some());
+    }
+    assert!(seen > 200);
+}

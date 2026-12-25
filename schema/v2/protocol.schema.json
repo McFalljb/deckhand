@@ -8785,7 +8785,7 @@
             "kind": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/NoticeKind"
+                  "$ref": "#/$defs/PostedKind"
                 },
                 {
                   "type": "null"
@@ -25825,21 +25825,26 @@
       "type": "object"
     },
     "HelpReply": {
+      "description": "`text`: what `deckhand help` prints. `commands`: those of what was asked for that this caller may use. One command alone\ncomes with the schemas of its arguments and its reply, and an example.",
       "properties": {
         "commands": {
           "items": {
             "$ref": "#/$defs/HelpRow"
           },
           "type": "array"
+        },
+        "text": {
+          "type": "string"
         }
       },
       "required": [
+        "text",
         "commands"
       ],
       "type": "object"
     },
     "HelpRow": {
-      "description": "A command this caller may use. One command alone comes with the schemas of its arguments and its reply,\nand an example.",
+      "description": "`asks_first`: the user is asked each time, unless nothing is lost by it.",
       "properties": {
         "about": {
           "type": "string"
@@ -30528,8 +30533,9 @@
       "type": "object"
     },
     "NoticeListReply": {
+      "description": "Newest first, those that the caller is shown, and `unread` counts no others. `after`: there are older ones.",
       "properties": {
-        "next": {
+        "after": {
           "anyOf": [
             {
               "$ref": "#/$defs/NoticeId"
@@ -30569,11 +30575,12 @@
     },
     "NoticePost": {
       "additionalProperties": false,
+      "description": "Without `kind`: `finished`.",
       "properties": {
         "kind": {
           "anyOf": [
             {
-              "$ref": "#/$defs/NoticeKind"
+              "$ref": "#/$defs/PostedKind"
             },
             {
               "type": "null"
@@ -30655,10 +30662,20 @@
       "type": "object"
     },
     "NoticeRow": {
-      "description": "`ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it\nwas, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so\nthat its settings can be opened.",
+      "description": "`ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it\nwas, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so\nthat its settings can be opened. `by`: the plugin, agent or script that posted it. Without one it is Deckhand's own.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Wall"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "conversation": {
           "anyOf": [
@@ -34858,6 +34875,15 @@
         }
       },
       "type": "object"
+    },
+    "PostedKind": {
+      "description": "Those that a plugin, an agent or a script can post. The others say what Deckhand itself has seen.",
+      "enum": [
+        "finished",
+        "waiting",
+        "error"
+      ],
+      "type": "string"
     },
     "PresentDetail": {
       "description": "What is there now, for a caller that saw something older.",
@@ -45862,7 +45888,7 @@
     },
     "StateGet": {
       "additionalProperties": false,
-      "description": "Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.",
+      "description": "Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,\nand of its tab not its panels, lists and texts that wait. A long answer ends with a cursor for the rest: it goes on only with\nthe same `select`.",
       "properties": {
         "after": {
           "anyOf": [
@@ -45888,7 +45914,7 @@
       "type": "object"
     },
     "StateGetReply": {
-      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for.",
+      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for. A row that is too long for any answer has its longest lists and texts end early, and such a text ends with `…`.",
       "properties": {
         "after": {
           "anyOf": [

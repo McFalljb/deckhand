@@ -51,6 +51,33 @@ pub trait Edge {
     fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String>;
 }
 
+/// Stands for whoever would read files: for the examples, and for whoever reads what is said of them.
+pub struct Nowhere(pub Reader<'static>);
+impl Edge for Nowhere {
+    fn reader(&self) -> Reader<'_> {
+        self.0
+    }
+    fn whole(&self, path: &str) -> String {
+        path.into()
+    }
+    fn input(&self) -> Result<String, String> {
+        Ok("a text".into())
+    }
+    fn picture(&self, _: &str) -> Result<ImageData, String> {
+        Ok(ImageData { mime: Line::new("image/png").expect("it is a line"), data: "iVBORw0KGgo=".into() })
+    }
+    fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
+        Ok([(path.into(), String::new())].into())
+    }
+}
+/// The example of a command, as the core takes it. `None`: agents don't get this command.
+pub fn example(name: CommandName) -> Option<Command> {
+    let entry = name.entry()?;
+    let typed = Nowhere(Reader::Line);
+    let given = split(entry.example).and_then(|line| words(entry.args, &line, &typed));
+    Some(given.and_then(|given| command(name, given, &typed)).expect("held by `gen::catalogue::problems`"))
+}
+
 fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(ErrorCode::BadArguments, message)
 }

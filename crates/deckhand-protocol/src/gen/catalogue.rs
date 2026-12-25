@@ -9,13 +9,12 @@ use super::{agent, schema};
 use crate::{
     catalogue::{
         Arg, Entry, GROUPS, Group, Many, NOT_GIVEN, Need, Takes,
-        given::{self, ALIASES, Edge, Named},
+        given::{self, ALIASES, Named, Nowhere},
         help,
         names::Reader,
         tools::{Agent, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
     },
-    command::{CommandName, agents::ImageData},
-    text::Line,
+    command::CommandName,
 };
 
 /// What each argument of these types is called, whichever command it is of: the first name, or another one where a command
@@ -204,29 +203,10 @@ impl Types {
     }
 }
 
-/// Stands for whoever would read files: for the examples, and for whoever reads what is said of them.
-pub(super) struct Nowhere(Reader<'static>);
 /// They are typed.
 pub(super) const TYPED: Nowhere = Nowhere(Reader::Line);
 /// They are given to a tool.
 pub(super) const CALLED: Nowhere = Nowhere(Reader::Agent(Agent { profile: Profile { harness: Harness::Other, shell: false }, given: &[], may: &[] }));
-impl Edge for Nowhere {
-    fn reader(&self) -> Reader<'_> {
-        self.0
-    }
-    fn whole(&self, path: &str) -> String {
-        path.into()
-    }
-    fn input(&self) -> Result<String, String> {
-        Ok("a text".into())
-    }
-    fn picture(&self, _: &str) -> Result<ImageData, String> {
-        Ok(ImageData { mime: Line::new("image/png").expect("it is a line"), data: "iVBORw0KGgo=".into() })
-    }
-    fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
-        Ok([(path.into(), String::new())].into())
-    }
-}
 
 /// What is wrong with the catalogue. Nothing, or nothing is generated.
 pub fn problems() -> Vec<String> {

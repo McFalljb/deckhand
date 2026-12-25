@@ -3262,7 +3262,7 @@ deckhand notice list [FLAGS]
 List the bell's notices, newest first.
 
   --limit NUMBER  How many at most. Without it: `20`.
-  --after TEXT    Where to go on: the `next` of the last answer. Without it: from the start.
+  --after TEXT    Where to go on: what the last answer ended with. Without it: from the start.
 
 Example:
   deckhand notice list --limit 10

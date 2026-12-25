@@ -321,6 +321,29 @@ impl<C: Debug + 'static> Step for Rest<C> {
     }
 }
 
+/// What a script waits for with `part x`. `live["x"]` says whether it still did when that came.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part(pub String);
+impl Step for Part {
+    type Came = String;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Done> {
+        let how = came.as_ref().map_or_else(|why| why.code().as_str(), |_| "done");
+        let is_awaited = cx.is_awaited(&self.0);
+        cx.model.probe.set_live(&self.0, &format!("{how}, awaited: {is_awaited}"));
+        cx.end_of(&self.0, &came);
+        Ok(Done {}.into())
+    }
+}
+impl Unasked for Part {
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
+    fn is_for(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+}
+
 /// The rest of a script, if the file was written. Else it is refused, as whoever saves a text says it.
 #[derive(Debug, Clone, PartialEq)]
 struct Saves(String);
@@ -392,6 +415,11 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 plan.spec.args.push(with.into());
                 let child = launch(cx, with, plan)?;
                 return cx.wait(on::word(launch::WAIT), Started(child));
+            }
+            // (a job of nobody's, for whoever waits for the end of it)
+            "part" => {
+                cx.begin(on::work(Acts(with.into())), Part(with.into()))?;
+                return go_on(cx, on::end_of::<String>(&with, Duration::from_secs(60)), rest);
             }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),

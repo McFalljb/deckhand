@@ -123,6 +123,8 @@ struct Store {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
     pub home: Place,
+    /// Deckhand's own folder. What this version writes there is in `v2/`.
+    pub data: Place,
     pub name: Line,
     pub os: Line,
     pub arch: Line,
@@ -546,8 +548,16 @@ impl Core {
         self.look(of, |cx| match cx.asked {
             Some(_) => cx.still(),
             None if cx.life.wait(id).step.still(cx) => Ok(()),
-            None => Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
+            None => Err(not_wanted()),
         })?;
+        if let Some(what) = self.life.wait(id).step.is_for() {
+            // (one of them is enough. A request is asked as if it left by itself)
+            let mut may = Err(not_wanted());
+            for (wait, of) in self.life.waits_for_end(&what) {
+                may = may.or_else(|_| self.look(of, |cx| if cx.asked.is_some() { cx.still() } else if cx.life.wait(wait).step.still(cx) { Ok(()) } else { Err(not_wanted()) }));
+            }
+            may?;
+        }
         match effect {
             Effect::Looks => return Ok(()),
             Effect::Acts if self.unsynced || self.model.owes() => self.pay(Lasts::PowerCut)?,
@@ -1001,6 +1011,9 @@ impl Own {
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
     }
+    pub(crate) fn data(&self) -> &Place {
+        &self.setup().data
+    }
     /// Why the last change didn't reach the disk, for the view `status`.
     pub fn not_saved(&self) -> Option<&Words> {
         self.not_saved.get(&())
@@ -1048,6 +1061,9 @@ impl Domain for Own {
             }
         }
     }
+}
+fn not_wanted() -> Refusal {
+    Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")
 }
 fn not_this_run() -> Refusal {
     Refusal::new(ErrorCode::BadMessage, "The hello of this link named no run of a client, or another one than the id of this request does.")

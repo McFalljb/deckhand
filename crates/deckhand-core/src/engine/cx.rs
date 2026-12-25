@@ -1,6 +1,14 @@
 //! What a handler works with: the model, and everything else it may do.
 
-use std::{any::Any, cell::Cell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
+use std::{
+    any::Any,
+    cell::Cell,
+    collections::VecDeque,
+    fmt::{Debug, Display},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use deckhand_holder_wire::{
     ChildKey,
@@ -53,6 +61,12 @@ pub trait Unasked: Step {
     /// Whether it is still wanted, asked just before it leaves: at once, or when it gets its place. If not, it never starts.
     /// (For a request, its `about` is asked instead.)
     fn still(&self, cx: &Cx<'_>) -> bool;
+    /// It is a part of what somebody waits for the end of (`on::end_of`), and only for them: whatever is asked of a request before
+    /// anything of its own leaves is asked of theirs, too. If nobody waits any more, or they may not have it any more, it never
+    /// starts.
+    fn is_for(&self) -> Option<String> {
+        None
+    }
 }
 
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
@@ -60,6 +74,9 @@ pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
     fn still(&self, _: &Cx<'_>) -> bool {
         unreachable!("a request's command is asked")
+    }
+    fn is_for(&self) -> Option<String> {
+        None
     }
     fn as_any(&self) -> &dyn Any;
     fn is(&self, other: &dyn AnyStep) -> bool;
@@ -86,6 +103,9 @@ impl<S: Unasked> AnyStep for Nobodys<S> {
     fn still(&self, cx: &Cx<'_>) -> bool {
         self.0.still(cx)
     }
+    fn is_for(&self) -> Option<String> {
+        self.0.is_for()
+    }
     fn as_any(&self) -> &dyn Any {
         &self.0
     }
@@ -104,7 +124,7 @@ pub struct UnitNo(pub(super) u64);
 pub(super) struct Begun {
     pub what: What,
     pub at_most: Duration,
-    pub step: Box<dyn AnyStep>,
+    pub step: Rc<dyn AnyStep>,
 }
 /// What a unit decides about another request, or about a wait. It counts once the unit is stored.
 pub(super) enum Decided {
@@ -352,7 +372,7 @@ impl Cx<'_> {
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
         let asked = self.asked.expect("nobody asked for this: `cx.begin`, which can say whether it is still wanted");
-        let begun = self.wanted().and_then(|()| self.has_room(asked)).and_then(|()| self.hold(on, Box::new(step)));
+        let begun = self.wanted().and_then(|()| self.has_room(asked)).and_then(|()| self.hold(on, Rc::new(step)));
         let begun = begun.map_err(|why| self.because(why))?;
         assert!(self.turn.waiting.replace(begun).is_none(), "a request waits for one thing at a time");
         Ok(Answer::Later(Later(())))
@@ -371,7 +391,7 @@ impl Cx<'_> {
                 return Ok(());
             }
         }
-        let begun = self.hold(on, Box::new(step)).map_err(|why| self.because(why))?;
+        let begun = self.hold(on, Rc::new(step)).map_err(|why| self.because(why))?;
         self.turn.begun.push(begun);
         Ok(())
     }
@@ -383,7 +403,16 @@ impl Cx<'_> {
     pub fn is_queued<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
         Pool::ALL.iter().flat_map(|pool| self.life.queued(*pool)).any(|(_, step)| step.as_any().downcast_ref().is_some_and(&which))
     }
-    fn hold<C>(&mut self, on: On<C>, step: Box<dyn AnyStep>) -> Result<Begun, Refusal> {
+    /// Whether a worker with such a step has begun and not ended: also one that didn't end in time, so that its step was told that
+    /// nobody knows.
+    pub fn is_at_work<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
+        self.life.at_work().any(|step| step.as_any().downcast_ref().is_some_and(&which))
+    }
+    /// Whether somebody still waits for the end of this: `on::end_of`.
+    pub fn is_awaited(&self, what: &impl Display) -> bool {
+        !self.life.waits_for_end(&what.to_string()).is_empty()
+    }
+    fn hold<C>(&mut self, on: On<C>, step: Rc<dyn AnyStep>) -> Result<Begun, Refusal> {
         let On { mut what, at_most, .. } = on;
         match &mut what {
             What::Call { to, what, .. } => {
@@ -410,7 +439,7 @@ impl Cx<'_> {
             What::Command(_) if self.life.request(self.asked.expect("only a request does another command").id).part.is_some() => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "A command that was stored can't have another one done."));
             }
-            What::Command(_) | What::Word => {}
+            What::Command(_) | What::Word | What::EndOf(_) => {}
         }
         Ok(Begun { what, at_most, step })
     }
@@ -418,5 +447,10 @@ impl Cx<'_> {
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {
         let waits = self.life.with::<S>().filter(|(_, step)| which(step));
         self.turn.decided.extend(waits.map(|(wait, _)| Decided::Came(wait, Ok(Box::new(came.clone())))));
+    }
+    /// The same for whoever waits for the end of this (`on::end_of`), or why there is nothing to come. `C` is what they wait for.
+    pub fn end_of<C: Clone + 'static>(&mut self, what: &impl Display, came: &Result<C, Refusal>) {
+        let waits = self.life.waits_for_end(&what.to_string());
+        self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came.clone().map(|came| Box::new(came) as Box<dyn Any>))));
     }
 }

@@ -37,13 +37,15 @@ pub(super) enum What {
     Command(Command),
     /// `Cx::end`.
     Word,
+    /// `Cx::end_of`, for the one that is called this.
+    EndOf(String),
 }
 impl What {
     pub fn effect(&self) -> Effect {
         match self {
             Self::Call { effect, .. } | Self::Job { effect, .. } => *effect,
             // (it says so itself)
-            Self::Command(_) | Self::Word => Effect::Looks,
+            Self::Command(_) | Self::Word | Self::EndOf(_) => Effect::Looks,
         }
     }
 }
@@ -58,6 +60,7 @@ impl fmt::Debug for What {
             Self::Job { job, .. } => job.fmt(f),
             Self::Command(command) => write!(f, "{}", command.name()),
             Self::Word => f.write_str("word"),
+            Self::EndOf(what) => write!(f, "the end of {what}"),
         }
     }
 }
@@ -100,6 +103,12 @@ pub fn command(command: Command) -> On<Typed> {
 /// Whatever a domain says with `Cx::end`.
 pub fn word<C>(at_most: Duration) -> On<C> {
     on(What::Word, at_most)
+}
+
+/// The end of something that a domain does by itself and in several jobs, like a change of files: what that domain says with
+/// `Cx::end_of`. Whoever waits stands above it, and it doesn't know them. `what`: its id.
+pub fn end_of<C>(what: &impl fmt::Display, at_most: Duration) -> On<C> {
+    on(What::EndOf(what.to_string()), at_most)
 }
 
 /// What would be wrong to do twice acts. What only shows something isn't, and copying a text again changes nothing.

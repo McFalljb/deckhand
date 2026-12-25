@@ -10,6 +10,7 @@ use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},
     fmt::Debug,
+    rc::Rc,
     time::Duration,
 };
 
@@ -89,7 +90,7 @@ impl Living {
 pub(super) struct Wait {
     /// Nobody's, if none.
     pub of: Option<RequestId>,
-    pub step: Box<dyn AnyStep>,
+    pub step: Rc<dyn AnyStep>,
     /// Of what is waited for.
     pub effect: Effect,
     /// It does more than look, and has left: nobody may say that nothing was done.
@@ -116,6 +117,8 @@ enum Held {
     /// For the part of the same request. That always ends.
     Part,
     Word,
+    /// Of whatever is called this.
+    EndOf(String),
     /// It has come, and the step is in the line.
     Came(Came),
 }
@@ -123,9 +126,14 @@ enum Held {
 /// The places of one kind of worker, and the jobs that wait for one.
 #[derive(Default)]
 struct Workers {
-    /// For each place: the job that is in it. One that was cancelled keeps it until it has really ended.
-    places: Vec<Option<u64>>,
+    /// For each place: the job that is in it, and what goes on after it. One that was cancelled keeps it until it has really ended,
+    /// whether anybody still waits for that or not.
+    places: Vec<Option<(u64, Rc<dyn AnyStep>)>>,
     queue: VecDeque<(u64, Box<dyn Job>)>,
+}
+
+fn is_in(place: &Option<(u64, Rc<dyn AnyStep>)>, slot: Slot) -> bool {
+    place.as_ref().is_some_and(|(generation, _)| *generation == slot.generation)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +147,7 @@ pub(super) enum Goes {
     /// `did`: what it waited for did something, however it came out.
     Step {
         of: Option<RequestId>,
-        step: Box<dyn AnyStep>,
+        step: Rc<dyn AnyStep>,
         came: Came,
         did: bool,
     },
@@ -309,6 +317,7 @@ impl Life {
                 (Held::Part, None, Leaves::Nothing)
             }
             What::Word => (Held::Word, Some(begun.at_most), Leaves::Nothing),
+            What::EndOf(what) => (Held::EndOf(what), Some(begun.at_most), Leaves::Nothing),
         };
         self.waits.insert(id, Wait { of, step: begun.step, effect, did: false, on, until: at_most.map(|at_most| now.after(at_most)), why: None });
         if let Some(of) = of {
@@ -329,6 +338,8 @@ impl Life {
         if let Held::Queued { pool, .. } = wait.on {
             self.workers.get_mut(&pool).expect("it has a queue").queue.retain(|(other, _)| *other != id);
         }
+        // (it was done by then, so no cancel makes it undone)
+        wait.did |= matches!(wait.on, Held::EndOf(_)) && came.is_ok();
         (wait.on, wait.until) = (Held::Came(came), None);
         self.line.push_back(Next::Step(id));
     }
@@ -356,7 +367,7 @@ impl Life {
                 return;
             }
             Held::Running(_) | Held::Call { .. } if wait.effect > Effect::Looks => nobody_knows("It didn't answer in time, and nobody can tell whether it was done."),
-            Held::Running(_) | Held::Call { .. } | Held::Queued { .. } | Held::Word => wait.why.take().unwrap_or(why),
+            Held::Running(_) | Held::Call { .. } | Held::Queued { .. } | Held::Word | Held::EndOf(_) => wait.why.take().unwrap_or(why),
         };
         self.refused(id, why);
     }
@@ -365,7 +376,12 @@ impl Life {
         self.because(self.waits.get(&id).and_then(|wait| wait.of), &why);
         self.came(id, Err(why));
     }
-    /// What a client's requests wait for from somebody else: an answer to a call, or a word. No job, begun or queued.
+    /// Who waits for the end of this, and whose request that is. (Whoever was cancelled doesn't any more.)
+    pub fn waits_for_end(&self, of: &str) -> Vec<(u64, Option<RequestId>)> {
+        self.waits.iter().filter(|(_, wait)| matches!(&wait.on, Held::EndOf(what) if what == of)).map(|(id, wait)| (*id, wait.of)).collect()
+    }
+    /// What a client's requests wait for from somebody else: an answer to a call, or a word. No job, begun or queued, nor the end of
+    /// what a domain does by itself.
     pub fn only_waited_for_by(&self, client: u64) -> Vec<(RequestId, u64)> {
         let such = self.waits.iter().filter(|(_, wait)| matches!(wait.on, Held::Call { .. } | Held::Word));
         such.filter_map(|(id, wait)| Some((wait.of.filter(|of| of.client == client)?, *id))).collect()
@@ -395,6 +411,10 @@ impl Life {
         let queue = self.workers.get(&pool).into_iter().flat_map(|workers| &workers.queue);
         queue.map(|(wait, job)| (&**job, &*self.waits[wait].step))
     }
+    /// What goes on after the jobs that have started and not ended yet.
+    pub fn at_work(&self) -> impl Iterator<Item = &dyn AnyStep> {
+        self.workers.values().flat_map(|workers| workers.places.iter().flatten()).map(|(_, step)| &**step)
+    }
     /// Whether there is a place or room in the queue for one more job, beside `more` others.
     pub fn has_room(&self, pool: Pool, more: usize) -> bool {
         let (places, queue) = workers(pool);
@@ -405,7 +425,7 @@ impl Life {
     pub fn next_job(&mut self, pool: Pool) -> Option<u64> {
         let workers = self.workers.get_mut(&pool)?;
         workers.places.resize(crate::limits::workers(pool).0, None);
-        workers.places.contains(&None).then(|| workers.queue.front().map(|(wait, _)| *wait))?
+        workers.places.iter().any(Option::is_none).then(|| workers.queue.front().map(|(wait, _)| *wait))?
     }
     /// Starts `next_job`. Its time begins now.
     pub fn start(&mut self, pool: Pool, now: Moment, io: &mut dyn Io) {
@@ -414,8 +434,8 @@ impl Life {
         let (id, job) = workers.queue.pop_front().expect("there is a next one");
         self.last += 1;
         let slot = Slot { pool, at, generation: self.last };
-        workers.places[at] = Some(slot.generation);
         let wait = self.waits.get_mut(&id).expect("what is queued is waited for");
+        workers.places[at] = Some((slot.generation, wait.step.clone()));
         let Held::Queued { at_most, .. } = wait.on else { panic!("it runs already") };
         (wait.on, wait.until) = (Held::Running(slot), Some(now.after(at_most)));
         io.start(slot, job);
@@ -423,7 +443,7 @@ impl Life {
     /// A job has ended: its place is free, and whoever still waits for it goes on.
     pub fn ended(&mut self, slot: Slot, made: Came) {
         let place = self.workers.get_mut(&slot.pool).and_then(|workers| workers.places.get_mut(slot.at));
-        let Some(place) = place.filter(|place| **place == Some(slot.generation)) else { return };
+        let Some(place) = place.filter(|place| is_in(place, slot)) else { return };
         *place = None;
         let Some((id, wait)) = self.waits.iter_mut().find(|(_, wait)| matches!(wait.on, Held::Running(on) if on == slot)) else { return };
         // What was done in time isn't called late. And what only looked says why it was ended, not how.
@@ -467,8 +487,8 @@ impl Life {
         for (id, wait) in &self.waits {
             let fits = match wait.on {
                 Held::Queued { pool, .. } => wait.until.is_some() && self.workers[&pool].queue.iter().any(|(other, _)| other == id),
-                Held::Running(slot) => wait.until.is_some() && self.workers[&slot.pool].places[slot.at] == Some(slot.generation),
-                Held::Call { .. } | Held::Word => wait.until.is_some(),
+                Held::Running(slot) => wait.until.is_some() && is_in(&self.workers[&slot.pool].places[slot.at], slot),
+                Held::Call { .. } | Held::Word | Held::EndOf(_) => wait.until.is_some(),
                 Held::Part | Held::Came(_) => true,
             };
             assert!(fits, "{id} waits for something that never ends: {wait:?}");

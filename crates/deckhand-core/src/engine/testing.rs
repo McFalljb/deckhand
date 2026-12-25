@@ -523,6 +523,7 @@ pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
     Setup {
         home: Place::new(HOME).unwrap(),
+        data: Place::new(HOME).unwrap().inside(".local/share/deckhand").unwrap(),
         name: text("desk"),
         os: text("linux"),
         arch: text("x86_64"),

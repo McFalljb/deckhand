@@ -69,6 +69,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
     let start = || {
         let setup = Setup {
             home: Place::new("/home/ada").unwrap(),
+            data: Place::new("/home/ada/.local/share/deckhand").unwrap(),
             name: text("desk"),
             os: text("linux"),
             arch: text("x86_64"),

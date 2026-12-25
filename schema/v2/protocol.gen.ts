@@ -889,8 +889,10 @@ export type AgentReply = { mail: MailId, text: Text, };
  * `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
  * can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
  * beginning (`activity`).
+ * `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
+ * that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
  */
-export type AgentReport = { facts: Array<Fact>, began?: Serial, };
+export type AgentReport = { facts: Array<Fact>, began?: Serial, takes_news?: boolean, };
 /**
  * An agent's command on its way to another machine: as the agent's, never as the user's. A message of
  * its own, so that nobody who overlooks a field takes it for the user's. `rights`: as the agent's own
@@ -2761,9 +2763,11 @@ export type Replied = { "command": "state.get", "reply": StateGetReply } | { "co
 export type ReplyNews = { mail: MailId, from: AgentId, text: Text, };
 /**
  * For the integration that told it: the title the user gave the conversation, and the status line of their
- * own that Deckhand's stands in for.
+ * own that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook
+ * has printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told
+ * when its conversation begins or goes on and after each compaction, in the answer to the report that says so.
  */
-export type ReportReply = { title?: Line, status_line?: Text, };
+export type ReportReply = { title?: Line, status_line?: Text, news?: Array<News>, context?: Text, };
 /**
  * What a program in a tab says it is at.
  */

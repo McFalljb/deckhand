@@ -1658,7 +1658,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its\nbeginning (`activity`).",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its\nbeginning (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link doesn't say it, since it is sent notices.",
       "properties": {
         "began": {
           "anyOf": [
@@ -1675,6 +1675,12 @@
             "$ref": "#/$defs/Fact"
           },
           "type": "array"
+        },
+        "takes_news": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -10635,6 +10641,12 @@
                 "$ref": "#/$defs/Fact"
               },
               "type": "array"
+            },
+            "takes_news": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "type": {
               "const": "agent.report",
@@ -41932,8 +41944,27 @@
       "type": "object"
     },
     "ReportReply": {
-      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for.",
+      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook\nhas printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told\nwhen its conversation begins or goes on and after each compaction, in the answer to the report that says so.",
       "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "news": {
+          "items": {
+            "$ref": "#/$defs/News"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "status_line": {
           "anyOf": [
             {

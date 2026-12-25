@@ -251,7 +251,9 @@ args! {
     /// `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
     /// can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
     /// beginning (`activity`).
-    pub struct AgentReport { facts: Vec<Fact> ; began: Serial }
+    /// `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
+    /// that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
+    pub struct AgentReport { facts: Vec<Fact> ; began: Serial, takes_news: bool }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }
     /// `row` and `action`: by the ids the panel gave them.
@@ -300,8 +302,10 @@ wire! {
     /// All that are open, and the last 50 of the others. The oldest first.
     pub struct ActionItemListReply { items: Vec<ActionItem> }
     /// For the integration that told it: the title the user gave the conversation, and the status line of their
-    /// own that Deckhand's stands in for.
-    pub struct ReportReply { ; title: Line, status_line: Text }
+    /// own that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook
+    /// has printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told
+    /// when its conversation begins or goes on and after each compaction, in the answer to the report that says so.
+    pub struct ReportReply { ; title: Line, status_line: Text, news: Vec<News>, context: Text }
     /// `tab`: which one to show now.
     pub struct PanelActionReply { ; tab: TabId }
 }

@@ -258,11 +258,11 @@ impl Index {
         if step.begins {
             change.execute("DELETE FROM chat WHERE tag = ?1 OR source = ?2", params![tag, id])?;
         }
-        // (the store is another one than it was)
-        change.execute("UPDATE chat SET (tag, owner) = (?1, ?3) WHERE source = ?2 AND tag <> ?1", params![tag, id, owner])?;
+        // The store is another one than it was, or knows more by now. (Not below: whatever sets these two has SQLite look at every piece.)
+        change.execute("UPDATE chat SET (tag, owner) = (?1, ?3) WHERE source = ?2 AND (tag <> ?1 OR owner <> ?3)", params![tag, id, owner])?;
         change.execute(
             "INSERT INTO chat (tag, source, harness, conversation, owner, parent, model, role, title, started, ended, turns, failed_calls) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT (tag) DO UPDATE SET (owner, parent, model, role, title, started, ended, turns, failed_calls) = (?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             ON CONFLICT (tag) DO UPDATE SET (parent, model, role, title, started, ended, turns, failed_calls) = (?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![tag, id, name, chat.conversation, owner, chat.parent, chat.model, chat.role, chat.title, chat.started, chat.ended, chat.turns, chat.failed_calls],
         )?;
         change.execute(&format!("UPDATE source SET chat = ?1 WHERE id IN ({same}) AND NOT is_behind"), [tag])?;

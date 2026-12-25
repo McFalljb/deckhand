@@ -244,8 +244,10 @@ struct Worker {
     cancelled: bool,
 }
 impl Outside for Worker {
-    fn read(&mut self, _: &Place, _: usize) -> Result<Vec<u8>, Refusal> {
-        Ok(vec![])
+    fn read(&mut self, from: &Place, most: usize) -> Result<Vec<u8>, Refusal> {
+        let world = self.there.0.borrow();
+        let file = world.files.get(from.path().to_str().expect("a place is text")).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such file."))?;
+        if file.len() > most { Err(Refusal::new(ErrorCode::TooLarge, "It is too large.")) } else { Ok(file.clone()) }
     }
     fn save(&mut self, save: &Save) -> Saved {
         let mut world = self.there.0.borrow_mut();
@@ -283,6 +285,11 @@ impl Someone {
     /// Who is at the other end, and what they say of themselves.
     pub fn end(&self) -> (Peer, Kind) {
         (self.peer.clone(), self.kind.clone())
+    }
+    /// Its next request.
+    pub fn request(&mut self, command: impl Into<Command>) -> Request {
+        self.seq += 1;
+        Request { id: RequestId { epoch: self.epoch, client: self.run, seq: self.seq.into() }, command: command.into() }
     }
 }
 
@@ -484,6 +491,10 @@ impl Desk {
         self.turn(Event::Done { slot, made });
     }
 
+    pub fn is_at_work(&self, job: &str) -> bool {
+        self.there.0.borrow().jobs.values().any(|it| format!("{it:?}").contains(job))
+    }
+
     // ---- the session holder
     /// The core gets a link to it, and hears what it has.
     pub fn attaches(&mut self) {
@@ -612,9 +623,9 @@ impl Desk {
         self.says(client, &ClientMessage::ViewSubscribe(ViewSubscribe { views }));
     }
     pub fn asks(&mut self, client: &mut Someone, command: impl Into<Command>) -> RequestId {
-        client.seq += 1;
-        let id = RequestId { epoch: client.epoch, client: client.run, seq: client.seq.into() };
-        self.says(client, &ClientMessage::Command(Request { id, command: command.into() }));
+        let request = client.request(command);
+        let id = request.id;
+        self.says(client, &ClientMessage::Command(request));
         id
     }
     /// Has a script run: see `probe`.
@@ -677,7 +688,8 @@ impl Desk {
         let next = || if let Next::Send(Sending::Message(line)) = links.take() { Some(serde_json::from_slice(&line).unwrap()) } else { None };
         std::iter::from_fn(next).collect()
     }
-    fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
+    /// What was too large for a message, which comes right after it.
+    pub fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
         let next = self.there.0.borrow_mut().links.entry(link).or_default().take();
         let Next::Send(Sending::Stream(channel, bytes)) = next else { panic!("they come beside it: {next:?}") };
         let mut incoming = Incoming::new(of.clone(), u64::MAX >> 11).unwrap();
@@ -695,6 +707,7 @@ impl Desk {
         let mut others = vec![];
         let mut held: Vec<(ViewRev, CoreMessage)> = vec![];
         while let Some(message) = self.next(client.link) {
+            let new = others.len();
             match &message {
                 CoreMessage::ViewDelta(delta) => client.views.delta(delta.clone()).expect("each change follows the one before"),
                 CoreMessage::ViewFull(full) => {
@@ -711,19 +724,14 @@ impl Desk {
                     client.serial = *serial;
                     let has_it = client.watches.is_empty() || client.views.covers(*needs);
                     assert!(has_it || !client.has_views, "it came before its view: {message:?}");
-                    if has_it {
-                        others.push(message)
-                    } else {
-                        held.push((*needs, message))
-                    }
-                    continue;
+                    if has_it { others.push(message) } else { held.push((*needs, message)) }
                 }
                 _ => others.push(message),
             }
-            if others.last().is_some_and(&last) {
+            others.extend(held.extract_if(.., |(needs, _)| client.views.covers(*needs)).map(|(_, message)| message));
+            if others[new..].iter().any(&last) {
                 break;
             }
-            others.extend(held.extract_if(.., |(needs, _)| client.views.covers(*needs)).map(|(_, message)| message));
         }
         assert!(held.is_empty(), "the views of an answer never came: {held:?}");
         others

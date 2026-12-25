@@ -90,7 +90,7 @@ enum Does {
     TooLate,
     Restarts,
 }
-fn does() -> impl Strategy<Value = Does> {
+fn a_step() -> impl Strategy<Value = Does> {
     let n = || 0..N;
     prop_oneof![
         3 => n().prop_map(Does::Makes),
@@ -266,7 +266,7 @@ fn a_history(steps: &[Does]) -> [usize; 3] {
 #[test]
 fn whatever_happens_while_workers_look_the_list_is_right_in_the_end() {
     let seen_that = std::cell::Cell::new([0; 3]);
-    let ran = TestRunner::new(ProptestConfig { cases: 256, ..ProptestConfig::default() }).run(&vec(does(), 1..60), |steps| {
+    let ran = TestRunner::new(ProptestConfig { cases: 256, ..ProptestConfig::default() }).run(&vec(a_step(), 1..60), |steps| {
         let (now, more) = (seen_that.get(), a_history(&steps));
         seen_that.set(std::array::from_fn(|n| now[n] + more[n]));
         Ok(())
@@ -274,4 +274,133 @@ fn whatever_happens_while_workers_look_the_list_is_right_in_the_end() {
     ran.unwrap_or_else(|why| panic!("{why}"));
     let [too_late, last, overtaken] = seen_that.get();
     assert!(too_late > 5 && last > 20 && overtaken > 20, "it has to come to that: {too_late} that came too late, {last} that came last, {overtaken} readings that were overtaken");
+}
+
+// ---- one by one
+
+/// Somebody looks now, and says it later.
+fn sees(desk: &mut Desk, looked: &mut Looked, begins: impl FnOnce(&mut Cx<'_>)) {
+    assert!(desk.there.0.borrow().jobs.is_empty());
+    desk.does(begins);
+    let disk = files(desk);
+    runs(desk, &disk, looked, 0);
+}
+/// The last says it first.
+fn come_backwards(desk: &mut Desk, looked: &mut Looked) {
+    while !looked.is_empty() {
+        comes(desk, looked, looked.len() - 1);
+    }
+}
+#[test]
+fn a_name_leads_where_the_later_look_saw_it_lead() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    let (mut looked, name) = (vec![], place("/aliases/it"));
+    for to in ["/w/old", "/w/new"] {
+        disk.folder(to);
+        disk.link("/aliases/it", to);
+        sees(&mut desk, &mut looked, |cx| seen(cx, vec![seen_at("/aliases/it", 5)], false).unwrap());
+        disk.delete("/aliases/it");
+    }
+    come_backwards(&mut desk, &mut looked);
+    assert_eq!(desk.model().workspace.real_name(&name), place("/w/new"));
+    assert_eq!(rows(&desk).iter().map(|row| row.folder.as_str()).collect::<Vec<_>>(), ["/w/new"]);
+}
+#[test]
+fn a_project_stays_where_the_later_look_saw_its_folder() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    let [site] = projects(&mut desk, ["/w/site"]);
+    // (a session is in the other folder: so all look there, and it is no project)
+    works(&mut desk, 1, "/w/moved", Some(site));
+    let mut looked = vec![];
+    disk.rename("/w/site", "/w/moved");
+    disk.folder("/w/site");
+    sees(&mut desk, &mut looked, |cx| seen(cx, vec![], false).unwrap());
+    disk.delete("/w/site");
+    disk.rename("/w/moved", "/w/site");
+    sees(&mut desk, &mut looked, |cx| seen(cx, vec![], false).unwrap());
+    come_backwards(&mut desk, &mut looked);
+    assert_eq!(super::super::folder_of(desk.model(), site).unwrap(), &place("/w/site"));
+}
+/// Whoever reads all conversations unasked ends no scan that somebody else waits for.
+#[test]
+fn a_scan_is_ended_by_nobody_else() {
+    let mut desk = Desk::new();
+    projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    desk.hears(&mut window);
+    let (disk, mut looked, mut unasked) = (files(&desk), vec![], None);
+    desk.does(|cx| unasked = Some(super::super::reads(cx)));
+    desk.asks(&mut window, ProjectRescan {});
+    assert_eq!(desk.answer(&mut window), Heard::Pending);
+    runs(&desk, &disk, &mut looked, 0);
+    sees(&mut desk, &mut looked, |cx| super::super::seen_all(cx, unasked.unwrap(), vec![seen_at("/w/site", 5)], Ok(())).unwrap());
+    comes(&mut desk, &mut looked, 1);
+    assert_eq!(desk.heard(&mut window), []);
+    comes(&mut desk, &mut looked, 0);
+    assert_eq!(desk.heard(&mut window), [finished(Heard::Done)]);
+}
+#[test]
+fn of_two_choices_that_wait_only_the_last_counts() {
+    let mut desk = Desk::new();
+    repository(&files(&desk), "/w/site", &["/w/fix", "/w/new"]);
+    projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    desk.later(Duration::from_secs(3));
+    desk.hears(&mut window);
+    for path in ["/w/fix", "/w/new"] {
+        desk.asks(&mut window, FileTreeSetRoot { base: Some(arg("/w/site")), path: Some(arg(path)) });
+        assert_eq!(desk.answer(&mut window), Heard::Pending);
+    }
+    looks(&mut desk);
+    assert_eq!(desk.heard(&mut window), [finished(Heard::Refused(ErrorCode::Stale)), finished(Heard::Done)]);
+    assert_eq!(super::super::tree_root(desk.model(), &Caller::UserHere {}, &place("/w/site")), &place("/w/new"));
+}
+#[test]
+fn a_look_that_found_no_room_begins_later() {
+    let mut desk = Desk::new();
+    repository(&files(&desk), "/w/site", &["/w/fix"]);
+    projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    desk.later(Duration::from_secs(3));
+    desk.hears(&mut window);
+    // (as many as run and wait at once; the same one twice would be one)
+    let (run, wait) = crate::limits::workers(crate::engine::io::Pool::Files);
+    desk.does(|cx| (0..run + wait).for_each(|n| folders::look_at(cx, &place(&format!("/w/else/{n}"))).unwrap()));
+    desk.asks(&mut window, WorktreeList { path: Some(arg("/w/site")) });
+    assert_eq!(desk.answer(&mut window), Heard::Pending);
+    looks(&mut desk);
+    desk.later(Duration::from_secs(2));
+    looks(&mut desk);
+    assert_eq!(desk.heard(&mut window), [finished(Heard::Done)]);
+}
+/// Reach is the other way round than the lists: what nobody can tell now stays there, and nobody gets anywhere by it.
+#[test]
+fn what_nobody_can_tell_now_gives_nothing_and_is_not_forgotten() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/site", &["/w/fix", "/p/far"]);
+    projects(&mut desk, ["/w/site", "/p/far"]);
+    let mut window = desk.window();
+    // From which project, to which checkout of its repository, and what can't be read for a while.
+    for (base, to, closed) in [("/w/site", "/w/fix", "/w/site/.git/worktrees/fix"), ("/p/far", "/w/site", "/p")] {
+        let now = |desk: &mut Desk, window: &mut Someone| {
+            desk.later(Duration::from_secs(3));
+            does(desk, window, ProjectRescan {}).unwrap();
+            desk.later(Duration::from_secs(3));
+            let list = lists(desk, window, Some(base)).unwrap();
+            let it = &desk.model().workspace;
+            let gets = it.others_of(desk.model().engine.homes(), &place(base)).any(|it| it.folder == place(to));
+            (list.worktrees.iter().any(|it| it.path.as_str() == to), list.problem.is_some(), gets)
+        };
+        assert_eq!(now(&mut desk, &mut window), (true, false, true), "{closed}");
+        disk.mode(closed, 0);
+        assert_eq!(now(&mut desk, &mut window), (true, true, false), "{closed} can't be read");
+        disk.mode(closed, 0o755);
+        assert_eq!(now(&mut desk, &mut window), (true, false, true), "{closed} again");
+    }
 }

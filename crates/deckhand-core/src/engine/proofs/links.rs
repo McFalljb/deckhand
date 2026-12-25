@@ -116,25 +116,25 @@ fn there_is_one_window_and_it_is_the_newer_one() {
 }
 
 /// Whose program it is takes the system a while to say, so whoever connected first can be heard of last. The link that was opened
-/// last stays, in whichever order they come, also if it is for another run in the same window.
+/// last stays, in whichever order they come: of each run of a client, and of the window also if it is for another run.
 #[test]
 fn of_two_links_the_one_that_was_opened_last_stays() {
     let window = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
     let this = Peer::Program { line: vec![program(50), program(1)], ours: signed("1.0.0") };
     let run = |id| Some(ClientRun { id: ClientId(id), received: Count::default() });
-    for runs in [[7, 7], [7, 8]] {
-        for order in [[1, 2], [2, 1]] {
+    let (browser, key) = a_browser();
+    for (peer, kind, runs) in [(&this, &window, [7, 7]), (&this, &window, [7, 8]), (&browser, &key, [7, 7])] {
+        for order in [[11, 12], [12, 11]] {
             let mut desk = Desk::new();
-            let ends = order.map(|n| {
-                let link = LinkId(n);
-                desk.turn(Event::Opened { link, peer: this.clone() });
-                desk.says_hello(link, &window, run(runs[n as usize - 1]));
-                assert_eq!(desk.model().engine.window(), Some(if order[0] == 2 { LinkId(2) } else { link }), "{runs:?} {order:?}");
-                link
-            });
-            let is_ended = |link: LinkId| desk.there.0.borrow().dropped.contains(&link);
-            assert_eq!(ends.map(is_ended), order.map(|n| n == 1), "{runs:?} {order:?}");
-            let last = desk.reads(LinkId(1)).pop();
+            desk.browser(); // (it is known from here on)
+            for n in order {
+                desk.turn(Event::Opened { link: LinkId(n), peer: peer.clone() });
+                desk.says_hello(LinkId(n), kind, run(runs[n as usize - 11]));
+            }
+            let is_ended = |n| desk.there.0.borrow().dropped.contains(&LinkId(n));
+            assert_eq!([11, 12].map(is_ended), [true, false], "{kind:?} {runs:?} {order:?}");
+            assert!(desk.model().engine.links.get(&LinkId(12)).is_some_and(|it| it.caller.is_some()));
+            let last = desk.reads(LinkId(11)).pop();
             assert!(matches!(last, Some(CoreMessage::Refused(refused)) if refused.refusal.code() == ErrorCode::AlreadyExists));
         }
     }

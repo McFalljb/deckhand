@@ -1095,6 +1095,7 @@ export type AskedInTerminal = { question: Line, };
  * say no. Neither: it is the user's to answer, somewhere else.
  */
 export type AskedToConfirm = { command: (CommandName | (string & {})), summary: Text, may_cancel: boolean, token?: AcceptToken, detail?: Text, };
+export type AsksFirst = "never" | "sometimes" | "always";
 export type AtSelector = { selector: SomeLine, };
 /**
  * Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.
@@ -1862,12 +1863,15 @@ export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "wait
  */
 export type Hello = { protocol: Protocol, client: Client, version?: Line, run?: ClientRun, };
 export type Help = { command?: Line, };
-export type HelpReply = { commands: Array<HelpRow>, };
 /**
- * A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
- * and an example.
+ * `text`: what `deckhand help` prints. `commands`: those of what was asked for that this caller may use. One command alone
+ * comes with the schemas of its arguments and its reply, and an example.
  */
-export type HelpRow = { command: (CommandName | (string & {})), about: string, asks_first: boolean, arguments?: Typed, reply?: Typed, example?: Typed, };
+export type HelpReply = { text: string, commands: Array<HelpRow>, };
+/**
+ * `asks_first`: whether the user is asked before it is done. (Where work would be lost by it they are asked besides.)
+ */
+export type HelpRow = { command: (CommandName | (string & {})), about: string, asks_first: AsksFirst, arguments?: Typed, reply?: Typed, example?: Typed, };
 /**
  * The holder was lost: find it again, or stop what is left and start a new one.
  */
@@ -2280,19 +2284,23 @@ export type NoticeClear = Record<symbol, never>;
 export type NoticeId = `ntc_${number}` | `ntc_${number}@${string}`;
 export type NoticeKind = "finished" | "waiting" | "error" | "exited" | "job" | "service" | "plugin" | "agent";
 export type NoticeList = { limit?: Positive, after?: NoticeId, };
-export type NoticeListReply = { unread: Count, notices: Array<NoticeRow>, next?: NoticeId, };
+/**
+ * Newest first, those that the caller is shown, and `unread` counts no others. `after`: there are older ones.
+ */
+export type NoticeListReply = { unread: Count, notices: Array<NoticeRow>, after?: NoticeId, };
 export type NoticeMarkRead = { which: OrAll<NoticesOf>, };
 /**
- * Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together.
+ * Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together. Without `kind`:
+ * `finished`.
  */
-export type NoticePost = { title: Line, summary?: Line, kind?: NoticeKind, session?: SessionId, };
+export type NoticePost = { title: Line, summary?: Line, kind?: PostedKind, session?: SessionId, };
 export type NoticePosted = { kind: NoticeKind, title: Line, summary?: Line, session?: SessionId, tab?: TabId, };
 /**
  * `ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it
  * was, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so
- * that its settings can be opened.
+ * that its settings can be opened. `by`: the plugin, agent or script that posted it. Without one it is Deckhand's own.
  */
-export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, project?: ProjectId, harness?: HarnessId, };
+export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, by?: Caller, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, project?: ProjectId, harness?: HarnessId, };
 /**
  * One of macOS's own, by its name.
  */
@@ -2707,6 +2715,10 @@ export type Pong = { n: Count, };
 export type PopupNews = { opener: TabId, url: string, background?: boolean, pane?: PaneId, };
 export type PopupReply = { tab?: TabId, };
 export type Positive = number;
+/**
+ * Those that a plugin, an agent or a script can post. The others say what Deckhand itself has seen.
+ */
+export type PostedKind = "finished" | "waiting" | "error";
 /**
  * What is there now, for a caller that saw something older.
  */
@@ -3177,15 +3189,22 @@ export type StartState = "ready" | "looking" | "missing" | "too_old";
  */
 export type StartView = { everywhere: Array<StartRow>, projects: Array<ProjectStart>, machines?: Array<MachineStart>, last?: HarnessId, };
 /**
- * Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.
+ * Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,
+ * and of its tab not its panels, lists and texts that wait, nor what a page asks there or gave to download. A long question
+ * only begins (`shortened`). A long answer ends with a cursor for the rest, which goes on only with the same `select`. What fits
+ * that all the time is told exactly once. What began or ceased to fit meanwhile is told or not, and what has a newer number than
+ * there was at first is never told.
  */
 export type StateGet = { select?: StateSelect, after?: Line, };
 /**
  * The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
  * `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
- * asked for.
+ * asked for. `shortened`: a question that is only asked for with everything else is longer than it is here, and ends with
+ * `…`. Whoever asks for `needs_me`, or for its session, project or agent, gets it whole. A row that is
+ * larger than half a message comes as with everything else, too, and `shortened` says that; if it is too large even so, the
+ * command is refused (`too_large`).
  */
-export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, asks: Array<AskRow>, machines: Array<MachineRow>, project?: ProjectId, session?: SessionId, panes?: SessionPanes, after?: Line, };
+export type StateGetReply = { projects: Array<ProjectRow>, sessions: Array<SessionRow>, tabs: Array<TabRow>, agents: Array<AgentRow>, asks: Array<AskRow>, machines: Array<MachineRow>, project?: ProjectId, session?: SessionId, panes?: SessionPanes, after?: Line, shortened?: boolean, };
 /**
  * What of the desk is asked for. There is no "everything".
  */
@@ -3230,6 +3249,9 @@ export type StyledSession = { session: SessionId, };
  * of the one that just did.
  */
 export type SubagentAskedFact = { agent_type: Line, title: Line, model?: Line, };
+/**
+ * At most 32 `warnings`.
+ */
 export type Succeeded = { warnings: Array<Line>, };
 export type Support = "yes" | "no" | "partly";
 export type SwitchSetting = { command: CommandName, };
@@ -3295,7 +3317,8 @@ export type Target = { "kind": "selector" } & AtSelector | { "kind": "point" } &
 export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, elsewhere?: boolean, };
 /**
  * `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
- * `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
+ * `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
+ * agent did.
  */
 export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, warnings?: Array<Line>, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;

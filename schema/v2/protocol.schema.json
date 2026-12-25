@@ -3749,6 +3749,22 @@
       ],
       "type": "object"
     },
+    "AsksFirst": {
+      "oneOf": [
+        {
+          "enum": [
+            "never",
+            "always"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "sometimes",
+          "description": "It goes by what it is about, or by a grant of the user's.",
+          "type": "string"
+        }
+      ]
+    },
     "AtlasDraft": {
       "additionalProperties": false,
       "description": "Opens Atlas's drawer, starts Atlas if need be, and waits until it takes text.",
@@ -8812,7 +8828,7 @@
             "kind": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/NoticeKind"
+                  "$ref": "#/$defs/PostedKind"
                 },
                 {
                   "type": "null"
@@ -23381,7 +23397,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.",
+          "description": "`file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and\n`failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own\nagent did.",
           "properties": {
             "exit": {
               "anyOf": [
@@ -25918,21 +25934,26 @@
       "type": "object"
     },
     "HelpReply": {
+      "description": "`text`: what `deckhand help` prints. `commands`: those of what was asked for that this caller may use. One command alone\ncomes with the schemas of its arguments and its reply, and an example.",
       "properties": {
         "commands": {
           "items": {
             "$ref": "#/$defs/HelpRow"
           },
           "type": "array"
+        },
+        "text": {
+          "type": "string"
         }
       },
       "required": [
+        "text",
         "commands"
       ],
       "type": "object"
     },
     "HelpRow": {
-      "description": "A command this caller may use. One command alone comes with the schemas of its arguments and its reply,\nand an example.",
+      "description": "`asks_first`: whether the user is asked before it is done. (Where work would be lost by it they are asked besides.)",
       "properties": {
         "about": {
           "type": "string"
@@ -25948,7 +25969,7 @@
           ]
         },
         "asks_first": {
-          "type": "boolean"
+          "$ref": "#/$defs/AsksFirst"
         },
         "command": {
           "$ref": "#/$defs/OrNew"
@@ -30652,8 +30673,9 @@
       "type": "object"
     },
     "NoticeListReply": {
+      "description": "Newest first, those that the caller is shown, and `unread` counts no others. `after`: there are older ones.",
       "properties": {
-        "next": {
+        "after": {
           "anyOf": [
             {
               "$ref": "#/$defs/NoticeId"
@@ -30693,12 +30715,12 @@
     },
     "NoticePost": {
       "additionalProperties": false,
-      "description": "Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together.",
+      "description": "Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together. Without `kind`:\n`finished`.",
       "properties": {
         "kind": {
           "anyOf": [
             {
-              "$ref": "#/$defs/NoticeKind"
+              "$ref": "#/$defs/PostedKind"
             },
             {
               "type": "null"
@@ -30780,10 +30802,20 @@
       "type": "object"
     },
     "NoticeRow": {
-      "description": "`ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it\nwas, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so\nthat its settings can be opened.",
+      "description": "`ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it\nwas, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so\nthat its settings can be opened. `by`: the plugin, agent or script that posted it. Without one it is Deckhand's own.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Wall"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "conversation": {
           "anyOf": [
@@ -35073,6 +35105,15 @@
       "maximum": 4294967295,
       "minimum": 1,
       "type": "integer"
+    },
+    "PostedKind": {
+      "description": "Those that a plugin, an agent or a script can post. The others say what Deckhand itself has seen.",
+      "enum": [
+        "finished",
+        "waiting",
+        "error"
+      ],
+      "type": "string"
     },
     "PresentDetail": {
       "description": "What is there now, for a caller that saw something older.",
@@ -46139,7 +46180,7 @@
     },
     "StateGet": {
       "additionalProperties": false,
-      "description": "Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.",
+      "description": "Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,\nand of its tab not its panels, lists and texts that wait, nor what a page asks there or gave to download. A long question\nonly begins (`shortened`). A long answer ends with a cursor for the rest, which goes on only with the same `select`. What fits\nthat all the time is told exactly once. What began or ceased to fit meanwhile is told or not, and what has a newer number than\nthere was at first is never told.",
       "properties": {
         "after": {
           "anyOf": [
@@ -46165,7 +46206,7 @@
       "type": "object"
     },
     "StateGetReply": {
-      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for.",
+      "description": "The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.\n`machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is\nasked for. `shortened`: a question that is only asked for with everything else is longer than it is here, and ends with\n`…`. Whoever asks for `needs_me`, or for its session, project or agent, gets it whole. A row that is\nlarger than half a message comes as with everything else, too, and `shortened` says that; if it is too large even so, the\ncommand is refused (`too_large`).",
       "properties": {
         "after": {
           "anyOf": [
@@ -46236,6 +46277,12 @@
             "$ref": "#/$defs/SessionRow"
           },
           "type": "array"
+        },
+        "shortened": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "tabs": {
           "items": {
@@ -46557,6 +46604,7 @@
       ]
     },
     "Succeeded": {
+      "description": "At most 32 `warnings`.",
       "properties": {
         "warnings": {
           "items": {

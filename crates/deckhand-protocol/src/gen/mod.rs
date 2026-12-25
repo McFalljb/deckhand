@@ -30,7 +30,13 @@ pub fn make() -> Result<[(&'static str, Files); 2], Vec<String>> {
 }
 
 fn files() -> Files {
-    let own = [("protocol.schema.json", schema::protocol()), ("protocol.gen.ts", typescript::protocol()), ("deckhand.d.ts", typescript::plugin_sdk()), ("replies.rs", replies::table())];
+    let own = [
+        ("protocol.schema.json", schema::protocol()),
+        ("commands.schema.json", schema::alone()),
+        ("protocol.gen.ts", typescript::protocol()),
+        ("deckhand.d.ts", typescript::plugin_sdk()),
+        ("replies.rs", replies::table()),
+    ];
     let agent = agent::files().into_iter().map(|(name, text)| (format!("agent/{name}"), text));
     own.into_iter().map(|(name, text)| (name.into(), text)).chain(agent).collect()
 }

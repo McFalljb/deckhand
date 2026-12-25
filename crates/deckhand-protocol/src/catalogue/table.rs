@@ -355,7 +355,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AtlasSetName => gets!(Changes [NAME] "Jarvis"),
         AtlasOverview => gets!(Reads [] ""),
 
-        NoticeList => gets!(Reads [limit("20"), AFTER.takes(Text).about("where to go on: the `next` of the last answer")] "--limit 10").goes_on(),
+        NoticeList => gets!(Reads [limit("20"), AFTER.takes(Text)] "--limit 10").goes_on(),
         NoticeMarkRead => gets!(Changes [
             must("notice", Text, "a notice's id, like `ntc_3`").into("which.notice").one_of("{--notice}, {--session} or {--all}").placed(),
             SESSION.into("which.session").one_of("{--notice}, {--session} or {--all}"),
@@ -365,7 +365,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         NoticePost => gets!(Changes [
             TITLE,
             must("summary", Line, "more of it, in one sentence").may("it has only its title"),
-            must("kind", Text, "which sign and sound it has: `finished`, `waiting`, `error`, `exited`, `job`, `service`, `plugin` or `agent`").may("those of whoever posts it"),
+            must("kind", Text, "which sign and sound it has: `finished`, `waiting` or `error`").may("`finished`"),
             OWN_SESSION.about("the session that a click on it opens"),
         ] "'The build is green' --kind finished"),
         ConfirmCancel => gets!(Changes [must("ask", Text, "the question's id, like `ask_3`")] "ask_3").or(&[E::AlreadyAnswered]),

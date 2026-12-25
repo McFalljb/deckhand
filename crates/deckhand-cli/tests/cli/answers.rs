@@ -158,7 +158,7 @@ fn a_notice_cursor_gives_an_executable_next_command() {
                 "notice":"ntc_3","kind":"finished","title":"Finished",
                 "at":1_798_000_000_000_i64,"read":false
             }],
-            "next":"ntc_3"
+            "after":"ntc_3"
         }),
     );
     let first = core.desk.run("notice list --limit 1");

@@ -16,17 +16,18 @@ What a lane does, in ten lines:
 9. **A view** is a function of `See`. A path is a `Place`, and only `See` turns one into something that can be sent. Where others make the view and you know a part of it, you have an `in_<view>` that fills in yours.
 10. **Tests:** `engine::testing::Desk` is a core in memory with clients, workers, a clock, a disk that fails and a power cut. It looks by itself that nothing acts without a record, and that nobody elsewhere is told a folder.
 
-**Simple: the bell** (`activity/notices.rs`):
+**Simple: the bell** (`activity/notices.rs`, and whose an entry is in `toolset/notices.rs`):
 ```rust
 state! { pub struct Activity { notices: Kept<NoticeId, Notice> = "notices" } }
 
 pub fn bell(see: &See<'_>) -> NotificationsView {
-    let activity = &see.model.activity;
-    NotificationsView { unread: activity.unread(), rows: activity.newest_first().collect() }
+    let rows: Vec<_> = activity::bell(see).filter(shows(*see, None, Reach::OwnSession)).collect();
+    NotificationsView { unread: …, rows }
 }
-impl Handle for NoticeMarkRead {
+impl Handle for NoticeClear {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        cx.model.activity.notices.change_each(|id, notice| notice.read |= match &self.which { … });
+        let which = meant(cx, |_| true);
+        activity::clear(cx, |id| which.contains(&id));
         Ok(Done {}.into())
     }
 }
@@ -173,7 +174,7 @@ An event goes in: a link opened, said something, closed or has room again; a job
 
 - **A request has one record,** whoever does its parts. A part (`on::command`) that changes or does something writes `running` under the request's own id, and only the request itself ends it.
 - **Everything is looked at again before it goes on:** `about`, the policy and `warns`, before each step after a wait and before anything leaves, and for a part also those of its whole. What is gone or isn't allowed any more is refused. An open question goes with its thing, and with the rights of whoever asked: a token that is taken back ends its questions and what it has in the queue.
-- **A yes is to the target and to each loss, by value.** Something else to lose is a new question. If less would be lost by now, the yes still holds. Who asks for the same thing again takes the first one's place in the question, and the first ends as `cancelled`.
+- **A yes is to what the user read: the target, the words of `asks`, and each loss, by value.** Something else to lose is a new question. If less would be lost by now, the yes still holds. The target alone is only how far something is and of which kind, so **`asks` names by its own id whatever a request names by another name** (the agent of a tab: which one that is now), and nothing that changes without being something else: no title, count or time, nor what the command itself changes on its way. With other words it is asked again, and what has begun is `stale`. (A command for another machine is only known by its name here: there it is asked again.) Who asks for the same thing again takes the first one's place in the question, and the first ends as `cancelled`.
 - **A request that isn't over is in one place** (`life.rs`): it is the next to be done, or it asks the user, or it waits. Each wait has one end, and what comes later finds nothing to end. A link that closes ends what was asked of it. A program that hangs up, like a command line that was killed, ends what it only waited for: a page, or a word. Its jobs go on, and so does its question to the user, whose yes still does the command. A job that isn't wanted any more is cancelled, and keeps its place until it has really ended.
 - **A cancel counts from the unit that accepts it.** Nothing new begins, and what only looked gives its step the cancel instead of what it saw. What acts has 5 s to say what became of it, and that is its true result; then nobody knows.
 - **Too late, and it may have been done, is `interrupted`** and `unknown`, never `timeout`. What came in time is never called late. Whoever hears `disk_full` or `not_found` takes it that nothing was done, and sends it again. So once something of a request was stored, or has left and acts, in whichever of its steps, no reason that the engine itself has against the rest is told like that: the disk is full, the tab is gone, there was no time, no place or no window. That is `interrupted` too, with the reason in its words. What a request began beside itself with `cx.begin`, and that does more than look, counts from the unit that began it, also if it is taken back before it has started (`docs::discard`). In that rare case `interrupted` is too careful, and its words say why the rest wasn't done; that is better than a second record of who still wants what. **What a step says in its own words, or passes on from whoever did the work, is told as it is.** So a step that refuses after an earlier one did something says itself what is done, or undoes it.
@@ -205,6 +206,14 @@ The list, and the four rules for two that seem to need each other, are in plan �
 8. `policy::standing(model, &project, role)` is what the user approves of, to be told to an agent when it starts and after each compaction. It is text and decides nothing.
 9. `cx.model.policy.everywhere()` has what is set for scripts, and for whoever is in no project. `policy::import(&settings)` gives the rows that a new store gets for v1's settings, before there is a core.
 10. A test gives an agent its rights with `may(cx, n, level, reach)`, or with `Desk::agent(n, level)`, which gives it a token and a link too.
+
+**What the user hears of, and what a caller is offered.** What it takes to use the bell (`activity`), `help` and `state.get` (`toolset`):
+
+1. **Whoever has something for the user** calls `ring(cx, Notice { session, tab, conversation, …, ..Notice::new(kind, title) })`, or `post` for a title and a session. All else is the bell's: no entry for what the user looks at, the newest of a session or job in place of its last one within 10 s, one line of 200 bytes, the event for programs. `News::Rang` tells who shows a banner or plays a sound; `again`: the same thing rang for the same a moment ago. **Whose an entry is, `toolset::shows` says alone:** the view, the list, the counts, what somebody can mark or clear, and the event, now or told again, go by it.
+2. **Whoever knows what the user looks at** says `in_front(cx, tabs)` with every tab that they see now in any window or browser, each time that changes and before anything else of that turn; none, if no window is in front. What the bell had of those is read by that.
+3. **Whoever sees an agent do something else** asks `kind_of(&from, &to, Turn { ended, just_now, asks, is_anothers })`, and rings if it names a kind. `just_now` is for the one step in which the turn ended: one that failed says so then, whatever the agent is at (work of its own, a question that is open, no quota), and not again later. Only a question that opens in the same step goes before it. Not for Atlas's own agent. That a program ended is said by whoever has the program.
+4. **Whoever adds a command** has nothing to do for `help`: it is made of the catalogue, and lists what `authority::offers` lets its reader do now. **Whoever adds rows that `state.get` should have** gives them a place in `At` and an `Of`, which says what a row is of (`toolset/state.rs`): each is asked of the policy by that. **How far away it is, its own id says first** (`id::is_on_another_machine`): what names another machine is there, also if nobody here knows its session or project. The view itself says who is shown what of a row.
+5. **Whoever has a command with an `after` of its own** builds it in `toolset` with `Page`: whole rows in the order of their ids, and it stops where the next one doesn't fit the command's budget. One that no answer has room for comes alone. One that is larger than half a frame is told as in the summary, and refused as `too_large` if it has no such form (`Row::shorten`) or is too large even so. So whoever has a row that gathers what came in several messages needs a limit for it at its source, as an outcome has for its warnings (32). Every other command just answers: whoever shows the answer cuts it, by `Entry::budget`.
 
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 
@@ -252,7 +261,7 @@ A view is built for one reader. Tables note who looks at them, so the engine kno
 - **A window call is a border.** The client has the view of that moment when it is asked, and nothing that comes later takes the place of what came before. So no click comes to a page that has changed since.
 - **There is one window: the newer program.** The older is told to close, and is refused with `already_exists` while the newer one runs. One that only lost its link is neither.
 
-**Events** are what happened, for whoever listens. Each command that is meant to change something is told to the others, done or refused, with its code, the things that it names, and its own numbers and yes or no: never a text, however much it looks like an id, nor anything of what goes through to an app. But not `doc.edit` and `agent.report`, which come in streams. Nobody hears of their own commands, nor of the tab and session that they are in: two agents would react to each other for ever. That is so live and for whoever asks for what they missed (`Kept::is_for`), and what an event is about is noted when the command comes, or with `cx.happened`: nobody could tell afterwards whose tab it was that closed. An event's place names the run of the core, so after a restart whoever asks is told that they missed some. Each is also a line for `commands.log` (`Log::happened`); W2-D writes and turns the files.
+**Events** are what happened, for whoever listens. Each command that is meant to change something is told to the others, done or refused, with its code, the things that it names, and its own numbers and yes or no: never a text, however much it looks like an id, nor anything of what goes through to an app. But not `doc.edit` and `agent.report`, which come in streams. Nobody hears of their own commands, nor of the tab and session that they are in: two agents would react to each other for ever. Who may look everywhere may do so on this machine: what is about another one only those hear who reach there. That is so live and for whoever asks for what they missed (`events::hears`), and what an event is about is noted when the command comes, or with `cx.happened`: nobody could tell afterwards whose tab it was that closed. An event's place names the run of the core, so after a restart whoever asks is told that they missed some. Each is also a line for `commands.log` (`Log::happened`); W2-D writes and turns the files.
 
 **What it costs** (Linux desktop, release build, 24 threads): a turn that no view shows takes 4 µs. With its message read, 100 requests waiting and 10,000 answers in the store, a command that changes something takes 12 µs, and one that looks first 18 µs, in two turns. One conversation changed among 10,000 takes 12 ms for each viewer of `history`, about 1.2 µs a row, since the view is built whole and only the row that differs is sent. That is under one frame, and only when a conversation changes. A view that is a list instead of a table by id is *sent* whole: 14 ms and over a megabyte for 10,000 notices, so such a list has to be short (v1's bell keeps 200). `cargo check` after an edit in one domain takes 0.6 s, a build 1 s, the tests 4 s, with every domain a stub: no reason yet to make `memory` and `library` crates of their own.
 
@@ -269,6 +278,8 @@ Every one is in `limits.rs`, with its class and what happens when it is full. Wh
 | Questions of one caller to the user | 12, unless it is the user | `queue_full` |
 | Answers kept for a client | 256, 4 MiB; those of an earlier run count among the 256 | the oldest goes, and its outcome is `unknown` |
 | Events kept | 1,024, 4 MiB | the oldest goes, and whoever asks for it is told |
+| Entries of the bell | 200 | the oldest goes |
+| Notices that a plugin, an agent or all scripts post | one in 5 s | `rate_limited` |
 | Units in one turn | 1,000 | the next turn goes on at once |
 | Clients without a link that can come back | 4,096 | the oldest goes, as after its hour |
 | Clients remembered | 20,000 | a new epoch. Whoever can still come back stays |

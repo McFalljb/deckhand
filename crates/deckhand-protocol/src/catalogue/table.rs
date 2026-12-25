@@ -176,7 +176,7 @@ const LEDGER_KIND: Arg = may("kind", Text, "only these: `plugin`, `skill`, `memo
 const PREVIEW: Arg = on("preview", "only show what would change", "it is done");
 const OPTIONS: Arg = must("options", TextOr(&["label", "about"]), "the answers to choose from: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
 const SEVERAL: Arg = on("several", "more than one can be chosen", "one");
-const FREE_TEXT: Arg = on("free_text", "the user may write an answer instead", "only if there are no options");
+const ONLY_OPTIONS: Arg = on("only_options", "the user has to choose one of {--options}", "they may write an answer of their own instead");
 const ITEM: Arg = must("item", Line, "your own name for the question, like `database`");
 const WHICH_ENDED: &str = "{--agent} or {--conversation}";
 const TOOL_CHOICES: &str = "{--tool} with {--set}, or {--choices}";
@@ -451,9 +451,9 @@ pub(super) const fn of(command: CommandName) -> Offer {
             some("task", "until one of these tasks ends, like `task_3`").into("any[].task").kind("task").may(WAIT_ENDS),
             some("agent", "until one of these agents is done or needs the user, like `agt_5`").into("any[].agent").kind("agent").may(WAIT_ENDS),
             some("mail", "until one of these messages is answered, like `mail_3`").into("any[].mail").kind("reply").may(WAIT_ENDS),
-            must("time_ms", Number, "until so many milliseconds have passed").into("any[].ms").kind("time").may(WAIT_ENDS),
+            must("time_ms", Number, "until so many milliseconds have passed, from 60000 to 3600000").into("any[].ms").kind("time").may(WAIT_ENDS),
             TIMEOUT.may("as long as your harness lets a call take"),
-        ] "--task task_3 --timeout-ms 600000").native().waits(FOR_USER).know(&[
+        ] "--task task_3 --timeout-ms 600000").native().waits(FOR_USER).then("more", "There is more news: {wait} again.").know(&[
             "Use {wait} once nothing is left to do but to wait. Never sleep or look again and again instead. Another {wait} takes the place of the one before.",
             "It can end with other news first, like a question to you: look whose id it is, deal with it, and wait again. The same id again is the same news.",
         ]),
@@ -461,7 +461,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             must("question", Long, "one question, with what the user has to know to answer it"),
             OPTIONS,
             SEVERAL,
-            FREE_TEXT,
+            ONLY_OPTIONS,
             TIMEOUT.may("until the user answers"),
         ] "'Delete the old backups?' --options Yes --options No")
         .native()
@@ -489,7 +489,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             may("context", Long, "what the user has to know to answer it", "the question says it all"),
             OPTIONS,
             SEVERAL,
-            FREE_TEXT,
+            ONLY_OPTIONS,
             may("otherwise", Long, "what you do until there is an answer", "the user isn't told"),
         ] "database 'Which database?' --options SQLite --options Postgres --otherwise 'I go on with SQLite.'").know(&[
             "Only for what can wait. If you can't go on at all without the answer, use {ask_user}.",

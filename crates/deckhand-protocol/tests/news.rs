@@ -22,7 +22,7 @@ fn time() -> NewsItem {
     item(json!({ "kind": "time" }))
 }
 fn mail(expects_reply: bool) -> NewsItem {
-    item(json!({ "kind": "mail", "mail": "mail_1", "from": "agt_2", "title": "a", "text": "b", "expects_reply": expects_reply }))
+    item(json!({ "kind": "mail", "mail": "mail_1", "from": { "agent": "agt_2", "harness": "pi", "title": "a" }, "text": "b", "expects_reply": expects_reply }))
 }
 fn runs() -> Vec<TaskRow> {
     vec![serde_json::from_value(json!({ "task": "task_1", "kind": "command", "title": "a build", "started": 0 })).unwrap()]
@@ -262,7 +262,7 @@ fn a_wait_that_finds_nothing_says_how_it_ended() {
     assert_eq!(numbers(&reply.last.unwrap()), (3..=LAST_MAX as u64 + 2).collect::<Vec<_>>());
     // With something that runs, it says that instead.
     assert_eq!(queue.open_wait(request(1), &runs(), true), Closing { closed: None, gives: None });
-    assert_eq!(queue.wait_timed_out(request(1), &runs()).unwrap(), WaitReply { news: vec![], running: runs(), last: None, timed_out: Some(true) });
+    assert_eq!(queue.wait_timed_out(request(1), &runs()).unwrap(), WaitReply { news: vec![], running: runs(), last: None, timed_out: Some(true), more: None });
 }
 
 #[test]
@@ -303,9 +303,22 @@ fn a_wait_is_ended_by_what_it_is_for() {
     };
     let agent = |agent: &str| item(json!({ "kind": "agent", "agent": agent, "title": "a", "activity": { "state": "idle" } }));
     let watch = |what: Value| item(json!({ "kind": "watch", "what": what, "title": "a" }));
-    let who = |_| Some("agt_2".parse().unwrap());
+    // (the line of a child among its starter's tasks is that agent, and this one's own is of nobody else)
+    let who = |wait: &WaitFor| match wait {
+        WaitFor::Agent(_) => Some("agt_2".parse().unwrap()),
+        WaitFor::Task(wait) if wait.task == "task_5".parse().unwrap() => Some("agt_5".parse().unwrap()),
+        _ => None,
+    };
+    let matched = |task: &str| item(json!({ "kind": "matched", "task": { "task": task, "kind": "command", "title": "a", "started": 0 }, "lines": ["ready"] }));
+    let gone = watch(json!({ "agent": "agt_5" }));
+    let nobody = item(json!({ "kind": "reply", "mail": "mail_1", "from": "agt_2", "without": "expired" }));
     for (wait, ends, doesnt) in [
-        (wait(json!({ "kind": "task", "task": "task_1" })), vec![task("task", "task_1"), task("stalled", "task_1")], vec![task("task", "task_2"), agent("agt_2"), time()]),
+        (
+            wait(json!({ "kind": "task", "task": "task_1" })),
+            vec![task("task", "task_1"), task("stalled", "task_1"), matched("task_1")],
+            vec![task("task", "task_2"), matched("task_2"), agent("agt_2"), time()],
+        ),
+        (wait(json!({ "kind": "task", "task": "task_5" })), vec![task("task", "task_5"), agent("agt_5"), gone], vec![task("task", "task_1"), agent("agt_2")]),
         (
             wait(json!({ "kind": "agent", "agent": "tab_7" })),
             vec![agent("agt_2"), watch(json!({ "agent": "agt_2" })), watch(json!({ "tab": "tab_7" }))],
@@ -313,10 +326,10 @@ fn a_wait_is_ended_by_what_it_is_for() {
         ),
         (
             wait(json!({ "kind": "reply", "mail": "mail_1" })),
-            vec![item(json!({ "kind": "reply", "mail": "mail_1", "from": "agt_2", "text": "a" }))],
+            vec![item(json!({ "kind": "reply", "mail": "mail_1", "from": "agt_2", "text": "a" })), nobody],
             vec![mail(true), item(json!({ "kind": "reply", "mail": "mail_2", "from": "agt_2", "text": "a" }))],
         ),
-        (wait(json!({ "kind": "time", "ms": 5 })), vec![time()], vec![task("task", "task_1")]),
+        (wait(json!({ "kind": "time", "ms": 60_000 })), vec![time()], vec![task("task", "task_1")]),
     ] {
         assert!(ends.iter().all(|news| wait.is_ended_by(news, who)), "{wait:?}");
         assert!(!doesnt.iter().any(|news| wait.is_ended_by(news, who)), "{wait:?}");

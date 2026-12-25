@@ -96,6 +96,7 @@ impl Listener {
                     assert_ne!(self.told.insert(row.task, row.clone()).as_ref(), Some(row), "told twice");
                     self.runs.remove(&row.task);
                 }
+                Came::Matched { task, .. } => assert!(self.runs.contains(&task.task) || self.told.contains_key(&task.task), "of a task that nobody knows: {task:?}"),
                 Came::Began { .. } => self.began += 1,
                 Came::Ended { how, message, result } => self.ended.push(format!("{how:?} {message:?} {result:?}")),
                 Came::Anew { .. } => self.runs.clear(),
@@ -328,7 +329,7 @@ fn of_everything() -> Vec<Said> {
     all.extend([
         hook(json!({ "fact": "task_ended", "task": "t", "exit": { "code": 1 }, "result": "42" })),
         begins("u", "watch"),
-        hook(json!({ "fact": "task_output", "task": "t" })),
+        hook(json!({ "fact": "task_output", "task": "t", "matched": ["ready"] })),
         begins("s", "subagent"),
         hook(json!({ "fact": "tasks", "running": [task("s", "subagent")], "background": true })),
         hook(json!({ "fact": "tasks", "running": [], "background": true })),

@@ -33,12 +33,12 @@ impl Handle for AgentReport {
         let said = child.map_or(Ok(None), |child| saw(cx, agent, child, Seen { began, conversation, facts }));
         if said == Err(Odd::Before) {
             // (whoever speaks is of a conversation that is over: what there is to say is for the one that runs)
-            return Ok(ReportReply { title: None, status_line: None, news: None, context: None }.into());
+            return Ok(ReportReply { title: None, status_line: None, news: None, context: None, tasks: None }.into());
         }
         let context = said.unwrap_or_default();
         let title = cx.model.activity.agents.get(&agent).and_then(|row| row.title_for_its_harness());
         let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent)).filter(|news| !news.is_empty());
-        Ok(ReportReply { title, status_line: None, news, context }.into())
+        Ok(ReportReply { title, status_line: None, news, context, tasks: None }.into())
     }
 }
 /// What whoever speaks with its harness saw: an integration, or a domain above that reads what a program without a terminal
@@ -81,6 +81,7 @@ pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
         }
         Fact::SubagentAsked(it) => line(&mut it.title),
         Fact::TaskBegan(it) => began(it),
+        Fact::TaskOutput(it) => it.matched = it.matched.take().map(|lines| all_lines(&lines)),
         Fact::TaskEnded(it) => {
             some_line(&mut it.message);
             it.warnings.iter_mut().flatten().for_each(line);
@@ -97,13 +98,21 @@ pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
             some_line(&mut it.text);
             some_line(&mut it.doing);
         }
-        Fact::Model(_) | Fact::TaskOutput(_) | Fact::DialogClosed(_) | Fact::Context(_) | Fact::Compacted(_) | Fact::Usage(_) | Fact::QuotaExhausted(_) | Fact::CommentsTaken(_) => {}
+        Fact::Model(_) | Fact::DialogClosed(_) | Fact::Context(_) | Fact::Compacted(_) | Fact::Usage(_) | Fact::QuotaExhausted(_) | Fact::CommentsTaken(_) => {}
     }
     fact
 }
 fn line(it: &mut Line) {
     if let Cow::Owned(hidden) = secrets::hidden(it.as_str()) {
         *it = Line::cleaned(&hidden);
+    }
+}
+/// Lines that came one after the other: a secret can be longer than one of them, or say only in the one before that it is one.
+fn all_lines(lines: &[Line]) -> Vec<Line> {
+    let all = lines.iter().map(Line::as_str).collect::<Vec<_>>().join("\n");
+    match secrets::hidden(&all) {
+        Cow::Borrowed(_) => lines.to_vec(),
+        Cow::Owned(hidden) => hidden.lines().map(Line::cleaned).collect(),
     }
 }
 fn text(it: &mut Text) {

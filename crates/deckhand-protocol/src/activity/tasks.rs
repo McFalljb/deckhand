@@ -201,11 +201,15 @@ impl Tasks {
         is_over.then(|| self.named(name).ends(at.wall, Some(end)))?
     }
 
-    /// Something happens in it.
-    pub fn output(&mut self, at: At, name: &Line) {
-        if let Some(task) = self.all.iter_mut().rfind(|task| task.name == *name) {
-            task.active = Active(task.active.0.max(at.wall));
-        }
+    /// Something happens in it. Its row, if everybody was told of it: a line that was printed at the end can come after that.
+    pub fn output(&mut self, at: At, name: &Line) -> Option<&TaskRow> {
+        let task = self.all.iter_mut().rfind(|task| task.name == *name)?;
+        task.active = Active(task.active.0.max(at.wall));
+        task.row.as_ref()
+    }
+    /// That of the one that runs by this name.
+    pub fn id(&self, name: &Line) -> Option<TaskId> {
+        self.all.iter().rfind(|task| task.name == *name && task.is_open())?.row.as_ref().map(|row| row.task)
     }
     pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> Option<Wall> {
         let task = self.all.iter_mut().find(|there| there.is_open() && there.row.as_ref().is_some_and(|row| row.task == task))?;

@@ -252,7 +252,7 @@ args! {
     /// it was asked about, for whoever sent it.
     pub struct ConfirmAccept { ask: AskId, token: AcceptToken }
     pub struct ConfirmCancel { ask: AskId }
-    /// What the user says to an agent's `ask_user`.
+    /// What the user says to an agent's `ask_user`. With nothing of both they let the question go, and the agent is told so (`declined`).
     pub struct AskAnswer { ask: AskId ; chosen: Vec<Line>, text: Text }
     pub struct RequestCancel { request: RequestId }
     pub struct RequestOutcome { request: RequestId }

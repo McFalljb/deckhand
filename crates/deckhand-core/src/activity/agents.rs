@@ -30,7 +30,7 @@ use deckhand_files::secrets;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::{self, ActivityState, Came, Exit, Failed, Kept, NeedsUser, NewIds, Odd, Report, Reporter},
-    agent::{AgentNews, NewsItem, TaskKind, TaskNews, TaskRow, WatchNews, Watched, WatchedFor},
+    agent::{AgentNews, MatchedNews, NewsItem, TaskKind, TaskNews, TaskRow, WatchNews, Watched, WatchedFor},
     caller::{AgentRole, Caller, Placement},
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, SessionId, TabId, TaskId},
@@ -449,12 +449,13 @@ pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result
 pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<(), Odd> {
     let Some(mut doing) = cx.model.activity.doing.get(&agent).cloned() else { return Ok(()) };
     let ran = doing.activity.in_turn();
-    let (mut turns, mut tasks, mut another, mut gives) = (vec![], vec![], None, None);
+    let (mut turns, mut told, mut another, mut gives) = (vec![], vec![], None, None);
     let mut was_given = matches!(report, Report::Prompted);
     for came in doing.activity.report(both_clocks(cx.now()), report, &mut Ids(cx))? {
         match came {
             Came::Anew { since } => another = Some(since),
-            Came::Task(task) => tasks.push(task),
+            Came::Task(task) => told.push(NewsItem::Task(TaskNews { task })),
+            Came::Matched { task, lines, more } => told.push(NewsItem::Matched(MatchedNews { task, lines, more })),
             Came::Began { prompt } => {
                 // (one that has ended by now was told as that)
                 was_given |= doing.activity.in_turn();
@@ -483,9 +484,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<(
     if another.is_some() || runs != ran {
         news::turn(cx, agent, runs);
     }
-    for task in tasks {
-        tell(cx, agent, NewsItem::Task(TaskNews { task }));
-    }
+    told.into_iter().for_each(|what| tell(cx, agent, what));
     let its = &mut cx.model.activity;
     let is_for_somebody = its.parent(agent).is_some();
     its.change(agent, |row| row.owes |= was_given && is_for_somebody);

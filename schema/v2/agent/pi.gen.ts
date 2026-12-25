@@ -387,8 +387,8 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "description": "More than one can be chosen. Without it: one.",
           "type": "boolean"
         },
-        "free_text": {
-          "description": "The user may write an answer instead. Without it: only if there are no options.",
+        "only_options": {
+          "description": "The user has to choose one of `options`. Without it: they may write an answer of their own instead.",
           "type": "boolean"
         },
         "timeout_ms": {
@@ -473,7 +473,7 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "string"
         },
         "after_ms": {
-          "description": "A timer: you are woken once after so many milliseconds. Only for what no command can see. One of these is needed: `command`, `id` or `after_ms`.",
+          "description": "A timer: you are woken once after so many milliseconds, from 60000 to 3600000. Only for what no command can see. One of these is needed: `command`, `id` or `after_ms`.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
@@ -634,9 +634,9 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "array"
         },
         "time_ms": {
-          "description": "Until so many milliseconds have passed. Without it: anything you started ends it.",
-          "maximum": 9007199254740991,
-          "minimum": 0,
+          "description": "Until so many milliseconds have passed, from 60000 to 3600000. Without it: anything you started ends it.",
+          "maximum": 3600000,
+          "minimum": 60000,
           "type": "integer"
         },
         "timeout_ms": {

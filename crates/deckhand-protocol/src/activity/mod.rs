@@ -58,7 +58,7 @@ use crate::{
     id::{AgentId, AskId, ConversationId, HasIds, SeeId, TaskId},
     limits::WARNINGS_MAX,
     macros::{one_of, union, wire},
-    number::Serial,
+    number::{Count, Serial},
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
 
@@ -309,6 +309,8 @@ pub enum Came {
     Anew { since: u64 },
     /// A task ended, as it is to be told: also one of which it only now became known how.
     Task(TaskRow),
+    /// One that runs has printed what its agent watches for. `more`: so many other lines did, too.
+    Matched { task: TaskRow, lines: Vec<Line>, more: Option<Count> },
     /// A turn began. (It can have ended by now, if its end came first.)
     Began { prompt: Option<Line> },
     /// A turn ended, or gave its result. (Its beginning may still come.)
@@ -597,6 +599,10 @@ impl Activity {
     pub fn tasks(&self) -> impl Iterator<Item = &TaskRow> {
         self.kept.tasks.rows()
     }
+    /// The one that runs under this name of its harness's.
+    pub fn task(&self, name: &Line) -> Option<TaskId> {
+        self.kept.tasks.id(name)
+    }
     /// The moment of whatever happens to it now: later than all before it.
     pub fn moment(&self, now: Now) -> u64 {
         now.clock.get().max(self.clock + 1)
@@ -798,7 +804,11 @@ impl Activity {
             Fact::TurnEnded(turn) => return self.turn_ended(at, turn).into_iter().collect(),
             Fact::SubagentAsked(fact) => self.kept.tasks.asked(at, fact),
             Fact::TaskBegan(task) => self.kept.tasks.begins(at, &task, ids),
-            Fact::TaskOutput(output) => self.kept.tasks.output(at, &output.task),
+            Fact::TaskOutput(output) => {
+                let task = self.kept.tasks.output(at, &output.task);
+                let lines = output.matched.filter(|lines| !lines.is_empty());
+                return task.zip(lines).map(|(task, lines)| Came::Matched { task: task.clone(), lines, more: output.more_matched }).into_iter().collect();
+            }
             Fact::TaskEnded(end) => {
                 let (outcome, output) = self.kept.who.outcome_of(&end);
                 return told(self.kept.tasks.end(&end.task, End { at, exit: end.exit, outcome, output }));

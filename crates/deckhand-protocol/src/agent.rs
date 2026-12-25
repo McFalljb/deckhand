@@ -9,9 +9,9 @@ use crate::{
     caller::{AgentRole, Placement},
     command::agents::ActionItem,
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
-    limits::WARNINGS_MAX,
+    limits::{MATCHED_MAX, WARNINGS_MAX},
     macros::{args, checked, choice, one_of, union, wire},
-    number::Count,
+    number::{Count, TimerMs},
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
 
@@ -139,8 +139,6 @@ args! {
     /// A subagent is asked for and has no id yet: what is said here is of the next task of this type to begin, or
     /// of the one that just did.
     pub struct SubagentAskedFact { agent_type: Line, title: Line ; model: Line }
-    /// It did something. `tool`: what a subagent is using.
-    pub struct TaskOutputFact { task: Line ; tool: Line }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     /// `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
     /// run in front of the turn.
@@ -164,10 +162,18 @@ args! {
     pub struct CommentsTakenFact { attachment: AttachmentId }
 }
 checked! {
+    /// It did something. `tool`: what a subagent is using. `matched`: the lines that its agent watches for, which it is told of
+    /// (`MatchedNews`), at most 20 in one report. `more_matched`: so many others did, too.
+    pub struct TaskOutputFact { task: Line ; tool: Line, matched: Vec<Line>, more_matched: Count }
     /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
     /// `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
     /// agent did. `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
     pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, output: Text, warnings: Vec<Line>, file: HostPath }
+}
+impl TaskOutputFact {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.matched.as_ref().is_none_or(|all| all.len() <= MATCHED_MAX) { Ok(()) } else { Err("there are more than 20 lines in `matched`") }
+    }
 }
 impl TaskEndedFact {
     pub fn check(&self) -> Result<(), &'static str> {
@@ -205,11 +211,12 @@ args! {
     pub struct WaitTask { task: TaskId }
     pub struct WaitAgent { agent: AgentRef }
     pub struct WaitMail { mail: MailId }
-    pub struct WaitTime { ms: Count }
+    pub struct WaitTime { ms: TimerMs }
 }
 union! {
     "kind"
-    /// Something that ends a `wait`. Without any, everything the caller started does.
+    /// Something that ends a `wait`. Without any, everything the caller started does. `Task`: one of the caller's own, or the
+    /// agent that this line of theirs is (`TaskRow::agent`).
     pub enum WaitFor {
         Task(WaitTask) = "task",
         Agent(WaitAgent) = "agent",
@@ -221,9 +228,17 @@ union! {
 wire! {
     pub struct TaskNews { task: TaskRow }
     pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text }
-    pub struct ReplyNews { mail: MailId, from: AgentId, text: Text }
-    pub struct MailNews { mail: MailId, from: AgentId, title: Line, text: Text, expects_reply: bool }
-    pub struct AnswerNews { ask: AskId, answer: Text }
+    /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
+    pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
+    /// What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.
+    pub struct ReplyNews { mail: MailId, from: AgentId ; text: Text, without: NoReply }
+    /// `images`: how many pictures there are. `agent.inbox` has them.
+    pub struct MailNews { mail: MailId, from: Sender, text: Text, expects_reply: bool ; images: Count }
+    /// Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.
+    pub struct Sender { agent: AgentId, harness: HarnessId, title: Line ; tab: TabId, conversation: ConversationId }
+    /// The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want
+    /// to answer.
+    pub struct AnswerNews { ask: AskId, question: Text, chosen: Vec<Line> ; text: Text }
     /// The user answered a question that didn't wait (`action_item.set`).
     pub struct ItemNews { item: ActionItem }
     pub struct TimeNews {}
@@ -235,14 +250,34 @@ wire! {
     /// Of an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.
     pub struct WatchNews { what: Watched ; title: Line, happened: WatchedFor, result: Text }
     /// `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
-    /// only with the same number.
-    pub struct News { seq: Count, at: Wall, news: NewsItem }
+    /// only with the same number. `quiet`: it begins no turn and ends no `wait` for something else. It goes along with the next one
+    /// that isn't, with the agent's next prompt, or with the answer to its next `wait`.
+    pub struct News { seq: Count, at: Wall, news: NewsItem ; quiet: bool }
+}
+choice! {
+    /// Why nobody answers a question to another agent.
+    pub enum NoReply {
+        /// Not in the time that it had.
+        Expired,
+        /// Whoever was asked won't, or the user keeps it from them.
+        Declined,
+        /// They have ended, or are in another conversation.
+        Gone,
+    }
+}
+impl ReplyNews {
+    /// The one or the other.
+    pub fn of(mail: MailId, from: AgentId, reply: Result<Text, NoReply>) -> Self {
+        let (text, without) = reply.map_or_else(|without| (None, Some(without)), |text| (Some(text), None));
+        Self { mail, from, text, without }
+    }
 }
 union! {
     "kind"
     /// Something an agent is told, by `wait` or as a notice, never both.
     pub enum NewsItem {
         Task(TaskNews) = "task",
+        Matched(MatchedNews) = "matched",
         Agent(AgentNews) = "agent",
         Reply(ReplyNews) = "reply",
         Mail(MailNews) = "mail",
@@ -254,12 +289,11 @@ union! {
     }
 }
 impl WaitFor {
-    /// Whether this is what was waited for. `who`: which agent the waiting one means.
-    pub fn is_ended_by(&self, news: &NewsItem, who: impl Fn(AgentRef) -> Option<AgentId>) -> bool {
+    /// Whether this is what was waited for. `who`: which agent it means, by the name that it has, or as the line of a task.
+    pub fn is_ended_by(&self, news: &NewsItem, who: impl Fn(&Self) -> Option<AgentId>) -> bool {
         match (self, news) {
-            (Self::Task(wait), NewsItem::Task(news)) => wait.task == news.task.task,
-            (Self::Task(wait), NewsItem::Stalled(news)) => wait.task == news.task.task,
-            (Self::Agent(wait), NewsItem::Agent(AgentNews { agent, .. }) | NewsItem::Watch(WatchNews { what: Watched::Agent(agent), .. })) => who(wait.agent) == Some(*agent),
+            (Self::Task(wait), NewsItem::Task(TaskNews { task }) | NewsItem::Stalled(StalledNews { task, .. }) | NewsItem::Matched(MatchedNews { task, .. })) => wait.task == task.task,
+            (Self::Task(_) | Self::Agent(_), NewsItem::Agent(AgentNews { agent, .. }) | NewsItem::Watch(WatchNews { what: Watched::Agent(agent), .. })) => who(self) == Some(*agent),
             (Self::Agent(wait), NewsItem::Watch(WatchNews { what: Watched::Tab(tab), .. })) => wait.agent == AgentRef::Tab(*tab),
             (Self::Reply(wait), NewsItem::Reply(news)) => wait.mail == news.mail,
             (Self::Time(_), NewsItem::Time(_)) => true,

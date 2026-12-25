@@ -258,6 +258,6 @@ impl Handle for AgentList {
         // (somebody who asks for the others isn't one of them)
         let is_asked_for = |agent: &AgentId| itself(see.who) != Some(*agent) && self.project.is_none_or(|project| project_of(see.model, *agent) == Some(project));
         let agents = see.model.activity.agents.iter().map(|(agent, _)| *agent).filter(|agent| is_asked_for(agent) && is_shown(&see, *agent));
-        Ok(AgentListReply { agents: agents.filter_map(|agent| row(&see, agent, false)).collect(), watching: None }.into())
+        Ok(AgentListReply { agents: agents.filter_map(|agent| row(&see, agent, false)).collect(), watching: None, level: None }.into())
     }
 }

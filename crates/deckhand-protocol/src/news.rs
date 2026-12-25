@@ -92,7 +92,7 @@ impl Queue {
             wait.over |= ends_wait || asked;
         }
         let seq = Count::new(self.last).expect("nobody counts that far");
-        self.waiting.push_back(News { seq, at, news });
+        self.waiting.push_back(News { seq, at, news, quiet: None });
         seq
     }
 
@@ -125,7 +125,7 @@ impl Queue {
         let news = self.batch();
         // Nothing new and nothing that runs: whoever asks has missed how it ended.
         let last = (news.is_empty() && running.is_empty()).then(|| self.shown.iter().cloned().collect());
-        WaitReply { timed_out: timed_out.then_some(true), news, running: running.to_vec(), last }
+        WaitReply { timed_out: timed_out.then_some(true), news, running: running.to_vec(), last, more: None }
     }
 
     /// What to send the agent as a notice now, if anything. To look at after everything that `happened`, and whenever a

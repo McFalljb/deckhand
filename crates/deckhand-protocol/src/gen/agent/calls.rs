@@ -121,7 +121,7 @@ fn without(call: &Args, name: &str) -> Args {
 }
 
 /// The numbers at which a type can end, and one that isn't whole.
-const NUMBERS: [&str; 12] = ["-1", "0", "1", "1.0", "0.5", "1.5", "255", "256", "4294967295", "4294967296", "9007199254740991", "9007199254740992"];
+const NUMBERS: [&str; 16] = ["-1", "0", "1", "1.0", "0.5", "1.5", "255", "256", "59999", "60000", "3600000", "3600001", "4294967295", "4294967296", "9007199254740991", "9007199254740992"];
 
 /// Texts at which some type ends: one line and the longest there is, and what looks like something else.
 fn texts() -> Vec<(&'static str, Value)> {
@@ -304,7 +304,8 @@ fn values(command: CommandName, arg: &Arg) -> Vec<Value> {
         Takes::Time => vec![json!("2026-12-24")],
         Takes::Numbers(names) => vec![json!(vec!["40"; names.len()].join(","))],
         Takes::TextOr(_) => vec![json!("Here"), json!({ "label": "There", "about": "as before" })],
-        Takes::Number => vec![json!(3), json!(400), json!(0.5)],
+        // (how long a timer lasts is a minute at least)
+        Takes::Number => vec![json!(3), json!(400), json!(0.5), json!(60_000)],
         Takes::Truth => vec![json!(true), json!(false)],
         Takes::Mark(_) => vec![json!(true)],
         Takes::Word(words) => words.iter().map(|word| json!(word)).collect(),

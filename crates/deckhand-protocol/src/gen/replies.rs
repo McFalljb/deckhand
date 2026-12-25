@@ -25,7 +25,8 @@ const WRITTEN_BY: &[(&str, &str)] = &[
     ("HelpRow.reply", "Deckhand"),
     ("ToolRow.next_step", "Deckhand"),
     // What they answered, and what they noted on a page.
-    ("AnswerNews.answer", "User"),
+    ("AnswerNews.chosen", "User"),
+    ("AnswerNews.text", "User"),
     ("AskUserReply.chosen", "User"),
     ("AskUserReply.text", "User"),
     ("CommentRow.text", "User"),

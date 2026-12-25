@@ -450,6 +450,33 @@ fn only_a_beginning_and_an_end_are_stored() {
     }
 }
 
+/// Everything else that a task prints stays with its harness. What it printed at its end can come after that.
+#[test]
+fn lines_that_somebody_watches_for_are_told_with_their_task() {
+    let mut activity = after(Reporter::Link, false, [Report::Started, Step::Now.report(), Step::Began(0).report()]).0;
+    let id = activity.tasks().next().unwrap().task;
+    assert_eq!((activity.task(&line("watch")), activity.task(&line("other"))), (Some(id), None));
+    let before = stored(&activity);
+    let mut prints = |output: Value| {
+        let mut fact = json!({ "fact": "task_output" });
+        fact.as_object_mut().unwrap().extend(output.as_object().unwrap().clone());
+        let told = |came| if let Came::Matched { task, lines, more } = came { (task.task, lines, more) } else { panic!("{came:?}") };
+        activity.report(now(9_000), saw(fact), &mut Ids::default()).unwrap().into_iter().map(told).collect::<Vec<_>>()
+    };
+    let ready = || vec![line("ready"), line("ready again")];
+    assert_eq!(prints(json!({ "task": "watch", "matched": ["ready", "ready again"], "more_matched": 3 })), [(id, ready(), Some(3.into()))]);
+    for nothing in [json!({ "task": "watch" }), json!({ "task": "watch", "matched": [] }), json!({ "task": "nobody's", "matched": ["ready"] })] {
+        assert_eq!(prints(nothing.clone()), [], "{nothing}");
+    }
+    assert_eq!(stored(&activity), before, "nothing of it is stored");
+    activity.report(now(9_001), Step::Ended(0).report(), &mut Ids::default()).unwrap();
+    let late = activity.report(now(9_002), saw(json!({ "fact": "task_output", "task": "watch", "matched": ["done"] })), &mut Ids::default()).unwrap();
+    assert!(matches!(&late[..], [Came::Matched { task, .. }] if task.task == id && task.ended.is_some()), "{late:?}");
+    // More than are told at once are only counted, by whoever reports.
+    let many = |n: usize| serde_json::from_value::<Fact>(json!({ "fact": "task_output", "task": "watch", "matched": vec!["ready"; n] }));
+    assert!(many(20).is_ok() && many(21).unwrap_err().to_string().contains("20"));
+}
+
 /// How its last turn ended is said for as long as nothing new begins. An integration that comes back can't know it.
 #[test]
 fn an_idle_agent_says_how_its_turn_ended() {

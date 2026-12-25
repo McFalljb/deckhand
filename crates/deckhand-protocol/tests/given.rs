@@ -237,7 +237,7 @@ fn what_a_value_can_look_like() {
     // A text that begins like a flag.
     assert_eq!(sent(typed("skill write update deploy --version 3 --body=--locked"))["body"], "--locked");
     // Each of several is an item of the list, whether it can be there more than once or not.
-    assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 5"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 5 }]));
+    assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 60000"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 60_000 }]));
     // A mark that isn't made is none.
     assert_eq!(sent(typed("memory search --notes=false")), sent(typed("memory search")));
 

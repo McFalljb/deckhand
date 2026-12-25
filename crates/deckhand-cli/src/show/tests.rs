@@ -621,7 +621,7 @@ fn what_is_too_large_for_a_page_is_cut_within() {
 fn the_last_piece_of_the_first_row_still_names_its_position() {
     let body = "one line of mail\n".repeat(400);
     let reply = json!({"mail":[{
-        "mail":"mail_1","from":"agt_2","title":"A message",
+        "mail":"mail_1","from":{"agent":"agt_2","harness":"pi","title":"A message"},
         "bytes":body.len(),"state":"read","expects_reply":true,"text":body
     }]});
     let pages = all(&reply.to_string(), replies::of(CommandName::AgentInbox), Form::Json, 1024);
@@ -794,7 +794,8 @@ fn the_users_free_text_in_action_item_news_is_theirs() {
                 "item": {
                     "asked": {"item":"colour","question":"Which colour?"},
                     "rev": 1,
-                    "state": {"state":"answered","chosen":[],"text":"Blue please"}
+                    "state": {"state":"answered","chosen":[],"text":"Blue please"},
+                    "free_text": true
                 }
             }
         }],

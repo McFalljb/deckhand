@@ -51,6 +51,9 @@ pub const ID_BYTES_MAX: usize = 128;
 
 /// What went wrong besides, of something that is done. More are refused. `activity::Succeeded`, `agent::TaskEndedFact`.
 pub const WARNINGS_MAX: usize = 32;
+/// Lines that a watch has matched, in one report: as many as v1 told at once. More are refused, and only counted by whoever
+/// reports. `agent::TaskOutputFact`.
+pub const MATCHED_MAX: usize = 20;
 
 /// The sentence of a refusal, and each text or value in its detail. Longer ones are cut, whoever made them, so that
 /// every request can be refused in one frame. `Refusal`.

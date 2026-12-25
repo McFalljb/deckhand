@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     activity::NonEmpty,
+    agent::TaskOutputFact,
     command::{
         automation::{PluginPropose, ServiceSave, StyleMatch},
         files::{DocEdit, DocImage, FileShow},
@@ -15,7 +16,7 @@ use crate::{
     id::{ClientId, Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
     json::{Json, Typed},
     limits::GRID_MAX,
-    number::{Count, Positive, Serial},
+    number::{Count, Positive, Serial, TimerMs},
     plugin::{ServiceSpec, StyledKind},
     settings::{CloseConfirm, TabKind},
     text::{AccountName, AppLine, FileArg, GuestPath, HarnessId, Heading, HostPath, Line, Secret, Sha256, SocketAddress, SomeLine, SomeText, Text, Wall, WebAddress},
@@ -37,6 +38,11 @@ impl<T> Mend for T {}
 impl Grid {
     pub fn mended(self) -> Self {
         Self { cols: self.cols.clamp(1, GRID_MAX), rows: self.rows.clamp(1, GRID_MAX), cell_w: self.cell_w.max(1), cell_h: self.cell_h.max(1) }
+    }
+}
+impl TaskOutputFact {
+    pub fn mended(self) -> Self {
+        self
     }
 }
 impl DocImage {
@@ -211,6 +217,7 @@ samples! {
     u32: from => from.number() as u32;
     Count: from => { let n = from.number(); Count::new(n).unwrap_or(Count::MAX) };
     Positive: from => Positive::new((from.number() as u32).max(1)).unwrap();
+    TimerMs: from => TimerMs::new((from.number() as u32).clamp(TimerMs::MIN.get(), TimerMs::MAX.get())).unwrap();
     Serial: from => { let n = from.number(); Serial::new(n).unwrap_or(Serial::MAX) };
     i32: from => from.number() as i32;
     // (few of them are exact in binary)

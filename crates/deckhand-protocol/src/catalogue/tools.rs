@@ -305,7 +305,7 @@ impl Tool {
                     &[
                         must("command", Long, "a shell command").one_of(STARTS),
                         TASK.about("watch what this running command prints, instead of starting one").one_of(STARTS),
-                        must("after_ms", Number, "a timer: you are woken once after so many milliseconds. Only for what no command can see").one_of(STARTS),
+                        must("after_ms", Number, "a timer: you are woken once after so many milliseconds, from 60000 to 3600000. Only for what no command can see").one_of(STARTS),
                         may("prompt", Long, "with {--after_ms}: what you are to do then", "you are only woken"),
                         may("watch", Text, "tell you of each line that matches this JavaScript regular expression. `.*` is every line", "only its end is told"),
                         on("detached", "it is a server that is to go on: you don't wait for its end", "you count as working until it ends"),

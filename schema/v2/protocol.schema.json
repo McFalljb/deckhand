@@ -151,10 +151,13 @@
       ]
     },
     "ActionItem": {
-      "description": "`rev`: the core counts it up with each change of what is `asked`.",
+      "description": "`rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.",
       "properties": {
         "asked": {
           "$ref": "#/$defs/ActionItemSet"
+        },
+        "free_text": {
+          "type": "boolean"
         },
         "rev": {
           "$ref": "#/$defs/Count"
@@ -166,7 +169,8 @@
       "required": [
         "asked",
         "rev",
-        "state"
+        "state",
+        "free_text"
       ],
       "type": "object"
     },
@@ -238,7 +242,7 @@
     },
     "ActionItemSet": {
       "additionalProperties": false,
-      "description": "One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they\nare. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything\nis different from before, an answer that was there doesn't count any more, and the user is asked anew.",
+      "description": "One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they\nare. `item`: the agent's own name for it. `only_options`: as in `ask_user`. `otherwise`: what the agent does until there is an answer. If anything\nis different from before, an answer that was there doesn't count any more, and the user is asked anew.",
       "properties": {
         "context": {
           "anyOf": [
@@ -250,14 +254,14 @@
             }
           ]
         },
-        "free_text": {
+        "item": {
+          "$ref": "#/$defs/Line"
+        },
+        "only_options": {
           "type": [
             "boolean",
             "null"
           ]
-        },
-        "item": {
-          "$ref": "#/$defs/Line"
         },
         "options": {
           "items": {
@@ -1101,13 +1105,23 @@
       "type": "object"
     },
     "AgentListReply": {
-      "description": "`watching`: what the caller watches.",
+      "description": "`watching`: what the caller watches. `level`: how much an agent like the caller may do where it is.",
       "properties": {
         "agents": {
           "items": {
             "$ref": "#/$defs/AgentRow"
           },
           "type": "array"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Level"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "watching": {
           "items": {
@@ -1658,7 +1672,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link doesn't say it, since it is sent notices.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.\n   A list of what runs in the background alone (`SubagentStop`) says `background`.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can\nput a text: what is `quiet` begins no turn itself, and goes along with that one.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.\n   A list of what runs in the background alone (`SubagentStop`) says `background`.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
       "properties": {
         "began": {
           "anyOf": [
@@ -2815,17 +2829,35 @@
       "type": "object"
     },
     "AnswerNews": {
+      "description": "The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want\nto answer.",
       "properties": {
-        "answer": {
-          "$ref": "#/$defs/Text"
-        },
         "ask": {
           "$ref": "#/$defs/AskId"
+        },
+        "chosen": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
+        "question": {
+          "$ref": "#/$defs/Text"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "ask",
-        "answer"
+        "question",
+        "chosen"
       ],
       "type": "object"
     },
@@ -3404,7 +3436,7 @@
     },
     "AskAnswer": {
       "additionalProperties": false,
-      "description": "What the user says to an agent's `ask_user`.",
+      "description": "What the user says to an agent's `ask_user`. With nothing of both they let the question go, and the agent is told so (`declined`).",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
@@ -3525,8 +3557,9 @@
     },
     "AskUser": {
       "additionalProperties": false,
+      "description": "The user may always write an answer of their own, unless there are `options` and it is `only_options`.",
       "properties": {
-        "free_text": {
+        "only_options": {
           "type": [
             "boolean",
             "null"
@@ -10317,7 +10350,7 @@
           "additionalProperties": false,
           "description": "Ask the user, and wait for the answer.",
           "properties": {
-            "free_text": {
+            "only_options": {
               "type": [
                 "boolean",
                 "null"
@@ -10907,14 +10940,14 @@
                 }
               ]
             },
-            "free_text": {
+            "item": {
+              "$ref": "#/$defs/Line"
+            },
+            "only_options": {
               "type": [
                 "boolean",
                 "null"
               ]
-            },
-            "item": {
-              "$ref": "#/$defs/Line"
             },
             "options": {
               "items": {
@@ -23402,11 +23435,30 @@
         },
         {
           "additionalProperties": false,
-          "description": "It did something. `tool`: what a subagent is using.",
+          "description": "It did something. `tool`: what a subagent is using. `matched`: the lines that its agent watches for, which it is told of\n(`MatchedNews`), at most 20 in one report. `more_matched`: so many others did, too.",
           "properties": {
             "fact": {
               "const": "task_output",
               "type": "string"
+            },
+            "matched": {
+              "items": {
+                "$ref": "#/$defs/Line"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "more_matched": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "task": {
               "$ref": "#/$defs/Line"
@@ -28944,33 +28996,41 @@
       "type": "string"
     },
     "MailNews": {
+      "description": "`images`: how many pictures there are. `agent.inbox` has them.",
       "properties": {
         "expects_reply": {
           "type": "boolean"
         },
         "from": {
-          "$ref": "#/$defs/AgentId"
+          "$ref": "#/$defs/Sender"
+        },
+        "images": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "mail": {
           "$ref": "#/$defs/MailId"
         },
         "text": {
           "$ref": "#/$defs/Text"
-        },
-        "title": {
-          "$ref": "#/$defs/Line"
         }
       },
       "required": [
         "mail",
         "from",
-        "title",
         "text",
         "expects_reply"
       ],
       "type": "object"
     },
     "MailRow": {
+      "description": "`text` and `images`: only of the one that was asked for.",
       "properties": {
         "bytes": {
           "$ref": "#/$defs/Count"
@@ -28989,7 +29049,16 @@
           ]
         },
         "from": {
-          "$ref": "#/$defs/AgentId"
+          "$ref": "#/$defs/Sender"
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/ImageData"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "mail": {
           "$ref": "#/$defs/MailId"
@@ -29006,15 +29075,11 @@
               "type": "null"
             }
           ]
-        },
-        "title": {
-          "$ref": "#/$defs/Line"
         }
       },
       "required": [
         "mail",
         "from",
-        "title",
         "bytes",
         "state",
         "expects_reply"
@@ -29244,6 +29309,35 @@
           "type": "string"
         }
       ]
+    },
+    "MatchedNews": {
+      "description": "Lines of a task that runs, which its agent watches for. `more`: so many others there were.",
+      "properties": {
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "$ref": "#/$defs/TaskRow"
+        }
+      },
+      "required": [
+        "task",
+        "lines"
+      ],
+      "type": "object"
     },
     "MemoryForget": {
       "additionalProperties": false,
@@ -30348,13 +30442,19 @@
       "type": "object"
     },
     "News": {
-      "description": "`seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice\nonly with the same number.",
+      "description": "`seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice\nonly with the same number. `quiet`: it begins no turn and ends no `wait` for something else. It goes along with the next one\nthat isn't, with the agent's next prompt, or with the answer to its next `wait`.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Wall"
         },
         "news": {
           "$ref": "#/$defs/NewsItem"
+        },
+        "quiet": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "seq": {
           "$ref": "#/$defs/Count"
@@ -30375,6 +30475,19 @@
           "properties": {
             "kind": {
               "const": "task",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MatchedNews",
+          "properties": {
+            "kind": {
+              "const": "matched",
               "type": "string"
             }
           },
@@ -30516,6 +30629,26 @@
         "paid_by"
       ],
       "type": "object"
+    },
+    "NoReply": {
+      "description": "Why nobody answers a question to another agent.",
+      "oneOf": [
+        {
+          "const": "expired",
+          "description": "Not in the time that it had.",
+          "type": "string"
+        },
+        {
+          "const": "declined",
+          "description": "Whoever was asked won't, or the user keeps it from them.",
+          "type": "string"
+        },
+        {
+          "const": "gone",
+          "description": "They have ended, or are in another conversation.",
+          "type": "string"
+        }
+      ]
     },
     "NotStarted": {
       "description": "Its tab is there again after a restart, and it starts when it is shown.",
@@ -42361,6 +42494,7 @@
       ]
     },
     "ReplyNews": {
+      "description": "What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.",
       "properties": {
         "from": {
           "$ref": "#/$defs/AgentId"
@@ -42369,18 +42503,34 @@
           "$ref": "#/$defs/MailId"
         },
         "text": {
-          "$ref": "#/$defs/Text"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "without": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoReply"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "mail",
-        "from",
-        "text"
+        "from"
       ],
       "type": "object"
     },
     "ReportReply": {
-      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook\nhas printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told\nwhen its conversation begins or goes on and after each compaction, in the answer to the report that says so.",
+      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook\nhas printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told\nwhen its conversation begins or goes on and after each compaction, in the answer to the report that says so. `tasks`: each that\nthis report began, and with `now` each that runs: an agent that knows only `sh1` can say `wait` with `task_7`.",
       "properties": {
         "context": {
           "anyOf": [
@@ -42409,6 +42559,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/TaskNamed"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         },
         "title": {
@@ -43262,6 +43421,46 @@
           "type": "object"
         }
       ]
+    },
+    "Sender": {
+      "description": "Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentId"
+        },
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "agent",
+        "harness",
+        "title"
+      ],
+      "type": "object"
     },
     "Serial": {
       "pattern": "^(0|[1-9][0-9]{0,18})$",
@@ -47644,6 +47843,22 @@
         }
       ]
     },
+    "TaskNamed": {
+      "description": "`name`: the harness's own.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Line"
+        },
+        "task": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "name",
+        "task"
+      ],
+      "type": "object"
+    },
     "TaskNews": {
       "properties": {
         "task": {
@@ -48123,6 +48338,11 @@
     },
     "TimeNews": {
       "type": "object"
+    },
+    "TimerMs": {
+      "maximum": 3600000,
+      "minimum": 60000,
+      "type": "integer"
     },
     "Toast": {
       "properties": {
@@ -50622,7 +50842,7 @@
       "type": "object"
     },
     "WaitFor": {
-      "description": "Something that ends a `wait`. Without any, everything the caller started does.",
+      "description": "Something that ends a `wait`. Without any, everything the caller started does. `Task`: one of the caller's own, or the\nagent that this line of theirs is (`TaskRow::agent`).",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -50683,7 +50903,7 @@
               "type": "string"
             },
             "ms": {
-              "$ref": "#/$defs/Count"
+              "$ref": "#/$defs/TimerMs"
             }
           },
           "required": [
@@ -50695,7 +50915,7 @@
       ]
     },
     "WaitReply": {
-      "description": "With no news: what still runs, or the last results if nothing does.",
+      "description": "With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the\nnews, and the next `wait` has the rest at once.",
       "properties": {
         "last": {
           "items": {
@@ -50703,6 +50923,12 @@
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "more": {
+          "type": [
+            "boolean",
             "null"
           ]
         },

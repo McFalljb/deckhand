@@ -152,9 +152,12 @@ fn is_in_git(way: &str) -> bool {
     way.split('/').any(|part| part.eq_ignore_ascii_case(".git"))
 }
 
+/// The home folder by both its names. Without the first nobody can tell what is above it.
+type Homes<'a> = [Option<&'a Place>; 2];
+
 impl Workspace {
     /// Every folder that counts for this caller and this act.
-    fn roots(&self, home: Option<&Place>, who: &Caller, what: For) -> Vec<Root> {
+    fn roots(&self, homes: Homes<'_>, who: &Caller, what: For) -> Vec<Root> {
         let places = places(who, what);
         let root = |folder: &Place, project, is| Root { folder: folder.clone(), project, is, checkout_of: None };
         let projects = self.projects.iter().filter(|(_, it)| !it.forgotten && self.is_there(&it.folder) != Some(false));
@@ -163,7 +166,7 @@ impl Workspace {
         let bases = all.iter().filter(|root| root.is == WORK).cloned().collect::<Vec<_>>();
         for base in &bases {
             let shown = self.tree_root(viewer(who), &base.folder);
-            all.extend(self.others_of(home, &base.folder).filter(|it| is_here(who) || !it.guarded).map(|it| Root {
+            all.extend(self.others_of(homes, &base.folder).filter(|it| is_here(who) || !it.guarded).map(|it| Root {
                 folder: it.folder.clone(),
                 project: base.project,
                 is: if Some(&it.folder) == shown { WORK } else { LISTED },
@@ -179,13 +182,14 @@ impl Workspace {
     /// The other checkouts that this project's or session's folder may show: **only if it is the top of its repository itself**, so
     /// that a package in a large repository, or a folder in a home folder that is one, gives nothing away of the rest. Never one at
     /// or above the home folder, and none that the last look couldn't tell of.
-    pub(super) fn others_of<'a>(&'a self, home: Option<&'a Place>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
+    pub(super) fn others_of<'a>(&'a self, homes: Homes<'a>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
         let is_sure = self.looked(base).is_some_and(|it| it.sure);
-        self.on_record(home, base).filter(move |it| is_sure && it.sure)
+        self.on_record(homes, base).filter(move |it| is_sure && it.sure)
     }
     /// The same with those: it can still be one.
-    pub(super) fn on_record<'a>(&'a self, home: Option<&'a Place>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
-        let is_above_home = move |folder: &Place| home.is_none_or(|home| folder.way_to(home).is_some());
+    pub(super) fn on_record<'a>(&'a self, homes: Homes<'a>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
+        // fs_read:104 (wt_homes)
+        let is_above_home = move |folder: &Place| homes[0].is_none() || homes.into_iter().flatten().any(|home| folder.way_to(home).is_some());
         let of = self.looked(base).and_then(|it| it.git.of.as_ref()).filter(|(top, _)| top == base && !is_above_home(base));
         let checkouts = of.and_then(|(_, common)| self.repositories.get(common)).map_or(&[][..], |it| &it.checkouts);
         checkouts.iter().filter(move |it| it.folder != *base && it.is.is_some() && !is_above_home(&it.folder))
@@ -202,9 +206,9 @@ fn outside() -> Refusal {
 /// Whether this caller gets at a place at all, for this, by its path alone. `place` is a real one, or one that a worker has yet to look
 /// at with [`bounds`].
 pub fn reach(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Reached, Refusal> {
-    let (it, home) = (&model.workspace, model.engine.home());
+    let it = &model.workspace;
     let place = it.real_name(place);
-    let roots = it.roots(home, who, what);
+    let roots = it.roots(model.engine.homes(), who, what);
     let own = own_project(model, who);
     let is_own = |root: &Root| own.is_some() && root.project == own;
     judge(&roots, places(who, what) & ELSE != 0, is_here(who), &place, what).and_then(|root| {
@@ -294,7 +298,7 @@ pub struct Bounds {
 /// The same as [`reach`], and for the worker.
 pub fn bounds(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Bounds, Refusal> {
     let at = reach(model, who, place, what)?.at;
-    let roots = model.workspace.roots(model.engine.home(), who, what);
+    let roots = model.workspace.roots(model.engine.homes(), who, what);
     Ok(Bounds { place: place.clone(), what, roots, everywhere: places(who, what) & ELSE != 0, here: is_here(who), own: own_project(model, who), at })
 }
 impl Bounds {

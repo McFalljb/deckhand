@@ -388,8 +388,28 @@ fn a_checkout_that_isnt_one_any_more_gives_nothing() {
 fn without_a_home_folder_no_checkout_counts() {
     let desk = a_world();
     let site = place("/w/site");
-    let others = |home: Option<&Place>| desk.model().workspace.others_of(home, &site).count();
-    assert_eq!([others(Some(&place(HOME))), others(None), others(Some(&place("/w/fix/ada")))], [2, 0, 1]);
+    let (ada, in_fix) = (place(HOME), place("/w/fix/ada"));
+    let others = |homes| desk.model().workspace.others_of(homes, &site).count();
+    assert_eq!([[Some(&ada), None], [None, None], [Some(&in_fix), None]].map(others), [2, 0, 1]);
+    assert_eq!(others([Some(&ada), Some(&in_fix)]), 1, "what the home folder is called is in there, as a link");
+}
+
+/// v1's `fs_base_roots`: the folder of an open session counts as a project's does, and only as long as it is open.
+#[test]
+fn an_open_session_alone_makes_its_repository_known() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/site", &["/w/site-fix"]);
+    repository(&disk, "/w/tool", &["/w/tool-fix"]);
+    projects(&mut desk, ["/w/site"]);
+    let site = super::super::project_at(desk.model(), &place("/w/site"));
+    let browser = everybody().remove(1);
+    let gets = |desk: &Desk| ["/w/tool/a.txt", "/w/tool-fix/a.txt", "/w/site-fix/a.txt"].map(|at| looked(desk, &browser, &place(at), For::List).is_ok());
+    assert_eq!(gets(&desk), [false, false, true]);
+    works(&mut desk, 1, "/w/tool", site);
+    assert_eq!(gets(&desk), [true, true, true]);
+    desk.does(|cx| super::super::works_in(cx, SessionId::here(1), None));
+    assert_eq!(gets(&desk), [false, false, true]);
 }
 
 /// A project whose folder is gone, or that somebody let go of, isn't a place where anybody works.

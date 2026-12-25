@@ -122,8 +122,9 @@ struct Store {
 /// What the core is told of itself and its machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
-    /// The real one, if that is a link.
+    /// The home folder as it is, and as the system says it if that is a link to it.
     pub home: Place,
+    pub home_said: Option<Place>,
     pub name: Line,
     pub os: Line,
     pub arch: Line,
@@ -1003,6 +1004,11 @@ impl Own {
     }
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
+    }
+    /// By both its names.
+    pub(crate) fn homes(&self) -> [Option<&Place>; 2] {
+        let setup = self.setup.get(&());
+        [setup.map(|setup| &setup.home), setup.and_then(|setup| setup.home_said.as_ref())]
     }
     pub(crate) fn temporary(&self) -> &[Place] {
         self.setup.get(&()).map_or(&[], |setup| &setup.temporary)

@@ -95,12 +95,12 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
 }
 /// A tree shows its own folder again once the checkout that it showed surely isn't one any more.
 pub fn drop_lost(cx: &mut Cx<'_>) {
-    let (it, home) = (&cx.model.workspace, cx.model.engine.home());
+    let (it, homes) = (&cx.model.workspace, cx.model.engine.homes());
     let is_lost = |base: &Place, shown: &Shown| {
         let Some(looked) = it.looked(base).filter(|it| it.sure && it.is.is_some()) else { return false };
         let Some((_, common)) = &looked.git.of else { return true };
         let known = it.repositories.get(common).filter(|known| known.over.is_some() && known.lacks.is_none());
-        known.is_some() && !it.on_record(home, base).any(|it| it.folder == shown.folder)
+        known.is_some() && !it.on_record(homes, base).any(|it| it.folder == shown.folder)
     };
     let lost: Vec<_> = it.trees.iter().filter(|((_, base), shown)| is_lost(base, shown)).map(|(key, _)| key.clone()).collect();
     lost.iter().for_each(|key| drop(cx.model.workspace.trees.remove(key)));
@@ -266,7 +266,7 @@ fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
     let (known, lacks) = (known.checkouts.clone(), if is_sure { known.lacks } else { Some(Lacks::Unread) });
     let is_elsewhere = cx.see().is_elsewhere();
     // (a browser can name one of those that a project may show, and gets no others)
-    let others: Vec<Place> = cx.model.workspace.others_of(cx.model.engine.home(), base).filter(|it| !it.guarded).map(|it| it.folder.clone()).collect();
+    let others: Vec<Place> = cx.model.workspace.others_of(cx.model.engine.homes(), base).filter(|it| !it.guarded).map(|it| it.folder.clone()).collect();
     let is_told = |it: &&Checkout| !is_elsewhere || it.folder == *base || others.contains(&it.folder);
     if is_elsewhere {
         others.iter().for_each(|folder| cx.show_folder(folder));
@@ -350,7 +350,7 @@ impl Step for Shows {
 /// Only what is on record there is shown, whoever asks.
 fn may_show(cx: &Cx<'_>, base: &Place, path: &Place) -> bool {
     let is_elsewhere = cx.see().is_elsewhere();
-    cx.model.workspace.others_of(cx.model.engine.home(), base).any(|it| it.folder == *path && !(is_elsewhere && it.guarded))
+    cx.model.workspace.others_of(cx.model.engine.homes(), base).any(|it| it.folder == *path && !(is_elsewhere && it.guarded))
 }
 fn shows(cx: &mut Cx<'_>, base: Place, path: Place) -> Outcome<Done> {
     let trees = &mut cx.model.workspace.trees;

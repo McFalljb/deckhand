@@ -218,6 +218,7 @@ impl Home {
                 io: Box::new(World { links: links.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
                 setup: Box::new(move |window| Setup {
                     home: Place::new("/home/ada").unwrap(),
+                    home_said: None,
                     name: text("desk"),
                     os: text("linux"),
                     arch: text("x86_64"),

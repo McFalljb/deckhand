@@ -222,7 +222,8 @@ mod tests {
             let (mut events, mut core) = (Events::default(), Core::default());
             events.ask(EventsSubscribe { since: Some(place(1, 0)), ..listens() }, 1);
             events.pong(1);
-            let (mut ping, mut last) = (1, 0);
+            // (`gone`: the last thing that was read is that some are)
+            let (mut ping, mut last, mut gone) = (1, 0, false);
             for now in all.into_iter().chain([Now::IsRead(usize::MAX)]) {
                 match now {
                     Now::Happens(more) => core.happens(&mut events, more),
@@ -236,7 +237,7 @@ mod tests {
                     Now::KnowsMore { more, before } => {
                         // (both questions are asked before the first one is answered)
                         let from = events.again(ping + 1).unwrap().since.unwrap().seq.get();
-                        last = (last + more).min(core.happened);
+                        (last, gone) = ((last + more).min(core.happened), false);
                         events.ask(EventsSubscribe { since: Some(place(1, last)), ..listens() }, ping + 2);
                         core.says_from(&mut events, from, before);
                         events.pong(ping + 1);
@@ -245,7 +246,6 @@ mod tests {
                         events.pong(ping);
                     }
                     Now::IsRead(most) => {
-                        let mut gone = false;
                         for _ in 0..most {
                             if events.is_behind() {
                                 ping += 1;
@@ -261,14 +261,13 @@ mod tests {
                                 }
                             }
                         }
-                        // (what is said to be missed can be the last thing that is read)
-                        if gone { last = events.last.unwrap().seq.get(); }
                     }
                 }
                 prop_assert!(events.waits.len() + events.held.len() <= WAIT_MAX);
                 prop_assert_eq!(events.bytes, events.waits.iter().map(|it| it.1).chain(events.held.values().map(|it| it.1)).sum::<usize>());
             }
-            prop_assert_eq!(last, core.happened);
+            // (what is said to be missed can be the last thing of all)
+            prop_assert_eq!(if gone { events.last.unwrap().seq.get() } else { last }, core.happened);
         }
     }
 

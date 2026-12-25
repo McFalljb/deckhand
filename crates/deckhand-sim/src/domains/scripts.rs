@@ -204,9 +204,10 @@ impl Scripts {
     }
     /// Something else would be lost by now, or nothing.
     fn loses(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let n = *dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && run.book[**n].lives()))?.0;
+        let (n, script) = dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && run.book[**n].lives()))?;
         let what = dice.one_of(["set lost.q# vim", "set lost.q# npm", "unset lost.q#"])?.replace('#', &n.to_string());
-        run.book[n].because(ErrorCode::Stale);
+        // (two can have asked for the same)
+        self.asked.iter().filter(|(_, other)| *other == script).for_each(|(n, _)| run.book[*n].because(ErrorCode::Stale));
         run.does(|cx| probe::does(cx, &what));
         Some(())
     }

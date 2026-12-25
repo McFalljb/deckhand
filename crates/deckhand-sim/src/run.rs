@@ -684,6 +684,13 @@ impl Run {
         }))?;
         self.sees();
         let (who, id, command) = (self.book[n].who, self.book[n].id, self.book[n].command.clone());
+        // (the question can be about another request by now, which asked for the same)
+        if let Command::ConfirmAccept(ConfirmAccept { ask, .. }) | Command::ConfirmCancel(ConfirmCancel { ask }) = &command
+            && let Some(of) = self.desk.asked_by(*ask)
+            && let Some(About::Agrees(other, _) | About::Unwants(other, _)) = &mut self.book[n].about
+        {
+            *other = self.ids[&of];
+        }
         self.is_sent(n);
         self.desk.says(&self.people[who].it, &ClientMessage::Command(Request { id, command }));
         self.sees();

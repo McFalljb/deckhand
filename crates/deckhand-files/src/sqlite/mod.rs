@@ -217,6 +217,17 @@ pub fn remove(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Another program's, as it is in its file. Nothing is written to it. (One with a log beside it says so in two bytes, and has none here.)
+pub(crate) fn of_bytes(mut file: Vec<u8>) -> Result<Connection, rusqlite::Error> {
+    if let Some(versions) = file.get_mut(18..20) {
+        versions.fill(1);
+    }
+    let mut connection = Connection::open_in_memory()?;
+    connection.deserialize_read_exact(c"main", &*file, file.len(), true)?;
+    guard(&connection)?;
+    Ok(connection)
+}
+
 /// One that is gone when it is closed.
 fn open_in_memory(schema: &Schema) -> Result<Connection, OpenError> {
     let mut connection = Connection::open_in_memory_with_flags(flags(OpenFlags::SQLITE_OPEN_READ_WRITE))?;

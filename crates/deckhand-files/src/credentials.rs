@@ -335,6 +335,25 @@ pub fn is_secret_in_package(name: &str) -> bool {
     looks_secret(name) || name.ends_with(".kdbx") || name == "credentials.json" || PI_SIGN_INS.contains(&name) || SIGN_INS.contains(&name)
 }
 
+/// Whether a path that somebody wrote, whole or not, leads to a sign-in or a key, by its names alone. For what remembers commands: any
+/// word of one can be given, so a name is one only if it looks like a file's.
+pub fn is_secret_path(path: &str) -> bool {
+    let path = &*path.trim_end_matches(['.', '!', '?', '/']).to_lowercase();
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let is_data = DATA_EXTENSIONS.iter().any(|end| !end.is_empty() && name.ends_with(end));
+    name == ".env"
+        || name == ".envrc"
+        || name.starts_with(".env.")
+        || SECRET_DOTFILES.contains(&name)
+        || SIGN_INS.contains(&name)
+        || PI_SIGN_INS.contains(&name)
+        || name.starts_with(".claude.json.")
+        || is_key(name)
+        || name.ends_with(".env")
+        || is_data && ["token", "secret", "credential"].iter().any(|word| name.contains(word))
+        || SECRET_PLACES.iter().any(|place| path.starts_with(place) || path.contains(&format!("/{place}")))
+}
+
 /// Whether a folder of this name is for secrets. `.git` is one: its config may hold a token.
 pub fn is_secret_folder(name: &str) -> bool {
     SECRET_FOLDERS.contains(&&*name.to_lowercase())

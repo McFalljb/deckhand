@@ -7,7 +7,7 @@ use serde_json::Value;
 ///
 /// Only the first lines of the conversation decide. A chat of a person's often has attachments further down that
 /// an SDK wrote, and it is still theirs.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Origin {
     helper: Option<bool>,
     sdk: Option<bool>,
@@ -30,8 +30,14 @@ impl Origin {
         true
     }
 
-    pub fn is_program(self) -> bool {
-        self.helper == Some(true) || self.sdk == Some(true)
+    /// Whether a person has it, and not a helper or a program over the SDK. `None`: only a program so far. One line that isn't the SDK's
+    /// makes it a person's.
+    pub fn is_a_persons(self) -> Option<bool> {
+        match self {
+            Self { helper: Some(true), .. } => Some(false),
+            Self { sdk: Some(true), .. } => None,
+            _ => Some(true),
+        }
     }
 }
 

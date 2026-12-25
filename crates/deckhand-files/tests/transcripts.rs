@@ -283,10 +283,10 @@ fn half_an_emoji_costs_a_character_and_not_the_line() {
     }
 }
 
-fn origin(lines: &[&str]) -> (bool, Vec<bool>) {
+fn origin(lines: &[&str]) -> (Option<bool>, Vec<bool>) {
     let mut origin = claude::Origin::default();
     let kept = lines.iter().map(|line| origin.see(&object(line))).collect();
-    (origin.is_program(), kept)
+    (origin.is_a_persons(), kept)
 }
 
 #[test]
@@ -298,23 +298,24 @@ fn a_claude_chat_is_a_persons_unless_its_first_lines_say_otherwise() {
     let attachment = r#"{"type":"attachment","entrypoint":"sdk-ts"}"#;
     let meta = r#"{"type":"user","isMeta":true,"entrypoint":"sdk-ts"}"#;
     let cases = [
-        (vec![], false),
-        (vec![own], false),
-        (vec![sdk], true),
-        (vec![sdk, bare], true),
+        (vec![], Some(true)),
+        (vec![own], Some(true)),
+        // (a person can still go on with it)
+        (vec![sdk], None),
+        (vec![sdk, bare], None),
         // a person's, whatever comes later
-        (vec![own, attachment, sdk], false),
-        (vec![attachment, meta, own], false),
-        (vec![attachment, meta], false),
-        (vec![bare, sdk], false),
-        (vec![sdk, own], false),
-        (vec![helper], true),
+        (vec![own, attachment, sdk], Some(true)),
+        (vec![attachment, meta, own], Some(true)),
+        (vec![attachment, meta], Some(true)),
+        (vec![bare, sdk], Some(true)),
+        (vec![sdk, own], Some(true)),
+        (vec![helper], Some(false)),
     ];
-    for (lines, is_program) in cases {
-        assert_eq!(origin(&lines).0, is_program, "{lines:?}");
+    for (lines, is_a_persons) in cases {
+        assert_eq!(origin(&lines).0, is_a_persons, "{lines:?}");
     }
     // a helper's line within a person's chat
-    assert_eq!(origin(&[own, helper]), (false, vec![true, false]));
+    assert_eq!(origin(&[own, helper]), (Some(true), vec![true, false]));
 }
 
 #[test]

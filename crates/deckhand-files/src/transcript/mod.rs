@@ -2,21 +2,37 @@
 //!
 //! [`Lines`] reads the lines, and a module per agent says what one means. All of it is another program's: a line
 //! that is too long, broken or of an unknown kind is passed over, never an error of the file.
+//!
+//! Whoever wants a chat and not a line has it alike from all of them: [`Harness::chat_at`] says which file is which chat, [`Reader`]
+//! what was said and done in it, and [`Indexer`] what of that is worth finding again.
 
+pub mod antigravity;
+mod before;
+mod calls;
 pub mod claude;
 pub mod codex;
 pub mod copilot;
+mod find;
+mod indexer;
 mod lines;
 pub mod pi;
+mod reader;
 
+pub use before::Before;
+pub use find::Named;
+pub use indexer::{Indexer, PIECE, Piece, Said};
+#[cfg(feature = "zstd")]
+pub use lines::unpacked;
 pub use lines::{Limits, Line, Lines, LinesError, Place};
+pub use reader::{About, Part, Reader, What, is_notice};
 
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 
 pub type Object = Map<String, Value>;
 
 /// Who writes chats.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Harness {
     Claude,
     Codex,
@@ -38,6 +54,19 @@ impl Harness {
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|it| it.name() == name)
     }
+}
+
+/// The text without its secrets. All of it at once: what is cut off can say that the rest is one.
+///
+/// **A stand-in** until `secrets::hidden` is here: then that takes its place, and nothing else changes. It knows one kind of token.
+fn hidden(text: &str) -> Cow<'_, str> {
+    const TOKEN: &str = "ghp_";
+    if !text.contains(TOKEN) {
+        return Cow::Borrowed(text);
+    }
+    let mut parts = text.split(TOKEN);
+    let first = parts.next().unwrap_or_default().to_owned();
+    Cow::Owned(parts.fold(first, |clean, part| clean + concat!("[REDA", "CTED]") + part.trim_start_matches(|c: char| c.is_ascii_alphanumeric())))
 }
 
 /// The object on a line. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text

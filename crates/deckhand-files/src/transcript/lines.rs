@@ -297,3 +297,14 @@ impl<'a> Lines<&'a File> {
 fn source<R>(file: R, limits: Limits) -> Source<R> {
     Source { file, left: limits.read, is_over: false, failure: None, read: 0 }
 }
+
+/// At most `most` bytes of the text of a file compressed with zstd, from this one on. What stands before is unpacked again. Of a file
+/// that ends too early, or is damaged further on, it is what was good.
+#[cfg(feature = "zstd")]
+pub fn unpacked(file: &[u8], from: u64, most: usize) -> Result<Vec<u8>, LinesError> {
+    let mut decoder = zstd::stream::read::Decoder::new(file).map_err(LinesError::Io)?;
+    decoder.window_log_max(WINDOW_LOG).map_err(LinesError::Io)?;
+    let mut text = vec![];
+    let read = io::copy(&mut (&mut decoder).take(from), &mut io::sink()).and_then(|_| decoder.take(most as u64).read_to_end(&mut text));
+    if read.is_err() && from == 0 && text.is_empty() && !file.is_empty() { Err(LinesError::Damaged) } else { Ok(text) }
+}

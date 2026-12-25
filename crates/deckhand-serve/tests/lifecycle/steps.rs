@@ -41,61 +41,71 @@ fn is_a_step(call: libc::c_long, flags: u64) -> bool {
 /// What a program did: the call, and its first argument, which for many is a descriptor.
 type Step = (libc::c_long, u64);
 
-/// Runs a program and kills it before its step number `last`. If it came to its end before that: all of its steps.
-#[expect(clippy::disallowed_methods, reason = "this test program has one thread, and only asks to be traced")]
+/// Runs a program and kills it before its step number `last`, whichever of its threads does that. If it came to its end before
+/// that: all of its steps.
+#[expect(clippy::disallowed_methods, reason = "it only asks to be traced")]
 #[expect(clippy::zombie_processes, reason = "it is waited for as whoever traces it has to")]
-fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
+pub fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
     // SAFETY: one system call, which has no conditions.
     unsafe { command.pre_exec(|| if libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }) };
     let child = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let pid = child.id() as libc::pid_t;
-    let go_on = |signal: libc::c_int| {
-        // SAFETY: the child is ours, is traced, and stands still.
-        assert_eq!(unsafe { libc::ptrace(libc::PTRACE_SYSCALL, pid, 0, signal) }, 0, "{}", io::Error::last_os_error());
+    let go_on = |thread: libc::pid_t, signal: libc::c_int| {
+        // SAFETY: the thread is the child's, is traced, and stands still. (Or another one has just ended them all: that is said next.)
+        let _ = unsafe { libc::ptrace(libc::PTRACE_SYSCALL, thread, 0, signal) };
     };
-    let mut status = 0;
-    let mut wait = || {
+    // which thread, and how it is. Nobody else is this test's to wait for
+    let wait = || {
+        let mut status = 0;
         // SAFETY: `status` is writable.
-        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
-        status
+        let thread = unsafe { libc::waitpid(-1, &mut status, libc::__WALL) };
+        assert!(thread > 0, "{}", io::Error::last_os_error());
+        (thread, status)
     };
-    assert!(libc::WIFSTOPPED(wait()), "it stands still when the program begins");
-    // EXITKILL: it ends with this test
-    let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL;
+    assert!(matches!(wait(), (its, status) if its == pid && libc::WIFSTOPPED(status)), "it stands still when the program begins");
+    // EXITKILL: it ends with this test. CLONE: its threads are traced too, and not what it starts
+    let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL | libc::PTRACE_O_TRACECLONE;
     // SAFETY: as above.
     assert_eq!(unsafe { libc::ptrace(libc::PTRACE_SETOPTIONS, pid, 0, options) }, 0);
     let mut steps = vec![];
-    let mut signal = 0;
+    let mut threads = BTreeSet::from([pid]);
+    go_on(pid, 0);
     loop {
-        go_on(signal);
-        let status = wait();
+        let (thread, status) = wait();
         if !libc::WIFSTOPPED(status) {
-            return Some(steps);
+            if thread == pid {
+                return Some(steps); // (it is the last one of them that is told)
+            }
+            continue;
         }
-        signal = libc::WSTOPSIG(status);
+        let signal = libc::WSTOPSIG(status);
         if signal != libc::SIGTRAP | 0x80 {
-            continue; // a signal for it, which it gets
+            // a new thread stands still at first, one that begins another has a word of its own, and everything else is a signal
+            // for it, which it gets
+            let is_its = threads.insert(thread) || status >> 16 != 0;
+            go_on(thread, if is_its { 0 } else { signal });
+            continue;
         }
-        signal = 0;
         // SAFETY: a struct of numbers, that the kernel fills in.
         let mut about: libc::ptrace_syscall_info = unsafe { std::mem::zeroed() };
         // SAFETY: it is writable for the size that is said.
-        let size = unsafe { libc::ptrace(libc::PTRACE_GET_SYSCALL_INFO, pid, size_of_val(&about), &raw mut about) };
-        assert!(size > 0, "{}", io::Error::last_os_error());
-        if about.op != libc::PTRACE_SYSCALL_INFO_ENTRY {
+        let size = unsafe { libc::ptrace(libc::PTRACE_GET_SYSCALL_INFO, thread, size_of_val(&about), &raw mut about) };
+        if size <= 0 || about.op != libc::PTRACE_SYSCALL_INFO_ENTRY {
+            go_on(thread, 0);
             continue;
         }
         // SAFETY: the kernel says that this is the one that it has filled in.
         let entry = unsafe { about.u.entry };
         if is_a_step(entry.nr as libc::c_long, entry.args[2]) {
             if steps.len() == last {
-                // SAFETY: as above. It stands still, so nobody has waited for its end yet.
+                // SAFETY: as above. Nobody has waited for its end yet.
                 assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-                while libc::WIFSTOPPED(wait()) {}
+                while !matches!(wait(), (its, status) if its == pid && !libc::WIFSTOPPED(status)) {}
                 return None;
             }
             steps.push((entry.nr as libc::c_long, entry.args[0]));
         }
+        go_on(thread, 0);
     }
 }
 

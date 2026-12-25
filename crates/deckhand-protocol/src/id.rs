@@ -528,6 +528,13 @@ pub fn machine_of(value: &mut impl HasIds) -> Result<Option<MachineId>, MixedMac
     if mixed { Err(MixedMachines) } else { Ok(found.flatten()) }
 }
 
+/// Whether an id in it names another machine. **Then it is on that one,** whether or not anybody here knows its session or its project.
+pub fn is_on_another_machine(mut what: impl HasIds) -> bool {
+    let mut is = false;
+    what.each_id(&mut |machine| is |= machine.is_some());
+    is
+}
+
 /// What this machine was told by `from`, in which `from`'s own ids name nobody: now they name it. `from`
 /// can't speak of a third machine, nor of this one.
 pub fn told_by(from: MachineId, value: &mut impl HasIds) -> Result<(), MixedMachines> {

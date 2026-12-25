@@ -90,7 +90,10 @@ pub trait Handle: CommandArgs {
     fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
         None
     }
-    /// What it does, for a question to the user.
+    /// What it does, for a question to the user. **Their yes is to these very words,** and the command is refused once they are others.
+    /// So where a request names something by another name, like the agent of a tab, say here by its own id what that is now; and say
+    /// nothing that can change without being something else: no title, no count, no time, nor what the command itself changes between two
+    /// of its steps. (What would be lost, `warns` says.)
     fn asks(&self, _: &Cx<'_>) -> String {
         Self::NAME.about().into()
     }

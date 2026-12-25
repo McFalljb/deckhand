@@ -12,8 +12,9 @@
 //! | 7. after each one that is stored | whatever is said to run lives, and every end that was said while nothing could be stored is there |
 //!
 //! **A commit that failed** can have been undone, or this core still owes it. Nobody outside can tell which. But the next one has
-//! all that is owed in it, so only the last one is kept (`tried`), until one is stored. The word with it or without it is right.
-//! Only a new epoch is never undone: the core goes by it from its start.
+//! all that is owed in it, so only the last one is kept (`tried`), until one is stored. The word with it or without it is right,
+//! and so is that with what was owed before, if a request was to begin in it. Only a new epoch is never undone: the core goes by it
+//! from its start.
 
 use std::collections::BTreeMap;
 
@@ -155,6 +156,11 @@ impl Stored {
     fn is_running(&self, id: RequestId) -> bool {
         self.records.get(&id).is_some_and(|record| record.end == End::Running)
     }
+    /// It was to begin in this commit. If that was undone, all that is owed is that its client has let go of a later one.
+    fn is_behind_if_undone(&self, id: RequestId, tried: &Commit) -> bool {
+        let was_to_begin = matches!(tried.records.get(&id), Some(Some(Record { end: End::Running, .. }))) && !self.records.contains_key(&id);
+        was_to_begin && tried.marks.get(&id.client).is_some_and(|up_to| *up_to >= Some(id.seq.get()))
+    }
     /// What this store says of a request that isn't over, or is. (Nobody has it running that doesn't live: rule 7.)
     fn word(&self, id: RequestId, epoch: Option<StoreEpoch>, with: Option<&Commit>, lives: bool) -> Word {
         let record = with.and_then(|commit| commit.records.get(&id)).map_or_else(|| self.records.get(&id), Option::as_ref);
@@ -191,6 +197,7 @@ impl Judge {
         if !asked.surely_lives() {
             words.push(self.word(n, None, asked.lives()));
             words.extend(self.tried.as_ref().map(|tried| self.word(n, Some(tried), asked.lives())));
+            words.extend(self.tried.as_ref().filter(|tried| self.stored.is_behind_if_undone(asked.id, tried)).map(|_| Word::NobodyKnows));
         }
         // (an end that was said and can't be stored yet is owed: whoever sends it again hears that, and it isn't done anew)
         let tried = self.tried.as_ref().and_then(|tried| tried.records.get(&asked.id)?.as_ref());

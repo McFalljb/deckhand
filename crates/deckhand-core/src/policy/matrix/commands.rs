@@ -41,6 +41,10 @@ const MORE: &[(CommandName, &str, &str)] = &[
     (CommandName::SkillAdopt, "scope", r#"{"all":true}"#),
     (CommandName::AgentProfileCreate, "fields", r#"{"harnesses":{"all":true}}"#),
     (CommandName::PluginStyleClear, "which", r#"{"all":true}"#),
+    (CommandName::SkillGraduate, "version", "1"),
+    (CommandName::PluginPropose, "files", r#"{"plugin.toml":"x"}"#),
+    (CommandName::BrowserScroll, "dy", "1"),
+    (CommandName::AppInput, "events", r#"[{"event":"key"}]"#),
 ];
 fn a(schema: &Value, all: &Value, of: &str) -> Value {
     if let Some(name) = schema["$ref"].as_str() {

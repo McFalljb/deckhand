@@ -12,7 +12,7 @@ use deckhand_protocol::{
     },
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
-    limits::LINE_CHARS_MAX,
+    limits::{LINE_CHARS_MAX, URL_BYTES_MAX},
 };
 use serde_json::{Value, json};
 
@@ -26,8 +26,8 @@ impl Edge for Here {
     fn reader(&self) -> Reader<'_> {
         self.0
     }
-    fn whole(&self, path: &str) -> String {
-        if path.starts_with(['/', '~']) { path.into() } else { format!("/work/web/{path}") }
+    fn whole(&self, path: &str) -> Result<String, String> {
+        Ok(if path.starts_with(['/', '~']) { path.into() } else { format!("/work/web/{path}") })
     }
     fn input(&self) -> Result<String, String> {
         Ok("two\nlines\n".into())
@@ -114,6 +114,8 @@ fn a_mistake_is_named() {
         ("browser click", "`<tab>` is missing: a browser tab's id, like `tab_7`."),
         ("browser click tab_7 a b", "“b” is too much here. Put a text with spaces between quotes."),
         ("browser click tab_7 a --softly", "There is no argument `softly` here. There are: `<tab>`, `<selector>`, `--x`, `--y`, `--button`, `--double`, `--modifiers`."),
+        ("browser click tab_7 a --buton left", "There is no argument `buton` here. Do you mean `--button`? There are: "),
+        ("wait --timeout 5", "There is no argument `timeout` here. Do you mean `--timeout-ms`? There are: "),
         ("browser click tab_7 a --button", "A value is missing after --button: `left`, `middle` or `right`."),
         ("browser click tab_7 a --button left --button right", "`button` is there twice."),
         ("browser click tab_7 a --x here", "`--x` is a number, and not \"here\"."),
@@ -233,7 +235,7 @@ fn what_a_value_can_look_like() {
     let old = sent(typed("agent resume --conversation conv_0199ab --session ses_3"));
     assert_eq!(old["what"], json!({ "kind": "conversation", "conversation": "conv_0199ab", "session": "ses_3" }));
     // A text that begins like a flag.
-    assert_eq!(sent(typed("skill write update deploy --body=--locked"))["body"], "--locked");
+    assert_eq!(sent(typed("skill write update deploy --version 3 --body=--locked"))["body"], "--locked");
     // Each of several is an item of the list, whether it can be there more than once or not.
     assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 5"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 5 }]));
     // A mark that isn't made is none.
@@ -391,15 +393,16 @@ fn json_that_is_somebody_elses_arrives_as_it_was_written() {
     for sent in typed_and_called(CommandName::AppCall, "tab_9 game.pause", "params", app, json) {
         assert!(sent.contains(&format!("\"params\":{json}")), "{sent}");
     }
+    let json = &json.replacen('{', r#"{"event":"\u006bey","#, 1);
     for sent in typed_and_called(CommandName::AppInput, "tab_9", "events", r#""tab": "tab_9""#, &format!("[{json}]")) {
         assert!(sent.contains(&format!("\"events\":[{json}]")), "{sent}");
     }
     let action = format!(r#""plugin": "word-count", "action": "count", "package": "{}""#, "9f3c01aa".repeat(8));
-    for sent in typed_and_called(CommandName::PluginAction, &format!("word-count count {} --args", "9f3c01aa".repeat(8)), "args", &action, json) {
+    for sent in typed_and_called(CommandName::PluginAction, &format!("word-count count {} --params", "9f3c01aa".repeat(8)), "params", &action, json) {
         assert!(sent.contains(&format!("\"args\":{json}")), "{sent}");
     }
     // A text in a tool call is that text, and not what stands in it.
-    let text = r#"{"plugin": "word-count", "action": "count", "package": "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "args": "[draft] 5"}"#;
+    let text = r#"{"plugin": "word-count", "action": "count", "package": "9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa9f3c01aa", "params": "[draft] 5"}"#;
     assert_eq!(sent(given::command(CommandName::PluginAction, args(text), &CALL))["args"], "[draft] 5");
 }
 
@@ -467,4 +470,327 @@ fn every_argument_that_takes_words_takes_only_those() {
             }
         }
     }
+}
+
+/// `help` shows an example as the core takes it. A real validator holds the same ones to the schema, from the file.
+#[test]
+fn the_example_of_a_command_is_the_one_that_the_validator_sees() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/smt/tool_calls.json");
+    let shown: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let mut seen = 0;
+    for name in CommandName::ALL {
+        let mut sent = given::example(*name).map(|command| serde_json::to_value(command).unwrap());
+        sent.iter_mut().for_each(|sent| assert_eq!(sent.as_object_mut().unwrap().remove("type"), Some(name.as_str().into())));
+        assert_eq!(sent.as_ref(), shown["examples"].get(name.as_str()), "{name}");
+        seen += usize::from(sent.is_some());
+    }
+    assert!(seen > 200);
+}
+
+/// A wrong word says what was perhaps meant, and never repeats a text that stands behind it.
+#[test]
+fn a_wrong_word_names_the_nearest_command() {
+    for (typed, said) in [
+        ("browser clik tab_7 ref=e12", "There is no command “browser clik”. Do you mean `deckhand browser click`?"),
+        ("deckhand brwser type tab_7 hunter2", "There is no command “brwser type”. Do you mean `deckhand browser type`?"),
+        // (what v1 called it)
+        ("read tab_7", "There is no command “read tab_7”. Do you mean `deckhand browser read`?"),
+        ("agent mail_cancel", "There is no command “agent mail_cancel”. Do you mean `deckhand agent mail-cancel`?"),
+        ("STATE", "There is no command “STATE”. Do you mean `deckhand state`?"),
+        ("frobnicate --now", "There is no command “frobnicate”."),
+        ("--now", "There is no command “”."),
+    ] {
+        let refusal = given::no_command(&given::split(typed).unwrap(), |_| true);
+        assert_eq!((refusal.code(), refusal.message()), (ErrorCode::UnknownCommand, said));
+    }
+}
+
+// ---- the command line: what it takes with every command, and the line for what comes next
+
+fn understood(line: &str) -> Result<(CommandName, given::Understood), Refusal> {
+    let typed = given::split(line)?;
+    let Some((Named::Command(command), rest)) = given::find(&typed) else { panic!("no command: {line}") };
+    Ok((command, given::line(command.entry().unwrap().args, rest, &LINE)?))
+}
+
+/// They stand where an argument can begin, and never in place of a value.
+#[test]
+fn a_line_takes_a_few_arguments_with_any_command() {
+    let line = |text: &str| understood(text).map(|(_, line)| line);
+    let own = |text: &str| line(text).map(|it| (it.json, it.help, it.rest, it.wait_ms));
+    assert_eq!(own("tab close --json tab_7 --wait-ms 500 --rest=tabs:tab_7").unwrap(), (true, false, Some("tabs:tab_7".into()), Some(500)));
+    assert_eq!(own("tab close tab_7").unwrap(), (false, false, None, None));
+    assert_eq!(own("tab close tab_7 --json=true --help=false").unwrap(), (true, false, None, None));
+    assert_eq!((own("tab close -h").unwrap().1, own("tab close --x 1 --help").is_err(), own("tab close --help").unwrap().1), (true, true, true));
+    // What is a value stays one.
+    let a_text = line("browser type tab_7 -- --json").unwrap();
+    assert!(!a_text.json && a_text.given["text"].text() == "\"--json\"");
+    assert!(line("browser type tab_7 a --selector=--json").unwrap().given["selector"].text() == "\"--json\"");
+    for (text, said) in [
+        ("tab close --tab --json tab_7", "A value is missing after --tab: "),
+        ("tab close tab_7 --rest", "A value is missing after --rest: "),
+        ("tab close tab_7 --rest --json", "A value is missing after --rest: "),
+        ("tab close tab_7 --wait-ms 0", "`--wait-ms` is a number of milliseconds, from 1 on."),
+        ("tab close tab_7 --wait-ms soon", "`--wait-ms` is a number, and not \"soon\"."),
+        ("tab close tab_7 --wait-ms=-1", "`--wait-ms` can't be -1: "),
+        ("tab close tab_7 --help=yes", "`--help` is true or false."),
+        ("tab close tab_7 --json=", "`--json` is true or false."),
+        ("tab close tab_7 --args '{}'", "`--args` has all of the arguments in it, so nothing else goes with it."),
+        ("tab close --args tab_7", "`--args` isn't an object with the command's arguments: "),
+        ("tab close --args '{\"tab\":'", "`--args` isn't JSON: "),
+        // (from the input, which is no JSON here)
+        ("tab close --args -", "`--args` isn't an object with the command's arguments: "),
+    ] {
+        let is = line(text).unwrap_err();
+        assert!(is.code() == ErrorCode::BadArguments && is.message().starts_with(said), "{text}: {}", is.message());
+    }
+    // They are read as a tool's: with the same names, kinds and mistakes.
+    let by_args = |json: &str| understood(&format!("app call --args '{json}'")).and_then(|(command, line)| given::command(command, line.given, &LINE));
+    let same = r#"app call tab_9 game.pause '{"far":1e400}' --timeout-ms 5"#;
+    assert_eq!(by_args(r#"{"tab": "tab_9", "method": "game.pause", "params": {"far":1e400}, "timeout_ms": 5}"#), typed(same));
+    assert_eq!(why(by_args(r#"{"tab": "tab_9", "how": 1}"#)), why(typed("app call tab_9 --how 1")));
+}
+
+/// Read again, the line for what comes next is the same command with that one argument more, whatever its values are.
+#[test]
+fn the_next_line_is_what_was_understood() {
+    let again = |line: &str, next: &given::Next| {
+        let (command, line) = understood(line).unwrap();
+        line.again(command, next, 4096)
+    };
+    let odd = ["--next", "-", "it's a \"test\" of $HOME & `more`", "two\nlines", "", " ", "#a", "~", "a=b", "-1", "ä\\n"];
+    let (mut read, mut went_on) = (0, 0);
+    for (command, entry) in deckhand_protocol::catalogue::commands() {
+        let line = format!("deckhand {} {}", command.words(), entry.example);
+        let (_, first) = understood(&line).unwrap();
+        // (it says so when it was read from the input, below)
+        if first.from_input {
+            continue;
+        }
+        let (_, second) = understood(&again(&line, &given::Next::Rest("tabs:tab_7,text:2+5%0f".into()))).unwrap();
+        assert_eq!((&second.given, second.rest.as_deref()), (&first.given, Some("tabs:tab_7,text:2+5%0f")), "{line}");
+        read += 1;
+        if let Some(arg) = entry.args.iter().find(|arg| arg.name == "after") {
+            for after in odd {
+                let after = if arg.takes == Takes::Json { json!({ "at": after }) } else { after.into() };
+                let next = again(&format!("{line} --after 1"), &given::Next::After(after.clone()));
+                let mut given = understood(&next).unwrap().1.given;
+                assert_eq!(given.remove("after").unwrap().read::<Value>().unwrap(), after, "{next}");
+                assert_eq!(given, first.given, "{next}");
+                went_on += 1;
+            }
+        }
+    }
+    assert!(read > 180 && went_on > 80, "{read} {went_on}");
+    for text in odd {
+        let quoted = text.replace('\'', r"'\''");
+        for line in [format!("browser type tab_7 -- '{quoted}'"), format!("browser type tab_7 a '--selector={quoted}'")] {
+            // (a `-` of its own is the input)
+            if text == "-" && line.contains("-- ") {
+                continue;
+            }
+            let next = again(&line, &given::Next::Rest("a".into()));
+            assert_eq!(understood(&next).unwrap().1.given, understood(&line).unwrap().1.given, "{line}\n{next}");
+        }
+    }
+
+    let rest = given::Next::Rest("problems:4%0f".into());
+    // (a truth is said by its name alone, and JSON that says `true` isn't one)
+    let line = "plugin action my-plugin go --package=a --params=true";
+    assert_eq!(understood(&again(line, &rest)).unwrap().1.given, understood(line).unwrap().1.given);
+    assert_eq!(again("skill lint -", &rest), "the same command with --rest problems:4%0f, and with the same input");
+    assert_eq!(again("skill lint --text=-", &rest), "the same command with --rest problems:4%0f, and with the same input");
+    assert_eq!(again(&format!("skill lint {}", "a".repeat(5000)), &rest), "the same command with --rest problems:4%0f");
+    assert_eq!(again("skill lint a\u{202e}b", &rest), "the same command with --rest problems:4%0f");
+    // Where the arguments stand in one object, so does the next one's place. The CLI's own doesn't.
+    let line = r#"memory search --args '{"words": "it is", "after": "a"}' --json"#;
+    let next = again(line, &given::Next::After("--b".into()));
+    assert_eq!(next, r#"deckhand memory search --args '{"after":"--b","words":"it is"}' --json"#);
+    assert_eq!(again(line, &rest), format!("{} --rest problems:4%0f", r#"deckhand memory search --args '{"after":"a","words":"it is"}' --json"#));
+    // Nor is there such a line, but what to change in the object is said.
+    let too_long = format!(r#"memory search --args '{{"words":"it is","model":"{}"}}'"#, "m".repeat(5000));
+    for line in ["memory search --args '{\"words\":\"a\u{202e}b\"}'", &too_long] {
+        assert_eq!(again(line, &given::Next::After("p2".into())), "the same command with \"after\": \"p2\" in its object");
+        assert_eq!(again(line, &rest), "the same command with --rest problems:4%0f");
+    }
+    // Each stands there once, under its own name: what has a place and isn't there leaves none for the next one.
+    for (line, next) in [
+        ("skill lint --content x --text x", "skill lint x"),
+        ("browser navigate --tabId tab_7 --tab_id=tab_7 --url example.com --wait-ms 5", "browser navigate tab_7 example.com --wait-ms 5"),
+        ("browser scroll tab_7 --dy=-600 --json", "browser scroll tab_7 --dy=-600 --json"),
+        ("memory search --limit 3 --notes it is", "memory search 'it is' --notes --limit 3"),
+        ("memory search --notes -- --x", "memory search --words=--x --notes"),
+        ("file trash a.md 'b c.md'", "file trash a.md 'b c.md'"),
+        ("file trash -- a.md --b.md", "file trash --paths a.md --paths=--b.md"),
+        (r#"app call tab_9 m '{"a": 1e400}' --timeout-ms 5"#, r#"app call tab_9 m '{"a": 1e400}' --timeout-ms 5"#),
+    ] {
+        assert_eq!(again(line, &rest), format!("deckhand {next} --rest problems:4%0f"), "{line}");
+    }
+}
+
+/// A file's text is taken as it came. What is typed or sent as a message loses the end of its last line.
+#[test]
+fn the_input_is_taken_as_its_argument_wants_it() {
+    let sent = |line: &str, input: &str| sent(tools::line(Tool::Run, line, Some(input), &CALL));
+    for (input, message) in [("a\nb\n", "a\nb"), ("a\r\nb\r\n", "a\r\nb"), ("a\n\n", "a\n"), ("a", "a"), ("a\r", "a\r")] {
+        assert_eq!(sent("agent reply mail_3 -", input)["text"], message);
+        assert_eq!(sent("agent send agt_5 -", input)["text"], message);
+        assert_eq!(sent("skill write add deploy --everywhere --description a --body -", input)["body"], input);
+        assert_eq!(sent("library instructions-set --everyone -", input)["text"], input);
+    }
+    let lint = tools::line(Tool::Read, "skill lint -", Some("a\n"), &CALL);
+    assert_eq!(self::sent(lint)["text"], "a\n");
+}
+
+/// A little longer than whoever does it takes, so that their answer comes first.
+#[test]
+fn each_command_is_waited_for_as_long_as_it_may_take() {
+    const WEEK: u64 = 7 * 24 * 60 * 60;
+    for (line, seconds) in [
+        ("state", 30),
+        ("browser tabs", 30),
+        ("browser read tab_7", 60),
+        ("browser screenshot tab_7", 40),
+        ("app screenshot tab_9", 40),
+        ("browser click tab_7 a", 40),
+        ("app input tab_9 '[{\"event\":\"key\"}]'", 40),
+        ("browser upload tab_7 a /b", 130),
+        ("browser wait tab_7 --loaded", 15),
+        ("browser wait tab_7 --loaded --timeout-ms 120000", 125),
+        ("app call tab_9 game.pause", 15),
+        ("app call tab_9 game.pause --timeout-ms 60000", 65),
+        ("memory open note_k3x9#9f3c01aa", 60),
+        ("memory sql 'SELECT 1'", 60),
+        ("memory rebuild", 300),
+        ("ask-user 'Which one?'", WEEK),
+        ("ask-user 'Which one?' --timeout-ms 1000", 6),
+        ("wait", WEEK),
+        ("wait --timeout-ms 600000", 605),
+    ] {
+        assert_eq!(deckhand_protocol::catalogue::patience(&typed(line).unwrap()).as_secs(), seconds, "{line}");
+    }
+}
+
+/// What v1's CLI refused before it sent anything (`parse_refusals`, `subcommand_refusals`, `peer_cli_usage_refusals`,
+/// `mod_proposal_files`), and now each client's command is refused by its type: on a line, in a call, and as the core
+/// reads it from whoever sends it. And beside it what is just inside.
+#[test]
+fn what_makes_no_sense_is_refused_by_name() {
+    let refused = [
+        ("browser open ' '", "url"),
+        ("browser navigate tab_7 ''", "url"),
+        ("browser read tab_7 --selector ' '", "selector"),
+        ("browser read tab_7 --max-chars 0", "max-chars"),
+        ("browser wait tab_7 --text ' '", "text"),
+        ("browser wait tab_7 --selector ''", "selector"),
+        ("browser wait tab_7 --url ''", "url"),
+        ("browser wait tab_7 --loaded --timeout-ms 0", "timeout-ms"),
+        ("browser console tab_7 --limit 0", "limit"),
+        ("browser network tab_7 --limit 0", "limit"),
+        ("browser click tab_7 --x=-1 --y 2", "x"),
+        ("browser hover tab_7 --x 1 --y=-0.5", "y"),
+        ("browser click tab_7 ' '", "selector"),
+        ("browser type tab_7 ''", "text"),
+        ("browser type tab_7 '' --clear=false", "text"),
+        ("browser type tab_7 a --selector ''", "selector"),
+        ("browser press tab_7 ' '", "keys"),
+        ("browser press tab_7 Shift+", "keys"),
+        ("browser press tab_7 Enter +a", "keys"),
+        ("browser press tab_7 Shift++a", "keys"),
+        ("browser scroll tab_7", "dy"),
+        ("browser select tab_7 s --label ' '", "label"),
+        ("browser upload tab_7 '' a.txt", "selector"),
+        ("browser screenshot tab_7 --rect 0,0,0,5", "rect"),
+        ("app screenshot tab_9 --rect 0,0,5,-1", "rect"),
+        ("app call tab_9 m null", "params"),
+        ("app call tab_9 m [1]", "params"),
+        ("app call tab_9 m {} --timeout-ms 0", "timeout-ms"),
+        ("app input tab_9 []", "events"),
+        ("app input tab_9 [1]", "events"),
+        ("app input tab_9 '[{\"key\":\"w\"}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"\"}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\",\"type\":\"x\"}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\"},{\"event\":\"key\",\"v\":1}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\",\"id\":1}]'", "events"),
+        ("app input tab_9 '[{\"event\":\"key\",\"source\":\"user\"}]'", "events"),
+        ("app events tab_9 ' '", "topic"),
+        ("app events tab_9 log --limit 0", "limit"),
+        ("app open ' '", "name"),
+        ("app open --argv ''", "argv"),
+        ("file show a.md --line 0", "line"),
+        ("file show a.md --line 1 --anchor x", "anchor"),
+        ("file show a.md --anchor ' '", "anchor"),
+        ("file show a.md --anchor '#'", "anchor"),
+        ("file open a.md --line 1 --column 0", "column"),
+        ("agent send tab_7 '   '", "text"),
+        ("agent send tab_7 hi --expects-reply --expires-ms 0", "expires-ms"),
+        ("agent reply mail_3 '   '", "text"),
+        ("wait --mail mail_3 --timeout-ms 0", "timeout-ms"),
+        ("ask-user 'Now?' --timeout-ms 0", "timeout-ms"),
+        ("skill write update deploy --body x --version 0", "version"),
+        ("skill write update deploy --body x", "version"),
+        ("skill write archive deploy", "hash"),
+        ("skill graduate deploy --version 0", "version"),
+        ("skill graduate deploy", "version"),
+        ("skill record-use deploy --version 0", "version"),
+        ("skill lint ' '", "text"),
+        ("memory note ' '", "text"),
+        ("memory search --limit 0", "limit"),
+        ("memory sql ' '", "query"),
+        ("memory sql --limit 0", "limit"),
+    ];
+    let unnamed = refused.into_iter().filter_map(|(line, name)| {
+        let why = why(typed(line));
+        let named = [format!("`--{name}`"), format!("`<{name}>`")].iter().any(|name| why.contains(name.as_str()));
+        (!named || why.contains("`command") || why.contains("invalid type")).then(|| format!("{line}\n    {why}"))
+    });
+    let unnamed: Vec<_> = unnamed.collect();
+    assert!(unnamed.is_empty(), "{}", unnamed.join("\n"));
+    // (v1's was the manifest, and a worker that is empty)
+    let package = |files: Value| serde_json::from_value::<Command>(json!({ "type": "plugin.propose", "plugin": "word-count", "files": files })).map_err(|why| why.to_string());
+    let toml = "id = \"word-count\"";
+    assert!(package(json!({ "worker/main.js": "deck.log(1)" })).unwrap_err().contains("a package has a plugin.toml"));
+    assert!(package(json!({ "plugin.toml": " \n" })).is_err() && package(json!({ "plugin.toml": toml, "worker/main.js": "" })).is_err());
+    assert!(package(json!({ "plugin.toml": toml })).is_ok() && package(json!({ "plugin.toml": toml, "worker/main.js": "deck.log(1)", "empty.txt": "" })).is_ok());
+
+    let taken = [
+        "browser click tab_7 --x 0 --y 0",
+        "browser type tab_7 '' --clear",
+        "browser type tab_7 ' '",
+        "browser press tab_7 + Shift+Tab",
+        "browser scroll tab_7 ref=e12",
+        "browser scroll tab_7 --dy 0",
+        "browser select tab_7 s --value ''",
+        "browser screenshot tab_7 --rect=-5,-5,0.5,0.5",
+        "app input tab_9 '[{\"event\":\"focus\"}]'",
+        "file show a.md --anchor '#setup'",
+        "file show a.md --line 1",
+        "skill write update deploy --body '' --version 1",
+        "skill write add deploy --everywhere --description a --body b",
+        &format!("skill graduate deploy --hash {}", "9f".repeat(32)),
+        "memory sql",
+    ];
+    for line in taken {
+        typed(line).unwrap_or_else(|why| panic!("{line}\n{}", why.message()));
+    }
+    // An address as long as pages make them, and no longer.
+    let address = |more: usize| format!("https://example.com/?{}", "q".repeat(URL_BYTES_MAX - "https://example.com/?".len() + more));
+    for sent in ["browser open", "browser navigate tab_7", "browser wait tab_7 --url", "doc follow-link tab_7"] {
+        assert!(typed(&format!("{sent} {}", address(0))).is_ok(), "{sent}");
+        assert!(why(typed(&format!("{sent} {}", address(1)))).contains("longer than a web address may be"), "{sent}");
+    }
+}
+
+#[test]
+fn a_supplied_value_has_to_mean_something() {
+    for (line, field) in [("memory search '   '", "words"), (r#"app input tab_9 '[{"event":"  "}]'"#, "events")] {
+        let message = why(typed(line));
+        assert!(message.contains(field), "{line}: {message}");
+    }
+
+    assert!(typed("memory search").is_ok());
+    assert!(typed(r#"app input tab_9 '[{"event":"focus"}]'"#).is_ok());
+
+    assert!(called(CommandName::MemorySearch, json!({"words":"   "})).is_err());
+    assert!(called(CommandName::AppInput, json!({"tab":"tab_9","events":[{"event":"  "}]})).is_err());
 }

@@ -9,6 +9,7 @@ mod links;
 mod order;
 mod promises;
 mod questions;
+mod rests;
 mod store;
 mod told;
 mod turn;
@@ -22,7 +23,6 @@ use deckhand_protocol::{
         CommandName,
         desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
-    message::NoticePosted,
     policy::{Level, Reach},
     text::Secret,
     view::ViewName,
@@ -40,6 +40,10 @@ fn row(desk: &Desk, key: &str) -> Option<String> {
 }
 fn unread(client: &Someone) -> u64 {
     client.views.views().notifications.as_ref().unwrap().unread.get()
+}
+/// The number with which its title begins.
+fn newest(client: &Someone) -> usize {
+    client.views.views().notifications.as_ref().unwrap().rows[0].title.as_str().split(' ').next().unwrap().parse().unwrap()
 }
 fn accept(desk: &mut Desk, client: &mut Someone, asks: Heard) {
     let Asks(ask, _, Some(token)) = asks else { panic!("{asks:?} isn't a question for them") };

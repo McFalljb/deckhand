@@ -10,9 +10,9 @@ use crate::{
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, ProjectId, RuleId, SessionId, TabId},
     json::Json,
     macros::{args, choice, union, wire},
-    number::{Count, Serial},
+    number::{Count, Positive, Serial},
     policy::Bounds,
-    text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
+    text::{AccountName, FileArg, HarnessId, HostPath, Line, SomeText, Text, Wall},
     view::Mark,
     which::{OneTab, OrAll, Place},
 };
@@ -107,8 +107,8 @@ args! {
     /// `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
     /// `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
     /// expects a reply waits two minutes for it, and any other until it is read.
-    pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: FileArg }
-    pub struct AgentReply { mail: MailId, text: Text }
+    pub struct AgentSend { to: AgentRef, text: SomeText ; wake: bool, expects_reply: bool, expires_ms: Positive, images: Vec<ImageData>, conversation: ConversationId, folder: FileArg }
+    pub struct AgentReply { mail: MailId, text: SomeText }
     /// `tail`: how many of the last entries of its conversation to add, for whoever wants to see what it did.
     pub struct AgentStatus { agent: AgentRef ; tail: u32 }
     pub struct AgentList { ; project: ProjectId }
@@ -128,8 +128,8 @@ args! {
     /// Ends when something in `any` did, and gives everything that finished since the caller's last wait.
     /// `seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`
     /// of the same caller takes its place, and it ends with `cancelled`.
-    pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: Count, seen: Count }
-    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: Count }
+    pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: Positive, seen: Count }
+    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: Positive }
     pub struct AskOption { label: Line ; about: Line }
     /// The picture's bytes in base64.
     pub struct ImageData { mime: Line, data: String }

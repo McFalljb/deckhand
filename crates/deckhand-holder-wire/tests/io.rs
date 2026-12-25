@@ -268,7 +268,17 @@ impl<Io: HolderIo> Loop<Io> {
             errors_base: 0,
             errors: vec![],
         };
-        State { instance: Instance([1; 16]), mark: vec![], run_dir: "/r".into(), data_dir: "/d".into(), socket: "/r/s".into(), successor: None, watch: Watch::default(), children: vec![child] }
+        State {
+            instance: Instance([1; 16]),
+            mark: vec![],
+            keeps_sessions: true,
+            run_dir: "/r".into(),
+            data_dir: "/d".into(),
+            socket: "/r/s".into(),
+            successor: None,
+            watch: Watch::default(),
+            children: vec![child],
+        }
     }
 
     /// True: this holder was replaced.

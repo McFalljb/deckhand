@@ -11,10 +11,10 @@ use crate::{
     id::{AskId, ConversationId, DeviceId, DocId, DockId, JobId, MachineId, NoticeId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, SplitId, StoreEpoch, TabId},
     json::Typed,
     macros::{args, choice, one_of, union, wire},
-    number::Count,
+    number::{Count, Positive},
     policy::PolicyChange,
     settings::Setting,
-    text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall},
+    text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall, WebAddress},
     version::OrNew,
     view::{AskRow, MachineRow, ProjectRow, SessionPanes, SessionRow, TabRow, UsageRow},
     which::{NoticesOf, OneRole, OrAll, Place, TheseProjects, Yes},
@@ -181,7 +181,7 @@ args! {
     pub struct PaneZoom { ; pane: PaneId, zoom: bool }
     pub struct TerminalCopySelection { tab: TabId }
     /// `outside`: in the default browser instead of a tab.
-    pub struct TerminalOpenLink { tab: TabId, url: Line ; outside: bool }
+    pub struct TerminalOpenLink { tab: TabId, url: WebAddress ; outside: bool }
     /// `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
     /// input takes it only while nothing else could be meant by it.
     pub struct TerminalSendText { tab: TabId, text: Text ; submit: bool, generated: bool }
@@ -242,11 +242,12 @@ wire! {
 
 // ---- the bell, questions and requests
 args! {
-    pub struct NoticeList { ; limit: u32, after: NoticeId }
+    pub struct NoticeList { ; limit: Positive, after: NoticeId }
     pub struct NoticeMarkRead { which: OrAll<NoticesOf> }
     pub struct NoticeClear {}
-    /// Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together.
-    pub struct NoticePost { title: Line ; summary: Line, kind: NoticeKind, session: SessionId }
+    /// Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together. Without `kind`:
+    /// `finished`.
+    pub struct NoticePost { title: Line ; summary: Line, kind: PostedKind, session: SessionId }
     /// The user agrees, with the token that only a client gets which may ask them. What runs is the command as
     /// it was asked about, for whoever sent it.
     pub struct ConfirmAccept { ask: AskId, token: AcceptToken }
@@ -258,9 +259,21 @@ args! {
 }
 choice! {
     pub enum NoticeKind { Finished, Waiting, Error, Exited, Job, Service, Plugin, Agent }
+    /// Those that a plugin, an agent or a script can post. The others say what Deckhand itself has seen.
+    pub enum PostedKind { Finished, Waiting, Error }
+}
+impl From<PostedKind> for NoticeKind {
+    fn from(kind: PostedKind) -> Self {
+        match kind {
+            PostedKind::Finished => Self::Finished,
+            PostedKind::Waiting => Self::Waiting,
+            PostedKind::Error => Self::Error,
+        }
+    }
 }
 wire! {
-    pub struct NoticeListReply { unread: Count, notices: Vec<crate::view::NoticeRow> ; next: NoticeId }
+    /// Newest first, those that the caller is shown, and `unread` counts no others. `after`: there are older ones.
+    pub struct NoticeListReply { unread: Count, notices: Vec<crate::view::NoticeRow> ; after: NoticeId }
     pub struct AnsweredRequest { answer: Box<super::Replied> }
     pub struct RefusedRequest { command: OrNew<super::CommandName>, refusal: Refusal }
     pub struct NoAnswer {}
@@ -289,7 +302,11 @@ impl RequestOutcomeReply {
 
 // ---- asking about the desk
 args! {
-    /// Without `select`: a summary of the desk. A long answer ends with a cursor for the rest.
+    /// Without `select`: all of the desk in short, so of an agent not its last words, nor what its tasks printed or which are over,
+    /// and of its tab not its panels, lists and texts that wait, nor what a page asks there or gave to download. A long question
+    /// only begins (`shortened`). A long answer ends with a cursor for the rest, which goes on only with the same `select`. What fits
+    /// that all the time is told exactly once. What began or ceased to fit meanwhile is told or not, and what has a newer number than
+    /// there was at first is never told.
     pub struct StateGet { ; select: StateSelect, after: Line }
     pub struct Help { ; command: Line }
 
@@ -312,15 +329,28 @@ union! {
 wire! {
     /// The rows of the views, as this caller may see them. `asks`: what waits for the user; a plugin gets none.
     /// `machines`: the other ones. `project` and `session`: those the user has in front. `panes`: only if one session is
-    /// asked for.
+    /// asked for. `shortened`: a question that is only asked for with everything else is longer than it is here, and ends with
+    /// `…`. Whoever asks for `needs_me`, or for its session, project or agent, gets it whole. A row that is
+    /// larger than half a message comes as with everything else, too, and `shortened` says that; if it is too large even so, the
+    /// command is refused (`too_large`).
     pub struct StateGetReply {
         projects: Vec<ProjectRow>, sessions: Vec<SessionRow>, tabs: Vec<TabRow>, agents: Vec<AgentRow>, asks: Vec<AskRow>, machines: Vec<MachineRow>
-        ; project: ProjectId, session: SessionId, panes: SessionPanes, after: Line
+        ; project: ProjectId, session: SessionId, panes: SessionPanes, after: Line, shortened: bool
     }
-    pub struct HelpReply { commands: Vec<HelpRow> }
-    /// A command this caller may use. One command alone comes with the schemas of its arguments and its reply,
-    /// and an example.
-    pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: bool ; arguments: Typed, reply: Typed, example: Typed }
+    /// `text`: what `deckhand help` prints. `commands`: those of what was asked for that this caller may use. One command alone
+    /// comes with the schemas of its arguments and its reply, and an example.
+    pub struct HelpReply { text: String, commands: Vec<HelpRow> }
+    /// `asks_first`: whether the user is asked before it is done. (Where work would be lost by it they are asked besides.)
+    pub struct HelpRow { command: OrNew<super::CommandName>, about: String, asks_first: AsksFirst ; arguments: Typed, reply: Typed, example: Typed }
+}
+
+choice! {
+    pub enum AsksFirst {
+        Never,
+        /// It goes by what it is about, or by a grant of the user's.
+        Sometimes,
+        Always,
+    }
 }
 
 // ---- settings

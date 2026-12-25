@@ -25,7 +25,7 @@ use crate::places;
 pub const THERE_IS_ONE: u8 = 3;
 
 /// The other one may just be ending, which takes a holder two seconds.
-const OTHER_ENDS: Duration = Duration::from_secs(3);
+pub const OTHER_ENDS: Duration = Duration::from_secs(3);
 
 /// Waits until then for the lock of a folder of this user's. `None`: somebody else has it. An error: nobody could get it, and
 /// why.

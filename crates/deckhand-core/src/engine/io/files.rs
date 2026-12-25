@@ -279,6 +279,18 @@ fn refusal(at: &Place, why: Errno) -> Refusal {
         why => Refusal::new(ErrorCode::NoAccess, format!("{name} can't be looked at: {why}.")),
     }
 }
+/// For whoever wanted something new with this name ([`Files::make`]).
+pub fn not_made(name: &str, not: &NotDone) -> Refusal {
+    let (code, why) = match not.why {
+        Hitch::Stopped => (ErrorCode::Cancelled, "it was stopped"),
+        Hitch::Taken => (ErrorCode::AlreadyExists, "there is something with that name already"),
+        Hitch::Missing | Hitch::NoFolder | Hitch::Changed => (ErrorCode::NotFound, "the folder that it was to be in isn't there any more"),
+        Hitch::Full => (ErrorCode::DiskFull, "the disk is full"),
+        why => (ErrorCode::NoAccess, &*format!("the system refuses it ({why:?})")),
+    };
+    let left = not.left.as_ref().map_or(String::new(), |left| format!(" {} is left of it.", left.name()));
+    Refusal::new(code, format!("{name} can't be made: {why}.{left}"))
+}
 fn code_of(why: &ReadError) -> ErrorCode {
     match why {
         ReadError::Missing => ErrorCode::NotFound,

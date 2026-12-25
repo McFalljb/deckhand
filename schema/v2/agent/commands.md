@@ -3351,7 +3351,7 @@ deckhand notice list [FLAGS]
 List the bell's notices, newest first.
 
   --limit NUMBER  How many at most. Without it: `20`.
-  --after TEXT    Where to go on: the `next` of the last answer. Without it: from the start.
+  --after TEXT    Where to go on: what the last answer ended with. Without it: from the start.
 
 Example:
   deckhand notice list --limit 10
@@ -3393,7 +3393,7 @@ Put a notice into the bell: one every 5 seconds at most.
 
   <title>         A title of a few words. Needed.
   --summary TEXT  More of it, in one sentence. Without it: it has only its title.
-  --kind TEXT     Which sign and sound it has: `finished`, `waiting`, `error`, `exited`, `job`, `service`, `plugin` or `agent`. Without it: those of whoever posts it.
+  --kind TEXT     Which sign and sound it has: `finished`, `waiting` or `error`. Without it: `finished`.
   --session TEXT  The session that a click on it opens. Without it: your own session.
 
 Example:

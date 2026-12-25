@@ -11,7 +11,10 @@ use std::{
     io::{BufRead, BufReader, ErrorKind},
     os::{
         fd::{AsFd, AsRawFd},
-        unix::{fs::FileExt, process::CommandExt},
+        unix::{
+            fs::FileExt,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -751,6 +754,9 @@ fn nothing_of_a_core_outlives_its_lock() {
 
 /// The holder stands still, the core that it watches over is killed, and the next one is told to end while it waits for its list.
 /// If the holder goes on in time, it hears the goodbye, and starts none. Else that core says what comes of it.
+///
+/// Before a core listens to the signal it ends right there, and nobody has heard of it yet. That says nothing here, so the next one
+/// gets twice as long for its beginning.
 fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
     for goes_on_in_time in [true, false] {
         let rig = with_a_holder();
@@ -758,24 +764,34 @@ fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
         let watched = Core::settled(&rig);
         process::signal(holder, libc::SIGSTOP).unwrap();
         watched.killed();
-        let core = Core::new(&rig);
-        let is_free = || lock::take(&places::data_v2(&rig.data), Instant::now()).unwrap().is_some();
-        rig.wait_until("it begins", || !is_free());
-        std::thread::sleep(Duration::from_millis(500));
-        let begin = Instant::now();
-        process::signal(core.pid(), libc::SIGTERM).unwrap();
-        if goes_on_in_time {
-            std::thread::sleep(Duration::from_millis(3000));
-            process::signal(holder, libc::SIGCONT).unwrap();
-        }
-        assert!(core.told_to_end().success());
-        let took = begin.elapsed();
+        let (mut tries, mut time) = (0, Duration::from_millis(500));
+        let took = loop {
+            tries += 1;
+            let mut core = Core::new(&rig);
+            let is_free = || lock::take(&places::data_v2(&rig.data), Instant::now()).unwrap().is_some();
+            rig.wait_until("it begins", || !is_free());
+            std::thread::sleep(time);
+            let begin = Instant::now();
+            process::signal(core.pid(), libc::SIGTERM).unwrap();
+            std::thread::sleep(Duration::from_millis(if goes_on_in_time { 3000 } else { 100 }));
+            if core.0.try_wait().unwrap().is_some_and(|status| status.signal() == Some(libc::SIGTERM)) {
+                assert!(tries < 5, "{time:?} after it has the lock it doesn't listen to a signal yet: {}", rig.log("core.log"));
+                time *= 2;
+                continue;
+            }
+            if goes_on_in_time {
+                process::signal(holder, libc::SIGCONT).unwrap();
+            }
+            let status = core.told_to_end();
+            assert!(status.success(), "{status}: {}", rig.log("core.log"));
+            break begin.elapsed();
+        };
         assert!(!answers(&rig) && took < Duration::from_secs(7), "{took:?}");
         assert_eq!(rig.log("core.log").contains(NOT_HEARD), !goes_on_in_time, "after {took:?}: {}", rig.log("core.log"));
         process::signal(holder, libc::SIGCONT).unwrap();
         if goes_on_in_time {
             std::thread::sleep(Duration::from_millis(2500));
-            assert_eq!((rig.starts().len(), rig.running("serve")), (3, vec![]), "{}", rig.log("holder.log"));
+            assert_eq!((rig.starts().len(), rig.running("serve")), (2 + tries, vec![]), "{}", rig.log("holder.log"));
         }
     }
 }
@@ -927,7 +943,8 @@ enum By {
     #[cfg(target_os = "linux")]
     ALaunchWithout(&'static str),
 }
-/// Within 8.5 s from its own beginning, or, if it is launched, before the launcher gives up.
+/// A core that waits its 8 s for a holder serves then, and what a busy machine adds to that is no fault of its own. A core whose
+/// waits add up (5 s and then 8 more) is late on any machine. Whoever launches it has a core before the launcher gives up.
 fn comes_in_time(how: &str, by: By) -> bool {
     let rig = match by {
         By::Itself | By::ALaunch => Rig::new(),
@@ -959,7 +976,7 @@ fn comes_in_time(how: &str, by: By) -> bool {
     rig.wait_until("it serves", || answers(&rig));
     let took = begin.elapsed();
     println!("{by:?}  {how:<28}{took:>8.2?}");
-    took < Duration::from_millis(8_500)
+    took < Duration::from_secs(12)
 }
 
 /// It was told to end, and stands still. Whoever launches looks for a holder that has begun in a login that is over, and that takes

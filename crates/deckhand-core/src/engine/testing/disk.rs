@@ -56,9 +56,22 @@ impl Default for Disk {
     }
 }
 
+/// Files, and what happens in the middle of their acts: a worker's git and its programs have the same.
+pub trait Stepped: Files {
+    fn steps(&self) -> Steps;
+}
+impl<D> Stepped for Acts<D, Steps>
+where
+    Self: Files,
+{
+    fn steps(&self) -> Steps {
+        self.gate.clone()
+    }
+}
+
 /// This machine's disk, for a `Work` of a domain's in a temporary folder: the very hands that the program gives its workers.
 /// `home` is where the sign-ins are looked for, and what is trashed goes into a folder in it, never into the user's own Trash.
-pub fn real(home: &Path, steps: &Steps) -> impl Files + use<> {
+pub fn real(home: &Path, steps: &Steps) -> impl Stepped + use<> {
     Acts { drive: System::new(&places_of(home), Trash::Folder(trash_of(home))), gate: steps.clone() }
 }
 fn places_of(home: &Path) -> Places {
@@ -239,7 +252,7 @@ impl Disk {
         std::mem::replace(&mut tree.credentials, known.1.clone())
     }
     /// What a worker has of it, for one job.
-    pub fn files(&self) -> impl Files + use<> {
+    pub fn files(&self) -> impl Stepped + use<> {
         self.job_begins();
         Acts { drive: self.clone(), gate: self.steps.clone() }
     }

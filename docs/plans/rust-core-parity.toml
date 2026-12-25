@@ -8065,7 +8065,7 @@ row = [
   { id = "test_odin:src/core/tabhost_route_test.odin:tab_host_open_file_background_home_fallback", status = "kept", lane = "W3-E", fp = "8590a6ebb3396c8c" },
   { id = "test_odin:src/core/tabhost_route_test.odin:workspace_home_without_start", status = "kept", lane = "W3-E", fp = "ee7b6b4165106389" },
   { id = "test_odin:src/core/term_contrast_test.odin:term_contrast", status = "kept", lane = "W2-E", progress = "done", test = ["v2:deckhand-core::terminal::look::tests::every_look_can_be_read"], no_v1_pass = "it looks at the emulator inside the program, or calls it itself", v1_cases = "test_odin:src/core/term_contrast_test.odin:term_contrast", fp = "32bb192785286f42" },
-  { id = "test_odin:src/core/term_links_test.odin:term_file_url_parse", status = "kept", lane = "W2-E", fp = "122fe54ec82a13fb" },
+  { id = "test_odin:src/core/term_links_test.odin:term_file_url_parse", status = "kept", lane = "W2-E", note = "whose machine a `file:` address names is as in v1, for the folder that a terminal says it is in (OSC 7): `terminal::marks::tests::a_folder_is_one_of_this_machine_that_can_be_looked_at`. `file:///` is `/` there, which v1 refused: a shell can be in it. Open: links that are clicked, with their line and heading", fp = "122fe54ec82a13fb" },
   { id = "test_odin:src/core/term_links_test.odin:term_link_command", status = "kept", lane = "W2-E", fp = "1999a196324c7f6b" },
   { id = "test_odin:src/core/term_links_test.odin:term_link_events", status = "kept", lane = "W2-E", fp = "59cf0a8a3c14fdd4" },
   { id = "test_odin:src/core/term_links_test.odin:term_link_open_fails", status = "kept", lane = "W2-E", fp = "d2ece27b27ab2b96" },

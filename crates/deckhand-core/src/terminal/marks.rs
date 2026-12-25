@@ -297,6 +297,7 @@ mod tests {
         }
         assert_eq!(is("file:///%E6%97%A5").as_deref(), Some("/日"));
         assert_eq!(is("/networks").as_deref(), Some("/networks"));
+        assert_eq!(is("file:///").as_deref(), Some("/"), "a shell can be there");
         assert_eq!(folder("file://boat/srv", "boat").map(HostPath::into_string).as_deref(), Some("/srv"));
         let elsewhere = ["file://boat.local.local/srv", "file://ship/srv", "file://boat@ship/srv", "file://boat:80/srv", "https://boat/srv"];
         let no_path = ["", "srv", "file://", "file://boat", "file:///a%2", "file:///a%zz", "file:///%ff", "file:///a%00", "file:///a%0Ab", "/a\nb"];

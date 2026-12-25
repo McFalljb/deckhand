@@ -331,3 +331,20 @@ fn what_a_domain_does_for_somebody_leaves_only_if_they_still_may_have_it() {
     desk.works("Acts(\"x\")");
     assert_eq!((row(&desk, "a"), is_at_work(&mut desk)), (None, false));
 }
+
+/// A command can take away the very thing that it is about. If its domain knows that, its next step goes on all the same, and no new
+/// command does.
+#[test]
+fn what_a_command_took_away_itself_doesnt_end_it() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "set gone once begun; look x; set a 1");
+    desk.works("Looks");
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Done)], Some("1")));
+    desk.runs(&mut window, "set a 2");
+    assert_eq!((desk.answer(&mut window), row(&desk, "a").as_deref()), (Refused(ErrorCode::NotFound), Some("1")));
+    // (without that word it ends, whoever took it away)
+    desk.does(|cx| cx.model.probe.unset("gone"));
+    desk.runs(&mut window, "set gone 1; look x; set a 2");
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::Interrupted))], Some("1")));
+}

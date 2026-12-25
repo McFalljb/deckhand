@@ -218,6 +218,11 @@ impl Cx<'_> {
     pub fn came_after(&self) -> UnitNo {
         self.asked.map_or(self.unit, |asked| asked.after)
     }
+    /// Whether this command waits for something, or has: this isn't the first look at it. `about` is asked again before each later step, and by then what
+    /// the command is about can be gone, also by its own doing. A domain that says yes to that looks in the step what became of it.
+    pub fn has_begun(&self) -> bool {
+        self.asked.is_some_and(|asked| self.life.has_begun(asked.id))
+    }
     /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)

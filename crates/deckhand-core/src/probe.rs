@@ -262,7 +262,7 @@ fn found<'a>(cx: &'a Cx<'_>, what: &str) -> Option<&'a str> {
 }
 impl AnyCommand for Script {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        if found(cx, "gone").is_some() {
+        if found(cx, "gone").is_some_and(|how| how != "once begun" || !cx.has_begun()) {
             return Err(Refusal::new(ErrorCode::NotFound, "There is no such thing any more."));
         }
         let at = if found(cx, "far").is_some() { Reach::AllLocal } else { Reach::OwnSession };

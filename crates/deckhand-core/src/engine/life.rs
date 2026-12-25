@@ -219,6 +219,10 @@ impl Life {
         request.did = true;
         request.part.iter_mut().for_each(|part| part.did = true);
     }
+    pub fn has_begun(&self, id: RequestId) -> bool {
+        // (what it waits for first is looked at before anybody is told)
+        self.requests.get(&id).is_some_and(|request| request.told || matches!(request.at, At::Waits(_)))
+    }
     /// The engine itself can't do what this request wanted.
     pub fn because(&mut self, of: Option<RequestId>, why: &Refusal) {
         if let Some(id) = of {

@@ -193,8 +193,12 @@ fn a_programs_chat_is_nobodys() {
     let start = |source: Value| json!({"type": "session_meta", "payload": {"id": "1", "cwd": "/w", "source": source}});
     let said = codex(&json!({"type": "message", "role": "user", "content": "x"}));
     // (nothing is said in it so far)
-    assert_eq!((is(Harness::Codex, &[start(json!("cli"))]), is(Harness::Codex, &[start(json!("cli")), said])), (None, Some(true)));
+    assert_eq!((is(Harness::Codex, &[start(json!("cli"))]), is(Harness::Codex, &[start(json!("cli")), said.clone()])), (None, Some(true)));
     assert_eq!(is(Harness::Codex, &[start(json!({"subagent": "review"}))]), Some(false));
+    // one that goes on from another has that one's first line, too, and is itself all the same
+    let (own, _) = read(Harness::Codex, &[start(json!("cli")), json!({"type": "session_meta", "payload": {"id": "2", "cwd": "/old", "source": {"subagent": "review"}}}), said.clone()]);
+    let about = own.reader().about();
+    assert_eq!((own.reader().is_a_persons(), about.conversation.as_deref(), about.folder.as_deref()), (Some(true), Some("1"), Some("/w")));
     assert_eq!(is(Harness::Codex, &[codex(&json!({"type": "message", "role": "user", "content": "x"}))]), None, "no chat of Codex's begins like that");
     assert_eq!(is(Harness::Claude, &[json!({"type": "user", "isSidechain": true, "message": {"role": "user", "content": "x"}})]), Some(false));
     // one that a program began over the SDK, and a person goes on with
@@ -688,12 +692,13 @@ fn whatever_field_has_a_secret_it_stays_there() {
 /// Only the name of its field says that a value is a secret. So an output is looked at as it was written, and what is in it again.
 #[test]
 fn an_error_keeps_the_context_that_identifies_a_password() {
-    let marker = "orchidCanary735";
-    let password = json!({"password": marker, "error": "it is wrong"});
+    // (it speaks of an error itself, so its line is one that is kept)
+    let marker = "failed orchid canary";
+    let password = json!({"password": marker, "error": "it is invalid"});
     for output in [password.clone(), json!({"exit_code": 1, "output": password.to_string()}), json!({"stderr": json!({"inner": password.to_string()}).to_string()}), json!([password])] {
         let answer = ran("./job", Some(true), &output.to_string()).unwrap();
-        assert!(answer.contains("[error]") && !answer.contains(marker), "{answer}");
-        assert!(output.is_array() || answer.contains("it is wrong"), "{answer}");
+        assert!(answer.contains("[error]") && !answer.contains("canary"), "{answer}");
+        assert!(output.is_array() || answer.contains("it is invalid"), "{answer}");
     }
     // and so is what a tool was given
     for arguments in [json!({"password": "orchid canary words"}), json!({"body": json!({"password": "orchid canary words"}).to_string()})] {

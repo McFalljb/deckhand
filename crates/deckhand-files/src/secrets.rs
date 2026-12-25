@@ -67,11 +67,7 @@ struct Rule {
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let rule = |secret: String| Rule { within: None, secret: regex(&secret), kind: Kind::Plain, is_one: |_, _, _| true };
-    let command = |names: &str, secret: String| Rule {
-        within: Some(regex(&format!(r"(?i)\b(?:{names})\b{COMMAND}"))),
-        is_one: |_, value, _| !value.starts_with('-'),
-        ..rule(secret)
-    };
+    let command = |names: &str, secret: String| Rule { within: Some(regex(&format!(r"(?i)\b(?:{names})\b{COMMAND}"))), is_one: |_, value, _| !value.starts_with('-'), ..rule(secret) };
     let value = format!("(?:{QUOTED}|{BARE})");
     vec![
         // ---- by what stands before it: a header, a flag, a variable, an address
@@ -89,9 +85,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             ..rule(format!(r"(?i)--(?:passw(?:or)?d|token|api[_-]?key|secret|(?:auth|access|refresh)[_-]?token|bearer){NEXT}{value}"))
         },
         rule(format!(r"(?:PASSW(?:OR)?D|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|SECRET_?KEY|PRIVATE_?KEY|CREDENTIALS?)={value}")),
-        rule(format!(
-            r"(?i)\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH|DB_PASS(?:WORD)?|STRIPE_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|AWS_SECRET_ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET)[ \t]*=[ \t]*{value}"
-        )),
+        rule(format!(r"(?i)\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH|DB_PASS(?:WORD)?|STRIPE_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|AWS_SECRET_ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET)[ \t]*=[ \t]*{value}")),
         rule(format!(r#"(?i)[?&#][a-z0-9_.%-]*(?:passw(?:or)?d|{NAMES})=([^&\s"'`#<>]+)"#)),
         // (a number before the path is a port. An address may be without a user, and what isn't encoded may have an @ or a / in it)
         rule(r#"://[^:@/\s"'\[]*:((?:[^@\s"'/?#]*[^@\s"'/?#0-9][^@\s"'/?#]*[/?#][^@\s"']*|[^@\s"'/?#]+)(?:@[^@\s"'/?#,]+)*)@"#.into()),
@@ -110,9 +104,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // ---- by a name before it. In quotes it is one, whatever it looks like. Without, words and code look like that too
         rule(format!(r#"(?i)(?:passw(?:or)?d{IS}|(?:secret|(?:api|access|private)[_-]?key)\\?["'][ \t]*:\s*)(?:{QUOTED})"#)),
         Rule {
-            is_one: |before, value, after| {
-                (before.ends_with('=') || value.len() >= 12 || value.len() >= 4 && value.bytes().any(|c| c.is_ascii_digit())) && !is_code(value, after)
-            },
+            is_one: |before, value, after| (before.ends_with('=') || value.len() >= 12 || value.len() >= 4 && value.bytes().any(|c| c.is_ascii_digit())) && !is_code(value, after),
             ..rule(format!(r#"(?i)passw(?:or)?d{IS}\\?["']?([a-z0-9_+/=.@!#$%^*?~:-]+[^\s"'`,;&()<>{{}}\[\]|\\]*)"#))
         },
         Rule {
@@ -162,12 +154,8 @@ const LONGEST_NAME: usize = 128;
 /// Another flag, where the value of one would stand.
 static FLAG: LazyLock<Regex> = LazyLock::new(|| regex("^(?:--[A-Za-z][A-Za-z0-9-]*(?:=.*)?|-[A-Za-z]{1,6})$"));
 /// What stands where a secret would, and is none: the name of a variable, a place to fill in, yes and no, dots.
-static NONE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(concat!(
-        r"^(?:(?:(?:\$[A-Z_]+|\$\{[A-Z_][A-Z0-9_]*\}):?)+|\$\(.*|<[^<>]*>|\{[A-Za-z_.]*\}",
-        r"|(?i:true|false|yes|no|on|off|none|null|nil)|(?:[-*.=>|]|•|…)*)$"
-    ))
-});
+static NONE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^(?:(?:(?:\$[A-Z_]+|\$\{[A-Z_][A-Z0-9_]*\}):?)+|\$\(.*|<[^<>]*>|\{[A-Za-z_.]*\}|(?i:true|false|yes|no|on|off|none|null|nil)|(?:[-*.=>|]|•|…)*)$"));
 
 /// Letters and digits, as few words have them.
 fn is_mixed(value: &str) -> bool {

@@ -453,7 +453,8 @@ fn a_secret() -> impl Strategy<Value = (String, String, String, Kind)> {
 
 /// Words that make no secret, over some lines.
 fn words() -> impl Strategy<Value = String> {
-    prop::collection::vec(("[bcdfgé雪]{1,8}", select(vec![" ", "\n", "\t", ", ", ". ", " (", ") ", "\n\n", " \"", "\" "])), 0..12).prop_map(|all| all.into_iter().map(|(word, end)| word + end).collect())
+    prop::collection::vec(("[bcdfgé雪]{1,8}", select(vec![" ", "\n", "\t", ", ", ". ", " (", ") ", "\n\n", " \"", "\" "])), 0..12)
+        .prop_map(|all| all.into_iter().map(|(word, end)| word + end).collect())
 }
 
 /// Colours, a title, a link and a character that nobody sees.
@@ -526,6 +527,7 @@ proptest! {
 
 /// Pieces of secrets and of what tells them, in any order.
 fn anything() -> impl Strategy<Value = String> {
+    #[rustfmt::skip]
     let pieces = [
         " ", " ", "\n", "\n", "\t", "\r", "\"", "'", "`", "\\", "\\\n", "\\n", "=", ":", ": ", "@", "/", "?", "&", ",", ";", ".", "-", "--", "(", "<", "$", "0", "7", "é", "雪", "abc", "hunter2",
         "password", "PASSWORD=", "token", "--token", "secret", "Authorization:", "Bearer", "Basic ", "Cookie: ", "X-Api-Key: ", "://", "mysql", " -p", "curl", " -u", "--user", "redis-cli", " -a ",
@@ -628,6 +630,7 @@ fn time_for(piece: &str, limit: Duration) -> Duration {
 #[test]
 fn no_text_of_a_mebibyte_takes_long() {
     let log = "2026-12-25T10:00:00Z INFO  deckhand_core::engine: turn 4711 took 12 µs, 3 views (https://a.example/x?y=1)\n   Compiling serde v1.0.230\n";
+    #[rustfmt::skip]
     let hostile = [
         "a", "token", "token=", "password: ", "password:password:", "secret=\"", "--token ", "--token --token=", "curl ", "curl -u ", "curl ';", "mysql \"';", "mysql -p", "://", "://a:", "://a:b@", "://a:80/",
         "://a:b@c", "Bearer ", "Bearer aaaaaaaa ", "eyJ", "_eyJaaaaaaaaaa", "eyJaaaaaaaaaa.", "ghp_", "_ghp_aaaaaaa ", "sk-", "sk-a1", "-----BEGIN ", BEGIN, END, "Cookie: a=b; ", "Cookie:", "Authorization: ",

@@ -221,8 +221,13 @@ impl Run {
         if let Some(About::Unwants(other, code)) = about {
             self.book[other].reaches(code);
         }
-        // (what is over can't be cancelled, nor agreed to)
-        let is_there = about.is_none_or(|about| matches!(about, About::Became(_)) || matches!(about, About::Unwants(other, _) | About::Agrees(other, _) if self.book[other].surely_lives()));
+        // (what is over can't be cancelled, and a question is answered once. This can be the second time that it is sent.)
+        let is_new = self.book[n].is_new();
+        let is_there = about.is_none_or(|about| match about {
+            About::Became(_) => true,
+            About::Unwants(other, ErrorCode::Cancelled) => self.book[other].surely_lives(),
+            About::Unwants(other, _) | About::Agrees(other, _) => is_new && self.book[other].surely_lives() && self.may_ask(other),
+        });
         let asked = &mut self.book[n];
         if !is_there {
             [ErrorCode::NotFound, ErrorCode::AlreadyAnswered].into_iter().for_each(|code| asked.because(code));

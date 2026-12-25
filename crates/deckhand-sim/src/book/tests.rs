@@ -78,3 +78,28 @@ fn what_is_known_is_no_excuse() {
     asked.says.push(ErrorCode::NotNow);
     assert_eq!(asked.may(&Says::NobodyKnows, &Store::default()), Ok(()));
 }
+#[test]
+fn an_older_store_can_know_what_nobody_knew() {
+    use Was::*;
+    let (sent, lacks) = (Sent { anew: true }, CoreEnded { older: true, lacks: true });
+    let (interrupted, declined) = (End(refused(ErrorCode::Interrupted)), End(refused(ErrorCode::Declined)));
+    let let_go = [sent.clone(), Written, Came(0, true), LetGo, Written, Unknown, Sent { anew: false }, interrupted.clone()];
+    let store = Store::from([(("probe".into(), "\"k\"".into()), "\"1\"".into())]);
+    let done = || Says::End(super::End::Done(Some(json!({}))));
+    let row = || vec![Does::row("probe", &"k", json!("1"))];
+    assert!(asked(row(), &let_go).may(&done(), &store).is_err(), "it was said that nobody knows");
+    assert_eq!(asked(row(), &[&let_go[..], &[lacks.clone()]].concat()).may(&done(), &store), Ok(()));
+    let said_no = [sent.clone(), Written, declined, Has, Written, sent, interrupted];
+    let no = || Says::End(refused(ErrorCode::Declined));
+    assert!(asked(row(), &said_no).may(&no(), &Store::default()).is_err());
+    assert_eq!(asked(row(), &[&said_no[..], &[lacks]].concat()).may(&no(), &Store::default()), Ok(()));
+}
+#[test]
+fn what_was_all_done_before_the_cancel_is_done() {
+    use Was::*;
+    let (sent, no) = (Sent { anew: true }, Unwanted { by_rights: true });
+    let act = || vec![Does::acts(Leaves::Job("a".into()))];
+    let done = Says::End(super::End::Done(Some(json!({}))));
+    assert_eq!(asked(act(), &[sent.clone(), Written, Left(0), Came(0, true), no.clone()]).may(&done, &Store::default()), Ok(()));
+    assert!(asked(act(), &[sent, Written, Left(0), no, Came(0, true)]).may(&done, &Store::default()).is_err());
+}

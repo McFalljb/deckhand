@@ -212,7 +212,7 @@ impl Asked {
     }
     /// It is sent, for the first time or once more.
     pub fn is_sent(&mut self, reasons: &[ErrorCode], since: (u64, u64)) {
-        let (lives, runs) = (!self.record.is_empty() && self.lives(), !self.record.is_empty() && self.surely_lives());
+        let (lives, runs) = (!self.is_new() && self.lives(), !self.is_new() && self.surely_lives());
         let anew = !runs && !self.did();
         if !runs {
             // (one that was let go of can still be at its work: then its end is the only answer)
@@ -228,6 +228,10 @@ impl Asked {
             reasons.iter().for_each(|code| self.may_be(*code));
         }
         self.record.push(Was::Sent { anew });
+    }
+    /// It wasn't sent yet.
+    pub fn is_new(&self) -> bool {
+        self.record.is_empty()
     }
     /// From the last time on that it was sent and could begin.
     fn now(&self) -> &[Was] {
@@ -320,7 +324,8 @@ impl Asked {
             Was::LetGo => Some((at, false)),
             _ => None,
         })?;
-        if self.over_at(now).is_some_and(|over| over < at) {
+        // (or all of it had been done)
+        if self.over_at(now).is_some_and(|over| over < at) || now[..at].contains(&Was::Came(self.does.len() - 1, true)) {
             return None;
         }
         let is_out = |nth: &usize| self.acts(*nth) && now[..at].contains(&Was::Left(*nth)) && !now[..at].iter().any(|it| matches!(it, Was::Came(of, _) if of == nth));
@@ -476,8 +481,13 @@ impl Asked {
         let is_asked = until.iter().rev().find(|it| matches!(it, Was::Asks | Was::Agreed(_))) == Some(&Was::Asks);
         self.did_in(until) || !is_asked && self.next(until).is_some_and(|nth| self.acts(nth))
     }
+    /// The first word on how it ended. That nobody knew it is none any more once an older store is back, for that one can know.
     pub fn end(&self) -> Option<&End> {
-        self.now().iter().find_map(|it| if let Was::End(end) = it { Some(end) } else { None })
+        let now = self.now();
+        now.iter().enumerate().find_map(|(at, it)| match it {
+            Was::End(end) if !is_unknown(end) || !now[at..].iter().any(|it| matches!(it, Was::CoreEnded { lacks: true, .. })) => Some(end),
+            _ => None,
+        })
     }
     /// When all that it does was done, unless somebody can say no after that.
     fn last_came(&self, now: &[Was]) -> Option<usize> {

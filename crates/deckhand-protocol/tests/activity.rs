@@ -595,7 +595,7 @@ fn a_stall_takes_evidence_and_is_told_once() {
         assert_eq!(activity.stalled(task, at(0), at(900_000), QUIET).is_some(), stalls, "{kind}");
         // The next core doesn't tell it again. It asks again whether nothing happens, from when it began.
         let mut again = Activity::again(activity.kept(), now(900_000));
-        assert_eq!(again.stalled(task, at(0), at(9_000_000), QUIET).is_some(), false, "{kind}");
+        assert_eq!(again.stalled(task, at(0), at(9_000_000), QUIET), None, "{kind}");
         assert_eq!(again.stalled(task, at(1_000_000), at(9_000_000), QUIET).is_some(), stalls, "{kind}, after it computed again");
     }
     let (activity, task) = start("command", json!({}));

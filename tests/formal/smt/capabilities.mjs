@@ -1,7 +1,8 @@
 /**
  * Whatever an agent starts gets at most what the agent has: on every axis, wherever the child works and whatever was
  * asked for it (docs/plans/rust-core-rewrite.md §3.13). So does an agent that acts on another machine. The model is
- * `AgentRights::child` and `AgentRights::visiting` of `crates/deckhand-protocol/src/policy.rs`, held to them by examples.
+ * `AgentRights::child` and `AgentRights::visiting` of `crates/deckhand-protocol/src/policy.rs`. It is held to every value that
+ * each limit can have, as `decide` shows it, and to examples that mix the limits.
  */
 
 import { load, prover } from './prover.mjs';
@@ -10,6 +11,8 @@ import { carried } from './scope.mjs';
 /** Two capabilities and two acts stand for all: each is narrowed by itself, and in the same way. */
 const DECISIONS = ['one_capability', 'one_act', 'other_capability', 'other_act'];
 const LEAST = ['level', 'control', 'reach', ...DECISIONS];
+/** The limits that are looked at value by value, each with its scale, and what they are called here. */
+const WHOLE = { level: ['level', 'level'], control: ['control', 'control'], reach: ['reach', 'reach'], capability: ['decision', 'one_capability'], act: ['decision', 'one_act'], confinement: ['confinement', 'confinement'], shell: [null, 'shell'] };
 
 export async function capabilities(table = load('caps')) {
   const p = await prover('capabilities');
@@ -61,6 +64,28 @@ export async function capabilities(table = load('caps')) {
   await p.agrees('the model makes the child that the program makes', table.examples.map((example) => alike(
     child(read(example.parent), read(example.there), read(example.asked), { place: Int.val(on('reach', example.place)), beside: Bool.val(example.beside), for_job: Bool.val(example.for_job) }), example.child)));
   await p.agrees('the model makes the visitor that the program makes', table.examples.map((example) => alike(visitor(read(example.parent), read(example.there)), example.visitor)));
+
+  // Each limit by itself, where all else is open: every value that the parent, the settings and the request can have.
+  const open = read({ role: 'tab_agent', level: 'free', control: 'deckhand', reach: 'paired_machines', confinement: 'none', one: ['allow', 'allow'], other: ['allow', 'allow'], shell: true, opens_tabs: true });
+  const here = Int.val(on('reach', 'own_session'));
+  const whole = async (limit, size, pairs) => {
+    if (new Set(table[limit].map(({ child: _, ...given }) => JSON.stringify(given))).size !== size) throw new Error(`capabilities: not every value of ${limit} is there`);
+    await p.agrees(`the model limits ${limit} as the program does, whatever is given`, table[limit].map(pairs));
+  };
+  for (const [limit, [scale, key]] of Object.entries(WHOLE)) {
+    const value = (word) => (scale === null ? Bool.val(word) : Int.val(on(scale, word)));
+    // (nobody can tell one whose confinement isn't known from one that only reads)
+    const shown = (it) => (limit === 'confinement' ? p.min(it, Int.val(on('confinement', 'read_only'))) : it);
+    const values = scale === null ? 2 : table.scales[scale].length;
+    await whole(limit, values * values * (values + 1) * (limit === 'reach' ? values : 1), (it) => {
+      const [parent, there] = [it.parent, it.there].map((word) => ({ ...open, [key]: value(word) }));
+      const asked = it.asked === null ? null : { ...open, [key]: value(it.asked) };
+      const made = child(parent, there, asked, { place: Int.val(on('reach', it.place)), beside: Bool.val(false), for_job: Bool.val(false) });
+      return it.child === null ? [made.may, false] : [And(made.may, shown(made[key]).eq(value(it.child))), true];
+    });
+  }
+  await whole('opens_tabs', 4, (it) => [child({ ...open, opens_tabs: Bool.val(it.parent) }, open, null, { place: here, beside: Bool.val(it.beside), for_job: Bool.val(false) }).opens_tabs, it.child]);
+  await whole('role', 2 * table.scales.role.length, (it) => [child({ ...open, role: Int.val(on('role', it.parent)) }, open, null, { place: here, beside: Bool.val(false), for_job: Bool.val(it.for_job) }).role, on('role', it.child)]);
 
   // -------------------------------------------------------------------------- for all rights, settings and requests
   function rights(name) {

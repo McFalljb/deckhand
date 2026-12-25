@@ -37,7 +37,7 @@ export async function safetyDial(table = load('safety_dial')) {
     message_agent: If(now(set, off).eq(strict), ask, allow),
   });
 
-  if (table.examples.length !== table.scales.level.length ** DIALS.length) throw new Error('safety-dial: not every combination is an example');
+  if (new Set(table.examples.map((example) => DIALS.map((dial) => example[dial]).join())).size !== table.scales.level.length ** DIALS.length) throw new Error('safety-dial: not every combination is an example');
   await p.agrees('the model decides as the program does', table.examples.flatMap((example) => {
     const set = Object.fromEntries(DIALS.map((dial) => [dial, Int.val(on('level', example[dial]))]));
     set.confirm = Object.fromEntries(Object.entries(CALLERS).map(([who, before]) => [who, Object.fromEntries(Object.entries(example.confirm[before]).map(([kind, mode]) => [kind, Int.val(on('mode', mode))]))]));

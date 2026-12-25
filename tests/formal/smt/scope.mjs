@@ -1,6 +1,6 @@
 /**
  * How far an agent reaches, and what it hands on (docs/plans/rust-core-rewrite.md §3.13). It is `Reach::carried_to` of
- * `crates/deckhand-protocol/src/policy.rs`, with every case of it as an example.
+ * `crates/deckhand-protocol/src/policy.rs`, held to every case of it: how far `decide` lets the agent go that another one starts.
  */
 
 import { load, prover } from './prover.mjs';
@@ -26,7 +26,7 @@ export async function scope(table = load('scope')) {
     const it = carried(p, on, Int.val(on('reach', example.reach)), Int.val(on('reach', example.place)));
     return example.carried === null ? [it.may, false] : [And(it.may, it.to.eq(on('reach', example.carried))), true];
   }));
-  if (table.examples.length !== table.scales.reach.length ** 2) throw new Error('scope: not every case is an example');
+  if (new Set(table.examples.map(({ reach, place }) => `${reach} ${place}`)).size !== table.scales.reach.length ** 2) throw new Error('scope: not every case is an example');
 
   // Any number of machines, projects and sessions: only the parent, the child and one thing matter at a time.
   const who = ['parent', 'child', 'thing'].map((name) => ({ name, session: Int.const(`${name}_session`), project: Int.const(`${name}_project`), machine: Int.const(`${name}_machine`) }));

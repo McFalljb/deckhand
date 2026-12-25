@@ -12,8 +12,10 @@
 //! Most domains are half built. So what a command is about is said by the test, and a stand-in notes whether it was done.
 //! Everything before and after that is the core's own: the link, the token, the policy, the gate, the question and its answer.
 
+mod chains;
 mod commands;
 mod compound;
+mod formal;
 mod rules;
 mod since_v1;
 #[path = "../../../../deckhand-protocol/tests/v1/mod.rs"]
@@ -32,7 +34,7 @@ use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
         Command, CommandName,
-        desk::{ConfirmAccept, Done, PolicySet},
+        desk::{ConfirmAccept, ConfirmCancel, Done, PolicySet},
     },
     error::Refusal,
     hello::{Client, PluginHello, ProgramHello},
@@ -40,6 +42,7 @@ use deckhand_protocol::{
     json::Typed,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     plugin::PluginCapability,
+    policy::{Bounds, Policy, RolePolicy},
     text::Sha256,
     view::{Asked, ViewName},
 };
@@ -57,6 +60,15 @@ use crate::{
     model::rows::Change,
     tables,
 };
+
+/// What the store has if the user gave every role this, everywhere or in a project.
+fn chosen(place: Option<ProjectId>, to: &Bounds) -> Change {
+    let mut policy = Policy::preset(to.level);
+    for own in policy.roles.values_mut() {
+        *own = RolePolicy { control: to.control, reach: to.reach, capabilities: to.capabilities.clone(), acts: to.acts.clone() };
+    }
+    Change { table: "policy", key: serde_json::json!(place).to_string(), row: Some(serde_json::json!(policy.choices()).to_string()) }
+}
 
 // ---- the stand-in
 /// What a command is about, and what became of it.
@@ -280,6 +292,12 @@ impl Room {
         let by = by[self.turn % by.len()];
         self.turn += 1;
         assert_eq!((self.says_yes(by, ask, token, sender), self.ran(command)), (Some(End::Done), 1), "{}: after a yes", command.name());
+    }
+    /// The user doesn't want what the one question is about.
+    fn says_no(&mut self) {
+        let (ask, _) = self.question();
+        self.desk.asks(&mut self.all[WINDOW], ConfirmCancel { ask });
+        self.all.iter_mut().for_each(|it| drop(self.desk.hears(it)));
     }
     /// Somebody says yes with this. What the sender hears of it then: nothing, if it doesn't count.
     fn says_yes(&mut self, by: Who, ask: AskId, token: AcceptToken, sender: Who) -> Option<End> {

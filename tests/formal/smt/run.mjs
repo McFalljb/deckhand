@@ -12,13 +12,13 @@ import { safetyDial } from './safety_dial.mjs';
 import { scope } from './scope.mjs';
 import { toolCalls } from './tool_calls.mjs';
 
-/** What each is held to: the table the core decides by, or examples of the rules until the core's own code is. */
+/** What each is held to. The core's own test `policy::matrix::formal` asks a running core the same as the files of the first five. */
 const SUITES = [
   ['authority', authority, 'the real table'],
   ['authority-flipped', flippedRows, 'the real table, with one row wrong at a time'],
-  ['capabilities', capabilities, 'examples of the protocol crate; not yet the code of the core'],
-  ['scope', scope, 'examples of the protocol crate; not yet the code of the core'],
-  ['safety-dial', safetyDial, 'examples of the protocol crate; not yet the code of the core'],
+  ['capabilities', capabilities, 'what is decided for every value of each limit, and examples that mix them'],
+  ['scope', scope, 'what is decided for every reach and place'],
+  ['safety-dial', safetyDial, 'every combination of level and dials as it is imported, and the presets'],
   ['tool-calls', toolCalls, 'the schemas that harnesses get, by a validator like theirs'],
 ];
 

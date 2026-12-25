@@ -6,7 +6,7 @@
 use deckhand_protocol::{
     authority::{About, Agents, Asks, Effect, Is, Plugins, Row, row},
     error::ErrorCode::{self, *},
-    policy::{Act, Bounds, Capability, Control, Decision, Level, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, PolicyScript, Reach, SettingRef},
+    policy::{Act, Bounds, Capability, Control, Decision, Level, PolicyChange, PolicyScript, Reach, SettingRef},
 };
 
 use super::*;
@@ -330,30 +330,32 @@ impl Case {
 impl Settings {
     /// What the user chose, by the place, as the store has it.
     fn store(&self, area: Option<Capability>, act: Option<Act>) -> Vec<Change> {
-        use PolicyChange as C;
         let decision = |own: bool, chosen| match (own, chosen) {
             (true, Chosen::Denied) | (false, Chosen::Alone) => Decision::Deny,
             (true, Chosen::Asks) => Decision::Ask,
             _ => Decision::Allow,
         };
-        let preset = |preset| C::Preset(PolicyPreset { preset, role: None });
-        let mut all = vec![preset(self.level)];
-        for role in AgentRole::ALL.iter().copied() {
-            all.extend([C::Control(PolicyControl { role, control: self.control }), C::Reach(PolicyReach { role, reach: self.reach })]);
-            all.extend(Capability::ALL.iter().map(|it| C::Capability(PolicyCapability { role, capability: *it, decision: decision(area == Some(*it), self.area) })));
-            all.extend(Act::ALL.iter().map(|it| C::Act(PolicyAct { role, act: *it, decision: decision(act == Some(*it), self.act) })));
-        }
-        let scripts = |act: &dyn Fn(Act) -> Decision| Act::ALL.iter().map(|it| C::Script(PolicyScript { act: *it, decision: act(*it) })).collect::<Vec<_>>();
-        let of_scripts = scripts(&|it| decision(act == Some(it), self.act));
-        let next_to_nothing = || [preset(Level::Strict)].into_iter().chain(AgentRole::ALL.iter().map(|role| C::Reach(PolicyReach { role: *role, reach: Reach::OwnSession })));
-        let row = |place: Option<ProjectId>, row: String| Change { table: "policy", key: serde_json::json!(place).to_string(), row: Some(row) };
-        let chosen = |place, all: Vec<PolicyChange>| row(place, serde_json::json!(all).to_string());
+        let all = Bounds {
+            level: self.level,
+            control: self.control,
+            reach: self.reach,
+            capabilities: Capability::ALL.iter().map(|it| (*it, decision(area == Some(*it), self.area))).collect(),
+            acts: Act::ALL.iter().map(|it| (*it, decision(act == Some(*it), self.act))).collect(),
+            ..Bounds::none()
+        };
+        let next_to_nothing = Bounds { level: Level::Strict, reach: Reach::OwnSession, ..Bounds::none() };
+        // (scripts are in no project)
+        let with_scripts = |change: Change| {
+            let mut row: Vec<PolicyChange> = serde_json::from_str(change.row.as_ref().expect("a row")).unwrap();
+            row.extend(all.acts.iter().map(|(act, decision)| PolicyChange::Script(PolicyScript { act: *act, decision: *decision })));
+            Change { row: Some(serde_json::json!(row).to_string()), ..change }
+        };
         // (what they chose for another project makes no difference)
-        let other = chosen(Some(project(2)), next_to_nothing().collect());
+        let other = chosen(Some(project(2)), &next_to_nothing);
         match self.chose {
-            Chose::Everywhere => vec![chosen(None, [all, of_scripts].concat()), other],
-            Chose::InTheProject => vec![chosen(None, next_to_nothing().chain(of_scripts).collect()), chosen(Some(project(1)), all), other],
-            Chose::NobodyCanRead => vec![chosen(None, [all, of_scripts].concat()), row(Some(project(1)), "7".into()), other],
+            Chose::Everywhere => vec![with_scripts(chosen(None, &all)), other],
+            Chose::InTheProject => vec![with_scripts(chosen(None, &next_to_nothing)), chosen(Some(project(1)), &all), other],
+            Chose::NobodyCanRead => vec![with_scripts(chosen(None, &all)), Change { row: Some("7".into()), ..chosen(Some(project(1)), &all) }, other],
         }
     }
     /// Lets the sender in, whoever started them.

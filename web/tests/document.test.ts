@@ -579,11 +579,14 @@ test("a save goes after all that was typed before it, also over a gap, and typin
 test("a save that nobody can tell of is said to be that, also once the text is here again", async () => {
   const it = await opened();
   it.core.on("doc.save", () => LATER);
+  it.core.on("doc.undo", () => ({ rev: 1 }));
   it.file.save();
+  it.file.undo();
   await it.core.clock.pass(5);
   it.core.restart();
   await it.core.clock.pass(3000);
-  assert.deepEqual([it.heard("doc.save"), it.heard("doc.open")], [1, 2]);
+  // (what was to come after it was meant for the text as it would be then)
+  assert.deepEqual([it.heard("doc.save"), it.heard("doc.open"), it.heard("doc.undo")], [1, 2, 0]);
   assert.match(it.state().problem!, /Nobody can tell whether that was done/);
   // what was said of a link that wasn't there goes with the next one
   it.core.isDown = true;

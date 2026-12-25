@@ -4,20 +4,22 @@
 //!
 //! - `begin` makes a session without tabs, and `change` does everything that becomes of its tabs and panes: a `Change` is
 //!   done whole, or refused and nothing of it is.
-//! - A new tab says where it goes (`To`) and whether it is in front (`Front`). `To::Side` is right for nearly everybody: an
-//!   agent's tab then opens where the agent is, and the user's where they are.
-//! - `Sessions::session` and `Sessions::tab` have what is stored, and a session's `layout()` answers where a tab is, what a
-//!   pane's strip has and which tab has the keyboard.
-//! - `Sessions::visible` says which tabs of a side can be seen, and `size_of` how large a terminal is in a pane.
+//! - A new tab says what it is (`Tab::kind`, `Tab::stays`), where it goes (`To`) and how far to the front (`Front`). `To::Side` is
+//!   right for nearly everybody: an agent's tab then opens where the agent is, and the user's where they are.
+//! - `Sessions::session` and `Sessions::tab` have what is stored, and `Sessions::layout` answers where a tab is and what a pane's
+//!   strip has. That is everybody's.
+//! - `Sessions::sight` answers what one viewer has in front of them there: which tab each pane shows, which pane has the keyboard,
+//!   and which tabs can be seen (`Sight::visible`). `Viewer::of` says who looks. `size_of` says how large a terminal is in a pane.
 //! - Who has something in a tab hears before it goes (`InTabs`), and `News::TabClosed` says that it has gone.
 //!
-//! `membership` holds which tab is where, `tree` how panes share their room, `repair` puts right what was stored, `panes` has the
-//! commands, and `close` has what it takes until a tab can go.
+//! `membership` holds which tab is where, `sight` what each viewer has in front of them, `tree` how panes share their room, `repair`
+//! puts right what was stored, `panes` has the commands, and `close` has what it takes until a tab can go.
 
 mod close;
 mod membership;
 mod panes;
 mod repair;
+mod sight;
 mod tree;
 
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod proofs;
 pub use close::{Closes, InTabs};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
+pub use sight::{Sight, Viewer};
 
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
@@ -37,7 +40,7 @@ use deckhand_protocol::{
         agents::{AgentStart, AgentStarted},
     },
     error::{ErrorCode, Refusal},
-    id::{ConversationId, PaneId, ProjectId, SessionId, TabId},
+    id::{ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
     message::PaneRoom,
     table::Table,
     text::Line,
@@ -45,12 +48,17 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use self::membership::Covers;
+use self::{
+    membership::What,
+    sight::{Covers, Shown},
+    tree::Tree,
+};
 use crate::{
     activity, docs,
     engine::{
         Cx, Handle, Outcome,
         command::{not_built, stubs},
+        links,
     },
     model::{self, Domain, Model, rows::state},
     terminal,
@@ -63,7 +71,10 @@ state! {
         tabs: Kept<TabId, Tab> = "tabs",
         /// Without an `Exit` nobody knows how.
         exits: Live<TabId, Option<Exit>>,
+        /// What the window here has in front of it stands in the session's row, but for this.
         covers: Live<SessionId, Covers>,
+        /// What the others have in front of them, since they did something there. It goes with their client.
+        sights: Live<(SessionId, ClientId), Sight>,
         /// What a test says, until `terminal` keeps it: `Sessions::room`.
         room: Live<(), PaneRoom>,
     }
@@ -79,24 +90,50 @@ pub struct Session {
     #[serde(default)]
     atlas: bool,
     layout: Layout,
+    /// What the window here shows of it: the pane that was used last comes last.
+    #[serde(default)]
+    shown: Vec<Shown>,
 }
 impl Session {
+    fn empty(atlas: bool, pane: PaneId) -> Self {
+        Self { atlas, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
+    }
     pub fn is_atlas(&self) -> bool {
         self.atlas
     }
-    pub fn layout(&self) -> &Layout {
-        &self.layout
-    }
 }
 
-/// A tab outlives its program, and its number is never used again.
+/// A tab outlives its program, and its number is never used again. Where it is stands in its session's layout, and what it is here:
+/// that doesn't depend on its place, and isn't lost with it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub session: SessionId,
     pub title: Line,
     pub child: Option<u64>,
+    #[serde(default)]
+    pub kind: Kind,
+    /// It goes only with its session: the main tab, and Atlas's own pages.
+    #[serde(default)]
+    pub stays: bool,
+}
+/// The kinds of `TabShows`, without what is in them. It says on which side of a session a tab can be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Shell,
+    Agent,
+    Doc,
+    Changes,
+    Browser,
+    App,
+    /// One of Atlas's own pages.
+    Atlas,
 }
 impl Tab {
+    fn what(&self) -> What {
+        What { kind: self.kind, stays: self.stays }
+    }
     fn child(&self) -> Option<ChildKey> {
         self.child.and_then(ChildKey::new)
     }
@@ -106,50 +143,48 @@ impl Sessions {
     pub fn session(&self, session: SessionId) -> Result<&Session, Refusal> {
         self.sessions.get(&session).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {session}.")))
     }
+    /// (None of a session that this core can't read.)
     pub fn tab(&self, tab: TabId) -> Result<&Tab, Refusal> {
-        self.tabs.get(&tab).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {tab}.")))
+        self.tabs.get(&tab).filter(|tab| self.sessions.get(&tab.session).is_some()).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {tab}.")))
     }
     /// The session that has this pane.
     pub fn with_pane(&self, pane: PaneId) -> Result<SessionId, Refusal> {
         let found = self.sessions.iter().find(|(_, session)| session.layout.side_of(pane).is_some());
         found.map(|(id, _)| *id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {pane}.")))
     }
-    /// The tabs that whoever looks at this side sees: one for each pane, or only that of the one that covers the others.
-    pub fn visible(&self, session: SessionId, side: Side) -> Vec<TabId> {
-        let covers = self.covers(session)[side as usize];
-        let panes = self.sessions.get(&session).into_iter().flat_map(|session| session.layout.panes_of(side));
-        panes.filter(|leaf| covers.is_none_or(|pane| pane == leaf.id)).filter_map(|leaf| leaf.shows).collect()
-    }
-    fn covers(&self, session: SessionId) -> Covers {
-        self.covers.get(&session).copied().unwrap_or_default()
-    }
     /// How large all panes together are for whoever looks at them. **A stand-in:** nobody keeps yet what clients say in `Panes`
     /// (`terminal::panes`, W2-E), so nobody knows, and every pane can be split.
     fn room(&self) -> Option<PaneRoom> {
         self.room.get(&()).copied()
     }
+}
 
-    /// A tab for a test that is about something else. Its session is there from then on.
-    #[cfg(test)]
-    pub(crate) fn put(&mut self, id: TabId, tab: Tab) {
-        let mut session = self.sessions.get(&tab.session).cloned().unwrap_or_else(|| {
-            // (far from every number that is counted up to)
-            Session { atlas: false, layout: Layout::empty(PaneId::here(1_000_000 + tab.session.local.get())) }
-        });
-        if session.layout.member(id).is_none() {
-            session.layout.adopt(id);
-            self.sessions.insert(tab.session, session);
-        }
-        self.tabs.insert(id, tab);
+/// A shell for a test that is about something else. Its session is there from then on.
+#[cfg(test)]
+pub(crate) fn put(cx: &mut Cx<'_>, tab: TabId, session: SessionId, title: &str, child: Option<u64>) {
+    if cx.model.sessions.session(session).is_err() {
+        let empty = Session::empty(false, cx.new_id());
+        cx.model.sessions.sessions.insert(session, empty);
+    }
+    let row = Tab { session, title: Line::new(title).unwrap(), child, kind: Kind::Shell, stays: false };
+    if cx.model.sessions.tab(tab).is_ok() {
+        cx.model.sessions.tabs.insert(tab, row);
+    } else {
+        change(cx, session, Change::New { tab, row, to: To::Side(Side::Main), front: Front::Shown, preview: false }).unwrap();
     }
 }
 
-/// How many columns and rows a terminal has in this pane, as the panes are now: ask right before its program starts. (If a
-/// client has laid that pane out by then, what it says of it is better.) Nothing, if nobody knows how large the panes are.
-pub fn size_of(model: &Model, pane: PaneId) -> Option<(u16, u16)> {
-    let sessions = &model.sessions;
-    let layout = &sessions.session(sessions.with_pane(pane).ok()?).ok()?.layout;
-    layout.tree(layout.side_of(pane)?)?.size_of(pane, &sessions.room()?)
+/// How many columns and rows a terminal has in this pane, as the panes are now for whoever looks at them: ask right before its
+/// program starts. (If a client has laid that pane out by then, what it says of it is better.) Nothing, if nobody knows how large
+/// the panes are.
+pub fn size_of(see: &See<'_>, pane: PaneId) -> Option<(u16, u16)> {
+    let sessions = &see.model.sessions;
+    let session = sessions.with_pane(pane).ok()?;
+    let covers = sessions.sight(session, Viewer::of(see)).ok()?.covers.contains(&Some(pane));
+    let layout = sessions.layout(session).ok()?;
+    // (one that covers the others has all of their room)
+    let tree = if covers { &Tree::one(pane) } else { layout.tree(layout.side_of(pane)?)? };
+    tree.size_of(pane, &sessions.room()?)
 }
 
 impl Domain for Sessions {
@@ -157,7 +192,10 @@ impl Domain for Sessions {
         repair::repair(cx);
     }
     fn check(model: &Model) {
-        model.sessions.check_layouts();
+        Self::check_layouts(model);
+    }
+    fn keeps_for(&self, client: ClientId) -> bool {
+        self.sights.iter().any(|((_, of), _)| *of == client)
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         match news {
@@ -167,6 +205,7 @@ impl Domain for Sessions {
                 sessions.exits.insert(tab, *exit);
                 close::program_ended(cx, tab, exit);
             }
+            model::News::Links(links::News::Left(client)) => _ = cx.model.sessions.sights.remove_each(|(_, of), _| of == client),
             model::News::Docs(docs::News::Saved { doc, rev }) => close::text_saved(cx, *doc, rev.clone().map(drop)),
             _ => {}
         }
@@ -180,9 +219,7 @@ pub fn project_of(_: &Model, _: SessionId) -> Option<ProjectId> {
 
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     let sessions = &see.model.sessions;
-    let row = |id: TabId, tab: &Tab| {
-        let session = sessions.sessions.get(&tab.session);
-        let member = session.and_then(|session| session.layout.member(id));
+    let row = |id: TabId, tab: &Tab, session: &Session| {
         let exit = sessions.exits.get(&id).copied();
         let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };
         let shows = TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
@@ -193,15 +230,16 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
             mark: Mark::Quiet,
             unseen: false,
             placement: Placement::Host,
-            preview: member.is_some_and(|member| member.preview),
-            pinned: session.is_some_and(Session::is_atlas) && member.is_some_and(|member| member.stays),
+            preview: session.layout.member(id).is_some_and(|member| member.preview),
+            pinned: session.is_atlas() && tab.stays,
             shows,
             opened_by: None,
             opened_by_plugin: None,
             report: None,
         }
     };
-    Table(sessions.tabs.iter().map(|(id, tab)| (*id, row(*id, tab))).collect())
+    // (those of a session that this core can't read are shown to nobody)
+    Table(sessions.tabs.iter().filter_map(|(id, tab)| Some((*id, row(*id, tab, sessions.sessions.get(&tab.session)?)))).collect())
 }
 
 pub fn sessions(_: &See<'_>) -> Option<Table<SessionId, SessionRow>> {

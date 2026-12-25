@@ -14,7 +14,7 @@ use deckhand_protocol::{
     policy::Reach,
 };
 
-use super::{Change, change};
+use super::{Change, Kind, change, panes::own_session};
 use crate::{
     docs,
     engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
@@ -62,9 +62,14 @@ fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
 
 impl Handle for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let session = cx.model.sessions.tab(self.tab)?.session;
+        let tab = cx.model.sessions.tab(self.tab)?;
         cx.not_itself(Some(self.tab), None)?;
-        if cx.model.sessions.session(session)?.layout().member(self.tab).is_some_and(|member| member.stays) {
+        // (as in v1: nobody reaches it from outside, and its own agents close only an app there)
+        let is_own_app = tab.kind == Kind::App && own_session(cx) == Some(tab.session);
+        if cx.model.sessions.session(tab.session)?.is_atlas() && !cx.caller.is_user() && !is_own_app {
+            return Err(Refusal::new(ErrorCode::UserOnly, "Only the user closes Atlas's tabs."));
+        }
+        if tab.stays {
             return Err(Refusal::new(ErrorCode::NotNow, "This tab goes only with its session."));
         }
         let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_empty();
@@ -168,7 +173,7 @@ mod tests {
         },
         model::place::Place,
         policy::{self, Origin, StartedBy},
-        sessions::Tab,
+        sessions,
     };
     use deckhand_holder_wire::ChildKey;
     use deckhand_protocol::{
@@ -179,7 +184,6 @@ mod tests {
         message::Final,
         number::Count,
         policy::{Act, Control, Decision, Level, PolicyAct, PolicyChange, PolicyControl, PolicyPreset, PolicyReach},
-        text::Line,
         view::ViewName,
         which,
     };
@@ -211,7 +215,7 @@ mod tests {
         desk.watch(&mut window, &[ViewName::Tabs]);
         desk.does(|cx| {
             cx.model.terminal.put(child(), "npm");
-            cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: Some(5) });
+            sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", Some(5));
         });
         desk.there.0.borrow().files.put(FILE, b"base");
         types(&mut desk, "typed", 3);
@@ -249,7 +253,7 @@ mod tests {
     fn nobody_closes_the_tab_that_they_run_in() {
         let mut desk = Desk::new();
         let tabs = [1, 2, 3].map(TabId::here);
-        desk.does(|cx| tabs.iter().for_each(|tab| cx.model.sessions.put(*tab, Tab { session: SessionId::here(1), title: Line::new("sh").unwrap(), child: None })));
+        desk.does(|cx| tabs.iter().for_each(|tab| sessions::put(cx, *tab, SessionId::here(1), "sh", None)));
         for own in &tabs[..2] {
             let token = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: Some(*own), session: None, good: Good::Anywhere };
             let mut script = desk.program(token);
@@ -285,7 +289,7 @@ mod tests {
             desk.does(|cx| {
                 policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
                 cx.model.terminal.put(child(), "npm");
-                cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: runs.then_some(5) });
+                sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", runs.then_some(5));
             });
             let mut job = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(1), role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
             desk.asks(&mut job, TabClose { tab: TabId::here(TAB), comments: None, unsaved: None });
@@ -305,7 +309,7 @@ mod tests {
         let mut desk = Desk::new();
         desk.does(|cx| {
             may(cx, 1, Level::Free, Some(Reach::AllLocal));
-            cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None });
+            sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", None);
         });
         types(&mut desk, "typed", 3);
         let caller = Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent };
@@ -335,7 +339,7 @@ mod tests {
             if runs {
                 cx.model.terminal.put(child(), "npm");
             }
-            cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: runs.then_some(5) });
+            sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", runs.then_some(5));
             comments::comment(cx, TabId::here(TAB));
         });
     }
@@ -458,7 +462,7 @@ mod tests {
         for begun in [false, true] {
             let mut desk = Desk::new();
             let (mut window, mut browser) = (desk.window(), desk.browser());
-            desk.does(|cx| cx.model.sessions.put(TabId::here(TAB), Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None }));
+            desk.does(|cx| sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", None));
             types(&mut desk, "mine", 3);
             let (places, _) = crate::limits::workers(crate::engine::io::Pool::Files);
             if !begun {

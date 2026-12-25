@@ -1,6 +1,8 @@
 //! What the user, a script and an agent can do with tabs and panes by their commands. The cases are v1's (`panes.cmd` and
 //! `panes_room.cmd`), without its limit of eight panes.
 
+use std::time::Duration;
+
 use deckhand_protocol::{
     caller::Caller,
     command::{
@@ -11,12 +13,9 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::{
-    engine::{
-        testing::{for_agent, for_script, may},
-        tokens::Token,
-    },
-    sessions::membership::as_it_stands,
+use crate::engine::{
+    testing::{for_agent, for_script, may},
+    tokens::Token,
 };
 use Heard::{Done, Refused};
 
@@ -254,6 +253,10 @@ fn a_line_between_two_is_moved_and_all_are_evened_out() {
     hand.says(PaneEqualize { session: Some(SessionId::here(99)) }, NOT_THERE, "across(333 down(500 [1*] @[2*]) across(500 [3 4*] [5*]))");
 }
 
+/// How large a terminal is there for the window.
+fn size_in(hand: &Hand, id: u64) -> Option<(u16, u16)> {
+    size_of(&See { model: hand.desk.model(), who: &Caller::UserHere {}, client: None }, hand.pane(id))
+}
 /// v1's cases with the centre's size. v2's client says it in points, so there is none for a screen with twice as many pixels.
 #[test]
 fn a_pane_is_split_only_if_both_have_room() {
@@ -288,17 +291,20 @@ fn a_pane_is_split_only_if_both_have_room() {
         hand.has_room(width, 600);
         hand.says(PaneResize { split: line, per_mille: asked }, Done, &format!("across({share} @[2*] [1 3*])"));
     }
-    assert_eq!(size_of(hand.desk.model(), hand.pane(1)), Some((1, 37)));
+    assert_eq!(size_in(&hand, 1), Some((1, 37)));
     hand.has_room(1601, 640);
     hand.says(PaneResize { split: line, per_mille: 250 }, Done, "across(250 @[2*] [1 3*])");
-    assert_eq!([1, 2].map(|id| size_of(hand.desk.model(), hand.pane(id)).unwrap()), [(150, 40), (50, 40)]);
+    assert_eq!([1, 2].map(|id| size_in(&hand, id).unwrap()), [(150, 40), (50, 40)]);
 }
 
 #[test]
 fn a_pane_covers_the_others_until_something_else_is_done() {
     let mut hand = Hand::two();
     let (one, three, session) = (hand.pane(1), hand.pane(3), hand.session);
-    let seen = |hand: &Hand| hand.desk.model().sessions.visible(session, Side::Main);
+    let seen = |hand: &Hand| {
+        let sessions = &hand.desk.model().sessions;
+        sessions.sight(session, Viewer::Window).unwrap().visible(&sessions.layout(session).unwrap(), Side::Main)
+    };
     assert_eq!(seen(&hand), [tab(2), tab(4)]);
     // it isn't stored
     writes_nothing(&mut hand.desk, |desk| {
@@ -332,7 +338,7 @@ fn files_have_panes_of_their_own() {
     let mut hand = Hand::two();
     let session = hand.session;
     let opens = |desk: &mut Desk, id: u64, side, preview| {
-        desk.does(|cx| change(cx, session, Change::New { tab: tab(id), row: a_tab(session.local.get()), to: To::Side(side), front: Front::Keys, stays: false, preview }).unwrap());
+        desk.does(|cx| change(cx, session, Change::New { tab: tab(id), row: a_tab(session, Kind::Doc, false), to: To::Side(side), front: Front::Keys, preview }).unwrap());
     };
     opens(&mut hand.desk, 6, Side::Files, true);
     opens(&mut hand.desk, 7, Side::Files, false);
@@ -341,6 +347,10 @@ fn files_have_panes_of_their_own() {
     assert!(preview(&hand));
     hand.says(TabKeep { tab: tab(6) }, Done, "across(500 [1 2*] @[3 4* 5]) / @[6 7*]");
     assert!(!preview(&hand));
+    writes_nothing(&mut hand.desk, |desk| {
+        desk.asks(&mut hand.window, TabKeep { tab: tab(6) });
+        assert_eq!(desk.answer(&mut hand.window), Done);
+    });
     // The one with the tab is split if nobody says which, and a shell never opens among files.
     hand.says(splits(None, Direction::Right, 6), Done, "across(500 [1 2*] @[3 4* 5]) / across(500 [7*] @[6*])");
     let (three, six) = (hand.pane(3), hand.pane(6));
@@ -375,25 +385,15 @@ fn an_agent_leaves_the_user_where_they_are() {
     hand.by(&mut agent, moves(4, one, None), Done, "across(500 @[1 4*] [2 3 5*])");
 
     // What it opens is with it, behind what is shown there, wherever the user is.
-    let opens = |desk: &mut Desk, agent: &Someone, id: u64, side| {
-        let caller: &'static Caller = Box::leak(desk.caller(agent).unwrap().into());
-        desk.does(|cx| {
-            // (S2's commands come from the agent itself. Here the core opens it, so the test says whose it is)
-            cx.caller = caller;
-            let to = as_it_stands(cx.model.sessions.session(session).unwrap(), To::Side(side), Some(tab(1)));
-            change(cx, session, Change::New { tab: tab(id), row: a_tab(session.local.get()), to, front: Front::Behind, stays: false, preview: false }).unwrap();
-        });
-    };
+    let opens = |desk: &mut Desk, agent: &Someone, id: u64, kind| desk.does_as(agent, |cx| opens_one(cx, session, id, a_tab(session, kind, false), Front::Behind));
     hand.says(moves(1, three, None), Done, "across(500 @[4*] [1* 2 3 5])");
-    opens(&mut hand.desk, &agent, 6, Side::Files);
-    opens(&mut hand.desk, &agent, 7, Side::Files);
+    opens(&mut hand.desk, &agent, 6, Kind::Doc);
+    opens(&mut hand.desk, &agent, 7, Kind::Doc);
     assert_eq!(hand.looks(), "across(500 @[4*] [1* 2 3 5]) / @[6* 7]");
-    opens(&mut hand.desk, &agent, 8, Side::Main);
+    opens(&mut hand.desk, &agent, 8, Kind::Shell);
     assert_eq!(hand.looks(), "across(500 @[4*] [1* 2 3 5 8]) / @[6* 7]");
     hand.says(closes(8), Done, "across(500 @[4*] [1* 2 3 5]) / @[6* 7]");
-    // It never moves one from the one side to the other.
-    let six = hand.pane(6);
-    hand.by(&mut agent, moves(5, six, None), USER_ONLY, "across(500 @[4*] [1* 2 3 5]) / @[6* 7]");
+    // It never moves a file from the one side to the other.
     hand.by(&mut agent, moves(6, one, None), USER_ONLY, "across(500 @[4*] [1* 2 3 5]) / @[6* 7]");
     // A pane that covers the others goes on with that, whatever comes behind it.
     hand.says(covers(one, Some(true)), Done, "across(500 @![4*] [1* 2 3 5]) / @[6* 7]");
@@ -410,10 +410,9 @@ fn only_the_user_arranges_atlas() {
     hand.desk.does(|cx| {
         let session = begin(cx, true);
         atlas = Some(session);
-        for (id, stays) in [(11, true), (12, true), (13, false)] {
-            // (a file, too: Atlas has one side)
-            let to = To::Side(if id == 13 { Side::Files } else { Side::Main });
-            change(cx, session, Change::New { tab: tab(id), row: a_tab(session.local.get()), to, front: Front::Shown, stays, preview: false }).unwrap();
+        // (a file, too: Atlas has one side)
+        for (id, kind) in [(11, Kind::Agent), (12, Kind::Atlas), (13, Kind::Doc)] {
+            opens_one(cx, session, id, a_tab(session, kind, id < 13), Front::Shown);
         }
     });
     let mut agent = hand.agent(1);
@@ -454,9 +453,8 @@ fn what_leaves_all_as_it_was_writes_nothing() {
     let (one, three, five, line, session) = (hand.pane(1), hand.pane(3), hand.pane(5), hand.split(1), Some(hand.session));
     assert_eq!(hand.hears(covers(five, Some(true))), Done);
     let now = hand.looks();
-    let all: [Command; 8] = [
+    let all: [Command; 7] = [
         shows(5).into(),
-        TabKeep { tab: tab(4) }.into(),
         to(five).into(),
         moves(4, three, Some(1)).into(),
         moves(5, five, None).into(),
@@ -485,6 +483,166 @@ fn what_leaves_all_as_it_was_writes_nothing() {
     }
 }
 
+// ---- each who looks has their own place
+
+impl Hand {
+    fn browser(&mut self) -> Someone {
+        let mut browser = self.desk.browser();
+        self.desk.watch(&mut browser, &[ViewName::Panes, ViewName::Tabs]);
+        browser
+    }
+    /// What the window shows, and what somebody else is shown.
+    fn both(&mut self, other: &mut Someone) -> (String, String) {
+        (self.looks(), drawn(&mut self.desk, other, self.session))
+    }
+    fn does(&mut self, who: &mut Someone, command: impl Into<Command>) -> Heard {
+        self.desk.asks(who, command);
+        self.desk.answer(who)
+    }
+}
+fn seen(window: &str, other: &str) -> (String, String) {
+    (window.into(), other.into())
+}
+
+/// It begins as what the window shows, from the first thing that is done there, and lasts as long as they can come back.
+#[test]
+fn a_browser_has_its_own_place_and_leaves_the_windows_alone() {
+    let mut hand = Hand::two();
+    let (one, three) = (hand.pane(1), hand.pane(3));
+    let mut browser = hand.browser();
+    let now = "across(500 [1 2*] @[3 4* 5])";
+    assert_eq!(hand.both(&mut browser), seen(now, now));
+    // until it does something there it is shown what the window shows
+    hand.says(to(one), Done, "across(500 @[1 2*] [3 4* 5])");
+    assert_eq!(hand.both(&mut browser).1, "across(500 @[1 2*] [3 4* 5])");
+    assert_eq!(hand.does(&mut browser, covers(three, None)), Done);
+    assert_eq!(hand.both(&mut browser), seen("across(500 @[1 2*] [3 4* 5])", "across(500 [1 2*] @![3 4* 5])"));
+    // where the tabs are and how the panes share their room is everybody's. What covers there still does
+    hand.says(splits(None, Direction::Down, 1), Done, "across(500 down(500 [2*] @[1*]) [3 4* 5])");
+    assert_eq!(hand.both(&mut browser).1, "across(500 down(500 [2*] [1*]) @![3 4* 5])");
+    // a tab that goes makes room for its own next one, in each
+    assert_eq!(hand.does(&mut browser, shows(3)), Done);
+    hand.says(closes(3), Done, "across(500 down(500 [2*] @[1*]) [4* 5])");
+    assert_eq!(hand.both(&mut browser).1, "across(500 down(500 [2*] [1*]) @![4* 5])");
+    // how large a terminal is, goes by who looks, and so does the pane that they mean without saying which
+    let session = hand.session;
+    hand.has_room(1601, 640);
+    let caller = hand.desk.caller(&browser).unwrap();
+    let size = |hand: &Hand, who, client| size_of(&See { model: hand.desk.model(), who, client }, three).unwrap();
+    assert_eq!([size(&hand, &Caller::UserHere {}, None), size(&hand, &caller, Some(ClientId(browser.run)))], [(100, 40), (200, 40)]);
+    assert_eq!(hand.does(&mut browser, splits(None, Direction::Down, 5)), Done);
+    let own = "across(500 down(500 [2*] [1*]) down(500 [4*] @[5*]))";
+    assert_eq!(hand.both(&mut browser), seen("across(500 down(500 [2*] @[1*]) down(500 [4*] [5*]))", own));
+
+    // A link that is lost for a while costs it nothing. Once it doesn't come back any more, its place is gone.
+    hand.desk.is_needed();
+    hand.desk.leaves(&browser);
+    hand.desk.later(crate::limits::CLIENT_WAIT - Duration::from_secs(1));
+    hand.desk.comes_back(&mut browser);
+    hand.desk.watch(&mut browser, &[ViewName::Panes, ViewName::Tabs]);
+    assert_eq!(hand.both(&mut browser).1, own);
+    assert_eq!(hand.desk.model().sessions.sights.len(), 1);
+    hand.desk.leaves(&browser);
+    hand.desk.later(crate::limits::CLIENT_WAIT + Duration::from_secs(1));
+    assert_eq!(hand.desk.model().sessions.sights.len(), 0);
+    // So does everybody's when the session closes.
+    let mut second = hand.browser();
+    assert_eq!(hand.does(&mut second, to(one)), Done);
+    let tabs = [1, 2, 4, 5].map(tab).to_vec();
+    hand.desk.does(|cx| change(cx, session, Change::Close(Closes { tabs, session: Some(session), comments: None, after: cx.unit() })).unwrap());
+    assert_eq!(hand.desk.model().sessions.sights.len(), 0);
+}
+
+/// S4 says when somebody comes to a session. From then on the window can go elsewhere without them.
+#[test]
+fn who_comes_to_a_session_has_their_own_place_there() {
+    let mut hand = Hand::two();
+    let mut browser = hand.browser();
+    let (session, viewer) = (hand.session, Viewer::Client(ClientId(browser.run)));
+    hand.desk.does(|cx| [viewer, Viewer::Window].into_iter().for_each(|viewer| cx.model.sessions.has_own_place(session, viewer).unwrap()));
+    // (another page of the same browser is somebody else)
+    let mut page = hand.browser();
+    let now = "across(500 @[1* 2] [3 4* 5])";
+    hand.says(shows(1), Done, now);
+    assert_eq!(hand.both(&mut browser), seen(now, "across(500 [1 2*] @[3 4* 5])"));
+    assert_eq!(hand.both(&mut page).1, now);
+}
+
+/// Whoever looks: an agent that is right beside the user at the window takes no place of somebody at a browser either.
+#[test]
+fn an_agent_leaves_a_browser_where_it_is() {
+    let mut hand = Hand::two();
+    let (one, three) = (hand.pane(1), hand.pane(3));
+    let mut agent = hand.agent(1);
+    let mut browser = hand.browser();
+    assert_eq!(hand.does(&mut browser, covers(one, Some(true))), Done);
+    let now = seen("across(500 [1 2*] @[3 4* 5])", "across(500 @![1 2*] [3 4* 5])");
+    assert_eq!(hand.both(&mut browser), now);
+    // (at the window nobody would miss it)
+    for command in [Command::from(moves(2, three, None)), splits(Some(three), Direction::Down, 2).into()] {
+        hand.by(&mut agent, command, USER_ONLY, &now.0);
+        assert_eq!(hand.both(&mut browser), now);
+    }
+    // Without a pane that covers the others, the keyboard goes with its tab there, too.
+    assert_eq!(hand.does(&mut browser, covers(one, Some(false))), Done);
+    hand.by(&mut agent, moves(2, three, None), Done, "across(500 [1*] @[3 4* 5 2])");
+    assert_eq!(hand.both(&mut browser).1, "across(500 [1*] @[3 4 5 2*])");
+}
+
+/// v1: "Tabs stay within their own set". What a tab is says which side it can be on, and only the user takes a file across.
+#[test]
+fn a_tab_is_only_where_its_kind_can_be() {
+    let mut hand = Hand::two();
+    let session = hand.session;
+    let opens = |hand: &mut Hand, id, kind| hand.desk.does(|cx| opens_one(cx, session, id, a_tab(session, kind, false), Front::Shown));
+    opens(&mut hand, 6, Kind::Doc);
+    opens(&mut hand, 7, Kind::Changes);
+    let now = "across(500 [1 2*] @[3 4* 5]) / @[6 7*]";
+    let (three, files) = (hand.pane(3), hand.pane(6));
+    const WRONG_KIND: Heard = Refused(ErrorCode::WrongKind);
+    for (id, pane) in [(4, files), (7, three)] {
+        hand.says(moves(id, pane, None), WRONG_KIND, now);
+        hand.says(splits(Some(pane), Direction::Right, id), WRONG_KIND, now);
+    }
+    // A script is the user's hand in all else.
+    let (mut agent, mut script) = (hand.agent(1), hand.in_tab(1, for_script()));
+    for who in [&mut agent, &mut script] {
+        hand.by(who, moves(6, three, None), USER_ONLY, now);
+    }
+    hand.says(moves(6, three, None), Done, "across(500 [1 2*] @[3 4 5 6*]) / @[7*]");
+    hand.says(splits(Some(files), Direction::Left, 6), Done, "across(500 [1 2*] @[3 4 5*]) / across(500 @[6*] [7*])");
+    // The core itself puts none there, either.
+    for (kind, side) in [(Kind::Agent, Side::Files), (Kind::App, Side::Files), (Kind::Browser, Side::Files), (Kind::Changes, Side::Main)] {
+        let new = Change::New { tab: tab(9), row: a_tab(session, kind, false), to: To::Side(side), front: Front::Behind, preview: false };
+        hand.desk.does(|cx| assert_eq!(change(cx, session, new).unwrap_err().code(), ErrorCode::WrongKind, "{kind:?}"));
+    }
+}
+
+/// v1's rule (`commands.odin:1771`): whoever runs in a session closes none of its tabs, but for an app. And nobody reaches Atlas from
+/// outside.
+#[test]
+fn only_the_user_closes_atlass_tabs_but_for_its_own_apps() {
+    let mut hand = Hand::one([1]);
+    let mut outside = [hand.agent(1), hand.in_tab(1, for_script()), hand.desk.program(for_script())];
+    let mut atlas = None;
+    hand.desk.does(|cx| {
+        let session = begin(cx, true);
+        atlas = Some(session);
+        for (id, kind) in [(11, Kind::Agent), (12, Kind::Shell), (13, Kind::App)] {
+            opens_one(cx, session, id, a_tab(session, kind, id == 11), Front::Shown);
+        }
+    });
+    hand.session = atlas.unwrap();
+    let mut own = hand.agent(11);
+    for who in &mut outside {
+        hand.by(who, closes(12), USER_ONLY, "@[11 12 13*]");
+        hand.by(who, closes(13), USER_ONLY, "@[11 12 13*]");
+    }
+    hand.by(&mut own, closes(12), USER_ONLY, "@[11 12 13*]");
+    hand.by(&mut own, closes(13), Done, "@[11 12*]");
+    hand.says(closes(12), Done, "@[11*]");
+}
+
 #[test]
 fn a_browser_focus_does_not_move_the_windows_keyboard() {
     let mut hand = Hand::two();
@@ -492,10 +650,7 @@ fn a_browser_focus_does_not_move_the_windows_keyboard() {
     hand.desk.watch(&mut browser, &[ViewName::Panes, ViewName::Tabs]);
     hand.desk.asks(&mut browser, shows(1));
     assert_eq!(hand.desk.answer(&mut browser), Done);
-    assert_eq!(
-        drawn(&mut hand.desk, &mut browser, hand.session),
-        "across(500 @[1* 2] [3 4* 5])"
-    );
+    assert_eq!(drawn(&mut hand.desk, &mut browser, hand.session), "across(500 @[1* 2] [3 4* 5])");
     assert_eq!(hand.looks(), "across(500 [1 2*] @[3 4* 5])");
 }
 
@@ -503,11 +658,7 @@ fn a_browser_focus_does_not_move_the_windows_keyboard() {
 fn splitting_the_keyboard_tab_without_focus_leaves_the_keyboard_behind() {
     let mut hand = Hand::one([1, 2]);
     let one = hand.pane(1);
-    hand.says(
-        PaneSplit { focus: Some(false), ..splits(Some(one), Direction::Right, 2) },
-        Done,
-        "across(500 @[1*] [2*])",
-    );
+    hand.says(PaneSplit { focus: Some(false), ..splits(Some(one), Direction::Right, 2) }, Done, "across(500 @[1*] [2*])");
 }
 
 #[test]
@@ -529,48 +680,38 @@ fn an_agent_cannot_close_an_ordinary_tab_of_atlas() {
         let session = begin(cx, true);
         atlas = Some(session);
         for id in [11, 12] {
-            change(cx, session, Change::New {
-                tab: tab(id),
-                row: a_tab(session.local.get()),
-                to: To::Side(Side::Main),
-                front: Front::Keys,
-                stays: id == 11,
-                preview: false,
-            }).unwrap();
+            opens_one(cx, session, id, a_tab(session, Kind::Shell, id == 11), Front::Keys);
         }
     });
     hand.session = atlas.unwrap();
     hand.by(&mut agent, closes(12), USER_ONLY, "@[11 12*]");
 }
 
+/// What a caller inside the core gets wrong ends the unit, and nothing was changed or numbered by then.
 #[test]
 fn a_change_cannot_borrow_another_sessions_identity() {
     let mut hand = Hand::one([1, 2]);
-    let first = hand.session;
+    let (first, pane) = (hand.session, hand.pane(1));
     let mut other = None;
     hand.desk.does(|cx| other = Some(opens(cx, [3, 4])));
     let other = other.unwrap();
-
-    writes_nothing(&mut hand.desk, |desk| desk.does(|cx| {
-        let new = Change::New {
-            tab: tab(1),
-            row: a_tab(other.local.get()),
-            to: To::Side(Side::Main),
-            front: Front::Behind,
-            stays: false,
-            preview: false,
-        };
-        assert!(change(cx, other, new).is_err());
-        let close = Closes {
-            tabs: vec![tab(1), tab(2)],
-            session: Some(other),
-            comments: None,
-            after: cx.unit(),
-        };
-        assert!(change(cx, first, Change::Close(close)).is_err());
-    }));
+    let to = To::Edge { pane, at: Direction::Right };
+    let new = |id, of| Change::New { tab: tab(id), row: a_tab(of, Kind::Shell, false), to, front: Front::Behind, preview: false };
+    let closes = |tabs: &[u64], session| Change::Close(Closes { tabs: tabs.iter().map(|id| tab(*id)).collect(), session, comments: None, after: Default::default() });
+    // a tab that is there, here or in another session; a row of another session; and what another session closes, or has
+    let wrong = [(first, new(1, first)), (other, new(1, other)), (first, new(9, other)), (first, closes(&[1, 2], Some(other))), (first, closes(&[3], None))];
+    let store = |desk: &Desk| desk.there.0.borrow().store.clone();
+    let before = store(&hand.desk);
+    for (session, wrong) in wrong {
+        let text = format!("{wrong:?}");
+        let is_broken = |cx: &mut Cx<'_>| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| change(cx, session, wrong))).is_err();
+        hand.desk.does(|cx| assert!(is_broken(cx), "{text}"));
+        assert_eq!(store(&hand.desk), before, "{text}");
+    }
     assert_eq!(hand.looks(), "@[1 2*]");
-    assert_eq!(hand.desk.model().sessions.tab(tab(1)).unwrap().session, first);
+    // (and with the right names it is done)
+    hand.desk.does(|cx| change(cx, first, new(9, first)).unwrap());
+    assert_eq!(hand.looks(), "across(500 @[1 2*] [9*])");
 }
 
 #[test]
@@ -602,37 +743,17 @@ fn an_agent_cannot_move_the_keyboard_out_of_a_zoom() {
 fn joining_a_background_pane_does_not_promote_its_neighbour() {
     let mut hand = Hand::one([1, 2, 3, 4]);
     let one = hand.pane(1);
-    hand.says(
-        splits(Some(one), Direction::Right, 3),
-        Done,
-        "across(500 [1 2 4*] @[3*])",
-    );
+    hand.says(splits(Some(one), Direction::Right, 3), Done, "across(500 [1 2 4*] @[3*])");
     let three = hand.pane(3);
-    hand.says(
-        splits(Some(one), Direction::Right, 2),
-        Done,
-        "across(500 across(500 [1 4*] @[2*]) [3*])",
-    );
-    hand.says(
-        splits(Some(three), Direction::Right, 4),
-        Done,
-        "across(500 across(500 [1*] [2*]) across(500 [3*] @[4*]))",
-    );
+    hand.says(splits(Some(one), Direction::Right, 2), Done, "across(500 across(500 [1 4*] @[2*]) [3*])");
+    hand.says(splits(Some(three), Direction::Right, 4), Done, "across(500 across(500 [1*] [2*]) across(500 [3*] @[4*]))");
     let two = hand.pane(2);
-    hand.says(
-        joins(two),
-        Done,
-        "across(500 [1 2*] across(500 [3*] @[4*]))",
-    );
+    hand.says(joins(two), Done, "across(500 [1 2*] across(500 [3*] @[4*]))");
     hand.says(closes(4), Done, "across(500 [1 2*] @[3*])");
 }
 
 #[test]
 fn keeping_a_shell_is_not_keeping_an_editor() {
     let mut hand = Hand::one([1, 2]);
-    hand.says(
-        TabKeep { tab: tab(2) },
-        Refused(ErrorCode::WrongKind),
-        "@[1 2*]",
-    );
+    hand.says(TabKeep { tab: tab(2) }, Refused(ErrorCode::WrongKind), "@[1 2*]");
 }

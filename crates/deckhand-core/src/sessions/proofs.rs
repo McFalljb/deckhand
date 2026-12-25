@@ -16,8 +16,8 @@ use deckhand_protocol::{
 use super::{tree::Tree, *};
 use crate::engine::testing::{Desk, Ends, Heard, Saw, Seen, Someone};
 
-fn a_tab(session: u64) -> Tab {
-    Tab { session: SessionId::here(session), title: Line::new("a shell").unwrap(), child: None }
+fn a_tab(session: SessionId, kind: Kind, stays: bool) -> Tab {
+    Tab { session, title: Line::new("a tab").unwrap(), child: None, kind, stays }
 }
 fn tab(id: u64) -> TabId {
     TabId::here(id)
@@ -27,10 +27,14 @@ fn tab(id: u64) -> TabId {
 fn opens(cx: &mut Cx<'_>, tabs: impl IntoIterator<Item = u64>) -> SessionId {
     let session = begin(cx, false);
     for (at, id) in tabs.into_iter().enumerate() {
-        let row = a_tab(session.local.get());
-        change(cx, session, Change::New { tab: tab(id), row, to: To::Side(Side::Main), front: Front::Keys, stays: at == 0, preview: false }).unwrap();
+        opens_one(cx, session, id, a_tab(session, Kind::Shell, at == 0), Front::Keys);
     }
     session
+}
+/// Where one of its kind belongs.
+fn opens_one(cx: &mut Cx<'_>, session: SessionId, id: u64, row: Tab, front: Front) {
+    let side = if [Kind::Doc, Kind::Changes].contains(&row.kind) { Side::Files } else { Side::Main };
+    change(cx, session, Change::New { tab: tab(id), row, to: To::Side(side), front, preview: false }).unwrap();
 }
 
 /// The user's window, and it is shown tabs and panes.
@@ -71,7 +75,7 @@ fn text(panes: &SessionPanes) -> String {
 }
 fn pane_of(desk: &Desk, id: u64) -> PaneId {
     let sessions = &desk.model().sessions;
-    sessions.session(sessions.tab(tab(id)).unwrap().session).unwrap().layout().pane_of(tab(id)).unwrap()
+    sessions.layout(sessions.tab(tab(id)).unwrap().session).unwrap().pane_of(tab(id)).unwrap()
 }
 /// What of sessions and tabs is stored by this: the tables, one for each row.
 fn writes<T>(desk: &mut Desk, what: impl FnOnce(&mut Desk) -> T) -> (T, Vec<&'static str>) {

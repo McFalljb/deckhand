@@ -1,25 +1,31 @@
-//! Every order of up to six steps with at most four tabs and three panes on each side, beside lists that anybody can check
-//! by eye: which strips there are on each side, which tabs are in each, and which of them it shows.
+//! Every order of a few steps with a few tabs and panes, beside lists that anybody can check by eye: which strips there are on each
+//! side, which tabs are in each, and which of them one who looks at it sees. **Each viewer has lists of their own,** and each is
+//! judged by itself. Up to six steps for the window alone, and up to four with somebody at a browser beside it.
 //!
-//! From each layout that can be reached, every step is tried once. Two layouts are the same if only the names in them differ,
+//! From each state that can be reached, every step is tried once. Two states are the same if only the names in them differ,
 //! or how large the panes are. **Left out, because the code doesn't look at them there:** left (like up) and down (like
 //! right), a preview, the room and the shares (`super::rooms` has these).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use deckhand_protocol::id::Seq;
+use deckhand_protocol::id::{ClientId, Seq};
 
 use super::*;
 use crate::{
     engine::UnitNo,
     sessions::{
-        membership::{Covers, Numbers},
-        repair::mended,
+        membership::{By, Numbers, Tabs, Whole},
+        repair::All,
+        sight::{Covers, Shown},
     },
 };
 
-const TABS: usize = 4;
-const PANES: usize = 3;
+/// How large it gets: so many tabs, and so many panes on each side.
+#[derive(Debug, Clone, Copy)]
+struct Most {
+    tabs: usize,
+    panes: usize,
+}
 
 struct Next(u64);
 impl Numbers for Next {
@@ -31,6 +37,12 @@ impl Numbers for Next {
         self.0 += 1;
         SplitId::here(self.0)
     }
+    fn has_given(&self, pane: PaneId) -> bool {
+        pane.local.get() <= self.0
+    }
+    fn has_given_split(&self, split: SplitId) -> bool {
+        split.local.get() <= self.0
+    }
 }
 
 // ---- the lists
@@ -41,6 +53,7 @@ struct Strip {
     tabs: Vec<TabId>,
     shows: Option<TabId>,
 }
+/// As one viewer sees it.
 #[derive(Debug, Clone, PartialEq)]
 struct Lists {
     /// Of the main side, and of the files.
@@ -51,11 +64,37 @@ struct Lists {
     stay: Vec<TabId>,
     covers: Covers,
 }
+/// What the lists have to know of a step.
+#[derive(Debug, Clone, Copy)]
+struct Of<'a> {
+    by: By,
+    /// Whoever sees these lists has done it.
+    is_own: bool,
+    tabs: &'a Tabs,
+    /// The name that a new pane gets.
+    made: PaneId,
+    /// The pane next to the one that is taken apart. (The lists don't say which of its two neighbours that is: `super::rooms` does.)
+    beside: Option<PaneId>,
+}
+impl Of<'_> {
+    fn by_agent(&self) -> bool {
+        matches!(self.by, By::Agent(_))
+    }
+    /// v1: "Tabs stay within their own set". Only a document can be in both.
+    fn can_be(&self, tab: TabId, side: usize) -> bool {
+        match self.tabs.known[&tab].kind {
+            _ if self.tabs.atlas => side == 0,
+            Kind::Doc => true,
+            Kind::Changes => side == 1,
+            _ => side == 0,
+        }
+    }
+}
 impl Lists {
-    fn of(layout: &Layout, covers: Covers) -> Self {
-        let strips = |side| layout.panes_of(side).map(|leaf| Strip { pane: leaf.id, tabs: layout.strip(leaf.id).collect(), shows: leaf.shows }).collect();
-        let stay = layout.tabs.iter().filter(|member| member.stays).map(|member| member.tab).collect();
-        Self { sides: [strips(Side::Main), strips(Side::Files)], recent: layout.used.clone(), stay, covers }
+    fn of(layout: &Layout, sight: &Sight, tabs: &Tabs) -> Self {
+        let strips = |side| layout.panes_of(side).map(|pane| Strip { pane, tabs: layout.strip(pane).collect(), shows: sight.shows(pane) }).collect();
+        let stay = layout.tabs.iter().map(|member| member.tab).filter(|tab| tabs.known[tab].stays).collect();
+        Self { sides: [strips(Side::Main), strips(Side::Files)], recent: sight.panes.iter().map(|it| it.pane).collect(), stay, covers: sight.covers }
     }
     fn side_of(&self, pane: PaneId) -> usize {
         self.sides.iter().position(|side| side.iter().any(|strip| strip.pane == pane)).expect("it is there")
@@ -106,52 +145,54 @@ impl Lists {
             self.uses(pane);
         }
     }
-    /// Where it goes. `made`: the name that a new pane has got.
-    fn place(&mut self, to: To, made: PaneId) -> (PaneId, Option<u32>) {
-        let new = Strip { pane: made, tabs: vec![], shows: None };
+    /// Where one more belongs, for whoever does it.
+    fn meant(&self, to: To, of: Of<'_>) -> To {
+        let To::Side(side) = to else { return to };
+        let side = if of.tabs.atlas { Side::Main } else { side };
+        let own = if let By::Agent(Some(tab)) = of.by { Some(self.with(tab)).filter(|pane| self.side_of(*pane) == side as usize) } else { None };
+        own.or(self.latest(side as usize)).map_or(To::Side(side), |pane| To::Pane { pane, index: None })
+    }
+    /// Nothing, if this tab can't go there.
+    fn place(&mut self, tab: TabId, to: To, of: Of<'_>) -> Option<(PaneId, Option<u32>)> {
+        let side = match to {
+            To::Side(side) => side as usize,
+            To::Pane { pane, .. } | To::Edge { pane, .. } => self.side_of(pane),
+        };
+        let was = self.strips().find(|strip| strip.tabs.contains(&tab)).map(|strip| self.side_of(strip.pane));
+        if !of.can_be(tab, side) || was.is_some_and(|was| was != side) && !matches!(of.by, By::User(_)) {
+            return None;
+        }
         let at = match to {
-            To::Pane { pane, index } => return (pane, index),
-            To::Side(side) => match self.latest(side as usize) {
-                Some(pane) => return (pane, None),
-                None => (side as usize, 0),
-            },
+            To::Pane { pane, index } => return Some((pane, index)),
+            To::Side(_) => 0,
             To::Edge { pane, at } => {
-                let side = self.side_of(pane);
                 let place = self.sides[side].iter().position(|strip| strip.pane == pane).unwrap();
-                (side, place + usize::from(matches!(at, Direction::Right | Direction::Down)))
+                place + usize::from(matches!(at, Direction::Right | Direction::Down))
             }
         };
-        self.sides[at.0].insert(at.1, new);
-        self.recent.insert(0, made);
-        (made, None)
+        self.sides[side].insert(at, Strip { pane: of.made, tabs: vec![], shows: None });
+        self.recent.insert(0, of.made);
+        Some((of.made, None))
     }
 
-    /// What comes of it. Nothing, if it is refused. `made`: the name that a new pane gets. `beside`: the pane next to the one
-    /// that is taken apart. (The lists don't say which of its two neighbours that is: `super::rooms` does.)
-    fn after(&self, step: &Change, by_agent: bool, made: PaneId, beside: Option<PaneId>) -> Option<Self> {
+    /// What comes of it. Nothing, if it is refused, or if an agent would take the place of whoever sees this.
+    fn after(&self, step: &Change, of: Of<'_>) -> Option<Self> {
         let now = match step {
-            Change::Join(pane) => self.joined(*pane, beside?),
-            _ => self.done(step, by_agent, made)?,
+            Change::Join(pane) => self.joined(*pane, of.beside?),
+            _ => self.done(step, of)?,
         };
-        let now = Self { covers: now.covers_after(self, step, by_agent), ..now };
-        // An agent leaves the user where they are.
-        let keys = self.in_front();
-        let may = match step {
-            _ if !by_agent => true,
-            Change::Close(_) => true,
-            Change::Move { tab, .. } if now.side_of(now.with(*tab)) != self.side_of(self.with(*tab)) => false,
-            _ => keys.is_none() || now.in_front() == keys,
-        };
-        may.then_some(now)
+        let now = Self { covers: now.covers_after(self, step, of), ..now };
+        let keeps_place = (self.in_front().is_none() || now.in_front() == self.in_front()) && now.covers == self.covers;
+        (!of.by_agent() || matches!(step, Change::Close(_)) || keeps_place).then_some(now)
     }
-    fn done(&self, step: &Change, by_agent: bool, made: PaneId) -> Option<Self> {
+    fn done(&self, step: &Change, of: Of<'_>) -> Option<Self> {
         let mut now = self.clone();
-        let keys = self.in_front();
+        let own = |front: Front| if of.is_own { front } else { Front::Behind };
         match step {
-            Change::New { tab, to, front, stays, .. } => {
-                now.stay.extend(stays.then_some(*tab));
-                let (pane, index) = now.place(*to, made);
-                now.put(*tab, pane, index, *front);
+            Change::New { tab, to, front, row, .. } => {
+                now.stay.extend(row.stays.then_some(*tab));
+                let (pane, index) = now.place(*tab, *to, of)?;
+                now.put(*tab, pane, index, own(*front));
             }
             Change::Move { tab, to, front } => {
                 let from = self.with(*tab);
@@ -159,10 +200,13 @@ impl Lists {
                     return None;
                 }
                 let shown = now.strip(from).shows;
-                let (pane, index) = now.place(*to, made);
+                let (pane, index) = now.place(*tab, *to, of)?;
                 now.take(*tab);
-                now.put(*tab, pane, index, if keys == Some(*tab) { Front::Keys } else { *front });
-                if pane == from && *front == Front::Behind {
+                // The keyboard goes with its tab. Only whoever does it can say that it stays.
+                let stays = own(*front) == Front::Beside;
+                let front = if self.in_front() == Some(*tab) && !stays { Front::Keys } else { own(*front) };
+                now.put(*tab, pane, index, front);
+                if pane == from && front == Front::Behind {
                     now.strip(pane).shows = shown;
                 }
             }
@@ -172,18 +216,21 @@ impl Lists {
             }
             Change::Show { tab, keys } => {
                 let pane = now.with(*tab);
-                now.strip(pane).shows = Some(*tab);
-                if *keys {
+                if of.is_own {
+                    now.strip(pane).shows = Some(*tab);
+                }
+                if of.is_own && *keys {
                     now.uses(pane);
                 }
             }
-            Change::Focus(pane) => now.uses(*pane),
+            Change::Focus(pane) if of.is_own => now.uses(*pane),
+            Change::Focus(_) => {}
             Change::Zoom { pane, on } => {
                 let side = now.side_of(*pane);
-                if by_agent || *on && now.sides[side].len() == 1 {
+                if *on && now.sides[side].len() == 1 {
                     return None;
                 }
-                if *on {
+                if *on && of.is_own {
                     now.uses(*pane);
                 }
             }
@@ -194,16 +241,16 @@ impl Lists {
     }
     fn joined(&self, pane: PaneId, beside: PaneId) -> Self {
         let mut now = self.clone();
+        let had_keys = self.latest(self.side_of(pane)) == Some(pane);
         let strips = &mut now.sides[self.side_of(pane)];
         let place = |of: PaneId| strips.iter().position(|strip| strip.pane == of).expect("both are on one side");
         assert_eq!(place(pane).abs_diff(place(beside)), 1, "{beside} isn't next to {pane}");
         let gone = strips.remove(place(pane));
         gone.tabs.iter().for_each(|tab| now.put(*tab, beside, None, Front::Behind));
         now.strip(beside).shows = gone.shows;
-        // (the one name for both, and the later of its two places)
+        // (it has the other one's place among those that were used only if that had the keyboard)
+        now.recent.retain(|used| *used != if had_keys { beside } else { pane });
         now.recent.iter_mut().filter(|used| **used == pane).for_each(|used| *used = beside);
-        let first = now.recent.iter().position(|used| *used == beside).expect("it was used");
-        now.recent.remove(first);
         now
     }
     /// No strip is empty, but for the only one of the main side. And the keyboard is with a tab.
@@ -225,13 +272,14 @@ impl Lists {
             next.into_iter().for_each(|pane| self.uses(pane));
         }
     }
-    fn covers_after(&self, was: &Self, step: &Change, by_agent: bool) -> Covers {
+    fn covers_after(&self, was: &Self, step: &Change, of: Of<'_>) -> Covers {
         let names = |lists: &Self, side: usize| lists.sides[side].iter().map(|strip| strip.pane).collect::<Vec<_>>();
         [0, 1].map(|side| match step {
-            Change::Zoom { pane, on } if self.side_of(*pane) == side => on.then_some(*pane),
+            Change::Zoom { pane, on } if of.is_own && self.side_of(*pane) == side => on.then_some(*pane),
             _ => {
                 let covered = was.covers[side].filter(|_| self.sides[side].len() > 1 && self.latest(side) == was.covers[side]);
-                covered.filter(|_| by_agent || names(self, side) == names(was, side))
+                // (whoever changes the panes gets the others back)
+                covered.filter(|_| !of.is_own || of.by_agent() || names(self, side) == names(was, side))
             }
         })
     }
@@ -239,67 +287,122 @@ impl Lists {
 
 // ---- the search
 
-/// The same with names that go by the place. Two layouts with the same letters are the same.
-fn named(mut layout: Layout, covers: Covers) -> (Vec<u8>, Layout, Covers) {
-    let panes: Vec<_> = layout.panes().map(|leaf| leaf.id).collect();
-    let tabs: Vec<_> = layout.tabs.iter().map(|member| member.tab).collect();
-    let place = |pane: PaneId| panes.iter().position(|other| *other == pane).unwrap() as u64 + 1;
-    let number = |tab: TabId| tabs.iter().position(|other| *other == tab).unwrap() as u64 + 1;
-    let (pane, tab) = (|id| PaneId::here(place(id)), |id| TabId::here(number(id)));
+const BROWSER: Viewer = Viewer::Client(ClientId(7));
 
-    let covers = covers.map(|covers| covers.map(pane));
-    for member in &mut layout.tabs {
-        (member.tab, member.pane) = (tab(member.tab), pane(member.pane));
-    }
-    layout.used.iter_mut().for_each(|used| *used = pane(*used));
-    let mut next = 1;
-    for tree in [Some(&mut layout.main), layout.files.as_mut()].into_iter().flatten() {
-        next = tree.number_splits(next);
-        tree.even_out();
-        tree.panes_mut().for_each(|leaf| (leaf.id, leaf.shows) = (pane(leaf.id), leaf.shows.map(tab)));
-    }
-
-    let id = |id: Seq| id.get() as u8;
-    let shape = |tree: &Tree| tree.shape().map(|split| split.map_or(b'p', |across| if across { b'a' } else { b'd' })).collect::<Vec<_>>();
-    let mut letters = shape(&layout.main);
-    letters.push(b'/');
-    letters.extend(layout.files.iter().flat_map(shape));
-    letters.extend(layout.panes().map(|leaf| leaf.shows.map_or(0, |tab| id(tab.local))));
-    letters.push(b'/');
-    letters.extend(layout.tabs.iter().flat_map(|member| [id(member.pane.local), u8::from(member.stays)]));
-    letters.push(b'/');
-    letters.extend(layout.used.iter().map(|used| id(used.local)));
-    letters.extend(covers.iter().map(|pane| pane.map_or(0, |pane| id(pane.local))));
-    (letters, layout, covers)
+#[derive(Debug, Clone)]
+struct State {
+    whole: Whole,
+    tabs: Tabs,
 }
+impl State {
+    fn new(atlas: bool, viewers: &[Viewer]) -> Self {
+        let pane = PaneId::here(1);
+        let sight = Sight { panes: vec![Shown { pane, tab: None }], covers: Covers::default() };
+        let whole = Whole { layout: Layout::empty(pane), sights: viewers.iter().map(|viewer| (*viewer, sight.clone())).collect() };
+        Self { whole, tabs: Tabs { atlas, ..Tabs::default() } }
+    }
+    /// The same with names that go by the place. Two states with the same letters are the same.
+    fn named(self) -> (Vec<u8>, Self) {
+        let Self { whole: Whole { mut layout, mut sights }, tabs } = self;
+        let panes: Vec<_> = layout.panes().collect();
+        let order: Vec<_> = layout.tabs.iter().map(|member| member.tab).collect();
+        let pane = |id: PaneId| PaneId::here(panes.iter().position(|other| *other == id).unwrap() as u64 + 1);
+        let tab = |id: TabId| TabId::here(order.iter().position(|other| *other == id).unwrap() as u64 + 1);
 
-/// All that somebody can do to it.
-fn steps(layout: &Layout) -> Vec<Change> {
-    let panes: Vec<_> = layout.panes().map(|leaf| leaf.id).collect();
-    let tabs: Vec<_> = layout.tabs.iter().map(|member| member.tab).collect();
-    let mut places = vec![To::Side(Side::Main), To::Side(Side::Files)];
-    for pane in &panes {
-        places.extend([None, Some(0), Some(1), Some(2)].map(|index| To::Pane { pane: *pane, index }));
-        let has_room = layout.side_of(*pane).is_some_and(|side| layout.panes_of(side).count() < PANES);
-        places.extend([Direction::Right, Direction::Up].into_iter().filter(|_| has_room).map(|at| To::Edge { pane: *pane, at }));
+        layout.tabs.iter_mut().for_each(|member| (member.tab, member.pane) = (tab(member.tab), pane(member.pane)));
+        let mut next = (1..).map(SplitId::here);
+        for tree in [Some(&mut layout.main), layout.files.as_mut()].into_iter().flatten() {
+            tree.split_ids_mut().for_each(|split| *split = next.next().unwrap());
+            tree.even_out();
+            tree.panes_mut().for_each(|id| *id = pane(*id));
+        }
+        for (_, sight) in &mut sights {
+            sight.panes.iter_mut().for_each(|it| *it = Shown { pane: pane(it.pane), tab: it.tab.map(tab) });
+            sight.covers = sight.covers.map(|covers| covers.map(pane));
+        }
+        let known: BTreeMap<_, _> = order.iter().map(|id| (tab(*id), tabs.known[id])).collect();
+
+        let id = |id: Seq| id.get() as u8;
+        let shape = |tree: &Tree| tree.shape().map(|split| split.map_or(b'p', |across| if across { b'a' } else { b'd' })).collect::<Vec<_>>();
+        let mut letters = shape(&layout.main);
+        letters.push(b'/');
+        letters.extend(layout.files.iter().flat_map(shape));
+        letters.push(b'/');
+        letters.extend(layout.tabs.iter().zip(known.values()).flat_map(|(member, what)| [id(member.pane.local), u8::from(what.stays), what.kind as u8]));
+        for (_, sight) in &sights {
+            letters.push(b'/');
+            letters.extend(sight.panes.iter().flat_map(|it| [id(it.pane.local), it.tab.map_or(0, |tab| id(tab.local))]));
+            letters.extend(sight.covers.iter().map(|pane| pane.map_or(0, |pane| id(pane.local))));
+        }
+        (letters, Self { whole: Whole { layout, sights }, tabs: Tabs { known, ..tabs } })
     }
-    let ways: Vec<_> = places.iter().flat_map(|to| [Front::Behind, Front::Shown, Front::Keys].map(|front| (*to, front))).collect();
-    let mut steps = vec![];
-    if tabs.len() < TABS {
-        let (tab, row) = (TabId::here(9), a_tab(1));
-        let new = |(to, front, stays)| Change::New { tab, row: row.clone(), to, front, stays, preview: false };
-        steps.extend(ways.iter().flat_map(|(to, front)| [(*to, *front, false), (*to, *front, true)]).map(new));
+    /// (The first name that is given is the pane's.)
+    fn after(&self, step: &Change, by: By) -> Result<Self, Refusal> {
+        let mut tabs = self.tabs.clone();
+        if let Change::New { tab, row, .. } = step {
+            tabs.known.insert(*tab, row.what());
+        }
+        let whole = self.whole.after(&tabs, step, by, None, &mut Next(20))?;
+        if let Change::Close(closes) = step {
+            tabs.known.retain(|tab, _| !closes.tabs.contains(tab));
+        }
+        Ok(Self { whole, tabs })
     }
-    for tab in &tabs {
-        steps.extend(ways.iter().map(|(to, front)| Change::Move { tab: *tab, to: *to, front: *front }));
-        steps.extend([false, true].map(|keys| Change::Show { tab: *tab, keys }));
-        steps.push(Change::Close(closes([*tab], None)));
+    /// What everybody sees, each by themselves.
+    fn lists(&self) -> Vec<Lists> {
+        self.whole.sights.iter().map(|(_, sight)| Lists::of(&self.whole.layout, sight, &self.tabs)).collect()
     }
-    for pane in &panes {
-        steps.extend([Change::Join(*pane), Change::Focus(*pane), Change::Zoom { pane: *pane, on: true }, Change::Zoom { pane: *pane, on: false }]);
+    /// What they should see after it. Nothing, if it is to be refused.
+    fn should(&self, lists: &[Lists], step: &Change, by: By) -> Option<Vec<Lists>> {
+        let mut tabs = self.tabs.clone();
+        if let Change::New { tab, row, .. } = step {
+            tabs.known.insert(*tab, row.what());
+        }
+        let beside = if let Change::Join(pane) = step { self.whole.layout.beside(*pane) } else { None };
+        let doer = if let By::User(viewer) = by { viewer } else { Viewer::Window };
+        let of = |viewer| Of { by, is_own: viewer == doer, tabs: &tabs, made: PaneId::here(21), beside };
+        let own = self.whole.sights.iter().position(|(viewer, _)| *viewer == doer).unwrap();
+        let mut step = step.clone();
+        if let Change::New { to, .. } | Change::Move { to, .. } = &mut step {
+            *to = lists[own].meant(*to, of(doer));
+        }
+        self.whole.sights.iter().zip(lists).map(|((viewer, _), lists)| lists.after(&step, of(*viewer))).collect()
     }
-    steps.push(Change::Close(closes(tabs, Some(SessionId::here(1)))));
-    steps
+
+    /// All that somebody can do to it.
+    fn steps(&self, most: Most) -> Vec<Change> {
+        let layout = &self.whole.layout;
+        let (panes, tabs): (Vec<_>, Vec<_>) = (layout.panes().collect(), layout.tabs.iter().map(|member| member.tab).collect());
+        // `leaves`: the pane that goes with this, and makes room for one more
+        let ways = |leaves: Option<PaneId>| {
+            let mut places = vec![To::Side(Side::Main), To::Side(Side::Files)];
+            for pane in &panes {
+                places.extend([None, Some(0), Some(1), Some(2)].map(|index| To::Pane { pane: *pane, index }));
+                let side = layout.side_of(*pane).unwrap();
+                let left = layout.panes_of(side).filter(|pane| Some(*pane) != leaves).count();
+                places.extend([Direction::Right, Direction::Up].into_iter().filter(|_| left < most.panes).map(|at| To::Edge { pane: *pane, at }));
+            }
+            places.into_iter().flat_map(|to| [Front::Behind, Front::Shown, Front::Beside, Front::Keys].map(|front| (to, front))).collect::<Vec<_>>()
+        };
+        let mut steps = vec![];
+        if tabs.len() < most.tabs {
+            for (kind, stays) in [(Kind::Shell, false), (Kind::Shell, true), (Kind::Doc, false), (Kind::Changes, false)] {
+                let row = a_tab(SessionId::here(1), kind, stays);
+                steps.extend(ways(None).into_iter().map(|(to, front)| Change::New { tab: TabId::here(9), row: row.clone(), to, front, preview: false }));
+            }
+        }
+        for tab in &tabs {
+            let leaves = layout.pane_of(*tab).filter(|pane| layout.strip(*pane).count() == 1);
+            steps.extend(ways(leaves).into_iter().map(|(to, front)| Change::Move { tab: *tab, to, front }));
+            steps.extend([false, true].map(|keys| Change::Show { tab: *tab, keys }));
+            steps.push(Change::Close(closes([*tab], None)));
+        }
+        for pane in panes {
+            steps.extend([Change::Join(pane), Change::Focus(pane), Change::Zoom { pane, on: true }, Change::Zoom { pane, on: false }]);
+        }
+        steps.push(Change::Close(closes(tabs, Some(SessionId::here(1)))));
+        steps
+    }
 }
 
 fn closes(tabs: impl IntoIterator<Item = TabId>, session: Option<SessionId>) -> Closes {
@@ -319,10 +422,9 @@ fn kind(step: &Change) -> &'static str {
     }
 }
 
-type Found = HashMap<Vec<u8>, (Layout, Covers, u64)>;
 #[derive(Default)]
 struct Tried {
-    found: Found,
+    found: HashMap<Vec<u8>, (State, u64)>,
     /// So many orders end with a step from here, and so many of those are refused.
     orders: u64,
     refused: u64,
@@ -332,49 +434,52 @@ struct Tried {
     kinds: BTreeSet<(&'static str, bool, bool)>,
 }
 impl Tried {
-    fn reach(&mut self, layout: Layout, covers: Covers, orders: u64) {
-        let (letters, layout, covers) = named(layout, covers);
-        self.found.entry(letters).or_insert((layout, covers, 0)).2 += orders;
+    fn reach(&mut self, state: State, orders: u64) {
+        let (letters, state) = state.named();
+        self.found.entry(letters).or_insert((state, 0)).1 += orders;
     }
     /// `goes_on`: there are steps after this one.
-    fn from(&mut self, layout: &Layout, covers: Covers, orders: u64, goes_on: bool) {
-        let lists = Lists::of(layout, covers);
-        for (step, by_agent) in steps(layout).iter().flat_map(|step| [(step, false), (step, true)]) {
-            let mut new = Next(20);
-            let done = layout.after(covers, step, by_agent, None, &mut new);
-            // (the first name that was given is the pane's)
-            let beside = if let Change::Join(pane) = step { layout.side_of(*pane).and_then(|side| layout.tree(side)?.beside(*pane)) } else { None };
-            let should = lists.after(step, by_agent, PaneId::here(21), beside);
-            let is_right = done.as_ref().ok().map(|(now, covers)| Lists::of(now, *covers)) == should && done.as_ref().is_ok_and(|(now, _)| now.check().is_ok()) == done.is_ok();
-            assert!(is_right, "{step:?} by an agent: {by_agent}, from\n{lists:#?}\ncomes to\n{done:#?}\nand should to\n{should:#?}");
+    fn from(&mut self, state: &State, orders: u64, most: Most, goes_on: bool) {
+        let lists = state.lists();
+        let users = state.whole.sights.iter().map(|(viewer, _)| By::User(*viewer));
+        let all: Vec<_> = users.chain([By::Agent(state.whole.layout.tabs.first().map(|member| member.tab))]).collect();
+        for (step, by) in state.steps(most).iter().flat_map(|step| all.iter().map(move |by| (step, *by))) {
+            let (done, should) = (state.after(step, by), state.should(&lists, step, by));
+            let is_right = done.as_ref().ok().map(State::lists) == should && done.as_ref().is_ok_and(|now| now.whole.check(&now.tabs).is_ok()) == done.is_ok();
+            assert!(is_right, "{step:?} by {by:?}, from\n{lists:#?}\ncomes to\n{:#?}\nand should to\n{should:#?}", done.as_ref().map(State::lists));
             (self.steps, self.orders) = (self.steps + 1, self.orders + orders);
-            self.kinds.insert((kind(step), by_agent, done.is_ok()));
+            self.kinds.insert((kind(step), matches!(by, By::Agent(_)), done.is_ok()));
             match done {
-                Ok((now, covers)) if goes_on => self.reach(now, covers, orders),
+                Ok(now) if goes_on => self.reach(now, orders),
                 Ok(_) => {}
                 Err(_) => self.refused += orders,
             }
         }
-        // The core starts anew. What is stored is right, so nothing is changed, and nothing covers anything.
-        let tabs: Vec<_> = layout.tabs.iter().rev().map(|member| member.tab).collect();
-        assert_eq!(&mended(layout, false, &tabs, &mut Next(20)), layout);
+        // The core starts anew. What is stored is right, so nothing is changed, nothing covers anything, and nobody else is there: who
+        // comes then has what the window has.
+        let (_, window) = &state.whole.sights[0];
+        let stored = Session { atlas: state.tabs.atlas, layout: state.whole.layout.clone(), shown: window.panes.clone() };
+        assert_eq!(All::default().mended(&stored, &state.tabs, &mut Next(20)), stored);
         (self.steps, self.orders) = (self.steps + 1, self.orders + orders);
         if goes_on {
-            self.reach(layout.clone(), Covers::default(), orders);
+            let sight = Sight { panes: stored.shown, covers: Covers::default() };
+            let sights = state.whole.sights.iter().map(|(viewer, _)| (*viewer, sight.clone())).collect();
+            self.reach(State { whole: Whole { layout: stored.layout, sights }, tabs: state.tabs.clone() }, orders);
         }
     }
     fn join(&mut self, other: Self) {
-        for (letters, (layout, covers, orders)) in other.found {
-            self.found.entry(letters).or_insert((layout, covers, 0)).2 += orders;
+        for (letters, (state, orders)) in other.found {
+            self.found.entry(letters).or_insert((state, 0)).1 += orders;
         }
         (self.orders, self.refused, self.steps) = (self.orders + other.orders, self.refused + other.refused, self.steps + other.steps);
         self.kinds.extend(other.kinds);
     }
 }
 
-fn every_order(from: (Layout, Covers), of: usize, threads: usize) -> Tried {
+fn every_order(from: State, most: Most, of: usize, threads: usize) -> Tried {
     let mut all = Tried::default();
-    all.reach(from.0, from.1, 1);
+    let viewers = from.whole.sights.len();
+    all.reach(from, 1);
     let mut from: BTreeSet<Vec<u8>> = BTreeSet::new();
     for step in 1..=of {
         from.extend(all.found.keys().cloned());
@@ -383,75 +488,93 @@ fn every_order(from: (Layout, Covers), of: usize, threads: usize) -> Tried {
             let parts = now.chunks(now.len().div_ceil(threads)).map(|part| {
                 scope.spawn(move || {
                     let mut tried = Tried::default();
-                    part.iter().for_each(|(layout, covers, orders)| tried.from(layout, *covers, *orders, step < of));
+                    part.iter().for_each(|(state, orders)| tried.from(state, *orders, most, step < of));
                     tried
                 })
             });
             parts.collect::<Vec<_>>().into_iter().for_each(|part| all.join(part.join().unwrap()));
         });
     }
-    println!("{} orders of up to {of} steps ({} end with a refusal): {} steps, from {} layouts", all.orders, all.refused, all.steps, from.len());
+    println!("{viewers} viewers, {most:?}: {} orders of up to {of} steps ({} end with a refusal): {} steps, from {} states", all.orders, all.refused, all.steps, from.len());
     all
 }
 fn assert_kinds(tried: &Tried) {
-    let kinds: Vec<_> = tried.kinds.iter().copied().collect();
     // With ids that are there the user is never refused these.
-    let never_refused = ["new", "close", "show", "focus"];
+    let never_refused = ["close", "show", "focus"];
     for kind in ["new", "move", "close", "join", "show", "focus", "zoom"] {
         for by_agent in [false, true] {
-            assert_eq!(kinds.contains(&(kind, by_agent, true)), !(by_agent && kind == "zoom"), "{kind} by an agent: {by_agent}");
+            assert!(tried.kinds.contains(&(kind, by_agent, true)), "{kind} by an agent: {by_agent}");
             let never = kind == "close" || !by_agent && never_refused.contains(&kind);
-            assert_eq!(kinds.contains(&(kind, by_agent, false)), !never, "{kind} by an agent: {by_agent} is refused");
+            assert_eq!(tried.kinds.contains(&(kind, by_agent, false)), !never, "{kind} by an agent: {by_agent} is refused");
         }
     }
 }
 
-fn nothing() -> (Layout, Covers) {
-    (Layout::empty(PaneId::here(1)), Covers::default())
-}
+const WINDOW: [Viewer; 1] = [Viewer::Window];
+const BOTH: [Viewer; 2] = [Viewer::Window, BROWSER];
 /// Four tabs: one that stays and another beside it, one below them that covers these, and a file.
-fn full() -> (Layout, Covers) {
-    let new = |tab, to, stays| Change::New { tab: TabId::here(tab), row: a_tab(1), to, front: Front::Keys, stays, preview: false };
+fn full(viewers: &[Viewer]) -> State {
+    let new = |tab, to, kind, stays| Change::New { tab: TabId::here(tab), row: a_tab(SessionId::here(1), kind, stays), to, front: Front::Keys, preview: false };
     let below = To::Edge { pane: PaneId::here(1), at: Direction::Down };
-    let steps =
-        [new(1, To::Side(Side::Main), true), new(2, To::Side(Side::Main), false), new(3, To::Side(Side::Files), false), new(4, below, false), Change::Zoom { pane: PaneId::here(12), on: true }];
-    let mut ids = Next(10);
-    steps.iter().fold(nothing(), |(layout, covers), step| layout.after(covers, step, false, None, &mut ids).unwrap())
+    let shell = Kind::Shell;
+    let steps = [new(1, To::Side(Side::Main), shell, true), new(2, To::Side(Side::Main), shell, false), new(3, To::Side(Side::Files), Kind::Doc, false), new(4, below, shell, false)];
+    let zooms = |state: &State| Change::Zoom { pane: state.whole.layout.pane_of(TabId::here(4)).unwrap(), on: true };
+    let does = |state: State, step: &Change| {
+        // (each step has names of its own)
+        let named = |state: State| state.named().1;
+        named(state.after(step, By::User(Viewer::Window)).unwrap())
+    };
+    let mut state = State::new(false, viewers);
+    for step in &steps {
+        state = does(state, step);
+    }
+    // (their names go by the place now)
+    let zoom = zooms(&state);
+    does(state, &zoom)
 }
 
 #[test]
 fn every_order_of_a_few_steps_does_what_the_lists_say() {
-    assert_kinds(&every_order(nothing(), 3, 2));
-    assert_kinds(&every_order(full(), 2, 2));
+    let most = Most { tabs: 4, panes: 3 };
+    assert_kinds(&every_order(State::new(false, &WINDOW), most, 3, 2));
+    assert_kinds(&every_order(full(&WINDOW), most, 2, 2));
+    every_order(State::new(true, &WINDOW), most, 3, 2);
 }
-/// `cargo test --release -p deckhand-core --lib -- --ignored --nocapture every_order_of_six`
+/// The one does something, and the other's place stays as it was, or follows what has become of the tabs.
 #[test]
-#[ignore = "two minutes in a release build"]
+fn every_order_with_two_who_look_leaves_each_their_own_place() {
+    let most = Most { tabs: 3, panes: 2 };
+    let mut tried = every_order(State::new(false, &BOTH), most, 3, 2);
+    tried.join(every_order(full(&BOTH), Most { tabs: 4, panes: 3 }, 1, 2));
+    assert_kinds(&tried);
+}
+/// `cargo test --release -p deckhand-core --all-features --lib -- --ignored --nocapture every_order_of_six`
+#[test]
+#[ignore = "minutes in a release build"]
 fn every_order_of_six_steps_does_what_the_lists_say() {
-    assert_kinds(&every_order(nothing(), 6, 6));
+    assert_kinds(&every_order(State::new(false, &WINDOW), Most { tabs: 4, panes: 3 }, 6, 6));
+}
+/// The same way, `every_order_of_four_steps`.
+#[test]
+#[ignore = "minutes in a release build"]
+fn every_order_of_four_steps_with_two_who_look() {
+    assert_kinds(&every_order(State::new(false, &BOTH), Most { tabs: 3, panes: 3 }, 4, 6));
+    assert_kinds(&every_order(full(&BOTH), Most { tabs: 4, panes: 3 }, 2, 6));
 }
 
 #[test]
 fn every_order_includes_a_split_that_vacates_a_pane_at_the_bound() {
-    let mut layout = Layout::empty(PaneId::here(1));
-    let mut new = Next(20);
-    for id in 1..=3 {
-        layout.adopt(TabId::here(id));
+    let most = Most { tabs: 3, panes: 3 };
+    let mut state = State::new(false, &WINDOW);
+    let row = a_tab(SessionId::here(1), Kind::Shell, false);
+    let beside = To::Edge { pane: PaneId::here(1), at: Direction::Right };
+    for to in [To::Side(Side::Main), beside, beside] {
+        let step = Change::New { tab: TabId::here(9), row: row.clone(), to, front: Front::Keys, preview: false };
+        assert!(state.steps(most).contains(&step));
+        state = state.after(&step, By::User(Viewer::Window)).unwrap().named().1;
     }
-    for id in [2, 3] {
-        let step = Change::Move {
-            tab: TabId::here(id),
-            to: To::Edge { pane: PaneId::here(1), at: Direction::Right },
-            front: Front::Keys,
-        };
-        layout = layout.after(Covers::default(), &step, false, None, &mut new).unwrap().0;
-    }
-    let step = Change::Move {
-        tab: TabId::here(2),
-        to: To::Edge { pane: PaneId::here(1), at: Direction::Right },
-        front: Front::Keys,
-    };
-    let (after, _) = layout.after(Covers::default(), &step, false, None, &mut new).unwrap();
-    assert_eq!(after.panes_of(Side::Main).count(), PANES);
-    assert!(steps(&layout).contains(&step));
+    let step = Change::Move { tab: TabId::here(2), to: beside, front: Front::Keys };
+    let after = state.after(&step, By::User(Viewer::Window)).unwrap();
+    assert_eq!(after.whole.layout.panes_of(Side::Main).count(), most.panes);
+    assert!(state.steps(most).contains(&step));
 }

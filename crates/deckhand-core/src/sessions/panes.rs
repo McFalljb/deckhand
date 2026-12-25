@@ -1,5 +1,7 @@
 //! What somebody does with tabs and panes: their commands, and what clients are shown of it.
 
+use std::borrow::Cow;
+
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
@@ -15,7 +17,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Change, Front, Layout, Side, To, change,
+    Change, Front, Layout, Side, Sight, To, Viewer, change,
     membership::{no_such, not_now},
     project_of,
 };
@@ -26,12 +28,12 @@ use crate::{
 
 pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
     let sessions = &see.model.sessions;
-    let told = |id: SessionId, layout: &Layout, side: Side| {
-        let covers = sessions.covers(id)[side as usize];
-        Some(layout.tree(side)?.told(|pane| layout.strip(pane).collect(), layout.last_used(side)?, covers))
+    let of = |id: SessionId| {
+        let (layout, sight) = (sessions.layout(id).ok()?, sessions.sight(id, Viewer::of(see)).ok()?);
+        let told = |side| Some(layout.tree(side)?.told(|pane| (layout.strip(pane).collect(), sight.shows(pane)), sight.last_used(&layout, side)?, sight.covers[side as usize]));
+        Some((id, SessionPanes { main: told(Side::Main)?, files: told(Side::Files) }))
     };
-    let of = |id: SessionId, layout: &Layout| SessionPanes { main: told(id, layout, Side::Main).expect("it is always there"), files: told(id, layout, Side::Files) };
-    Table(sessions.sessions.iter().map(|(id, session)| (*id, of(*id, session.layout()))).collect())
+    Table(sessions.sessions.iter().filter_map(|(id, _)| of(*id)).collect())
 }
 
 // ---- whose it is, and what is meant
@@ -54,7 +56,7 @@ fn about_tab(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
     about(cx, cx.model.sessions.tab(tab)?.session)
 }
 /// The one that the caller is in.
-fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
+pub(super) fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
     let (tab, session) = cx.at();
     session.or_else(|| Some(cx.model.sessions.tab(tab?).ok()?.session))
 }
@@ -66,11 +68,15 @@ fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> 
 fn meant_pane(cx: &Cx<'_>, pane: Option<PaneId>) -> Result<(SessionId, PaneId), Refusal> {
     match pane {
         Some(pane) => Ok((cx.model.sessions.with_pane(pane)?, pane)),
-        None => meant(cx, None).and_then(|session| Ok((session, layout(cx, session)?.keyboard()))),
+        None => meant(cx, None).and_then(|session| Ok((session, sight(cx, session)?.keyboard()))),
     }
 }
-fn layout<'a>(cx: &'a Cx<'_>, session: SessionId) -> Result<&'a Layout, Refusal> {
-    Ok(cx.model.sessions.session(session)?.layout())
+fn layout<'a>(cx: &'a Cx<'_>, session: SessionId) -> Result<Cow<'a, Layout>, Refusal> {
+    cx.model.sessions.layout(session)
+}
+/// What the caller has in front of them there.
+fn sight(cx: &Cx<'_>, session: SessionId) -> Result<Sight, Refusal> {
+    cx.model.sessions.sight(session, Viewer::of(&cx.see()))
 }
 /// The session that this client shows. **A stand-in:** S4 keeps that for each of them.
 fn looks_at(_: &Cx<'_>) -> Option<SessionId> {
@@ -79,12 +85,13 @@ fn looks_at(_: &Cx<'_>) -> Option<SessionId> {
 /// This client shows that session from now on. **A stand-in** for S4's, too.
 fn looks_there(_: &mut Cx<'_>, _: SessionId) {}
 
-/// How far to the front something comes that is moved. Only the user's own hand, or their script, brings it there: an agent
+/// How far to the front something comes that is moved. `keys`: whether it is to have the keyboard, if somebody says. Only the user's own hand, or their script, brings it there: an agent
 /// leaves them where they are, and a plugin that may move a tab may not have the leave to take their keyboard.
-fn front(cx: &Cx<'_>, keys: bool) -> Front {
+fn front(cx: &Cx<'_>, keys: Option<bool>) -> Front {
     match cx.caller {
+        _ if keys == Some(false) => Front::Beside,
         by if !by.is_user() && !matches!(by, Caller::Script {}) => Front::Behind,
-        _ if keys => Front::Keys,
+        _ if keys == Some(true) => Front::Keys,
         _ => Front::Shown,
     }
 }
@@ -125,7 +132,7 @@ impl Handle for TabMove {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let session = cx.model.sessions.tab(self.tab)?.session;
-        let front = front(cx, false);
+        let front = front(cx, None);
         done(cx, session, Change::Move { tab: self.tab, to: To::Pane { pane: self.pane, index: self.index }, front })
     }
 }
@@ -137,7 +144,7 @@ fn to_split(it: &PaneSplit, cx: &Cx<'_>) -> Result<(SessionId, PaneId), Refusal>
     let PaneContent::Move(tab) = &it.content else { return meant_pane(cx, it.pane) };
     let session = cx.model.sessions.tab(*tab)?.session;
     let layout = layout(cx, session)?;
-    let own_side = || layout.pane_of(*tab).and_then(|pane| layout.side_of(pane)).and_then(|side| layout.last_used(side));
+    let own_side = || layout.pane_of(*tab).and_then(|pane| layout.side_of(pane)).and_then(|side| sight(cx, session).ok()?.last_used(&layout, side));
     let pane = it.pane.or_else(own_side).ok_or_else(|| no_such(tab))?;
     Ok((session, pane))
 }
@@ -148,7 +155,7 @@ impl Handle for PaneSplit {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<PaneReply> {
         let (session, pane) = to_split(&self, cx)?;
-        let front = front(cx, self.focus != Some(false));
+        let front = front(cx, Some(self.focus != Some(false)));
         let to = To::Edge { pane, at: self.direction };
         let tab = match self.content {
             PaneContent::Move(tab) => tab,
@@ -196,9 +203,9 @@ impl Handle for PaneFocus {
     }
 }
 fn with_split(cx: &Cx<'_>, split: SplitId) -> Result<SessionId, Refusal> {
-    let has = |layout: &Layout| [Side::Main, Side::Files].iter().any(|side| layout.tree(*side).is_some_and(|tree| tree.has_split(split)));
-    let found = cx.model.sessions.sessions.iter().find(|(_, session)| has(session.layout()));
-    found.map(|(id, _)| *id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {split}.")))
+    let mut sessions = cx.model.sessions.sessions.iter().map(|(id, _)| *id);
+    let found = sessions.find(|id| layout(cx, *id).is_ok_and(|layout| layout.side_with(split).is_some()));
+    found.ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {split}.")))
 }
 impl Handle for PaneResize {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -219,8 +226,7 @@ impl Handle for PaneEqualize {
     /// Those of the side where the keyboard was last.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let session = meant(cx, self.session)?;
-        let layout = layout(cx, session)?;
-        let side = layout.side_of(layout.keyboard()).expect("its pane is there");
+        let side = layout(cx, session)?.side_of(sight(cx, session)?.keyboard()).expect("its pane is there");
         done(cx, session, Change::EvenOut(side))
     }
 }
@@ -230,7 +236,7 @@ impl Handle for PaneZoom {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (session, pane) = meant_pane(cx, self.pane)?;
-        let covers = cx.model.sessions.covers(session).contains(&Some(pane));
+        let covers = sight(cx, session)?.covers.contains(&Some(pane));
         let on = self.zoom.unwrap_or(!covers);
         change(cx, session, Change::Zoom { pane, on })?;
         if on {

@@ -18,7 +18,7 @@ use deckhand_protocol::{
     message::{ClientMessage, CoreMessage, DocPatch, Final, Finally, Finished, FromCore, ResultMessage, Said, read_core, write},
     number::{Count, Serial},
     policy::{Level, Reach},
-    text::{FileArg, Line},
+    text::FileArg,
     view::ViewName,
     which::{OneTab, OrAll},
 };
@@ -41,7 +41,7 @@ use crate::{
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX, OUTBOX_BYTES_MAX, REST},
     model::place::Place,
-    sessions::Tab,
+    sessions,
     views::See,
     workspace::Workspace,
 };
@@ -1926,7 +1926,7 @@ fn whoever_closes_a_tab_decides_only_about_what_they_may_write() {
     for (reads, then, says) in cases.into_iter().chain([None, Some(UnsavedFate::Discard)].map(|then| (false, then, ErrorCode::OutsideProject))) {
         let mut desk = desk_with("a.md", "text");
         desk.does(|cx| {
-            cx.model.sessions.put(tab, Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None });
+            sessions::put(cx, tab, SessionId::here(1), "site", None);
             shows(cx, tab, place("a.md"));
         });
         let who = desk.window();
@@ -1954,7 +1954,7 @@ fn whoever_sits_here_can_close_whatever_is_open_here() {
     for (is_so, no) in [(to_read, ErrorCode::NoAccess), (gone, ErrorCode::OutsideProject)] {
         let typed = |target: fn(&Desk, &Someone) -> DocTarget| {
             let mut desk = desk_with("a.md", "text");
-            desk.does(|cx| cx.model.sessions.put(tab, Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None }));
+            desk.does(|cx| sessions::put(cx, tab, SessionId::here(1), "site", None));
             let who = desk.window();
             let target = target(&desk, &who);
             if matches!(target, DocTarget::Tab(_)) {

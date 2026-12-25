@@ -50,7 +50,7 @@ impl Nest {
                 grow(other, tree);
             }
         }
-        let mut tree = Tree::one(pane(self.panes()[0]), None);
+        let mut tree = Tree::one(pane(self.panes()[0]));
         grow(self, &mut tree);
         assert_eq!(tree.check(), Ok(()));
         tree
@@ -63,8 +63,8 @@ impl Nest {
                 PaneNode::Split(it) => Split(it.split.local.get(), it.side_by_side, it.per_mille, next(nodes).into(), next(nodes).into()),
             }
         }
-        let first = tree.panes().next().unwrap().id;
-        next(&mut tree.told(|_| vec![], first, None).nodes.into_iter())
+        let first = tree.panes().next().unwrap();
+        next(&mut tree.told(|_| (vec![], None), first, None).nodes.into_iter())
     }
     fn panes(&self) -> Vec<u64> {
         match self {
@@ -110,7 +110,7 @@ impl Nest {
 }
 
 fn sizes(tree: &Tree, room: &PaneRoom) -> Vec<(u16, u16)> {
-    tree.panes().map(|leaf| tree.size_of(leaf.id, room).unwrap()).collect()
+    tree.panes().map(|pane| tree.size_of(pane, room).unwrap()).collect()
 }
 /// (A letter of 1 by 1 and nothing around it: then a size is the pane's own, in points, up to the most that a terminal has.)
 fn points(width: u32, height: u32) -> PaneRoom {
@@ -170,16 +170,17 @@ fn a_pane_has_its_least_size_wherever_there_is_room_for_it() {
                 assert!(sizes.iter().all(|(w, h)| u32::from(*w) >= LEAST.0 && u32::from(*h) >= LEAST.1), "{nest:?} in {width} by {height}: {sizes:?}");
             }
         }
-        // a pane is split if both halves have their least size, and never else
+        // a pane is split if both halves have their least size and all others still fit beside them, and never else
         for (id, at) in nest.panes().into_iter().flat_map(|id| [Direction::Right, Direction::Up].map(|at| (id, at))) {
             let across = matches!(at, Direction::Right);
             let own = tree.size_of(pane(id), &room).unwrap();
-            let has_room = if across { u32::from(own.0) > 2 * LEAST.0 } else { u32::from(own.1) > 2 * LEAST.1 };
+            let mut more = tree.clone();
+            more.split(pane(id), at, pane(9), SplitId::here(9));
+            let is_large = if across { u32::from(own.0) > 2 * LEAST.0 } else { u32::from(own.1) > 2 * LEAST.1 };
+            let has_room = is_large && Nest::of(&more).needs(across) <= if across { width } else { height };
             assert_eq!(tree.has_room(pane(id), at, &room), has_room, "{nest:?}, {id} in {width} by {height}");
             splits[usize::from(has_room)] += 1;
             if has_room {
-                let mut more = tree.clone();
-                more.split(pane(id), at, pane(9), SplitId::here(9));
                 let (half, new) = (more.size_of(pane(id), &room).unwrap(), more.size_of(pane(9), &room).unwrap());
                 let (half, new, own) = if across { (half.0, new.0, own.0) } else { (half.1, new.1, own.1) };
                 assert!(half.abs_diff(new) <= 1 && half + new + 1 == own, "{own} is split into {half} and {new}");
@@ -243,7 +244,7 @@ fn a_terminal_fits_in_its_pane() {
     let tree = Split(1, true, 500, Pane(1).into(), Pane(2).into()).tree();
     // (1001 points: 500 for each, and the line. Without the 16 beside it 484, and with 8 for a letter 60 of them)
     assert_eq!(sizes(&tree, &room(1001, 600)), [(60, 35), (60, 35)]);
-    let one = Tree::one(pane(1), None);
+    let one = Tree::one(pane(1));
     assert_eq!(sizes(&one, &room(1001, 600)), [(123, 35)]);
     assert_eq!(one.size_of(pane(2), &room(1001, 600)), None, "it isn't there");
     let odd = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN_POSITIVE, 0., -8.];
@@ -251,7 +252,7 @@ fn a_terminal_fits_in_its_pane() {
         for (width, height) in [(0, 0), (1, u32::MAX), (u32::MAX, 1)] {
             let room = PaneRoom { width, height, cell_w: cell, cell_h: cell, around_w: around, around_h: around };
             for tree in [&one, &tree] {
-                let sizes = tree.panes().filter_map(|leaf| tree.size_of(leaf.id, &room)).collect::<Vec<_>>();
+                let sizes = tree.panes().filter_map(|pane| tree.size_of(pane, &room)).collect::<Vec<_>>();
                 assert!(sizes.iter().all(|(columns, rows)| (1..=2000).contains(columns) && (1..=1000).contains(rows)), "{room:?}: {sizes:?}");
                 let _ = tree.has_room(pane(1), Direction::Right, &room);
                 let mut tree = tree.clone();
@@ -264,10 +265,7 @@ fn a_terminal_fits_in_its_pane() {
 
 #[test]
 fn a_large_pane_does_not_make_room_for_a_split_in_a_squeezed_tree() {
-    let tree = Split(
-        1, true, 900, Pane(1).into(),
-        Split(2, true, 500, Pane(2).into(), Pane(3).into()).into(),
-    ).tree();
+    let tree = Split(1, true, 900, Pane(1).into(), Split(2, true, 500, Pane(2).into(), Pane(3).into()).into()).tree();
     let small = points(600, 600);
     assert!(tree.size_of(pane(1), &small).unwrap().0 >= 481);
     assert!(!tree.has_room(pane(1), Direction::Right, &small));
@@ -276,13 +274,7 @@ fn a_large_pane_does_not_make_room_for_a_split_in_a_squeezed_tree() {
 
 #[test]
 fn a_large_leaf_cannot_split_when_its_neighbours_are_squeezed() {
-    let nest = Split(
-        1,
-        true,
-        50,
-        Split(2, true, 500, Pane(1).into(), Pane(2).into()).into(),
-        Pane(3).into(),
-    );
+    let nest = Split(1, true, 50, Split(2, true, 500, Pane(1).into(), Pane(2).into()).into(), Pane(3).into());
     let tree = nest.tree();
     let narrow = points(600, 600);
     assert!(tree.size_of(pane(3), &narrow).unwrap().0 >= 481);
@@ -292,7 +284,7 @@ fn a_large_leaf_cannot_split_when_its_neighbours_are_squeezed() {
 
 #[test]
 fn the_leftmost_pane_has_nothing_to_its_left_even_in_a_deep_tree() {
-    let mut tree = Tree::one(pane(1), None);
+    let mut tree = Tree::one(pane(1));
     for n in 1..=9 {
         tree.split(pane(1), Direction::Right, pane(n + 1), SplitId::here(n));
         tree.share(SplitId::here(n), 50, None);

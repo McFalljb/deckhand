@@ -182,7 +182,7 @@ fn nobody_hears_of_themselves() {
     all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
     let title = Line::new("site").unwrap();
     desk.does(|cx| {
-        cx.model.sessions.put(TabId::here(1), crate::sessions::Tab { session: SessionId::here(1), title: title.clone(), child: None });
+        crate::sessions::put(cx, TabId::here(1), SessionId::here(1), title.as_str(), None);
         cx.happened(Happened::SessionFocused(SessionFocused { session: SessionId::here(2), title: title.clone() }));
         cx.happened(Happened::TabExited(TabExited { tab: TabId::here(1), session: SessionId::here(1), outcome: Ended::Lost(deckhand_protocol::activity::Lost {}), exit: Some(Exit::Code(0)) }));
     });
@@ -310,7 +310,7 @@ fn a_command_is_about_what_was_there_when_it_came() {
     };
     let mut desk = Desk::new();
     let session = SessionId::here(1);
-    desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| cx.model.sessions.put(tab, crate::sessions::Tab { session, title: Line::new("sh").unwrap(), child: None })));
+    desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| crate::sessions::put(cx, tab, session, "sh", None)));
     let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: tokens::Good::Anywhere };
     // (it is in no tab)
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };

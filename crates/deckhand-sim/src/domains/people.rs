@@ -1,7 +1,7 @@
 //! What the people at the links do, whatever it is about: they read slowly, leave and come back, answer late or twice, change
 //! their minds, and send the same again.
 
-use deckhand_core::{engine::io::Sent, probe::a_script};
+use deckhand_core::probe::a_script;
 use deckhand_protocol::{
     command::desk::RequestOutcome,
     message::{ClientMessage, Ping},
@@ -133,7 +133,10 @@ impl People {
             return None;
         }
         let ping = ClientMessage::Ping(Ping { n: 1.into() });
-        while run.desk.puts(&run.people[one].it.clone(), &ping) == Sent::Yes {}
+        let flood = run.people[one].it.clone();
+        while run.desk.inbox.has_room(flood.link) {
+            run.desk.puts(&flood, &ping);
+        }
         let n = run.next_request();
         let link = run.people[other].it.link;
         run.puts(other, a_script(&format!("set k{n} 1")), vec![Does::row("probe", &format!("k{n}"), json!("1"))]);

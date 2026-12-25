@@ -56,7 +56,7 @@ macro_rules! limits {
 limits! {
     /// Links at once, those included that haven't said hello.
     LINKS_MAX: usize = 512, Wire Refuse;
-    /// Messages of one link that the core hasn't looked at yet.
+    /// Messages of one link that the core hasn't looked at yet. What the read that fills it brought still goes in.
     INBOX_MESSAGES_MAX: usize = 256, Wire StopReading;
     /// The same in bytes. One message always fits.
     INBOX_BYTES_MAX: usize = client::FRAME_BYTES_MAX as usize, Wire StopReading;
@@ -83,6 +83,9 @@ limits! {
     CLIENTS_KEPT_MAX: usize = 20_000, Wire DropOldest;
     /// Clients without a link that can still come back.
     CLIENTS_AWAY_MAX: usize = 4_096, Wire DropOldest;
+    /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
+    /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
+    APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
     UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
 

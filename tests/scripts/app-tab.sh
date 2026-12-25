@@ -1,6 +1,6 @@
 #!/bin/sh
 # App tabs in test mode (quiet: the window stays hidden): the fake app
-# (tests/fake-app/, built by ./build.sh test) in an app tab. Frames arrive
+# (tests/fake-app/, built by ./build.sh fake-app) in an app tab. Frames arrive
 # (pixels read back from the shown IOSurface: the square's colour and its
 # position changing), keys and clicks reach the app (its log), a resize sends
 # a new ring of the right size and the old one is freed, a stall keeps the
@@ -16,7 +16,7 @@ export DECKHAND_SCALE=2
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 . tests/scripts/fresh-build.sh
-[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh test (or ./build.sh fake-app)"; exit 1; }
+[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh fake-app"; exit 1; }
 W="$ROOT/build/app-tab"
 rm -rf "$W"
 FAKE_HOME="$W/home"

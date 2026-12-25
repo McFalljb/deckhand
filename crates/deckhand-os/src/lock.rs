@@ -6,7 +6,8 @@
 //! was asked for earlier still comes. The session holder has the lock of [`places::run_v2`], the core that of
 //! [`places::data_v2`], each for its whole life. They get it by [`be_the_one`], first of all and before anything slow. If they
 //! don't, they end with [`THERE_IS_ONE`]. So each may be started twice, and two never live. An install has the lock of
-//! [`places::Cores::folder`] while it is at work.
+//! [`places::Cores::folder`] while it is at work. Cores of several data folders can have one runtime folder: whoever puts
+//! something there, or takes it away, has the lock of that folder itself meanwhile.
 //!
 //! Nobody is told which process has a lock: a file with its number would go on saying so when it is wrong.
 
@@ -24,7 +25,7 @@ use crate::places;
 pub const THERE_IS_ONE: u8 = 3;
 
 /// The other one may just be ending, which takes a holder two seconds.
-const OTHER_ENDS: Duration = Duration::from_secs(3);
+pub const OTHER_ENDS: Duration = Duration::from_secs(3);
 
 /// Waits until then for the lock of a folder of this user's. `None`: somebody else has it. An error: nobody could get it, and
 /// why.

@@ -15,6 +15,7 @@ publish = false
 
 [workspace.dependencies]
 # the workspace's own crates
+deckhand-client = { path = "crates/deckhand-client" }
 deckhand-core = { path = "crates/deckhand-core" }
 deckhand-files = { path = "crates/deckhand-files" }
 deckhand-holder = { path = "crates/deckhand-holder" }

@@ -304,64 +304,88 @@ impl Own {
     }
 }
 
-/// The groups of commands, by the first word of each, under a heading for several. `deckhand help` is too long with every
-/// command in it, so it shows these, and the commands of one when that is asked for.
-pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "Your work",
-        &[
-            ("state", "what is on the desk, and what waits for the user"),
-            ("agent", "start other agents, talk to them, see what they do"),
-            ("wait", "until what you started ends, or an answer comes"),
-            ("ask-user", "ask the user, and wait for the answer"),
-            ("action-item", "leave the user a question, and go on"),
-            ("browser", "web pages in tabs: open, read, act, take pictures"),
-            ("app", "programs that draw into a tab: open, call, watch"),
-            ("comment", "what the user noted on pages, apps and code"),
-            ("file", "show the user a file; find, move and trash files"),
-            ("memory", "notes of earlier agents, and old chats"),
-            ("skill", "the skills agents are offered"),
-            ("do", "many steps in one go"),
-        ],
-    ),
-    (
-        "The desk",
-        &[
-            ("project", "the projects on the desk"),
-            ("session", "the sessions on the desk"),
-            ("conversation", "old and open conversations"),
-            ("tab", "the tabs of a session"),
-            ("pane", "how a session is split"),
-            ("shell", "a shell in a tab"),
-            ("terminal", "what is typed into a shell"),
-            ("doc", "files that are open in an editor"),
-            ("changes", "what git says has changed"),
-            ("worktree", "the checkouts of a repository"),
-            ("dock", "Dry Docks: folders with files of several places"),
-            ("view", "what the window shows"),
-            ("file-tree", "the tree of files in the window"),
-        ],
-    ),
-    ("What runs by itself", &[("job", "work that runs by itself, and its reports"), ("service", "programs that Deckhand keeps running"), ("plugin", "the plugins"), ("atlas", "Deckhand's own agent")]),
-    (
-        "Deckhand itself",
-        &[
-            ("notice", "the bell"),
-            ("library", "instructions, tools and templates of all harnesses"),
-            ("ledger", "what was changed, and how to undo it"),
-            ("proposal", "changes that agents propose"),
-            ("usage", "the limits of each account"),
-            ("request", "your own requests that still run"),
-            ("confirm", "your own requests that wait for the user's yes"),
-            ("setting", "how Deckhand looks"),
-            ("setup", "what Deckhand knows of the login shell"),
-            ("shot", "a picture of Deckhand's window"),
-            ("diagnostics", "Deckhand's own logs"),
-            ("help", "the commands, and one with its arguments"),
-            ("quit", "quit Deckhand"),
-        ],
-    ),
-];
+/// The commands whose first word is `name`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Group {
+    pub name: &'static str,
+    /// What it is about, for whoever may use anything of it. It says nothing of what only some of them may do.
+    pub is: &'static str,
+    /// What can be done with it, each told to whoever may use that command.
+    pub does: &'static [(&'static str, CommandName)],
+}
+const fn group(name: &'static str, is: &'static str, does: &'static [(&'static str, CommandName)]) -> Group {
+    Group { name, is, does }
+}
+
+/// The groups of commands, under a heading for several. `deckhand help` is too long with every command in it, so it shows
+/// these, and the commands of one when that is asked for.
+pub const GROUPS: &[(&str, &[Group])] = {
+    use CommandName::*;
+    &[
+        (
+            "Your work",
+            &[
+                group("state", "what is on the desk, and what waits for the user", &[]),
+                group("agent", "other agents", &[("start one", AgentStart), ("write to one", AgentSend), ("see what one does", AgentStatus), ("answer", AgentReply)]),
+                group("wait", "until what you started ends, or an answer comes", &[]),
+                group("ask-user", "ask the user, and wait for the answer", &[]),
+                group("action-item", "questions that can wait for the user, while you go on", &[]),
+                group("browser", "web pages, each in a tab", &[("open", BrowserOpen), ("read", BrowserRead), ("act", BrowserClick), ("take pictures", BrowserScreenshot)]),
+                group("app", "programs that draw into a tab", &[("open", AppOpen), ("call", AppCall), ("see", AppScreenshot)]),
+                group("comment", "what the user noted on pages, apps and code", &[]),
+                group("file", "files", &[("show the user one", FileShow), ("find", FileFind), ("move", FileMove), ("trash", FileTrash)]),
+                group("memory", "notes of earlier agents, and old chats", &[]),
+                group("skill", "the skills agents are offered", &[]),
+                group("do", "many steps in one go", &[]),
+            ],
+        ),
+        (
+            "The desk",
+            &[
+                group("project", "the projects on the desk", &[]),
+                group("session", "the sessions on the desk", &[]),
+                group("conversation", "old and open conversations", &[]),
+                group("tab", "the tabs of a session", &[]),
+                group("pane", "the parts of a session, side by side", &[]),
+                group("shell", "a shell in a tab", &[]),
+                group("terminal", "what is typed into a shell", &[]),
+                group("doc", "files in an editor", &[]),
+                group("changes", "what git says has changed", &[]),
+                group("worktree", "the checkouts of a repository", &[]),
+                group("dock", "Dry Docks: folders with files of several places", &[]),
+                group("view", "what the window shows", &[]),
+                group("file-tree", "the tree of files in the window", &[]),
+            ],
+        ),
+        (
+            "What runs by itself",
+            &[
+                group("job", "work that is done by itself, and what came of it", &[]),
+                group("service", "programs that Deckhand keeps running", &[]),
+                group("plugin", "the plugins", &[]),
+                group("atlas", "Deckhand's own agent", &[]),
+            ],
+        ),
+        (
+            "Deckhand itself",
+            &[
+                group("notice", "the bell", &[]),
+                group("library", "what all harnesses are given", &[("instructions", LibraryInstructions), ("tools", LibraryTools), ("templates", LibraryTemplateSave)]),
+                group("ledger", "what was changed", &[("list", LedgerList), ("undo", LedgerUndo)]),
+                group("proposal", "changes that agents propose", &[]),
+                group("usage", "the limits of each account", &[]),
+                group("request", "your own requests that still run", &[]),
+                group("confirm", "your own requests that wait for the user's yes", &[]),
+                group("setting", "how Deckhand looks", &[]),
+                group("setup", "what Deckhand knows of the login shell", &[]),
+                group("shot", "a picture of Deckhand's window", &[]),
+                group("diagnostics", "Deckhand's own logs", &[]),
+                group("help", "the commands, and one with its arguments", &[]),
+                group("quit", "quit Deckhand", &[]),
+            ],
+        ),
+    ]
+};
 
 /// Where what agents get of a command contradicts its row: every command that a row lets an agent use has an entry, and no
 /// other; what is said to change nothing has a row that says so too; and an entry has a budget.

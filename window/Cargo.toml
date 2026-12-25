@@ -48,6 +48,7 @@ deckhand-shell = { path = "crates/deckhand-shell" }
 deckhand-find = { path = "crates/deckhand-find" }
 
 # of the root workspace, shared with the core
+deckhand-protocol = { path = "../crates/deckhand-protocol" }
 deckhand-trust = { path = "../crates/deckhand-trust" }
 ghostty-sys = { path = "../crates/ghostty-sys" }
 

@@ -1046,7 +1046,7 @@ fn a_link_that_the_core_ends_says_why_with_a_code_of_the_list() {
     use ErrorCode::*;
     let (agent, browser) = (desk.agent(1, Level::Free), desk.browser());
     // As its first message.
-    let ((paired, key), here) = (a_browser(), Peer::Program { line: vec![program(9)], ours: true });
+    let ((paired, key), here) = (a_browser(), Peer::Program { line: vec![program(9)], ours: signed("a build") });
     let another = Peer::Browser { device: "dev_b2".parse().unwrap() };
     let hello = |client: &Kind, run: u64| Hello { protocol: PROTOCOL, client: client.clone(), version: None, run: Some(ClientRun { id: ClientId(run), received: Count::default() }) };
     let with = |of: &str, it: serde_json::Value| {

@@ -39,6 +39,22 @@ fn a_started_program_gets_no_received_descriptor() {
     child.wait().unwrap();
 }
 
+/// Whoever connects and leaves before anybody looked is no trouble of the listener's: macOS says that they left, and Linux still
+/// has what they said.
+#[test]
+fn whoever_has_left_again_is_no_trouble() {
+    let folder = tempfile::Builder::new().prefix("dh").permissions(PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
+    let path = folder.path().join("s");
+    let listener = sock::listen(&path).unwrap();
+    drop(sock::connect(&path).unwrap());
+    match sock::accept(&listener) {
+        Ok(left) => assert_eq!(sock::receive(&left, &mut [0]).unwrap().bytes, 0),
+        Err(e) => assert_eq!(e.kind(), ErrorKind::ConnectionAborted, "{e}"),
+    }
+    let _next = sock::connect(&path).unwrap();
+    sock::accept(&listener).unwrap();
+}
+
 /// Everything that is made here, one by one.
 #[test]
 fn every_descriptor_made_here_is_kept() {

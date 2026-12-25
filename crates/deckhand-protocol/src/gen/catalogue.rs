@@ -8,8 +8,9 @@ use serde_json::{Map, Value, json};
 use super::{agent, schema};
 use crate::{
     catalogue::{
-        Arg, Entry, GROUPS, Many, NOT_GIVEN, Need, Takes,
+        Arg, Entry, GROUPS, Group, Many, NOT_GIVEN, Need, Takes,
         given::{self, ALIASES, Edge, Named},
+        help,
         names::Reader,
         tools::{Agent, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
     },
@@ -481,10 +482,25 @@ fn of_words(mut words: Vec<String>) -> Vec<String> {
 fn of_groups() -> Vec<String> {
     let first = |words: String| words.split(' ').next().unwrap_or_default().to_string();
     let used: BTreeSet<_> = Named::all().map(|named| first(named.words())).collect();
-    let groups = || GROUPS.iter().flat_map(|(_, groups)| *groups).map(|(group, _)| group.to_string());
+    let groups = || GROUPS.iter().flat_map(|(_, groups)| *groups).map(|group| group.name.to_string());
     let there: BTreeSet<_> = groups().collect();
     assert_eq!(there.len(), groups().count(), "a group is there twice");
-    used.symmetric_difference(&there).map(|group| format!("{group}: `GROUPS` and the commands don't agree")).collect()
+    let differ = used.symmetric_difference(&there).map(|group| format!("{group}: `GROUPS` and the commands don't agree"));
+    differ.chain(GROUPS.iter().flat_map(|(_, groups)| *groups).flat_map(promises)).collect()
+}
+
+/// What the one line about a group says of something that only some may do, without the command for it. A word of the line
+/// that is one of the group's commands is told by that command, and never stands in what everybody is told of the group.
+pub fn promises(group: &Group) -> Vec<String> {
+    let by = |word: &str| help::in_group(group.name).find(|named| named.words().split(' ').nth(1) == Some(word));
+    let words = |text: &'static str| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    let is = words(group.is).filter_map(|word| Some(format!("{}: “{word}” is a command, `{}`, and everybody is told of it", group.name, by(word)?.words())));
+    let does = group.does.iter().flat_map(|(does, command)| {
+        let others = words(does).filter(move |word| by(word).is_some_and(|named| named != Named::Command(*command)));
+        let strange = help::in_group(group.name).all(|named| named != Named::Command(*command)).then_some(*does);
+        others.chain(strange).map(move |word| format!("{}: “{word}” isn't what `{command}` does", group.name))
+    });
+    is.chain(does).collect()
 }
 
 /// Whether a harness can be given these tools.

@@ -5,7 +5,12 @@ export const PROTOCOL = { speaks: 2, accepts: 2 } as const;
 export const HEADER_BYTES = 9;
 export const FRAME_BYTES_MAX = 16777216;
 export const HELLO_BYTES_MAX = 16384;
+export const CLIENT_BYTES_MAX = 16711680;
 export const CHUNK_BYTES_MAX = 65536;
+export const VIEWS_BYTES_MAX = 268435456;
+export const DOC_BYTES_MAX = 20971520;
+export const IMAGE_BYTES_MAX = 20971520;
+export const GRID_MAX = 4096;
 export const DOC_EDIT_BYTES_MAX = 1048576;
 export const DOC_OPS_MAX = 1000;
 
@@ -1004,6 +1009,10 @@ export type AppChoice = { "kind": "listed" } & ListedApp | { "kind": "one_off" }
  */
 export type AppDoor = { service: Line, key: Secret, device: Count, fps: number, scale: number, };
 /**
+ * What its program gets in its environment, the token of this start among it.
+ */
+export type AppEnv = { tab: TabId, env: { [key in string]: Secret }, };
+/**
  * The `data` of an app's error, as the app wrote it: its own code, a traceback.
  */
 export type AppErrorDetail = { data: Json, };
@@ -1011,20 +1020,22 @@ export type AppEventRow = { seq: Count, event: Json, };
 export type AppEvents = { tab: TabId, topic: Line, after?: Count, limit?: number, };
 export type AppEventsReply = { events: Array<AppEventRow>, next: Count, };
 /**
- * The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).
- */
-export type AppHello = { token: Secret, };
-/**
  * Events as the app protocol has them.
  */
 export type AppInput = { tab: TabId, events: Array<Json>, };
 export type AppInspect = { tab: TabId, on: boolean, };
+export type AppLine = string;
+/**
+ * The app is connected, or isn't any more. `app`: what it calls itself.
+ */
+export type AppLink = { tab: TabId, up: boolean, app?: Line, };
 export type AppList = { session?: SessionId, };
 export type AppListReply = { session: SessionId, apps: Array<AppRow>, };
 /**
- * `door`: when it is ready, and when it moved to another screen.
+ * `pid`: of the program that the window has started, which alone may use the token of that start. `door`: when it is
+ * ready, and when it moved to another screen. The app's hello is answered once both are known.
  */
-export type AppNews = { tab: TabId, state: AppState, message?: Line, door?: AppDoor, };
+export type AppNews = { tab: TabId, state: AppState, message?: Line, pid?: number, door?: AppDoor, };
 /**
  * One of the project's apps by `name`, or a program by `argv` that nobody saves.
  */
@@ -1039,6 +1050,11 @@ export type AppScreenshot = { tab: TabId, rect?: Rect, };
  * `seq` and `tick`: the frame, as the app counts them.
  */
 export type AppScreenshotReply = { picture: ScreenshotReply, seq: Count, tick: Count, };
+/**
+ * The window is about to start the program of an app tab, and waits for what that needs: `app.env`. What it then
+ * knows of the program, it says in `tab.report`.
+ */
+export type AppStarts = { tab: TabId, };
 export type AppState = "starting" | "running" | "stalled" | "not_responding" | "exited" | "failed_to_start";
 /**
  * `folder`: where it was started, since the window starts it there again.
@@ -1278,12 +1294,12 @@ export type CheckState = "not_run" | "running" | "passed" | "failed";
  * What a project chose and doesn't have.
  */
 export type ChoiceDetail = { project: ProjectId, harness: HarnessId, account?: Line, };
-export type Client = { "kind": "window" } & WindowHello | { "kind": "browser" } & BrowserHello | { "kind": "machine" } & MachineHello | { "kind": "program" } & ProgramHello | { "kind": "integration" } & IntegrationHello | { "kind": "plugin" } & PluginHello | { "kind": "app" } & AppHello;
+export type Client = { "kind": "window" } & WindowHello | { "kind": "browser" } & BrowserHello | { "kind": "machine" } & MachineHello | { "kind": "program" } & ProgramHello | { "kind": "integration" } & IntegrationHello | { "kind": "plugin" } & PluginHello;
 export type ClientId = string;
 /**
  * What a client sends once its hello was accepted.
  */
-export type ClientMessage = { "type": "command" } & Request | { "type": "agent_command" } & AgentRequest | { "type": "view.subscribe" } & ViewSubscribe | { "type": "view.unsubscribe" } & ViewUnsubscribe | { "type": "events.subscribe" } & EventsSubscribe | { "type": "events.unsubscribe" } & EventsUnsubscribe | { "type": "panes" } & Panes | { "type": "facts" } & Facts | { "type": "terminal.attach" } & TerminalAttach | { "type": "terminal.detach" } & TerminalDetach | { "type": "received" } & Received | { "type": "news.seen" } & NewsSeen | { "type": "tab.report" } & TabReportMessage | { "type": "answer" } & Answer | { "type": "ping" } & Ping;
+export type ClientMessage = { "type": "command" } & Request | { "type": "agent_command" } & AgentRequest | { "type": "view.subscribe" } & ViewSubscribe | { "type": "view.unsubscribe" } & ViewUnsubscribe | { "type": "events.subscribe" } & EventsSubscribe | { "type": "events.unsubscribe" } & EventsUnsubscribe | { "type": "panes" } & Panes | { "type": "facts" } & Facts | { "type": "terminal.attach" } & TerminalAttach | { "type": "terminal.detach" } & TerminalDetach | { "type": "received" } & Received | { "type": "news.seen" } & NewsSeen | { "type": "tab.report" } & TabReportMessage | { "type": "app.starts" } & AppStarts | { "type": "app.line" } & ToApp | { "type": "answer" } & Answer | { "type": "ping" } & Ping;
 /**
  * Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
  */
@@ -1421,7 +1437,7 @@ export type CoreInfo = { machine: MachineId, name: Line, epoch: Serial, os: Line
 /**
  * What the core sends.
  */
-export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
+export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "app.env" } & AppEnv | { "type": "app.said" } & FromApp | { "type": "app.link" } & AppLink | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
 export type Count = number;
 export type CountReply = { count: Count, };
 /**
@@ -1745,6 +1761,10 @@ export type ForOneHarness = { harness: HarnessId, };
  * The chat where it was said stays, and this says which.
  */
 export type ForgetReply = { note: NoteId, change: ChangeId, still_in?: Array<ConversationId>, };
+/**
+ * A line of the app's, as it is: the answer to one that the window gave it, or the boxes for Inspect.
+ */
+export type FromApp = { tab: TabId, line: AppLine, };
 export type FromSource = { source: FileArg, };
 export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
 /**
@@ -3271,6 +3291,10 @@ export type TheseStyles = { "match": StyleMatch };
 export type TheseTools = { tools: [Line, ...Array<Line>], };
 export type Tick = Record<symbol, never>;
 export type TimeNews = Record<symbol, never>;
+/**
+ * A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.
+ */
+export type ToApp = { tab: TabId, line: AppLine, };
 export type Toast = { text: Line, tone: Tone, };
 /**
  * `doing`: the same as something under way, "Fixing the build".
@@ -3708,9 +3732,10 @@ export type Wall = number;
  */
 export type WatchNews = { what: Watched, title: Line, happened?: WatchedFor, result?: Text, };
 /**
- * What the caller watches now.
+ * What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens
+ * unseen between a look and the watch. It isn't watched.
  */
-export type WatchReply = { watching: Array<WatchRow>, };
+export type WatchReply = { watching: Array<WatchRow>, already?: Array<WatchedFor>, };
 export type WatchRow = { what: Watched, on: Array<WatchedFor>, };
 /**
  * An agent, or a tab in which there is none.
@@ -3735,10 +3760,9 @@ export type WebView = { on: boolean, listening: boolean, browsers: Array<Browser
 /**
  * The core knows who this is. `store_epoch`: what every request id of this link begins with. `commands`: those that
  * this caller can do something with, as of now. `again`: the core knows this run, and has answers for it. Without it,
- * it has none, and the next answer has the serial 1. `door`: for the program of an app tab, once its window has said
- * it.
+ * it has none, and the next answer has the serial 1.
  */
-export type Welcome = { protocol: number, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Array<(CommandName | (string & {}))>, again?: Again, door?: AppDoor, };
+export type Welcome = { protocol: number, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Array<(CommandName | (string & {}))>, again?: Again, };
 /**
  * Deckhand's window on this machine.
  */

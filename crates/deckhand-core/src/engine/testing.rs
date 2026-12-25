@@ -5,7 +5,7 @@ pub mod holder;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -30,7 +30,7 @@ use deckhand_protocol::{
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
-    version::PROTOCOL,
+    version::{PROTOCOL, Release},
     view::{OneView, Replica, Selector, ViewName},
     which,
 };
@@ -153,6 +153,8 @@ pub struct World {
     pub cancelled: BTreeSet<Slot>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
+    /// The system doesn't say which programs are there.
+    pub cant_tell: bool,
     pub notes: Vec<String>,
     /// The lines of `commands.log`.
     pub happened: Vec<String>,
@@ -331,7 +333,8 @@ impl MessageBus for There {
         world.link(to).no_views();
     }
     fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
-        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))), "a link ends without a reason");
+        let to_an_app = || bridge::Message::read(&last).is_ok_and(|it| it.field::<serde_json::Value>("result").is_some_and(|result| result["ok"] == false));
+        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))) || to_an_app(), "a link ends without a reason");
         let mut world = self.0.borrow_mut();
         if !world.is_done("end of a link") {
             return;
@@ -360,7 +363,7 @@ impl Process for There {
     }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
-        world.runs.contains(&process) || world.holder.is_there(process)
+        !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))
     }
     fn stored(&mut self, mark: Mark) {
         let mut world = self.0.borrow_mut();
@@ -439,7 +442,11 @@ impl Outside for Worker {
         Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
     }
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
-        self.there.0.borrow_mut().holder.is_killed(program);
+        let mut world = self.there.0.borrow_mut();
+        if world.cant_tell {
+            return Err(Refusal::new(ErrorCode::Busy, "Nobody can tell whether it is there."));
+        }
+        world.holder.is_killed(program);
         Ok(())
     }
     fn cancelled(&self) -> bool {
@@ -471,6 +478,8 @@ pub struct Desk {
     pub core: Core,
     pub there: There,
     pub inbox: Inbox,
+    /// Who is still heard in this round, one message of each.
+    round: VecDeque<LinkId>,
     pub turns: u64,
     /// How often a slow reader had room again, and was shown everything anew.
     pub shown_anew: u64,
@@ -561,6 +570,10 @@ pub fn for_agent(n: u64) -> Token {
 pub fn for_script() -> Token {
     Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }
 }
+/// Signed as Deckhand's window. What isn't a release is a development build.
+pub fn signed(version: &str) -> Option<Signed> {
+    Some(Signed { version: Release::parse(version) })
+}
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
@@ -584,7 +597,7 @@ impl Desk {
     }
     pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
-        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
+        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -613,7 +626,7 @@ impl Desk {
                 world.holder.loses_power();
             }
         }
-        self.inbox = Inbox::default();
+        (self.inbox, self.round) = Default::default();
         self.cores += 1;
         self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
@@ -733,7 +746,7 @@ impl Desk {
     /// The window that this program is.
     pub fn window_of(&mut self, program: ProcessId) -> Result<Someone, Refusal> {
         let kind = Kind::Window(WindowHello { token: Secret::new(WINDOW) });
-        let mut window = self.opens(Peer::Program { line: vec![program], ours: true }, kind)?;
+        let mut window = self.opens(Peer::Program { line: vec![program], ours: signed("1.0.0") }, kind)?;
         self.watch(&mut window, &[ViewName::Notifications, ViewName::Confirmations, ViewName::Client]);
         Ok(window)
     }
@@ -756,7 +769,7 @@ impl Desk {
     pub fn tries_program(&mut self, token: Token) -> Result<Someone, Refusal> {
         let mut secret = None;
         self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
-        self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() }))
+        self.opens(Peer::Program { line: vec![program(200)], ours: None }, Kind::Program(ProgramHello { token: secret.unwrap() }))
     }
     /// The user in a paired browser.
     pub fn browser(&mut self) -> Someone {
@@ -841,16 +854,20 @@ impl Desk {
         std::iter::from_fn(|| self.next(link)).collect()
     }
     pub fn says(&mut self, client: &Someone, message: &ClientMessage) {
-        assert_eq!(self.puts(client, message), Sent::Yes, "all that came before was done");
+        self.puts(client, message);
         while self.serves().is_some() {}
     }
     /// It is on its way, and the core hasn't looked at it.
-    pub fn puts(&mut self, client: &Someone, message: &ClientMessage) -> Sent {
-        self.inbox.put(client.link, &mut write(message))
+    pub fn puts(&mut self, client: &Someone, message: &ClientMessage) {
+        self.inbox.put(client.link, write(message));
     }
     /// The core does the next message, and whose that was.
     pub fn serves(&mut self) -> Option<LinkId> {
-        let (link, bytes) = self.inbox.take()?;
+        if self.round.is_empty() {
+            self.round = self.inbox.links().collect();
+        }
+        let link = self.round.pop_front()?;
+        let bytes = self.inbox.take(link).expect("only `serves` takes something out");
         self.turn(Event::Said { link, bytes });
         Some(link)
     }
@@ -877,7 +894,7 @@ impl Desk {
     /// The same, and the core hasn't looked at it.
     pub fn puts_request(&mut self, client: &mut Someone, command: Command) -> RequestId {
         let id = client.next_id();
-        assert_eq!(self.puts(client, &ClientMessage::Command(Request { id, command })), Sent::Yes);
+        self.puts(client, &ClientMessage::Command(Request { id, command }));
         id
     }
     /// Whose request this question of the engine's is about.
@@ -922,6 +939,30 @@ impl Desk {
                 Next::Nothing => return None,
             }
         }
+    }
+    /// A token for the app in tab 1.
+    pub fn app_token(&mut self, good: Good) -> Secret {
+        self.there.0.borrow_mut().runs.extend([program(200), program(201)]);
+        let mut secret = None;
+        let caller = Caller::App { tab: "tab_1".parse().unwrap() };
+        self.does(|cx| secret = Some(tokens::give(cx, Token { caller, gets: Gets::Nothing, tab: None, session: None, good })));
+        secret.unwrap()
+    }
+    /// Its program connects, which was started by the one that the window started.
+    pub fn app_says_hello(&mut self, link: LinkId, token: &Secret) {
+        self.turn(Event::Opened { link, peer: Peer::Program { line: vec![program(203), program(200)], ours: None } });
+        self.turn(Event::Said { link, bytes: serde_json::to_vec(&serde_json::json!({ "id": "h", "v": 1, "type": "hello", "token": token, "app": "an engine" })).unwrap() });
+    }
+    /// What `tabhost` heard of apps.
+    pub fn app_said(&self) -> Option<&str> {
+        self.model().probe.live("app said")
+    }
+    /// The lines that an app was sent: its link has them instead of messages.
+    pub fn lines(&mut self, link: LinkId) -> Vec<serde_json::Value> {
+        let mut world = self.there.0.borrow_mut();
+        let links = world.links.entry(link).or_default();
+        let next = || if let Next::Send(Sending::Message(line)) = links.take() { Some(serde_json::from_slice(&line).unwrap()) } else { None };
+        std::iter::from_fn(next).collect()
     }
     fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
         let next = self.there.0.borrow_mut().link(link).take();

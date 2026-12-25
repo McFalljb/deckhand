@@ -35,7 +35,7 @@ features by asking it (`tab.describe`); a new engine method works with no Deckha
    itself, and answers `app_screenshot` from the slot it shows.
 6. **Agents get a few general tools** (`app_call`, `app_screenshot`, `app_input`, `app_events`),
    not one per feature: they call `tab.describe` first.
-7. **A fake app** (`tests/fake-app/`) tests all of it in quiet test mode (§7).
+7. **A fake app** (`crates/deckhand-fake-app`) tests all of it (§7).
 
 ## 1. Process model and launch
 
@@ -331,30 +331,26 @@ mode as in the browser. Annotate pauses the game (`tab.time`), hover uses `tab.h
 crop and the tick. Markers stay pinned through `tab.track`, a gone entity is labelled "gone", and
 a running recording's tick goes with the comment, so an agent can replay to it.
 
-## 7. The fake test app (`tests/fake-app/`)
+## 7. The fake test app (`crates/deckhand-fake-app`)
 
-- Odin, linking the *connect* half of `src/native/frames_macos.m`. `./build.sh fake-app` →
-  `build/fake-app`. No window and no sokol; Metal through the C file. All of it runs in quiet
-  test mode.
+- Rust, linking the *connect* half of `src/native/frames_macos.m`. No window and no sokol; Metal through a C
+  file (`tests/fake-app/render_macos.m`). It speaks §1's hello, so it runs under any core.
+  `python3 tests/window.py deckhand-app-tab` builds it and starts it in the window's own app tabs. The scenes
+  still start the older one, in Odin (`tests/fake-app/`, `./build.sh fake-app` → `build/fake-app`).
 - **Startup:** hello with `DECKHAND_TOKEN`, the Mach `HELLO`, then wait for `RING`.
-- **Loop** at 60 Hz, `--fps N`, or `--fps display` (the rate Deckhand reports). A stats line once
-  a second in the tab's log. Render if a slot is held.
+- **Loop** at 60 Hz, `--fps N`, or `--fps display` (the rate Deckhand reports). A stats line in the tab's log and
+  a `tab.log` event once a second. Render if a slot is held.
 - **Render, no shaders:** a clear to `#202830`, then a blit per entity box: square `#FF4040`, wall
-  `#40A040`, coin `#F0D020`. `--cpu` writes through `IOSurfaceLock` instead.
-- **World** in logical px: `e:1:1` "square" 40×40 at `x = 20 + (tick*speed) mod (w-60)`, `y = 40`,
-  `speed = 2` (with `game.square.mode = "keys"`, the arrows move it 4 px per tick); `e:2:1` "wall"
-  at 20,120, 200×20; `e:3:1` "coin" at 300,200, 16×16.
-- **`tab.describe`:** commands `spawn`, `delete`, `undo`, `set_color` (these edit), `save`
-  (writes files), `play`/`stop`; roots `game`, `entities`; eval `["lua"]`; topics `log`,
-  `script_error`, `reload`.
-- **`tab.get`/`tab.set`** on `game.tick` (read-only), `game.paused`, `game.scale`,
-  `game.square.*` and `entities[e:i:g].*`; a deleted slot bumps `gen` (`gone`); a bad field gives
-  `no_path`.
-- **`tab.hit_test`**, `tab.track`/`tab.boxes`, `tab.time`, `tab.record`/`tab.replay` (per-tick
-  input in a JSON file), and a fake `tab.eval` (`return <path>`, or `script_error` on `error(`).
-- **Fault flags:** `--slow-ms N`, `--hang-after N`, `--crash-after N`, `--exit N`,
-  `--no-frames`, `--flash` (alternating whole-frame colours: the tearing test), `--bad-key`.
-- Logs `tab.log` once a second, and `tab.reload {kind:"script"}` on `SIGUSR1`.
+  `#40A040`, coin `#F0D020`.
+- **World** in logical px: `e:1:1` "square" 40×40 at `x = 20 + (tick*2) mod (w-60)`, `y = 40`; `e:2:1` "wall"
+  at 20,120, 200×20; `e:3:1` "coin" at 300,200, 16×16. `tab.boxes` whenever one of them changes.
+- **Methods:** `tab.describe`, `game.get` (`square`, `tick`, `display`) and `game.set` (`square`: a place, or null to
+  let it move again). Any other is answered with `not_supported`, and a line that isn't of the protocol with
+  nothing.
+- **Fault flags:** `--crash-after N`, `--hang-after N` (it reads nothing any more), `--freeze-after N` (it draws
+  nothing any more, and answers), `--slow-ms N`, `--exit N`, each off at 0; `--no-frames`, `--bad-key`. With
+  `--once FILE` it crashes, hangs or exits only the first time.
+- It ends by itself after 10 minutes, whatever it was told.
 
 **Test-mode commands:** `app_open NAME|ARGV…`, `app_waitframe [SEQ] [MS]`,
 `assert_app_pixel X Y RRGGBB`, `app_call JSON WANT_SUBSTRING`,

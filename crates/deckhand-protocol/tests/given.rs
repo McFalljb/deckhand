@@ -127,10 +127,22 @@ fn a_mistake_is_named() {
         ("browser read \\\n tab_7", "A \\ at the end of a line"),
         ("skill write update deploy --body --locked", "A value is missing after --body: its text, in Markdown. One that begins with -- is given like this: `--body=--locked`."),
         ("agent start pi --prompt --key=review", "A value is missing after --prompt: "),
+        ("agent watch tab_12 --for finisyhed", "`--for` is one of finished, needs_user, exited, and not \"finisyhed\"."),
+        ("agent watch tab_12 --for finished,needs-user", "`--for` is one of finished, needs_user, exited, and not \"needs-user\"."),
+        ("agent start pi --place window", "`--place` is one of child, tab, session, and not \"window\"."),
+        ("pane split sideways --shell", "`<direction>` is one of left, right, up, down, and not \"sideways\"."),
+        // (not `fallback`, which the type has and agents can't set)
+        ("agent configure claude --unset thinking --default", "`--unset` is one of model, flags, account, and not \"thinking\"."),
+        (
+            "library tool-activate --choices '[{\"tool\": \"skill:deploy\", \"set\": \"onn\", \"place\": {\"default\": true}}]'",
+            "`--choices` has `onn` in it, where one of these goes: inherit, on, off.",
+        ),
     ] {
         let is = why(typed(line));
         assert!(is.starts_with(said), "{line}\n  {is}\n  {said}");
     }
+    let mistyped = why(called(CommandName::AgentWatch, json!({ "agent": "tab_12", "for": ["finisyhed"] })));
+    assert_eq!(mistyped, "`for` is one of finished, needs_user, exited, and not \"finisyhed\".");
     // A path is looked at as it was typed: made a whole one, an empty one is the folder it is from.
     for line in ["file trash ''", "file trash old.md ' '", "agent start pi --folder ''", "file show '' --session ses_3", "agent send agt_5 a --images ''", "plugin propose word-count ''"] {
         assert!(why(typed(line)).ends_with("is a path, and an empty one names nothing."), "{line}");

@@ -245,7 +245,8 @@ impl Tasks {
             (task.began, task.listed, task.ended) = (task.began.filter(is_since), task.listed.filter(is_since), task.ended.filter(|end| end.clock >= since));
             task.row = task.row.take().filter(|_| task.began.max(task.listed).is_some());
         }
-        self.all.retain(|task| task.row.is_some() || task.ended.is_some());
+        // (a word on one without a row counts, too: what says that it began can come after this)
+        self.all.retain(|task| task.row.is_some() || task.ended.is_some() || task.began.max(task.listed).is_some());
         (self.full, self.any) = (self.full.filter(|list| list.clock >= since), self.any.filter(|list| list.clock >= since));
         self.asked_for.retain(|asked| asked.at >= since);
     }

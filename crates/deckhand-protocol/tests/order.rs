@@ -264,6 +264,26 @@ fn an_end_that_was_told_stays() {
     assert_eq!(story("subagent", &[(1, 0, begins), (2, 0, ends), (20_002, 0, has)]), (vec![(id(1), 2)], vec![id(2)]));
 }
 
+/// A name whose end is all that was heard of it is used again after a `/clear`, and the hook of the `/clear` comes last: a list that
+/// had it by then still counts.
+#[test]
+fn what_was_listed_since_another_conversation_began_stays_known() {
+    let (mut activity, mut l) = (one(), Listener::default());
+    let named = |resumed: Option<bool>, facts: &[Value]| {
+        let conversation = serde_json::from_value(json!({ "conversation": "conv_1", "resumed": resumed })).unwrap();
+        core(Report::Saw(Seen { conversation: Some(conversation), ..seen(facts) }))
+    };
+    let mut begins = task("t", "command");
+    begins["fact"] = "task_began".into();
+    let lists = named(None, &[json!({ "fact": "tasks", "running": [task("t", "command")] })]);
+    l.hears(&mut activity, 1, 0, &named(Some(false), &[])).unwrap();
+    l.hears(&mut activity, 2, 0, &named(None, &[json!({ "fact": "task_ended", "task": "t", "exit": { "code": 0 } })])).unwrap();
+    l.hears(&mut activity, 4, 0, &lists).unwrap();
+    assert_eq!(activity.held().count(), 0, "so soon after its end a list isn't believed");
+    l.hears(&mut activity, 3, 9, &named(Some(false), &[begins])).unwrap();
+    assert_eq!(activity.held().count(), 1, "another conversation began, and in that one it runs");
+}
+
 /// Among many, one that runs is never forgotten, and what ended last is the last to be: else a list from right after its end begins it
 /// again.
 #[test]

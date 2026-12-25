@@ -149,6 +149,8 @@ impl Drive for Disk {
 
     fn respell(&mut self, within: &Folder, name: &OsStr, new: &OsStr) -> Result<(), Errno> {
         let tree = &mut *self.changes()?;
+        // (from a name to that very one is nothing to do, however it is written there)
+        let is_same = name == new;
         let (name, node) = tree.child(within.node, name, false)?;
         if tree.child(within.node, new, false)? != (name.clone(), node) {
             return Err(Errno::EXIST); // (a system would replace it)
@@ -158,7 +160,7 @@ impl Drive for Disk {
         if tree.nodes[&node].about.kind == Kind::Folder {
             tree.may(node, WRITE)?;
         }
-        if tree.respells {
+        if tree.respells && !is_same {
             tree.names_of(within.node).remove(&name);
             tree.names_of(within.node).insert(new.into(), node);
             tree.changes(within.node);

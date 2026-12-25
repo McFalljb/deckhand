@@ -8,8 +8,8 @@
 //! this link: a terminal, or a file being sent. Bytes of a stream carry their offset, both ways, so after a
 //! lost link each side says where it was, and nothing is typed or shown twice.
 //!
-//! A client without streams (an agent, the CLI) speaks the same messages as lines of JSON. The first
-//! byte tells which: a frame of channel 0 starts with a zero, a line with `{`.
+//! Every program of ours speaks frames. A client that needs no streams, like a script of the user's own, may speak the same
+//! messages as lines of JSON. The first byte tells which: a frame of channel 0 starts with a zero, a line with `{`.
 //!
 //! A kind's number is never changed or used again. A reader skips a kind it doesn't know.
 

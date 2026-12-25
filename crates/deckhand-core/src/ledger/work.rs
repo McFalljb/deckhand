@@ -200,7 +200,7 @@ enum Came {
     /// Nobody knows how far.
     Begun,
     /// What it put there, if anything was to come.
-    Done(Option<Put>),
+    Done(Option<Box<Put>>),
     /// It broke off, and something is where nobody meant it.
     Astray(Place),
     /// Somebody else was there first, so nothing of it was done.
@@ -214,6 +214,20 @@ enum Came {
 struct Put {
     at: Place,
     id: Id,
+    /// Which things are in it, if it is a folder: the digest of their names and ids. (Somebody can put their own file into it, with the very
+    /// text that ours had.) Not of one that was only moved: with that goes whatever is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holds: Option<Sha256>,
+}
+impl Put {
+    fn new(files: &mut dyn Files, now: &Item) -> Result<Self, Refusal> {
+        let holds = if now.is.kind == Kind::Folder { Some(holds(&listed(files, now).map_err(|why| refused(&now.at, &why.into()))?)) } else { None };
+        Ok(Self { at: spelled(files, now), id: now.is.id, holds })
+    }
+}
+fn holds(list: &Listed) -> Sha256 {
+    let all: Vec<_> = list.entries.iter().map(|entry| (entry.way.text(), entry.is.id)).collect();
+    hash(&serde_json::to_vec(&all).expect("it is JSON"))
 }
 
 // ---- the jobs
@@ -559,7 +573,7 @@ fn acts(files: &mut dyn Files, order: &Order, ready: &Ready, came: &mut Vec<Came
     for (n, ((todo, piece), item)) in order.todo.iter().zip(&ready.pieces).zip(&ready.items).enumerate() {
         note(files, &order.folder, came)?;
         match act_one(files, &kept_at(&order.folder, n as u32, piece), todo, piece, item.as_ref()) {
-            Ok(put) => came.push(Came::Done(put)),
+            Ok(put) => came.push(Came::Done(put.map(Box::new))),
             Err(broke) => {
                 if broke.came == Came::Not {
                     tidy(files, piece.folders());
@@ -667,7 +681,7 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
         (Todo::Move { .. }, Piece::Moved { to, .. }) => {
             let item = item.expect("it was looked at");
             above(files, to)?;
-            moved(files, item, to).map(|now| Some(Put { id: now.is.id, at: now.at })).map_err(|not| Broke::of(if not.why == Hitch::Taken { to } else { &item.at }, not))
+            moved(files, item, to).map(|now| Some(Put { id: now.is.id, at: now.at, holds: None })).map_err(|not| Broke::of(if not.why == Hitch::Taken { to } else { &item.at }, not))
         }
         _ => unreachable!("each piece is of its part"),
     }
@@ -679,7 +693,7 @@ fn above(files: &mut dyn Files, at: &Place) -> Result<(), Broke> {
 fn makes(files: &mut dyn Files, at: &Place, new: &New) -> Result<Put, Broke> {
     above(files, at)?;
     let made = files.make(at, new).map_err(|not| Broke::of(at, not))?;
-    Ok(Put { at: spelled(files, &made), id: made.is.id })
+    Ok(Put::new(files, &made)?)
 }
 /// What is kept goes to its place, if it is still what the row says: before that, and once it is there. (In between somebody can have had
 /// their hands on it. Then it is theirs, and in that place.)
@@ -689,8 +703,8 @@ fn brings(files: &mut dyn Files, from: &Place, is: Image, to: &Place) -> Result<
     }
     above(files, to)?;
     let now = bring(files, from, to).map_err(|not| Broke::of(to, not))?;
-    let put = Put { at: spelled(files, &now), id: now.is.id };
-    if exactly(files, to).is_ok_and(|seen| seen.image == is) { Ok(put) } else { Err(Broke { why: changed(to), came: Came::Done(Some(put)) }) }
+    let put = Put::new(files, &now)?;
+    if exactly(files, to).is_ok_and(|seen| seen.image == is) { Ok(put) } else { Err(Broke { why: changed(to), came: Came::Done(Some(Box::new(put))) }) }
 }
 /// Where the disk has it, in its own words. If it doesn't say, as it was asked for.
 fn spelled(files: &mut dyn Files, item: &Item) -> Place {
@@ -728,7 +742,7 @@ fn save(files: &mut dyn Files, at: &Place, over: Option<&Thing>, text: Arc<[u8]>
         Saved::Saved(stamp) | Saved::NotKept(stamp, _) => {
             // (if somebody was there since, it is a number that nothing has with that birthday)
             let its = files.at(at, Last::Itself).ok().and_then(|found| found.is).map(|is| is.id).filter(|id| (id.dev, id.ino) == (stamp.dev, stamp.ino));
-            Ok(Put { at: at.clone(), id: its.unwrap_or(Id { dev: stamp.dev, ino: stamp.ino, born: i64::MIN }) })
+            Ok(Put { at: at.clone(), id: its.unwrap_or(Id { dev: stamp.dev, ino: stamp.ino, born: i64::MIN }), holds: None })
         }
         Saved::Untouched(Why::Changed) => Err(changed(at)),
         Saved::Untouched(Why::ReadOnly) => refused(ErrorCode::NoAccess, format!("{name} is read-only.")),
@@ -773,8 +787,11 @@ impl From<Refusal> for NotBack {
     }
 }
 impl NotBack {
+    /// `at`: where it was to go, or from where.
     fn of(at: &Place, not: NotDone) -> Self {
-        Self { why: refused(at, &not), theirs: false, astray: not.left }
+        // (somebody was faster. If the thing is only gone, the next try says what there is instead)
+        let theirs = not.left.is_none() && matches!(not.why, Hitch::Changed | Hitch::Taken);
+        Self { why: if theirs { changed(at) } else { refused(at, &not) }, theirs, astray: not.left }
     }
 }
 fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> Result<(), NotBack> {
@@ -793,7 +810,7 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> 
                 let there = look(files, strange, Last::Itself)?;
                 match there.is {
                     None => {}
-                    Some(ours) if there.image == *is => put_off(files, &Item { at: there.at, is: ours }, *is, from.as_ref())?,
+                    Some(ours) if there.image == *is => put_off(files, &Item { at: there.at, is: ours }, *is, from.as_ref(), came)?,
                     Some(_) => return Err(NotBack { why: changed(strange), theirs: true, astray: Some(strange.clone()) }),
                 }
             }
@@ -822,7 +839,7 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> 
                 return Err(NotBack { why: not_kept(at), theirs: true, astray: None });
             }
             if let Some(ours) = now.is {
-                put_off(files, &Item { at: now.at, is: ours }, *is, from.as_ref())?;
+                put_off(files, &Item { at: now.at, is: ours }, *is, from.as_ref(), came)?;
             }
             if *was == Image::Nothing {
                 return Ok(());
@@ -855,7 +872,7 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> 
             match now {
                 Some(item) => {
                     above(files, from).map_err(|broke| broke.why)?;
-                    moved(files, &item, from).map(drop).map_err(|not| NotBack::of(&item.at, not))
+                    moved(files, &item, from).map(drop).map_err(|not| NotBack::of(if not.why == Hitch::Taken { from } else { &item.at }, not))
                 }
                 None if its(from)?.is_some() => Ok(()),
                 None => theirs(to),
@@ -918,17 +935,28 @@ fn bring(files: &mut dyn Files, kept: &Place, to: &Place) -> Result<Item, NotDon
     }
 }
 /// What the change itself has put somewhere goes back to where it came `from`. Something new goes for good, and so does a copy.
-fn put_off(files: &mut dyn Files, ours: &Item, is: Image, from: Option<&Place>) -> Result<(), NotBack> {
+fn put_off(files: &mut dyn Files, ours: &Item, is: Image, from: Option<&Place>, came: &Came) -> Result<(), NotBack> {
     let not = |not: NotDone| NotBack::of(&ours.at, not);
+    // (the list first: what somebody changes before the look shows there, and what they change after it when it is removed)
+    let list = listed(files, ours).map_err(|why| not(why.into()))?;
+    if let Came::Done(Some(put)) = came
+        && put.holds.is_some_and(|ours| ours != holds(&list))
+    {
+        return Err(changed(&ours.at).into());
+    }
     if let Some(from) = from {
         let from = real(files, from)?;
         match moved(files, ours, &from) {
             Err(NotDone { why: Hitch::Taken | Hitch::OtherDisk | Hitch::NoFolder, left: None }) => {}
-            done => return done.map(drop).map_err(not),
+            Err(why) => return Err(not(why)),
+            Ok(now) if listed(files, &now).is_ok_and(|now| holds(&now) == holds(&list)) && look(files, &from, Last::Itself).is_ok_and(|now| now.image == is) => return Ok(()),
+            // (somebody was at it in the last moment. So it is theirs, and goes back to where they had it)
+            Ok(now) => {
+                let astray = moved(files, &now, &ours.at).err().map(|_| now.at);
+                return Err(NotBack { why: changed(&ours.at), theirs: true, astray });
+            }
         }
     }
-    // (the list first: what somebody changes before the look shows there, and what they change after it when it is removed)
-    let list = listed(files, ours).map_err(|why| not(why.into()))?;
     if look(files, &ours.at, Last::Itself)?.image != is {
         return Err(changed(&ours.at).into());
     }

@@ -336,33 +336,36 @@ fn every_short_run_is_a_run_of_whole_changes() {
 /// The same with one thing that breaks, at every point of the last step.
 #[test]
 fn whatever_breaks_a_change_is_whole_or_not_there() {
-    assert!(breaks_everywhere(2) > 1000);
+    assert!(breaks_everywhere(2, 4) > 1000);
 }
 #[test]
 #[ignore = "about a minute: before a report"]
 fn whatever_breaks_a_change_is_whole_or_not_there_for_long() {
-    println!("{} runs with something that breaks", breaks_everywhere(3));
+    println!("{} runs with something that breaks", breaks_everywhere(3, 1));
 }
-/// How many runs of up to so many steps there were.
-fn breaks_everywhere(steps: usize) -> usize {
+/// How many runs of up to so many steps there were. `every`: of all calls of the disk every so many one fails.
+fn breaks_everywhere(steps: usize, every: usize) -> usize {
     // (what comes before the last step has its own runs. An edit has nothing that could break)
     let mut all: Vec<_> = all_runs(steps).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
     // (the first of the undos only finds that somebody else was there)
     all.push(vec![Does::A, Does::Edit, Does::UndoLast, Does::UndoLast]);
-    each(&all, |run| {
+    let all: Vec<_> = (0..).zip(all).collect();
+    each(&all, |(of, run)| {
         let (last, before) = run.split_last().unwrap();
         let mut count = 0;
-        let kinds: [fn(usize) -> Breaks; 7] = [
-            |n| Breaks::Core(n as u64, Ends::Killed),
-            |n| Breaks::Core(n as u64, Ends::PowerCut),
-            Breaks::Disk,
-            |n| Breaks::Fails(n, 1),
-            |n| Breaks::Fails(n, usize::MAX / 2),
-            Breaks::Full,
-            Breaks::Cancelled,
+        type Kind = fn(usize) -> Breaks;
+        let kinds: [(Kind, usize); 7] = [
+            (|n| Breaks::Core(n as u64, Ends::Killed), 1),
+            (|n| Breaks::Core(n as u64, Ends::PowerCut), 1),
+            (Breaks::Disk, 1),
+            (|n| Breaks::Fails(n, 1), every),
+            (|n| Breaks::Fails(n, usize::MAX / 2), every),
+            (Breaks::Full, 1),
+            (Breaks::Cancelled, 1),
         ];
-        for kind in kinds {
-            for n in 0.. {
+        for (kind, every) in kinds {
+            // (each run begins at another one)
+            for n in (of % every..).step_by(every) {
                 let mut it = Run::new();
                 before.iter().for_each(|does| _ = it.step(*does, Breaks::Nothing));
                 count += 1;

@@ -2,10 +2,11 @@
 //!
 //! - [`whole`]: every short run of changes, undos and somebody else's edits, with everything that can break in the middle of each: at the
 //!   end each place has the text that whole changes give it, or the change says which part hasn't.
+//! - [`meddles`]: somebody else at the places of a change that broke off, in every moment until it is back.
 //! - [`trace`]: an undo of several that is killed again and again.
 //! - [`single`]: what those don't show.
 
-mod review;
+mod meddles;
 mod single;
 mod trace;
 mod whole;
@@ -27,7 +28,7 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ChangeId, ProjectId},
-    message::{CoreMessage, Final, Finished, ResultMessage, Said},
+    message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     number::Positive,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
     text::{FileArg, Line, Wall},

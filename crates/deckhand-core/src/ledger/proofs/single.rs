@@ -68,6 +68,37 @@ fn one_part_that_isnt_as_it_was_said_to_be_stops_all() {
     assert_eq!((text(&desk, "/w/a"), text(&desk, "/w/n")), ("b".into(), "1\ntwo\ntwo\n".into()));
     assert_eq!(records(&mut desk, &mut user, "/home/ada/.ssh/id_rsa"), Err(ErrorCode::CredentialsFile));
 }
+/// The first look changes nothing on the disk if one part is wrong. If all is right, what is about to be replaced is on the drive before the
+/// work begins.
+#[test]
+fn before_all_was_looked_at_nothing_is_written() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.put("/w/a", "a");
+    files.put("/w/n", "one\ntwo\n");
+
+    let cores = desk.cores();
+    files.dies(0);
+    desk.runs(&mut user, "change /w/a:a>A & /w/n~missing>new");
+    desk.works("Prepare");
+    assert_eq!(desk.cores(), cores, "a disk change preceded refusal");
+    files.is_well();
+    rests(&mut desk);
+    assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Stale)));
+
+    desk.runs(&mut user, "change /w/a:a>A & /w/n~two>2");
+    desk.works("Prepare");
+    assert!(desk.is_at_work("Act"));
+    let name = kept(&desk).into_iter().next().unwrap();
+    let at = format!("{HOME}/{KEEPING}/{name}");
+    assert_eq!(files.get(format!("{at}/texts/0")).unwrap(), b"a");
+    assert_eq!(files.get(format!("{at}/texts/1")).unwrap(), b"two");
+    assert!(files.unsynced(&at).is_empty());
+    assert_eq!(text(&desk, "/w/a"), "a");
+    assert_eq!(text(&desk, "/w/n"), "one\ntwo\n");
+    rests(&mut desk);
+}
 
 /// An undo of a line finds it wherever it stands, and leaves what others wrote around it.
 #[test]
@@ -226,6 +257,30 @@ fn what_was_moved_away_stays_kept_if_somebody_takes_its_place() {
     }
     assert!(taken > 0);
 }
+/// Somebody moves the folder that something is just being moved into. Nobody says then that it is where it was to go.
+#[test]
+fn what_went_astray_is_put_back_or_named() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.put("/w/a", "a");
+    files.folder("/w/f");
+    desk.runs(&mut user, "change /w/a=>/w/f/b");
+    desk.works("Sees");
+    desk.works("Prepare");
+    files.meanwhile(0, |files| files.rename("/w/f", "/w/g"));
+    rests(&mut desk);
+
+    let answer = answered(&mut desk, &mut user).unwrap();
+    assert!(files.steps().all_happened());
+    if answer.is_ok() {
+        let id = last(&desk);
+        assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
+        assert_eq!(text(&desk, "/w/a"), "a");
+    } else {
+        assert!(text(&desk, "/w/a") == "a" || changes(&desk).iter().any(|(_, row)| row.is_under_way()));
+    }
+}
 
 // ---- one place, one change
 
@@ -290,6 +345,48 @@ fn runs_beside(desk: &mut Desk, user: &mut Someone, step: &str) -> Result<(), Er
     desk.works(&format!("Act({id},"));
     assert!(desk.is_at_work(step));
     answered(desk, user).unwrap().map(drop)
+}
+
+/// Two names of one file, and two ways to write a name that isn't there yet, on a disk that takes them for one. Where only the disk's own
+/// tables could tell, one waits for the other: then both come to be, and the undo of one leaves the other alone.
+#[test]
+fn one_thing_with_two_names_is_one_place() {
+    for (first, second, is_both) in [("/w/a:a>-", "/w/b:a>-", false), ("/w/new:->1", "/w/NEW:->2", false), ("/w/\u{e9}:->1", "/w/\u{f6}:->2", true)] {
+        let mut desk = Desk::new();
+        let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
+        let files = desk.there.0.borrow().files.clone();
+        files.put("/w/a", "a");
+        files.name("/w/a", "/w/b");
+        files.ignores_case(true);
+        desk.runs(&mut user, &format!("change {first}"));
+        desk.works("Prepare");
+        assert!(desk.is_at_work("Act"));
+        let id = last(&desk);
+        desk.runs(&mut other, &format!("change {second}"));
+        // (which thing has a second name, only a worker can tell)
+        if desk.is_at_work("Prepare") {
+            desk.works("Prepare");
+        }
+        let refused = desk.hears(&mut other).into_iter().find_map(|message| match message {
+            CoreMessage::Finished(Finished { answer: Final::Refused(it), .. }) => Some(it.refusal),
+            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Refused(it) }), .. }) => Some(it.refusal),
+            _ => None,
+        });
+        let refused = refused.expect("it is refused, and nothing was written");
+        let name = second[3..].split(':').next().unwrap();
+        assert!(refused.code() == ErrorCode::Busy && refused.message().contains(name) && refused.message().contains(&id.to_string()), "{refused:?}");
+        rests(&mut desk);
+        assert!(answered(&mut desk, &mut user).unwrap().is_ok(), "{first}");
+        assert!(!is_open(desk.model(), &Place::new(&second[..3 + name.len()]).unwrap()));
+
+        if is_both {
+            runs(&mut desk, &mut other, &format!("change {second}")).unwrap();
+            assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
+            assert_eq!([first, second].map(|it| text(&desk, it.split(':').next().unwrap())), ["-", "2"]);
+        }
+        rests(&mut desk);
+        is_at_rest(&desk);
+    }
 }
 
 // ---- what broke off, and somebody else was there in the meantime
@@ -364,6 +461,27 @@ fn the_user_says_that_what_is_there_is_right() {
     rests(&mut desk);
     is_at_rest(&desk);
 }
+/// The record that would settle it is cancelled, or refused. Then all is as it was before: what broke off is still named, with what it kept.
+#[test]
+fn a_record_that_isnt_made_settles_nothing() {
+    for is_cancelled in [true, false] {
+        let mut desk = Desk::new();
+        let mut user = broken(&mut desk);
+        let (id, before) = (last(&desk), kept(&desk));
+        let request = desk.asks(&mut user, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new("/w/a").unwrap(), summary: None, why: None });
+        desk.works("LookAt");
+        assert!(desk.is_at_work("Prepare"));
+        if is_cancelled {
+            desk.asks(&mut user, RequestCancel { request });
+        } else {
+            desk.there.0.borrow().files.mode("/w/a", 0);
+        }
+        rests(&mut desk);
+        assert!(answered(&mut desk, &mut user).unwrap().is_err());
+        assert_eq!((row(&mut desk, &mut user, id).state, changes(&desk).len(), kept(&desk)), (LedgerState::Pending, 1, before));
+        assert!(is_open(desk.model(), &Place::new("/w/a").unwrap()));
+    }
+}
 /// Somebody changes, past Deckhand, what a change had left. That is a change of its own in each place, by nobody that is known. So it is
 /// undone first, by its own number, and no number ever means anything else than before.
 #[test]
@@ -428,6 +546,53 @@ fn what_others_did_goes_with_the_rest_if_it_was_seen() {
         is_at_rest(&desk);
     }
 }
+/// Each place of a change stands for itself: that a later change lies over one of them says nothing of the others.
+#[test]
+fn each_place_of_a_change_stands_for_itself() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    puts(&desk, "/w/b", "b");
+    runs(&mut desk, &mut user, "change /w/a:a>A & /w/b:b>B").unwrap();
+    runs(&mut desk, &mut user, "change /w/b:B>C").unwrap();
+    puts(&desk, "/w/a", "outside");
+    let checked = checks(&mut desk, &mut user, None);
+    assert_eq!(checked.changed_outside.len(), 1);
+    let repair = list(&mut desk, &mut user).changes.into_iter().find(|it| it.state == LedgerState::ChangedOutside && it.undoable).expect("the current A can still be repaired");
+    undoes(&mut desk, &mut user, one(repair.change)).unwrap();
+    assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b")], ["A", "C"]);
+}
+/// What an undo put back is right, also if an earlier change had left something else there.
+#[test]
+fn an_undo_to_the_actual_predecessor_is_clean() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "old");
+    records(&mut desk, &mut user, "/w/a").unwrap();
+    puts(&desk, "/w/a", "external");
+    runs(&mut desk, &mut user, "change /w/a:external>new").unwrap();
+    let id = last(&desk);
+    undoes(&mut desk, &mut user, one(id)).unwrap();
+    assert_eq!(text(&desk, "/w/a"), "external");
+    let checked = checks(&mut desk, &mut user, Some("/w/a"));
+    assert_eq!((checked.checked.get(), checked.changed_outside.len()), (1, 0));
+}
+/// Somebody puts a link in the place of a file, and it leads to the same text. An undo doesn't follow it.
+#[test]
+fn an_undo_follows_no_link_that_was_put_there() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    puts(&desk, "/w/other", "A");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    let id = last(&desk);
+    let files = desk.there.0.borrow().files.clone();
+    files.delete("/w/a");
+    files.link("/w/a", "/w/other");
+    let result = undoes(&mut desk, &mut user, one(id));
+    assert_eq!(text(&desk, "/w/other"), "A");
+    assert!(result.is_err() || result.unwrap().undone.is_empty());
+}
 /// They put it right themselves. Then there is nothing of theirs to undo, and the change can be undone at once, whether anybody has looked
 /// since or not.
 #[test]
@@ -446,7 +611,10 @@ fn what_they_put_right_themselves_is_no_change_of_theirs() {
         puts(&desk, "/w/a", "A");
         puts(&desk, "/w/b", "B");
         match looks {
-            "check" => assert!(checks(&mut desk, &mut user, None).changed_outside.is_empty()),
+            "check" => {
+                assert!(checks(&mut desk, &mut user, None).changed_outside.is_empty());
+                assert_eq!(undoes(&mut desk, &mut user, one(theirs)).unwrap_err(), ErrorCode::NotFound, "its number undoes nothing any more");
+            }
             "undo theirs" => assert_eq!(undoes(&mut desk, &mut user, one(theirs)).unwrap_err(), ErrorCode::AlreadyDone),
             _ => {}
         }
@@ -675,6 +843,28 @@ fn many_undos_say_what_came_of_each() {
     assert_eq!((answered(&mut desk, &mut user), texts(&desk)), (Some(Err(ErrorCode::Interrupted)), ["2".into(), "theirs".into(), "1".into()]));
     is_at_rest(&desk);
 }
+/// Somebody is faster than an undo that has begun already. That ends it, and what it was to undo after that is named.
+#[test]
+fn a_late_conflict_stops_the_rest_of_a_bulk_undo() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    for name in ["a", "b", "c"] {
+        puts(&desk, &format!("/w/{name}"), "0");
+        runs(&mut desk, &mut user, &format!("change /w/{name}:0>1")).unwrap();
+    }
+    let newest = last(&desk);
+    desk.asks(&mut user, LedgerUndo { what: since(Wall::at(0)) });
+    desk.works("Prepare");
+    desk.works("Act");
+    desk.works("Prepare");
+    puts(&desk, "/w/b", "theirs");
+    rests(&mut desk);
+
+    let done = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerUndo>().unwrap();
+    assert_eq!(done.undone, [newest]);
+    assert_eq!(done.skipped.len(), 2);
+    assert_eq!(["/w/a", "/w/b", "/w/c"].map(|at| text(&desk, at)), ["1", "theirs", "0"]);
+}
 
 /// One undo that finds somebody else's text says what is there, and changes nothing.
 #[test]
@@ -850,6 +1040,26 @@ fn a_choice_is_undone_by_its_command() {
     assert_eq!(undoes(&mut desk, &mut user, one(by)).unwrap().undone, [by]);
     assert_eq!(value(&desk).as_deref(), Some("1"));
 }
+/// Whatever ends the core, a choice that was undone is told as undone.
+#[test]
+fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    runs(&mut desk, &mut user, "choose x 1").unwrap();
+    let id = last(&desk);
+    desk.there.0.borrow_mut().snapshots = Some(vec![]);
+    undoes(&mut desk, &mut user, one(id)).unwrap();
+
+    let snapshots = desk.there.0.borrow_mut().snapshots.take().unwrap();
+    let first_with_both = snapshots.into_iter().find(|store| store.keys().filter(|(table, _)| table == "changes").count() == 2).expect("the command restoring x has committed");
+    desk.there.0.borrow_mut().store = first_with_both;
+    desk.restart(Ends::Killed);
+    let mut user = desk.window();
+
+    assert_eq!(desk.model().probe.row("x"), Some("-"));
+    assert_eq!(row(&mut desk, &mut user, id).state, LedgerState::Reverted);
+    assert_eq!(changes(&desk).last().unwrap().1.undoes, Some(id));
+}
 
 /// Nothing of what was there stays in the ledger, not from the changes before it either. The row says that it can't be undone.
 #[test]
@@ -857,10 +1067,10 @@ fn what_is_purged_is_kept_nowhere() {
     let mut desk = Desk::new();
     let mut user = desk.window();
     puts(&desk, "/w/n", "one\n");
-    runs(&mut desk, &mut user, "change /w/n~->hidden").unwrap();
-    runs(&mut desk, &mut user, "change /w/n~hidden>hidden2").unwrap();
-    runs(&mut desk, &mut user, "change /w/n~one>1").unwrap();
-    runs(&mut desk, &mut user, "purge /w/n~hidden2>-").unwrap();
+    // (the line goes through several versions, and is gone for a while. Each text is in no other change than the two around it)
+    for script in ["change /w/n~->hidden", "change /w/n~hidden>hidden2", "change /w/n~one>1", "change /w/n~hidden2>hidden3", "change /w/n~hidden3>-", "change /w/n~->hidden3", "purge /w/n~hidden3>-"] {
+        runs(&mut desk, &mut user, script).unwrap();
+    }
     rests(&mut desk);
     let all = desk.there.0.borrow().files.all();
     assert!(!all.iter().any(|(_, _, text)| String::from_utf8_lossy(text).contains("hidden")), "{all:?}");
@@ -929,6 +1139,58 @@ fn what_somebody_did_to_what_was_kept_is_seen() {
             }
         }
     }
+}
+/// They were at it in the last moment, after everything was looked at. Then it is theirs, and isn't put in the place of what was there.
+#[test]
+fn what_is_kept_is_looked_at_again_in_its_place() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>-").unwrap();
+    let id = last(&desk);
+    let name = kept(&desk).into_iter().next().unwrap();
+    let at = format!("{HOME}/{KEEPING}/{name}/0");
+
+    desk.asks(&mut user, LedgerUndo { what: one(id) });
+    desk.works("Prepare");
+    assert!(desk.is_at_work("Act"));
+    desk.there.0.borrow().files.put_anew(&at, "other");
+    rests(&mut desk);
+
+    assert!(answered(&mut desk, &mut user).unwrap().is_err());
+    assert_eq!(text(&desk, "/w/a"), "-");
+    assert_eq!(text(&desk, &at), "other");
+    assert_ne!(row(&mut desk, &mut user, id).state, LedgerState::Reverted);
+}
+/// The ledger clears away what it made itself, and by its exact name. A link in the place of that leads to somebody else's, and a name that only
+/// begins the same is somebody else's.
+#[test]
+fn only_the_folder_of_the_change_itself_is_cleared() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    puts(&desk, "/w/a", "a");
+    puts(&desk, "/w/other/n", "theirs");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    let id = last(&desk);
+    let at = format!("{HOME}/{KEEPING}/{}", kept(&desk).first().unwrap());
+    for other in ["-saved", ".removing-", ".removing-0123456789abcde", ".removing-0123456789abcdeg"] {
+        files.put(format!("{at}{other}/n"), "theirs");
+    }
+    // (this one it has begun to remove itself, and was killed)
+    files.put(format!("{at}.removing-0123456789abcdef/texts/0"), "a");
+    let begun = kept(&desk);
+    desk.asks(&mut user, LedgerUndo { what: one(id) });
+    desk.works("Prepare");
+    desk.works("Act");
+    assert_eq!(text(&desk, "/w/a"), "a");
+    files.delete(&at);
+    files.link(&at, "/w/other");
+    rests(&mut desk);
+    assert_eq!(text(&desk, "/w/other/n"), "theirs");
+    let left: Vec<_> = begun.iter().filter(|name| !at.ends_with(name.as_str()) && files.get(format!("{HOME}/{KEEPING}/{name}/n")).is_some_and(|text| text == b"theirs")).collect();
+    assert_eq!(left.len(), 4, "{left:?}");
+    assert!(files.thing(format!("{at}.removing-0123456789abcdef")).is_none());
 }
 
 /// The ledger notes a change's folder before that is there. If the change doesn't come to be, the note goes, and a disk that was full just
@@ -1099,6 +1361,14 @@ fn the_list_comes_in_parts() {
         assert_eq!(ids, changes(&desk).into_iter().rev().map(|(id, _)| id).collect::<Vec<_>>());
     }
 
+    // Of one kind only: the limit counts those.
+    runs(&mut desk, &mut user, "change /w/a:->a").unwrap();
+    let skill = last(&desk);
+    desk.does(|cx| (0..3).for_each(|n| probe::does(cx, &format!("choose y{n} 1"))));
+    desk.asks(&mut user, LedgerList { kind: Some(LedgerKind::Skill), limit: Positive::new(1), after: None });
+    let listed = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerList>().unwrap();
+    assert_eq!((listed.changes.iter().map(|row| row.change).collect::<Vec<_>>(), listed.after), (vec![skill], None));
+
     // Somebody in a browser gets names and no folders, and nothing of what was there before.
     puts(&desk, "/home/ada/site/a", "a");
     runs(&mut desk, &mut user, "change /home/ada/site/a:a>b & /w/b:->b").unwrap();
@@ -1126,6 +1396,26 @@ fn what_cant_be_read_is_said_and_left() {
     let listed = list(&mut desk, &mut user);
     assert!(listed.unreadable.is_some() && listed.changes.len() == 1);
     assert!(folders.is_subset(&kept(&desk)) && desk.there.0.borrow().store.contains_key(&key));
+}
+/// It can be undone only where exactly what it wrote is there. So nothing is lost, whatever the one says that can't be read.
+#[test]
+fn over_what_an_unreadable_successor_wrote_nothing_is_undone() {
+    for (there, then) in [("B", "B"), ("A", "a")] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        puts(&desk, "/w/a", "a");
+        runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+        let first = last(&desk);
+        runs(&mut desk, &mut user, "change /w/a:A>B").unwrap();
+        let key = ("changes".to_string(), format!("\"{}\"", last(&desk)));
+        desk.there.0.borrow_mut().store.insert(key, "{\"kind\":\"of_later\"}".into());
+        desk.restart(Ends::Killed);
+        let mut user = desk.window();
+        puts(&desk, "/w/a", there);
+        assert!(list(&mut desk, &mut user).unreadable.is_some());
+        assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap().undone.is_empty(), there == then);
+        assert_eq!(text(&desk, "/w/a"), then);
+    }
 }
 
 // ---- how much
@@ -1189,6 +1479,16 @@ pub fn what_is_too_large_to_be_kept_isnt_changed() {
         files.put("/w/t", fits(bytes));
         assert_eq!(tries(whole("/w/t", Image::of_text(&fits(bytes)), None)), came, "{bytes}");
     }
+    // The same for what comes: also that has to be read again and kept, once it is undone.
+    for (bytes, came) in [(KEPT_TEXT_BYTES_MAX, "done"), (KEPT_TEXT_BYTES_MAX + 1, "too_large")] {
+        files.put("/w/t", "t");
+        assert_eq!(tries(whole("/w/t", Image::of_text(b"t"), new(&fits(bytes)))), came, "{bytes}");
+    }
+    let line = |to: &[u8]| Part::Line { at: Place::new("/w/t").unwrap(), was: None, to: Some(to.into()) };
+    for (bytes, came) in [(HASHED_FILE_BYTES_MAX - 2, "done"), (HASHED_FILE_BYTES_MAX - 1, "too_large")] {
+        files.put("/w/t", fits(bytes));
+        assert_eq!(tries(line(b"y")), came, "{bytes}");
+    }
     // A folder: too much in all, too many, and too deep.
     let several = |bytes: usize| (0..4).map(|n| (n.to_string(), fits(bytes / 4))).collect::<Vec<_>>();
     let many = |count: usize| (0..count).map(|n| (n.to_string(), fits(1))).collect();
@@ -1206,11 +1506,16 @@ pub fn what_is_too_large_to_be_kept_isnt_changed() {
     {
         all.iter().for_each(|(way, text)| files.put(format!("/w/f{n}/{way}"), text.clone()));
         let of = |(way, text): (String, Vec<u8>)| (Way::new(way).unwrap(), NewFile { text: text.into(), mode: 0o644 });
-        let image = Image::of_new(&New::Folder(NewFolder { mode: 0o755, files: all.into_iter().map(of).collect() }));
-        assert_eq!(tries(whole(&format!("/w/f{n}"), image, None)), came, "{n}");
+        let folder = New::Folder(NewFolder { mode: 0o755, files: all.into_iter().map(of).collect() });
+        let image = Image::of_new(&folder);
+        assert_eq!(tries(whole(&format!("/w/new{n}"), Image::Nothing, Some(folder))), came, "{n}");
+        assert_eq!((files.thing(format!("/w/new{n}")).is_some(), tries(whole(&format!("/w/f{n}"), image, None))), (came == "done", came.into()), "{n}");
     }
-    // And one change with too many parts.
+    // What the user records is kept, too.
     let mut user = desk.window();
+    files.put("/w/t", fits(KEPT_TEXT_BYTES_MAX + 1));
+    assert_eq!(records(&mut desk, &mut user, "/w/t"), Err(ErrorCode::TooLarge));
+    // And one change with too many parts.
     let parts: Vec<_> = (0..=PARTS_MAX).map(|n| format!("/w/p{n}:->x")).collect();
     assert_eq!(runs(&mut desk, &mut user, &format!("change {}", parts.join(" & "))), Err(ErrorCode::TooLarge));
     runs(&mut desk, &mut user, &format!("change {}", parts[1..].join(" & "))).unwrap();

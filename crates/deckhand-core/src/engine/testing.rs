@@ -748,9 +748,10 @@ impl Desk {
     /// What the user is asked now, by the engine, and what a yes needs.
     pub fn question(&mut self, window: &mut Someone) -> Option<(AskId, String, deckhand_protocol::authority::AcceptToken)> {
         self.hears(window);
-        let (ask, row) = window.views.views().confirmations.as_ref()?.0.first_key_value()?;
-        let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { panic!("{row:?}") };
-        Some((*ask, it.summary.to_string(), it.token.clone()?))
+        window.views.views().confirmations.as_ref()?.0.values().find_map(|row| {
+            let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { return None };
+            Some((row.ask, it.summary.to_string(), it.token.clone()?))
+        })
     }
     /// The answer to a `C`, which is all that it was sent.
     pub fn reply<C: deckhand_protocol::command::CommandArgs>(&mut self, client: &mut Someone) -> C::Reply {

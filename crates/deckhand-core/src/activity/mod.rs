@@ -3,6 +3,7 @@
 
 mod notices;
 
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     agent::AgentRow,
     id::{AgentId, AskId, NoticeId, TabId},
@@ -13,7 +14,7 @@ use deckhand_protocol::{
 
 #[cfg(test)]
 pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
-pub use notices::{InFront, Notice, Turn, bell, in_front, kind_of, mark_read, post, posted, ring};
+pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring, shown};
 
 use crate::{
     engine::{Cx, command::stubs},
@@ -26,12 +27,14 @@ state! {
         notices: Kept<NoticeId, Notice> = "notices",
         /// The tabs that the user sees now.
         in_front: Live<TabId, InFront>,
+        /// When each came that is there since a moment ago.
+        rang: Live<NoticeId, Moment>,
         posted: Live<(), notices::Posted>,
     }
 }
 #[derive(Debug)]
 pub enum News {
-    /// Something for a banner or a sound. `again`: the bell had the same kind of the same thing a moment ago.
+    /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
     Rang { id: NoticeId, notice: Box<Notice>, again: bool },
 }
 impl Domain for Activity {

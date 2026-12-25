@@ -1,32 +1,36 @@
 //! `state.get`: the rows of the views that somebody asks for and may look at, an answer's worth at a time.
 //!
 //! **Who may look at what is said twice, and both count:** each view gives a reader only what is for them, and each row is asked of
-//! the policy by how far it is from them.
+//! the policy by how far it is from them (`Asked`).
+//!
+//! **An answer ends.** Ids are given in order, so a cursor says which was the newest of each kind when somebody began to ask, and
+//! what came later isn't told. (Another machine counts its own: what is new there can still be told, up to the same number.)
 
 use std::{fmt, str::FromStr};
 
 use deckhand_protocol::{
     activity::ActivityState,
     agent::{AgentRef, AgentRow},
-    authority::{Is, Target, Verdict, decide},
+    authority::{Is, Target},
     caller::{AgentRole, Caller},
     command::{
-        CommandArgs, CommandName,
+        CommandArgs,
         desk::{SelectAgent, SelectAll, SelectProject, SelectSession, StateGet, StateGetReply, StateSelect},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, MachineId, ProjectId, SessionId, TabId},
     policy::Reach,
     table::Table,
-    text::Line,
-    view::{AskRow, Mark, ProjectRow, SessionRow, TabRow, TabShows, ViewName, Views},
+    text::{Line, Text},
+    view::{AskRow, Asked as Question, Mark, ProjectRow, SessionRow, TabRow, TabShows, ViewName, Views},
 };
+use serde::Serialize;
 
-use super::pages::Page;
+use super::pages::{Page, fits_a_frame};
 use crate::{
-    engine::{Cx, Handle, Outcome, tokens::Given},
+    engine::{Cx, Handle, Outcome},
     tables,
-    views::{self, See},
+    views::{self, See, may_look},
 };
 
 /// A row by its own id, in the order in which an answer has them: first what waits for the user.
@@ -40,6 +44,21 @@ enum At {
     Tab(TabId),
     Agent(AgentId),
     Machine(MachineId),
+}
+impl At {
+    /// Which kind it is, and its number among those.
+    fn numbered(&self) -> (usize, u64) {
+        match self {
+            Self::Ask(id) => (0, id.local.get()),
+            Self::Panes => (1, 1),
+            Self::Project(id) => (2, id.local.get()),
+            Self::Session(id) => (3, id.local.get()),
+            Self::Tab(id) => (4, id.local.get()),
+            Self::Agent(id) => (5, id.local.get()),
+            // (chosen at random, and hardly ever is there a new one)
+            Self::Machine(id) => (6, u64::from_be_bytes(id.0)),
+        }
+    }
 }
 impl fmt::Display for At {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -67,7 +86,7 @@ impl FromStr for At {
 }
 
 /// What was asked for, as a cursor says it.
-fn asked(select: Option<&StateSelect>) -> String {
+fn in_words(select: Option<&StateSelect>) -> String {
     match select {
         None => "all".into(),
         Some(StateSelect::NeedsMe(SelectAll {})) => "needs_me".into(),
@@ -76,10 +95,38 @@ fn asked(select: Option<&StateSelect>) -> String {
         Some(StateSelect::Agent(SelectAgent { agent })) => agent.to_string(),
     }
 }
-/// It says what was asked, too: behind a row of one answer nobody knows what is left of another.
-fn go_on(after: &Line, select: Option<&StateSelect>) -> Result<At, Refusal> {
-    let row = after.as_str().strip_prefix(&asked(select)).and_then(|rest| rest.strip_prefix(':')).and_then(|row| row.parse().ok());
-    row.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "This isn't where an answer to the same question ended. Ask without `after`, or for the same as before."))
+/// The newest number of each kind when somebody began to ask.
+type Newest = [u64; 7];
+/// `all:prj_2:12.0.4.9.30.31.0`: what was asked, since behind a row of one answer nobody knows what is left of another; the last
+/// row that was told; and the newest.
+fn cursor(select: Option<&StateSelect>, last: At, newest: Newest) -> Line {
+    Line::new(format!("{}:{last}:{}", in_words(select), newest.map(|it| it.to_string()).join("."))).expect("two ids and seven numbers")
+}
+fn go_on(after: &Line, select: Option<&StateSelect>) -> Result<(At, Newest), Refusal> {
+    let read = || {
+        let (last, newest) = after.as_str().strip_prefix(&in_words(select))?.strip_prefix(':')?.split_once(':')?;
+        let newest: Vec<_> = newest.split('.').map(|it| it.parse().ok()).collect::<Option<_>>()?;
+        Some((last.parse().ok()?, newest.try_into().ok()?))
+    };
+    read().ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "This isn't where an answer to the same question ended. Ask without `after`, or for the same as before."))
+}
+/// From one answer to the next, until all that was there at first is told.
+struct Walk {
+    page: Page<At>,
+    newest: Newest,
+    is_first: bool,
+}
+impl Walk {
+    fn rows<R: Serialize>(&mut self, rows: impl Iterator<Item = (At, R)>) -> Vec<R> {
+        let Self { page, newest, is_first } = self;
+        page.rows(rows.filter(|(at, _)| {
+            let (kind, number) = at.numbered();
+            if *is_first {
+                newest[kind] = newest[kind].max(number);
+            }
+            number <= newest[kind]
+        }))
+    }
 }
 
 /// Whoever asks, and how far everything is from them.
@@ -96,6 +143,7 @@ impl<'a> Near<'a> {
         let views = build(&see, &[ViewName::Projects, ViewName::Sessions]);
         Self { see, own: cx.at().1, projects: views.projects.unwrap_or_default(), sessions: views.sessions.unwrap_or_default() }
     }
+    /// Which there is, for a command that names it.
     pub fn session(&self, session: SessionId) -> Result<&SessionRow, Refusal> {
         self.sessions.0.get(&session).ok_or_else(|| none(session))
     }
@@ -121,9 +169,12 @@ impl<'a> Near<'a> {
             _ => Reach::AllLocal,
         }
     }
-    /// Whether they may look at something that is so far from them.
-    pub fn may_look(&self, at: Reach) -> bool {
-        decide(self.see.who.asker(&Given(self.see.model)), CommandName::StateGet, &target(at)) == Verdict::Allow
+    fn at(&self, of: &Of) -> Reach {
+        match of {
+            Of { away: true, .. } => Reach::PairedMachines,
+            Of { own: true, .. } => self.own(),
+            _ => self.how_far(of.session, of.project),
+        }
     }
 }
 pub(super) fn target(at: Reach) -> Target {
@@ -170,7 +221,6 @@ impl Of {
     }
 }
 
-/// What is asked for, with an agent by its own id.
 #[derive(Clone, Copy)]
 enum Wanted {
     All,
@@ -179,32 +229,58 @@ enum Wanted {
     Session(SessionId),
     Agent(AgentId),
 }
-impl Wanted {
-    fn of(select: Option<&StateSelect>, near: &Near<'_>, agents: &Table<AgentId, AgentRow>) -> Result<Self, Refusal> {
-        Ok(match select {
-            None => Self::All,
-            Some(StateSelect::NeedsMe(SelectAll {})) => Self::NeedsMe,
-            Some(StateSelect::Project(SelectProject { project })) => Self::Project(near.projects.0.get(project).ok_or_else(|| none(project))?.project),
-            Some(StateSelect::Session(SelectSession { session })) => Self::Session(near.session(*session)?.session),
-            Some(StateSelect::Agent(SelectAgent { agent })) => Self::Agent(find(near.see.who, agents, *agent).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such agent."))?.agent),
+/// What is asked for, with an agent by its own id, and by whom. **The gate and the answer go by this one:** how far it is, and what
+/// they are told of the desk.
+struct Asked<'a> {
+    near: Near<'a>,
+    agents: Table<AgentId, AgentRow>,
+    wanted: Wanted,
+}
+impl<'a> Asked<'a> {
+    fn of(cx: &'a Cx<'_>, select: Option<&StateSelect>) -> Result<Self, Refusal> {
+        let near = Near::of(cx);
+        let agents = build(&near.see, &[ViewName::Agents]).agents.unwrap_or_default();
+        let wanted = match select {
+            None => Wanted::All,
+            Some(StateSelect::NeedsMe(SelectAll {})) => Wanted::NeedsMe,
+            Some(StateSelect::Project(SelectProject { project })) => Wanted::Project(near.projects.0.get(project).ok_or_else(|| none(project))?.project),
+            Some(StateSelect::Session(SelectSession { session })) => Wanted::Session(near.session(*session)?.session),
+            Some(StateSelect::Agent(SelectAgent { agent })) => Wanted::Agent(find(near.see.who, &agents, *agent).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such agent."))?.agent),
+        };
+        Ok(Self { near, agents, wanted })
+    }
+    /// How far it is from them. If they name nothing it is about where they are themselves.
+    fn at(&self) -> Reach {
+        self.near.at(&match self.wanted {
+            Wanted::All | Wanted::NeedsMe => Of { own: true, ..Of::default() },
+            Wanted::Project(it) => Of { project: Some(it), ..Of::default() },
+            Wanted::Session(it) => Of { session: Some(it), ..Of::default() },
+            Wanted::Agent(it) => Of::agent(&self.agents.0[&it], self.near.see.who),
         })
     }
-    fn has(self, near: &Near<'_>, of: &Of) -> bool {
-        let project = of.project.or_else(|| near.project_of(of.session));
-        let is_asked = match self {
-            Self::All => true,
-            Self::NeedsMe => of.waits,
-            Self::Project(it) => project == Some(it),
+    /// Whether that is what the request names. The gate has let it through, maybe after the user's yes.
+    fn is_named(&self, of: &Of) -> bool {
+        match self.wanted {
+            Wanted::All | Wanted::NeedsMe => of.own || self.near.at(of) == Reach::OwnSession,
+            Wanted::Project(it) => of.project.or_else(|| self.near.project_of(of.session)) == Some(it),
+            Wanted::Session(it) => of.session == Some(it),
+            Wanted::Agent(it) => of.agent == Some(it),
+        }
+    }
+    /// Nobody was asked about the rest, so they have to be allowed that without a question.
+    fn may_see(&self, of: &Of) -> bool {
+        self.is_named(of) || may_look(&self.near.see, self.near.at(of))
+    }
+    /// Whether the answer has it.
+    fn has(&self, of: &Of) -> bool {
+        let is_asked_for = match self.wanted {
+            Wanted::All => true,
+            Wanted::NeedsMe => of.waits,
             // (and the row of its project)
-            Self::Session(it) => of.session == Some(it) || of.session.is_none() && of.project.is_some() && of.project == near.project_of(Some(it)),
-            Self::Agent(it) => of.agent == Some(it),
+            Wanted::Session(it) => self.is_named(of) || of.session.is_none() && of.project.is_some() && of.project == self.near.project_of(Some(it)),
+            Wanted::Project(_) | Wanted::Agent(_) => self.is_named(of),
         };
-        let at = match of {
-            Of { away: true, .. } => Reach::PairedMachines,
-            Of { own: true, .. } => near.own(),
-            _ => near.how_far(of.session, of.project),
-        };
-        is_asked && near.may_look(at)
+        is_asked_for && self.may_see(of)
     }
 }
 
@@ -229,34 +305,45 @@ fn agent_in_short(mut row: AgentRow) -> AgentRow {
     row
 }
 fn tab_in_short(mut row: TabRow) -> TabRow {
-    if let TabShows::Agent(it) = &mut row.shows {
-        (it.held, it.panels, it.action_items, it.todos, it.banner, it.waiting_mail) = Default::default();
+    match &mut row.shows {
+        TabShows::Agent(it) => (it.held, it.panels, it.action_items, it.todos, it.banner, it.waiting_mail) = Default::default(),
+        TabShows::Browser(it) => (it.asks, it.popup, it.downloads) = Default::default(),
+        _ => {}
     }
     row
+}
+/// So much of a text is in a summary, in characters.
+const IN_SHORT: usize = 400;
+/// `true`: it is longer.
+fn begins(text: &mut Text) -> bool {
+    let Some((end, _)) = text.as_str().char_indices().nth(IN_SHORT) else { return false };
+    *text = Text::new(format!("{}…", &text.as_str()[..end])).expect("it is shorter than it was");
+    true
+}
+/// A question in a long list. `true`: it is longer.
+fn ask_in_short(row: &mut AskRow) -> bool {
+    match &mut row.asked {
+        Question::Question(it) => begins(&mut it.question),
+        Question::Confirm(it) => begins(&mut it.summary) | it.detail.as_mut().is_some_and(begins),
+        // (a line each)
+        Question::Terminal(_) | Question::Plugin(_) => false,
+    }
 }
 
 impl Handle for StateGet {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let near = Near::of(cx);
-        let agents = build(&near.see, &[ViewName::Agents]).agents.unwrap_or_default();
-        Ok(target(match Wanted::of(self.select.as_ref(), &near, &agents)? {
-            Wanted::All | Wanted::NeedsMe => near.own(),
-            Wanted::Project(project) => near.how_far(None, Some(project)),
-            Wanted::Session(session) => near.how_far(Some(session), None),
-            Wanted::Agent(agent) => agents.0.get(&agent).map_or(Reach::AllLocal, |row| near.how_far(row.session, None)),
-        }))
+        Ok(target(Asked::of(cx, self.select.as_ref())?.at()))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<StateGetReply> {
         let select = self.select.as_ref();
         let after = self.after.as_ref().map(|after| go_on(after, select)).transpose()?;
-        let (who, near) = (cx.see().who, Near::of(cx));
-        let views = build(&near.see, &[ViewName::Confirmations, ViewName::Tabs, ViewName::Agents, ViewName::Panes, ViewName::Workspaces, ViewName::Desk]);
-        let agents = views.agents.unwrap_or_default();
-        let wanted = Wanted::of(select, &near, &agents)?;
-        let is_told = |of: Of| wanted.has(&near, &of);
-        let is_short = matches!(wanted, Wanted::All);
+        let mut asked = Asked::of(cx, select)?;
+        let agents = std::mem::take(&mut asked.agents);
+        let (who, near) = (asked.near.see.who, &asked.near);
+        let views = build(&near.see, &[ViewName::Confirmations, ViewName::Tabs, ViewName::Panes, ViewName::Workspaces, ViewName::Desk]);
+        let is_short = matches!(asked.wanted, Wanted::All);
 
-        let desk = views.desk;
+        let (project, session) = views.desk.map_or((None, None), |desk| (desk.project, desk.session));
         let mut reply = StateGetReply {
             projects: vec![],
             sessions: vec![],
@@ -264,31 +351,48 @@ impl Handle for StateGet {
             agents: vec![],
             asks: vec![],
             machines: vec![],
-            project: desk.as_ref().and_then(|desk| desk.project).filter(|it| near.may_look(near.how_far(None, Some(*it)))),
-            session: desk.as_ref().and_then(|desk| desk.session).filter(|it| near.may_look(near.how_far(Some(*it), None))),
+            project: project.filter(|it| asked.may_see(&Of { project: Some(*it), ..Of::default() })),
+            session: session.filter(|it| asked.may_see(&Of { session: Some(*it), ..Of::default() })),
             panes: None,
             after: None,
             shortened: None,
         };
-        let mut page = Page::new(Self::NAME, &reply, after, usize::MAX);
-        reply.asks = page.rows(views.confirmations.unwrap_or_default().0.into_values().filter(|row| is_told(Of::ask(row, who))).map(|row| (At::Ask(row.ask), row)));
-        // (they are a tree, and half of one is none)
-        let panes = views.panes.zip(if let Wanted::Session(session) = wanted { Some(session) } else { None }).and_then(|(mut all, session)| all.0.remove(&session));
-        reply.panes = page.rows(panes.filter(|panes| page.fits(panes)).map(|panes| (At::Panes, panes))).pop();
-        reply.projects =
-            page.rows(near.projects.0.values().filter(|row| is_told(Of { project: Some(row.project), waits: waits(row.mark), ..Of::default() })).map(|row| (At::Project(row.project), row.clone())));
+        let page = Page::new(Self::NAME, &reply, after.map(|(last, _)| last), usize::MAX);
+        let mut walk = Walk { page, newest: after.map_or([0; 7], |(_, newest)| newest), is_first: after.is_none() };
+        let asks = views.confirmations.unwrap_or_default().0.into_values().filter(|row| asked.has(&Of::ask(row, who)));
+        let mut longer = vec![];
+        reply.asks = walk.rows(asks.map(|mut row| {
+            if is_short && ask_in_short(&mut row) {
+                longer.push(At::Ask(row.ask));
+            }
+            (At::Ask(row.ask), row)
+        }));
+        let panes = views.panes.zip(if let Wanted::Session(it) = asked.wanted { Some(it) } else { None }).and_then(|(mut all, it)| all.0.remove(&it));
+        reply.panes = walk.rows(panes.into_iter().map(|it| (At::Panes, it))).pop();
+        let of = |row: &ProjectRow| Of { project: Some(row.project), waits: waits(row.mark), ..Of::default() };
+        let projects = walk.rows(near.projects.0.values().filter(|row| asked.has(&of(row))).map(|row| (At::Project(row.project), row)));
+        reply.projects = projects.into_iter().cloned().collect();
         let of = |row: &SessionRow| Of { session: Some(row.session), project: row.project, waits: waits(row.mark), ..Of::default() };
-        reply.sessions = page.rows(near.sessions.0.values().filter(|row| is_told(of(row))).map(|row| (At::Session(row.session), row.clone())));
-        let tabs = views.tabs.unwrap_or_default().0.into_values().filter(|row| is_told(Of::tab(row)));
-        reply.tabs = page.rows(tabs.map(|row| (At::Tab(row.tab), if is_short { tab_in_short(row) } else { row })));
-        let agents = agents.0.into_values().filter(|row| is_told(Of::agent(row, who)));
-        reply.agents = page.rows(agents.map(|row| (At::Agent(row.agent), if is_short { agent_in_short(row) } else { row })));
+        let sessions = walk.rows(near.sessions.0.values().filter(|row| asked.has(&of(row))).map(|row| (At::Session(row.session), row)));
+        reply.sessions = sessions.into_iter().cloned().collect();
+        let tabs = views.tabs.unwrap_or_default().0.into_values().filter(|row| asked.has(&Of::tab(row)));
+        reply.tabs = walk.rows(tabs.map(|row| {
+            let is_too_long = !is_short && !fits_a_frame(&row);
+            if is_too_long {
+                longer.push(At::Tab(row.tab));
+            }
+            (At::Tab(row.tab), if is_short || is_too_long { tab_in_short(row) } else { row })
+        }));
+        let mut told = reply.asks.iter().map(|row| At::Ask(row.ask)).chain(reply.tabs.iter().map(|row| At::Tab(row.tab)));
+        reply.shortened = told.any(|it| longer.contains(&it)).then_some(true);
+        let agents = agents.0.into_values().filter(|row| asked.has(&Of::agent(row, who)));
+        reply.agents = walk.rows(agents.map(|row| (At::Agent(row.agent), if is_short { agent_in_short(row) } else { row })));
         let mut machines = views.workspaces.map_or(vec![], |it| it.machines);
-        machines.retain(|_| is_told(Of { away: true, ..Of::default() }));
+        machines.retain(|_| asked.has(&Of { away: true, ..Of::default() }));
         machines.sort_by_key(|row| row.machine);
-        reply.machines = page.rows(machines.into_iter().map(|row| (At::Machine(row.machine), row)));
-        reply.shortened = page.shortened.then_some(true);
-        reply.after = page.after().map(|last| Line::new(format!("{}:{last}", asked(select))).expect("two ids"));
+        reply.machines = walk.rows(machines.into_iter().map(|row| (At::Machine(row.machine), row)));
+        let newest = walk.newest;
+        reply.after = walk.page.after().map(|last| cursor(select, last, newest));
         Ok(reply.into())
     }
 }

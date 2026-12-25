@@ -18,18 +18,19 @@ use deckhand_protocol::{
     },
     command::{
         Command, CommandArgs, CommandName,
-        desk::{AsksFirst, ConfirmCancel, Help, HelpReply, HelpRow, NoticeKind, NoticeList, NoticeMarkRead, PolicySet, StateGet, StateGetReply, StateSelect},
+        desk::{AsksFirst, ConfirmAccept, ConfirmCancel, Help, HelpReply, HelpRow, NoticeKind, NoticeList, NoticeMarkRead, PolicySet, StateGet, StateGetReply, StateSelect},
     },
     error::{ErrorCode, Refusal},
     hello::{Client as Kind, PluginHello},
-    id::{AgentId, ProjectId, SessionId},
+    id::{AgentId, NoticeId, ProjectId, SessionId},
     json::Typed,
+    limits::{CLIENT_BYTES_MAX, FRAME_BYTES_MAX, TEXT_BYTES_MAX},
     message::{CoreMessage, Final, Finally, ResultMessage, Said, write},
     plugin::PluginCapability,
-    policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, Reach},
+    policy::{Capability, Control, Decision, Level, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, Reach},
     text::{Line, Sha256},
     version::OrNew,
-    view::{ViewName, Views},
+    view::{Asked as Question, SessionPanes, ViewName, Views},
     which::{self, NoticesOf, OrAll},
 };
 use proptest::prelude::*;
@@ -138,17 +139,19 @@ fn sizes() -> impl Strategy<Value = Size> {
     let text = prop_oneof![4 => 0..60_usize, 2 => 400..900_usize, 1 => 3_000..12_000_usize];
     (text, prop_oneof![3 => 0..3_usize, 1 => 20..400_usize]).prop_map(|(text, list)| Size { text, list: list.min(20_000 / (text + 20)) })
 }
-fn row_ids() -> impl Strategy<Value = (usize, u64)> {
-    (0..KINDS.len(), 1..14_u64)
+/// What happens to the desk between two answers: a new row of a kind, and maybe one that was there goes, or is another by now.
+fn changes() -> impl Strategy<Value = (usize, Size, Option<(usize, Option<Size>)>)> {
+    (0..KINDS.len(), sizes(), proptest::option::of((0..100_usize, proptest::option::of(sizes()))))
 }
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
-    /// Whatever the rows are and however long, and whatever comes, goes and changes between two answers: each fits its budget as it is
-    /// sent, one goes on only if there is more, and following the cursors tells everything that stayed exactly once, and nothing twice.
+    /// Whatever the rows are and however long, and while there is always something new: an answer fits its budget as it is sent, or is one
+    /// row alone. Each row that stayed is told exactly once, and whole. What is new isn't told, so there are no more answers than there
+    /// were rows at first.
     #[test]
     fn whoever_follows_the_cursors_is_told_every_row_that_stayed(
-        first in proptest::collection::btree_map(row_ids(), sizes(), 0..50),
-        then in proptest::collection::vec((row_ids(), proptest::option::of(sizes())), 0..40),
+        first in proptest::collection::btree_map((0..KINDS.len(), 1..14_u64), sizes(), 0..50),
+        then in proptest::collection::vec(changes(), 1..8),
         of_a_project in any::<bool>(),
     ) {
         let mut desk = Desk::new();
@@ -159,29 +162,41 @@ proptest! {
         rows.entry((1, 2)).or_insert(Size { text: 3, list: 1 });
         let is_asked = |kind: usize, n: u64| !of_a_project || match kind { 1 => n == 2, 2 => 1 + n % 2 == 2, 5 => false, _ => 1 + (1 + n % 4) % 2 == 2 };
         let select = select(if of_a_project { json!({ "kind": "project", "project": "prj_2" }) } else { Value::Null });
-        let mut stayed: BTreeSet<_> = rows.keys().copied().filter(|(kind, n)| is_asked(*kind, *n)).collect();
-        let mut then = then.into_iter().filter(|((kind, _), _)| !of_a_project || !matches!(kind, 1 | 2));
+        let at_first: BTreeSet<_> = rows.keys().copied().filter(|(kind, n)| is_asked(*kind, *n)).collect();
+        let (mut stayed, mut then, mut next) = (at_first.clone(), then.into_iter().cycle(), 14..);
 
-        let (mut all, mut after, mut has_more) = (vec![], None, false);
+        let (mut all, mut after, mut answers) = (vec![], None, 0);
         loop {
-            shows(&mut desk, &views(&rows));
+            let there = views(&rows);
+            shows(&mut desk, &there);
             desk.asks(&mut window, StateGet { select: select.clone(), after: after.clone() });
             let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
-            prop_assert!(bytes <= 8 << 10, "{bytes} bytes");
             let its = told(&reply);
-            prop_assert!(its.iter().all(|it| rows.keys().any(|(kind, n)| id(*kind, *n) == *it && is_asked(*kind, *n))), "{its:?}");
-            prop_assert!(!its.is_empty() || reply.after.is_none() && !has_more, "an answer that brings nothing on");
+            prop_assert!(bytes <= 8 << 10 || its.len() == 1, "{bytes} bytes for {its:?}");
             prop_assert!(!its.iter().any(|it| all.contains(it)), "told twice: {its:?} after {all:?}");
+            let is_long = |row: &deckhand_protocol::view::AskRow| rows[&(0, row.ask.local.get())].text > 400;
+            prop_assert_eq!(reply.shortened, (!of_a_project && reply.asks.iter().any(is_long)).then_some(true));
+            if of_a_project {
+                let said = serde_json::to_value(&reply).unwrap();
+                for (name, id) in [("confirmations", "ask"), ("projects", "project"), ("sessions", "session"), ("tabs", "tab"), ("agents", "agent")] {
+                    let its = said[if name == "confirmations" { "asks" } else { name }].as_array().unwrap();
+                    prop_assert!(its.iter().all(|row| *row == there[name][row[id].as_str().unwrap()]), "not all of it is told");
+                }
+            }
             all.extend(its);
+            answers += 1;
+            prop_assert!(answers <= at_first.len().max(1), "{answers} answers for {} rows, and it goes on", at_first.len());
             after = reply.after;
             if after.is_none() {
                 break;
             }
-            let changes: Vec<_> = then.by_ref().take(3).collect();
-            has_more = changes.is_empty();
-            for (row, size) in changes {
+            let (kind, size, other) = then.next().unwrap();
+            rows.insert((kind, next.next().unwrap()), size);
+            if let Some((other, size)) = other {
+                let row = *rows.keys().nth(other % rows.len()).unwrap();
                 match size {
                     Some(size) => _ = rows.insert(row, size),
+                    None if of_a_project && matches!(row.0, 1 | 2) => {}
                     None => {
                         rows.remove(&row);
                         stayed.remove(&row);
@@ -189,9 +204,9 @@ proptest! {
                 }
             }
         }
-        for (kind, n) in stayed {
-            prop_assert!(all.contains(&id(kind, n)), "{} stayed, and nobody was told", id(kind, n));
-        }
+        let ids = |rows: &BTreeSet<(usize, u64)>| -> BTreeSet<_> { rows.iter().map(|(kind, n)| id(*kind, *n)).collect() };
+        prop_assert!(all.iter().all(|it| ids(&at_first).contains(it)), "{all:?} of {at_first:?}");
+        prop_assert!(ids(&stayed).iter().all(|it| all.contains(it)), "{all:?}, and {stayed:?} stayed");
     }
 }
 
@@ -266,12 +281,60 @@ fn an_agent_is_told_of_what_it_reaches_and_of_nothing_else() {
             assert_eq!(desk.answer(&mut agent), wanted, "{select} for {reach:?}");
         }
     }
-    // Its own question is its own, wherever the user is asked.
+    // Its own question is its own, wherever the user is asked, and so is itself, wherever it runs.
     let mut elsewhere = three_projects();
     elsewhere["confirmations"]["ask_4"]["by"]["agent"] = "agt_1".into();
+    elsewhere["agents"]["agt_1"]["session"] = Value::Null;
     shows(&mut desk, &elsewhere);
     let mut agent = agent_in(&mut desk, 1, Reach::OwnSession);
     assert_eq!(told(&asks(&mut desk, &mut agent, Value::Null)), ids(&["ask_1 ask_4 ses_1 tab_1 agt_1"]));
+    assert_eq!(told(&asks(&mut desk, &mut agent, json!({ "kind": "agent", "agent": "agt_1" }))), ids(&["ask_1 ask_4 tab_1 agt_1"]));
+}
+
+/// Where the user has to be asked, their yes is to what was asked for. That is in the answer, and nothing else that nobody asked them
+/// about.
+#[test]
+fn what_the_user_agreed_to_is_in_the_answer() {
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
+    // (the numbers of its questions are taken)
+    desk.does(|cx| (0..5).for_each(|_| _ = cx.new_id::<deckhand_protocol::id::Ask>()));
+    let (mut window, role) = (desk.window(), AgentRole::TabAgent);
+    desk.watch(&mut window, &[ViewName::Confirmations]);
+    let mut agent = agent_in(&mut desk, 1, Reach::AllLocal);
+    for change in
+        [PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), PolicyChange::Capability(PolicyCapability { role, capability: Capability::Workspace, decision: Decision::Ask })]
+    {
+        desk.asks(&mut window, PolicySet { change, place: which::Place::Project(ProjectId::here(1)) });
+        assert_eq!(desk.answer(&mut window), Heard::Done);
+    }
+    let mut agrees = |desk: &mut Desk, command: Command| {
+        desk.asks(&mut agent, command);
+        assert!(matches!(desk.answer(&mut agent), Heard::Asks(..)));
+        let (ask, _, token) = desk.question(&mut window).unwrap();
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!(desk.answer(&mut window), Heard::Done);
+        let said = desk.hears(&mut agent);
+        let [CoreMessage::Finished(done)] = &said[..] else { panic!("{said:?}") };
+        done.answer.clone()
+    };
+    for (of, wanted) in [
+        (Value::Null, "ask_1 ses_1 tab_1 agt_1"),
+        (json!({ "kind": "session", "session": "ses_3" }), "ask_3 ses_3 tab_3 agt_3"),
+        (json!({ "kind": "project", "project": "prj_3" }), "ask_4 prj_3 ses_4 tab_4 agt_4"),
+        (json!({ "kind": "agent", "agent": "agt_2" }), "ask_2 tab_2 agt_2"),
+    ] {
+        let reply = agrees(&mut desk, StateGet { select: select(of.clone()), after: None }.into()).read::<StateGet>().unwrap();
+        assert_eq!(told(&reply), ids(&[wanted]), "{of}");
+    }
+    desk.does(|cx| (1..6).for_each(|n| activity::post(cx, NoticeKind::Finished, &n.to_string(), Some(SessionId::here(n)))));
+    let rang = |answer: Final| answer.read::<NoticeList>().unwrap().notices.into_iter().map(|row| (row.title.to_string(), row.notice)).collect::<Vec<_>>();
+    let its = rang(agrees(&mut desk, NoticeList { limit: None, after: None }.into()));
+    assert_eq!(its.iter().map(|(title, _)| &**title).collect::<Vec<_>>(), ["1"]);
+    // (this one is about all of Deckhand here)
+    let of_another = NoticeId::here(its[0].1.local.get() + 3);
+    let done = agrees(&mut desk, NoticeMarkRead { which: OrAll::This(NoticesOf::Notice(of_another)) }.into());
+    assert!(matches!(done, Final::Ok(_)), "{done:?}");
 }
 
 #[test]
@@ -326,8 +389,8 @@ fn one_part_of_the_desk_is_told_whole_and_all_of_it_in_short() {
     assert!(asks(&mut desk, &mut window, json!({ "kind": "session", "session": "ses_2" })).panes.is_none());
 }
 
-/// A cursor names the last row, also one that is gone, and the question. It is nobody's secret: whoever has another's gets
-/// their own rows behind it.
+/// A cursor names the question, the last row, also one that is gone, and the newest of each kind. It is nobody's secret: whoever has
+/// another's gets their own rows behind it.
 #[test]
 fn an_answer_goes_on_only_for_the_same_question() {
     let mut desk = Desk::new();
@@ -342,14 +405,16 @@ fn an_answer_goes_on_only_for_the_same_question() {
         }
     };
     let session = json!({ "kind": "session", "session": "ses_3" });
-    assert_eq!(goes_on(Value::Null, "all:prj_2"), Ok(Some("prj_3".into())));
-    assert_eq!(goes_on(Value::Null, "all:tab_99"), Ok(Some("agt_1".into())), "a row that isn't there has a place, too");
-    assert_eq!(goes_on(session.clone(), "ses_3:panes"), Ok(Some("prj_2".into())));
-    assert_eq!(goes_on(session.clone(), "ses_3:agt_3"), Ok(None));
-    for (of, after) in
-        [(Value::Null, "ses_3:tab_1"), (session.clone(), "all:tab_1"), (session, "ses_1:tab_1"), (Value::Null, "all:"), (Value::Null, "all:doc_1"), (Value::Null, "tab_1"), (Value::Null, "all")]
-    {
+    assert_eq!(goes_on(Value::Null, "all:prj_2:9.9.9.9.9.9.9"), Ok(Some("prj_3".into())));
+    assert_eq!(goes_on(Value::Null, "all:prj_2:9.9.2.9.9.9.9"), Ok(Some("ses_1".into())), "that one is newer");
+    assert_eq!(goes_on(Value::Null, "all:tab_99:9.9.9.9.9.9.9"), Ok(Some("agt_1".into())), "a row that isn't there has a place, too");
+    assert_eq!(goes_on(session.clone(), "ses_3:panes:9.9.9.9.9.9.9"), Ok(Some("prj_2".into())));
+    assert_eq!(goes_on(session.clone(), "ses_3:agt_3:9.9.9.9.9.9.9"), Ok(None));
+    for (of, after) in [(Value::Null, "ses_3:tab_1:9.9.9.9.9.9.9"), (session.clone(), "all:tab_1:9.9.9.9.9.9.9"), (session, "ses_1:tab_1:9.9.9.9.9.9.9")] {
         assert_eq!(goes_on(of.clone(), after), Err(ErrorCode::BadArguments), "{after} for {of}");
+    }
+    for after in ["all", "all:", "tab_1", "all:tab_1", "all:doc_1:9.9.9.9.9.9.9", "all:tab_1:9.9", "all:tab_1:9.9.9.9.9.9.9.9", "all:tab_1:9.9.9.9.9.9.x"] {
+        assert_eq!(goes_on(Value::Null, after), Err(ErrorCode::BadArguments), "{after}");
     }
 }
 
@@ -360,7 +425,7 @@ fn whoever_may_look_at_less_by_now_is_told_less() {
     shows(&mut desk, &three_projects());
     let mut agent = agent_in(&mut desk, 1, Reach::AllLocal);
     let mut goes_on = |desk: &mut Desk| {
-        desk.asks(&mut agent, StateGet { select: None, after: Some(Line::new("all:prj_2").unwrap()) });
+        desk.asks(&mut agent, StateGet { select: None, after: Some(Line::new("all:prj_2:9.9.9.9.9.9.9").unwrap()) });
         told(&answer::<StateGet>(desk, &mut agent).0)
     };
     assert_eq!(goes_on(&mut desk).len(), 1 + 3 * 5);
@@ -368,28 +433,54 @@ fn whoever_may_look_at_less_by_now_is_told_less() {
     assert_eq!(goes_on(&mut desk), ids(&["ses_1 tab_1 agt_1"]));
 }
 
-/// What no answer has room for ends early, and says so. The rest of the row is there.
+/// A question as long as one message of a client can bring it, and a tree of panes: each comes in an answer of its own, and all of it.
+/// Only where everything is asked for a question just begins, and says so.
 #[test]
-fn a_row_that_is_too_long_for_any_answer_ends_early() {
+fn a_row_that_no_answer_has_room_for_comes_alone_and_whole() {
     let mut desk = Desk::new();
-    let mut all = three_projects();
-    all["agents"]["agt_1"]["tasks"][1]["last_output"] = "ü\"".repeat(50_000).into();
-    all["agents"]["agt_2"]["tasks"] = vec![all["agents"]["agt_2"]["tasks"][0].clone(); 900].into();
+    let (mut window, mut all) = (desk.window(), three_projects());
+    let option = json!({ "label": "l".repeat(512), "about": "a".repeat(512) });
+    let of_options = CLIENT_BYTES_MAX as usize - TEXT_BYTES_MAX - 1024;
+    let text = |bytes: usize| Value::from("t".repeat(bytes));
+    let asked = json!({ "question": text(TEXT_BYTES_MAX), "options": vec![option.clone(); of_options / (option.to_string().len() + 1)], "several": false, "free_text": true });
+    let as_sent = json!({ "type": "command", "id": "req_0000000000000001_0000000000000001_1", "command": asked }).to_string().len();
+    assert!((CLIENT_BYTES_MAX as usize - 4096..=CLIENT_BYTES_MAX as usize).contains(&as_sent), "{as_sent} bytes aren't the largest there is");
+    let row = &mut all["confirmations"]["ask_1"]["asked"];
+    (row["question"], row["options"]) = (asked["question"].clone(), asked["options"].clone());
+    // (a tab can hold more than there is room for in a message)
+    let held = json!({ "text": text(TEXT_BYTES_MAX), "at": 0, "from": { "kind": "user_here" } });
+    all["tabs"]["tab_1"]["shows"]["held"] = json!([held, held]);
     shows(&mut desk, &all);
-    let mut window = desk.window();
-    let mut whole = |of: &str| {
-        let mut reply = asks(&mut desk, &mut window, json!({ "kind": "agent", "agent": of }));
-        (reply.shortened, reply.agents.remove(0))
-    };
-    let (shortened, row) = whole("agt_1");
-    assert_eq!(shortened, Some(true));
-    let tasks = row.tasks.unwrap();
-    let output = tasks[1].last_output.as_ref().unwrap().as_str();
-    assert!(output.starts_with("ü\"ü") && output.ends_with('…') && output.len() > 2_000, "{} bytes", output.len());
-    assert_eq!((tasks.len(), tasks[1].title.as_str(), row.last_message.as_ref().map(Line::as_str)), (2, "runs", Some("Done.")));
-    let (shortened, row) = whole("agt_2");
-    assert_eq!((shortened, (20..900).contains(&row.tasks.unwrap().len())), (Some(true), true));
-    assert_eq!(whole("agt_3").0, None);
+    let of_the_agent = |after| StateGet { select: select(json!({ "kind": "agent", "agent": "agt_1" })), after };
+    desk.asks(&mut window, of_the_agent(None));
+    let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
+    let Question::Question(it) = &reply.asks[0].asked else { panic!() };
+    assert_eq!((told(&reply), it.question.as_str().len(), it.options.len()), (ids(&["ask_1"]), TEXT_BYTES_MAX, asked["options"].as_array().unwrap().len()));
+    assert!(reply.after.is_some() && reply.shortened.is_none() && bytes <= FRAME_BYTES_MAX as usize, "{bytes} bytes");
+    desk.asks(&mut window, of_the_agent(reply.after));
+    let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
+    assert_eq!((told(&reply), reply.shortened, reply.after, bytes <= 8 << 10), (ids(&["tab_1 agt_1"]), Some(true), None, true));
+
+    all["tabs"] = three_projects()["tabs"].take();
+    let row = &mut all["confirmations"]["ask_1"]["asked"];
+    (row["question"], row["options"]) = ("\"".repeat(5_000).into(), json!([]));
+    let tabs: Vec<_> = (1..1_000).map(|n| format!("tab_{n}")).collect();
+    all["panes"]["ses_1"] = json!({ "main": { "nodes": [{ "kind": "pane", "pane": "pane_1", "tabs": tabs }], "focused": "pane_1" } });
+    let panes: SessionPanes = serde_json::from_value(all["panes"]["ses_1"].clone()).unwrap();
+    shows(&mut desk, &all);
+    let (mut answers, mut after) = (vec![], None);
+    for _ in 0..3 {
+        desk.asks(&mut window, StateGet { select: select(json!({ "kind": "session", "session": "ses_1" })), after });
+        let (reply, bytes) = answer::<StateGet>(&mut desk, &mut window);
+        after = reply.after.clone();
+        answers.push((told(&reply), reply.panes, bytes > 8 << 10));
+    }
+    assert_eq!(answers, [(ids(&["ask_1"]), None, true), (vec![], Some(panes), true), (ids(&["prj_1 ses_1 tab_1 agt_1"]), None, false)]);
+    assert_eq!(after, None);
+
+    let first = asks(&mut desk, &mut window, Value::Null);
+    let Question::Question(it) = &first.asks[0].asked else { panic!() };
+    assert_eq!((it.question.as_str(), first.shortened), (&*format!("{}…", "\"".repeat(400)), Some(true)));
 }
 
 // ---- the bell
@@ -416,21 +507,23 @@ fn an_agent_is_told_what_rang_where_it_reaches() {
     }
 }
 
-/// `agt_1` goes on with a conversation that was in another session, and that rang there.
+/// Session 1 goes on with a conversation that was in another session, and that rang there. Its agent needn't run for that, and can have
+/// begun another one since.
 #[test]
-fn a_session_that_is_read_is_read_with_what_its_conversation_said_elsewhere() {
+fn a_session_that_is_read_is_read_with_what_its_conversations_said_elsewhere() {
     let mut desk = Desk::new();
     let mut all = three_projects();
-    all["agents"]["agt_1"]["conversation"] = "conv_one".into();
+    all["sessions"]["ses_1"]["conversation"] = "conv_one".into();
+    all["agents"]["agt_1"]["conversation"] = "conv_new".into();
     shows(&mut desk, &all);
     let mut window = desk.window();
     let of =
         |conversation: &str, session: u64| Notice { conversation: Some(conversation.parse().unwrap()), session: Some(SessionId::here(session)), ..Notice::new(NoticeKind::Finished, conversation) };
-    desk.does(|cx| [of("conv_one", 8), of("conv_two", 9), of("conv_two", 1)].into_iter().for_each(|it| activity::ring(cx, it)));
+    desk.does(|cx| [of("conv_one", 8), of("conv_new", 7), of("conv_two", 9), of("conv_two", 1)].into_iter().for_each(|it| activity::ring(cx, it)));
     desk.asks(&mut window, NoticeMarkRead { which: OrAll::This(NoticesOf::Session(SessionId::here(1))) });
     desk.hears(&mut window);
     desk.asks(&mut window, NoticeList { limit: None, after: None });
-    assert_eq!(answer::<NoticeList>(&mut desk, &mut window).0.notices.iter().map(|row| row.read).collect::<Vec<_>>(), [true, false, true]);
+    assert_eq!(answer::<NoticeList>(&mut desk, &mut window).0.notices.iter().map(|row| row.read).collect::<Vec<_>>(), [true, false, true, true]);
 }
 
 /// Something rings, with so much text, and maybe in a session that rang a moment ago; or some of it is read.
@@ -449,7 +542,7 @@ fn does(desk: &mut Desk, bell: &Bell) {
             // (what is of no session takes nobody's place)
             activity::ring(cx, Notice { summary: Some(notice.title.clone()), session: Some(*session).filter(|it| *it < 20).map(|it| SessionId::here(it + 1)), ..notice });
         }
-        Bell::IsRead(one) => _ = activity::mark_read(cx, |id, _| id.local.get() == *one),
+        Bell::IsRead(one) => activity::mark_read(cx, |id, _| id.local.get() == *one),
     });
 }
 proptest! {
@@ -621,7 +714,6 @@ fn a_command_alone_comes_with_all_that_there_is_to_know_of_it() {
 /// isn't in there.
 #[test]
 fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
-    use CommandName::*;
     let mut desk = Desk::new();
     desk.does(|cx| {
         is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, [PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Workspace })]);
@@ -630,30 +722,12 @@ fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
     });
     let mut agent = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
     let told = names(&helps(&mut desk, &mut agent, ""));
-    for name in [
-        StateGet,
-        NoticeList,
-        BrowserRead,
-        BrowserClick,
-        AppCall,
-        AppScreenshot,
-        CommentList,
-        FileShow,
-        MemorySearch,
-        MemoryNote,
-        AgentList,
-        AgentInbox,
-        ActionItemSet,
-        AgentWatch,
-        SkillList,
-        LibraryInstructions,
-        Help,
-    ] {
-        assert!(told.contains(&name), "{name}");
-    }
+    let has = |name: &str| told.iter().any(|it| it.as_str() == name);
+    let without = "state.get notice.list browser.read browser.click app.call app.screenshot comment.list file.show memory.search memory.note agent.list \
+        agent.inbox action_item.set agent.watch skill.list library.instructions help";
+    assert_eq!(without.split_whitespace().filter(|name| !has(name)).collect::<Vec<_>>(), [""; 0]);
     // (another agent it may start: that one has what its harness gives it)
-    let programs: Vec<_> = [AppOpen, ServiceStart, JobRun].into_iter().filter(|name| told.contains(name)).collect();
-    assert_eq!(programs, []);
+    assert_eq!(["app.open", "service.start", "job.run"].map(has), [false; 3]);
     for name in told {
         let (tool, named) = (if name.entry().unwrap().does == Does::Reads { Tool::Read } else { Tool::Run }, Named::Command(name));
         let line = format!("{} {}", named.words(), name.entry().unwrap().example);

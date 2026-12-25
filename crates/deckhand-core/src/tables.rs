@@ -85,7 +85,7 @@ domains! {
     workspace: Workspace [Settings Policy];
     ledger: Ledger [Policy Workspace];
     docs: Docs [Workspace];
-    activity: Activity [Settings Terminals];
+    activity: Activity [Settings Policy Terminals];
     usage: Usage [Settings Activity];
     memory: Memory [Settings Workspace Ledger];
     library: Library [Workspace Ledger];
@@ -187,7 +187,7 @@ commands! {
     ledger: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList
         GrantPause GrantResume GrantRevoke GrantNarrow;
     docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
-    activity: NoticeClear AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
+    activity: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
     usage: UsageRefresh UsageSetSources;
     memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
         MemoryLinkProjects ConversationSearch;
@@ -223,7 +223,7 @@ commands! {
     updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
     machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
         SessionMarkAllRead ConversationResumeCopy;
-    toolset: StateGet Help NoticeList NoticeMarkRead NoticePost AtlasOverview;
+    toolset: StateGet Help NoticeList NoticeMarkRead NoticeClear NoticePost AtlasOverview;
 }
 
 /// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at

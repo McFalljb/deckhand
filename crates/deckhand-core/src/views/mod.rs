@@ -71,8 +71,11 @@ pub(crate) fn is_for(who: &Caller, view: ViewName) -> bool {
     }
 }
 pub(crate) fn may_look_everywhere(see: &See<'_>) -> bool {
-    let all = Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false });
-    decide(see.who.asker(&Given(see.model)), CommandName::StateGet, &all) == Verdict::Allow
+    may_look(see, Reach::AllLocal)
+}
+/// Whether they may look, without being asked for, at something that is so far from them.
+pub(crate) fn may_look(see: &See<'_>, at: Reach) -> bool {
+    decide(see.who.asker(&Given(see.model)), CommandName::StateGet, &Target::new(at, Is::Thing { started: false, taken_over: false })) == Verdict::Allow
 }
 
 /// The caller's own view of itself.

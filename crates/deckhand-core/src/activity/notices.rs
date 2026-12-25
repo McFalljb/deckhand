@@ -8,6 +8,9 @@
 //! | whoever shows a banner or plays a sound | nothing: it hears `News::Rang` |
 //!
 //! What a plugin, an agent or a script posts comes through `posted`, under their own name.
+//!
+//! **Whose an entry is, `is_shown` says, and nothing else:** the view, `notice.list`, what both count as unread, and what somebody can
+//! mark as read or clear are the rows that `shown` gives them.
 
 #[cfg(test)]
 pub(crate) mod proofs;
@@ -16,12 +19,14 @@ use std::time::Duration;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    activity::{ActivityState, Outcome as Ending},
+    activity::ActivityState,
+    agent::TurnEnd,
     caller::Caller,
-    command::desk::{Done, NoticeClear, NoticeKind},
+    command::desk::NoticeKind,
     error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId, JobId, NoticeId, PluginId, ProjectId, ServiceId, SessionId, TabId},
     message::{Happened, NoticePosted},
+    policy::Reach,
     text::{HarnessId, Line, Wall},
     view::{JobEnd, NoticeRow, NotificationsView},
 };
@@ -29,15 +34,17 @@ use serde::{Deserialize, Serialize};
 
 use super::{Activity, News};
 use crate::{
-    engine::{Cx, Handle, Outcome},
+    engine::Cx,
     limits::{NOTICE_POSTS_EVERY, NOTICES_MAX},
     model::{Model, place::Words},
-    views::See,
+    policy,
+    views::{See, may_look},
 };
 
 /// Of a title and of a summary, in bytes. The bell is sent whole.
 const TEXT_MAX: usize = 200;
-/// The newest of a session or a job takes the place of its last one within this time.
+/// The newest of a session or a job takes the place of its last one within this time. The core's own clock says so, as between two
+/// posts: nobody sets that one, and with a restart nothing is the same again.
 const REPLACES: Duration = Duration::from_secs(10);
 
 /// What the bell has of one thing. `new` makes one, and whoever knows more fills it in. When it was, whether it is read and who
@@ -92,31 +99,35 @@ pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
     if notice.by.is_none() && its.in_front.iter().any(|(_, tab)| tab.shows(&notice)) {
         return;
     }
-    let notice = Notice { at: cx.now().wall, read: false, title: short(&notice.title), summary: notice.summary.as_ref().map(short), ..notice };
-    let last = its.notices.iter().rev().find(|(_, it)| it.is_of_the_same(&notice)).map(|(id, it)| (*id, it.kind, it.at));
-    let replaced = last.filter(|(_, _, at)| u128::from(notice.at.ms().abs_diff(at.ms())) < REPLACES.as_millis());
+    let now = cx.now();
+    let notice = Notice { at: now.wall, read: false, title: short(&notice.title), summary: notice.summary.as_ref().map(short), ..notice };
+    let is_lately = |at: &Moment| now.mono.since(*at) < REPLACES;
+    let lately = its.rang.iter().rev().filter(|(_, at)| is_lately(at)).filter_map(|(id, _)| Some((*id, its.notices.get(id)?)));
+    // (whether it is the same, too)
+    let last = { lately }.find(|(_, it)| it.is_of_the_same(&notice)).map(|(id, it)| (id, (it.kind, it.ended) == (notice.kind, notice.ended)));
     let id = cx.new_id();
-    let notices = &mut cx.model.activity.notices;
-    replaced.iter().for_each(|(last, _, _)| _ = notices.remove(last));
+    let Activity { notices, rang, .. } = &mut cx.model.activity;
+    last.iter().for_each(|(last, _)| _ = notices.remove(last));
     notices.insert(id, notice.clone());
+    rang.insert(id, now.mono);
     if notices.len() > NOTICES_MAX {
         let oldest = *notices.iter().next().expect("there are some").0;
         notices.remove(&oldest);
     }
+    rang.remove_each(|id, at| !is_lately(at) || notices.get(id).is_none());
     // (no program hears of what another one posted: they would answer each other for ever)
     if notice.by.is_none() {
         let line = |words: &Words| Line::cleaned(words.told());
         let summary = told_to_programs(&notice).map(line);
         cx.happened(Happened::NoticePosted(NoticePosted { kind: notice.kind, title: line(&notice.title), summary, session: notice.session, tab: notice.tab }));
     }
-    let again = replaced.is_some_and(|(_, kind, _)| kind == notice.kind);
-    cx.tell(News::Rang { id, notice: Box::new(notice), again });
+    cx.tell(News::Rang { id, notice: Box::new(notice), again: last.is_some_and(|(_, is_the_same)| is_the_same) });
 }
 /// The short form.
 pub fn post(cx: &mut Cx<'_>, kind: NoticeKind, title: &str, session: Option<SessionId>) {
     ring(cx, Notice { session, ..Notice::new(kind, title) });
 }
-/// Whoever sends this command puts one into the bell, under their own name.
+/// Whoever sends this command puts one into the bell, under their own name. (A restart of the core gives each a new turn.)
 pub fn posted(cx: &mut Cx<'_>, notice: Notice) -> Result<(), Refusal> {
     let (now, by) = (cx.now().mono, cx.see().who.clone());
     let mut lately = cx.model.activity.posted.get(&()).cloned().unwrap_or_default();
@@ -132,26 +143,30 @@ pub fn posted(cx: &mut Cx<'_>, notice: Notice) -> Result<(), Refusal> {
 /// Who posted one lately, and when.
 pub(super) type Posted = Vec<(Caller, Moment)>;
 
-/// The turn of an agent that is over, for `kind_of`.
+/// The last turn of an agent, for `kind_of`.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Turn<'a> {
-    pub ended: Option<&'a Ending>,
-    /// Its last word is a question to the user, or one of its action items is open.
+pub struct Turn {
+    /// How it ended, if somebody said so. Its `Activity` keeps that until another one begins.
+    pub ended: Option<TurnEnd>,
+    /// It ended only now, and not before work of its own that went on.
+    pub just_now: bool,
+    /// One of the agent's action items is open.
     pub asks: bool,
     /// Another agent started it and hears that it is done, and the user hasn't taken it over.
     pub is_anothers: bool,
 }
 /// The kind of notice for an agent that does something else than before, if it is worth one. **What it did before has to be
-/// known:** the first word of an integration that is there again only says where its agent is. (Atlas's own agent rings for nothing.
-/// Who has a program that ended says that itself: `NoticeKind::Exited`.)
-pub fn kind_of(from: &ActivityState, to: &ActivityState, turn: Turn<'_>) -> Option<NoticeKind> {
+/// known:** the first word of an integration that is there again only says where its agent is. **A turn that failed says so when it
+/// fails,** whatever still runs, and nothing more when that ends, too. (Atlas's own agent rings for nothing. Who has a program that
+/// ended says that itself: `NoticeKind::Exited`.)
+pub fn kind_of(from: &ActivityState, to: &ActivityState, turn: Turn) -> Option<NoticeKind> {
     use ActivityState as S;
     match (from, to) {
         (S::Unknown(_), _) | (S::NeedsUser(_), S::NeedsUser(_)) => None,
         (_, S::NeedsUser(_)) => Some(NoticeKind::Waiting),
+        (_, S::Idle(_) | S::WaitingOnBackground(_)) if turn.ended == Some(TurnEnd::Failed) => turn.just_now.then_some(NoticeKind::Error),
         (S::Working(_) | S::WaitingOnBackground(_) | S::NeedsUser(_), S::Idle(_)) => match turn {
-            Turn { ended: Some(Ending::Failed(_)), .. } => Some(NoticeKind::Error),
-            Turn { asks: true, .. } => Some(NoticeKind::Waiting),
+            Turn { ended: Some(TurnEnd::Question), .. } | Turn { asks: true, .. } => Some(NoticeKind::Waiting),
             Turn { is_anothers: true, .. } => None,
             _ => Some(NoticeKind::Finished),
         },
@@ -171,15 +186,17 @@ pub fn in_front(cx: &mut Cx<'_>, tabs: Vec<InFront>) {
         }
     });
 }
-/// `false`: there is none of them.
-pub fn mark_read(cx: &mut Cx<'_>, which: impl Fn(NoticeId, &Notice) -> bool) -> bool {
-    let mut is_there = false;
-    cx.model.activity.notices.change_each(|id, notice| {
-        let it = which(*id, notice);
-        is_there |= it;
-        notice.read |= it;
-    });
-    is_there
+pub fn mark_read(cx: &mut Cx<'_>, which: impl Fn(NoticeId, &Notice) -> bool) {
+    cx.model.activity.notices.change_each(|id, notice| notice.read |= which(*id, notice));
+}
+/// (Of what this core can't read nobody is shown anything. It goes when the user clears the bell.)
+pub fn clear(cx: &mut Cx<'_>, which: impl Fn(NoticeId) -> bool) {
+    let is_user = cx.caller.is_user();
+    let notices = &mut cx.model.activity.notices;
+    notices.remove_each(|id, _| which(*id));
+    if is_user {
+        notices.let_go_of(|_| true);
+    }
 }
 
 /// One line, and no longer than there is room.
@@ -198,15 +215,23 @@ fn told_to_programs(notice: &Notice) -> Option<&Words> {
 
 /// Whether whoever looks is told of an agent. **It stands in for `shown::is_shown`** (part 1), which also knows who reaches how far:
 /// until then no agent hears of another one.
-fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
+fn is_agent_shown(see: &See<'_>, agent: AgentId) -> bool {
     !matches!(see.who, Caller::Agent { agent: own, .. } if *own != agent)
 }
-fn is_for(see: &See<'_>, notice: &Notice) -> bool {
-    match &notice.by {
-        Some(Caller::Plugin { .. }) => see.who.is_user(),
-        Some(Caller::Agent { agent, .. }) => is_shown(see, *agent),
-        _ => true,
-    }
+/// Whether whoever looks is shown an entry. `may_look`: at something of this session or project, by how far it is from them.
+///
+/// The user is shown all, and only they what a plugin posted. What an agent said stays when it is gone, for them alone: whom
+/// else it was for, nobody can tell any more.
+fn is_shown(see: &See<'_>, it: &Notice, may_look: impl Fn(Option<SessionId>, Option<ProjectId>) -> bool) -> bool {
+    let is_there = |agent| !matches!(policy::stands(see.model, agent), Err(None));
+    see.who.is_user()
+        || match &it.by {
+            Some(Caller::Plugin { .. }) => false,
+            Some(Caller::Agent { agent, .. }) if !is_there(agent) => false,
+            Some(by) if by == see.who => true,
+            Some(Caller::Agent { agent, .. }) if !is_agent_shown(see, *agent) => false,
+            _ => may_look(it.session, it.project),
+        }
 }
 fn row(see: &See<'_>, id: NoticeId, it: &Notice) -> NoticeRow {
     let summary = if see.who.is_user() { it.summary.as_ref() } else { told_to_programs(it) };
@@ -229,23 +254,21 @@ fn row(see: &See<'_>, id: NoticeId, it: &Notice) -> NoticeRow {
         harness: it.harness.clone(),
     }
 }
-/// Newest first. Whoever isn't told of one isn't told that it is unread either.
-pub fn bell(see: &See<'_>) -> NotificationsView {
-    let theirs = see.model.activity.notices.iter().rev().filter(|(_, it)| is_for(see, it));
+/// The entries that whoever looks is shown, newest first, and how many of these are unread.
+pub fn shown(see: &See<'_>, may_look: impl Fn(Option<SessionId>, Option<ProjectId>) -> bool) -> NotificationsView {
+    let theirs = see.model.activity.notices.iter().rev().filter(|(_, it)| is_shown(see, it, &may_look));
     let rows: Vec<_> = theirs.map(|(id, it)| row(see, *id, it)).collect();
     NotificationsView { unread: (rows.iter().filter(|row| !row.read).count() as u32).into(), rows }
 }
-
-impl Handle for NoticeClear {
-    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let notices = &mut cx.model.activity.notices;
-        notices.remove_each(|_, _| true);
-        notices.let_go_of(|_| true);
-        Ok(Done {}.into())
-    }
+/// The view. Whoever has one may look at everything here, so only what is on another machine is still asked about.
+pub fn bell(see: &See<'_>) -> NotificationsView {
+    shown(see, |session, project| {
+        let is_away = session.is_some_and(|it| it.machine.is_some()) || project.is_some_and(|it| it.machine.is_some());
+        !is_away || may_look(see, Reach::PairedMachines)
+    })
 }
 
 pub(super) fn check(model: &Model) {
-    let Activity { notices, .. } = &model.activity;
-    assert!(notices.len() <= NOTICES_MAX, "the bell has {} entries", notices.len());
+    let Activity { notices, rang, .. } = &model.activity;
+    assert!(notices.len() <= NOTICES_MAX && rang.len() <= NOTICES_MAX, "the bell has {} entries, and knows when {} came", notices.len(), rang.len());
 }

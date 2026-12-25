@@ -3,7 +3,11 @@
 
 use std::sync::Arc;
 
-use deckhand_core::engine::outbox::{Next, Outbox, Sending};
+use deckhand_core::engine::{
+    inbox::Said,
+    io::OnChannel,
+    outbox::{Next, Outbox, Sending},
+};
 use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     frame::{BadFrame, Channel, Frame, split_line},
@@ -46,8 +50,8 @@ impl Reading {
         self.start = 0;
         self.bytes.extend_from_slice(bytes);
     }
-    /// The next message, if all of it has come. An error is the end of the link: nobody knows where the next one begins.
-    pub fn next(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
+    /// The next message, or what is said on a channel, if all of it has come. An error is the end of the link: nobody knows where the next one begins.
+    pub fn next(&mut self) -> Result<Option<Said>, Refusal> {
         let most = if self.has_begun { FRAME_BYTES_MAX } else { HELLO_BYTES_MAX };
         loop {
             let Some(speaks) = self.speaks.filter(|_| self.start < self.bytes.len()) else {
@@ -56,12 +60,13 @@ impl Reading {
                 self.bytes.shrink_to(KEPT);
                 return Ok(None);
             };
-            let (message, length) = match speaks {
+            let (said, length) = match speaks {
                 Speaks::Frames => match Frame::split(&self.bytes[self.start..], most).map_err(refusal)? {
                     None => return Ok(None),
-                    Some((Frame::Message(message), length)) => (Some(message.to_vec()), length),
-                    // Of a kind that this build doesn't know, or for a stream that nobody here reads: skipped, as the wire has it
-                    Some((_, length)) => (None, length),
+                    Some((Frame::Message(message), length)) => (Some(Said::Message(message.to_vec())), length),
+                    // (nobody has a channel before their hello. What no client says, or this build doesn't know, is skipped, as the wire
+                    // has it)
+                    Some((frame, length)) => (OnChannel::of(&frame).filter(|_| self.has_begun).map(|(channel, said)| Said::OnChannel(channel, said)), length),
                 },
                 Speaks::Lines => {
                     // (a long line comes in many pieces, and isn't gone through again with each)
@@ -74,13 +79,13 @@ impl Reading {
                     let Some((line, length)) = split_line(&self.bytes[self.start..], most).map_err(refusal)? else { return Ok(None) };
                     let line = line.to_vec();
                     self.looked = self.start + length;
-                    (Some(line), length)
+                    (Some(Said::Message(line)), length)
                 }
             };
             self.start += length;
-            if message.is_some() {
+            if said.is_some() {
                 self.has_begun = true;
-                return Ok(message);
+                return Ok(said);
             }
         }
     }
@@ -129,22 +134,30 @@ impl Writing {
             if self.stream.is_some() {
                 // (as many of them as of a stream: neither waits for long)
                 while self.bytes.len() < AT_ONCE
-                    && let Some(message) = outbox.take_between()
+                    && let Some(what) = outbox.take_between()
                 {
-                    self.message(&message, has_frames);
+                    self.sends(what, has_frames);
                 }
                 self.piece();
                 continue;
             }
             match outbox.take() {
-                Next::Send(Sending::Message(message)) => self.message(&message, has_frames),
-                Next::Send(Sending::Stream(channel, bytes)) if has_frames => self.stream = Some((channel, bytes, 0)),
-                // Lines have no streams. The message before it has named one, and whoever speaks lines knows that they get none.
-                Next::Send(Sending::Stream(..)) => {}
+                Next::Send(what) => self.sends(what, has_frames),
                 other => return other,
             }
         }
         Next::Nothing
+    }
+    fn sends(&mut self, what: Sending, has_frames: bool) {
+        match what {
+            Sending::Message(message) => self.message(&message, has_frames),
+            // Lines have no streams. The message before it has named one, and whoever speaks lines knows that they get none.
+            Sending::Stream(..) | Sending::Frame(_) if !has_frames => {}
+            Sending::Stream(channel, bytes) => self.stream = Some((channel, bytes, 0)),
+            // (a picture is large, and most often comes alone)
+            Sending::Frame(frame) if self.bytes.is_empty() => self.bytes = frame,
+            Sending::Frame(frame) => self.bytes.extend_from_slice(&frame),
+        }
     }
     fn message(&mut self, message: &[u8], has_frames: bool) {
         if has_frames {
@@ -169,6 +182,7 @@ impl Writing {
 #[cfg(test)]
 mod tests {
     use deckhand_core::{engine::io::Sent, limits::OUTBOX_BYTES_MAX};
+    use deckhand_protocol::frame::{Grid, SnapshotFormat};
     use proptest::prelude::*;
 
     use super::*;
@@ -176,15 +190,33 @@ mod tests {
     #[derive(Debug, Clone)]
     enum Item {
         Message(Vec<u8>),
-        /// Of a stream, or of a kind that only a later build knows.
-        Other(u8, Vec<u8>),
+        /// On a channel.
+        Other(usize, Vec<u8>),
     }
     fn item() -> impl Strategy<Value = Item> {
         let bytes = || prop::collection::vec(any::<u8>(), 0..40);
-        prop_oneof![3 => bytes().prop_map(Item::Message), 1 => (any::<bool>(), bytes()).prop_map(|(is_known, bytes)| Item::Other(if is_known { 1 } else { 200 }, bytes))]
+        prop_oneof![3 => bytes().prop_map(Item::Message), 2 => (0..7usize, bytes()).prop_map(|(kind, bytes)| Item::Other(kind, bytes))]
+    }
+    const GRID: Grid = Grid { cols: 80, rows: 24, width: 0, height: 0 };
+    /// What a client can say on a channel, and three that are skipped: what only the core says, and a kind that only a later build
+    /// knows.
+    fn on_channel(kind: usize, bytes: &[u8]) -> (Vec<u8>, Option<Said>) {
+        let channel = Channel::new(9).unwrap();
+        let (frame, said) = match kind {
+            0 => (Frame::Data { channel, offset: 5, bytes }, Some(OnChannel::Typed { offset: 5, bytes: bytes.into() })),
+            1 => (Frame::Credit { channel, bytes: 7 }, Some(OnChannel::Took(7))),
+            2 => (Frame::Resize { channel, offset: 0, grid: GRID }, Some(OnChannel::Fits(GRID))),
+            3 => (Frame::Focus { channel, gained: true }, Some(OnChannel::Focus(true))),
+            4 => (Frame::Snapshot { channel, offset: 0, grid: GRID, format: SnapshotFormat::Vt, bytes }, None),
+            5 => (Frame::Close { channel }, None),
+            _ => (Frame::Unknown { channel: 9, kind: 200 }, None),
+        };
+        let mut written = vec![];
+        frame.write(&mut written);
+        (written, said.map(|said| Said::OnChannel(channel, said)))
     }
     /// All that is read from this, in pieces of these sizes.
-    fn read(bytes: &[u8], sizes: &[usize]) -> (Vec<Vec<u8>>, Option<ErrorCode>) {
+    fn read(bytes: &[u8], sizes: &[usize]) -> (Vec<Said>, Option<ErrorCode>) {
         let (mut reading, mut all, mut rest, mut sizes) = (Reading::default(), vec![], bytes, sizes.iter().cycle());
         while !rest.is_empty() {
             let (now, later) = rest.split_at((*sizes.next().unwrap()).min(rest.len()));
@@ -192,7 +224,7 @@ mod tests {
             reading.came(now);
             loop {
                 match reading.next() {
-                    Ok(Some(message)) => all.push(message),
+                    Ok(Some(said)) => all.push(said),
                     Ok(None) => break,
                     Err(why) => return (all, Some(why.code())),
                 }
@@ -214,11 +246,13 @@ mod tests {
                             message.iter_mut().for_each(|byte| *byte = (*byte).clamp(b' ', b'~'));
                             bytes.extend([&message[..], b"\n"].concat());
                         }
-                        want.push(message);
+                        want.push(Said::Message(message));
                     }
                     // (a frame that begins with another byte than zero is the first thing that nobody says)
                     Item::Other(kind, payload) if has_frames && !want.is_empty() => {
-                        bytes.extend([&[1, 0, 0, 0, kind][..], &(payload.len() as u32 + 8).to_le_bytes(), &[0; 8], &payload].concat());
+                        let (written, said) = on_channel(kind, &payload);
+                        bytes.extend(written);
+                        want.extend(said);
                     }
                     Item::Other(..) => {}
                 }
@@ -258,6 +292,57 @@ mod tests {
         // It is refused by what a frame says of itself, before its bytes come.
         assert_eq!(read(&frame(FRAME_BYTES_MAX + 1)[..9], &[9]).1, Some(ErrorCode::TooLarge));
         assert_eq!(read(&[0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[1]).1, Some(ErrorCode::BadMessage), "there is no stream 0");
+    }
+
+    /// Nobody was given one yet, so it is about nothing.
+    #[test]
+    fn nothing_on_a_channel_counts_before_the_hello() {
+        let mut bytes = vec![];
+        Frame::Message(b"hello").write(&mut bytes);
+        let (typed, said) = on_channel(0, b"ls");
+        // (the first byte is a zero for channel 256, too)
+        let early = [&[0, 1, 0, 0][..], &typed[4..]].concat();
+        assert_eq!(read(&[early, bytes, typed].concat(), &[300]), (vec![Said::Message(b"hello".into()), said.unwrap()], None));
+    }
+
+    /// Its frames are as the core wrote them, in their place, and between the pieces of a document that is on its way. Lines have
+    /// none.
+    #[test]
+    fn a_terminals_frames_are_written_as_they_are() {
+        let frame = |bytes: &[u8]| on_channel(0, bytes).0;
+        let picture = frame(&[b'p'; 60_000]);
+        for has_frames in [true, false] {
+            let (mut outbox, mut writing, mut all) = (Outbox::default(), Writing::default(), vec![]);
+            assert_eq!((outbox.frame(picture.clone()), outbox.send(Sending::Message(b"{}".into())), outbox.frame(frame(b"a"))), (Sent::Yes, Sent::Yes, Sent::Yes));
+            let document = Sending::Stream(Channel::MIN, vec![b'd'; 3 * AT_ONCE].into());
+            assert_eq!((outbox.send(document), outbox.frame(frame(b"echo"))), (Sent::Yes, Sent::Yes));
+            while writing.fill(&mut outbox, has_frames) == Next::Nothing && !writing.waiting().is_empty() {
+                all.extend_from_slice(writing.waiting());
+                writing.went(writing.waiting().len());
+            }
+            if !has_frames {
+                assert_eq!(all, b"{}\n");
+                continue;
+            }
+            let (mut rest, mut order) = (&all[..], vec![]);
+            while let Some((frame, length)) = Frame::split(rest, FRAME_BYTES_MAX).unwrap() {
+                order.push(match frame {
+                    Frame::Message(_) => "message",
+                    Frame::Data { channel, bytes, .. } if channel == Channel::MIN => {
+                        if bytes.is_empty() {
+                            "?"
+                        } else {
+                            "document"
+                        }
+                    }
+                    Frame::Data { bytes: b"echo", .. } => "echo",
+                    Frame::Data { .. } => "terminal",
+                    _ => "end",
+                });
+                rest = &rest[length..];
+            }
+            assert_eq!(order, ["terminal", "message", "terminal", "echo", "document", "document", "document", "end"]);
+        }
     }
 
     /// What is taken out of the outbox gives way to nothing any more, so it is little.

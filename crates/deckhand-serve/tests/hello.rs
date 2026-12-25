@@ -112,6 +112,12 @@ impl MessageBus for World {
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.links.stream(to, channel, bytes)
     }
+    fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
+        self.links.frame(to, frame)
+    }
+    fn flows(&self, to: LinkId) -> bool {
+        self.links.flows(to)
+    }
     fn no_views(&mut self, to: LinkId) {
         self.links.no_views(to);
     }

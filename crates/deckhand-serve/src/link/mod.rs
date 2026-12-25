@@ -156,7 +156,7 @@ impl Link {
         self.reading.came(&into[..count]);
         loop {
             match self.reading.next() {
-                Ok(Some(message)) => inbox.put(id, message),
+                Ok(Some(said)) => inbox.put(id, said),
                 Ok(None) => return,
                 Err(why) => return self.breaks(why),
             }
@@ -281,6 +281,8 @@ struct All {
     opened: VecDeque<(LinkId, Peer)>,
     /// They have room for a view.
     rooms: Vec<LinkId>,
+    /// They have room for more of their terminals.
+    flows: Vec<LinkId>,
 
     listening: Option<OwnedFd>,
     /// The core has ended: nobody comes in any more.
@@ -313,6 +315,7 @@ impl Links {
             hears_all: false,
             opened: VecDeque::new(),
             rooms: vec![],
+            flows: vec![],
             listening: None,
             is_over: false,
             let_in_again: None,
@@ -407,13 +410,16 @@ enum Ready {
 impl All {
     /// What the last round has made possible: there is something to send. (Whose inbox has room again is read from.)
     fn go_on(&mut self) {
-        self.rooms.extend(self.links.iter_mut().filter_map(|(id, link)| link.write().then_some(*id)));
+        for (id, link) in &mut self.links {
+            self.rooms.extend(link.write().then_some(*id));
+            self.flows.extend(link.outbox.flows_again().then_some(*id));
+        }
     }
 
     /// Whether the next round has something to do that no descriptor tells of.
     fn is_busy(&self) -> bool {
         let is_busy = |(id, link): (&LinkId, &Link)| link.is_over(*id, &self.inbox) || link.is_deaf && link.wants_to_read(*id, &self.inbox);
-        self.inbox.links().next().is_some() || !self.rooms.is_empty() || self.links.iter().any(is_busy)
+        self.inbox.links().next().is_some() || !self.rooms.is_empty() || !self.flows.is_empty() || self.links.iter().any(is_busy)
     }
     fn has_place(&self) -> bool {
         self.links.len() + self.looked_at < HELD_MOST && self.looked_at < AT_THE_DOOR
@@ -471,12 +477,17 @@ impl All {
                 return Some(Event::Room { link });
             }
         }
+        while let Some(link) = self.flows.pop() {
+            if self.open(link).is_some() {
+                return Some(Event::Flows { link });
+            }
+        }
         while let Some(link) = self.whose_turn() {
             // (nothing that came behind the last word of a link counts)
             if self.open(link).is_some()
-                && let Some(bytes) = self.inbox.take(link)
+                && let Some(said) = self.inbox.take(link)
             {
-                return Some(Event::Said { link, bytes });
+                return Some(said.of(link));
             }
         }
         let (id, link) = self.links.iter_mut().find(|(id, link)| link.is_over(**id, &self.inbox))?;
@@ -569,6 +580,12 @@ impl MessageBus for Links {
     }
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.send(Sending::Stream(channel, bytes)))
+    }
+    fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
+        self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.frame(frame))
+    }
+    fn flows(&self, to: LinkId) -> bool {
+        self.0.borrow().links.get(&to).is_some_and(|link| link.is_open() && link.outbox.flows())
     }
     fn no_views(&mut self, to: LinkId) {
         if let Some(link) = self.0.borrow_mut().open(to) {

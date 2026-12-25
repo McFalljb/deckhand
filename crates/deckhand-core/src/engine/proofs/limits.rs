@@ -140,6 +140,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::APP_EARLY_BYTES_MAX => links::an_app_that_says_too_much_before_it_is_let_in_is_refused,
         W::OUTBOX_VIEW_BYTES_MAX => outbox::tests::the_whole_view_comes_where_the_first_change_was,
         W::OUTBOX_BYTES_MAX => outbox::tests::one_large_message_always_fits,
+        W::OUTBOX_FRAMES_BYTES_MAX => outbox::tests::terminals_go_on_once_little_of_them_waits,
         W::PENDING_PER_CLIENT_MAX | W::ASKS_PER_CALLER_MAX => a_client_and_a_caller_have_so_many_things_open_at_once,
         W::ANSWERS_KEPT_MAX | W::ANSWER_STORED_BYTES_MAX => answers_are_kept_for_so_long_and_no_longer,
         W::ANSWERS_KEPT_BYTES_MAX => crate::engine::links::tests::the_oldest_answers_go_when_all_are_too_large,

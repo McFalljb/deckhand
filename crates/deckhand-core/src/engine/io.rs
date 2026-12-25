@@ -9,7 +9,7 @@ use deckhand_holder_wire::{Moment, attach::Attached};
 use deckhand_protocol::{
     command::files::OnDisk,
     error::Refusal,
-    frame::Channel,
+    frame::{Channel, Frame, Grid},
     id::{DeviceId, MachineId, RequestId, StoreEpoch},
     text::Wall,
     version::Release,
@@ -67,6 +67,32 @@ pub struct Now {
     pub wall: Wall,
 }
 
+/// What a client says on a terminal's channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnChannel {
+    /// This was typed there. `offset`: how much was before it on this client, in all that it typed for this program.
+    Typed { offset: u64, bytes: Vec<u8> },
+    /// It took so many bytes more of the output.
+    Took(u32),
+    /// So large a terminal has room there.
+    Fits(Grid),
+    /// The terminal got the keyboard there, or lost it.
+    Focus(bool),
+}
+impl OnChannel {
+    /// `None`: that isn't a client's to say. It is skipped, as whatever a later one may say.
+    pub fn of(frame: &Frame<'_>) -> Option<(Channel, Self)> {
+        match *frame {
+            Frame::Data { channel, offset, bytes } => Some((channel, Self::Typed { offset, bytes: bytes.into() })),
+            Frame::Credit { channel, bytes } => Some((channel, Self::Took(bytes))),
+            // (whatever it had before that is of no use: the size is for now)
+            Frame::Resize { channel, grid, .. } => Some((channel, Self::Fits(grid))),
+            Frame::Focus { channel, gained } => Some((channel, Self::Focus(gained))),
+            Frame::Message(_) | Frame::Snapshot { .. } | Frame::Close { .. } | Frame::Unknown { .. } => None,
+        }
+    }
+}
+
 /// What the core is told. Each is one turn.
 #[derive(Debug)]
 pub enum Event {
@@ -79,6 +105,12 @@ pub enum Event {
         link: LinkId,
         bytes: Vec<u8>,
     },
+    /// Something on a terminal's channel, in its place among the messages of this link.
+    OnChannel {
+        link: LinkId,
+        channel: Channel,
+        said: OnChannel,
+    },
     /// It is gone. `by_them`: the other end closed it, or its program ended. Not after an `end_link`, nor when the edge gave it
     /// up, over a broken frame for example: then whoever it was may still live, and come back.
     Closed {
@@ -87,6 +119,10 @@ pub enum Event {
     },
     /// The link has room for the views that `MessageBus::view` had none for.
     Room {
+        link: LinkId,
+    },
+    /// The link has room for more of its terminals, and `MessageBus::flows` was no.
+    Flows {
         link: LinkId,
     },
     /// The end of a job. It always comes, after a `cancel` too.
@@ -181,6 +217,11 @@ pub trait MessageBus {
     fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent;
     /// What is too large for a message, on a channel that one has named.
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent;
+    /// A frame of a terminal, whole. It is always taken: whoever has one asks `flows` before it is made.
+    fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent;
+    /// Whether little enough of terminals waits on this link for more. If not, `Event::Flows` comes once it is so. What has
+    /// left the core can't be taken back, so little does: the rest waits where something newer can take its place.
+    fn flows(&self, to: LinkId) -> bool;
     /// They have no views any more. One that `view` had no room for doesn't come: `Outbox::no_views`.
     fn no_views(&mut self, to: LinkId);
     /// `last` says why: the last message on this link, whether there is room or not, and nothing is sent after it

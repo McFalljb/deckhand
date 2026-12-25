@@ -78,7 +78,7 @@ use command::{AnyCommand, Told};
 use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
 use events::{About, Events};
 use gate::Whose;
-use io::{Effect, Found, FromHolder, Lasts, Mark, Peer, Pool, Sent};
+use io::{Effect, Found, FromHolder, Lasts, Mark, OnChannel, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
 use links::{Client, Clients, Link};
 use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, half_done};
@@ -285,6 +285,8 @@ impl Core {
         match event {
             Event::Opened { link, peer } => self.opened(link, peer),
             Event::Said { link, bytes } => self.said(link, &bytes),
+            Event::OnChannel { link, channel, said } => self.said_on(link, channel, said),
+            Event::Flows { link } => self.news(None, |cx| terminal::flows(cx, link)),
             Event::Closed { link, by_them } => self.closed(link, by_them),
             Event::Room { link } => {
                 // (a call can have taken its view with it meanwhile)
@@ -399,6 +401,14 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Only a client of the user's can have a terminal, and only that is about one.
+    fn said_on(&mut self, link: LinkId, channel: Channel, said: OnChannel) -> Ran {
+        let Some(it) = self.model.engine.links.get(&link) else { return Ok(()) };
+        let Some(caller) = it.caller.clone().filter(Caller::is_user) else { return Ok(()) };
+        let of = By { caller, token: it.token };
+        self.news(Some(&of), |cx| terminal::said_on(cx, link, channel, said))
     }
 
     fn heard(&mut self, link: LinkId, of: By, message: ClientMessage) -> Ran {
@@ -739,6 +749,12 @@ impl Core {
         self.show();
         for (link, message) in turn.messages {
             self.send(link, message);
+        }
+        for (link, frame) in turn.frames {
+            // (whoever may nothing any more is shown nothing. A link that is over doesn't take it, and is told why already)
+            if self.model.engine.links.get(&link).is_some_and(|it| it.caller.is_some()) {
+                let _ = self.io.frame(link, frame);
+            }
         }
         self.publish(turn.events, of);
         self.begin(turn.waiting, turn.begun, of);

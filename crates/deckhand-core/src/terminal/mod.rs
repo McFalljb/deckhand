@@ -12,11 +12,16 @@ use deckhand_holder_wire::{
 };
 use deckhand_protocol::{
     activity::Exit,
+    frame::Channel,
     message::{Facts, Panes, TerminalAttach, TerminalDetach},
 };
 
 use crate::{
-    engine::{Cx, LinkId, command::stubs, io::ProcessId},
+    engine::{
+        Cx, LinkId,
+        command::stubs,
+        io::{OnChannel, ProcessId},
+    },
     model::{Domain, rows::state},
 };
 
@@ -114,6 +119,10 @@ pub fn facts(_: &mut Cx<'_>, _: LinkId, _: Facts) {}
 /// A client shows a terminal from now on.
 pub fn attach(_: &mut Cx<'_>, _: LinkId, _: TerminalAttach) {}
 pub fn detach(_: &mut Cx<'_>, _: LinkId, _: TerminalDetach) {}
+/// What a client says on a terminal's channel.
+pub fn said_on(_: &mut Cx<'_>, _: LinkId, _: Channel, _: OnChannel) {}
+/// Its link has room for more of what terminals show.
+pub fn flows(_: &mut Cx<'_>, _: LinkId) {}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Child {

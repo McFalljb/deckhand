@@ -64,6 +64,9 @@ limits! {
     OUTBOX_VIEW_BYTES_MAX: usize = 4 << 20, Wire Replace;
     /// Everything else that waits for one link, in bytes. The message that fills it still goes.
     OUTBOX_BYTES_MAX: usize = 32 << 20, Wire DropLink;
+    /// What terminals show, and waits for one link, in bytes. The frame that fills it still goes, however large its picture is.
+    /// The rest waits in the core, where a picture can take its place.
+    OUTBOX_FRAMES_BYTES_MAX: usize = 128 << 10, Wire Wait;
     /// Requests of one client that wait for something, questions to the user among them.
     PENDING_PER_CLIENT_MAX: usize = 64, Wire Refuse;
     /// Questions to the user that one caller has open, unless it is the user.

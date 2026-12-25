@@ -32,6 +32,7 @@ use super::{
 };
 use crate::{
     launch,
+    limits::OUTBOX_FRAMES_BYTES_MAX,
     model::{Model, News, place::Place},
     terminal,
     views::See,
@@ -136,6 +137,8 @@ pub(super) struct Turn {
     pub decided: Vec<Decided>,
     pub events: Vec<(About, Happened)>,
     pub messages: Vec<(LinkId, CoreMessage)>,
+    /// Of terminals, after the messages.
+    pub frames: Vec<(LinkId, Vec<u8>)>,
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
     /// After the answer.
@@ -155,7 +158,13 @@ impl Turn {
     }
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
-            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
+            || !(self.decided.is_empty()
+                && self.to_holder.is_empty()
+                && self.events.is_empty()
+                && self.messages.is_empty()
+                && self.frames.is_empty()
+                && self.streams.is_empty()
+                && self.ended.is_empty())
     }
     /// The most that anything does which leaves.
     pub fn effect(&self) -> Effect {
@@ -264,6 +273,16 @@ impl Cx<'_> {
         assert!(!message.is_for_window() || matches!(who, None | Some(Caller::UserHere {})), "{who:?} is sent something of the apps in this machine's window");
         assert!(!matches!(who, Some(Caller::App { .. })), "an app is sent lines of its own protocol, and nothing else");
         self.turn.messages.push((link, message));
+    }
+    /// A frame of a terminal for one client, after every message of this unit. Only `terminal` can call this, and it asks `flows`
+    /// before it makes one that is large.
+    pub fn show(&mut self, _: terminal::Sole, link: LinkId, frame: Vec<u8>) {
+        self.turn.frames.push((link, frame));
+    }
+    /// Whether the link has room for more of its terminals. If not, `terminal` is told when.
+    pub fn flows(&self, link: LinkId) -> bool {
+        let of_this_unit: usize = self.turn.frames.iter().filter(|(to, _)| *to == link).map(|(_, frame)| frame.len()).sum();
+        of_this_unit < OUTBOX_FRAMES_BYTES_MAX && self.io.flows(link)
     }
     /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
     /// link has used. `to`: `link()`, for a reply. If nobody is there, they hear of it without the bytes, and an answer that

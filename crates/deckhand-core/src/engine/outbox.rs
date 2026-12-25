@@ -6,17 +6,19 @@ use std::{collections::VecDeque, sync::Arc};
 use deckhand_protocol::frame::Channel;
 
 use super::io::Sent;
-use crate::limits::{OUTBOX_BYTES_MAX, OUTBOX_VIEW_BYTES_MAX};
+use crate::limits::{OUTBOX_BYTES_MAX, OUTBOX_FRAMES_BYTES_MAX, OUTBOX_VIEW_BYTES_MAX};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sending {
     Message(Vec<u8>),
     Stream(Channel, Arc<[u8]>),
+    /// Of a terminal, as it is on the wire.
+    Frame(Vec<u8>),
 }
 impl Sending {
     fn bytes(&self) -> usize {
         match self {
-            Self::Message(message) => message.len(),
+            Self::Message(bytes) | Self::Frame(bytes) => bytes.len(),
             Self::Stream(_, bytes) => bytes.len(),
         }
     }
@@ -51,6 +53,10 @@ pub struct Outbox {
     bytes: (usize, usize),
     /// How many there may be of each.
     most: (usize, usize),
+    /// Of the frames, which are in neither.
+    frames: usize,
+    /// They were too many, and nobody has heard yet that they aren't any more.
+    stopped: bool,
     asked: bool,
     ended: bool,
 }
@@ -63,7 +69,7 @@ impl Default for Outbox {
 impl Outbox {
     /// With limits of its own, for a test that fills it with little.
     pub fn of(views: usize, others: usize) -> Self {
-        Self { waits: VecDeque::new(), bytes: (0, 0), most: (views, others), asked: false, ended: false }
+        Self { waits: VecDeque::new(), bytes: (0, 0), most: (views, others), frames: 0, stopped: false, asked: false, ended: false }
     }
     pub fn send(&mut self, what: Sending) -> Sent {
         // (one more than fills it still goes, or a large picture or view would never fit)
@@ -114,6 +120,24 @@ impl Outbox {
         self.waits.push_back(Waits::View { message, beside, is_fixed: false });
         Sent::Yes
     }
+    /// It never fills this, and costs nobody their link: whoever sends one asks `flows` first.
+    pub fn frame(&mut self, frame: Vec<u8>) -> Sent {
+        if self.ended {
+            return Sent::No;
+        }
+        self.frames += frame.len();
+        self.stopped |= !self.flows();
+        self.waits.push_back(Waits::Other(Sending::Frame(frame)));
+        Sent::Yes
+    }
+    /// Whether more of them may come.
+    pub fn flows(&self) -> bool {
+        self.frames < OUTBOX_FRAMES_BYTES_MAX
+    }
+    /// Whether they may again, and may not have since this was last yes: that has to be told to the core.
+    pub fn flows_again(&mut self) -> bool {
+        self.flows() && std::mem::take(&mut self.stopped)
+    }
     pub fn is_empty(&self) -> bool {
         self.waits.is_empty()
     }
@@ -132,12 +156,15 @@ impl Outbox {
         }
     }
     /// What may go between two pieces of a stream (`deckhand_protocol::stream`), so that nobody waits for all of it: the next
-    /// message, unless it is about what the stream may bring, or the last. The first is a view, and what the core asks of the
-    /// client.
-    pub fn take_between(&mut self) -> Option<Vec<u8>> {
-        let Some(Waits::Other(Sending::Message(message))) = self.waits.pop_front_if(|next| matches!(next, Waits::Other(Sending::Message(_)))) else { return None };
-        self.bytes.1 -= message.len();
-        Some(message)
+    /// message, unless it is about what the stream may bring, or the last, and a terminal's frame. The first is a view, and what
+    /// the core asks of the client.
+    pub fn take_between(&mut self) -> Option<Sending> {
+        let Some(Waits::Other(what)) = self.waits.pop_front_if(|next| matches!(next, Waits::Other(Sending::Message(_) | Sending::Frame(_)))) else { return None };
+        self.went(&what);
+        Some(what)
+    }
+    fn went(&mut self, what: &Sending) {
+        *(if matches!(what, Sending::Frame(_)) { &mut self.frames } else { &mut self.bytes.1 }) -= what.bytes();
     }
     /// What it gives out is on its way: nothing takes its place any more.
     pub fn take(&mut self) -> Next {
@@ -147,7 +174,7 @@ impl Outbox {
         match self.waits.pop_front() {
             None => Next::Nothing,
             Some(Waits::Other(what)) => {
-                self.bytes.1 -= what.bytes();
+                self.went(&what);
                 Next::Send(what)
             }
             Some(Waits::View { message, beside, is_fixed }) => {
@@ -219,13 +246,16 @@ pub(super) mod tests {
     fn only_what_is_about_no_view_goes_between_the_pieces_of_a_stream() {
         let mut outbox = Outbox::default();
         assert_eq!((outbox.send(message(b"answer")), outbox.view(b"view".into(), None), outbox.send(message(b"another"))), (Sent::Yes, Sent::Yes, Sent::Yes));
-        assert_eq!((outbox.take_between(), outbox.take_between()), (Some(b"answer".into()), None));
+        assert_eq!((outbox.take_between(), outbox.take_between()), (Some(message(b"answer")), None));
         assert_eq!((outbox.call(b"call".into()), outbox.send(stream(b"beside")), outbox.send(message(b"last"))), (Sent::Yes, Sent::Yes, Sent::Yes));
         assert_eq!(outbox.take(), Next::Send(message(b"view")));
-        assert_eq!((outbox.take_between(), outbox.take_between()), (Some(b"another".into()), None));
+        assert_eq!((outbox.take_between(), outbox.take_between()), (Some(message(b"another")), None));
         assert_eq!(outbox.take(), Next::Send(message(b"call")));
         assert_eq!((outbox.take_between(), outbox.take()), (None, Next::Send(stream(b"beside"))));
-        assert_eq!((outbox.take_between(), outbox.take_between(), outbox.bytes), (Some(b"last".into()), None, (0, 0)));
+        // A key's echo doesn't wait either.
+        assert_eq!((outbox.frame(b"echo".into()), outbox.frames), (Sent::Yes, 4));
+        assert_eq!([(); 3].map(|()| outbox.take_between()), [Some(message(b"last")), Some(Sending::Frame(b"echo".into())), None]);
+        assert_eq!((outbox.bytes, outbox.frames), ((0, 0), 0));
     }
 
     // ---- in every order
@@ -294,7 +324,8 @@ pub(super) mod tests {
         fn writes(&mut self) -> bool {
             if self.pieces > 0 {
                 match self.outbox.take_between() {
-                    Some(message) => self.reads(&message),
+                    Some(Sending::Message(message)) => self.reads(&message),
+                    Some(other) => panic!("{other:?}"),
                     None => self.pieces -= 1,
                 }
                 return true;
@@ -302,6 +333,7 @@ pub(super) mod tests {
             match self.outbox.take() {
                 Next::Send(Sending::Message(message)) => self.reads(&message),
                 Next::Send(Sending::Stream(..)) => self.pieces = 2,
+                Next::Send(Sending::Frame(_)) => unreachable!("nobody sends one"),
                 Next::AskForView => self.whole(),
                 Next::Nothing => return false,
             }
@@ -360,6 +392,22 @@ pub(super) mod tests {
         assert_eq!(outbox.send(message(b"x")), Sent::No, "and then nothing more");
         assert_eq!(all(&mut outbox).len(), 3);
         assert_eq!((outbox.send(message(b"x")), outbox.view(vec![1], None)), (Sent::Yes, Sent::Yes));
+    }
+
+    /// A picture is as large as it is. It costs neither a view nor the link.
+    #[test]
+    pub fn terminals_go_on_once_little_of_them_waits() {
+        let mut outbox = Outbox::default();
+        assert!(outbox.flows() && !outbox.flows_again(), "nothing has stopped them");
+        let sizes = [OUTBOX_FRAMES_BYTES_MAX - 1, OUTBOX_BYTES_MAX, 1];
+        assert!(sizes.iter().all(|size| outbox.frame(vec![0; *size]) == Sent::Yes));
+        assert_eq!((outbox.flows(), outbox.bytes, outbox.send(message(b"answer")), outbox.view(b"view".into(), None)), (false, (0, 0), Sent::Yes, Sent::Yes));
+        let mut again = vec![];
+        for _ in 0..5 {
+            assert!(matches!(outbox.take(), Next::Send(_)));
+            again.push(outbox.flows_again());
+        }
+        assert_eq!((again, outbox.frames), (vec![false, true, false, false, false], 0), "it is said once");
     }
 
     /// However full it is, and whatever still comes.

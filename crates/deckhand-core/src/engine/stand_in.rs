@@ -366,6 +366,7 @@ impl StandIn {
             match next {
                 Next::Send(Sending::Message(message)) => self.out.push(Out::Message(link, message)),
                 Next::Send(Sending::Stream(channel, bytes)) => self.out.push(Out::Stream(link, channel, bytes)),
+                Next::Send(Sending::Frame(_)) => unreachable!("it has no terminal"),
                 Next::AskForView => self.desk.turn(Event::Room { link }),
                 Next::Nothing => {
                     reading.pop();

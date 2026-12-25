@@ -35,6 +35,8 @@ pub trait HolderLink: Holder {
 /// Everything that a core has. `bus` is the links to clients.
 pub struct World<B, H> {
     pub store: Store,
+    /// What the store held, if it was read already: before the holder is asked, and so before the core begins.
+    pub found: Option<Found>,
     /// The loop has a copy, for what comes of the jobs.
     pub workers: Workers,
     pub logs: Logs,
@@ -60,7 +62,7 @@ impl<B, H> Chance for World<B, H> {
 }
 impl<B, H> Storage for World<B, H> {
     fn load(&mut self) -> Result<Found, String> {
-        self.store.load()
+        self.found.take().map_or_else(|| self.store.load(), Ok)
     }
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
         self.store.commit(changes, lasts)

@@ -176,14 +176,17 @@ fn messages() -> Vec<Value> {
         ToHolder::Goodbye(Leave::Successor),
         ToHolder::Goodbye(Leave::EndAll),
         ToHolder::KeepLock,
+        ToHolder::Keep { sessions: true },
+        ToHolder::Keep { sessions: false },
     ];
-    let holder = |after, upgrade_failed| ToCore::Holder(HolderRecord { pid: 70, revision: 1, after, upgrade_failed });
+    let holder = |after, upgrade_failed, keeps_sessions| ToCore::Holder(HolderRecord { pid: 70, revision: 1, after, upgrade_failed, keeps_sessions });
     let to_core = [
         ToCore::Welcome { wire: 1, instance: Instance([7; 16]), mark: b"mark" },
         ToCore::Refused { key: None, code: Code::Wire, wire: 1, text: "no" },
         ToCore::Refused { key: Some(key), code: Code::Gap, wire: 1, text: "no" },
-        holder(After::Nothing, None),
-        holder(After::Crash, Some("why".into())),
+        holder(After::Nothing, None, true),
+        holder(After::Crash, Some("why".into()), true),
+        holder(After::Goodbye, None, false),
         ToCore::Child { key, kind: Kind::Terminal, record: on_a_terminal(no_input(InputState::Open, record(Process::Starting, None))) },
         ToCore::Child { key, kind: Kind::Terminal, record: on_a_terminal(record(Process::Running, program)) },
         ToCore::Child { key, kind: Kind::Service, record: no_input(InputState::Broken, record(Process::Failed { step: Step::Program, errno: 2 }, None)) },
@@ -219,6 +222,7 @@ fn state() -> String {
     let state = State {
         instance: Instance([7; 16]),
         mark: b"mark".to_vec(),
+        keeps_sessions: true, // (left out, as a holder of before writes it)
         run_dir: "/run".into(),
         data_dir: "/data".into(),
         socket: "/run/s".into(),

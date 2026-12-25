@@ -109,6 +109,9 @@ limits! {
     CANCEL_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a client whose link was lost: its questions and answers are kept so long.
     CLIENT_WAIT: Duration = Duration::from_secs(60 * 60), Wait GiveUp;
+    /// Nobody is connected and nothing needs a core (`Domain::keeps_awake`) for so long without a break: it ends. As in v1. While
+    /// the machine sleeps, that time stands still.
+    REST: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// After a write that failed, before the core does something by itself again.
     WRITE_AGAIN: Duration = Duration::from_secs(5), Wait GiveUp;
 }

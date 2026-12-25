@@ -222,7 +222,9 @@ fn check_folder(folder: &Path, version: &str) -> Result<(), String> {
 pub(crate) fn to_start(data: &Path, name: &str) -> Result<PathBuf, String> {
     let cores = Cores::of(data);
     let Some(Choice { current, .. }) = cores.choice()? else {
-        return std::env::current_exe().map(|own| own.with_file_name(name)).map_err(|e| format!("this program can't be found: {e}"));
+        let beside = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?.with_file_name(name);
+        // (the system isn't asked to start something that isn't there)
+        return if beside.is_file() { Ok(beside) } else { Err(format!("nothing is installed, and {} isn't there. Install Deckhand", beside.display())) };
     };
     check(&cores, &current).map_err(|why| format!("version {current} can't be started: {why}. Install Deckhand again"))?;
     Ok(cores.program(&current, name))

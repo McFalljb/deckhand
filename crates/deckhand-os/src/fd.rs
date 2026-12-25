@@ -102,5 +102,17 @@ unsafe fn close_range(first: RawFd, end: RawFd) {
     }
 }
 
+/// From now on this process may have so many files open, or as many as the system lets it. What it could have before, if that
+/// was less: a program that it starts begins with what this process has now, so whoever starts one that is to have what
+/// everybody has gives it that back.
+pub fn may_open(most: u64) -> io::Result<Option<u64>> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let was = getrlimit(Resource::Nofile);
+    let most = most.min(was.maximum.unwrap_or(u64::MAX));
+    let Some(before) = was.current.filter(|now| *now < most) else { return Ok(None) };
+    setrlimit(Resource::Nofile, Rlimit { current: Some(most), ..was })?;
+    Ok(Some(before))
+}
+
 /// No process here has more: macOS lets nobody (`OPEN_MAX`), and on Linux the holder doesn't ask for more.
 pub const OPEN_MOST: u64 = if cfg!(target_os = "macos") { 10_240 } else { 1 << 16 };

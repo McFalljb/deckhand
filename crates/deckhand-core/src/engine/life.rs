@@ -267,6 +267,10 @@ impl Life {
         self.came(wait, came);
         None
     }
+    /// Somebody's request goes on, or something is done here that does more than look.
+    pub fn is_needed(&self) -> bool {
+        !self.requests.is_empty() || self.waits.values().any(|wait| wait.effect > Effect::Looks)
+    }
     pub fn has_line(&self) -> bool {
         !self.line.is_empty()
     }

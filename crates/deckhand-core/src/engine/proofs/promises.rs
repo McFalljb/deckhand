@@ -1246,7 +1246,10 @@ impl Watcher {
                 self.is_here = false;
             }
             Moves::ComesBack => self.comes(),
-            Moves::TimePasses => self.desk.later(crate::limits::CLIENT_WAIT),
+            Moves::TimePasses => {
+                self.desk.is_needed();
+                self.desk.later(crate::limits::CLIENT_WAIT);
+            }
             Moves::Saves => self.saved = self.desk.there.0.borrow().store.clone(),
             Moves::ClockGoesBack => {
                 self.desk.there.0.borrow_mut().wall -= 1 << 34;

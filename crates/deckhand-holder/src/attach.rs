@@ -10,6 +10,7 @@ use deckhand_holder_wire::secret::Secret;
 use deckhand_holder_wire::{Moment, Versions};
 
 use crate::core::Core;
+use crate::habits::CORE_WAIT;
 use crate::link::{Phase, Said};
 use crate::{Holder, REVISION};
 
@@ -77,13 +78,14 @@ impl<Io: HolderIo> Holder<Io> {
         if self.core.take().is_some() {
             self.after = After::Crash;
             self.watch.replaced(io.now());
+            self.end_unkept(io);
         }
     }
 
     fn attach(&mut self, io: &mut Io, id: LinkId, said: &mut Said, wire: u32, mute: bool) {
         let now = io.now();
         io.log(format_args!("a core attached (before: {:?}, {} children)", self.after, self.children.len()));
-        self.successor = None;
+        (self.successor, self.expected) = (None, None);
         self.watch.attached(now);
         said.phase = Phase::Attached;
         self.core = Some(Core::new(id, mute));
@@ -91,7 +93,7 @@ impl<Io: HolderIo> Holder<Io> {
         if mute {
             return; // it doesn't speak this language, and is here only to ask for an upgrade
         }
-        said.queue.put(&ToCore::Holder(HolderRecord { pid: self.pid, revision: REVISION, after: self.after, upgrade_failed: self.upgrade_failed.clone() }));
+        said.queue.put(&ToCore::Holder(HolderRecord { pid: self.pid, revision: REVISION, after: self.after, upgrade_failed: self.upgrade_failed.clone(), keeps_sessions: self.keeps_sessions }));
         for (key, child) in self.children.iter().filter(|(_, c)| !c.is_released()) {
             said.queue.put(&ToCore::Child { key, kind: child.kind, record: child.record(now) });
         }
@@ -110,29 +112,37 @@ impl<Io: HolderIo> Holder<Io> {
         (self.core, self.after) = (None, After::Goodbye);
         self.watch.said_goodbye(secret.is_some(), now);
         self.successor = secret.map(|secret| (secret, now.after(SUCCESSOR_WAIT)));
-        if leave == Leave::EndAll {
-            self.end_all(io);
+        match leave {
+            Leave::Stay => self.end_unkept(io),
+            Leave::Successor => self.expected = Some(now.after(CORE_WAIT)),
+            Leave::EndAll => self.end_all(io),
         }
     }
 
     /// Its link broke, or it was silent for too long.
-    pub(crate) fn core_crashed(&mut self, now: Moment) {
+    pub(crate) fn core_crashed(&mut self, io: &mut Io) {
         (self.core, self.after) = (None, After::Crash);
-        self.watch.crashed(now);
+        self.watch.crashed(io.now());
+        self.end_unkept(io);
+    }
+
+    /// The next moment at which somebody who is awaited is too late: a core that is to be started, or was, the successor, or
+    /// whoever goes on with children that end otherwise.
+    pub(crate) fn awaited_until(&self) -> Option<Moment> {
+        let expected = self.expected.filter(|_| !self.keeps_sessions);
+        [self.watch.next_deadline(), self.successor.as_ref().map(|s| s.1), expected].into_iter().flatten().min()
     }
 
     /// Starts a core when it is time to, and stops waiting for one that doesn't come.
     pub(crate) fn core_in_time(&mut self, io: &mut Io, now: Moment) {
-        if self.core.is_none() && [self.watch.next_deadline(), self.successor.as_ref().map(|s| s.1)].into_iter().flatten().any(|at| at <= now) {
-            // one that was let in just now may have said HELLO already
-            let unknown: Vec<_> = self.links.iter().filter(|(_, l)| l.said.phase != Phase::Attached).map(|(id, _)| *id).collect();
-            unknown.into_iter().for_each(|id| self.hear_link(io, id));
-        }
         // the core that is started now has no secret, so it must be welcome without one
         let missed = self.watch.missed(now);
         if missed || self.successor.as_ref().is_some_and(|s| s.1 <= now) {
             io.log(format_args!("the core that was awaited didn't come"));
             self.successor = None;
+        }
+        if self.expected.take_if(|until| *until <= now).is_some() {
+            self.end_unkept(io);
         }
         let Some(program) = self.watch.starts(now) else { return };
         match io.start_core(&program) {

@@ -7,7 +7,7 @@ mod vt;
 use deckhand_holder_wire::{
     ChildKey, Instance,
     attach::Attached,
-    message::{Code, ToCore},
+    message::{Code, ToCore, ToHolder},
     record::{ChildRecord, Process, Step},
 };
 use deckhand_protocol::{
@@ -16,8 +16,13 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::{Cx, LinkId, command::stubs, io::ProcessId},
-    model::{Domain, rows::state},
+    engine::{
+        Cx, LinkId,
+        command::stubs,
+        io::{Effect, ProcessId},
+    },
+    model::{self, Domain, rows::state},
+    settings,
 };
 
 state! {
@@ -51,7 +56,14 @@ pub enum Fate {
     /// It is certain that it never ran. `errno`: the system's reason.
     Failed { step: Step, errno: i32 },
 }
-impl Domain for Terminals {}
+impl Domain for Terminals {
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        let model::News::Settings(settings::News::KeepSessions(_)) = news else { return };
+        if cx.model.terminal.holder().is_some() {
+            says_whether_to_keep(cx);
+        }
+    }
+}
 /// Says that it is `terminal` that speaks to the holder: nobody else can make one.
 pub struct Sole(());
 #[cfg(test)]
@@ -63,8 +75,16 @@ impl Sole {
 
 // ---- the session holder. What a child prints, and how it stands with its input, is W2-E's to add.
 
+/// Whether the children go on once this core is gone. The holder hears it when the store has it, and first of all on each link:
+/// what it was told on another one may be from before.
+fn says_whether_to_keep(cx: &mut Cx<'_>) {
+    let sessions = cx.model.settings.keeps_sessions();
+    cx.tell_holder(Sole(()), &ToHolder::Keep { sessions }, Effect::Writes).expect("it always fits");
+}
+
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model.terminal.holder.insert((), it.instance);
+    says_whether_to_keep(cx);
     let children = it.children.iter().map(|(key, _, record)| (*key, fate(record))).collect();
     cx.tell(News::Attached { holder: it.instance, children });
     for (key, _, record) in &it.children {

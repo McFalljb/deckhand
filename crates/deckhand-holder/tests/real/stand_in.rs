@@ -16,7 +16,7 @@ use deckhand_os::sock;
 
 /// `deckhand-core-serve launch ...`: notes down how it was started.
 pub fn core(words: &[&str]) -> ! {
-    let ["launch", "--run", run, "--data", data] = words else { panic!("a core isn't started so: {words:?}") };
+    let ["launch", "--run", run, "--data", data, "--again"] = words else { panic!("a core isn't started so: {words:?}") };
     // it was only just started, and by a process that may still be ending
     std::thread::sleep(Duration::from_millis(50));
     let mut open: Vec<i32> = std::fs::read_dir("/dev/fd").unwrap().filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();

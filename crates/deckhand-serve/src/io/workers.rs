@@ -26,7 +26,7 @@ use deckhand_core::{
 use deckhand_files::{
     acts::{Acts, Gate},
     credentials::Places,
-    system::{System, Trash},
+    system::{self, System, Trash},
 };
 use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
@@ -184,9 +184,12 @@ impl Gate for Going {
         }
         may
     }
-    /// (the end of the core cancels every job)
     fn goes_on(&self) -> bool {
-        !self.cancelled.load(Relaxed)
+        !self.is_stopped()
+    }
+    /// (the end of the core cancels every job)
+    fn is_stopped(&self) -> bool {
+        self.cancelled.load(Relaxed)
     }
 }
 impl Worker {
@@ -208,10 +211,12 @@ impl Outside for Worker {
         self.look_by(look.launch())
     }
     fn run(&mut self, run: &Run) -> Result<Ran, Refusal> {
-        todo!()
+        run.by(|run| system::run(run, &self.going))
     }
+    /// (`launch::start` puts nothing into a sandbox yet, so there is no guest that can write to a repository. Whoever builds that has
+    /// `UsersGit` say which folders they can write to.)
     fn git(&mut self, git: &UsersGit, within: Duration) -> Box<dyn Git> {
-        todo!()
+        Box::new(system::git(git.env().clone(), vec![], within, self.going.clone()))
     }
     /// (It isn't cancelled: it takes a few seconds, and half of it is worth nothing.)
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {

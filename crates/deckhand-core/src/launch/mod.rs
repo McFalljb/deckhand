@@ -196,11 +196,11 @@ pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
 
 /// For a job that runs a program which changes something: `Outside::run`.
 pub fn run(cx: &Cx<'_>, it: ToRun) -> Result<Run, Refusal> {
-    todo!()
+    it.run(&*users(cx)?)
 }
 /// For a job that asks git: `Outside::git`.
 pub fn git(cx: &Cx<'_>) -> Result<UsersGit, Refusal> {
-    todo!()
+    Ok(UsersGit(Arc::new(env::of(&*users(cx)?, Env { is_for: For::User, sets: BTreeMap::new() }, BTreeMap::new()))))
 }
 
 /// Who it is when it asks for something. An agent that may nothing now is nobody.

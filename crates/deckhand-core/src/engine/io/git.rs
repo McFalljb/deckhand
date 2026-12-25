@@ -16,19 +16,27 @@
 //! **Time.** All that one [`Outside::git`](super::Outside::git) is asked shares the time that it was given. When that is up, or when
 //! the job is cancelled, git is asked to end, and what is left of it is killed with all that it started. What became of it is said at
 //! most [`AFTER`] later. So a job's `AT_MOST` is that time and [`AFTER`], and what else it does. Whoever has to undo something keeps
-//! time for that: a git of its own.
+//! time for that: a git of its own. But after a cancel nothing is begun any more, no undoing either: say what is left.
 //!
 //! **What was to change something and was ended has done nothing, a part, or all of it.** Nobody undoes it. Look again.
 //!
 //! **If the core is killed,** a git that it began goes on to its end by itself. Nobody hears of that, and the next core can meet its
 //! lock.
+//!
+//! The world has them from `deckhand_files::system::git`: in `deckhand-serve`, and in a domain's test in a temporary folder
+//! (`testing::a_real_worker`). A `Desk` has answers that the test writes (`testing::answers`): nobody imitates git.
+
+use std::path::Path;
 
 pub use deckhand_files::{
-    git::{AFTER, Answer, Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
-    program::{End, Ran},
+    git::{Answer, Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
+    program::{AFTER, End, Ran},
 };
-use deckhand_files::git;
-use deckhand_protocol::error::Refusal;
+use deckhand_files::{
+    acts::Gate,
+    git::{self, GitError},
+};
+use deckhand_protocol::error::{ErrorCode, Refusal};
 
 use crate::model::place::Place;
 
@@ -47,4 +55,49 @@ pub trait Git {
     fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Did, Refusal>;
     /// Commits what is staged, as if the user did it in their terminal.
     fn commit(&self, of: &Repository, message: &str) -> Result<Committed, Refusal>;
+}
+
+// ---- this machine's, with places
+
+impl<G: Gate> Git for git::Git<G> {
+    fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal> {
+        git::Git::find(self, folder.path()).map_err(refusal)
+    }
+    fn submodules(&self, of: &Repository) -> Result<Vec<Submodule>, Refusal> {
+        git::Git::submodules(self, of).map_err(refusal)
+    }
+    fn ask(&self, of: &Repository, what: &Ask<Look>, most: usize) -> Result<Answer, Refusal> {
+        git::Git::ask(self, of, what, most).map_err(refusal)
+    }
+    fn change(&self, of: &Repository, what: &Ask<Change>) -> Result<Did, Refusal> {
+        git::Git::change(self, of, what).map(did).map_err(refusal)
+    }
+    fn clone_to(&self, of: &Repository, to: &Place, how: &CloneAs) -> Result<Did, Refusal> {
+        git::Git::clone_to(self, of, to.path(), how).map(did).map_err(refusal)
+    }
+    fn commit(&self, of: &Repository, message: &str) -> Result<Committed, Refusal> {
+        let git::Committed { did: it, head } = git::Git::commit(self, of, message).map_err(refusal)?;
+        Ok(Committed { did: did(it), head })
+    }
+}
+/// (a folder whose name isn't text: then this is for the user to read, who finds it)
+fn did(it: git::Did) -> Did {
+    let place = |path: &Path| Place::new(&path.to_string_lossy()).ok();
+    Did { ran: it.ran, left: it.left.as_deref().and_then(place) }
+}
+pub(in crate::engine) fn refusal(why: GitError) -> Refusal {
+    let code = match &why {
+        GitError::NotInstalled => ErrorCode::NotInstalled,
+        GitError::Missing(_) => ErrorCode::NotFound,
+        GitError::Taken(_) => ErrorCode::AlreadyExists,
+        GitError::Malformed(_) => ErrorCode::NotReadable,
+        GitError::NotOurs(_) | GitError::Guest(_) => ErrorCode::NoAccess,
+        GitError::Redirected(_) => ErrorCode::Conflict,
+        GitError::NotAllowed(_) => ErrorCode::BadArguments,
+        GitError::TimedOut => ErrorCode::Timeout,
+        GitError::TooMuch => ErrorCode::TooLarge,
+        GitError::Stopped => ErrorCode::Cancelled,
+        GitError::Killed | GitError::Io(_) => ErrorCode::ProgramFailed,
+    };
+    Refusal::new(code, format!("Git can't do that: {why}."))
 }

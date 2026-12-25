@@ -2,28 +2,33 @@
 //! folder could make it run.
 //!
 //! [`Git::find`] looks for the repository of a folder once, when the user adds a project or Deckhand makes a worktree.
-//! After that [`Git::run`] names the recorded folders to `git`, which never looks for itself, and refuses a
+//! After that each question names the recorded folders to `git`, which never looks for itself, and is refused for a
 //! repository that a guest can write to or that was turned into a pointer to another one.
 //!
 //! **Off, whatever the settings say:** `core.fsmonitor`, hooks in files and in the settings, pagers, programs that
-//! show or merge differences or check signatures, and everything that runs `git` *in* a submodule, where its own
-//! settings name programs. For that each [`Command`] gets only a few options, and any other is an error before `git`
-//! starts. So `status` and `diff` show a submodule whose commit moved, and not what is changed inside it: look at each
-//! of [`Git::submodules`] as a repository of its own. And `git add` isn't offered: [`Command::UpdateIndex`] with
-//! `--add --remove -z --stdin` does the same for a file.
+//! show or merge differences or check signatures, a `git` that lies in the checkout, and everything that runs `git` *in* a
+//! submodule, where its own settings name programs. For that each [`Look`] and each [`Change`] has only a few options, and any
+//! other is an error before `git` starts. So `status` and `diff` show a submodule whose commit moved, and not what is changed
+//! inside it: look at each of [`Git::submodules`] as a repository of its own. And `git add` isn't offered:
+//! [`Change::UpdateIndex`] with `--add --remove -z --stdin` does the same for a file.
 //!
 //! **Another user's repository** is refused, unless the user's own settings name it in `safe.directory`, as for `git`.
 //!
 //! **Not off:** the filters (such as Git LFS) and the fetching of missing objects that the *recorded* repository's
 //! own settings, or the user's, ask for. Without them files would look changed that aren't. A guest can't write
-//! those settings. And the user's own commit isn't for this launcher: it runs their hooks, as in a terminal.
+//! those settings.
+//!
+//! **A commit is the user's own,** so [`Git::commit`] turns nothing off: it runs their hooks and signs as in their terminal, but
+//! nobody is there to answer a question. It is the only one, and takes nothing but a message.
 
-pub use crate::program::{End, Output, Ran, RunLimits};
+pub use crate::program::{AFTER, End, Ran};
 
-use crate::program::{RunError, run};
+use crate::acts::Gate;
+use crate::program::{self, GRACE, Output, RunError, RunLimits, SAID};
 use crate::read::{Links, Of, Over, ReadError, open};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fmt, io,
     os::unix::{
@@ -31,19 +36,31 @@ use std::{
         fs::MetadataExt,
     },
     path::{Component, Path, PathBuf},
-    sync::atomic::AtomicBool,
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 /// Larger than any of the files that say where a repository is.
 const POINTER: usize = 8192;
+/// And than all that the settings say of one kind.
+const SETTINGS: usize = 1 << 20;
+/// For a look at what became of a commit, after all of its time.
+const LAST_LOOK: Duration = Duration::from_millis(500);
+const _: () = assert!(GRACE.as_millis() + LAST_LOOK.as_millis() < AFTER.as_millis());
 
 /// Where a checkout and its repository are. Keep it, and don't look for it again in a folder others can write to.
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Repository {
     work_tree: PathBuf,
     git_dir: PathBuf,
     common_dir: PathBuf,
+}
+
+/// (a folder can tell something, and this ends in logs)
+impl fmt::Debug for Repository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Repository(…/{})", self.work_tree.file_name().unwrap_or_default().display())
+    }
 }
 
 /// The repository that a folder is in.
@@ -56,7 +73,7 @@ pub struct Found {
 }
 
 /// A submodule that is checked out.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Submodule {
     /// Where it is in the checkout.
     pub path: PathBuf,
@@ -64,10 +81,21 @@ pub struct Submodule {
     pub repository: Repository,
 }
 
+impl fmt::Debug for Submodule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Submodule({:?})", self.repository)
+    }
+}
+
+/// Of something that was to be changed: nothing was.
 #[derive(Debug)]
 pub enum GitError {
+    /// There is no `git` on the user's `PATH`.
+    NotInstalled,
     /// It isn't a folder, or isn't where it was when it was recorded.
     Missing(PathBuf),
+    /// Something is where a clone was to go.
+    Taken(PathBuf),
     /// It isn't what a repository has there.
     Malformed(PathBuf),
     /// It belongs to another user, whose settings `git` would follow, and the user's own don't name it as safe.
@@ -78,9 +106,9 @@ pub enum GitError {
     Redirected(PathBuf),
     /// An option that isn't on the command's list, or a name that looks like one.
     NotAllowed(OsString),
-    /// It took longer than [`RunLimits::time`].
+    /// All the time that it was given is over.
     TimedOut,
-    /// More output than [`RunLimits::output`].
+    /// More settings than anybody has.
     TooMuch,
     /// Its caller stopped it.
     Stopped,
@@ -89,14 +117,17 @@ pub enum GitError {
     Io(io::Error),
 }
 
+/// (by name, since this is said to people who may not know the user's folders)
 impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing(path) => write!(f, "{} isn't there any more", path.display()),
-            Self::Malformed(path) => write!(f, "{} isn't part of a git repository", path.display()),
-            Self::NotOurs(path) => write!(f, "{} belongs to another user, and git's safe.directory doesn't name the repository", path.display()),
-            Self::Guest(path) => write!(f, "a sandbox can write to {}", path.display()),
-            Self::Redirected(path) => write!(f, "{} leads to another repository now", path.display()),
+            Self::NotInstalled => f.write_str("there is no git on your PATH"),
+            Self::Missing(path) => write!(f, "{} isn't there any more", name(path)),
+            Self::Taken(path) => write!(f, "there is something called {} already", name(path)),
+            Self::Malformed(path) => write!(f, "{} isn't part of a git repository", name(path)),
+            Self::NotOurs(path) => write!(f, "{} belongs to another user, and git's safe.directory doesn't name the repository", name(path)),
+            Self::Guest(path) => write!(f, "a sandbox can write to {}", name(path)),
+            Self::Redirected(path) => write!(f, "{} leads to another repository now", name(path)),
             Self::NotAllowed(option) => write!(f, "git isn't started with {} here", option.display()),
             Self::TimedOut => f.write_str("git took too long and was stopped"),
             Self::TooMuch => f.write_str("git's answer is too large"),
@@ -105,6 +136,13 @@ impl fmt::Display for GitError {
             Self::Io(error) => error.fmt(f),
         }
     }
+}
+
+/// `r/.git` for a git folder, and else its last part.
+fn name(path: &Path) -> String {
+    let own = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let above = path.parent().and_then(Path::file_name).filter(|_| own == ".git");
+    above.map_or_else(|| own.clone().into_owned(), |above| format!("{}/{own}", above.to_string_lossy()))
 }
 
 impl std::error::Error for GitError {}
@@ -227,101 +265,6 @@ fn is_within(path: &Path, folder: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-/// What `git` may be asked for, each with the few options that Deckhand needs. None of these reaches the network by
-/// itself, and an alias can't take their names.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Command {
-    Apply,
-    Branch,
-    CheckIgnore,
-    Diff,
-    ForEachRef,
-    LsFiles,
-    MergeBase,
-    Restore,
-    RevList,
-    RevParse,
-    Rm,
-    ShowRef,
-    Status,
-    SymbolicRef,
-    /// To stage files, in place of `git add` (the module says why).
-    UpdateIndex,
-    Worktree,
-}
-
-impl Command {
-    /// Its name, and what it always gets.
-    fn words(self) -> &'static [&'static str] {
-        match self {
-            Self::Apply => &["apply"],
-            Self::Branch => &["branch"],
-            Self::CheckIgnore => &["check-ignore"],
-            Self::Diff => &["diff", "--ignore-submodules=dirty", "--submodule=short", "--no-ext-diff", "--no-textconv"],
-            Self::ForEachRef => &["for-each-ref"],
-            Self::LsFiles => &["ls-files"],
-            Self::MergeBase => &["merge-base"],
-            Self::Restore => &["restore"],
-            Self::RevList => &["rev-list"],
-            Self::RevParse => &["rev-parse"],
-            Self::Rm => &["rm"],
-            Self::ShowRef => &["show-ref"],
-            Self::Status => &["status", "--ignore-submodules=dirty"],
-            Self::SymbolicRef => &["symbolic-ref"],
-            Self::UpdateIndex => &["update-index"],
-            Self::Worktree => &["worktree"],
-        }
-    }
-
-    /// The options that it may get. One that ends with `=` takes any value. With others some commands start a program
-    /// that the repository names (`status -v`, `apply -3`) or write a file (`diff --output`).
-    fn options(self) -> &'static [&'static str] {
-        match self {
-            Self::Apply => &["--cached", "--whitespace=nowarn", "-R"],
-            Self::Branch => &["-d", "-D"],
-            Self::CheckIgnore => &["--stdin", "-z"],
-            Self::Diff => &["--cached", "--name-status", "--no-color", "--numstat", "-M", "-z"],
-            Self::ForEachRef => &["--format=", "--merged="],
-            Self::LsFiles => &["--cached", "--deleted", "--exclude-standard", "--others", "--stage", "-z"],
-            Self::MergeBase => &["--is-ancestor"],
-            Self::Restore => &["--source=HEAD", "--staged", "--worktree"],
-            Self::RevList => &["--branches", "--count", "--left-right", "--not", "--remotes", "--tags"],
-            Self::RevParse => &["--absolute-git-dir", "--quiet", "--show-toplevel", "--verify", "-q"],
-            Self::Rm => &["--cached", "--ignore-unmatch", "-q"],
-            Self::ShowRef => &["--verify", "-q"],
-            Self::Status => &["--ignored=matching", "--porcelain=v1", "--untracked-files=all", "--untracked-files=normal", "-z"],
-            Self::SymbolicRef => &["--short", "-q"],
-            Self::UpdateIndex => &["--add", "--remove", "--stdin", "-z"],
-            Self::Worktree => &["--detach", "--force", "--porcelain", "--quiet", "-b", "-q", "-z"],
-        }
-    }
-
-    fn check(self, args: &[OsString]) -> Result<(), GitError> {
-        let names = args.iter().position(|arg| arg == "--");
-        for arg in args[..names.unwrap_or(args.len())].iter().filter(|arg| arg.as_bytes().starts_with(b"-")) {
-            let is_listed = self.options().iter().any(|option| if option.ends_with('=') { arg.as_bytes().starts_with(option.as_bytes()) } else { arg == option });
-            // (a branch may have the name of an option that deletes the others)
-            let is_name = self == Self::Branch && names.is_none();
-            // (it asks `gpg.program`. A branch in the format may have any name)
-            let has_signature = self == Self::ForEachRef && ["(signature", "(*signature"].iter().any(|field| arg.to_string_lossy().contains(field));
-            if !is_listed || is_name || has_signature {
-                return Err(GitError::NotAllowed(arg.clone()));
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether it can write the index or a branch, which is when git runs hooks. `diff` can: it writes down that a
-    /// file has only another time, in spite of `--no-optional-locks`, and without that such a file looks changed.
-    fn may_run_hooks(self) -> bool {
-        matches!(self, Self::Apply | Self::Branch | Self::Diff | Self::Restore | Self::Rm | Self::SymbolicRef | Self::UpdateIndex | Self::Worktree)
-    }
-}
-
-/// How long it takes at most, once git's time is up or its caller stopped it, until it is said what became of it: git is asked to end
-/// and tidies up, and then somebody looks.
-pub const AFTER: Duration = Duration::from_secs(3);
-
 /// What only looks. None of these reaches the network by itself, and an alias can't take their names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Look {
@@ -364,16 +307,133 @@ pub struct Ask<C> {
     args: Vec<OsString>,
     input: Vec<u8>,
 }
+impl<C: Kind> Ask<C> {
+    pub fn new(what: C, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Self {
+        Self { what, args: args.into_iter().map(|arg| arg.as_ref().to_owned()).collect(), input: Vec::new() }
+    }
+
+    /// With this to read.
+    pub fn reads(self, input: impl Into<Vec<u8>>) -> Self {
+        Self { input: input.into(), ..self }
+    }
+
+    /// As one would type it.
+    pub fn typed(&self) -> String {
+        let args = self.args.iter().map(|arg| arg.to_string_lossy());
+        self.what.rule().typed.iter().map(|word| (*word).into()).chain(args).collect::<Vec<_>>().join(" ")
+    }
+
+    pub fn input(&self) -> &[u8] {
+        &self.input
+    }
+
+    /// Whether git may be asked this. It needs no git to say so.
+    pub fn check(&self) -> Result<(), GitError> {
+        // (no name of anything has one, and no program can be given one)
+        if let Some(arg) = self.args.iter().find(|arg| arg.as_bytes().contains(&0)) {
+            return Err(GitError::NotAllowed(arg.clone()));
+        }
+        let rule = self.what.rule();
+        let names = self.args.iter().position(|arg| arg == "--");
+        let is_option = |arg: &&OsString| arg.as_bytes().starts_with(b"-");
+        for arg in self.args[..names.unwrap_or(self.args.len())].iter().filter(is_option) {
+            let is_listed = rule.options.iter().any(|option| if option.ends_with('=') { arg.as_bytes().starts_with(option.as_bytes()) } else { arg == option });
+            // (a branch may have the name of an option that deletes the others)
+            let is_name = rule.typed == ["branch"] && names.is_none();
+            // (it asks `gpg.program`. A branch in the format may have any name)
+            let has_signature = rule.typed == ["for-each-ref"] && ["(signature", "(*signature"].iter().any(|field| arg.to_string_lossy().contains(field));
+            if !is_listed || is_name || has_signature {
+                return Err(GitError::NotAllowed(arg.clone()));
+            }
+        }
+        // (with a second name it leads the first one there)
+        let changes = rule.typed == ["symbolic-ref"] && self.args.iter().filter(|arg| !is_option(arg)).count() > 1;
+        if changes { Err(GitError::NotAllowed(self.args.last().cloned().unwrap_or_default())) } else { Ok(()) }
+    }
+}
+/// (the names in it are the user's, and this ends in logs)
+impl<C: Kind> fmt::Debug for Ask<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}({} arguments)", self.what, self.args.len())
+    }
+}
+
+/// [`Look`] or [`Change`].
+pub trait Kind: Copy + fmt::Debug {
+    fn rule(self) -> Rule;
+}
+/// How git is asked for something.
+pub struct Rule {
+    /// Its name.
+    typed: &'static [&'static str],
+    /// What it always gets.
+    always: &'static [&'static str],
+    /// The options that it may get. One that ends with `=` takes any value. With others some commands start a program that the
+    /// repository names (`status -v`, `apply -3`) or write a file (`diff --output`).
+    options: &'static [&'static str],
+}
+impl Rule {
+    const fn of(typed: &'static [&'static str], options: &'static [&'static str]) -> Self {
+        Self { typed, always: &[], options }
+    }
+}
+impl Kind for Look {
+    fn rule(self) -> Rule {
+        match self {
+            Self::CatFile => Rule::of(&["cat-file"], &["-e", "-s", "-t"]),
+            Self::CheckIgnore => Rule::of(&["check-ignore"], &["--stdin", "-z"]),
+            Self::Diff => Rule {
+                typed: &["diff"],
+                always: &["--ignore-submodules=dirty", "--submodule=short", "--no-ext-diff", "--no-textconv"],
+                options: &["--cached", "--name-status", "--no-color", "--numstat", "-M", "-z"],
+            },
+            Self::ForEachRef => Rule::of(&["for-each-ref"], &["--format=", "--merged="]),
+            Self::LsFiles => Rule::of(&["ls-files"], &["--cached", "--deleted", "--exclude-standard", "--others", "--stage", "-z"]),
+            Self::MergeBase => Rule::of(&["merge-base"], &["--is-ancestor"]),
+            Self::RevList => Rule::of(&["rev-list"], &["--branches", "--count", "--left-right", "--not", "--remotes", "--tags"]),
+            Self::RevParse => Rule::of(&["rev-parse"], &["--absolute-git-dir", "--quiet", "--show-toplevel", "--verify", "-q"]),
+            Self::ShowRef => Rule::of(&["show-ref"], &["--verify", "-q"]),
+            Self::Status => Rule {
+                typed: &["status"],
+                always: &["--ignore-submodules=dirty"],
+                options: &["--ignored=matching", "--porcelain=v1", "--untracked-files=all", "--untracked-files=normal", "-z"],
+            },
+            Self::SymbolicRef => Rule::of(&["symbolic-ref"], &["--short", "-q"]),
+            Self::Worktrees => Rule::of(&["worktree", "list"], &["--porcelain", "-z"]),
+        }
+    }
+}
+impl Kind for Change {
+    fn rule(self) -> Rule {
+        match self {
+            Self::Apply => Rule::of(&["apply"], &["--cached", "--whitespace=nowarn", "-R"]),
+            Self::Branch => Rule::of(&["branch"], &["-d", "-D"]),
+            Self::Restore => Rule::of(&["restore"], &["--source=HEAD", "--staged", "--worktree"]),
+            Self::Rm => Rule::of(&["rm"], &["--cached", "--ignore-unmatch", "-q"]),
+            Self::UpdateIndex => Rule::of(&["update-index"], &["--add", "--remove", "--stdin", "-z"]),
+            Self::WorktreeAdd => Rule::of(&["worktree", "add"], &["--detach", "--quiet", "-b", "-q"]),
+            Self::WorktreePrune => Rule::of(&["worktree", "prune"], &[]),
+            Self::WorktreeRemove => Rule::of(&["worktree", "remove"], &["--force"]),
+        }
+    }
+}
+
 /// What git said.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Answer {
     /// Its exit code. Some questions are answered with it.
     pub code: i32,
     pub out: Vec<u8>,
     /// Whether there was more than `out`.
     pub cut: bool,
-    /// The start of what it said was wrong.
+    /// The start of what it said was wrong. It can have paths in it.
     pub errors: String,
+}
+/// (what it said is for whoever asked, and this ends in logs)
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Answer({}, {} bytes{})", self.code, self.out.len(), if self.cut { ", and there was more" } else { "" })
+    }
 }
 
 /// What came of a git that was to change something. It was begun.
@@ -417,18 +477,21 @@ pub struct CloneAs {
     pub borrows: bool,
 }
 
-/// How `git` is started.
-#[derive(Clone, Copy, Debug)]
-pub struct Git<'a> {
-    /// The user's `git`, by its path, or by its name on the `PATH`.
-    pub program: &'a Path,
+/// The user's `git`, for some time and as long as `gate` lets it: all that it is asked in that time, one after the other. Whoever has
+/// the system makes one: `system::git`.
+pub struct Git<G> {
+    /// All of the user's own environment, as their login shell has it. Its `PATH` says which `git`.
+    env: Arc<BTreeMap<String, String>>,
     /// All folders that a guest can write to now.
-    pub guests: &'a [PathBuf],
-    pub limits: RunLimits,
+    guests: Vec<PathBuf>,
+    until: Instant,
+    gate: G,
 }
 
-const ALWAYS: &[&str] =
-    &["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "--git-dir"];
+const ALWAYS: &[&str] = &["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false"];
+
+/// What each question gets, but for those that aren't about paths: they mean the files with these very names.
+const NAMES: &str = "--literal-pathspecs";
 
 /// Variables of the environment that would lead `git` to another repository, or change what it does with this one.
 const NOT_INHERITED: [&str; 19] = [
@@ -457,18 +520,152 @@ fn me() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-impl Git<'_> {
-    /// The repository that `folder` is in, if any. The folder has to be one the user trusts.
-    pub fn find(&self, folder: &Path, stop: &AtomicBool) -> Result<Option<Found>, GitError> {
-        self.find_as(me(), folder, stop)
+impl<G: Gate> Git<G> {
+    /// All that it is asked has come to its end `within` this time from now, and what became of it is said at most [`AFTER`] later.
+    pub(crate) fn new(env: Arc<BTreeMap<String, String>>, guests: Vec<PathBuf>, within: Duration, gate: G) -> Self {
+        let now = Instant::now();
+        // (whoever says "for ever" has a year)
+        let until = now.checked_add(within).unwrap_or(now + Duration::from_secs(365 * 24 * 60 * 60));
+        Self { env, guests, until, gate }
     }
 
-    fn find_as(&self, me: u32, folder: &Path, stop: &AtomicBool) -> Result<Option<Found>, GitError> {
+    /// The repository that `folder` is in, if any. The folder has to be one the user trusts.
+    pub fn find(&self, folder: &Path) -> Result<Option<Found>, GitError> {
+        self.through(|| self.find_as(me(), folder))
+    }
+
+    /// The submodules of a checkout that are checked out themselves. Where a submodule's git folder is follows from
+    /// the repository, or it is in the submodule: what the submodule says about it isn't asked, since a guest may have
+    /// written that. One that `.gitmodules` doesn't have isn't there.
+    pub fn submodules(&self, repository: &Repository) -> Result<Vec<Submodule>, GitError> {
+        self.through(|| self.checked_out(repository))
+    }
+
+    /// Asks git something at the top of the checkout. An exit code other than 0 isn't an error here. Of the answer it gives so many
+    /// bytes at most.
+    pub fn ask(&self, repository: &Repository, ask: &Ask<Look>, most: usize) -> Result<Answer, GitError> {
+        ask.check()?;
+        self.through(|| {
+            self.check(repository)?;
+            self.answer(repository, ask, most)
+        })
+    }
+
+    /// Has git change something there. **An error: it never began, and nothing was done.**
+    pub fn change(&self, repository: &Repository, ask: &Ask<Change>) -> Result<Did, GitError> {
+        ask.check()?;
+        self.through(|| {
+            self.check(repository)?;
+            let ran = self.act(self.question(repository, ask, true)?, &ask.input)?;
+            Ok(did(ran, repository.git_dir.join(LOCK)))
+        })
+    }
+
+    /// Makes a clone, where nothing is, in a folder that is there. An error: as in [`Self::change`].
+    pub fn clone_to(&self, repository: &Repository, to: &Path, how: &CloneAs) -> Result<Did, GitError> {
+        self.through(|| {
+            self.check(repository)?;
+            let hooks = self.hooks(repository)?;
+            // (a link anywhere in the path leads to another folder than the one that was meant)
+            let folder = to.parent().filter(|folder| folder.canonicalize().is_ok_and(|real| real == **folder));
+            let folder = folder.ok_or_else(|| GitError::Missing(to.parent().unwrap_or(to).into()))?;
+            match to.symlink_metadata() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(_) => return Err(GitError::Taken(to.into())),
+            }
+            let mut git = self.bare_command()?;
+            // (from nowhere, so that no other repository's settings count)
+            git.args(ALWAYS).args(["clone", "--quiet", "--no-recurse-submodules"]).current_dir("/").env("GIT_CEILING_DIRECTORIES", folder);
+            git.args(how.borrows.then_some("--shared"));
+            git.args(how.branch.iter().map(|branch| format!("--branch={branch}")));
+            // (the recorded folder, and not the checkout, whose `.git` can lead elsewhere by now)
+            git.arg("--").arg(&repository.git_dir).arg(to);
+            switch_off(&mut git, hooks);
+            Ok(did(self.act(git, b"")?, to.into()))
+        })
+    }
+
+    /// Commits what is staged, with this message, as if the user did it in a terminal in the checkout: with their environment, their
+    /// hooks and their signature. Nobody can answer what one of those asks. An error: as in [`Self::change`].
+    pub fn commit(&self, repository: &Repository, message: &str) -> Result<Committed, GitError> {
+        self.through(|| {
+            self.check(repository)?;
+            // here git looks for the repository by itself, since hooks count on that
+            let there = self.allowed(me(), &repository.work_tree, |owner| look_at(&repository.work_tree, owner))?;
+            if there.is_none_or(|found| found.repository != *repository) {
+                return Err(GitError::Redirected(repository.work_tree.join(".git")));
+            }
+            let before = self.head(repository, self.limits(SETTINGS)?, &|| self.gate.is_stopped())?;
+            let mut git = self.users_command()?;
+            git.args(["commit", "-F", "-"]).current_dir(&repository.work_tree);
+            let ran = self.act(git, message.as_bytes())?;
+            // (also if there is no time left, or nobody wants to know)
+            let last = RunLimits { time: LAST_LOOK, grace: Duration::ZERO, output: SETTINGS };
+            let head = match self.head(repository, last, &|| false) {
+                Ok(now) if now == before => Head::AsBefore,
+                Ok(Some(new)) => Head::New(new),
+                Ok(None) | Err(_) => Head::Unknown,
+            };
+            Ok(Committed { did: did(ran, repository.git_dir.join(LOCK)), head })
+        })
+    }
+
+    // ---- what they are made of, once the gate is open
+
+    fn through<T>(&self, act: impl FnOnce() -> Result<T, GitError>) -> Result<T, GitError> {
+        let (mut act, mut done) = (Some(act), Err(GitError::Stopped));
+        self.gate.through(&mut || {
+            if let Some(act) = act.take() {
+                done = act();
+            }
+        });
+        done
+    }
+
+    fn limits(&self, output: usize) -> Result<RunLimits, GitError> {
+        let time = self.until.saturating_duration_since(Instant::now());
+        if time.is_zero() { Err(GitError::TimedOut) } else { Ok(RunLimits { time, grace: GRACE, output }) }
+    }
+
+    /// Runs what changes something: the gate is asked right before it.
+    fn act(&self, git: std::process::Command, input: &[u8]) -> Result<Ran, GitError> {
+        if !self.gate.goes_on() {
+            return Err(GitError::Stopped);
+        }
+        Ok(program::act(git, input, self.limits(SAID)?, &|| self.gate.is_stopped())?)
+    }
+
+    /// Runs what only looks.
+    fn run(&self, git: std::process::Command, input: &[u8]) -> Result<Output, GitError> {
+        Ok(program::run(git, input, self.limits(SETTINGS)?, &|| self.gate.is_stopped())?)
+    }
+
+    fn answer(&self, repository: &Repository, ask: &Ask<Look>, most: usize) -> Result<Answer, GitError> {
+        // (`diff` writes the index: it notes that a file has only another time, in spite of `--no-optional-locks`, and without that such
+        // a file looks changed. That runs hooks)
+        let git = self.question(repository, ask, ask.what == Look::Diff)?;
+        let Output { bytes, cut, code, errors } = program::ask(git, &ask.input, self.limits(most)?, &|| self.gate.is_stopped())?;
+        Ok(Answer { code, out: bytes, cut, errors })
+    }
+
+    /// What `HEAD` is. `None`: there is no commit yet.
+    fn head(&self, repository: &Repository, limits: RunLimits, stop: &dyn Fn() -> bool) -> Result<Option<String>, GitError> {
+        let ask = Ask::new(Look::RevParse, ["--verify", "-q", "HEAD"]);
+        let output = program::run(self.question(repository, &ask, false)?, b"", limits, stop)?;
+        match output.code {
+            0 => Ok(Some(String::from_utf8_lossy(&output.bytes).trim().into())),
+            1 => Ok(None),
+            _ => Err(io::Error::other(output.errors).into()),
+        }
+    }
+
+    fn find_as(&self, me: u32, folder: &Path) -> Result<Option<Found>, GitError> {
         let real = folder.canonicalize().map_err(|_| GitError::Missing(folder.into()))?;
         for work_tree in real.ancestors() {
-            let found = self.allowed(me, work_tree, stop, |owner| {
+            let found = self.allowed(me, work_tree, |owner| {
                 let found = look_at(work_tree, owner)?;
-                found.as_ref().map_or(Ok(()), |found| found.repository.check(self.guests, owner))?;
+                found.as_ref().map_or(Ok(()), |found| found.repository.check(&self.guests, owner))?;
                 Ok(found)
             })?;
             if found.is_some() {
@@ -478,18 +675,15 @@ impl Git<'_> {
         Ok(None)
     }
 
-    /// The submodules of a checkout that are checked out themselves. Where a submodule's git folder is follows from
-    /// the repository, or it is in the submodule: what the submodule says about it isn't asked, since a guest may have
-    /// written that. One that `.gitmodules` doesn't have isn't there.
-    pub fn submodules(&self, repository: &Repository, stop: &AtomicBool) -> Result<Vec<Submodule>, GitError> {
-        self.check(repository, stop)?;
+    fn checked_out(&self, repository: &Repository) -> Result<Vec<Submodule>, GitError> {
+        self.check(repository)?;
         let file = repository.work_tree.join(".gitmodules");
-        let settings = match open(&file, Links::Refuse, Of::SignIn).and_then(|mut file| file.read(self.limits.output, Over::Refuse)) {
+        let settings = match open(&file, Links::Refuse, Of::SignIn).and_then(|mut file| file.read(SETTINGS, Over::Refuse)) {
             Err(ReadError::Missing) => return Ok(Vec::new()),
             settings => settings.map_err(|_| GitError::Malformed(file.clone()))?.bytes,
         };
         let is_inside = |path: &Path| path.components().all(|part| matches!(part, Component::Normal(_))) && !path.as_os_str().is_empty();
-        let output = self.config(&repository.work_tree, &["--file", "-", "--get-regexp", r"^submodule\..*\.path$"], &settings, stop)?;
+        let output = self.config(&repository.work_tree, &["--file", "-", "--get-regexp", r"^submodule\..*\.path$"], &settings)?;
         if output.code > 1 {
             return Err(GitError::Malformed(file));
         }
@@ -507,11 +701,13 @@ impl Git<'_> {
             return Ok(Vec::new());
         }
         let args = ["-z", "--stage", "--"].map(OsStr::new).into_iter().chain(names.iter().map(|(path, _)| path.as_os_str()));
-        let output = self.run(repository, Command::LsFiles, args, b"", stop)?;
-        if output.code != 0 {
+        let output = self.answer(repository, &Ask::new(Look::LsFiles, args), SETTINGS)?;
+        if output.cut {
+            return Err(GitError::TooMuch);
+        } else if output.code != 0 {
             return Err(io::Error::other(output.errors).into());
         }
-        let is_one = |path: &Path| output.bytes.split(|byte| *byte == 0).any(|line| line.starts_with(b"160000 ") && line.ends_with(&[b"\t", path.as_os_str().as_bytes()].concat()));
+        let is_one = |path: &Path| output.out.split(|byte| *byte == 0).any(|line| line.starts_with(b"160000 ") && line.ends_with(&[b"\t", path.as_os_str().as_bytes()].concat()));
         let mut submodules = Vec::new();
         for (path, name) in names {
             let work_tree = repository.work_tree.join(path);
@@ -526,22 +722,22 @@ impl Git<'_> {
         Ok(submodules)
     }
 
-    fn check(&self, repository: &Repository, stop: &AtomicBool) -> Result<(), GitError> {
-        self.allowed(me(), &repository.work_tree, stop, |owner| repository.check(self.guests, owner))
+    fn check(&self, repository: &Repository) -> Result<(), GitError> {
+        self.allowed(me(), &repository.work_tree, |owner| repository.check(&self.guests, owner))
     }
 
     /// Does `look` for a repository of this user's, and then for anyone's, if the user's settings allow that.
-    fn allowed<T>(&self, me: u32, work_tree: &Path, stop: &AtomicBool, look: impl Fn(Option<u32>) -> Result<T, GitError>) -> Result<T, GitError> {
+    fn allowed<T>(&self, me: u32, work_tree: &Path, look: impl Fn(Option<u32>) -> Result<T, GitError>) -> Result<T, GitError> {
         match look(Some(me)) {
-            Err(GitError::NotOurs(_)) if self.is_safe(work_tree, stop)? => look(None),
+            Err(GitError::NotOurs(_)) if self.is_safe(work_tree)? => look(None),
             result => result,
         }
     }
 
     /// Whether `safe.directory` names a checkout, by git's own rules. Git doesn't ask it when it is told where the
     /// repository is. Only the settings of the user and the machine count: a repository can't vouch for itself.
-    fn is_safe(&self, work_tree: &Path, stop: &AtomicBool) -> Result<bool, GitError> {
-        let output = self.config(work_tree, &["--type=path", "--get-all", "safe.directory"], b"", stop)?;
+    fn is_safe(&self, work_tree: &Path) -> Result<bool, GitError> {
+        let output = self.config(work_tree, &["--type=path", "--get-all", "safe.directory"], b"")?;
         // (none, or settings that can't be read)
         if output.code != 0 {
             return Ok(false);
@@ -564,37 +760,25 @@ impl Git<'_> {
         Ok(is_safe)
     }
 
-    /// Runs `command` at the top of the checkout, with `input` to read, until `stop` says otherwise. An exit code other
-    /// than 0 isn't an error here.
-    ///
-    /// What begins with `-` has to be one of the few options that the command may get, unless it comes after a `--`: put
-    /// that before names that others choose, and always before the names of branches to delete. Paths mean the files with
-    /// these very names.
-    pub fn run(&self, repository: &Repository, command: Command, args: impl IntoIterator<Item = impl AsRef<OsStr>>, input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
-        let args: Vec<OsString> = args.into_iter().map(|arg| arg.as_ref().to_owned()).collect();
-        command.check(&args)?;
-        self.check(repository, stop)?;
-        let hooks = if command.may_run_hooks() { self.hooks(repository, stop)? } else { Vec::new() };
-        let mut git = self.command(repository);
-        if command != Command::CheckIgnore {
-            git.arg("--literal-pathspecs"); // (it refuses the flag, and takes no patterns)
+    /// `ask`, at the top of the checkout.
+    fn question<C: Kind>(&self, repository: &Repository, ask: &Ask<C>, runs_hooks: bool) -> Result<std::process::Command, GitError> {
+        let hooks = if runs_hooks { self.hooks(repository)? } else { Vec::new() };
+        let rule = ask.what.rule();
+        let mut git = self.command(repository)?;
+        if rule.typed != ["check-ignore"] {
+            git.arg(NAMES); // (it refuses the flag, and takes no patterns)
         }
-        git.args(command.words()).args(args);
-        // by the environment, since a hook may have a "=" in its name
-        git.env("GIT_CONFIG_COUNT", hooks.len().to_string());
-        for (n, mut key) in hooks.into_iter().enumerate() {
-            key.push(".enabled");
-            git.env(format!("GIT_CONFIG_KEY_{n}"), key).env(format!("GIT_CONFIG_VALUE_{n}"), "false");
-        }
-        Ok(run(git, input, self.limits, stop)?)
+        git.args(rule.typed).args(rule.always).args(&ask.args);
+        switch_off(&mut git, hooks);
+        Ok(git)
     }
 
     /// The hooks that the settings name (git 2.54 and later). `core.hooksPath` doesn't turn them off, and nothing
     /// turns off all of them.
-    fn hooks(&self, repository: &Repository, stop: &AtomicBool) -> Result<Vec<OsString>, GitError> {
-        let mut git = self.command(repository);
+    fn hooks(&self, repository: &Repository) -> Result<Vec<OsString>, GitError> {
+        let mut git = self.command(repository)?;
         git.args(["config", "-z", "--name-only", "--get-regexp", r"^hook\."]).env("GIT_CONFIG_COUNT", "0");
-        let output = run(git, b"", self.limits, stop)?;
+        let output = self.run(git, b"")?;
         match output.code {
             0 => {}
             1 => return Ok(Vec::new()), // none
@@ -608,25 +792,53 @@ impl Git<'_> {
         Ok(hooks)
     }
 
-    fn command(&self, repository: &Repository) -> std::process::Command {
-        let mut git = self.bare_command();
-        git.args(ALWAYS).arg(&repository.git_dir).arg("--work-tree").arg(&repository.work_tree).current_dir(&repository.work_tree);
-        git
+    fn command(&self, repository: &Repository) -> Result<std::process::Command, GitError> {
+        let mut git = self.bare_command()?;
+        git.args(ALWAYS).arg("--git-dir").arg(&repository.git_dir).arg("--work-tree").arg(&repository.work_tree).current_dir(&repository.work_tree);
+        Ok(git)
     }
 
     /// Asks for settings without those of any repository, also not of the one that `within` is in.
-    fn config(&self, within: &Path, args: &[&str], input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
-        let mut git = self.bare_command();
+    fn config(&self, within: &Path, args: &[&str], input: &[u8]) -> Result<Output, GitError> {
+        let mut git = self.bare_command()?;
         git.args(["config", "-z"]).args(args).current_dir(within).env("GIT_DIR", "/dev/null").env("GIT_CONFIG_COUNT", "0");
-        Ok(run(git, input, self.limits, stop)?)
+        self.run(git, input)
     }
 
-    fn bare_command(&self) -> std::process::Command {
-        let mut git = std::process::Command::new(self.program);
-        for name in NOT_INHERITED {
-            git.env_remove(name);
-        }
-        git
+    /// Without the folders on the user's `PATH` that depend on where git starts, such as `./node_modules/.bin`: a repository could have
+    /// a `git` or a `git-lfs` of its own there.
+    fn bare_command(&self) -> Result<std::process::Command, GitError> {
+        let mut git = self.users_command()?;
+        git.env("PATH", program::whole_paths(self.path()).collect::<Vec<_>>().join(":"));
+        Ok(git)
+    }
+
+    /// With all of their environment, but for what leads to another repository. It asks nobody for a password.
+    fn users_command(&self) -> Result<std::process::Command, GitError> {
+        let mut git = std::process::Command::new(program::on_path("git", self.path()).ok_or(GitError::NotInstalled)?);
+        git.env_clear().envs(self.env.iter().filter(|(name, _)| !NOT_INHERITED.contains(&name.as_str()))).env("GIT_TERMINAL_PROMPT", "0");
+        Ok(git)
+    }
+
+    fn path(&self) -> &str {
+        self.env.get("PATH").map_or("", String::as_str)
+    }
+}
+
+/// What git holds while it changes the index.
+const LOCK: &str = "index.lock";
+
+fn did(ran: Ran, left: PathBuf) -> Did {
+    let is_there = ran.end != End::Code(0) && left.symlink_metadata().is_ok();
+    Did { ran, left: is_there.then_some(left) }
+}
+
+/// By the environment, since a hook may have a "=" in its name.
+fn switch_off(git: &mut std::process::Command, hooks: Vec<OsString>) {
+    git.env("GIT_CONFIG_COUNT", hooks.len().to_string());
+    for (n, mut key) in hooks.into_iter().enumerate() {
+        key.push(".enabled");
+        git.env(format!("GIT_CONFIG_KEY_{n}"), key).env(format!("GIT_CONFIG_VALUE_{n}"), "false");
     }
 }
 

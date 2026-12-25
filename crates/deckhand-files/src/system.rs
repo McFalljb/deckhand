@@ -1,7 +1,8 @@
-//! This machine's disk, for [`crate::acts`]. The program gives it to its workers, and a test to a domain's, in a folder of the
-//! test's own: so there is one.
+//! This machine: its disk, for [`crate::acts`], and its programs. `deckhand-serve` gives them to its workers, and a test to a
+//! domain's, in a folder of the test's own: so there is one.
 
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
@@ -10,6 +11,9 @@ use std::{
         unix::ffi::{OsStrExt, OsStringExt},
     },
     path::{Component, Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
 };
 
 use rustix::{
@@ -18,13 +22,37 @@ use rustix::{
 };
 
 use crate::{
-    acts::{Bin, Drive, Id, Kind, Open, SignIn, Thing, Whole, is_own},
+    acts::{Bin, Drive, Gate, Id, Kind, Open, SignIn, Thing, Whole, is_own},
     credentials::{Credentials, Places},
+    git::Git,
+    program::{GRACE, Ran, Run, RunError, RunLimits, SAID, act, on_path},
     read::{self, Links, Of, Over, ReadError, is_name},
     save::{self, Saved, Why},
     tree::open_folder_as,
     write::{Sync, make_folders, nonce, permissions, rename_new_at, sync},
 };
+
+/// This machine's git, for `within` this time from now: all that it is asked has come to its end then, and what became of it is said at
+/// most `program::AFTER` later. `env`: all of the user's own. `guests`: all folders that a guest can write to now.
+pub fn git<G: Gate>(env: Arc<BTreeMap<String, String>>, guests: Vec<PathBuf>, within: Duration, gate: G) -> Git<G> {
+    Git::new(env, guests, within, gate)
+}
+
+/// Runs a program that changes something. **An error: it never began, and nothing was done.** It reads nothing.
+pub fn run(run: &Run, gate: &impl Gate) -> Result<Ran, RunError> {
+    let program = if run.program.contains('/') { Some(run.program.clone().into()) } else { on_path(&run.program, run.env.get("PATH").map_or("", String::as_str)) };
+    let program = program.ok_or_else(|| RunError::Io(io::ErrorKind::NotFound.into()))?;
+    let mut command = Command::new(program);
+    command.args(&run.args).current_dir(&run.folder).env_clear().envs(&run.env);
+    let limits = RunLimits { time: run.within, grace: GRACE, output: SAID };
+    let (mut command, mut ran) = (Some(command), Err(RunError::Stopped));
+    gate.through(&mut || {
+        if let Some(command) = command.take().filter(|_| gate.goes_on()) {
+            ran = act(command, b"", limits, &|| gate.is_stopped()).map_err(RunError::Io);
+        }
+    });
+    ran
+}
 
 /// What a new file of a save may be, before the user's own mask takes from it.
 const NEW: u32 = 0o666;

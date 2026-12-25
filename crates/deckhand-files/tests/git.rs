@@ -1,22 +1,81 @@
 //! The `git` launcher, against the real `git` and folders that are set as traps.
 
-use deckhand_files::git::{Command, Found, Git, GitError, Output, Repository, RunLimits};
+use deckhand_files::{
+    acts::Gate,
+    git::{Answer, Ask, Change, CloneAs, Committed, Did, End, Found, Git, GitError, Head, Kind, Look, Repository},
+    system,
+};
 use std::{
+    cell::Cell,
+    collections::BTreeMap,
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
-    path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-const LIMITS: RunLimits = RunLimits { time: Duration::from_secs(20), grace: Duration::from_secs(2), output: 1 << 20 };
+/// Longer than anything here takes.
+const LONG: Duration = Duration::from_secs(60);
+const MOST: usize = 1 << 20;
+
 /// Nobody stops it.
-static GO: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy)]
+struct Go;
+impl Gate for Go {
+    fn through(&self, act: &mut dyn FnMut()) -> bool {
+        act();
+        true
+    }
+    fn goes_on(&self) -> bool {
+        true
+    }
+    fn is_stopped(&self) -> bool {
+        false
+    }
+}
+/// It is stopped once this is there, which the program itself makes: so nobody has to be fast. And whether the act was closed when
+/// something was asked.
+struct Until<'a>(&'a Path, Cell<bool>);
+impl<'a> Until<'a> {
+    fn new(file: &'a Path) -> Self {
+        Self(file, Cell::new(false))
+    }
+}
+impl Gate for &Until<'_> {
+    fn through(&self, act: &mut dyn FnMut()) -> bool {
+        self.1.set(true);
+        act();
+        self.1.set(false);
+        true
+    }
+    fn goes_on(&self) -> bool {
+        !self.is_stopped()
+    }
+    fn is_stopped(&self) -> bool {
+        assert!(self.1.get(), "something runs outside of the gate");
+        self.0.exists()
+    }
+}
+/// It is over: nothing may begin.
+#[derive(Clone)]
+struct Shut;
+impl Gate for Shut {
+    fn through(&self, _: &mut dyn FnMut()) -> bool {
+        false
+    }
+    fn goes_on(&self) -> bool {
+        false
+    }
+    fn is_stopped(&self) -> bool {
+        true
+    }
+}
 
 struct Place {
     _folder: tempfile::TempDir,
     root: PathBuf,
-    program: PathBuf,
+    env: Arc<BTreeMap<String, String>>,
 }
 
 impl Place {
@@ -24,9 +83,10 @@ impl Place {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
         fs::create_dir(root.join("home")).unwrap();
-        let place = Self { _folder: folder, program: root.join("git"), root };
         // the real git, with none of this machine's settings
-        place.script("git", &format!("HOME='{}' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL='{0}/settings' exec git \"$@\"", place.at("home").display()));
+        let (path, home) = (std::env::var("PATH").unwrap(), root.join("home").display().to_string());
+        let env = [("PATH", &*path), ("HOME", &home), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", &format!("{home}/settings"))].map(|(name, is)| (name.into(), is.into()));
+        let place = Self { _folder: folder, root, env: Arc::new(env.into()) };
         place.write("home/settings", "[user]\nname = t\nemail = t@example.invalid\n[init]\ndefaultBranch = main\n[protocol \"file\"]\nallow = always\n");
         place
     }
@@ -47,7 +107,7 @@ impl Place {
 
     /// `git` as anybody runs it, with nothing turned off. Whether it succeeds.
     fn plain(&self, within: &str, args: &[&str]) -> bool {
-        std::process::Command::new(self.at("git")).current_dir(self.at(within)).args(args).output().unwrap().status.success()
+        std::process::Command::new("git").env_clear().envs(&*self.env).current_dir(self.at(within)).args(args).output().unwrap().status.success()
     }
 
     /// A repository with one commit of the file `a`.
@@ -57,12 +117,19 @@ impl Place {
         assert!(self.plain(name, &["add", "."]) && self.plain(name, &["commit", "-qm", name]));
     }
 
-    fn git<'a>(&'a self, guests: &'a [PathBuf]) -> Git<'a> {
-        Git { program: &self.program, guests, limits: LIMITS }
+    /// What the user has more in their environment.
+    fn with(&self, more: &[(&str, &str)]) -> Arc<BTreeMap<String, String>> {
+        let mut env = (*self.env).clone();
+        env.extend(more.iter().map(|(name, is)| (name.to_string(), is.to_string())));
+        Arc::new(env)
+    }
+
+    fn git(&self, guests: &[PathBuf]) -> Git<Go> {
+        system::git(self.env.clone(), guests.into(), LONG, Go)
     }
 
     fn look(&self, path: &str) -> Result<Option<Found>, GitError> {
-        self.git(&[]).find(&self.at(path), &GO)
+        self.git(&[]).find(&self.at(path))
     }
 
     fn find(&self, path: &str) -> Found {
@@ -85,58 +152,81 @@ impl Place {
         fs::remove_file(self.at("mark")).is_ok()
     }
 
-    fn run_with(&self, guests: &[PathBuf], repository: &Repository, command: Command, args: &[&str], input: &str) -> Result<Output, GitError> {
-        self.git(guests).run(repository, command, args, input.as_bytes(), &GO)
+    fn run_with<C: Asked>(&self, guests: &[PathBuf], repository: &Repository, what: C, args: &[&str], input: &str) -> Result<(i32, Vec<u8>, String), GitError> {
+        what.asks(&self.git(guests), repository, &Ask::new(what, args).reads(input))
     }
 
-    fn run(&self, repository: &Repository, command: Command, args: &[&str], input: &str) -> String {
-        let output = self.run_with(&[], repository, command, args, input).unwrap();
-        assert_eq!((output.code, output.errors.as_str()), (0, ""), "{command:?} {args:?}");
-        String::from_utf8(output.bytes).unwrap()
+    fn run<C: Asked>(&self, repository: &Repository, what: C, args: &[&str], input: &str) -> String {
+        let (code, said, errors) = self.run_with(&[], repository, what, args, input).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert_eq!((code, errors.as_str()), (0, ""), "{what:?} {args:?}: {said}");
+        said
+    }
+}
+
+/// Both kinds of a question, for what holds for each: its code, what it said, and what was wrong.
+trait Asked: Kind {
+    fn asks(self, git: &Git<Go>, repository: &Repository, ask: &Ask<Self>) -> Result<(i32, Vec<u8>, String), GitError>;
+}
+impl Asked for Look {
+    fn asks(self, git: &Git<Go>, repository: &Repository, ask: &Ask<Self>) -> Result<(i32, Vec<u8>, String), GitError> {
+        let Answer { code, out, cut, errors } = git.ask(repository, ask, MOST)?;
+        assert!(!cut);
+        Ok((code, out, errors))
+    }
+}
+impl Asked for Change {
+    fn asks(self, git: &Git<Go>, repository: &Repository, ask: &Ask<Self>) -> Result<(i32, Vec<u8>, String), GitError> {
+        let Did { ran, left } = git.change(repository, ask)?;
+        let End::Code(code) = ran.end else { panic!("{ran:?}") };
+        assert_eq!((left, ran.cut), (None, false));
+        Ok((code, ran.said, String::new()))
     }
 }
 
 const STATUS: &[&str] = &["--porcelain=v1", "-z", "--untracked-files=all"];
 
-/// Every command, at least once, as the Changes view and the worktrees use them.
+/// Every question, at least once, as the Changes view and the worktrees use them.
 fn run_all(place: &Place, repository: &Repository) {
-    let run = |command, args: &[&str], input: &str| place.run(repository, command, args, input);
+    let look = |what: Look, args: &[&str], input: &str| place.run(repository, what, args, input);
+    let change = |what: Change, args: &[&str], input: &str| place.run(repository, what, args, input);
     let file = repository.work_tree().join("a");
     fs::write(&file, "changed\n").unwrap();
-    assert!(run(Command::Status, STATUS, "").contains(" M a\0"));
-    let patch = run(Command::Diff, &["--no-color", "-M", "--", "a"], "");
+    assert!(look(Look::Status, STATUS, "").contains(" M a\0"));
+    let patch = look(Look::Diff, &["--no-color", "-M", "--", "a"], "");
     assert!(patch.contains("+changed"));
-    assert!(run(Command::Diff, &["--numstat", "-z", "HEAD"], "").contains("\ta\0"));
-    run(Command::Apply, &["--cached", "--whitespace=nowarn"], &patch);
-    run(Command::Restore, &["--staged", "--", "a"], "");
+    assert!(look(Look::Diff, &["--numstat", "-z", "HEAD"], "").contains("\ta\0"));
+    change(Change::Apply, &["--cached", "--whitespace=nowarn"], &patch);
+    change(Change::Restore, &["--staged", "--", "a"], "");
     fs::write(repository.work_tree().join("new"), "new").unwrap();
-    run(Command::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "a\0new\0");
-    let staged = run(Command::Status, STATUS, "");
+    change(Change::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "a\0new\0");
+    let staged = look(Look::Status, STATUS, "");
     assert!(staged.contains("M  a\0") && staged.contains("A  new\0"), "{staged}");
-    run(Command::Rm, &["--cached", "-q", "--", "new"], "");
+    change(Change::Rm, &["--cached", "-q", "--", "new"], "");
     fs::remove_file(repository.work_tree().join("new")).unwrap();
-    run(Command::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "a"], "");
+    change(Change::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "a"], "");
     assert_ne!(fs::read_to_string(&file).unwrap(), "changed\n");
-    run(Command::Branch, &["one"], "");
-    run(Command::Branch, &["-d", "--", "one"], "");
-    run(Command::SymbolicRef, &["refs/remotes/origin/HEAD", "refs/heads/main"], "");
-    assert_eq!(run(Command::SymbolicRef, &["--short", "HEAD"], ""), "main\n");
+    change(Change::Branch, &["one"], "");
+    change(Change::Branch, &["-d", "--", "one"], "");
+    assert_eq!(look(Look::SymbolicRef, &["--short", "HEAD"], ""), "main\n");
+    assert_eq!(look(Look::CatFile, &["blob", "HEAD:a"], ""), fs::read_to_string(&file).unwrap());
     let tree = place.at("tree").display().to_string();
-    run(Command::Worktree, &["add", "-q", &tree], "");
-    assert!(run(Command::Worktree, &["list", "--porcelain", "-z"], "").contains(&tree));
+    change(Change::WorktreeAdd, &["-q", &tree], "");
+    assert!(look(Look::Worktrees, &["--porcelain", "-z"], "").contains(&tree));
     let has_submodule = repository.work_tree().join(".gitmodules").exists();
     if has_submodule {
-        run(Command::Worktree, &["remove", "--force", "--force", &tree], "");
+        change(Change::WorktreeRemove, &["--force", "--force", &tree], "");
     } else {
-        run(Command::Worktree, &["remove", &tree], "");
+        change(Change::WorktreeRemove, &[&tree], "");
     }
-    run(Command::Branch, &["-D", "--", "tree"], "");
-    let head = run(Command::RevParse, &["HEAD"], "");
-    assert_eq!(run(Command::MergeBase, &["HEAD", "main"], ""), head);
-    assert!(run(Command::RevList, &["HEAD"], "").contains(head.trim()));
-    assert!(run(Command::ForEachRef, &["refs/heads"], "").contains(head.trim()) && run(Command::ShowRef, &["--verify", "refs/heads/main"], "").contains(head.trim()));
-    assert!(run(Command::LsFiles, &["-z", "--cached", "--others", "--exclude-standard"], "").contains("a\0"));
-    assert_eq!(place.run_with(&[], repository, Command::CheckIgnore, &["--stdin", "-z"], "a\0").unwrap().code, 1);
+    change(Change::WorktreePrune, &[], "");
+    change(Change::Branch, &["-D", "--", "tree"], "");
+    let head = look(Look::RevParse, &["HEAD"], "");
+    assert_eq!(look(Look::MergeBase, &["HEAD", "main"], ""), head);
+    assert!(look(Look::RevList, &["HEAD"], "").contains(head.trim()));
+    assert!(look(Look::ForEachRef, &["refs/heads"], "").contains(head.trim()) && look(Look::ShowRef, &["--verify", "refs/heads/main"], "").contains(head.trim()));
+    assert!(look(Look::LsFiles, &["-z", "--cached", "--others", "--exclude-standard"], "").contains("a\0"));
+    assert_eq!(place.run_with(&[], repository, Look::CheckIgnore, &["--stdin", "-z"], "a\0").unwrap().0, 1);
 }
 
 #[test]
@@ -157,8 +247,8 @@ fn a_repository_is_found_from_any_folder_in_it() {
     let worktree = place.find("w");
     assert_eq!((worktree.is_redirected, worktree.repository.git_dir(), worktree.repository.common_dir()), (false, &*place.at("r/.git/worktrees/w"), &*place.at("r/.git")));
     place.write("w/a", "in the worktree");
-    assert_eq!(place.run(&worktree.repository, Command::Status, STATUS, ""), " M a\0");
-    assert_eq!(place.run(&found.repository, Command::Status, STATUS, ""), "");
+    assert_eq!(place.run(&worktree.repository, Look::Status, STATUS, ""), " M a\0");
+    assert_eq!(place.run(&found.repository, Look::Status, STATUS, ""), "");
     // with a path that starts at its own folder, as git can write it
     place.write("r/.git/worktrees/w/gitdir", "../../../../w/.git\n");
     assert!(!place.find("w").is_redirected);
@@ -214,12 +304,12 @@ fn a_repository_that_became_another_one_is_refused() {
     place.repository("other");
     assert!(place.plain("r", &["worktree", "add", "-q", "../w"]));
     let (main, worktree) = (place.find("r").repository, place.find("w").repository);
-    let status = |repository| place.run_with(&[], repository, Command::Status, STATUS, "");
-    let head = place.run(&main, Command::RevParse, &["HEAD"], "");
+    let status = |repository| place.run_with(&[], repository, Look::Status, STATUS, "");
+    let head = place.run(&main, Look::RevParse, &["HEAD"], "");
 
     // the settings can't name another checkout
     assert!(place.plain("r", &["config", "core.worktree", &place.at("other").display().to_string()]));
-    assert_eq!(place.run(&main, Command::RevParse, &["--show-toplevel"], "").trim(), place.at("r").display().to_string());
+    assert_eq!(place.run(&main, Look::RevParse, &["--show-toplevel"], "").trim(), place.at("r").display().to_string());
     assert!(place.plain("r", &["config", "--unset", "core.worktree"]));
 
     // a file that moves the branches elsewhere
@@ -235,7 +325,7 @@ fn a_repository_that_became_another_one_is_refused() {
 
     // the checkout's own pointer isn't asked again
     place.write("w/.git", &format!("gitdir: {elsewhere}\n"));
-    assert_eq!(place.run(&worktree, Command::RevParse, &["HEAD"], ""), head);
+    assert_eq!(place.run(&worktree, Look::RevParse, &["HEAD"], ""), head);
 
     // a pointer or a link in place of the folder
     fs::rename(place.at("r/.git"), place.at("kept")).unwrap();
@@ -269,7 +359,7 @@ fn a_repository_that_a_guest_can_write_to_is_refused() {
     assert!(place.plain("r", &["worktree", "add", "-q", "../w"]));
     let (main, worktree) = (place.find("r").repository, place.find("w").repository);
     symlink(place.at("r"), place.at("alias")).unwrap();
-    let status = |guest: &str, repository| place.run_with(&[place.at("home"), place.at(guest)], repository, Command::Status, STATUS, "");
+    let status = |guest: &str, repository| place.run_with(&[place.at("home"), place.at(guest)], repository, Look::Status, STATUS, "");
     for guest in ["r", "r/.git", "r/.git/worktrees/w", "alias", ""] {
         assert!(matches!(status(guest, &main), Err(GitError::Guest(_))), "{guest}");
         assert!(matches!(status(guest, &worktree), Err(GitError::Guest(_))), "{guest}");
@@ -312,7 +402,7 @@ fn no_program_that_the_repository_names_is_run() {
     let repository = place.find("r").repository;
     run_all(&place, &repository);
     place.touch("r/a");
-    place.run(&repository, Command::Diff, &[], "");
+    place.run(&repository, Look::Diff, &[], "");
     assert!(!place.was_caught());
 }
 
@@ -329,45 +419,59 @@ fn an_option_that_is_not_listed_never_reaches_git() {
     let repository = place.find("r").repository;
     // a patch that fits only by a merge
     place.write("r/a", "one\n");
-    let patch = place.run(&repository, Command::Diff, &[], "");
+    let patch = place.run(&repository, Look::Diff, &[], "");
     place.write("r/a", "two\n");
     assert!(place.plain("r", &["add", "a"]) && !place.was_caught());
-    let runs = |command, args: &[&str], input: &str| place.run_with(&[], &repository, command, args, input);
     // without the list these run it
     assert!(place.plain("r", &["status", "-v"]) && place.was_caught());
 
-    let refused: &[(Command, &[&str])] = &[
-        (Command::Status, &["-v"]),
-        (Command::Status, &["-vv"]),
-        (Command::Status, &["--porcelain=v1", "--verb"]),
-        (Command::Apply, &["-3"]),
-        (Command::Apply, &["--cached", "--3way"]),
-        (Command::Diff, &["--ext-diff"]),
-        (Command::Diff, &["--textconv", "HEAD"]),
-        (Command::Diff, &["--output=../written"]),
-        (Command::Diff, &["HEAD", "--ext-diff"]),
-        (Command::Branch, &["--edit-description"]),
-        (Command::ForEachRef, &["--format=%(signature)"]),
-        (Command::ForEachRef, &["--format=%(refname) %(*signature:grade)"]),
-        (Command::Restore, &["--merge", "--", "a"]),
-        (Command::Restore, &["-p"]),
-        // a branch by the name of an option
-        (Command::Branch, &["-D", "main"]),
-        (Command::Branch, &["--force", "main"]),
-        (Command::RevList, &["--count", "-D"]),
-        (Command::Worktree, &["add", "tree", "-f"]),
-        (Command::LsFiles, &["-"]),
+    let refused = |what: &dyn Fn() -> Result<(), GitError>, named: String| {
+        assert!(matches!(what(), Err(GitError::NotAllowed(_))), "{named}");
+        assert!(!place.was_caught(), "{named}");
+    };
+    let looks: &[(Look, &[&str])] = &[
+        (Look::Status, &["-v"]),
+        (Look::Status, &["-vv"]),
+        (Look::Status, &["--porcelain=v1", "--verb"]),
+        (Look::Diff, &["--ext-diff"]),
+        (Look::Diff, &["--textconv", "HEAD"]),
+        (Look::Diff, &["--output=../written"]),
+        (Look::Diff, &["HEAD", "--ext-diff"]),
+        (Look::CatFile, &["--textconv", "HEAD:a"]),
+        (Look::CatFile, &["--filters", "HEAD:a"]),
+        (Look::ForEachRef, &["--format=%(signature)"]),
+        (Look::ForEachRef, &["--format=%(refname) %(*signature:grade)"]),
+        (Look::RevList, &["--count", "-D"]),
+        (Look::LsFiles, &["-"]),
+        // it only looks, and this would change something
+        (Look::SymbolicRef, &["HEAD", "refs/heads/other"]),
+        (Look::SymbolicRef, &["-d", "HEAD"]),
+        (Look::Status, &["a\0b"]),
     ];
-    let branches = || place.run(&repository, Command::ForEachRef, &["--format=%(refname:short)", "refs/heads"], "");
-    for (command, args) in refused {
-        assert!(matches!(runs(*command, args, &patch), Err(GitError::NotAllowed(_))), "{command:?} {args:?}");
-        assert!(!place.was_caught(), "{command:?} {args:?}");
+    for (what, args) in looks {
+        refused(&|| place.run_with(&[], &repository, *what, args, "").map(drop), format!("{what:?} {args:?}"));
     }
+    let changes: &[(Change, &[&str])] = &[
+        (Change::Apply, &["-3"]),
+        (Change::Apply, &["--cached", "--3way"]),
+        (Change::Branch, &["--edit-description"]),
+        (Change::Restore, &["--merge", "--", "a"]),
+        (Change::Restore, &["-p"]),
+        // a branch by the name of an option
+        (Change::Branch, &["-D", "main"]),
+        (Change::Branch, &["--force", "main"]),
+        (Change::WorktreeAdd, &["tree", "-f"]),
+        (Change::WorktreeRemove, &["tree", "-f"]),
+    ];
+    for (what, args) in changes {
+        refused(&|| place.run_with(&[], &repository, *what, args, &patch).map(drop), format!("{what:?} {args:?}"));
+    }
+    let branches = || place.run(&repository, Look::ForEachRef, &["--format=%(refname:short)", "refs/heads"], "");
     assert_eq!(branches(), "main\n");
     assert!(!place.at("written").exists());
     // behind the two dashes it is only a name
     place.write("r/-v", "new");
-    assert_eq!(place.run(&repository, Command::LsFiles, &["-z", "--others", "--", "-v"], ""), "-v\0");
+    assert_eq!(place.run(&repository, Look::LsFiles, &["-z", "--others", "--", "-v"], ""), "-v\0");
 }
 
 #[test]
@@ -400,7 +504,7 @@ fn nothing_in_a_submodule_is_run() {
     place.was_caught();
 
     let repository = place.find("r").repository;
-    let status = |repository: &Repository| place.run(repository, Command::Status, STATUS, "");
+    let status = |repository: &Repository| place.run(repository, Look::Status, STATUS, "");
     assert!(!status(&repository).contains("sub"), "what isn't committed in it isn't seen from here");
     // a commit that moved is, and needs nothing but its name
     let head = |within: &str| fs::read_to_string(place.at(within)).unwrap();
@@ -410,14 +514,14 @@ fn nothing_in_a_submodule_is_run() {
     place.write("r/sub/a", "and changed again");
     assert!(status(&repository).contains(" M sub\0"));
     for args in [&[][..], &["HEAD"], &["-M", "--no-color", "HEAD", "--", "sub"]] {
-        let patch = place.run(&repository, Command::Diff, args, "");
+        let patch = place.run(&repository, Look::Diff, args, "");
         assert!(patch.contains(&format!("-Subproject commit {before}+Subproject commit {after}")), "{patch}");
     }
     run_all(&place, &repository);
-    let long = place.run(&repository, Command::Status, &[], "");
+    let long = place.run(&repository, Look::Status, &[], "");
     assert!(long.contains("modified:   sub") && !long.contains("* sub"), "{long}");
-    place.run(&repository, Command::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "sub\0");
-    place.run(&repository, Command::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "sub"], "");
+    place.run(&repository, Change::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "sub\0");
+    place.run(&repository, Change::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "sub"], "");
     assert!(!place.was_caught());
     // one opened by itself says that it is somebody's
     assert!(place.find("r/sub").is_redirected);
@@ -429,7 +533,7 @@ fn a_submodule_is_a_repository_of_its_own() {
     for name in ["inner", "r", "other"] {
         place.repository(name);
     }
-    let submodules = |repository: &Repository| place.git(&[]).submodules(repository, &GO).unwrap();
+    let submodules = |repository: &Repository| place.git(&[]).submodules(repository).unwrap();
     let main = place.find("r").repository;
     assert!(submodules(&main).is_empty());
     assert!(place.plain("r", &["submodule", "add", "-q", "--name", "a name", "../inner", "lib/one"]));
@@ -448,24 +552,24 @@ fn a_submodule_is_a_repository_of_its_own() {
 
     // it is looked at like any other
     place.write("r/lib/one/a", "changed inside");
-    assert_eq!(place.run(&found[0].repository, Command::Status, STATUS, ""), " M a\0");
+    assert_eq!(place.run(&found[0].repository, Look::Status, STATUS, ""), " M a\0");
     let guests = [place.at("r/two"), place.at("r/lib")];
-    assert!(place.run_with(&guests, &found[0].repository, Command::Status, STATUS, "").is_ok());
-    assert!(matches!(place.run_with(&guests, &found[1].repository, Command::Status, STATUS, ""), Err(GitError::Guest(_))));
+    assert!(place.run_with(&guests, &found[0].repository, Look::Status, STATUS, "").is_ok());
+    assert!(matches!(place.run_with(&guests, &found[1].repository, Look::Status, STATUS, ""), Err(GitError::Guest(_))));
     // where its own file points to doesn't matter
     place.write("r/lib/one/.git", &format!("gitdir: {}\n", place.at("other/.git").display()));
     assert_eq!(submodules(&main), found);
     // and a folder that is a link isn't one
     fs::rename(place.at("r/lib/one"), place.at("one")).unwrap();
     symlink(place.at("one"), place.at("r/lib/one")).unwrap();
-    assert!(submodules(&main).iter().all(|sub| place.run_with(&[], &sub.repository, Command::Status, STATUS, "").is_err() == (sub.path == *"lib/one")));
+    assert!(submodules(&main).iter().all(|sub| place.run_with(&[], &sub.repository, Look::Status, STATUS, "").is_err() == (sub.path == *"lib/one")));
 
     // the checkout is looked at before anything in it is, such as settings that are no use
     let settings = fs::read_to_string(place.at("r/.gitmodules")).unwrap();
     place.write("r/.gitmodules", "[submodule");
     fs::rename(place.at("r"), place.at("moved")).unwrap();
     symlink(place.at("moved"), place.at("r")).unwrap();
-    assert!(matches!(place.git(&[]).submodules(&main, &GO), Err(GitError::Missing(_))));
+    assert!(matches!(place.git(&[]).submodules(&main), Err(GitError::Missing(_))));
     fs::remove_file(place.at("r")).unwrap();
     fs::rename(place.at("moved"), place.at("r")).unwrap();
     place.write("r/.gitmodules", &settings);
@@ -473,7 +577,7 @@ fn a_submodule_is_a_repository_of_its_own() {
 
     for text in ["[submodule \"x\"\n", "[submodule \"x\"]\npath\n"] {
         place.write("r/.gitmodules", text);
-        assert!(matches!(place.git(&[]).submodules(&main, &GO), Err(GitError::Malformed(_))), "{text}");
+        assert!(matches!(place.git(&[]).submodules(&main), Err(GitError::Malformed(_))), "{text}");
     }
     fs::remove_file(place.at("r/.gitmodules")).unwrap();
     assert!(submodules(&main).is_empty());
@@ -487,11 +591,11 @@ fn a_file_with_only_another_time_is_not_changed() {
     let index = || fs::read(place.at("r/.git/index")).unwrap();
     let before = index();
     place.touch("r/a");
-    assert_eq!(place.run(&repository, Command::Status, STATUS, ""), "");
+    assert_eq!(place.run(&repository, Look::Status, STATUS, ""), "");
     assert!(index() == before);
     for args in [&[][..], &["--numstat", "-z", "-M", "HEAD"], &["--name-status", "-z", "-M", "HEAD"]] {
         place.touch("r/a");
-        assert_eq!(place.run(&repository, Command::Diff, args, ""), "", "{args:?}");
+        assert_eq!(place.run(&repository, Look::Diff, args, ""), "", "{args:?}");
     }
 }
 
@@ -503,80 +607,279 @@ fn paths_are_names_and_not_patterns() {
         place.write(&format!("r/{name}"), "1");
     }
     let repository = place.find("r").repository;
-    assert_eq!(place.run(&repository, Command::LsFiles, &["-z", "--others", "--", "*"], ""), "*\0");
-    assert_eq!(place.run(&repository, Command::LsFiles, &["-z", "--others", "--", ":(top)x"], ""), ":(top)x\0");
+    assert_eq!(place.run(&repository, Look::LsFiles, &["-z", "--others", "--", "*"], ""), "*\0");
+    assert_eq!(place.run(&repository, Look::LsFiles, &["-z", "--others", "--", ":(top)x"], ""), ":(top)x\0");
 }
 
+/// A `git` that comes first on the `PATH`, and is the real one but for what `script` does with it.
+fn stand_in(place: &Place, script: &str) -> Arc<BTreeMap<String, String>> {
+    fs::create_dir_all(place.at("bin")).unwrap();
+    place.script("bin/git", &format!("{script}\nPATH=\"${{PATH#*:}}\"; exec git \"$@\""));
+    place.with(&[("PATH", &format!("{}:{}", place.at("bin").display(), place.env["PATH"]))])
+}
+/// It ends by itself, too: nobody else ends it if the test's own program is killed.
+const FOR_A_WHILE: &str = "i=0; while [ $i -lt 3000 ]; do i=$((i+1)); sleep 0.01; done";
+
 #[test]
-fn a_run_ends_with_all_that_it_started() {
+fn a_git_in_the_checkout_is_never_run() {
     let place = Place::new();
     place.repository("r");
     let repository = place.find("r").repository;
-    let alive = place.at("alive").display().to_string();
-    let run = |script: &str, limits: RunLimits, stop: &AtomicBool| {
-        let program = place.script("stand-in", script);
-        Git { program: &program, guests: &[], limits }.run(&repository, Command::Status, STATUS, b"", stop)
-    };
-    let short = RunLimits { time: Duration::from_millis(300), grace: Duration::from_millis(100), output: 1000 };
-    // (every script ends by itself too: nothing else ends it where `run` doesn't)
-    let repeat = |times: u32, what: &str| format!("i=0; while [ $i -lt {times} ]; do i=$((i+1)); {what}; done");
-    // it writes a line for as long as it lives, and holds the pipes
-    let child = format!("(trap '' TERM; {}) &", repeat(1000, &format!("echo >> '{alive}'; sleep 0.02")));
-    let is_quiet = || {
-        let size = || fs::metadata(&alive).unwrap().len();
-        let before = size();
-        std::thread::sleep(Duration::from_millis(150));
-        let is_quiet = before > 0 && size() == before;
-        fs::remove_file(&alive).unwrap();
-        is_quiet
-    };
-    let wait = repeat(1000, &format!("[ -s '{alive}' ] && break; sleep 0.01"));
-
-    let start = Instant::now();
-    assert!(matches!(run(&format!("{child}\n{wait}\nsleep 20"), short, &GO), Err(GitError::TimedOut)));
-    assert!(is_quiet());
-    assert!(matches!(run(&format!("trap '' TERM\n{child}\n{wait}\nsleep 20"), short, &GO), Err(GitError::TimedOut)));
-    assert!(is_quiet());
-    let output = run(&format!("{child}\n{wait}\necho done; echo wrong >&2; exit 3"), LIMITS, &GO).unwrap();
-    assert_eq!((output.bytes.as_slice(), output.code, output.errors.as_str()), (&b"done\n"[..], 3, "wrong\n"));
-    assert!(is_quiet());
-
-    // it is asked to end first, and has the time to tidy up
-    let tidy = place.at("tidy");
-    let asks = format!("trap \"echo > '{}'; exit\" TERM\n{}", tidy.display(), repeat(3000, "sleep 0.01"));
-    assert!(matches!(run(&asks, RunLimits { grace: Duration::from_secs(10), ..short }, &GO), Err(GitError::TimedOut)) && tidy.exists());
-
-    // too much, for ever, on either side
-    assert!(matches!(run("yes 12345678", RunLimits { time: LIMITS.time, ..short }, &GO), Err(GitError::TooMuch)));
-    assert!(matches!(run("yes >&2", short, &GO), Err(GitError::TimedOut)));
-    assert_eq!(run("head -c 1000 /dev/zero", RunLimits { time: LIMITS.time, ..short }, &GO).unwrap().bytes.len(), 1000);
-    assert!(matches!(run("head -c 1001 /dev/zero", RunLimits { time: LIMITS.time, ..short }, &GO), Err(GitError::TooMuch)));
-    assert!(matches!(run("kill -9 $$", LIMITS, &GO), Err(GitError::Killed)));
-
-    let stop = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(100));
-            stop.store(true, Relaxed);
-        });
-        assert!(matches!(run("sleep 20", LIMITS, &stop), Err(GitError::Stopped)));
-    });
-    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+    let trap = place.trap();
+    fs::create_dir(place.at("r/bin")).unwrap();
+    for name in ["r/git", "r/bin/git", "r/filter", "r/bin/filter"] {
+        place.script(name, &format!("exec '{trap}'"));
+    }
+    place.write("r/.git/info/attributes", "a filter=theirs\n");
+    assert!(place.plain("r", &["config", "filter.theirs.clean", "filter"]));
+    place.touch("r/a");
+    let path = &place.env["PATH"];
+    for path in [format!(".:{path}"), format!(":{path}"), format!("bin:./bin:{path}"), format!("{path}:.:bin")] {
+        let git = system::git(place.with(&[("PATH", &path)]), vec![], LONG, Go);
+        assert_eq!(git.ask(&repository, &Ask::new(Look::RevParse, ["--verify", "HEAD"]), MOST).unwrap().code, 0);
+        git.ask(&repository, &Ask::new(Look::Status, STATUS), MOST).unwrap();
+        assert!(!place.was_caught(), "{path}");
+    }
+    let none = system::git(place.with(&[("PATH", ".:bin:relative")]), vec![], LONG, Go);
+    assert!(matches!(none.ask(&repository, &Ask::new(Look::Status, STATUS), MOST), Err(GitError::NotInstalled)));
 }
 
 #[test]
-fn a_large_input_and_a_large_answer_dont_wait_for_each_other() {
+fn an_answer_that_is_cut_says_so() {
+    let place = Place::new();
+    place.repository("r");
+    place.write("r/new", "new");
+    let repository = place.find("r").repository;
+    let ask = |most| place.git(&[]).ask(&repository, &Ask::new(Look::LsFiles, ["-z", "--cached", "--others"]), most).unwrap();
+    for (most, out, cut) in [(0, "", true), (5, "a\0new", false), (6, "a\0new\0", false), (4, "new\0", true)] {
+        let (all, answer) = (ask(MOST).out, ask(most));
+        assert_eq!((answer.code, answer.out.as_slice(), answer.cut), (0, &all[..all.len().min(most)], most < all.len()), "{most} {out:?} {cut}");
+    }
+}
+
+#[test]
+fn a_clone_is_a_repository_of_its_own() {
+    let place = Place::new();
+    place.repository("r");
+    assert!(place.plain("r", &["branch", "other"]) && place.plain("r", &["worktree", "add", "-q", "-b", "third", "../w"]));
+    place.write("w/a", "third");
+    assert!(place.plain("w", &["commit", "-qam", "third"]));
+    // what the repository and its user's template would have it run
+    let trap = place.trap();
+    fs::create_dir_all(place.at("template/hooks")).unwrap();
+    for event in ["post-checkout", "reference-transaction"] {
+        place.script(&format!("template/hooks/{event}"), &format!("exec '{trap}' < /dev/null"));
+        assert!(place.plain("r", &["config", "--global", "--add", "hook.trap.event", event]));
+    }
+    for (key, value) in [("init.templateDir", &*place.at("template").display().to_string()), ("hook.trap.command", &trap)] {
+        assert!(place.plain("r", &["config", "--global", key, value]));
+    }
+    assert!(place.plain("", &["clone", "-q", "r", "plain"]) && place.was_caught());
+    let (main, worktree) = (place.find("r").repository, place.find("w").repository);
+    let branch = |name: &str| CloneAs { branch: Some(name.into()), ..CloneAs::default() };
+    let clones = [
+        (&main, CloneAs::default(), "main", "r"),
+        (&main, branch("third"), "third", "third"),
+        (&worktree, CloneAs::default(), "third", "third"),
+        (&worktree, CloneAs { borrows: true, ..branch("main") }, "main", "r"),
+    ];
+    for (n, (of, how, on, text)) in clones.into_iter().enumerate() {
+        let name = format!("c{n}");
+        let did = place.git(&[]).clone_to(of, &place.at(&name), &how).unwrap();
+        assert!(did.is_done() && did.left.is_none() && !place.was_caught(), "{:?} {}", did, String::from_utf8_lossy(&did.ran.said));
+        let found = place.find(&name);
+        assert_eq!((found.is_redirected, found.repository.git_dir(), fs::read_to_string(place.at(&name).join("a")).unwrap()), (false, &*place.at(&name).join(".git"), text.into()));
+        assert_eq!(place.run(&found.repository, Look::SymbolicRef, &["--short", "HEAD"], "").trim(), on);
+        assert_eq!(place.at(&name).join(".git/objects/info/alternates").exists(), how.borrows);
+    }
+
+    // where something is, nothing changes
+    place.write("file", "theirs");
+    fs::create_dir(place.at("empty")).unwrap();
+    symlink(place.at("nowhere"), place.at("dangling")).unwrap();
+    symlink(place.at("home"), place.at("link")).unwrap();
+    let not = |to: &str, how: &CloneAs| place.git(&[]).clone_to(&main, &place.at(to), how).unwrap_err();
+    for taken in ["file", "empty", "dangling", "c0"] {
+        assert!(matches!(not(taken, &CloneAs::default()), GitError::Taken(path) if path == place.at(taken)), "{taken}");
+    }
+    for missing in ["link/c", "none/c"] {
+        assert!(matches!(not(missing, &CloneAs::default()), GitError::Missing(_)), "{missing}");
+    }
+    assert!(!place.at("nowhere").exists() && fs::read_dir(place.at("empty")).unwrap().next().is_none());
+    // git itself says no: a branch that isn't there, also by the name of an option
+    for name in ["none", "--upload-pack=x"] {
+        let did = place.git(&[]).clone_to(&main, &place.at("no"), &branch(name)).unwrap();
+        assert!(matches!(did.ran.end, End::Code(128)) && did.left.is_none() && !place.at("no").exists(), "{did:?}");
+        assert!(String::from_utf8_lossy(&did.ran.said).contains(name));
+    }
+}
+
+fn commits(place: &Place, git: &Git<Go>, repository: &Repository, message: &str) -> (End, String, Head) {
+    let Committed { did, head } = git.commit(repository, message).unwrap();
+    assert_eq!(did.left, None);
+    if let Head::New(new) = &head {
+        assert_eq!(place.run(repository, Look::RevParse, &["HEAD"], "").trim(), new);
+    }
+    (did.ran.end, String::from_utf8(did.ran.said).unwrap(), head)
+}
+
+#[test]
+fn a_commit_is_the_users_own() {
+    let place = Place::new();
+    place.repository("other");
+    assert!(place.plain("", &["init", "-q", "r"]));
+    let repository = place.find("r").repository;
+    let (said, git) = (|| fs::read_to_string(place.at("said")).unwrap_or_default(), system::git(place.with(&[("MINE", "yes")]), vec![], LONG, Go));
+    let stage = |text: &str| {
+        place.write("r/a", text);
+        place.run(&repository, Change::UpdateIndex, &["--add", "-z", "--stdin"], "a\0");
+    };
+    let message = || place.run(&repository, Look::ForEachRef, &["--format=%(contents)", "refs/heads"], "");
+    // the first one, with a hook that sees the user's environment
+    place.script("r/.git/hooks/pre-commit", &format!("echo \"$MINE\" > '{}'; echo from the hook", place.at("said").display()));
+    stage("one");
+    let (end, words, head) = commits(&place, &git, &repository, "# one\n\nwith \"more\"\n");
+    assert!(end == End::Code(0) && matches!(head, Head::New(_)) && words.contains("from the hook"), "{end:?} {words}");
+    assert_eq!((said(), message()), ("yes\n".into(), "# one\n\nwith \"more\"\n\n".into()));
+    // nothing is staged
+    let (end, words, head) = commits(&place, &git, &repository, "two");
+    assert!(end == End::Code(1) && head == Head::AsBefore && words.contains("nothing to commit"), "{words}");
+    // a hook says no
+    stage("two");
+    place.script("r/.git/hooks/pre-commit", "echo not like that >&2; exit 3");
+    let (end, words, head) = commits(&place, &git, &repository, "two");
+    assert_eq!((end, &*words, head), (End::Code(1), "not like that\n", Head::AsBefore));
+    fs::remove_file(place.at("r/.git/hooks/pre-commit")).unwrap();
+    // it is signed, by the program that the user's settings name
+    let gpg = place.script("gpg", &format!("echo signs > '{}'; cat > /dev/null; echo '[GNUPG:] SIG_CREATED ' >&2; echo '-----BEGIN PGP SIGNATURE-----'", place.at("said").display()));
+    for (key, value) in [("commit.gpgsign", "true"), ("gpg.program", gpg.to_str().unwrap())] {
+        assert!(place.plain("r", &["config", "--global", key, value]));
+    }
+    let (end, words, head) = commits(&place, &git, &repository, "two");
+    assert!(end == End::Code(0) && matches!(head, Head::New(_)) && said() == "signs\n", "{words}");
+    // without one there is none
+    place.script("gpg", "exit 1");
+    stage("three");
+    assert!(matches!(commits(&place, &git, &repository, "three"), (End::Code(128), _, Head::AsBefore)));
+
+    // in the checkout that was meant, and no other
+    fs::rename(place.at("r/.git"), place.at("kept")).unwrap();
+    symlink(place.at("other/.git"), place.at("r/.git")).unwrap();
+    assert!(matches!(git.commit(&repository, "three"), Err(GitError::Missing(_))));
+    fs::remove_file(place.at("r/.git")).unwrap();
+    fs::rename(place.at("kept"), place.at("r/.git")).unwrap();
+    assert!(place.plain("r", &["worktree", "add", "-q", "../w"]));
+    let worktree = place.find("w").repository;
+    place.write("w/.git", "gitdir: ../other/.git\n");
+    assert!(matches!(git.commit(&worktree, "three"), Err(GitError::Redirected(_))));
+}
+
+/// What comes after the commit can fail or take too long, and the commit is there all the same.
+#[test]
+fn a_commit_that_is_there_is_said_to_be() {
     let place = Place::new();
     place.repository("r");
     let repository = place.find("r").repository;
-    let input = "0123456789abcde\n".repeat(1 << 16);
-    let echo = place.script("echo", "cat");
-    let limits = RunLimits { output: input.len(), ..LIMITS };
-    let output = Git { program: &echo, guests: &[], limits }.run(&repository, Command::Status, STATUS, input.as_bytes(), &GO).unwrap();
-    assert!(output.bytes == input.as_bytes());
-    // and one that isn't read is no error
-    let deaf = place.script("deaf", "exec <&-; echo done");
-    assert_eq!(Git { program: &deaf, guests: &[], limits }.run(&repository, Command::Status, STATUS, input.as_bytes(), &GO).unwrap().bytes, b"done\n");
-    let none = place.at("no-such-program");
-    assert!(matches!(Git { program: &none, guests: &[], limits }.run(&repository, Command::Status, STATUS, b"", &GO), Err(GitError::Io(_))));
+    let begun = place.at("begun");
+    place.script("r/.git/hooks/post-commit", &format!("echo > '{}'; {FOR_A_WHILE}", begun.display()));
+    place.write("r/a", "two");
+    assert!(place.plain("r", &["add", "a"]));
+    let until = Until::new(&begun);
+    let Committed { did, head } = system::git(place.env.clone(), vec![], LONG, &until).commit(&repository, "two").unwrap();
+    assert_eq!((did.ran.end, did.left), (End::Stopped, None));
+    assert!(matches!(head, Head::New(new) if new == place.run(&repository, Look::RevParse, &["HEAD"], "").trim()));
+    // and one that wasn't yet isn't
+    place.script("r/.git/hooks/pre-commit", &format!("echo > '{}'; {FOR_A_WHILE}", begun.display()));
+    fs::remove_file(&begun).unwrap();
+    place.write("r/a", "three");
+    assert!(place.plain("r", &["add", "a"]));
+    let Committed { did, head } = system::git(place.env.clone(), vec![], LONG, &until).commit(&repository, "three").unwrap();
+    assert_eq!((did.ran.end, head), (End::Stopped, Head::AsBefore));
+}
+
+/// Ended in the middle: the answer says what is left.
+#[test]
+fn what_an_ended_git_leaves_is_said() {
+    let place = Place::new();
+    place.repository("r");
+    let repository = place.find("r").repository;
+    let (begun, lock) = (place.at("begun"), place.at("r/.git/index.lock"));
+    let restore = Ask::new(Change::Restore, ["--source=HEAD", "--staged", "--worktree", "--", "a"]);
+    let ends = |env: &Arc<BTreeMap<String, String>>| {
+        let _ = fs::remove_file(&begun);
+        let until = Until::new(&begun);
+        let did = system::git(env.clone(), vec![], LONG, &until).change(&repository, &restore).unwrap();
+        assert_eq!(did.ran.end, End::Stopped);
+        did
+    };
+    // the real one tidies up when it is asked to end
+    let begins = format!("echo > '{}'", begun.display());
+    let filter = place.script("filter", &format!("{begins}; {FOR_A_WHILE}"));
+    place.write("r/.git/info/attributes", "a filter=slow\n");
+    assert!(place.plain("r", &["config", "filter.slow.smudge", filter.to_str().unwrap()]));
+    place.write("r/a", "changed");
+    assert_eq!((ends(&place.env).left, lock.exists()), (None, false));
+    // one that doesn't is killed
+    let stays = stand_in(&place, &format!("case \" $* \" in *' restore '*) trap '' TERM; echo > '{}'; {begins}; {FOR_A_WHILE};; esac", lock.display()));
+    assert_eq!(ends(&stays).left, Some(lock.clone()));
+    // the lock of another one: git says no, and it is said to be there
+    let did = place.git(&[]).change(&repository, &restore).unwrap();
+    assert_eq!((did.ran.end, did.is_done(), did.left), (End::Code(128), false, Some(lock.clone())));
+    fs::remove_file(&lock).unwrap();
+    // half a clone
+    let to = place.at("c");
+    let stays = stand_in(&place, &format!("case \" $* \" in *' clone '*) trap '' TERM; mkdir '{}'; {begins}; {FOR_A_WHILE};; esac", to.display()));
+    fs::remove_file(&begun).unwrap();
+    let until = Until::new(&begun);
+    let did = system::git(stays, vec![], LONG, &until).clone_to(&repository, &to, &CloneAs::default()).unwrap();
+    assert_eq!((did.ran.end, did.left), (End::Stopped, Some(to)));
+}
+
+/// All that it is asked shares its time, and once that is up, or its job is over, nothing begins.
+#[test]
+fn nothing_begins_once_it_is_over() {
+    let place = Place::new();
+    place.repository("r");
+    let repository = place.find("r").repository;
+    let (began, to) = (place.at("began"), place.at("c"));
+    let counts = stand_in(&place, &format!("echo >> '{}'", began.display()));
+    let nothing = |git: &dyn Fn() -> Vec<Option<GitError>>, is_so: &dyn Fn(&GitError) -> bool| {
+        for (n, error) in git().into_iter().enumerate() {
+            assert!(error.as_ref().is_some_and(is_so), "{n}: {error:?}");
+        }
+        assert!(!began.exists() && !to.exists());
+    };
+    fn all<G: Gate>(git: &Git<G>, repository: &Repository, to: &Path) -> Vec<Option<GitError>> {
+        vec![
+            git.ask(repository, &Ask::new(Look::Status, STATUS), MOST).err(),
+            git.change(repository, &Ask::new(Change::Branch, ["one"])).err(),
+            git.clone_to(repository, to, &CloneAs::default()).err(),
+            git.commit(repository, "message").err(),
+        ]
+    }
+    let shut = system::git(counts.clone(), vec![], LONG, Shut);
+    nothing(&|| all(&shut, &repository, &to), &|error| matches!(error, GitError::Stopped));
+    let late = system::git(counts.clone(), vec![], Duration::ZERO, Go);
+    nothing(&|| all(&late, &repository, &to), &|error| matches!(error, GitError::TimedOut));
+
+    // one takes all of it
+    let slow = stand_in(&place, &format!("echo >> '{}'; {FOR_A_WHILE}", began.display()));
+    let (git, begun) = (system::git(slow, vec![], Duration::from_millis(200), Go), Instant::now());
+    assert!(matches!(git.ask(&repository, &Ask::new(Look::Status, STATUS), MOST), Err(GitError::TimedOut)));
+    assert!(begun.elapsed() >= Duration::from_millis(200));
+    let _ = fs::remove_file(&began); // (it may not even have come so far)
+    nothing(&|| all(&git, &repository, &to), &|error| matches!(error, GitError::TimedOut));
+    // whoever wants to undo something has a time of its own for that
+    assert!(system::git(place.env.clone(), vec![], LONG, Go).change(&repository, &Ask::new(Change::Branch, ["one"])).unwrap().is_done());
+}
+
+#[test]
+fn a_mistake_names_no_folder() {
+    let place = Place::new();
+    place.repository("r");
+    let repository = place.find("r").repository;
+    fs::rename(place.at("r/.git"), place.at("away")).unwrap();
+    let why = place.run_with(&[], &repository, Look::Status, STATUS, "").unwrap_err();
+    assert_eq!(why.to_string(), "r/.git isn't there any more");
+    assert_eq!(format!("{repository:?}"), "Repository(…/r)");
 }

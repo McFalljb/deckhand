@@ -25,4 +25,6 @@ deckhand-core-client = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+deckhand-protocol.workspace = true
 gpui-fast-apple.workspace = true
+sha2 = "0.11"

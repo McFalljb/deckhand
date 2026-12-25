@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
     id::{as_text, export_as, hex, no_ids},
-    limits::{LINE_CHARS_MAX, PATH_BYTES_MAX, TEXT_BYTES_MAX},
+    limits::{APP_LINE_BYTES_MAX, LINE_CHARS_MAX, PATH_BYTES_MAX, TEXT_BYTES_MAX},
     number::Count,
 };
 
@@ -72,6 +72,8 @@ texts! {
     /// the path (`@<32 digits>/src/main.rs`).
     /// `kind` tells them apart, so that a handle is never taken for a relative path.
     FileArg file_arg "string" "^[^\\x00]+$";
+    /// One line of the protocol that an app's program speaks (`bridge`), byte for byte. Whoever it is for reads it.
+    AppLine app_line "string" "^[^\\n]*$" at most APP_LINE_BYTES_MAX;
     /// An account of a harness, by the name the user gave it. Never its folder or e-mail address.
     AccountName line "string" "^[^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
     /// Where a program listens: an address and a port, `127.0.0.1:7433` or `[::1]:7433`.
@@ -114,6 +116,13 @@ fn text(text: &str) -> Result<(), BadText> {
     };
     // (it takes six bytes for one at most)
     if text.len() > TEXT_BYTES_MAX / 6 && written() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
+}
+
+fn app_line(text: &str) -> Result<(), BadText> {
+    if text.contains('\n') {
+        return Err(BadText("one line, without a line end"));
+    }
+    if text.len() > APP_LINE_BYTES_MAX as usize { Err(BadText("longer than a line to or from an app may be")) } else { Ok(()) }
 }
 
 fn some_path(text: &str) -> Result<(), BadText> {

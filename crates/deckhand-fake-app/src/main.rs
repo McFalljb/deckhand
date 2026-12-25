@@ -1,8 +1,9 @@
-//! A stand-in for a game engine in an app tab (docs/ENGINE-BRIDGE.md).
+use std::time::Duration;
 
-use std::process::ExitCode;
+/// Longer than any test takes. Whoever forgets it finds it gone after that.
+const AT_MOST: Duration = Duration::from_secs(10 * 60);
 
-fn main() -> ExitCode {
-    eprintln!("deckhand-fake-app: not written yet");
-    ExitCode::FAILURE
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    deckhand_fake_app::run(&args, deckhand_fake_app::SURFACES, AT_MOST)
 }

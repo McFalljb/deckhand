@@ -5,12 +5,14 @@
 //! token and its signature, a browser its cookie and key, a machine the key its connection was made with.
 //! A kind that isn't here is refused, a sandbox's included.
 //!
-//! What the two sides promise each other from here on stands at the head of `message`.
+//! What the two sides promise each other from here on stands at the head of `message`. The program of an app tab isn't such
+//! a client: it says hello in its own protocol, and is answered in that (`bridge`).
 
 use serde_json::Value;
 
 use crate::{
     agent::Integration,
+    bridge::{self, AppHello},
     caller::Caller,
     command::CommandName,
     error::{ErrorCode, Refusal},
@@ -18,7 +20,6 @@ use crate::{
     json::{self, BadJson},
     limits::{HELLO_BYTES_MAX, HELLO_JSON},
     macros::{args, union, wire},
-    message::AppDoor,
     number::{Count, Serial},
     text::{Line, Secret, Sha256},
     version::{OrNew, PROTOCOL, Protocol, Skew},
@@ -42,8 +43,6 @@ args! {
     pub struct IntegrationHello { token: Secret, integration: Integration }
     /// A plugin's worker, over the pipe its host gave it.
     pub struct PluginHello { token: Secret, package: Sha256 }
-    /// The program of an app tab. After the answer it speaks the app protocol (`docs/TAB-PROTOCOL.md`).
-    pub struct AppHello { token: Secret }
 
     /// Which run of the client this link is of. `received`: the serial up to which it has every answer, 0 at first.
     #[derive(Copy)]
@@ -64,16 +63,14 @@ union! {
         Program(ProgramHello) = "program",
         Integration(IntegrationHello) = "integration",
         Plugin(PluginHello) = "plugin",
-        App(AppHello) = "app",
     }
 }
 
 wire! {
     /// The core knows who this is. `store_epoch`: what every request id of this link begins with. `commands`: those that
     /// this caller can do something with, as of now. `again`: the core knows this run, and has answers for it. Without it,
-    /// it has none, and the next answer has the serial 1. `door`: for the program of an app tab, once its window has said
-    /// it.
-    pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; again: Again, door: AppDoor }
+    /// it has none, and the next answer has the serial 1.
+    pub struct Welcome { protocol: u16, core: CoreInfo, store_epoch: StoreEpoch, caller: Caller, commands: Vec<OrNew<CommandName>> ; again: Again }
     /// The answers that come again, right after the welcome: those with a serial above `after`, up to `up_to`. (The same
     /// number twice: none.) The client takes `after` as its own, whatever it is. If it is more than the `received` of its
     /// hello, the ones between are gone: it asks what became of those requests. If it is less, the core counts anew, and all
@@ -98,6 +95,8 @@ impl Welcome {
 pub enum FirstMessage {
     /// Whoever it is speaks a protocol both know.
     Hello { protocol: u16, hello: Box<Hello> },
+    /// The program of an app tab, or why it can't be one. Its answer has this id, and is of its own protocol.
+    App { id: String, hello: Result<AppHello, Refusal> },
     /// The answer to give before the link is closed.
     Refuse(Refused),
 }
@@ -116,7 +115,10 @@ pub fn read_hello(bytes: &[u8]) -> FirstMessage {
     if kind != "hello" {
         return refuse(ErrorCode::HelloFirst, "The first message has to be hello.");
     }
-    // (v1's had none)
+    if let Some((id, hello)) = bridge::hello(bytes) {
+        return FirstMessage::App { id, hello };
+    }
+    // (some of v1's had none)
     let version = |number: Value| number.as_u64().map_or(1, |number| number.try_into().unwrap_or(u16::MAX));
     let protocol = match PROTOCOL.agree(Protocol { speaks: version(speaks), accepts: version(accepts) }) {
         Ok(protocol) => protocol,
@@ -182,22 +184,22 @@ mod tests {
 
     #[test]
     fn another_version_is_told_which_side_is_old() {
-        assert_eq!(refusal(json!({ "id": "1", "v": 1, "type": "hello", "token": "t" })), ErrorCode::ClientOutdated, "v1's");
+        assert_eq!(refusal(json!({ "type": "hello", "token": "t" })), ErrorCode::ClientOutdated);
         assert_eq!(refusal(hello(json!({ "speaks": 9, "accepts": 9, "new": true }), json!({ "kind": "unheard of" }))), ErrorCode::CoreOutdated);
-        assert!(matches!(first(hello(json!({ "speaks": 9, "accepts": 2 }), json!({ "kind": "app", "token": "t" }))), FirstMessage::Hello { protocol: 2, .. }));
+        assert!(matches!(first(hello(json!({ "speaks": 9, "accepts": 2 }), json!({ "kind": "program", "token": "t" }))), FirstMessage::Hello { protocol: 2, .. }));
     }
 
     #[test]
     fn only_a_known_client_gets_in() {
         let ours = || json!({ "speaks": 2, "accepts": 2 });
-        for kind in ["sandboxed", "core", "user", "", "Window"] {
+        for kind in ["sandboxed", "core", "user", "app", "", "Window"] {
             assert_eq!(refusal(hello(ours(), json!({ "kind": kind, "token": "t" }))), ErrorCode::BadMessage, "{kind}");
         }
         assert_eq!(refusal(hello(ours(), json!({ "kind": "window" }))), ErrorCode::BadMessage, "without its token");
         assert_eq!(refusal(hello(ours(), json!({ "kind": "program", "token": "t", "caller": "user" }))), ErrorCode::BadMessage, "it can't say who it is");
         assert_eq!(refusal(json!({ "type": "command" })), ErrorCode::HelloFirst);
         assert_eq!(refusal(json!([])), ErrorCode::HelloFirst);
-        assert_eq!(refusal(hello(ours(), json!({ "kind": "app", "token": "t".repeat(HELLO_BYTES_MAX as usize) }))), ErrorCode::TooLarge);
+        assert_eq!(refusal(hello(ours(), json!({ "kind": "program", "token": "t".repeat(HELLO_BYTES_MAX as usize) }))), ErrorCode::TooLarge);
     }
 
     #[test]
@@ -212,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_refusal_never_repeats_the_token() {
-        let FirstMessage::Refuse(refused) = first(hello(json!({ "speaks": 2, "accepts": 2 }), json!({ "kind": "app", "token": ["hunter2"] }))) else { panic!() };
+        let FirstMessage::Refuse(refused) = first(hello(json!({ "speaks": 2, "accepts": 2 }), json!({ "kind": "program", "token": ["hunter2"] }))) else { panic!() };
         assert!(!serde_json::to_string(&refused).unwrap().contains("hunter2"));
     }
 }

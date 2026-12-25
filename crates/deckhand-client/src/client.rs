@@ -407,6 +407,7 @@ impl Client {
             }
             // For clients that show something.
             CoreMessage::ViewFull(_) | CoreMessage::ViewDelta(_) | CoreMessage::ViewLarge(_) | CoreMessage::PluginBundles(_) | CoreMessage::Toast(_) | CoreMessage::News(_) => {}
+            CoreMessage::AppEnv(_) | CoreMessage::AppSaid(_) | CoreMessage::AppLink(_) => {}
             CoreMessage::DocPatch(_) | CoreMessage::DocAnew(_) | CoreMessage::DocSyntax(_) | CoreMessage::TerminalAttached(_) | CoreMessage::TerminalGone(_) => {}
         }
         Ok(())

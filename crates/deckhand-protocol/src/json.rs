@@ -356,6 +356,14 @@ impl Fields {
     pub(crate) fn optional<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
         self.take(name)?.filter(|raw| raw.get() != "null").map(|raw| value(&raw)).transpose()
     }
+    /// It may be missing, but nothing else may stand there: not even `null`.
+    pub(crate) fn needed_if_there<T: DeserializeOwned>(&mut self, name: &'static str) -> Result<Option<T>, serde_json::Error> {
+        self.take(name)?.map(|raw| value(&raw)).transpose()
+    }
+    /// For whoever doesn't mind what else it could be.
+    pub(crate) fn get<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
+        self.0.iter().find(|(field, _)| field == name).and_then(|(_, raw)| value(raw).ok())
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

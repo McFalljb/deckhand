@@ -82,7 +82,7 @@ impl Work for ReadNote {
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(10);           // once it has its place
-    fn work(self, outside: &mut dyn Outside) -> Result<Vec<u8>, Refusal> { outside.read(&self.0, 1 << 20) }
+    fn work(self, outside: &mut dyn Outside) -> Result<Vec<u8>, Refusal> { Ok(outside.files().read(&self.0, 1 << 20, Over::Refuse)?.bytes) }
 }
 impl Domain for Jobs {
     /// The first time that something is due, also if that is past. `Moment` only ever goes on: an hour of the day is worked
@@ -94,6 +94,17 @@ impl Domain for Jobs {
 }
 ```
 `Outside` is all that a worker has of the world. What it lacks for you, you add there, so that the made-up world can be it.
+
+**Files and folders** are `outside.files()`: ten acts, each a thing that somebody wants done (`engine/io/files.rs` has the table). You look, decide, and name what you mean:
+```rust
+let files = outside.files();
+let Found { real, is: Some(is) } = files.at(&self.what, Last::Itself)? else { return Err(…) };
+let to = files.at(&self.into, Last::Followed)?.real.inside(real.name()).expect("a name");
+let (made, folders) = folders_above(files, &to);                 // which it made, also if it broke off
+Ok(folders.and_then(|()| files.move_to(&Item { at: real, is }, &to)))  // `NotDone { why, left }`: nothing was done, but for what is `left`
+```
+(compiled and tested as `PutAway`, `engine/proofs/disk.rs`.) An act never replaces what you didn't name, and refuses if it isn't that very thing any more (`Changed`). Keep `Item`, not a path, for whatever is done later. A list says of each folder whether all of it is there: only then does a name that is missing mean that nothing has it. Who may, what is asked and what goes into the Trash instead is yours.
+In a test, `desk.there.0.borrow().files` is a made-up disk: `put`, `link`, `mode`, `mount`, `has_room`, and `tree` to compare. `disk.meanwhile(n, …)` has somebody else act right before the change number `n` of the next act; `disk.steps().stops(n)` cancels the job there, and `dies(n)` kills the core. Without a `Desk`: `work.work(&mut a_worker(disk.files()))`, and in a temporary folder on the system's own disk `a_worker(disk::real(home, &steps))`.
 
 **A program** (`launch`). Whatever does something is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
 ```rust

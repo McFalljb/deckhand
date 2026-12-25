@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Commands, DocOpenReply, DocRow, TabShows, Views } from "../src/net/protocol.ts";
+import type { Commands, DocId, DocOpenReply, DocRow, TabShows, Views } from "../src/net/protocol.ts";
 import { connected, large, LATER, refuse, type StandInCore } from "./core.ts";
 import { FakeEvent, flush, loadBundle, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
 import { DOC, FILE, shows, TAB, tab, tabs, textAt, Writer, writers } from "./writers.ts";
@@ -418,7 +418,7 @@ test("on a phone and in a page a document is only read, and what others write is
     assert.equal(await textAt(core), other.text);
   });
   await editing("one\ntwo", async ({ root, b, page, pass, other }) => {
-    b.render(b.h(b.FileToRead, { core: page, path: "a.txt" }), root as unknown as Element);
+    b.render(b.h(b.FileToRead, { core: page, path: other.file.path }), root as unknown as Element);
     other.goes(0);
     other.types("new\n");
     await pass();
@@ -510,7 +510,7 @@ test("a tab that compares shows only that", async () => {
 test("text whose tab is gone is shown until the user has what they need of it", async () => {
   await madeUp({}, async ({ root, b, core, page, pass, types }) => {
     await types("ab\nmine");
-    core.on("doc.edit", () => refuse("not_found", "It isn't open."));
+    for (const command of ["doc.edit", "doc.open"] as const) core.on(command, () => refuse("not_found", "It isn't open."));
     core.show({ ...tabs(), docs: {} });
     b.render(b.h(b.Unsent, { core: page }), root as unknown as Element);
     await pass(100);
@@ -728,5 +728,108 @@ test("Find focuses the existing search field on every shortcut", async () => {
     area().focus();
     await key("f");
     assert.equal((globalThis as any).document.activeElement, field);
+  });
+});
+
+test("a core that is started anew changes nothing for whoever is typing: the same field, with the caret in its place", async () => {
+  await editing("one\ntwo", async ({ root, area, pass, types, core, page, other }) => {
+    const field = area(), path = other.file.path;
+    field.focus();
+    await types("one!\ntwo", 4);
+    await pass();
+    core.isDown = true;
+    core.restart();
+    await pass(5);
+    await types("one!?\ntwo", 5);
+    area().dispatchEvent(new FakeEvent("compositionstart"));
+    await types("one!?日\ntwo", 6);
+    // (the tab says it first without a document, and then with the one that this page has opened)
+    core.show(tabs(tab({ ...shows, path, doc: undefined })));
+    core.isDown = false;
+    for (let n = 0; n < 40; n++) await pass(100);
+    assert.equal(area(), field);
+    assert.equal(area().value, "one!?日\ntwo", "and nobody writes into it while something is marked");
+    area().dispatchEvent(new FakeEvent("compositionend"));
+    await pass();
+    const { doc } = Object.values(page.shown.getState().views.docs!)[0]!;
+    assert.notEqual(doc, DOC);
+    core.show(tabs(tab({ ...shows, path, doc })));
+    await pass();
+    // (`!` was the core's to keep, and it kept nothing)
+    assert.deepEqual([area() === field, area().value, area().selectionStart, await textAt(core)], [true, "one?日\ntwo", 5, "one?日\ntwo"]);
+    assert.deepEqual([(globalThis as any).document.activeElement === field, page.hasUnsent(), root.one("ed-editor-error")], [true, false, null]);
+  });
+});
+
+test("a draft is beside what its tab shows now: the user puts it in there, or gives it up, and until then it is nowhere else", async () => {
+  const bare = (doc: DocId): Views => ({ ...tabs(tab({ ...shows, doc })), docs: { [doc]: { ...ROW, doc } } });
+  for (const puts of [true, false]) {
+    await madeUp({ text: "one\ntwo", views: bare(DOC) }, async ({ root, b, core, page, area, draw, pass, types, press }) => {
+      core.isDown = true;
+      core.restart();
+      await pass(5);
+      await types("one mine\ntwo", 8);
+      core.on("doc.open", ({ target }) => (target.kind === "doc" && target.doc === DOC ? refuse("not_found", "It isn't open.") : { doc: "doc_2", rev: 5, line_end: "lf", readonly: false, serial: "5", oldest_base: 5, text: large("one\ntwo\nthree") }));
+      core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
+      core.show(bare("doc_2"));
+      core.isDown = false;
+      await pass(5000);
+      await draw({ doc: "doc_2" });
+      await pass();
+      const draft = () => root.find((it) => it.getAttribute("aria-label") === "Unsent text of a.txt");
+      assert.deepEqual(root.all("ed-code").map((it) => [it.value, it.readOnly]), [["one mine\ntwo", true], ["one\ntwo\nthree", false]]);
+      assert.equal(sent(core, "doc.edit").length, 0);
+      // the frame says nothing of it while the tab does
+      const frame = root.ownerDocument.createElement("div");
+      b.render(b.h(b.Unsent, { core: page }), frame as unknown as Element);
+      await flush();
+      assert.equal(frame.textContent, "");
+      await press(puts ? "Put it into this one" : "I don't need it");
+      assert.deepEqual([draft(), area().value, sent(core, "doc.edit").length, page.hasUnsent()], [null, puts ? "one mine\ntwo\nthree" : "one\ntwo\nthree", Number(puts), false]);
+      b.render(null, frame as unknown as Element);
+    });
+  }
+});
+
+test("what an input method had marked is in the user's text, also if that is one of two by then", async () => {
+  await madeUp({ text: "ab" }, async ({ root, core, area, pass, types, press }) => {
+    core.on("doc.edit", () => LATER);
+    await types("abx");
+    await pass(5);
+    area().dispatchEvent(new FakeEvent("compositionstart"));
+    await types("a日bx", 2);
+    core.on("doc.open", () => ({ doc: DOC, rev: 9, line_end: "lf", readonly: false, serial: "5", oldest_base: 5, text: large("other") }));
+    core.restart();
+    await pass(3000);
+    assert.equal(root.one("ed-code"), null);
+    core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
+    await press("Take mine");
+    await pass();
+    assert.equal(area().value, "a日bx");
+  });
+});
+
+test("nobody writes over a file by a comparison that is older than the text, not even before it is drawn again", async () => {
+  await madeUp({ text: "mine", views: row({ disk: "changed" }) }, async ({ root, b, core, page, press, pass }) => {
+    core.on("doc.compare", () => ({ with: "disk", text: large("disk") }));
+    core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
+    await press("Compare");
+    core.on("doc.edit", () => ({ rev: 2, rebased: false }));
+    b.Documents.get(page).all.getState()[0].types([{ at: 0, delete: 4, insert: "new" }], { from: 3, to: 3 }, 0);
+    root.button("Write mine over it")!.click();
+    await pass();
+    assert.equal(sent(core, "doc.save").length, 0);
+    assert.match(root.one("ed-compare")!.textContent, /\+new/);
+    await press("Write mine over it");
+    assert.equal(sent(core, "doc.save")[0].rev, 2);
+  });
+});
+
+test("a text of very many lines is wrapped without their numbers, and its lines are still found", async () => {
+  await madeUp({ text: Array.from({ length: 20_001 }, (_, n) => `${n + 1}`).join("\n") }, async ({ root, area, page, b, press }) => {
+    await press("Wrap");
+    assert.deepEqual([root.all("ed-wrap-number").length, root.one("ed-painted"), area().getAttribute("wrap")], [0, null, "soft"]);
+    assert.equal(b.Documents.get(page).does(TAB, { line: 15_000 }), true);
+    assert.equal(area().value.slice(area().selectionStart).split("\n")[0], "15000");
   });
 });

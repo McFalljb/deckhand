@@ -1,23 +1,27 @@
-// One document that this page has open: its text in three layers, and all that goes to and fro about it.
+// One document that this page has open: its text with all that the user did to it, and all that goes to and fro about it.
 //
-// **One thing at a time.** Whatever may change the text goes one after the other: what was typed, an undo, the whole text anew.
-// The next one begins when it is known what became of the last. So there are never two batches under way. And when the text
-// comes again, after a lost link too, all that was sent before it has ended: the link's own code finds that out. Only of what
-// ends as `unknown` the document's history has to say whether it was taken. If not even that can, the user chooses.
+// **It is one document of the core from its first reply to its end.** What was typed in it goes only into that one, which is asked for
+// by its id. If the core doesn't have it any more (it was started anew, say), what was typed goes on by itself only into the same file:
+// one of the same whole path. Else it stays here as a draft, and the user says what becomes of it.
 //
-// While a batch is under way, typing goes on, and all of it is the next batch. (v1 waited 16 ms before each. That only made the
-// first letter late: a batch is as long on its way as that, or nobody types so fast.)
+// **One thing at a time, in the order in which the user did them** (layers.ts). The next one begins when it is known what became of the
+// last. So there are never two batches under way. And when the text comes again, after a lost link too, all that was sent before it has
+// ended: the link's own code finds that out. Only of what ends as `unknown` the document's history has to say whether it was taken. If
+// not even that can, both texts are shown and the user chooses.
+//
+// While something is under way, typing goes on, and all of it is the next batch. (v1 waited 16 ms before each. That only made the first
+// letter late: a batch is as long on its way as that, or nobody types so fast.)
 
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { Core } from "../../net/core.ts";
-import type { Count, DocAnew, DocId, DocOpenReply, DocPatch, DocRow, DocSyntax, DocTarget, ErrorCode, FileArg, OnDisk, Serial, TabId } from "../../net/protocol.ts";
+import type { Core, Heard } from "../../net/core.ts";
+import type { Count, DocId, DocOpenReply, DocRow, DocSyntax, DocTarget, ErrorCode, FileArg, LineEnd, OnDisk, Serial, TabId } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import { textOf } from "../../net/frames.ts";
 import { after as coloursAfter, over, said, type Colours } from "./colours.ts";
 import { difference } from "./difference.ts";
-import { moved, type Edits } from "./edits.ts";
+import { after, composed, moved, transform, type Edits } from "./edits.ts";
 import * as layered from "./layers.ts";
-import type { Layers } from "./layers.ts";
+import { isBatch, type Act as Wish, type Batch, type Layers } from "./layers.ts";
 import { heard, taken, told, typed } from "./text.ts";
 import { words } from "./words.ts";
 
@@ -38,34 +42,53 @@ export interface State {
   readonly problem: string | null;
   /** Because of that nothing is sent any more, until the user types again or says so. */
   readonly isStuck: boolean;
-  /** This page's text, if nobody can tell whether its last batch is in the core's. `layers` has the core's then, and the user
-   *  chooses one of the two. */
+  /** This page's text, if nobody can tell where in the core's all that belongs which was typed, or whether it is there. `layers` has
+   *  the core's then, and the user chooses one of the two. */
   readonly mine: string | null;
+  /** The core doesn't have it any more. If it is stuck, too, it is a draft: what was typed in it is only here. */
+  readonly isOver: boolean;
   /** A screen shows it. */
   readonly isShown: boolean;
 }
-const NOTHING: State = { layers: null, selection: { from: 0, to: 0 }, colours: null, isPlain: false, problem: null, isStuck: false, mine: null, isShown: false };
+const NOTHING: State = { layers: null, selection: { from: 0, to: 0 }, colours: null, isPlain: false, problem: null, isStuck: false, mine: null, isOver: false, isShown: false };
 /** What an editor does when somebody outside of it asks, like the palette. `line`: from 1 on. */
 export type Act = "find" | "wrap" | { readonly line: number };
+/** What the core says of a document by itself. */
+export type Said = Extract<Heard, { type: "doc.patch" | "doc.anew" | "doc.syntax" }>;
+/** The others that this page has (documents.ts). */
+export interface Others {
+  /** The page doesn't have this one any more. `closes`: the core still has it open for the page. */
+  gone(it: Document, closes: boolean): void;
+  /** Another one that is the same of the core's. */
+  sameAs(it: Document): Document | undefined;
+  /** What its file is now, if the core doesn't have this one any more. `null`: nobody can tell which file that is. */
+  next(it: Document): Document | null;
+}
 
 /** The text is asked for so many times in a row, if each time it doesn't arrive or what was typed isn't taken on it. */
 const TRIES_MAX = 3;
+/** So much of what others do is kept while the text is on its way. If it is more, the text is asked for once more. */
+const WAITING_MAX = 1000;
+const WAITING_BYTES_MAX = 8 << 20;
 /** An edit is refused like this if the text that it was of isn't the core's any more. */
 const OF_ANOTHER_TEXT: readonly ErrorCode[] = ["stale", "not_found", "bad_arguments"];
 /** Typing goes on in one undo step if it goes on at the same place within so many milliseconds. */
 const PAUSE_MS = 1000;
+const NOT_DONE = "What you wanted done after that wasn't done: the text is another one now.";
 
 let made = 0;
+/** Undo steps have numbers of their own as long as the page lives: the core joins two of one number. */
+let steps = 0;
 export class Document {
-  /** For whoever draws a list of them. It is the same one as long as this page has it. */
-  readonly key = ++made;
+  /** For whoever draws it. It is the same one as long as this page has it, and goes on with what it becomes. */
+  key = ++made;
   readonly state: StoreApi<State> = createStore<State>(() => NOTHING);
-  /** As the core names it. It is another one if a core that was started anew has read the file again. `null`: it hasn't said so
-   *  yet, of a file that is read by its path. Once there is a text, there is a name. */
+  /** As the core names it. `null`: it hasn't said so yet. */
   doc: DocId | null;
   /** The tab that shows it, or did last. `null`: none ever did. */
   tab: TabId | null;
-  path: FileArg;
+  /** Its row in the views, or the last one that it had. */
+  row: DocRow | null = null;
   /** The user types in it here. */
   isEditor = false;
   /** An input method holds text in the field that isn't typed yet. */
@@ -74,71 +97,84 @@ export class Document {
   editor: ((act: Act) => boolean) | null = null;
   private screens = 0;
   private readonly core: Core;
-  private readonly ended: (isAttached: boolean) => void;
+  private readonly others: Others;
+  /** Whoever shows this one shows that one now. */
+  private heir: Document | null = null;
 
   /** The text has to come whole: at first, and when something of it was missed. */
   private needsText = true;
   private tries = 0;
-  /** Of others, and not taken in yet: the text that they are of isn't here. */
-  private waiting: (DocPatch | DocAnew)[] = [];
+  /** Of the core, and not taken in yet: the text that they are of isn't here. */
+  private waiting: Said[] = [];
   private isOpening = false;
   /** The core has it open for this page. */
   private isAttached = false;
   private isGone = false;
   /** This client, as the document's history has it. */
   private serial: Serial = "0";
-  /** What the batch under way was of, and whose. */
-  private sent: { readonly base: Count; readonly serial: Serial } | null = null;
-  /** What the user asked for. Each comes after all that was typed before it. */
-  private wishes: (() => Promise<void>)[] = [];
+  private lineEnd: LineEnd = "lf";
+  private readonly named: FileArg;
+  /** What the batch under way was of, and whose. `isDone`: the core said that it was taken, and not as which revision. */
+  private sent: { readonly base: Count; readonly serial: Serial; readonly isDone: boolean } | null = null;
   private working: Promise<void> | null = null;
   private coloured: Colours | null = null;
   /** The undo step that is being typed, where it goes on, and until when. */
   private step = { number: 0, at: -1, until: 0 };
+  /** What was done to the text since the field that shows it had it. `null`: there is none. */
+  private since: Edits | null = null;
 
-  /** `ended`: nobody shows it any more, and nothing of it would be lost. The core still has it open for this page, if
-   *  `isAttached`. */
-  constructor(core: Core, doc: DocId | null, tab: TabId | null, path: FileArg, ended: (isAttached: boolean) => void) {
-    [this.core, this.doc, this.tab, this.path, this.ended] = [core, doc, tab, path, ended];
+  /** `named`: its file, until the views have a row of it. */
+  constructor(core: Core, doc: DocId | null, tab: TabId | null, named: FileArg, others: Others) {
+    [this.core, this.doc, this.tab, this.named, this.others] = [core, doc, tab, named, others];
+    this.looks();
   }
 
   // ---- for the screens
 
+  /** The one to show in its place. */
+  get now(): Document {
+    return this.heir?.now ?? this;
+  }
+  /** Where its file is, as far as this page was told. */
+  get path(): FileArg {
+    return this.row?.path ?? this.named;
+  }
   /** A screen shows it, as this tab does, or to read it without one. What comes back: it doesn't any more. */
   enters(tab: TabId | null, isEditor: boolean): () => void {
+    if (this.heir) return this.heir.enters(tab, isEditor);
     this.shown(1);
     if (tab && (this.tab !== tab || (isEditor && !this.isEditor))) [this.tab, this.isEditor, this.needsText] = [tab, isEditor || this.isEditor, true];
     void this.work();
     return () => {
-      this.shown(-1);
-      void this.work();
+      this.now.shown(-1);
+      void this.now.work();
     };
   }
-  private shown(more: 1 | -1): void {
+  private shown(more: number): void {
     this.screens += more;
     this.state.setState({ isShown: this.screens > 0 });
   }
   /** Something that was typed isn't in the core's text, as far as this page knows. */
   get holds(): boolean {
     const { layers, mine } = this.state.getState();
-    return this.isMarking || mine !== null || (layers !== null && layered.isPending(layers));
+    return this.isMarking || mine !== null || (layers !== null && layers.list.some(isBatch));
   }
   /** All that was typed is in the core's text. `false`: some of it couldn't be sent. */
   async settled(): Promise<boolean> {
     await this.work();
-    return !this.holds;
+    return this.heir ? this.heir.settled() : !this.holds;
   }
 
   /** What the user did in a field with this text. `at`: when, in milliseconds. */
   types(raw: Edits, selection: Selection, at: number): void {
-    const { layers, mine } = this.state.getState(), { views } = this.core.shown.getState();
+    if (this.heir) return this.heir.types(raw, selection, at);
+    const { layers, mine } = this.state.getState(), { step } = this;
     if (!layers || mine !== null || !raw.length) return this.selects(selection);
-    const edits = raw.map((edit) => typed(edit, layers.text, views.docs?.[this.doc!]?.line_end ?? "lf"));
-    const [first, last] = [edits[0], edits[edits.length - 1]], { step } = this;
+    const edits = raw.map((edit) => typed(edit, layers.text, this.row?.line_end ?? this.lineEnd)), [first, last] = [edits[0], edits[edits.length - 1]];
     const goesOn = edits.length === 1 && at < step.until && (first.at === step.at || first.at + first.delete === step.at);
-    // (what waits to be sent goes as one batch, and so in one step)
-    if (!goesOn && !layers.typed.length) step.number++;
-    this.show(layered.types(layers, edits), edits, { selection, ...(this.needsText ? {} : { isStuck: false, problem: null }) });
+    // (what still waits to be sent goes as one batch, and so in one step)
+    if (!goesOn && !layered.isOpen(layers)) step.number = ++steps;
+    this.show(layered.types(layers, edits, step.number), edits, { selection, ...(this.needsText ? {} : { isStuck: false, problem: null }) });
     [step.at, step.until] = [moved(last.at, edits, true), at + PAUSE_MS];
     void this.work();
   }
@@ -146,35 +182,55 @@ export class Document {
     const { from, to } = this.state.getState().selection;
     if (from !== selection.from || to !== selection.to) this.state.setState({ selection });
   }
+  /** A text field has the text as it is now. (`false`: it is gone.) */
+  seen(isThere = true): void {
+    this.now.since = isThere ? [] : null;
+  }
+  /** What the user did in that field, as edits of what it had then. */
+  reads(edits: Edits, { from, to }: Selection, at: number): void {
+    if (this.heir) return this.heir.reads(edits, { from, to }, at);
+    const theirs = this.since ?? [], over = transform(theirs, edits, false);
+    this.types(transform(edits, theirs, true), { from: moved(from, over, false), to: moved(to, over, false) }, at);
+    this.since = over;
+  }
+  /** The field is gone, and an input method still held this in it. It is typed text now, and goes when the user goes on or says so. */
+  keeps(edits: Edits, selection: Selection): void {
+    if (this.heir) return this.heir.keeps(edits, selection);
+    const { mine } = this.state.getState();
+    this.isMarking = false;
+    if (!edits.length) return;
+    if (mine !== null) return this.state.setState({ mine: after(mine, transform(edits, this.since ?? [], true)) });
+    this.reads(edits, selection, 0);
+    this.state.setState({ problem: "The last word wasn't finished, so it wasn't sent.", isStuck: true });
+  }
 
   undo(): void {
-    this.step.until = 0;
-    this.wants(() => this.changes(this.core.run("doc.undo", { doc: this.doc! })));
+    this.wants({ does: "undo" });
   }
   redo(): void {
-    this.step.until = 0;
-    this.wants(() => this.changes(this.core.run("doc.redo", { doc: this.doc! })));
+    this.wants({ does: "redo" });
   }
   /** The file's text again. `losing`: the unsaved revision that the user agreed to lose. */
   reload(losing: Count | undefined): void {
-    this.wants(() => this.changes(this.core.run("doc.reload", { doc: this.doc!, losing })));
+    this.wants({ does: "reload", losing });
+  }
+  keep(): void {
+    this.wants({ does: "keep" });
   }
   /** Writes all that was typed until now to the file. `replacing`: what the user saw there, and chose to write over. */
   save(replacing?: OnDisk): void {
-    this.wants(async () => {
-      // (it can take long, and typing goes on meanwhile)
-      void this.says(this.core.run("doc.save", { doc: this.doc!, rev: this.state.getState().layers!.rev, replacing }));
-    });
+    const { layers } = this.state.getState();
+    if (layers) this.wants({ does: "save", rev: layers.rev, replacing });
   }
-  private wants(wish: () => Promise<void>): void {
+  private wants(wish: Wish): void {
+    if (this.heir) return this.heir.wants(wish);
+    const { layers, isStuck, mine } = this.state.getState();
     if (this.core.shown.getState().link.is !== "live") return this.state.setState({ problem: words({ end: "not_run", why: "offline" }) });
     // (it says already why nothing goes on)
-    if (this.state.getState().isStuck) return;
-    this.wishes.push(wish);
+    if (!layers || isStuck || mine !== null) return;
+    this.step.until = 0;
+    this.state.setState({ layers: layered.wants(layers, wish) });
     void this.work();
-  }
-  keep(): void {
-    void this.says(this.core.run("doc.keep", { doc: this.doc! }));
   }
   /** After a problem: once more. */
   retry(): void {
@@ -186,51 +242,56 @@ export class Document {
   chooses(mine: boolean): void {
     const { layers, mine: text } = this.state.getState();
     if (!layers || text === null) return;
-    this.state.setState({ mine: null });
     const edits = mine ? difference(layers.text, text) : [];
-    if (edits.length) this.show(layered.types(layers, edits), edits);
+    this.show(layered.types(layers, edits, ++steps), edits, { mine: null });
     void this.work();
   }
   /** The user gives up what couldn't be sent. */
   drops(): void {
-    this.state.setState(NOTHING);
-    this.ended(this.isAttached);
+    this.goes();
+    this.others.gone(this, this.isAttached);
   }
 
   // ---- what the core says
 
   /** A new link: whatever was said since the last one is missed. */
   comes(): void {
-    [this.needsText, this.tries] = [true, 0];
+    // (no other link knows more of one that is over)
+    if (this.state.getState().isOver) return;
+    [this.needsText, this.tries, this.isAttached] = [true, 0, false];
     if (this.state.getState().isStuck) this.state.setState({ isStuck: false });
     void this.work();
   }
-  /** Its pairing is over. */
+  /** Its pairing is over, or nobody needs it any more. */
   goes(): void {
     this.isGone = true;
     this.state.setState(NOTHING);
   }
-  patched(message: DocPatch | DocAnew): void {
-    if (!this.isOpening && message.doc !== this.doc) return;
-    this.waiting.push(message);
-    this.takesIn();
+  /** The views are other ones. */
+  looks(): void {
+    this.row = this.core.shown.getState().views.docs?.[this.doc!] ?? this.row;
   }
-  colour(message: DocSyntax): void {
-    if (message.doc !== this.doc) return;
-    this.coloured = said(this.coloured, message);
-    const { layers } = this.state.getState();
-    if (layers && this.coloured?.rev === layers.rev) this.show(layers, []);
+  /** Something is said of a document. */
+  hears(message: Said): void {
+    if (this.doc === null ? !this.isOpening : message.doc !== this.doc) return;
+    if (this.doc && message.type === "doc.syntax") return this.colour(message);
+    // (the text that is asked for next has all that is said before)
+    if (this.needsText) return;
+    this.waiting.push(message);
+    if (this.waiting.length > WAITING_MAX || this.waiting.reduce((n, it) => n + sizeOf(it), 0) > WAITING_BYTES_MAX) [this.waiting, this.needsText] = [[], true];
+    this.takesIn();
   }
   /** All that waits and is of the text that is here now. */
   private takesIn(): void {
     while (this.waiting.length && !this.isOpening && !this.needsText) {
       const [next] = this.waiting, layers = this.state.getState().layers!;
-      if (next.doc === this.doc && next.rev > layers.rev) {
+      if (next.doc === this.doc && next.type === "doc.syntax") this.colour(next);
+      else if (next.doc === this.doc && next.type !== "doc.syntax" && next.rev > layers.rev) {
         // (the one between can be our own batch, whose answer isn't here yet)
-        if (next.rev > layers.rev + 1 && layers.sent) return;
-        const edits = "changes" in next && next.rev === layers.rev + 1 ? heard(next.changes, layers.core) : null;
-        if (!edits || !("changes" in next)) {
-          this.needsText = true;
+        if (next.rev > layers.rev + 1 && layers.isSent) return;
+        const edits = next.type === "doc.patch" && next.rev === layers.rev + 1 ? heard(next.changes, layers.core) : null;
+        if (!edits || next.type !== "doc.patch") {
+          [this.waiting, this.needsText] = [[], true];
           break;
         }
         const { layers: now, theirs } = layered.hears(layers, edits, next.by, this.serial);
@@ -239,6 +300,11 @@ export class Document {
       this.waiting.shift();
     }
     if (this.needsText) void this.work();
+  }
+  private colour(message: Extract<Said, DocSyntax>): void {
+    this.coloured = said(this.coloured, message);
+    const { layers } = this.state.getState();
+    if (layers && this.coloured?.rev === layers.rev) this.show(layers, []);
   }
 
   // ---- one thing after the other
@@ -254,48 +320,49 @@ export class Document {
       this.working = null;
     }
     if (this.isNeeded || this.isGone) return;
-    this.ended(this.isAttached);
+    this.goes();
+    this.others.gone(this, this.isAttached);
   }
   private get isNeeded(): boolean {
-    return this.screens > 0 || this.holds || this.wishes.length > 0;
+    return this.screens > 0 || this.holds || (this.state.getState().layers?.list.length ?? 0) > 0;
   }
   private next(): (() => Promise<void>) | undefined {
     const { layers, mine, isStuck } = this.state.getState();
     if (this.isGone || isStuck || !this.isNeeded || this.core.shown.getState().link.is !== "live") return;
     if (!layers || this.needsText) return () => this.opens();
-    if (mine !== null) return;
-    return layers.typed.length ? () => this.sends(layers) : this.wishes.shift();
+    const first = mine === null ? layers.list[0] : undefined;
+    return first && (isBatch(first) ? () => this.sends(layers) : () => this.does(first));
   }
   /** Nothing goes on until the user has seen why. */
   private stops(problem: string | null): void {
-    this.wishes = [];
-    this.state.setState({ problem, isStuck: true });
+    const { layers } = this.state.getState();
+    this.state.setState({ problem, isStuck: true, layers: layers && layered.typedOnly(layers) });
   }
-
   /** Something went wrong that another text may mend. */
   private again(problem: string | null): void {
     this.needsText = true;
     if (++this.tries >= TRIES_MAX) this.stops(problem);
   }
 
-  /** Where the core finds it. A tab that shows another file by now isn't asked. */
-  private target(): DocTarget | null {
-    const { views } = this.core.shown.getState(), row = this.doc ? views.docs?.[this.doc] : undefined;
-    if (!this.tab) return { kind: "path", path: this.path };
-    const shows = views.tabs?.[this.tab]?.shows;
-    if (shows?.kind === "doc" && (shows.doc === this.doc || shows.path === (row?.path ?? this.path))) return { kind: "tab", tab: this.tab };
-    // (a browser gets only the name of a file that is in no folder shown to it, and can't open it by that)
-    return row?.tabs.length ? { kind: "tab", tab: row.tabs[0] } : row ? { kind: "path", path: row.path } : null;
-  }
   private async opens(): Promise<void> {
-    const target = this.target(), { link } = this.core.shown.getState();
-    if (!target) return this.stops("This document was closed.");
+    const { doc, tab } = this, { link } = this.core.shown.getState();
+    const target: DocTarget = doc ? { kind: "doc", doc, for_tab: tab ?? undefined } : tab ? { kind: "tab", tab } : { kind: "path", path: this.path };
     [this.isOpening, this.needsText, this.waiting] = [true, false, []];
     const ended = await this.core.run("doc.open", { target, attach: true, interactive: this.isEditor }, { link: link.no });
-    const text = ended.end === "ok" ? await this.core.payload(ended.reply.text) : null;
+    if (this.isGone) return;
+    if (ended.end === "ok") {
+      // (whatever becomes of its text, from here on the page can let go of it)
+      this.doc ??= ended.reply.doc;
+      this.isAttached ||= ended.reply.doc === this.doc;
+      this.looks();
+      const same = this.others.sameAs(this);
+      if (same) return this.becomes(same);
+    }
+    const isAnother = doc && (ended.end === "ok" ? ended.reply.doc !== doc : ended.end === "refused" && ended.refusal.code === "not_found");
+    const text = ended.end === "ok" && !isAnother ? await this.core.payload(ended.reply.text) : null;
     this.isOpening = false;
     if (this.isGone) return;
-    this.isAttached ||= ended.end === "ok";
+    if (isAnother) return this.isNotThere();
     if (ended.end === "refused" || (ended.end === "not_run" && ended.why === "not_allowed")) {
       this.needsText = true;
       return this.stops(words(ended));
@@ -306,41 +373,38 @@ export class Document {
     this.takesIn();
   }
   private opened(reply: DocOpenReply, text: string): void {
-    const { layers, mine } = this.state.getState();
-    let now = layers ?? layered.fresh(text, reply.rev), lost = mine;
-    if (now.sent) {
-      const fate = reply.doc === this.doc ? fateOf(reply, this.sent!) : "unknown";
-      if (fate === "unknown") {
-        if (now.text !== text) lost = now.text;
-        now = layered.fresh(now.text, now.rev);
-      } else now = fate === "taken" ? layered.wasTaken(now, reply.rev) : layered.wasNotTaken(now);
-      this.sent = null;
-    }
-    if (reply.doc !== this.doc) this.coloured = null;
-    [this.doc, this.serial] = [reply.doc, reply.serial];
-    const { layers: all, theirs } = layered.anew(now, text, reply.rev);
-    this.show(all, theirs, { mine: lost, problem: null });
+    const { layers: before, mine, problem: was } = this.state.getState(), rev = reply.rev;
+    let now = before ?? layered.fresh(text, rev), changed: layered.Changed | null = null;
+    const fate = now.isSent ? fateOf(reply, this.sent!) : "none";
+    if (fate === "taken") now = layered.wasTaken(now, reply.mine ?? rev);
+    if (fate === "not_taken") now = layered.wasNotTaken(now);
+    if (fate !== "unknown") changed = layered.anew(now, text, rev);
+    [this.serial, this.lineEnd, this.sent] = [reply.serial, reply.line_end, null];
+    if (changed) return this.show(changed.layers, changed.theirs, { problem: mine === null ? null : was });
+    // Nobody can tell. (What the user wanted done with that text isn't done with another one.)
+    const problem = now.list.every(isBatch) ? null : NOT_DONE, { since } = this;
+    this.show(layered.fresh(text, rev), difference(now.text, text), { mine: now.text === text ? mine : now.text, problem });
+    this.since = since; // (the field still has that text, and no other from here on)
   }
 
   private async sends(layers: Layers): Promise<void> {
-    const now = layered.sends(layers);
-    this.sent = { base: now.rev, serial: this.serial };
+    const now = layered.sends(layers), { edits, step } = now.list[0] as Batch;
+    this.sent = { base: now.rev, serial: this.serial, isDone: false };
     this.show(now, []);
-    const ended = await this.core.run("doc.edit", { doc: this.doc!, base_rev: now.rev, changes: told(now.sent!, now.core), group: `${this.step.number}` });
+    const ended = await this.core.run("doc.edit", { doc: this.doc!, base_rev: now.rev, changes: told(edits, now.core), group: `${step}` });
     if (this.isGone) return;
-    // (nobody can tell: the text's history may)
-    if (ended.end === "unknown") return void (this.needsText = true);
-    this.answered(ended);
-    this.sent = null;
+    // (nobody can tell, or not as what: the text's history may)
+    if (ended.end === "unknown" || ended.end === "done") [this.sent, this.needsText] = [{ ...this.sent, isDone: ended.end === "done" }, true];
+    else this.answered(ended);
     this.takesIn();
   }
-  private answered(ended: Exclude<Ended<"doc.edit">, { end: "unknown" }>): void {
+  private answered(ended: Exclude<Ended<"doc.edit">, { end: "unknown" | "done" }>): void {
     const layers = this.state.getState().layers!;
-    if (ended.end === "ok" || ended.end === "done") {
-      const rev = ended.end === "ok" ? ended.reply.rev : null;
-      if (rev !== layers.rev + 1) this.needsText = true;
+    this.sent = null;
+    if (ended.end === "ok") {
+      if (ended.reply.rev !== layers.rev + 1) this.needsText = true;
       this.tries = 0;
-      return this.show(layered.wasTaken(layers, rev ?? layers.rev), []);
+      return this.show(layered.wasTaken(layers, ended.reply.rev), []);
     }
     this.show(layered.wasNotTaken(layers), []);
     // (the link isn't there: the next one brings the text)
@@ -349,39 +413,100 @@ export class Document {
     else this.stops(words(ended));
   }
 
-  /** The core changes the text itself, and tells everybody: also whoever asked, and before it answers. */
-  private async changes(ending: Promise<Ended<"doc.undo" | "doc.redo" | "doc.reload">>): Promise<void> {
-    const ended = await this.says(ending), { layers } = this.state.getState();
-    if (ended.end === "ok" && layers && ended.reply.rev > layers.rev) this.needsText = true;
+  private asks(wish: Wish): Promise<Ended<"doc.save" | "doc.reload" | "doc.keep" | "doc.undo" | "doc.redo">> {
+    const { core } = this, doc = this.doc!;
+    if (wish.does === "save") return core.run("doc.save", { doc, rev: wish.rev, replacing: wish.replacing });
+    if (wish.does === "reload") return core.run("doc.reload", { doc, losing: wish.losing });
+    return core.run(`doc.${wish.does}`, { doc });
   }
-  private async says<E extends Ended>(ending: Promise<E>): Promise<E> {
-    const ended = await ending;
-    if (!this.isGone) this.state.setState({ problem: words(ended) });
-    return ended;
+  private async does(wish: Wish): Promise<void> {
+    const ended = await this.asks(wish);
+    if (this.isGone) return;
+    // The core tells everybody of a text that it changes itself, also whoever asked, and before it answers.
+    const made = ended.end === "ok" && "rev" in ended.reply ? ended.reply.rev : null, layers = this.state.getState().layers!;
+    if (made === null ? ended.end === "unknown" || ended.end === "done" : made > layers.rev) this.needsText = true;
+    // (what comes after one that nobody can tell of was meant for another text than this may be)
+    const now = layered.acted(layers, made);
+    this.state.setState({ layers: ended.end === "unknown" ? layered.typedOnly(now) : now, problem: words(ended) });
+  }
+
+  // ---- one document in place of another
+
+  /** Whoever shows this one shows that one. */
+  private becomes(heir: Document): void {
+    [this.heir, this.isGone] = [heir, true];
+    if (!heir.screens) heir.key = this.key;
+    heir.isAttached ||= heir.doc === this.doc && this.isAttached;
+    heir.shown(this.screens);
+    heir.state.subscribe((state) => this.state.setState(state, true));
+    this.state.setState(heir.state.getState(), true);
+    this.others.gone(this, false);
+    void heir.work();
+  }
+  /** The core doesn't have it any more. */
+  private async isNotThere(): Promise<void> {
+    this.isAttached = false;
+    this.state.setState({ isOver: true });
+    const next = this.others.next(this);
+    if (!next || !(await this.goesInto(next, false))) this.stops("This document was closed.");
+  }
+  /** What was typed in this one goes into that one: the user says so (`isAsked`), or it is the same file. `false`: it stays here. */
+  async goesInto(next: Document, isAsked: boolean): Promise<boolean> {
+    const leaves = next.enters(null, false), hasText = await next.hasText(), it = next.now;
+    if (this.isGone) return leaves(), true;
+    const goes = hasText && (isAsked || it.path === this.path) && it.inherits(this);
+    leaves();
+    if (goes) this.becomes(it);
+    return goes;
+  }
+  /** `false`: it won't come by itself. */
+  private hasText(): Promise<boolean> {
+    return new Promise((done) => {
+      const looks = ({ layers, isStuck }: State) => (layers || isStuck) && (stop(), done(layers !== null));
+      const stop = this.state.subscribe(looks);
+      looks(this.state.getState());
+    });
+  }
+  private inherits(from: Document): boolean {
+    const { layers, mine: has } = this.state.getState(), { layers: old, mine, selection } = from.state.getState();
+    if (!layers || !old || has !== null) return false;
+    const problem = old.list.every(isBatch) ? null : NOT_DONE, text = mine ?? old.text, isKnown = mine === null && !old.isSent;
+    // (nobody else was here: it is the same screen that goes on, with its caret and with what its field holds)
+    const isAlone = this.screens === 1 && !layers.list.length, changed = isAlone && isKnown ? layered.anew(layered.typedOnly(old), layers.core, layers.rev) : null;
+    if (isAlone) [this.since, this.isMarking] = [from.since, from.isMarking], this.selects(selection);
+    if (changed) return this.show(changed.layers, changed.theirs, { problem }), true;
+    const edits = isKnown ? layered.takesOver(layers, old) : null;
+    if (edits) return this.show(layered.types(layers, edits, ++steps), edits, { problem }), true;
+    // (one text can wait for the user here, and nothing else beside it)
+    if (text !== layers.text && layers.list.length) return false;
+    this.state.setState({ mine: text === layers.text ? null : text, problem });
+    return true;
   }
 
   // ---- what the user sees
 
   /** `moves`: what makes the new text of the one that is shown. */
   private show(layers: Layers, moves: Edits, more: Partial<State> = {}): void {
-    const before = this.state.getState();
-    let { selection, colours } = before;
-    if (moves.length) {
-      const { from, to } = selection, end = moved(to, moves, false);
-      selection = { from: from === to ? end : Math.min(moved(from, moves, true), end), to: end };
-      colours = colours && coloursAfter(colours, moves);
-    }
+    let { selection, colours } = this.state.getState();
+    if (moves.length) [selection, colours] = [along(selection, moves), colours && coloursAfter(colours, moves)];
     // (others can put a `\n` behind a `\r`. That is one line end then, and here it would be two)
     if (layers.core.includes("\r\n")) this.needsText = true;
+    this.since &&= composed(this.since, moves);
     this.step.at = moved(this.step.at, moves, false);
     if (this.coloured?.rev === layers.rev) colours = over(this.coloured, layers);
     this.state.setState({ layers, selection, colours, isPlain: this.coloured !== null && this.coloured.tokens === null, ...more });
   }
 }
+function along({ from, to }: Selection, moves: Edits): Selection {
+  const end = moved(to, moves, false);
+  return { from: from === to ? end : Math.min(moved(from, moves, true), end), to: end };
+}
+const sizeOf = (it: Said): number => (it.type === "doc.patch" ? it.changes.reduce((n, { insert }) => n + 100 + insert.length, 0) : 0);
 
 /** Whether the batch is in the text that came, by what the history says: which revision is this client's last, and how far back
  *  it is known. (Nothing else of this client's was under way.) */
-function fateOf(reply: DocOpenReply, { base, serial }: { readonly base: Count; readonly serial: Serial }): "taken" | "not_taken" | "unknown" {
+function fateOf(reply: DocOpenReply, { base, serial, isDone }: { readonly base: Count; readonly serial: Serial; readonly isDone: boolean }): "taken" | "not_taken" | "unknown" {
+  if (isDone) return "taken";
   if (reply.serial !== serial) return "unknown";
   if (reply.mine !== undefined && reply.mine > base) return "taken";
   return reply.oldest_base <= base ? "not_taken" : "unknown";

@@ -13,10 +13,11 @@ export function nextOf(all: readonly number[], from: number, to: number, back: b
   return (before.length ? before : all)[(before.length || all.length) - 1];
 }
 
-/** Looks for a text in the document. `goes`: to the next one, or to the one before. */
-export function Find(props: { text: string; found: number; looksFor: (text: string) => void; goes: (back: boolean) => void; closes: () => void }) {
+/** Looks for a text in the document. `asked`: another number each time that the user wants to type here. `goes`: to the next one, or
+ *  to the one before. */
+export function Find(props: { text: string; asked: number; found: number; looksFor: (text: string) => void; goes: (back: boolean) => void; closes: () => void }) {
   const field = useRef<HTMLInputElement>(null);
-  useEffect(() => field.current?.focus(), []);
+  useEffect(() => field.current?.focus(), [props.asked]);
   const key = (event: KeyboardEvent) => {
     if (event.key !== "Enter" && event.key !== "Escape") return;
     event.preventDefault();

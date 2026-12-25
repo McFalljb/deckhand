@@ -1,7 +1,7 @@
 // What makes one text of another: for a text that came whole, for what a text field has now, and for comparing by lines.
 
 import type { Edit } from "./edits.ts";
-import { isBorder } from "./text.ts";
+import { isBorder, Lines } from "./text.ts";
 
 /** `a` and `b`: which line of either it is, from 1 on. 0: it isn't in that one. */
 export interface DiffLine {
@@ -24,13 +24,17 @@ const LINES_MAX = 2000;
 /** Letters, in each place where lines differ. */
 const IN_LINES_MAX = 200;
 
-/** The edits that make `to` of `from`, as few letters as can be. So a caret or an edit in what stayed keeps its place. Only of
- *  texts that differ a lot it knows no more than which lines did, or that all between their same ends did. */
-export function difference(from: string, to: string): Edit[] {
-  if (from === to) return [];
-  const same = (a: number, b: number) => from.charCodeAt(a) === to.charCodeAt(b), ends = sameEnds(from.length, to.length, same);
-  const parts = search(ends, LETTERS_MAX, same) ?? byLines(from, to, ends).flatMap((part) => search(part, IN_LINES_MAX, same) ?? [part]);
-  return whole(parts, from, to).map(({ at, to: end, atB, toB }) => ({ at, delete: end - at, insert: to.slice(atB, toB) }));
+/** The edits that make `to` of `from`, as few letters as can be. So a caret or an edit in what stayed keeps its place. */
+export const difference = (from: string, to: string): Edit[] => changes(from, to, false).edits;
+/** The same, and which places differ so much that it only knows that they do (`coarse`). Of `aa` and `aaa` nobody can tell which `a`
+ *  is the new one: the last by this, or the first if `isBack`. */
+export function changes(from: string, to: string, isBack: boolean): { edits: Edit[]; coarse: Edit[] } {
+  if (from === to) return { edits: [], coarse: [] };
+  const same = (a: number, b: number) => from.charCodeAt(a) === to.charCodeAt(b), ends = sameEnds(from.length, to.length, same, isBack);
+  const coarse: Part[] = [];
+  const parts = search(ends, LETTERS_MAX, same, isBack) ?? byLines(from, to, ends, isBack).flatMap((part) => search(part, IN_LINES_MAX, same, isBack) ?? (coarse.push(part), [part]));
+  const edit = ({ at, to: end, atB, toB }: Part) => ({ at, delete: end - at, insert: to.slice(atB, toB) });
+  return { edits: whole(parts, from, to).map(edit), coarse: coarse.map(edit) };
 }
 
 /** What was typed in a text field that had `from`, as one edit. `caret`: where it stands now. What comes after it stood there
@@ -47,34 +51,56 @@ export function typedIn(from: string, to: string, caret: number): Edit | null {
   return { at: part.at, delete: part.to - part.at, insert: to.slice(part.atB, part.toB) };
 }
 
-/** The lines that make `b` of `a`. If they differ too much: all of `a` out, and all of `b` in. */
-export function lineDifference(a: string, b: string): DiffLine[] {
-  const x = a.split("\n"), y = b.split("\n"), out: DiffLine[] = [];
-  const same = (i: number, j: number) => x[i] === y[j], ends = sameEnds(x.length, y.length, same);
+/** So many lines are told at most. (Of a long run that is the same, only its ends.) */
+export const TOLD_MAX = 4000;
+const SAME_MAX = 200;
+/** The lines that make `b` of `a`: the first `TOLD_MAX`. If they differ too much: all of `a` out, and all of `b` in. `isCut`: there are
+ *  more. */
+export function lineDifference(a: string, b: string): { lines: DiffLine[]; isCut: boolean } {
+  const x = new Lines(a), y = new Lines(b), lines: DiffLine[] = [];
+  const same = (i: number, j: number) => x.isSame(i, y, j), ends = sameEnds(x.count, y.count, same, false);
   let i = 0, j = 0;
+  const hasRoom = () => lines.length < TOLD_MAX;
   const both = (to: number) => {
-    while (i < to) out.push({ op: " ", text: x[i], a: ++i, b: ++j });
+    const skips = to - i > SAME_MAX ? to - i - SAME_MAX : 0;
+    while (i < to && hasRoom()) {
+      if (skips && to - i === SAME_MAX / 2 + skips) {
+        lines.push({ op: " ", text: `… ${skips} more lines that are the same …`, a: 0, b: 0 });
+        [i, j] = [i + skips, j + skips];
+      }
+      lines.push({ op: " ", text: x.line(i), a: ++i, b: ++j });
+    }
   };
-  for (const part of search(ends, LINES_MAX, same) ?? [ends]) {
+  for (const part of search(ends, LINES_MAX, same, false) ?? [ends]) {
     both(part.at);
-    while (i < part.to) out.push({ op: "-", text: x[i], a: ++i, b: 0 });
-    while (j < part.toB) out.push({ op: "+", text: y[j], a: 0, b: ++j });
+    while (i < part.to && hasRoom()) lines.push({ op: "-", text: x.line(i), a: ++i, b: 0 });
+    while (j < part.toB && hasRoom()) lines.push({ op: "+", text: y.line(j), a: 0, b: ++j });
   }
-  both(x.length);
-  return out;
+  both(x.count);
+  return { lines, isCut: i < x.count || j < y.count };
 }
 
 type Same = (a: number, b: number) => boolean;
-function sameEnds(a: number, b: number, same: Same): Part {
+function sameEnds(a: number, b: number, same: Same, isBack: boolean): Part {
   const most = Math.min(a, b);
   let at = 0, behind = 0;
-  while (at < most && same(at, at)) at++;
+  const begins = () => {
+    while (at < most - behind && same(at, at)) at++;
+  };
+  if (!isBack) begins();
   while (behind < most - at && same(a - 1 - behind, b - 1 - behind)) behind++;
+  begins();
   return { at, to: a - behind, atB: at, toB: b - behind };
 }
 
-/** The parts of this one that differ, with as few steps as can be (Myers' O(ND) search). `null`: with more than `most`. */
-function search({ at, to, atB, toB }: Part, most: number, same: Same): Part[] | null {
+/** The parts of this one that differ, with as few steps as can be. `isBack`: looked for from its end. `null`: with more than `most`. */
+function search(part: Part, most: number, same: Same, isBack: boolean): Part[] | null {
+  if (!isBack) return forward(part, most, same);
+  const { to, toB } = part, turned = forward({ at: 0, to: to - part.at, atB: 0, toB: toB - part.atB }, most, (a, b) => same(to - 1 - a, toB - 1 - b));
+  return turned && turned.map((it) => ({ at: to - it.to, to: to - it.at, atB: toB - it.toB, toB: toB - it.atB })).reverse();
+}
+/** Myers' O(ND) search. */
+function forward({ at, to, atB, toB }: Part, most: number, same: Same): Part[] | null {
   const n = to - at, m = toB - atB, limit = Math.min(n + m, most);
   if (Math.abs(n - m) > limit) return null;
   // `reach[k]`: how far one gets in `a` with so many steps, if one is `k` further there than in `b`
@@ -107,9 +133,9 @@ function back(all: readonly Int32Array[], n: number, m: number): Part[] {
   return parts;
 }
 
-function byLines(from: string, to: string, { at, to: end, atB, toB }: Part): Part[] {
+function byLines(from: string, to: string, { at, to: end, atB, toB }: Part, isBack: boolean): Part[] {
   const [a, b] = [linesOf(from.slice(at, end)), linesOf(to.slice(atB, toB))];
-  const parts = search({ at: 0, to: a.length, atB: 0, toB: b.length }, LINES_MAX, (i, j) => a[i] === b[j]);
+  const parts = search({ at: 0, to: a.length, atB: 0, toB: b.length }, LINES_MAX, (i, j) => a[i] === b[j], isBack);
   if (!parts) return [{ at, to: end, atB, toB }];
   const [placesA, placesB] = [places(a, at), places(b, atB)];
   return parts.map((part) => ({ at: placesA[part.at], to: placesA[part.to], atB: placesB[part.atB], toB: placesB[part.toB] }));

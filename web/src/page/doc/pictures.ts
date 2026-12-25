@@ -30,8 +30,12 @@ export class Pictures {
   async works(): Promise<void> {
     if (this.isBusy) return;
     this.isBusy = true;
-    for (let wish; (wish = this.wishes[0]) && this.core.shown.getState().link.is === "live"; ) {
-      const picture = await this.asks(wish);
+    // (a link can be gone before it is known to be: the wish waits for the next one)
+    for (let wish, lost = -1; (wish = this.wishes[0]); ) {
+      const { link } = this.core.shown.getState();
+      if (link.is !== "live" || link.no === lost) break;
+      const picture = await this.asks(wish, link.no);
+      if (!picture) lost = link.no;
       if (!picture || !this.wishes.includes(wish)) continue;
       this.wishes = this.wishes.filter((it) => it !== wish);
       wish.done(picture);
@@ -39,9 +43,10 @@ export class Pictures {
     this.isBusy = false;
   }
   /** `null`: its link was lost. */
-  private async asks({ doc, source }: Wish): Promise<Picture | null> {
-    const { no } = this.core.shown.getState().link, ended = await this.core.run("doc.image", { doc, source }, { link: no });
-    if (ended.end !== "ok") return ended.end === "not_run" && ended.why !== "not_allowed" ? null : { is: "problem", words: words(ended) ?? "" };
+  private async asks({ doc, source }: Wish, link: number): Promise<Picture | null> {
+    const ended = await this.core.run("doc.image", { doc, source }, { link });
+    if (ended.end === "not_run" && (ended.why === "offline" || ended.why === "link_lost")) return null;
+    if (ended.end !== "ok") return { is: "problem", words: words(ended) ?? "" };
     const image = await this.core.payload(ended.reply.image);
     if (image.end === "whole") return { is: "here", picture: new Blob([image.bytes as Uint8Array<ArrayBuffer>], { type: `image/${ended.reply.kind}` }) };
     return image.why === "link" ? null : { is: "problem", words: "The picture didn't arrive." };

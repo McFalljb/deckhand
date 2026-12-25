@@ -4,7 +4,7 @@
 
 import type { Count, DocSyntax } from "../../net/protocol.ts";
 import { grows, type Edits } from "./edits.ts";
-import type { Layers } from "./layers.ts";
+import { isBatch, type Layers } from "./layers.ts";
 
 /** Those of the core's text at `rev`, as it said them last. What it says next can be a part of these, so they are kept as they
  *  are, also when the text has gone on. `null`: that text has none. */
@@ -49,6 +49,5 @@ export function after(tokens: Uint8Array, edits: Edits): Uint8Array | null {
 /** Those of all that the user sees. `null`: these are of another text. */
 export function over({ rev, tokens }: Colours, layers: Layers): Uint8Array | null {
   if (rev !== layers.rev || tokens?.length !== layers.core.length) return null;
-  const sent = after(tokens, layers.sent ?? []);
-  return sent && after(sent, layers.typed);
+  return layers.list.filter(isBatch).reduce<Uint8Array | null>((all, { edits }) => all && after(all, edits), tokens);
 }

@@ -44,9 +44,9 @@ test("whatever is typed and comes in between, no letter has the colour of anothe
       let layers: Layers = fresh([0, 1, 2, 3].map(letter).join(""), 1), next = 4, base: Colours | null = null, before = layers.core;
       for (const { does, at, gone } of steps) {
         const edit = (of: string): Edit[] => [{ at: Math.min(at, of.length), delete: Math.min(gone, of.length - Math.min(at, of.length)), insert: letter(next++) }];
-        if (does === "type") layers = types(layers, edit(layers.text));
-        else if (does === "send" && !layers.sent && layers.typed.length) layers = sends(layers);
-        else if (does === "taken" && layers.sent) layers = wasTaken(layers, layers.rev + 1);
+        if (does === "type") layers = types(layers, edit(layers.text), 1);
+        else if (does === "send" && !layers.isSent && layers.list.length) layers = sends(layers);
+        else if (does === "taken" && layers.isSent) layers = wasTaken(layers, layers.rev + 1);
         else if (does === "theirs") layers = hears(layers, edit(layers.core), "9", "5").layers;
         else if (does === "colours") [base, before] = [said(base, syntax(layers.rev, { runs: runs(layers.core) })), layers.core];
         else if (does === "part" && base?.rev === layers.rev - 1) {
@@ -56,7 +56,7 @@ test("whatever is typed and comes in between, no letter has the colour of anothe
           [base, before] = [said(base, syntax(layers.rev, { runs: runs(layers.core.slice(same)), splice: { base: base.rev, at: same, delete: before.length - same } })), layers.core];
         }
         if (base) painted += fits(layers.text, over(base, layers));
-        if (base && layers.typed.length) moves++;
+        if (base && layers.list.length > (layers.isSent ? 1 : 0)) moves++;
       }
     }),
     { seed: 2, numRuns: 1000 },

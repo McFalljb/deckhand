@@ -8,8 +8,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import fc from "fast-check";
 import type { DocChange, LineEnd, Serial } from "../src/net/protocol.ts";
-import { difference, lineDifference, typedIn } from "../src/page/doc/difference.ts";
+import { difference, lineDifference, TOLD_MAX, typedIn } from "../src/page/doc/difference.ts";
 import { after, composed, isFirst, moved, transform, type Edit } from "../src/page/doc/edits.ts";
+import { anew, fresh, types } from "../src/page/doc/layers.ts";
 import { bytesIn, CRLF, given, heard, isBorder, shown, taken, told, typed } from "../src/page/doc/text.ts";
 
 const UNITS = ["a", "b", " ", "\n", "\r\n", "\r", "é", "€", "𝄞", "👩", "\u0301", "\u200d", "🐍"];
@@ -145,6 +146,28 @@ test("the difference of two texts makes one of the other, and no letter that sta
   assert.equal(after(from, difference(from, to)), to);
 });
 
+test("over a text that comes whole, what was typed is where the changes themselves would have put it, or nobody can tell", () => {
+  // (only of a change that puts back nothing of what it takes: else a smaller one has made that text, too)
+  const letters = (of: string, maxLength: number) => fc.array(fc.constantFrom(...of), { maxLength }).map((it) => it.join(""));
+  const one = (of: string, put: string) => fc.tuple(fc.nat(of.length), fc.nat(2), letters(put, 2)).map(([at, gone, insert]): Edit => ({ at, delete: Math.min(gone, of.length - at), insert }));
+  const seen = { asked: 0, placed: 0 };
+  fc.assert(
+    fc.property(letters("aab\n", 8).chain((of) => fc.tuple(fc.constant(of), one(of, "ab\nX"), one(of, "M"))), ([of, theirs, mine]) => {
+      if ([...of.slice(theirs.at, theirs.at + theirs.delete)].some((it) => theirs.insert.includes(it))) return;
+      const next = after(of, [theirs]), is = anew(types(fresh(of, 1), [mine], 1), next, 2);
+      if (is) assert.ok([true, false].some((isFirst) => is.layers.text === after(next, transform([mine], [theirs], isFirst))), JSON.stringify([of, theirs, mine, is.layers.text]));
+      seen[is ? "placed" : "asked"]++;
+    }),
+    { seed: 1, numRuns: 5000 },
+  );
+  assert.ok(seen.asked > 100 && seen.placed > 3000, JSON.stringify(seen));
+  // in another line it doesn't matter that a line is there twice, or that a line is another one
+  const far = (from: string, to: string) => anew(types(fresh(from, 1), [{ at: 1, delete: 1, insert: "M" }], 1), to, 2)?.layers.text;
+  assert.equal(far("abc\n\n\n", "abc\n\n\n\n"), "aMc\n\n\n\n");
+  assert.equal(far(`abc\n${"x".repeat(5000)}`, `abc\n${"y".repeat(5000)}`), `aMc\n${"y".repeat(5000)}`);
+  assert.equal(far("x".repeat(5000), "y".repeat(5000)), undefined);
+});
+
 test("what was typed in a field is one edit, right where the caret is", () => {
   const at = (from: string, to: string, caret: number) => typedIn(from, to, caret);
   assert.deepEqual(at("aaaa", "aaaaa", 2), { at: 1, delete: 0, insert: "a" });
@@ -159,16 +182,22 @@ test("what was typed in a field is one edit, right where the caret is", () => {
 });
 
 test("lines are compared, also of texts that have nothing in common", () => {
-  const says = (a: string, b: string) => lineDifference(a, b).map((line) => `${line.op}${line.text} ${line.a} ${line.b}`);
+  const says = (a: string, b: string) => lineDifference(a, b).lines.map((line) => `${line.op}${line.text} ${line.a} ${line.b}`);
   assert.deepEqual(says("one\ntwo\nthree", "one\n2\nthree\nfour"), [" one 1 1", "-two 2 0", "+2 0 2", " three 3 3", "+four 0 4"]);
   assert.deepEqual(says("same", "same"), [" same 1 1"]);
   const lines = (of: string, n: number) => Array.from({ length: n }, (_, i) => `${of}${i}`).join("\n");
   holds(fc.tuple(fc.array(fc.constantFrom("a", "b", "c"), { maxLength: 9 }), fc.array(fc.constantFrom("a", "b", "c"), { maxLength: 9 })), ([a, b]) => {
-    const out = lineDifference(a.join("\n"), b.join("\n"));
+    const { lines: out, isCut } = lineDifference(a.join("\n"), b.join("\n"));
+    assert.equal(isCut, false);
     assert.deepEqual(out.filter((line) => line.op !== "+").map((line) => line.text), a.length ? a : [""]);
     assert.deepEqual(out.filter((line) => line.op !== "-").map((line) => line.text), b.length ? b : [""]);
   });
-  assert.equal(lineDifference(lines("a", 4000), lines("b", 4000)).length, 8000);
+  // only so many of them, and of a long run that is the same only its ends
+  const most = lineDifference(lines("a", 4000), lines("b", 4000));
+  assert.deepEqual([most.lines.length, most.isCut, new Set(most.lines.map((line) => line.op)).size], [TOLD_MAX, true, 1]);
+  const all = lines("a", 3_000), { lines: some, isCut } = lineDifference(`x\n${all}\ny`, `z\n${all}\ny`);
+  assert.deepEqual([some.length, isCut], [203, false]);
+  assert.deepEqual(some.slice(101, 104).map((line) => [line.text, line.a, line.b]), [["a99", 101, 101], ["… 2801 more lines that are the same …", 0, 0], ["a2901", 2903, 2903]]);
 });
 
 test("BOM, lone CR, LF-CR, a final CR and the snake survive the wire round trip", () => {

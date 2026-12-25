@@ -17,6 +17,50 @@ export const taken = (text: string): string => text.replaceAll("\r\n", CRLF);
 export const given = (text: string): string => text.replace(/\udc0d/gu, "\r\n");
 /** As a text field shows it. Each place is the same. */
 export const shown = (text: string): string => text.replace(/[\r\udc0d]/gu, "\n");
+/** Where each line of a shown text begins. A line is cut out of the text only for whoever needs it: a long text has millions. */
+export class Lines {
+  readonly text: string;
+  readonly count: number;
+  private readonly starts: Int32Array;
+  constructor(text: string) {
+    let starts = new Int32Array(1024), count = 1;
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) {
+      if (count === starts.length) {
+        const more = new Int32Array(2 * count);
+        more.set(starts);
+        starts = more;
+      }
+      starts[count++] = at + 1;
+    }
+    [this.text, this.count, this.starts] = [text, count, starts];
+  }
+  from(line: number): number {
+    return this.starts[line];
+  }
+  /** Its end, before the `\n`. */
+  to(line: number): number {
+    return line + 1 < this.count ? this.starts[line + 1] - 1 : this.text.length;
+  }
+  line(line: number): string {
+    return this.text.slice(this.from(line), this.to(line));
+  }
+  /** The line that a place is in. */
+  of(at: number): number {
+    let from = 0, to = this.count;
+    while (from + 1 < to) {
+      const half = (from + to) >>> 1;
+      if (this.starts[half] <= at) from = half;
+      else to = half;
+    }
+    return from;
+  }
+  isSame(line: number, other: Lines, its: number): boolean {
+    const from = this.from(line), there = other.from(its), size = this.to(line) - from;
+    if (size !== other.to(its) - there) return false;
+    for (let n = 0; n < size; n++) if (this.text.charCodeAt(from + n) !== other.text.charCodeAt(there + n)) return false;
+    return true;
+  }
+}
 /** An edit as a field gives it, for this text of a file with these line ends. (Half a letter can't be sent.) A `\r` that stands
  *  alone in the file would become one line end with a `\n` that comes right behind it, and one of the two would vanish before the
  *  user's eyes. So it becomes a line end of the file. */

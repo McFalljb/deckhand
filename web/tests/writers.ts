@@ -23,17 +23,28 @@ export const shows = { kind: "doc", view: "editor", path: FILE, doc: DOC } as co
 export class Writer {
   readonly browser: Browser;
   readonly page: Core;
-  readonly file: Document;
-  private readonly leave: () => void;
+  private readonly opened: Document;
+  /** Its editor goes, and with it nothing that was typed. */
+  readonly leaves: () => void;
   /** The letters on both sides of the caret, when the user put it there. */
   private beside: readonly [string | undefined, string | undefined] = [undefined, undefined];
-  constructor(core: StandInCore, n: number) {
-    this.browser = core.browser();
-    this.browser.device = `dev_${n}` as DeviceId;
-    this.page = new Core(this.browser);
-    this.file = Documents.get(this.page).open(DOC, TAB);
-    this.leave = this.file.enters(TAB, true);
-    this.page.start();
+  constructor(browser: Browser, page: Core) {
+    [this.browser, this.page] = [browser, page];
+    const shows = page.shown.getState().views.tabs![TAB]!.shows as Extract<TabShows, { kind: "doc" }>;
+    this.opened = Documents.get(page).open(shows.doc, TAB);
+    this.leaves = this.opened.enters(TAB, true);
+  }
+  static async on(core: StandInCore, n: number): Promise<Writer> {
+    const browser = core.browser();
+    browser.device = `dev_${n}` as DeviceId;
+    const page = new Core(browser);
+    page.start();
+    await core.clock.pass(20);
+    return new Writer(browser, page);
+  }
+  /** What its screen shows. (After a restart of the core it is another one.) */
+  get file(): Document {
+    return this.opened.now;
   }
   get state() {
     return this.file.state.getState();
@@ -65,15 +76,13 @@ export class Writer {
   }
   /** What has to be true at every moment. */
   check(): void {
-    if (!this.state.layers) return;
-    check(this.state.layers);
+    const { layers, mine } = this.state;
+    if (!layers) return;
+    check(layers);
+    assert.ok(mine === null || !layers.list.length, "nothing is typed or wanted while the user has to choose");
     const [before, behind] = this.beside.map((letter) => (letter && isLetter(letter) ? this.text.indexOf(letter) : -1));
     assert.ok(before < this.caret, `the caret left the letter before it: ${this.caret} in ${JSON.stringify(this.text)}`);
     assert.ok(behind < 0 || this.caret <= behind, `the caret left the letter behind it: ${this.caret} in ${JSON.stringify(this.text)}`);
-  }
-  /** Its editor goes, and with it nothing that was typed. */
-  leaves(): void {
-    this.leave();
   }
 }
 const FIRST = 0x4e00;
@@ -83,10 +92,16 @@ export const letter = (n: number): string => String.fromCharCode(FIRST + n);
 
 /** These many pages with this text open. A second tab shows it, too. */
 export async function writers(n: number, text: string): Promise<{ core: StandInCore; all: Writer[] }> {
-  const core = new StandInCore({ views: tabs(tab(shows), tab({ ...shows, view: "page" }, "tab_2")) });
+  const show = (path: string, doc?: DocId) => tabs(tab({ ...shows, path, doc }), tab({ ...shows, path, doc, view: "page" }, "tab_2")), core = new StandInCore({ views: show(FILE) });
   core.files([TAB, "tab_2" as const].map((tab) => ({ path: `/home/ada/${FILE}`, text, tab })));
-  const all = Array.from({ length: n }, (_, i) => new Writer(core, i + 1));
+  const all: Writer[] = [];
+  while (all.length < n) all.push(await Writer.on(core, all.length + 1));
   await core.clock.pass(50);
+  // (the tabs say which it is, as the core's own would, and where: by the handle of its folder)
+  const { path } = all[0].file;
+  assert.match(path, /^@[0-9a-f]{32}\/a.txt$/);
+  core.show(show(path, DOC));
+  await core.clock.pass(5);
   for (const it of all) assert.equal(given(it.text), text);
   return { core, all };
 }

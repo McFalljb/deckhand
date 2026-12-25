@@ -17,10 +17,9 @@ use deckhand_protocol::message::{ResultMessage, Said as Answered};
 use super::*;
 
 /// What doesn't hold yet, so the world leaves it out. Each line goes with the change that makes it hold:
-/// what another agent is asked for the user to allow; a conversation that begins while nobody hears it; the title for one that is
-/// over; a dialog twice in a snapshot; several facts of one report; an agent that is hidden; 512 tasks at once; a hook that
-/// says late that a conversation began; a task's name that is used again.
-const NOT_YET: &[&str] = &["asks", "away", "title", "twice", "order", "hidden", "many", "late", "again"];
+/// a conversation that begins while nobody hears it; the title for one that is over; a dialog twice in a snapshot; several facts of
+/// one report; 512 tasks at once; a hook that says late that a conversation began; a task's name that is used again.
+const NOT_YET: &[&str] = &["away", "title", "twice", "order", "many", "late", "again"];
 fn is_on(what: &str) -> bool {
     !NOT_YET.contains(&what)
 }
@@ -472,13 +471,13 @@ impl World {
                 self.team.desk.comes_back(self.team.links.get_mut(&1).unwrap());
             }
             Step::Returns if self.key.is_some() => self.returns(),
-            Step::Starts { tab, elsewhere } if self.key.is_some() && self.children.len() < 6 => self.starts(tab, elsewhere && is_on("hidden")),
+            Step::Starts { tab, elsewhere } if self.key.is_some() && self.children.len() < 6 => self.starts(tab, elsewhere),
             Step::Child { which, does } if !self.children.is_empty() => {
                 let which = self.children.len() - 1 - which % self.children.len();
                 self.child(which, &does);
             }
-            Step::Moves { who } if is_on("hidden") || who == 1 => self.moves(who),
-            Step::Asks if is_on("asks") && self.key.is_some() && self.asks.is_none() => {
+            Step::Moves { who } => self.moves(who),
+            Step::Asks if self.key.is_some() && self.asks.is_none() => {
                 let own = &mut self.readers[0].1;
                 self.team.desk.runs(own, "set a 1");
                 let asks = self

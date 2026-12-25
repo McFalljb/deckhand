@@ -39,6 +39,14 @@ impl See<'_> {
     pub fn is_elsewhere(&self) -> bool {
         is_elsewhere(self.who)
     }
+    /// Whether they may be told that it was this one who did something, or asks for it.
+    pub fn knows(&self, who: &Caller) -> bool {
+        match who {
+            Caller::Agent { agent, .. } => activity::is_shown(self, *agent),
+            Caller::App { tab } | Caller::TabHost { tab } => activity::is_tab_shown(self, *tab),
+            _ => true,
+        }
+    }
     /// A path that the reader can send back: a handle for whoever isn't here (`Cx::place` takes both).
     pub fn file(&self, place: &Place) -> FileArg {
         if !self.is_elsewhere() {

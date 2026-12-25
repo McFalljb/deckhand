@@ -46201,14 +46201,19 @@
       "type": "string"
     },
     "Stopped": {
+      "description": "Without `by` it was somebody whom the caller may not see.",
       "properties": {
         "by": {
-          "$ref": "#/$defs/Caller"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
-      "required": [
-        "by"
-      ],
       "type": "object"
     },
     "StoreEpoch": {
@@ -50392,7 +50397,7 @@
       "type": "integer"
     },
     "WatchNews": {
-      "description": "Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow\nthat any more. A new run of the core goes on with every watch, or says this of it.",
+      "description": "Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow\nthat any more. A new run of the core goes on with every watch, or says this of it.\n\nOf an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.",
       "properties": {
         "happened": {
           "anyOf": [
@@ -50415,15 +50420,21 @@
           ]
         },
         "title": {
-          "$ref": "#/$defs/Line"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "what": {
           "$ref": "#/$defs/Watched"
         }
       },
       "required": [
-        "what",
-        "title"
+        "what"
       ],
       "type": "object"
     },

@@ -822,7 +822,10 @@ declare module "deckhand" {
    */
   export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
   export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
-  export type Stopped = { by: Caller, };
+  /**
+   * Without `by` it was somebody whom the caller may not see.
+   */
+  export type Stopped = { by?: Caller, };
   /**
    * A value in a plugin's store: any JSON but `null`, which is how one is taken out.
    */

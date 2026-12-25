@@ -13,7 +13,7 @@
 //! | whoever has something to tell it | in the unit in which it happened | `tell` |
 //! | whoever asks the user for it | when the question comes, and when it goes | `asked`, `answered` |
 //! | whoever has a command that names one | in its `about` | `find` and `target`; `goes_on` for one that ended |
-//! | whoever tells somebody something of one | first | `is_shown` |
+//! | whoever tells somebody something of one, or of a tab | first | `is_shown`, `is_tab_shown` |
 //!
 //! That a program ended, `launch` tells this domain itself. What an integration saw, and that an agent does something else, is
 //! `News` for the domains above.
@@ -40,7 +40,7 @@ pub use agents::{Account, Known, New, Title, again, answered, asked, began, come
 pub use news::{seen as news_seen, tell};
 pub use notices::{Notice, bell, post};
 pub use report::{AtItsStart, flags_are_the_users, saw};
-pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, target};
+pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, target};
 
 use crate::{
     engine::{Cx, Now, command::stubs},

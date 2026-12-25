@@ -18,7 +18,10 @@ use deckhand_protocol::{
 
 pub use see::See;
 
+use serde_json::Value;
+
 use crate::{
+    activity,
     engine::{
         io::{Io, LinkId, Sent},
         tokens::Given,
@@ -189,6 +192,38 @@ impl Shown {
             tables::build(*view, see, &mut fresh);
         }
         assert_eq!(self.views, fresh, "{:?} sees something old", see.who);
+        tables::there(&fresh).into_iter().for_each(|view| check_names(view, see, &mut fresh));
+    }
+}
+/// Whoever looks is told of no agent that `activity` hides from them, nor of the tab that it is in.
+fn check_names(view: ViewName, see: &See<'_>, of: &mut Views) {
+    let (mut one, can_name) = (Views::default(), tables::names_agents(view));
+    tables::take(view, of, &mut one);
+    if can_name && !matches!(see.who, Caller::Agent { .. }) {
+        return; // (nobody is hidden from them)
+    }
+    let mut named = BTreeMap::new();
+    each_word(&serde_json::to_value(&one).expect("it is JSON"), &mut |word| {
+        let agent = match word.get(..4) {
+            Some("agt_") => word.parse().ok(),
+            Some("tab_") => word.parse().ok().and_then(|tab| activity::in_tab(see.model, tab)),
+            _ => None,
+        };
+        named.extend(agent.map(|agent| (agent, word.to_string())));
+    });
+    for (agent, word) in named {
+        assert!(can_name && activity::is_shown(see, agent), "`{view:?}` names {word} to {:?}. Ask `activity::is_shown` for each, and say so in `tables`", see.who);
+    }
+}
+fn each_word(value: &Value, see: &mut impl FnMut(&str)) {
+    match value {
+        Value::String(word) => see(word),
+        Value::Array(list) => list.iter().for_each(|it| each_word(it, see)),
+        Value::Object(fields) => fields.iter().for_each(|(name, it)| {
+            see(name);
+            each_word(it, see);
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 pub(crate) fn next(rev: Count) -> Count {

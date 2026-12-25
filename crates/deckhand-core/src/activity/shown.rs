@@ -4,7 +4,7 @@
 //! | Who looks | Which agents | What of them |
 //! |---|---|---|
 //! | the user, a script | all | all |
-//! | an agent | those that it may ask about: `authority` decides, by `target` | all. But of what one of them started and it may not see, only that something runs |
+//! | an agent | those that it may ask about: `authority` decides, by `target` | all. But of what one of them started and it may not see, only that something runs. Also of what it started itself: beside that it hears once that this ended |
 //! | a plugin | all | what it does and what it is called, and nothing of what is said in a conversation: no message, no result, no output |
 //!
 //! Its harness and its model can have named a folder in every text. So what somebody gets is put together first, and goes through
@@ -124,6 +124,17 @@ pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
     may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || itself(see.who) == Some(agent) || may(CommandName::AgentSend))
 }
 
+/// Whether an agent is shown this one that it started, or another. (It is asked each time: one that is on another account now can be
+/// on the same one again.)
+pub(super) fn is_shown_to(model: &Model, to: AgentId, agent: AgentId) -> bool {
+    let role = model.activity.doing.get(&to).map(|doing| doing.activity.role());
+    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role } }, agent))
+}
+/// Whether they may be told of a tab: an agent that is in it is known by it, too.
+pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {
+    in_tab(see.model, tab).is_none_or(|agent| is_shown(see, agent))
+}
+
 // ---- what of it
 
 /// Whether they are told what is said in a conversation.
@@ -140,8 +151,7 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
     let (row, doing) = its.agents.get(&agent).zip(its.doing.get(&agent))?;
     let Known { tab, session, placement, account, folder, title } = &row.known;
     let activity = &doing.activity;
-    // (what it started, it knows itself)
-    let is_hidden = |child: AgentId| itself(see.who) != Some(agent) && !is_shown(see, child);
+    let is_hidden = |child: AgentId| !is_shown(see, child);
     let folder = activity.folder().and_then(|folder| Place::new(folder.as_str()).ok()).or_else(|| folder.clone());
     let tasks = activity.tasks_and_agents().map(|(task, child)| task_for(see, task, child.is_some_and(is_hidden), whole));
     let mut state = doing.state();
@@ -192,8 +202,7 @@ fn outcome_for(see: &See<'_>, outcome: &mut Ending, is_hidden: bool) {
     match outcome {
         Ending::Done(it) if !is_told => it.warnings.clear(),
         Ending::Failed(it) if !is_told => it.message = None,
-        // (whoever it was, it was done by Deckhand)
-        Ending::Stopped(it) if itself(&it.by).is_some_and(|by| !is_shown(see, by)) => it.by = Caller::Core {},
+        Ending::Stopped(it) => it.by = it.by.take().filter(|by| see.knows(by)),
         _ => {}
     }
 }

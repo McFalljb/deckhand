@@ -216,7 +216,7 @@ fn short_news(news: &NewsItem) -> String {
             format!("task {} {}", it.task.title.as_str(), it.task.outcome.as_ref().map_or("?".into(), |how| serde_json::to_value(how).unwrap()["result"].as_str().unwrap().to_string()))
         }
         NewsItem::Agent(it) => format!("{} {}{}", it.title.as_str(), short(&it.activity), it.result.as_ref().map_or(String::new(), |result| format!(": {}", result.as_str()))),
-        NewsItem::Watch(it) => format!("{} can't be followed", it.title.as_str()),
+        NewsItem::Watch(it) => format!("{} can't be followed", it.title.as_ref().unwrap().as_str()),
         other => panic!("{other:?}"),
     }
 }

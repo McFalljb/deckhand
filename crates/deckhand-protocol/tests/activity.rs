@@ -541,7 +541,7 @@ fn whoever_gave_a_result_is_done() {
     assert_eq!(serde_json::to_value(with).unwrap(), json!({ "result": "done", "warnings": ["`lint` wasn't there.", "no such tool", "Its program ended with code 1 after that."] }));
     assert!(matches!(end(json!({ "failed": true })), Outcome::Failed(why) if why.code == ErrorCode::ProgramFailed));
     assert!(matches!(end(json!({ "exit": { "signal": 9 } })), Outcome::Failed(_)));
-    assert!(matches!(end(json!({ "exit": { "signal": 15 }, "stopped": true })), Outcome::Stopped(by) if by.by == Caller::Agent { agent: agent(1), role: AgentRole::TabAgent }));
+    assert!(matches!(end(json!({ "exit": { "signal": 15 }, "stopped": true })), Outcome::Stopped(by) if by.by == Some(Caller::Agent { agent: agent(1), role: AgentRole::TabAgent })));
     assert!(matches!(end(json!({})), Outcome::Done(_)));
     // What a command printed is no result.
     assert!(matches!(end(json!({ "exit": { "code": 1 }, "output": "3 tests failed" })), Outcome::Failed(_)));

@@ -135,7 +135,8 @@ wire! {
     pub struct Quota { harness: HarnessId ; account: Line }
     pub struct Succeeded { warnings: Vec<Line> }
     pub struct Failed { code: ErrorCode ; message: Line }
-    pub struct Stopped { by: Caller }
+    /// Without `by` it was somebody whom the caller may not see.
+    pub struct Stopped { ; by: Caller }
     pub struct Lost {}
 }
 
@@ -588,7 +589,7 @@ impl Activity {
         let done = || Outcome::Done(Succeeded { warnings: self.warnings(exit) });
         match (exit, &self.stopped) {
             _ if self.has_result() => done(),
-            (_, Some(by)) => Outcome::Stopped(Stopped { by: by.clone() }),
+            (_, Some(by)) => Outcome::Stopped(Stopped { by: Some(by.clone()) }),
             (None, None) => self.never_ran.clone().map_or(Outcome::Lost(Lost {}), Outcome::Failed),
             (Some(_), None) if self.parked().is_some() => failed(ErrorCode::QuotaExhausted),
             (Some(exit), None) if !exit.is_good() => failed(ErrorCode::ProgramFailed),
@@ -895,7 +896,7 @@ impl Who {
             Outcome::Done(Succeeded { warnings })
         } else if end.stopped == Some(true) {
             // (its agent did: what others stop is said by the core)
-            Outcome::Stopped(Stopped { by: Caller::Agent { agent: self.agent, role: self.role } })
+            Outcome::Stopped(Stopped { by: Some(Caller::Agent { agent: self.agent, role: self.role }) })
         } else if failed || badly.is_some() {
             Outcome::Failed(Failed { code: ErrorCode::ProgramFailed, message: end.message.clone() })
         } else {

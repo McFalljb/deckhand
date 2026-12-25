@@ -364,13 +364,15 @@ impl Question {
     }
 }
 
-/// What the user is asked before a command is done, for `views::confirmations`.
+/// What the user is asked before a command is done, for `views::confirmations`. That an agent asks, only those hear who may see it.
 pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
     let row = |ask: AskId, it: &Question| {
         let (tab, session) = see.model.engine.at(it.asked.token);
+        let tab = tab.filter(|tab| activity::is_tab_shown(see, *tab));
         AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked: AskedOf::Confirm(it.told(see)), until: None, project: None, session, tab }
     };
-    Table(see.model.engine.asks.iter().map(|(ask, question)| (*ask, row(*ask, question))).collect())
+    let shown = see.model.engine.asks.iter().filter(|(_, question)| see.knows(&question.asked.caller));
+    Table(shown.map(|(ask, question)| (*ask, row(*ask, question))).collect())
 }
 
 /// Why the last change isn't on the disk.

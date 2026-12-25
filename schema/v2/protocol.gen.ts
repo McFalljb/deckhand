@@ -3142,7 +3142,10 @@ export type StatusRule = { pattern: Line, means: Line, };
  */
 export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
 export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
-export type Stopped = { by: Caller, };
+/**
+ * Without `by` it was somebody whom the caller may not see.
+ */
+export type Stopped = { by?: Caller, };
 export type StoreEpoch = string;
 export type StoreReply = { values: { [key in string]: StoredValue }, };
 /**
@@ -3748,8 +3751,10 @@ export type Wall = number;
 /**
  * Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
  * that any more. A new run of the core goes on with every watch, or says this of it.
+ *
+ * Of an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.
  */
-export type WatchNews = { what: Watched, title: Line, happened?: WatchedFor, result?: Text, };
+export type WatchNews = { what: Watched, title?: Line, happened?: WatchedFor, result?: Text, };
 /**
  * What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens
  * unseen between a look and the watch. It isn't watched.

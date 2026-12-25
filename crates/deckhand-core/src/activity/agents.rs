@@ -26,7 +26,7 @@ use std::time::Duration;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::{self, ActivityState, Came, Exit, Failed, Kept, Lost, NeedsUser, NewIds, Odd, Outcome as Ending, Report, Reporter},
-    agent::{AgentNews, NewsItem, TaskNews, WatchNews, Watched},
+    agent::{AgentNews, NewsItem, TaskNews, WatchNews, Watched, WatchedFor},
     caller::{AgentRole, Caller, Placement},
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, SessionId, TabId, TaskId},
@@ -36,7 +36,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Activity, News, news, tell};
+use super::{Activity, News, news, shown, tell};
 use crate::{
     engine::{Cx, LinkId, Now, links},
     launch::{self, Owner},
@@ -479,11 +479,16 @@ fn tells_home(cx: &mut Cx<'_>, agent: AgentId, from: &ActivityState, to: &Activi
         tells_of(cx, parent, agent);
     }
 }
+/// If it may not see that one any more, it hears that it ended, and nothing else.
 fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) {
     let its = &cx.model.activity;
-    let Some(doing) = its.doing.get(&agent) else { return };
-    let news = AgentNews { agent, title: its.title(agent), activity: doing.state(), result: its.result(agent) };
-    tell(cx, parent, NewsItem::Agent(news));
+    let Some(activity) = its.doing.get(&agent).map(Doing::state) else { return };
+    if shown::is_shown_to(cx.model, parent, agent) {
+        let news = AgentNews { agent, title: its.title(agent), activity, result: its.result(agent) };
+        tell(cx, parent, NewsItem::Agent(news));
+    } else if let ActivityState::Exited(_) = activity {
+        tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }));
+    }
 }
 
 // ---- how it ends
@@ -543,7 +548,7 @@ fn begins_anew(cx: &mut Cx<'_>, agent: AgentId) {
     let its = &cx.model.activity;
     if let Some(parent) = its.parent(agent) {
         // (it can't be followed any more)
-        let title = its.title(agent);
+        let title = shown::is_shown_to(cx.model, parent, agent).then(|| its.title(agent));
         is_apart(cx, agent);
         has_its_own(cx, parent);
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title, happened: None, result: None }));

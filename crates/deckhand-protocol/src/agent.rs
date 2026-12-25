@@ -224,7 +224,9 @@ wire! {
     pub struct StalledNews { task: TaskRow, since: Wall }
     /// Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
     /// that any more. A new run of the core goes on with every watch, or says this of it.
-    pub struct WatchNews { what: Watched, title: Line ; happened: WatchedFor, result: Text }
+    ///
+    /// Of an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.
+    pub struct WatchNews { what: Watched ; title: Line, happened: WatchedFor, result: Text }
     /// `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
     /// only with the same number.
     pub struct News { seq: Count, at: Wall, news: NewsItem }

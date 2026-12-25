@@ -75,12 +75,10 @@ state! {
         changes: Kept<ChangeId, Row> = "changes",
         /// Folders in the ledger's own that no change needs, by their names. A row goes once its folder is gone.
         unneeded: Kept<String, ()> = "ledger_unneeded",
-        /// Changes that this core is at.
+        /// Changes that this core is at. Each has one who is at it, who holds it: `change::holds`.
         begun: Live<ChangeId, change::Begun>,
         /// When something is to be tried again.
         due: Live<Due, Moment>,
-        /// How often a worker has begun or ended a change of files.
-        worked: Live<(), u64>,
         /// Undos that somebody waits for, and that couldn't begin: nothing of them was done.
         unbegun: Live<ChangeId, ()>,
     }

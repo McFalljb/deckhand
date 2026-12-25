@@ -400,7 +400,7 @@ wire! {
     pub struct LedgerRow { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, at: Wall, undoable: bool ; by: Caller, paths: Vec<Line>, hash: Sha256, before: Sha256, why: Line, summary: Line, group: ChangeId, undone_with: Vec<ChangeId> }
     /// `unreadable`: what nobody can say anything of, and why. It isn't among those that were checked.
     pub struct LedgerCheckReply { checked: Count, changed_outside: Vec<ChangedOutside> ; unreadable: Vec<Line> }
-    /// Without `now` the file is gone. `change`: undoing that puts back what was expected.
+    /// Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.
     pub struct ChangedOutside { path: Line, kind: LedgerKind, expected: Sha256 ; now: Sha256, change: ChangeId }
     /// `conflict`: somebody changed it since, so nothing was undone. `suspended`: the grant it was made under.
     pub struct UndoReply { undone: Vec<ChangeId>, skipped: Vec<Line> ; conflict: UndoConflict, suspended: GrantId }

@@ -433,9 +433,8 @@ fn looks<'a>(files: &mut dyn Files, order: &'a Order, keeps: &mut Keeps) -> Resu
                 text.iter().try_for_each(|text| fits(text))?;
                 let mut before = None;
                 if let Some(Ours::Whole(was, kept)) = known {
-                    // (then that isn't what the user has just looked at)
                     if *was == image {
-                        return Err(changed(&at).into());
+                        return Err(Not { why: changed(&at), of: known.as_ref().map(|ours| (at, ours)) });
                     }
                     let keep = kept.as_ref().and_then(|kept| Text::Kept(kept.clone(), was.hash()).read(files, &at).ok());
                     before = (*was == Image::Nothing || keep.is_some()).then_some((*was, keep));

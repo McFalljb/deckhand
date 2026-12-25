@@ -490,7 +490,7 @@ fn a_record_that_isnt_made_settles_nothing() {
         let mut user = broken(&mut desk);
         let (id, before) = (last(&desk), kept(&desk));
         let request = desk.asks(&mut user, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new("/w/a").unwrap(), summary: None, why: None });
-        desk.works("LookAt");
+        desk.works("Finds");
         assert!(desk.is_at_work("Prepare"));
         if is_cancelled {
             desk.asks(&mut user, RequestCancel { request });
@@ -686,6 +686,53 @@ pub(super) fn records(desk: &mut Desk, who: &mut Someone, path: &str) -> Result<
     answered(desk, who).unwrap().map(|answer| answer.read::<LedgerRecord>().unwrap().change)
 }
 
+/// The user says of a place that what is there is right, and just then the change that broke off there is to be tried again: because
+/// somebody asks for it, or by itself. Only one of the two is at it at a time.
+#[test]
+fn a_record_and_another_try_dont_meet() {
+    for by_itself in [false, true] {
+        let mut desk = Desk::new();
+        let files = desk.there.0.borrow().files.clone();
+        let mut user = if by_itself {
+            // (it is taken away, and can't come back for a while)
+            puts(&desk, "/w/a", "a");
+            puts(&desk, "/w/z", "z");
+            let mut user = desk.window();
+            desk.runs(&mut user, "change /w/a:a>- & /w/z:z>Z");
+            desk.works("Prepare");
+            files.dies(1);
+            acts(&mut desk);
+            files.is_well();
+            files.mode("/w", 0o500);
+            rests(&mut desk);
+            files.mode("/w", 0o755);
+            puts(&desk, "/w/a", "theirs");
+            desk.later(BACK_AGAIN - Duration::from_secs(1));
+            desk.window()
+        } else {
+            broken(&mut desk)
+        };
+        let id = last(&desk);
+        desk.asks(&mut user, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new("/w/a").unwrap(), summary: None, why: None });
+        desk.works("Finds");
+        assert!(desk.is_at_work("Prepare"));
+        if by_itself {
+            desk.later(Duration::from_secs(1));
+        } else {
+            desk.asks(&mut user, LedgerUndo { what: one(id) });
+            desk.later(Duration::ZERO);
+        }
+        assert!(desk.is_at_work("Prepare") && !desk.is_at_work("Back"), "by itself: {by_itself}");
+        // (whichever ends first)
+        rests(&mut desk);
+        desk.later(BACK_AGAIN);
+        rests(&mut desk);
+        assert_eq!(text(&desk, "/w/a"), "theirs");
+        let rows = changes(&desk);
+        assert!(rows.len() == 1 && rows[0].0 > id && rows[0].1.stands == Stands::Done, "{rows:?}");
+        is_at_rest(&desk);
+    }
+}
 /// A folder that nobody can write to for a while: it is tried again by itself, not all the time, and then it goes back.
 #[test]
 pub fn what_cant_go_back_is_tried_again() {
@@ -1405,6 +1452,51 @@ fn the_check_says_what_others_changed_and_writes_only_that() {
     assert_eq!(checked.changed_outside.len(), 0, "{checked:?}");
     assert_eq!(records(&mut desk, &mut user, "/w/b").unwrap(), recorded, "it is written down once");
     assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap_err(), ErrorCode::Stale, "that covers what the change did there");
+}
+/// They change it again between two looks. What the check says is of one moment: the hash is that of the change whose number it gives.
+#[test]
+fn the_check_speaks_of_one_look() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    puts(&desk, "/w/a", "first");
+    desk.asks(&mut user, LedgerCheck { kind: None, path: None });
+    desk.works("Compare");
+    assert!(desk.is_at_work("Prepare"));
+    puts(&desk, "/w/a", "second");
+    rests(&mut desk);
+    let checked = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerCheck>().unwrap();
+    assert_eq!(checked.changed_outside.len(), 1);
+    let found = &checked.changed_outside[0];
+    let listed = row(&mut desk, &mut user, found.change.unwrap());
+    assert_eq!((found.now, listed.hash), (Some(Image::of_text(b"second").hash()), found.now));
+}
+/// An undo of somebody else's edit is cancelled when ours is there already, and a check sees just that moment. Theirs comes back, and is still
+/// known as theirs. The check says that it couldn't look there.
+#[test]
+fn the_check_believes_no_middle_of_a_change() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    puts(&desk, "/w/a", "theirs");
+    let theirs = checks(&mut desk, &mut user, None).changed_outside[0].change.unwrap();
+    let check = desk.asks(&mut user, LedgerCheck { kind: None, path: None });
+    let request = desk.asks(&mut user, LedgerUndo { what: one(theirs) });
+    desk.works("Prepare");
+    desk.asks(&mut user, RequestCancel { request });
+    let act = *desk.there.0.borrow().jobs.iter().find(|(_, job)| format!("{job:?}").starts_with("Act(")).unwrap().0;
+    desk.works_in(act, true);
+    assert_eq!(text(&desk, "/w/a"), "A");
+    assert!(desk.is_at_work("Back"));
+    desk.works("Compare");
+    let checked = finished(&mut desk, &mut user, check).read::<LedgerCheck>().unwrap();
+    assert!(checked.changed_outside.is_empty() && checked.checked.get() == 0, "{checked:?}");
+    assert!(matches!(&checked.unreadable.unwrap()[..], [it] if it.as_str().starts_with("/w/a: ")));
+    rests(&mut desk);
+    assert_eq!(text(&desk, "/w/a"), "theirs");
+    assert!(changes(&desk).iter().any(|(id, row)| *id == theirs && row.is_theirs() && row.stands == Stands::Done));
 }
 /// Whoever cancels hears that it was cancelled, also if nothing more had to be done than to look, or all so far was passed over.
 #[test]

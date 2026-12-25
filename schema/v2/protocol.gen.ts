@@ -1289,7 +1289,7 @@ export type ChangedFile = { path: string, state: GitState, };
  */
 export type ChangedFiles = { count: number, names?: OnlyHere<Array<Line>>, };
 /**
- * Without `now` the file is gone. `change`: undoing that puts back what was expected.
+ * Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.
  */
 export type ChangedOutside = { path: Line, kind: LedgerKind, expected: Sha256, now?: Sha256, change?: ChangeId, };
 export type ChangesCommit = { tab: TabId, message: Text, };

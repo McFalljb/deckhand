@@ -19,7 +19,7 @@ use jiff::Timestamp;
 use super::{
     How, Ledger, News, Piece, Row, Stands,
     change::{Start, again, begin, forget_kept, isnt_over},
-    check::{looked, note},
+    check::note,
     image::Image,
     work::{Moves, Ours, Text, To, Todo, kept_at, left_at},
 };
@@ -280,8 +280,12 @@ impl Step for Unless {
     type Came = ChangeId;
     type Reply = UndoReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<UndoReply> {
-        looked(came)?;
-        self.0.unless(cx, Some(self.1))
+        match came {
+            // (whoever wanted it doesn't any more)
+            Err(why) if why.code() == ErrorCode::Cancelled => Err(why),
+            // (either way the changes say now what there is, as far as anybody could see)
+            _ => self.0.unless(cx, Some(self.1)),
+        }
     }
 }
 
@@ -293,7 +297,7 @@ impl Undoes {
         let is_theirs = |by: &ChangeId| cx.model.ledger.changes.get(by).is_some_and(Row::is_theirs);
         let Some(theirs) = covering(cx.model, id, &in_effect).filter(|by| why.code() == ErrorCode::Stale && is_theirs(by)) else { return Err(why) };
         if looked.is_none_or(|looked| theirs < looked)
-            && let Some((_, on)) = note(cx, (theirs, 0))
+            && let Ok((_, on)) = note(cx, (theirs, 0))
         {
             return cx.wait(on, Unless(self, theirs));
         }

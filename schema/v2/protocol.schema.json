@@ -5999,7 +5999,7 @@
       "type": "object"
     },
     "ChangedOutside": {
-      "description": "Without `now` the file is gone. `change`: undoing that puts back what was expected.",
+      "description": "Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.",
       "properties": {
         "change": {
           "anyOf": [

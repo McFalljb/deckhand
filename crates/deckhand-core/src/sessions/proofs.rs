@@ -73,13 +73,16 @@ fn pane_of(desk: &Desk, id: u64) -> PaneId {
     let sessions = &desk.model().sessions;
     sessions.session(sessions.tab(tab(id)).unwrap().session).unwrap().layout().pane_of(tab(id)).unwrap()
 }
-/// Nothing of sessions or tabs is stored by this.
-fn writes_nothing<T>(desk: &mut Desk, what: impl FnOnce(&mut Desk) -> T) -> T {
+/// What of sessions and tabs is stored by this: the tables, one for each row.
+fn writes<T>(desk: &mut Desk, what: impl FnOnce(&mut Desk) -> T) -> (T, Vec<&'static str>) {
     desk.there.0.borrow_mut().seen = Some(Seen::default());
     let done = what(desk);
     let seen = desk.there.0.borrow_mut().seen.take().unwrap();
-    let ours = seen.saw.iter().filter_map(|saw| if let Saw::Commit { changes, .. } = saw { Some(changes) } else { None }).flatten();
-    let ours: Vec<_> = ours.filter(|change| ["sessions", "tabs"].contains(&change.table)).collect();
-    assert!(ours.is_empty(), "{ours:?}");
+    let all = seen.saw.iter().filter_map(|saw| if let Saw::Commit { changes, .. } = saw { Some(changes) } else { None }).flatten();
+    (done, all.map(|change| change.table).filter(|table| ["sessions", "tabs"].contains(table)).collect())
+}
+fn writes_nothing<T>(desk: &mut Desk, what: impl FnOnce(&mut Desk) -> T) -> T {
+    let (done, written) = writes(desk, what);
+    assert!(written.is_empty(), "{written:?}");
     done
 }

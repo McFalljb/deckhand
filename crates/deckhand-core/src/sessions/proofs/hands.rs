@@ -446,12 +446,12 @@ fn only_the_user_arranges_atlas() {
     hand.says(splits(Some(own), Direction::Right, 13), NOT_THERE, "@[11 12 13*]");
 }
 
-/// Whoever does the same once more writes nothing, and no client is told anything.
+/// Whoever does the same once more writes nothing. And what does change something writes the row of its session, and no other.
 #[test]
 fn what_leaves_all_as_it_was_writes_nothing() {
     let mut hand = Hand::two();
     hand.says(splits(None, Direction::Down, 5), Done, "across(500 [1 2*] down(500 [3 4*] @[5*]))");
-    let (three, five, line, session) = (hand.pane(3), hand.pane(5), hand.split(1), Some(hand.session));
+    let (one, three, five, line, session) = (hand.pane(1), hand.pane(3), hand.pane(5), hand.split(1), Some(hand.session));
     assert_eq!(hand.hears(covers(five, Some(true))), Done);
     let now = hand.looks();
     let all: [Command; 8] = [
@@ -471,5 +471,16 @@ fn what_leaves_all_as_it_was_writes_nothing() {
             desk.hears(&mut hand.window).into_iter().map(Heard::of).collect::<Vec<_>>()
         });
         assert_eq!((said, hand.looks()), (vec![Done], now.clone()), "{text}");
+    }
+
+    let changes: [Command; 6] =
+        [shows(3).into(), to(one).into(), moves(4, three, Some(0)).into(), PaneResize { split: line, per_mille: 400 }.into(), PaneEqualize { session }.into(), joins(five).into()];
+    for command in changes {
+        let text = format!("{command:?}");
+        let (said, written) = writes(&mut hand.desk, |desk| {
+            desk.asks(&mut hand.window, command);
+            desk.answer(&mut hand.window)
+        });
+        assert_eq!((said, written), (Done, vec!["sessions"]), "{text}");
     }
 }

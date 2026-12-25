@@ -239,8 +239,13 @@ fn the_core_is_the_unit_if_that_is_ours() {
     assert!(said.contains("started the core") && said.contains(&format!("systemd's unit {}.unit.service", rig.family())), "{said}");
     rig.check_one_of_each();
     let (scopes, asked): (Vec<_>, Vec<_>) = calls(&rig).into_iter().partition(|call| call.starts_with("systemd-run "));
+    // (it is asked again every half second, as long as the core takes)
+    let once = |mut asked: Vec<String>| {
+        asked.dedup();
+        asked
+    };
     assert!(scopes.len() == 1 && scopes[0].starts_with("systemd-run --user --scope --quiet --collect --unit OURS.holder-"), "{scopes:?}");
-    assert_eq!(asked, asked_for);
+    assert_eq!(once(asked), asked_for);
     assert_eq!(rig.starts()[0]["environment"]["BY"], json!("the unit"));
 
     // the user goes back to the one before. The unit starts whatever is current
@@ -249,7 +254,7 @@ fn the_core_is_the_unit_if_that_is_ours() {
     let starts = rig.wait_for_starts(2);
     rig.check_one_of_each();
     assert!(starts[1]["program"].as_str().unwrap().contains(&one) && starts[1]["environment"]["BY"] == json!("the unit"), "{}", starts[1]);
-    assert_eq!(calls(&rig), asked_for[1..], "what the holder starts by itself counts");
+    assert_eq!(once(calls(&rig)), asked_for[1..], "what the holder starts by itself counts");
 
     // a unit that somebody else wrote stays, and isn't asked for
     let theirs = text(&rig).replace("Restart=on-failure", "Restart=no");

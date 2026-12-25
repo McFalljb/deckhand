@@ -236,7 +236,11 @@ pub(crate) const fn stays_here(command: CommandName) -> bool {
 }
 
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
-pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[&docs::InFolders];
+pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[
+    &docs::InFolders,
+    #[cfg(test)]
+    &workspace::proofs::FirstReader,
+];
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];

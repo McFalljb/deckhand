@@ -369,6 +369,37 @@ fn one_scan_runs_at_a_time() {
     desk.browser();
     assert!(desk.is_at_work("Looks {"));
 }
+/// Who reads the conversations, until W3-B does: it finds one in this folder, if a test says so.
+pub(crate) struct FirstReader;
+thread_local! {
+    static READS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+impl super::Above for FirstReader {
+    fn reads_again(&self, cx: &mut Cx<'_>, reading: super::Reading) -> bool {
+        let Some(folder) = READS.get() else { return false };
+        super::seen_all(cx, reading, vec![seen_at(folder, 5)], Ok(())).unwrap();
+        true
+    }
+}
+/// First discovery must call the reader.
+#[test]
+fn attaching_to_an_empty_desk_discovers_the_first_external_conversation() {
+    READS.set(Some("/w/external"));
+    let mut desk = Desk::new();
+    looks(&mut desk);
+    assert!(rows(&desk).is_empty());
+
+    files(&desk).folder("/w/external");
+    desk.later(Duration::from_secs(181));
+    desk.browser();
+    looks(&mut desk);
+
+    let [only] = &rows(&desk)[..] else {
+        panic!("the reader must find the external conversation")
+    };
+    assert_eq!(only.folder.as_str(), "/w/external");
+    assert_eq!(only.used, Some(Wall::at(5)));
+}
 #[test]
 fn nobody_is_sent_to_look_at_nothing() {
     let mut desk = Desk::new();

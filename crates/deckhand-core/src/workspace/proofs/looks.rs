@@ -426,3 +426,267 @@ fn what_nobody_can_tell_now_gives_nothing_and_is_not_forgotten() {
         assert_eq!(now(&mut desk, &mut window), (true, false, true), "{closed} again");
     }
 }
+
+// ---- the second review, R1 to R9
+
+/// An unreadable cached alias is not evidence against another project.
+#[test]
+fn an_unknown_alias_does_not_prove_whose_conversation_went_away() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.folder("/w/a");
+    disk.folder("/w/b");
+    disk.link("/aliases/current", "/w/a");
+    talked(&mut desk, &["/aliases/current", "/w/b"]);
+    let b = super::super::project_at(desk.model(), &place("/w/b")).unwrap();
+
+    disk.delete("/aliases/current");
+    disk.link("/aliases/current", "/w/b");
+    disk.mode("/aliases", 0);
+    talked(&mut desk, &["/aliases/current"]);
+    assert_eq!(
+        super::super::project_at(desk.model(), &place("/w/b")),
+        Some(b),
+        "nobody could tell which folder the conversation names"
+    );
+
+    disk.mode("/aliases", 0o755);
+    talked(&mut desk, &["/aliases/current"]);
+    assert_eq!(
+        super::super::project_at(desk.model(), &place("/w/b")),
+        Some(b)
+    );
+    assert_eq!(super::super::project_at(desk.model(), &place("/w/a")), None);
+}
+
+/// Deferred reconciliation must finish.
+#[test]
+fn a_later_unrelated_conversation_only_defers_a_removal() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.folder("/w/a");
+    disk.folder("/w/b");
+    talked(&mut desk, &["/w/a"]);
+    let mut looked = vec![];
+
+    sees(&mut desk, &mut looked, |cx| {
+        seen(cx, vec![], true).unwrap()
+    });
+    sees(&mut desk, &mut looked, |cx| {
+        seen(cx, vec![seen_at("/w/b", 7)], false).unwrap()
+    });
+
+    comes(&mut desk, &mut looked, 0);
+    assert!(super::super::project_at(desk.model(), &place("/w/a")).is_some());
+    comes(&mut desk, &mut looked, 0);
+
+    assert!(super::super::project_at(desk.model(), &place("/w/b")).is_some());
+    assert_eq!(
+        super::super::project_at(desk.model(), &place("/w/a")),
+        None,
+        "the later conversation belonged to B, not A"
+    );
+}
+
+/// Unreadable is not a successful refresh.
+#[test]
+fn an_unreadable_project_makes_a_manual_rescan_incomplete() {
+    let mut desk = Desk::new();
+    let [site] = projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    files(&desk).mode("/w", 0);
+
+    let result = does(&mut desk, &mut window, ProjectRescan {});
+    assert!(result.is_err(), "the scan could not look at its only project");
+    assert_eq!(
+        super::super::project_at(desk.model(), &place("/w/site")),
+        Some(site)
+    );
+    assert!(!row(&desk, site).missing);
+
+    files(&desk).mode("/w", 0o755);
+    does(&mut desk, &mut window, ProjectRescan {}).unwrap();
+}
+
+/// An older folder observation must not settle a new list.
+#[test]
+fn an_older_folder_look_does_not_answer_a_new_worktree_list() {
+    let mut desk = Desk::new();
+    let [site] = projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    desk.hears(&mut window);
+
+    let mut looked = vec![];
+    sees(&mut desk, &mut looked, |cx| {
+        let open = OpenIn {
+            folder: place("/w/site"),
+            project: Some(site),
+            alone: false,
+        };
+        super::super::works_in(cx, SessionId::here(1), Some(open));
+    });
+
+    repository(&files(&desk), "/w/site", &["/w/fix"]);
+    desk.asks(&mut window, WorktreeList { path: Some(arg("/w/site")) });
+    assert_eq!(desk.answer(&mut window), Heard::Pending);
+
+    comes(&mut desk, &mut looked, 0);
+    assert!(
+        desk.heard(&mut window).is_empty(),
+        "the earlier worker looked before the repository existed"
+    );
+
+    looks(&mut desk);
+    assert_eq!(desk.answer(&mut window), finished(Heard::Done));
+    assert_eq!(
+        lists(&mut desk, &mut window, Some("/w/site")).unwrap().worktrees.len(),
+        2
+    );
+}
+
+/// A failed dispatch must not make an old list fresh.
+#[test]
+fn failing_to_start_a_read_does_not_make_the_old_list_new() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/site", &[]);
+    projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    desk.later(Duration::from_secs(3));
+    desk.hears(&mut window);
+    checkout(&disk, "/w/site", "/w/fix", "fix");
+
+    let (run, wait) = crate::limits::workers(crate::engine::io::Pool::Files);
+    desk.does(|cx| {
+        for n in 0..run + wait {
+            folders::look_at(cx, &place(&format!("/w/else/{n}"))).unwrap();
+        }
+    });
+
+    for _ in 0..2 {
+        desk.asks(&mut window, WorktreeList { path: Some(arg("/w/site")) });
+        assert_eq!(
+            desk.answer(&mut window),
+            Heard::Pending,
+            "no worker has read the repository since the checkout was added"
+        );
+    }
+
+    looks(&mut desk);
+    desk.later(Duration::from_secs(2));
+    looks(&mut desk);
+    assert_eq!(
+        desk.heard(&mut window),
+        [finished(Heard::Done), finished(Heard::Done)]
+    );
+    let reply = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
+    assert!(reply.worktrees.iter().any(|it| it.path.as_str() == "/w/fix"));
+}
+
+/// A complete discovery needs only one repository read.
+#[test]
+fn discovering_a_repository_does_not_ask_for_a_second_read() {
+    let mut desk = Desk::new();
+    repository(&files(&desk), "/w/site", &["/w/fix"]);
+    talked(&mut desk, &["/w/site"]);
+
+    assert!(super::super::one_checkout(desk.model(), &place("/w/fix")).is_some());
+    assert!(!desk.is_at_work("Looks {"));
+    desk.later(Duration::from_secs(3));
+    assert!(
+        !desk.is_at_work("Looks {"),
+        "nothing changed and nobody asked again"
+    );
+}
+
+/// An obsolete registration must not receive another repository's Git facts.
+#[test]
+fn a_missing_registration_is_not_the_checkout_now_at_its_path() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/a", &["/w/z"]);
+    disk.delete("/w/z");
+    repository(&disk, "/w/z", &[]);
+    projects(&mut desk, ["/w/a", "/w/z"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+
+    desk.does(|cx| git_says(cx, "/w/z", 3));
+
+    let current = lists(&mut desk, &mut window, Some("/w/z")).unwrap();
+    assert_eq!(current.worktrees[0].work, Some(changed(3)));
+    let old = lists(&mut desk, &mut window, Some("/w/a")).unwrap();
+    let registration = old.worktrees.iter()
+        .find(|it| it.path.as_str() == "/w/z")
+        .unwrap();
+    assert_eq!(registration.work, None);
+}
+
+/// Git facts follow a verified checkout move.
+#[test]
+fn git_facts_go_with_a_checkout_moved_in_its_repository() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/site", &["/w/fix"]);
+    projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    desk.does(|cx| git_says(cx, "/w/fix", 2));
+
+    disk.rename("/w/fix", "/w/moved");
+    disk.put("/w/site/.git/worktrees/fix/gitdir", "/w/moved/.git\n");
+    desk.later(Duration::from_secs(3));
+    let list = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
+
+    let moved = list.worktrees.iter()
+        .find(|it| it.path.as_str() == "/w/moved")
+        .unwrap();
+    assert_eq!(
+        moved.work,
+        Some(changed(2)),
+        "the checkout and its repository are the same ones"
+    );
+}
+
+/// A returning project cannot still be forgotten as a recent folder.
+#[test]
+fn a_project_that_returns_takes_its_recent_folder_back() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    let [site] = projects(&mut desk, ["/w/site"]);
+    disk.delete("/w/site");
+    talked(&mut desk, &[]);
+    desk.does(|cx| {
+        assert_eq!(super::super::forget_missing(cx, None), [site]);
+    });
+
+    repository(&disk, "/w/site", &["/w/fix"]);
+    desk.does(|cx| super::super::opened_alone(cx, &place("/w/site")));
+    looks(&mut desk);
+    talked(&mut desk, &[]);
+    assert!(!row(&desk, site).missing);
+
+    let mut window = desk.window();
+    shows(&mut desk, &mut window, "/w/site", Some("/w/fix")).unwrap();
+    let result = does(
+        &mut desk,
+        &mut window,
+        WorkspaceForget { path: arg("/w/site") },
+    );
+
+    assert!(
+        desk.model().workspace.recent.get(&place("/w/site")).is_none()
+    );
+    assert_eq!(
+        super::super::tree_root(
+            desk.model(),
+            &Caller::UserHere {},
+            &place("/w/site")
+        ),
+        &place("/w/fix")
+    );
+    assert!(result.is_err(), "the folder belongs to its project again");
+}

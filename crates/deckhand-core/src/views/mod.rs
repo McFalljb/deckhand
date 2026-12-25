@@ -1,5 +1,6 @@
 //! What each client sees, computed from the model alone. A view is a function of `See`: the model, and who looks.
 
+pub(crate) mod pages;
 pub mod see;
 
 use std::collections::BTreeMap;

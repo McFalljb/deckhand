@@ -23,14 +23,16 @@ use deckhand_protocol::{
     policy::Reach,
     table::Table,
     text::{Line, Text},
-    view::{AskRow, Asked as Question, MachineRow, Mark, ProjectRow, SessionRow, TabRow, TabShows, ViewName, Views},
+    view::{AskRow, Asked as Question, MachineRow, Mark, ProjectRow, SessionPanes, SessionRow, TabRow, TabShows, ViewName, Views},
 };
 
-use super::pages::{Page, Row};
 use crate::{
     engine::{Cx, Handle, Outcome},
     tables,
-    views::{self, See, may_look},
+    views::{
+        self, See, may_look,
+        pages::{Page, Row},
+    },
 };
 
 /// A row by its own id, in the order in which an answer has them: first what waits for the user.
@@ -298,6 +300,9 @@ fn find<'r>(who: &Caller, agents: &'r Table<AgentId, AgentRow>, which: AgentRef)
 }
 
 /// Who it is, where, what it does and what of it still runs.
+impl Row for ProjectRow {}
+impl Row for SessionRow {}
+impl Row for SessionPanes {}
 impl Row for AgentRow {
     fn shorten(&mut self) -> bool {
         self.last_message = None;

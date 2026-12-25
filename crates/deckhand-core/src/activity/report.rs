@@ -1,8 +1,9 @@
 //! `agent.report`: what an integration saw, and what its agent hears in return.
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
-    activity::Report,
-    agent::{ContextUse, Fact},
+    activity::{Odd, Report},
+    agent::Fact,
     caller::Caller,
     command::agents::{AgentReport, AgentStart, ReportReply},
     error::{ErrorCode, Refusal},
@@ -11,7 +12,7 @@ use deckhand_protocol::{
     text::Text,
 };
 
-use super::{News, agents, news};
+use super::{News, agents, news, shown};
 use crate::{
     engine::{Cx, Handle, Outcome},
     model::Model,
@@ -22,56 +23,46 @@ use crate::{
 impl Handle for AgentReport {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ReportReply> {
         let Self { facts, began, takes_news } = self;
-        let who = if let Caller::Agent { agent, .. } = cx.caller { cx.model.activity.agents.get(agent).map(|_| *agent) } else { None };
-        let agent = who.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know this agent any more."))?;
-        let context = saw(cx, agent, facts, began);
+        let who = if let Caller::Agent { agent, .. } = cx.caller { cx.model.activity.agents.get(agent).map(|row| (*agent, row.child())) } else { None };
+        // (its token says which program speaks. If another one took its place, it isn't the agent any more)
+        let who = who.filter(|(_, child)| cx.child().is_none_or(|speaks| Some(speaks) == *child));
+        let (agent, child) = who.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know this agent any more."))?;
+        agents::may_speak(cx, agent, matches!(facts.first(), Some(Fact::Now(_))))?;
+        let context = child.and_then(|child| saw(cx, agent, child, facts, began));
         let title = cx.model.activity.agents.get(&agent).and_then(|row| row.title_for_its_harness());
         let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent)).filter(|news| !news.is_empty());
         Ok(ReportReply { title, status_line: None, news, context }.into())
     }
 }
 /// What whoever speaks with its harness saw: an integration, or a domain above that reads what a program without a terminal
-/// prints. `began`: when a hook that saw it was started. **What comes back the agent is to be told now,** for its conversation
-/// begins or goes on, or was compacted.
+/// prints. `child`: the program whose words these are. If that isn't its own any more, they count for nothing. `began`: when a
+/// hook that saw it was started. **What comes back the agent is to be told now,** for its conversation begins or goes on, or was
+/// compacted.
 ///
 /// All of it is one unit: first everything that was seen, then what follows from it. So nobody is told of the end of a turn in
 /// whose last report three tasks end, too, before those are there.
-pub fn saw(cx: &mut Cx<'_>, agent: AgentId, facts: Vec<Fact>, began: Option<Serial>) -> Option<Text> {
+pub fn saw(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, facts: Vec<Fact>, began: Option<Serial>) -> Option<Text> {
+    if cx.model.activity.agents.get(&agent).and_then(|row| row.child()) != Some(child) {
+        return None;
+    }
+    let reports: Vec<_> = facts.iter().cloned().map(|fact| Report::Saw { fact: as_it_is_kept(fact), began }).collect();
+    let counts = agents::hears(cx, agent, reports);
     let mut begins = false;
-    for fact in &facts {
-        begins |= sees(cx, agent, fact, began.map(|began| began.get()));
+    // (what was so before its conversation began isn't so any more, for nobody)
+    for (fact, _) in facts.into_iter().zip(counts).filter(|(_, counts)| *counts != Err(Odd::Before)) {
+        begins |= matches!(&fact, Fact::Conversation(it) if it.resumed.is_some()) || matches!(fact, Fact::Compacted(_));
+        cx.tell(News::Saw { agent, fact });
     }
-    let reports = facts.iter().cloned().map(|fact| Report::Saw { fact: as_it_is_kept(fact), began });
-    agents::hears(cx, agent, reports);
-    facts.into_iter().for_each(|fact| cx.tell(News::Saw { agent, fact }));
     if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None }
-}
-/// What `Activity` doesn't keep. Whether its conversation begins, goes on or was compacted, so that it has to be told its context.
-fn sees(cx: &mut Cx<'_>, agent: AgentId, fact: &Fact, began: Option<u64>) -> bool {
-    let now = cx.now();
-    match fact {
-        Fact::Now(_) => agents::is_linked(cx, agent),
-        Fact::Conversation(it) => {
-            agents::talks(cx, agent, it, began.unwrap_or(now.mono.0).min(now.mono.0));
-            return it.resumed.is_some();
-        }
-        Fact::Compacted(_) => return true,
-        Fact::Model(it) => cx.model.activity.change_doing(agent, |doing| doing.thinking = it.thinking.clone()),
-        Fact::Context(it) => {
-            let context = ContextUse { used: it.used, window: it.window, estimated: false, at: now.wall };
-            cx.model.activity.change_doing(agent, |doing| doing.context = Some(context));
-        }
-        _ => {}
-    }
-    false
 }
 
 /// So much of what a task gave is kept. It is in memory for each of an agent's last tasks.
 const TASK_RESULT_CHARS_MAX: usize = 64 << 10;
+/// **The one way in for what a task printed or gave.**
 fn as_it_is_kept(mut fact: Fact) -> Fact {
     if let Fact::TaskEnded(end) = &mut fact {
         end.output = end.output.take().and_then(|output| last_lines(output.as_str()));
-        end.result = end.result.take().map(|result| agents::shortened(&result, TASK_RESULT_CHARS_MAX, "Deckhand keeps no more of what a task gave"));
+        end.result = end.result.take().map(|result| shown::shortened(&result, TASK_RESULT_CHARS_MAX, "Deckhand keeps no more of what a task gave"));
     }
     fact
 }
@@ -147,13 +138,12 @@ pub trait AtItsStart: Sync {
 const CONTEXT_MAX: usize = 8_000;
 
 /// **All that an agent is told at its start is put together here, and nowhere else.** In this order, and each gets the room that
-/// those before it have left:
+/// those before it have left, for whole pieces only:
 ///
-/// 1. What the user approves of in its project. That is short (`policy` takes 20, of one sentence each) and always whole.
-/// 2. What the domains above have, in the order of `TOLD_AT_START`. What doesn't fit any more they leave out themselves, in whole pieces. Who
-///    says more than there is room for isn't heard.
+/// 1. What the user approves of in its project, and of how many there wasn't room for more.
+/// 2. What the domains above have, in the order of `TOLD_AT_START`. What doesn't fit any more they leave out themselves. Who says more
+///    than there is room for isn't heard.
 pub(super) fn put_together(model: &Model, agent: AgentId, above: &[&dyn AtItsStart]) -> Option<Text> {
-    let units = |text: &str| text.encode_utf16().count();
     let mut all = approvals(model, agent);
     for it in above {
         let room = CONTEXT_MAX.saturating_sub(units(&all) + 2);
@@ -165,11 +155,27 @@ pub(super) fn put_together(model: &Model, agent: AgentId, above: &[&dyn AtItsSta
     }
     (!all.is_empty()).then(|| Text::new(all).expect("it is short"))
 }
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
 fn approvals(model: &Model, agent: AgentId) -> String {
     let role = policy::rights_of(model, &agent).map(|rights| rights.role);
-    let Some((project, role)) = agents::project_of(model, agent).zip(role) else { return String::new() };
-    let each: Vec<_> = policy::standing(model, &project, role).map(|it| format!("- {}", it.text.as_str())).collect();
-    if each.is_empty() { String::new() } else { format!("The user approves of this in every session of this project. It is no permission: what is refused stays refused.\n{}", each.join("\n")) }
+    let Some((project, role)) = shown::project_of(model, agent).zip(role) else { return String::new() };
+    let each: Vec<_> = policy::standing(model, &project, role).map(|it| format!("\n- {}", it.text.as_str())).collect();
+    if each.is_empty() {
+        return String::new();
+    }
+    let more = |left_out: usize| format!("\n(There isn't room here for {left_out} more.)");
+    let mut all = String::from("The user approves of this in every session of this project. It is no permission: what is refused stays refused.");
+    let mut room = CONTEXT_MAX - units(&all) - units(&more(each.len()));
+    let mut left_out = 0;
+    for one in each {
+        match room.checked_sub(units(&one)) {
+            Some(rest) => (room, all) = (rest, all + &one),
+            None => left_out += 1,
+        }
+    }
+    if left_out > 0 { all + &more(left_out) } else { all }
 }
 
 /// With its flags a harness starts other programs and asks less, which would undo a shell that is switched off. So only the user

@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::{Own, command::only_looks, links::Link, requests::Asked};
 use crate::{
+    activity,
     limits::{EVENTS_KEPT_BYTES_MAX, EVENTS_KEPT_MAX},
     model::Model,
     sessions,
@@ -113,8 +114,9 @@ impl About {
         about.harness = harness.cloned();
         about.with_whose(model)
     }
-    /// A tab is of its session, and a session of its project.
+    /// An agent is in its tab, a tab is of its session, and a session of its project.
     fn with_whose(mut self, model: &Model) -> Self {
+        self.agents.extend(self.tabs.iter().filter_map(|tab| activity::in_tab(model, *tab)));
         self.sessions.extend(self.tabs.iter().filter_map(|tab| Some(model.sessions.tab(*tab).ok()?.session)));
         self.projects.extend(self.sessions.iter().filter_map(|session| sessions::project_of(model, *session)));
         self
@@ -140,8 +142,8 @@ impl Named {
 }
 
 impl Kept {
-    /// Whether somebody hears of it, now or later: it is what they asked for, they may look at it, and it isn't about
-    /// themselves. An agent that heard of its own doings would react to them, and so on for ever.
+    /// Whether somebody hears of it, now or later: it is what they asked for, they may look at it, no agent has to do with it that they
+    /// may not see, and it isn't about themselves. An agent that heard of its own doings would react to them, and so on for ever.
     pub fn is_for(&self, model: &Model, link: &Link) -> bool {
         let Some(who) = &link.caller else { return false };
         match &self.event.what {
@@ -163,7 +165,8 @@ impl Kept {
         let about_them = tab.is_some_and(|tab| about.tabs.contains(&tab))
             || session.is_some_and(|session| about.sessions.contains(&session))
             || matches!(who, Caller::Agent { agent, .. } if about.agents.contains(agent));
-        wanted && !theirs && !about_them && may_look_everywhere(&See { model, who })
+        let see = See { model, who };
+        wanted && !theirs && !about_them && may_look_everywhere(&see) && about.agents.iter().all(|agent| activity::is_shown(&see, *agent))
     }
 }
 fn each_text(value: &Value, see: &mut impl FnMut(&str)) {
@@ -186,7 +189,8 @@ pub(super) fn of_command(asked: &Asked, answer: &Final) -> (About, Happened) {
         Final::Ok(_) => None,
         Final::Refused(WithRefusal { refusal }) => Some(refusal.code()),
     };
-    let Named { about, arguments } = (*asked.named).clone();
+    let Named { mut about, arguments } = (*asked.named).clone();
+    about.agents.extend(if let Caller::Agent { agent, .. } = asked.caller { Some(agent) } else { None });
     (about, Happened::Command(CommandEvent { command: OrNew::Known(asked.command.name()), by: asked.caller.clone(), ok: code.is_none(), arguments, code }))
 }
 /// What everybody may know of a command: every id in it, and the numbers and the yes and no of its own fields. Never a text,

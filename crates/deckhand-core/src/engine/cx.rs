@@ -197,6 +197,10 @@ impl Cx<'_> {
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
     }
+    /// The program whose token this is, if Deckhand started it.
+    pub fn child(&self) -> Option<ChildKey> {
+        launch::whose(self.model, self.token.as_ref()?)
+    }
     #[cfg(any(test, feature = "sim"))]
     pub(crate) fn command_text(&self) -> String {
         match self.asked.map(|asked| &*asked.command) {

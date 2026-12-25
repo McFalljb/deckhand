@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, time::Duration};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::{ActivityState, Exit, NeedsUser, Outcome as Ending, Reporter},
-    agent::{AgentRow, Confinement, NewsItem},
+    agent::{AgentRef, AgentRow, Confinement, NewsItem},
     caller::{AgentRole, Caller, Placement},
     command::{
         agents::{AgentList, AgentReport, AgentStart, AgentStatus, ReportReply},
@@ -23,6 +23,9 @@ use deckhand_protocol::{
 };
 use proptest::{collection::vec, prelude::*};
 use serde_json::{Value, json};
+
+mod shown;
+mod stretch;
 
 use super::{report, *};
 use crate::{
@@ -44,7 +47,7 @@ fn title(text: &str, by_user: bool) -> Option<Title> {
     Some(Title { text: Words::new(text), by_user })
 }
 /// Agent `n` is in the tab and the session of that number, and reports over a link.
-fn new(n: u64) -> New {
+pub(crate) fn new(n: u64) -> New {
     let known = Known { tab: Some(TabId::here(n)), session: Some(SessionId::here(n)), placement: Placement::Host, account: None, folder: None, title: title(&format!("no {n}"), false) };
     New { role: AgentRole::TabAgent, harness: "pi".parse().unwrap(), parent: None, reporter: Reporter::Link, answers: false, known }
 }
@@ -124,6 +127,36 @@ impl Team {
         for link in self.links.values_mut() {
             self.desk.comes_back(link);
         }
+    }
+    /// One that ended is to run once more.
+    fn goes_on(&mut self, n: u64) {
+        self.desk.does(|cx| {
+            let known = cx.model.activity.agents.get(&agent(n)).unwrap().known.clone();
+            again(cx, agent(n), known);
+        });
+    }
+    /// Whoever reads what `child` prints says what it saw there.
+    fn reads(&mut self, n: u64, child: u64, facts: &[Value]) {
+        let facts = facts.iter().map(|fact| serde_json::from_value(fact.clone()).unwrap()).collect();
+        self.desk.does(|cx| drop(saw(cx, agent(n), ChildKey::new(child).unwrap(), facts, None)));
+    }
+    /// A script that hears all events.
+    fn listens(&mut self) -> Someone {
+        let window = self.desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+        let listen = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
+        self.desk.says(&window, &deckhand_protocol::message::ClientMessage::EventsSubscribe(listen));
+        window
+    }
+    /// What it heard since, in short.
+    fn events(&mut self, whose: &mut Someone) -> Vec<String> {
+        let events = self.desk.hears(whose).into_iter().filter_map(|message| if let CoreMessage::Event(event) = message { Some(event.what) } else { None });
+        let short = |what: Happened| match what {
+            Happened::AgentChanged(it) => Some(format!("{} to {}", short(&it.from), short(&it.to))),
+            Happened::TurnFinished(it) => Some(format!("turn {}", serde_json::to_value(it.how).unwrap().as_str().unwrap())),
+            Happened::PromptSubmitted(it) => Some(format!("prompt in {}", it.title.unwrap().as_str())),
+            _ => None,
+        };
+        events.filter_map(short).collect()
     }
     fn waits(&mut self, ms: u64) {
         self.desk.later(Duration::from_millis(ms));
@@ -225,7 +258,7 @@ fn an_agent_goes_through_its_states_and_everybody_sees_them() {
     let mut team = Team::new();
     team.is_made(1, 1, Level::Free, new(1));
     assert_eq!(team.state(1), "not_started");
-    assert_eq!(team.tries(1, None, &[turn_begins()]), Heard::Done);
+    assert_eq!(team.tries(1, None, &[now(true, &[])]), Heard::Done);
     assert_eq!(team.state(1), "not_started", "its program was never started");
     team.begins(1, 1);
     assert_eq!(team.state(1), "unknown", "nobody has said anything yet");
@@ -347,10 +380,10 @@ pub(crate) fn a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_f
     // Each: what comes after its program ended, and what whoever started it hears then.
     type Then = fn(&mut Team);
     fn its_result(team: &mut Team) {
-        let facts = vec![serde_json::from_value(gives("42")).unwrap()];
-        team.desk.does(|cx| drop(saw(cx, agent(2), facts, None)));
+        team.reads(2, 2, &[gives("42")]);
     }
-    let cases: [(&str, Then, &str); 5] = [
+    let cases: [(&str, Then, &str); 6] = [
+        ("whoever reads it is at its end", |team| team.desk.does(|cx| was_read(cx, agent(2), ChildKey::new(2).unwrap())), "no 2 exited failed no_result"),
         ("its result", its_result, "no 2 exited done: 42"),
         ("nothing for so long", |team| team.waits(1_000), "no 2 exited failed no_result"),
         ("the core is killed, and nothing", |team| (team.restarts(), team.waits(5_000)).1, "no 2 exited failed no_result"),
@@ -436,8 +469,9 @@ fn the_next_core_claims_nothing_and_has_every_task() {
         team.desk.comes_back(&mut team.window);
         let after = team.row(1);
         assert_eq!(short(&after.activity), "unknown", "{how:?}");
-        assert_eq!((&after.tasks, &after.conversation, &after.model, &after.parent), (&before.tasks, &before.conversation, &before.model, &before.parent));
-        assert_eq!((after.thinking, after.context), (None, None), "what nobody has said to this core");
+        assert_eq!((&after.tasks, &after.conversation, &after.parent), (&before.tasks, &before.conversation, &before.parent));
+        assert_eq!((&after.model, &after.thinking), (&before.model, &before.thinking));
+        assert_eq!(after.context, None, "what nobody has said to this core");
         let mut link = team.links.remove(&1).unwrap();
         team.desk.comes_back(&mut link);
         team.links.insert(1, link);
@@ -449,7 +483,9 @@ fn the_next_core_claims_nothing_and_has_every_task() {
 
 /// Agent `probe::AGENT` has a real start behind it, in a tab, and its program runs.
 fn has_a_program(team: &mut Team) -> ChildKey {
-    team.desk.attaches();
+    if team.desk.model().terminal.holder().is_none() {
+        team.desk.attaches();
+    }
     team.desk.does(|cx| {
         launch::users_environment(cx, [("HOME".into(), "/home/ada".into())].into());
         cx.model.probe.set("keeps", "1");
@@ -464,6 +500,17 @@ fn has_a_program(team: &mut Team) -> ChildKey {
     team.desk.holder(|holder| holder.reads_all());
     team.desk.holder(|holder| vec![holder.starts(child)]);
     child
+}
+
+/// The program that was started last, over a link of its own and with its own token.
+fn itself(team: &mut Team) -> Someone {
+    let (token, line) = {
+        let world = team.desk.there.0.borrow();
+        let ran = world.holder.ran.last().unwrap();
+        let token = ran.launch.env.iter().find_map(|it| it.strip_prefix("DECKHAND_TOKEN=")).unwrap();
+        (Secret::new(token), vec![ran.id()])
+    };
+    team.desk.opens(Peer::Program { line, ours: None }, Client::Program(ProgramHello { token })).unwrap()
 }
 
 /// The program ended while no core was there: `launch` knows it, and it isn't guessed.
@@ -496,13 +543,7 @@ fn a_result_that_was_answered_is_never_lost() {
         team.reports(1, &[now(false, &[])]);
         team.is_made(probe::AGENT, 1, Level::Free, child_of(1, probe::AGENT, true));
         let child = has_a_program(&mut team);
-        let (token, line) = {
-            let world = team.desk.there.0.borrow();
-            let ran = world.holder.ran.last().unwrap();
-            let token = ran.launch.env.iter().find_map(|it| it.strip_prefix("DECKHAND_TOKEN=")).unwrap();
-            (Secret::new(token), vec![ran.id()])
-        };
-        let link = team.desk.opens(Peer::Program { line, ours: None }, Client::Program(ProgramHello { token })).unwrap();
+        let link = itself(&mut team);
         team.links.insert(probe::AGENT, link);
         team.reports(probe::AGENT, &[now(true, &[])]);
         if answered {
@@ -617,7 +658,7 @@ fn whoever_goes_on_has_what_it_had() {
     team.reports(2, &[now(true, &[]), talks(ONE, Some(false)), gives("42")]);
     team.ends(2, Some(Exit::Code(0)));
     assert_eq!((team.told(1), team.state(1)), (vec!["no 2 exited done: 42".into()], "idle".into()));
-    team.desk.does(|cx| comes(cx, agent(2), child_of(1, 2, true)));
+    team.goes_on(2);
     assert_eq!(team.state(2), "not_started");
     team.begins(2, 12);
     assert_eq!((team.state(1), team.looks_at(1, "agt_2").unwrap().conversation), ("waiting_on_background".into(), Some(ONE.parse().unwrap())));
@@ -658,11 +699,12 @@ fn another_conversation_has_nothing_to_do_with_the_one_before() {
             }
             // (one of a new core knows it as well)
             team.restarts();
+            [1, 2].into_iter().for_each(|n| _ = team.reports(n, &[now(false, &[])]));
             team.reports(3, &[now(true, &[]), dialog(true)]);
             let n = if who == "the one that started it" { 1 } else { 2 };
             team.reports(n, std::slice::from_ref(&says));
             let parents = [2, 3].map(|n| team.row(n).parent.is_some());
-            let (told, holds) = (team.told(1), team.desk.model().activity.doing.get(&agent(1)).unwrap().holds_any());
+            let (told, holds) = (team.told(1), team.desk.model().activity.doing.get(&agent(1)).unwrap().activity.held().next().is_some());
             let case = format!("{says} of {who}");
             match (is_another, n) {
                 (false, _) => assert_eq!((parents, told, holds), ([true, true], vec!["no 3 needs_user permission".into()], true), "{case}"),
@@ -768,6 +810,16 @@ fn an_agent_sees_those_that_it_may_look_at() {
     team.desk.watch(&mut link, &[ViewName::Agents]);
     let seen: Vec<_> = link.views.views().agents.as_ref().unwrap().0.keys().map(|agent| agent.local.get()).collect();
     assert_eq!(seen, [1, 2, 4, 5]);
+
+    // Atlas gets everywhere, and it isn't told of another account either.
+    let role = AgentRole::Atlas;
+    team.desk.does(|cx| {
+        policy::begins(cx, agent(9), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
+        comes(cx, agent(9), New { role, ..on(9, Some("/home/ada/.claude")) });
+    });
+    let atlas = team.desk.program(Token { caller: Caller::Agent { agent: agent(9), role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    team.links.insert(9, atlas);
+    assert_eq!((team.lists(9, None), team.looks_at(9, "agt_3")), (vec![1, 2, 4, 5], Err(hidden)));
 }
 
 #[test]
@@ -853,6 +905,26 @@ fn an_agent_hears_what_the_user_approves_of_when_its_conversation_begins() {
     }
     let other = team.reports(2, &[now(false, &[]), talks(ONE, Some(false))]);
     assert_eq!((told(&other), other.title), (None, None), "of another project, and with a name that nobody chose");
+}
+
+/// What the user approves of is told whole or not at all, and the agent hears that there is more.
+#[test]
+fn there_is_room_for_some_of_what_the_user_approves_of() {
+    let mut team = Team::new();
+    team.is_made(1, 1, Level::Free, new(1));
+    team.begins(1, 1);
+    team.desk.does(|cx| {
+        use crate::engine::Handle;
+        for n in 0..20 {
+            // (200 characters, of two units each)
+            let text = Line::new(format!("{n:02}{}", "🛟".repeat(198))).unwrap();
+            drop(StandingApprovalAdd { project: ProjectId::here(1_u64), text, which: OrAll::ALL }.run(cx).unwrap());
+        }
+    });
+    let told = team.reports(1, &[now(false, &[]), talks(ONE, Some(false))]).context.unwrap().into_string();
+    let whole = told.lines().filter(|line| line.starts_with("- ") && line.chars().count() == 202).count();
+    assert!((7_500..=8_000).contains(&told.encode_utf16().count()), "{}", told.encode_utf16().count());
+    assert!(told.lines().filter(|line| line.starts_with("- ")).count() == whole && told.ends_with(&format!("for {} more.)", 20 - whole)), "{whole} of 20");
 }
 
 /// Who says too much isn't heard, and whoever comes after it still is.

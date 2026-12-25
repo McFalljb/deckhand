@@ -8,11 +8,15 @@ use deckhand_protocol::{
     text::{FileArg, FileKind, HostPath, Line},
     view::OnlyHere,
 };
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::model::{
-    Model,
-    place::{Place, Words},
+use crate::{
+    activity,
+    model::{
+        Model,
+        place::{Place, Words},
+    },
 };
 
 /// The model, for one reader.
@@ -75,13 +79,22 @@ impl See<'_> {
     /// already, by whoever made them.
     pub fn message(&self, mut message: CoreMessage) -> CoreMessage {
         use CoreMessage as M;
+        if let M::Event(it) = &mut message {
+            activity::event_for(self, &mut it.what);
+        }
         if !self.is_elsewhere() {
             return message;
         }
         match &mut message {
             M::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | M::Finished(Finished { answer, .. }) => *answer = self.answer(answer.clone()),
             M::TerminalGone(it) => it.refusal = self.refusal(it.refusal.clone()),
-            M::Event(it) => it.what = self.event(&it.what),
+            M::Event(it) => {
+                if let Happened::Command(it) = &mut it.what {
+                    // (they couldn't tell whose ids those are)
+                    it.arguments = None;
+                }
+                it.what = self.all(it.what.clone());
+            }
             M::Toast(it) => it.text = Line::cleaned(&self.text(it.text.as_str())),
             M::Result(_) | M::Welcome(_) | M::Refused(_) | M::ViewFull(_) | M::ViewDelta(_) | M::ViewLarge(_) | M::DocPatch(_) | M::DocAnew(_) | M::DocSyntax(_) => {}
             M::TerminalAttached(_) | M::Missed(_) | M::News(_) | M::PluginBundles(_) | M::Call(_) | M::Pong(_) => {}
@@ -96,12 +109,12 @@ impl See<'_> {
             ok => ok,
         }
     }
-    /// Without a command's arguments: they couldn't tell whose ids they are.
-    fn event(&self, what: &Happened) -> Happened {
-        let mut value = serde_json::to_value(what).expect("an event is JSON");
-        if matches!(what, Happened::Command(_)) {
-            value.as_object_mut().expect("a record").remove("arguments");
+    /// Something whole, with every text in it as this reader may have it.
+    pub fn all<T: Serialize + DeserializeOwned>(&self, what: T) -> T {
+        if !self.is_elsewhere() {
+            return what;
         }
+        let mut value = serde_json::to_value(&what).expect("it is JSON");
         each_text(&mut value, &|text| self.text(text));
         serde_json::from_value(value).expect("only its texts are shorter")
     }

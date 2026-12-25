@@ -291,6 +291,7 @@ fn a_command_is_about_what_was_there_when_it_came() {
     // (it is in no tab)
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
+    desk.does(|cx| [1, 2].into_iter().for_each(|n| activity::comes(cx, AgentId::here(n), activity::proofs::new(n))));
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];
     for client in &all {
         let session = (client.link == all[2].link).then_some(session);

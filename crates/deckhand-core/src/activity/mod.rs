@@ -6,12 +6,14 @@
 //! | Who | When | Says |
 //! |---|---|---|
 //! | whoever makes an agent | in that unit, after `policy::begins` | `comes`, and with its program `began` |
+//! | whoever has one go on, or has its tab again | in that unit | `again`, and with its program `began` |
 //! | whoever has its tab | its program was let go of; it goes for good; it moves, is renamed, or the user types there | `ended`, `forgotten`, `known`, `taken_over` |
-//! | whoever reads what one without a terminal prints | as it comes | `saw`, as an integration says it with `agent.report` |
+//! | whoever reads what one without a terminal prints | as it comes, and at its end | `saw`, as an integration says it with `agent.report`, and `was_read` |
 //! | whoever gives it a prompt, or ends it | in that unit | `prompted`, `stops` |
 //! | whoever has something to tell it | in the unit in which it happened | `tell` |
 //! | whoever asks the user for it | when the question comes, and when it goes | `asked`, `answered` |
 //! | whoever has a command that names one | in its `about` | `find` and `target`; `goes_on` for one that ended |
+//! | whoever tells somebody something of one | first | `is_shown` |
 //!
 //! That a program ended, `launch` tells this domain itself. What an integration saw, and that an agent does something else, is
 //! `News` for the domains above.
@@ -22,6 +24,7 @@ mod notices;
 #[cfg(test)]
 pub(crate) mod proofs;
 mod report;
+mod shown;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -33,10 +36,11 @@ use deckhand_protocol::{
     view::AskRow,
 };
 
-pub use agents::{Account, Known, New, Title, agents, answered, asked, began, comes, does, ended, find, forgotten, goes_on, known, mute, prompted, stops, taken_over, target, warned};
+pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, known, mute, prompted, stops, taken_over, warned, was_read};
 pub use news::{seen as news_seen, tell};
 pub use notices::{Notice, bell, post};
 pub use report::{AtItsStart, flags_are_the_users, saw};
+pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, target};
 
 use crate::{
     engine::{Cx, Now, command::stubs},

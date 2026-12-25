@@ -20727,7 +20727,7 @@
     },
     "DocClose": {
       "additionalProperties": false,
-      "description": "`all`: every view of it that this client has. Nobody else's.",
+      "description": "`all`: every view of it that this client has. Nobody else's, and a tab that shows it still does. `losing`: the unsaved\nrevision that may go if nobody has it open then. Only the user may say so, and whoever wrote all that is unsaved.",
       "properties": {
         "doc": {
           "$ref": "#/$defs/DocId"
@@ -20753,6 +20753,7 @@
       "type": "object"
     },
     "DocCloseReply": {
+      "description": "`closed`: the core doesn't have it any more.",
       "properties": {
         "closed": {
           "type": "boolean"
@@ -20980,7 +20981,7 @@
     },
     "DocOpen": {
       "additionalProperties": false,
-      "description": "`attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets\ngo with `doc.close`. `interactive`: the one of its views that the user types in.",
+      "description": "`attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets\ngo with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can\ncome before its text is there: keep them. Apply the patches after its `rev`, and after a `doc.anew` with a later one open it again.**",
       "properties": {
         "attach": {
           "type": [
@@ -21097,7 +21098,7 @@
       "type": "object"
     },
     "DocPatch": {
-      "description": "A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of\nthe text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own\nunsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their\nown `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.\n`saved`: `command::files::unsaved`.",
+      "description": "A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of\nthe text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own\nunsent edits over the batch, and at one place the text of the lower serial comes first. **With the same serial what\nis in the text already comes first:** one's own undo, before what one typed until it came back. Nobody gets their\nown `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.\n`saved`: `command::files::unsaved`.",
       "properties": {
         "by": {
           "$ref": "#/$defs/Serial"

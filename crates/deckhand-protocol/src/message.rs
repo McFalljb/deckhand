@@ -275,7 +275,8 @@ wire! {
 wire! {
     /// A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of
     /// the text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own
-    /// unsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their
+    /// unsent edits over the batch, and at one place the text of the lower serial comes first. **With the same serial what
+    /// is in the text already comes first:** one's own undo, before what one typed until it came back. Nobody gets their
     /// own `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.
     /// `saved`: `command::files::unsaved`.
     pub struct DocPatch { doc: DocId, rev: Count, by: Serial, changes: Vec<DocChange> ; saved: Count }

@@ -458,27 +458,34 @@ fn a_goodbye_is_heard() {
     assert!(desk.link.has_left());
 }
 
-/// A flood ends no round, and what was there before something was due is heard before that.
+/// A round takes in no more than its share, however much there is. If something was due, that is all that was there when it began,
+/// and else a few frames: also of those that say nothing to the core.
 #[test]
 fn a_round_has_an_end() {
     let mut desk = Desk::new();
     let mut holder = desk.attached();
-    let flood = thread::spawn(move || {
-        let mut frame = vec![];
-        ToCore::Pong { ask: 0 }.put(&mut frame).unwrap();
-        ToCore::Output { key: ChildKey::new(9).unwrap(), piece: Piece { offset: 0, bytes: b"x" } }.put(&mut frame).unwrap();
+    let mut pair = vec![];
+    ToCore::Pong { ask: 0 }.put(&mut pair).unwrap();
+    ToCore::Output { key: ChildKey::new(9).unwrap(), piece: Piece { offset: 0, bytes: b"x" } }.put(&mut pair).unwrap();
+    // (far more than a socket holds, and it has an end itself)
+    let (length, flood) = (pair.len(), pair.repeat((16 << 20) / pair.len()));
+    let floods = thread::spawn(move || {
         rustix::io::ioctl_fionbio(&holder.socket, false).unwrap();
-        while holder.socket.write_all(&frame).is_ok() {}
+        let _ = holder.socket.write_all(&flood);
     });
-    for all in [false, true] {
-        let hear = || {
+    for (all, most) in [(false, FRAMES_AT_ONCE / 2), (true, 2 * AT_ONCE / length)] {
+        let begin = Instant::now();
+        let mut full = 0;
+        while full < 10 {
+            assert!(begin.elapsed() < Duration::from_secs(20), "it is never full");
             desk.link.0.borrow_mut().is_ready = true;
             desk.link.0.borrow_mut().hear(all, desk.now);
-            std::iter::from_fn(|| desk.link.next()).count()
-        };
-        let most = if all { AT_ONCE / 21 } else { FRAMES_AT_ONCE };
-        (0..200).for_each(|_| assert!(hear() <= most));
+            let count = std::iter::from_fn(|| desk.link.next()).count();
+            assert!(count <= most, "{count} in a round, and not {most}");
+            // (what a socket holds is up to the system: but more than a round's few frames)
+            full += usize::from(if all { count > 2 * FRAMES_AT_ONCE } else { count == most });
+        }
     }
-    drop(desk); // (and with it the link, or the flood would never end)
-    flood.join().unwrap();
+    drop(desk); // (and with it the link, or the flood would wait for ever)
+    floods.join().unwrap();
 }

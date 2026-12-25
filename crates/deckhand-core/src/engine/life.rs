@@ -336,7 +336,12 @@ impl Life {
         if let Some(Wait { on: Held::Call { link: of, read }, .. }) = self.waits.get(&call.get())
             && *of == link
         {
-            self.came(call.get(), read(answer));
+            let is_done = matches!(answer, Final::Ok(_));
+            match read(answer) {
+                // (they did it, and it is the engine that can't read what they say of it)
+                Err(why) if is_done => self.refused(call.get(), why),
+                came => self.came(call.get(), came),
+            }
         }
     }
     /// It isn't waited for any longer. A job that runs is cancelled, and gets a moment to say how far it was.

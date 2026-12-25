@@ -478,6 +478,55 @@ fn what_an_earlier_step_did_isnt_called_undone_either() {
         assert!(known.contains(&outcome(&mut d, &mut a, id)), "{first}; {then}");
     }
 }
+/// The same, if one more question to the user is one too many, or one more request that asks. (Whatever has done something is
+/// among the requests that there is room for, so of those two only the first can come later.)
+#[test]
+fn what_was_done_before_one_question_too_many_is_said() {
+    for (first, does) in [("act x", true), ("look x", false)] {
+        let mut d = Desk::new();
+        let mut a = d.agent(1, Level::Free);
+        d.does(|cx| ["lost.y", "lost.q"].into_iter().for_each(|key| cx.model.probe.set(key, "npm")));
+        let script = format!("{first}; do (of y; act y); set a 1");
+        let id = d.runs(&mut a, &script);
+        (0..limits::ASKS_PER_CALLER_MAX).for_each(|n| _ = d.runs(&mut a, &format!("of q; set q {n}")));
+        d.hears(&mut a);
+        d.works("x");
+        let Some(CoreMessage::Finished(crate::engine::Finished { answer: Final::Refused(it), .. })) = d.hears(&mut a).pop() else { panic!("{first}: it isn't refused") };
+        let why = "The user has too many of your questions to answer already.";
+        let said = if does { (ErrorCode::Interrupted, format!("Something of it was done, and the rest wasn't: {why}")) } else { (ErrorCode::QueueFull, why.into()) };
+        assert_eq!((it.refusal.code(), it.refusal.message().to_string(), row(&d, "a")), (said.0, said.1, None), "{first}");
+        if does {
+            d.says(&a, &ClientMessage::Command(Request { id, command: a_script(&script) }));
+            let acted = d.there.0.borrow().trail.iter().filter(|it| it.starts_with("start Acts")).count();
+            assert_eq!((d.heard(&mut a), acted, outcome(&mut d, &mut a, id)), (vec![Refused(ErrorCode::Interrupted)], 1, "unknown"));
+        }
+    }
+    let mut d = Desk::new();
+    let mut a = d.agent(1, Level::Free);
+    d.does(|cx| cx.model.probe.set("lost.y", "npm"));
+    (0..limits::PENDING_PER_CLIENT_MAX).for_each(|_| _ = d.runs(&mut a, "wait"));
+    d.hears(&mut a);
+    d.runs(&mut a, "of y; act y");
+    assert_eq!(d.heard(&mut a), [Refused(ErrorCode::QueueFull)]);
+}
+/// The window did it, and nobody can read what it says of it.
+#[test]
+fn what_a_window_did_isnt_called_undone_for_its_answer() {
+    for (script, end) in [("upload; set a 1", ErrorCode::Interrupted), ("page; set a 1", ErrorCode::Internal)] {
+        let mut d = Desk::new();
+        let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
+        let id = d.runs(&mut a, script);
+        let Some(Called(call)) = d.heard(&mut w).pop() else { panic!("the window isn't asked: {script}") };
+        d.answers(&w, call, Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"?") }));
+        assert_eq!((d.heard(&mut a), row(&d, "a")), (vec![Pending, finished(Refused(end))], None), "{script}");
+        assert_eq!(outcome(&mut d, &mut a, id), if end == ErrorCode::Interrupted { "unknown" } else { "not run" }, "{script}");
+        // Its own words stay as they are.
+        d.runs(&mut a, script);
+        let Some(Called(call)) = d.heard(&mut w).pop() else { panic!("the window isn't asked: {script}") };
+        d.answers(&w, call, Refusal::new(ErrorCode::NotNow, "The page is busy."));
+        assert_eq!(d.heard(&mut a), [Pending, finished(Refused(ErrorCode::NotNow))], "{script}");
+    }
+}
 /// Nothing was done by a job that never began.
 #[test]
 fn what_got_no_place_did_nothing() {

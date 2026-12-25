@@ -494,7 +494,7 @@ impl Core {
     fn does(&mut self, id: RequestId) -> Ran {
         self.unit(Some(id), |cx| match cx.wanted().and_then(|()| cx.may()).map_err(|why| cx.because(why))? {
             None => Whose::of(&cx.asked.expect("a request").command, cx.handlers)?.it().run(cx),
-            Some((seen, words)) => cx.ask(seen, words),
+            Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
     }
     /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something.

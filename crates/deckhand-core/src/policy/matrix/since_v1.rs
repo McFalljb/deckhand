@@ -178,10 +178,14 @@ fn each(what: &str, how: How, settings: &[Settings], mut cases: Vec<[usize; 4]>)
 #[test]
 fn what_v1_let_each_caller_do_is_what_happens() {
     let settings = presets();
-    let (what, script) = (what(), ENDS.iter().position(|(who, _)| *who == Who1::Script).expect("it is there"));
+    let what = what();
     let mut cases = every_pair([what.len(), ENDS.len(), Reach::ALL.len(), settings.len()]);
-    // (a script is refused by a setting for one command only, on Strict, and no pair says that)
-    cases.push([what.iter().position(|(command, _)| *command == CommandName::SkillWrite).expect("it is there"), script, 0, 0]);
+    // (a script is refused by a setting for one command only, on Strict. And a plugin hears of a muted agent only at this machine.
+    // No pair says either)
+    let about = |command: CommandName, is: &str| what.iter().position(|(it, of)| *it == command && [fact(of), "anything"].contains(&is)).expect("it is there");
+    let place = |who: Who1| ENDS.iter().position(|(it, _)| *it == who).expect("it is there");
+    cases.push([about(CommandName::SkillWrite, "anything"), place(Who1::Script), 0, 0]);
+    cases.push([about(CommandName::AgentSend, "muted"), place(Who1::Plugin), 0, 1]);
     let counts = each("since v1", How::ByItself, &settings, cases);
     for (who, ends) in ENDS {
         assert_eq!(counts.of(&who).keys().copied().collect::<Vec<_>>().join(" "), ends, "{who:?}");

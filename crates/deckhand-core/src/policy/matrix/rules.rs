@@ -263,6 +263,8 @@ const NEVER: &[Rule] = &[
         matches!(it.is, Is::Thing { taken_over: true, .. } | Is::Agent { taken_over: true, .. }) && it.row().act == Some(Act::CloseTab)
     }),
     (UserOnly, "a job still can't create jobs. (Nor change, start or stop one, as in v1)", |it| it.is_job() && matches!(it.row().about, About::Job | About::JobText)),
+    (UserOnly, "§3.8: what one shows, and a rule one proposes, is on one's own machine", |it| it.row().as_in_do && it.is_far()),
+    (UserOnly, "(v1: mod_caller.odin) `deckhand do` had these, and a job's agent never had that", |it| it.row().as_in_do && it.is_job()),
     (UserOnly, "(v1: jobs_control.odin) a job never deletes", |it| it.is_job() && it.row().act == Some(Act::Delete)),
     (UserOnly, "nobody watches a job, and this takes a yes each time", |it| it.is_job() && it.always_asks()),
     (UserOnly, "nobody watches a job, and something would be lost", |it| it.is_job() && it.lost),

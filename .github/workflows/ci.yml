@@ -288,6 +288,15 @@ jobs:
         with: { odin: "false", cef: "false", crates: "true" }
       - name: Typecheck, test and build
         run: cd web && npm ci --no-audit --no-fund && npm run check
+      # which tests passed, for scripts/check-parity.py --ran
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-web
+          path: target/web-junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
 
   pi:
     needs: paths

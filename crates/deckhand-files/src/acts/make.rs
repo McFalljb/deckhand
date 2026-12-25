@@ -38,14 +38,6 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// Makes this where nothing is. Its folder has to be there. A text is on the disk before its name is, and this waits once until
     /// both are. (Some disks can't promise that. Only [`crate::save`] says so.)
     pub fn make(&mut self, at: &Path, what: &New<'_>) -> Done<Thing> {
-        self.make_and(at, what, Sync::Kept)
-    }
-    /// Writes a small file where nothing is, for whoever reads after a power cut how far somebody came: **nothing that is done after this
-    /// is on the disk without it.** It doesn't wait until the disk has it. (One that can't promise an order gets both at once.)
-    pub fn note(&mut self, at: &Path, text: &[u8]) -> Done<()> {
-        self.make_and(at, &New::File { text, mode: 0o600 }, Sync::InOrder).map(drop)
-    }
-    fn make_and(&mut self, at: &Path, what: &New<'_>, then: Sync) -> Done<Thing> {
         self.act(|it| {
             let (folder, name) = it.above_new(at)?;
             it.is_free((&folder, name))?;
@@ -58,7 +50,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
             let is = done.map_err(|not| it.discard(new, Path::new(""), &made, not))?;
             if what.has_text() {
                 // (it has its name, and stays)
-                let _ = it.drive.sync(Open::Folder(&folder), then);
+                let _ = it.drive.sync(Open::Folder(&folder), Sync::Kept);
             }
             Ok(is)
         })

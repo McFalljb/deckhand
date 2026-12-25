@@ -1,5 +1,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+use deckhand_files::acts::Sync;
+
 use super::*;
 use crate::ledger::Stands;
 
@@ -27,6 +29,25 @@ fn a_change_goes_back_and_comes_again() {
     // The first can't be undone again: what it had done was undone, and done anew.
     let first = changes(&desk)[0].0;
     assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap_err(), ErrorCode::AlreadyDone);
+}
+
+/// How often a change waits for the drive: three times in the store (its folder's name, that it begins, that it is done), for its folder and
+/// for its texts, once for each part, and once between two. (Here each part is a new file. A save waits once, too: `deckhand_files::syncs`.)
+#[test]
+fn a_change_of_five_waits_fourteen_times_for_the_drive() {
+    for (parts, expected) in [(1, 6), (5, 14)] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        // (the first one makes the ledger's own folders)
+        runs(&mut desk, &mut user, "change /w/first:->x").unwrap();
+        let files = desk.there.0.borrow().files.clone();
+        files.syncs();
+        desk.there.0.borrow_mut().trail.clear();
+        let parts: Vec<_> = (0..parts).map(|n| format!("/w/{n}:->A")).collect();
+        runs(&mut desk, &mut user, &format!("change {}", parts.join(" & "))).unwrap();
+        let commits = desk.there.0.borrow().trail.iter().filter(|it| *it == "commit PowerCut").count();
+        assert_eq!(commits + files.syncs().into_iter().filter(|how| *how == Sync::Kept).count(), expected);
+    }
 }
 
 /// Nothing is written before all parts were looked at, and what goes is kept before that.
@@ -401,8 +422,8 @@ pub(super) fn broken(desk: &mut Desk) -> Someone {
     desk.runs(&mut user, "change /w/a:a>A & /w/b:b>B & /w/m=>/w/k");
     desk.works("Sees");
     desk.works("Prepare");
-    desk.there.0.borrow().files.dies(2 * NOTE + 2);
-    desk.works("Act");
+    desk.there.0.borrow().files.dies(2);
+    acts(desk);
     assert_eq!([text(desk, "/w/a"), text(desk, "/w/b"), text(desk, "/w/m/z")], ["A", "B", "z"]);
     puts(desk, "/w/a", "theirs");
     let files = desk.there.0.borrow().files.clone();
@@ -675,8 +696,8 @@ pub fn what_cant_go_back_is_tried_again() {
     desk.runs(&mut user, "change /w/s/b:b>- & /w/a:a>A");
     desk.works("Prepare");
     let files = desk.there.0.borrow().files.clone();
-    files.dies(NOTE + 1);
-    desk.works("Act");
+    files.dies(1);
+    acts(&mut desk);
     files.is_well();
     files.mode("/w/s", 0o500);
     rests(&mut desk);
@@ -1102,8 +1123,8 @@ fn what_somebody_did_to_what_was_kept_is_seen() {
             desk.runs(&mut user, &format!("change {change} & /w/z:z>Z"));
             desk.works("Prepare");
             if breaks {
-                files.dies(NOTE + 1);
-                desk.works("Act");
+                files.dies(1);
+                acts(&mut desk);
                 files.is_well();
             } else {
                 rests(&mut desk);
@@ -1241,6 +1262,7 @@ fn what_no_change_needs_goes_once_the_store_can_take_it() {
     desk.works("Prepare");
     desk.there.0.borrow().files.mode("/w", 0o500);
     desk.works("Act");
+    desk.works("Back");
     desk.later(Duration::ZERO);
     desk.later(Duration::from_secs(120));
     desk.works("Clear");

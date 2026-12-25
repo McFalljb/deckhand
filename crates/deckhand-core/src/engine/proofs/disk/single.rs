@@ -251,15 +251,6 @@ fn the_disk_says_how_a_name_is_written() {
     }
 }
 
-/// Whoever comes after a power cut finds it, if they find anything that was done after it. It costs no full sync.
-#[test]
-fn a_note_is_on_the_disk_before_what_comes_after_it() {
-    let disk = Disk::default();
-    disk.files().note(&place("/w/note"), b"text").unwrap();
-    assert_eq!((disk.get("/w/note").unwrap(), disk.unsynced("/w"), disk.syncs()), (b"text".to_vec(), vec![], vec![Sync::InOrder; 2]));
-    assert_eq!(disk.files().note(&place("/w/note"), b"other").unwrap_err().why, Hitch::Taken);
-}
-
 /// Another file in its place has the same text, and isn't the one that was meant.
 #[test]
 fn a_save_can_be_over_one_very_file() {

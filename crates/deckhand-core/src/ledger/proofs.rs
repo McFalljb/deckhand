@@ -51,8 +51,6 @@ use crate::{
     probe,
 };
 
-/// So many changes of the disk is one note of a worker on how far it is.
-const NOTE: usize = 3;
 /// Where the ledger keeps what it needs.
 const KEEPING: &str = ".local/share/deckhand/v2/ledger";
 
@@ -78,6 +76,13 @@ fn rests(desk: &mut Desk) {
         }
     }
     panic!("it never rests: {:?}", desk.there.0.borrow().jobs);
+}
+/// Workers do one part after the other, until all are done, or one can't be, or the core is killed.
+fn acts(desk: &mut Desk) {
+    let cores = desk.cores();
+    while desk.cores() == cores && desk.is_at_work("Act(") {
+        desk.works("Act(");
+    }
 }
 /// What somebody was told in the end, if they were.
 fn answered(desk: &mut Desk, who: &mut Someone) -> Option<Result<Final, ErrorCode>> {

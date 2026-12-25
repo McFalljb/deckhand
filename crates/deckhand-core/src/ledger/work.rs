@@ -2,21 +2,24 @@
 //!
 //! 1. [`prepare`] looks at everything first. If one part isn't as somebody said, nothing has been written. Then it keeps the texts that are
 //!    about to be replaced, on the drive.
-//! 2. [`act`] does one part after the other. It moves away what is to go, and never deletes it. **It writes down how far it is**
-//!    ([`Came`]): before a part, that this one begins, and with it what the one before has put where.
+//! 2. [`act`] does one part, and says what it put there. It moves away what is to go, and never deletes it. That a part begins is on the
+//!    drive before its worker starts: it stands in the row, with what the one before has put where ([`Came`]).
 //! 3. [`back`] is the one way back, for whatever broke off, at any point: also for a core that was killed, and for an undo. What somebody has
 //!    changed since stays, and is named.
 //!
 //! **What is ours is written down, and not told by how it looks.** So of each part:
 //!
-//! | The worker wrote | Then |
+//! | The row says | Then |
 //! |---|---|
-//! | nothing | It never began. Nobody touches it, whatever is there. |
-//! | that it is done | What it put there goes, if it is this very thing with this very content. The same text in another file is somebody else's. |
-//! | only that it begins | **Here, and only here, content decides:** exactly what the change was to write goes. At most one part is so. |
+//! | nothing | It never began, or is back. Nobody touches it, whatever is there. |
+//! | [`Did`](Came::Did) | What it put there goes, if it is this very thing with this very content. The same text in another file is somebody else's. |
+//! | [`Begun`](Came::Begun) | **Here, and only here, content decides:** exactly what the change was to write goes. At most one part is so. |
+//! | [`Astray`](Came::Astray) | What is there goes back from there. |
 //!
-//! A line is known by its text in its file, also when the file is another one by now: others write that file, and each of their saves makes
-//! it anew. An undo of a change that is done goes by content as well: an editor that made the file anew with the same text took nothing away.
+//! Where a thing is changes in the row only when somebody has seen it elsewhere, never because a try failed.
+//!
+//! **A line is known by its text,** in whatever file has the name: others write that file, and each of their saves makes it anew. An undo of a
+//! change that is done goes by content as well: an editor that made the file anew with the same text took nothing away.
 
 use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
@@ -31,10 +34,9 @@ use deckhand_protocol::{
     id::ChangeId,
     text::Sha256,
 };
-use serde::{Deserialize, Serialize};
 
 use super::{
-    How, Piece,
+    Came, How, Piece, Put,
     image::{self, Image, Seen, hash, look, read},
     line::{Edited, Stood, edit},
     spot::{Known, Spot},
@@ -45,7 +47,7 @@ use crate::{
         files::{Copied, DEPTH_MAX, Files, Found, Hitch, Id, Item, Kind, Last, Listed, New, NewFile, NewFolder, NotDone, Reach, Thing, folders_above},
     },
     limits::{FOLDER_DEPTH_MAX, FOLDER_ENTRIES_MAX, HASHED_FILE_BYTES_MAX, KEPT_TEXT_BYTES_MAX},
-    model::place::{Place, Way, Words},
+    model::place::{Place, Way},
 };
 
 /// So often is a file read again that others write in the same moment.
@@ -174,51 +176,6 @@ impl From<Refusal> for NotReady {
         Self { why, found: None }
     }
 }
-/// A part that couldn't go back.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Left {
-    pub part: u32,
-    pub why: Words,
-    /// Somebody else changed it: only they, or the user, can say what is to be there. Else it is tried again.
-    pub theirs: bool,
-    /// Where something of it came to be though nobody meant that place: somebody moved a folder in that very moment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub astray: Option<Place>,
-}
-#[derive(Debug)]
-pub(super) enum Did {
-    /// What each part has made has this place, as the disk writes it.
-    All(Vec<Option<Place>>),
-    /// It broke off, and went back but for what is left.
-    Broke { why: Refusal, left: Vec<Left> },
-}
-
-/// How far a part came. Note `n` in the change's folder says it of the part before `n`, and if that is done, that part `n` begins.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Came {
-    /// Nobody knows how far.
-    Begun,
-    /// What it put there, if anything was to come.
-    Done(Option<Box<Put>>),
-    /// It broke off, and something is where nobody meant it.
-    Astray(Place),
-    /// Somebody else was there first, so nothing of it was done.
-    Not,
-    /// The notes are gone. So nobody knows whether it ever began, and nothing goes that could be somebody's.
-    #[serde(skip)]
-    Unknown,
-}
-/// Something that a part put in its place.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Put {
-    at: Place,
-    id: Id,
-    /// Which things are in it, if it is a folder: the digest of their names and ids. (Somebody can put their own file into it, with the very
-    /// text that ours had.) Not of one that was only moved: with that goes whatever is in it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    holds: Option<Sha256>,
-}
 impl Put {
     fn new(files: &mut dyn Files, now: &Item) -> Result<Self, Refusal> {
         let holds = if now.is.kind == Kind::Folder { Some(holds(&listed(files, now).map_err(|why| refused(&now.at, &why.into()))?)) } else { None };
@@ -247,24 +204,27 @@ macro_rules! work {
 }
 #[derive(Debug, PartialEq)]
 pub(super) struct Prepare(pub Arc<Order>);
-#[derive(Debug, PartialEq)]
-pub(super) struct Act(pub Arc<Order>, pub Arc<Ready>);
-/// The way back of this change.
+/// One part of it.
+#[derive(PartialEq)]
+pub(super) struct Act {
+    pub order: Arc<Order>,
+    pub ready: Arc<Ready>,
+    pub part: u32,
+}
+/// The way back of this change: of these parts, each as far as the row says that it is. Which didn't go.
 #[derive(PartialEq)]
 pub(super) struct Back {
     pub change: ChangeId,
     pub folder: Place,
-    /// Of so many parts these, each with its number.
-    pub parts: usize,
-    pub which: Vec<(u32, Piece)>,
+    pub which: Vec<(u32, Piece, Came)>,
 }
 /// Folders of the ledger's own that nobody needs any more. Which are gone.
 #[derive(Debug, PartialEq)]
 pub(super) struct Clear(pub Vec<Place>);
 work!(Prepare -> Result<Ready, NotReady>, Writes, 60, |it, files| prepare(files, &it.0));
-work!(Act -> Did, Acts, 120, |it, files| act(files, &it.0, &it.1));
+work!(Act -> Result<Option<Put>, Broke>, Acts, 120, |it, files| act(files, &it.order, &it.ready, it.part));
 // (twice is as good as once)
-work!(Back -> Vec<Left>, Writes, 120, |it, files| back(files, &it.folder, it.parts, it.which.iter().map(|(n, piece)| (*n, piece)).collect()));
+work!(Back -> Vec<(u32, NotBack)>, Writes, 120, |it, files| back(files, &it.folder, &it.which));
 // (it acts: the drive has to know first that nobody needs them)
 impl Work for Clear {
     type Made = Vec<bool>;
@@ -275,6 +235,11 @@ impl Work for Clear {
         let gone = self.0.iter().map(|folder| clear(outside.files(), folder)).collect();
         // (one that was only stopped can go)
         if outside.cancelled() { Err(Refusal::new(ErrorCode::Timeout, "It took too long.")) } else { Ok(gone) }
+    }
+}
+impl fmt::Debug for Act {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Act({}, {})", self.order.change, self.part)
     }
 }
 impl fmt::Debug for Back {
@@ -296,13 +261,7 @@ pub(super) fn left_at(folder: &Place, part: u32) -> Place {
 fn left(part: u32) -> String {
     format!("{part}.left")
 }
-fn note_at(folder: &Place, n: usize) -> Place {
-    folder.inside(&format!("{NOTE}{n}")).expect("a short name")
-}
 const TEXTS: &str = "texts";
-const NOTE: &str = "came-";
-/// A note says no more than one place.
-const NOTE_BYTES_MAX: usize = 64 << 10;
 
 /// What is at exactly this place. A link that is there is what is there, and not what it leads to; and through a folder that has become a
 /// link it would be another place.
@@ -560,70 +519,27 @@ fn missing_above(files: &mut dyn Files, at: &Place) -> Result<Vec<Place>, Refusa
 }
 
 // ---- 2. the work
-fn act(files: &mut dyn Files, order: &Order, ready: &Ready) -> Did {
-    let mut came = vec![];
-    if let Err(why) = acts(files, order, ready, &mut came) {
-        return Did::Broke { why, left: goes_back(files, &order.folder, &came, (0..).zip(&ready.pieces).collect()) };
+/// One part, and after the last one the folders go that nobody needs any more.
+fn act(files: &mut dyn Files, order: &Order, ready: &Ready, part: u32) -> Result<Option<Put>, Broke> {
+    let n = part as usize;
+    let piece = &ready.pieces[n];
+    let done = act_one(files, &kept_at(&order.folder, part, piece), &order.todo[n], piece, ready.items[n].as_ref());
+    match &done {
+        Ok(_) if n + 1 == ready.pieces.len() => tidy(files, &order.tidies),
+        Err(Broke { came: None, .. }) => tidy(files, piece.folders()),
+        _ => {}
     }
-    tidy(files, &order.tidies);
-    Did::All(came.into_iter().map(|came| if let Came::Done(Some(put)) = came { Some(put.at) } else { None }).collect())
+    done
 }
-/// `came`: how far each part is that has begun.
-fn acts(files: &mut dyn Files, order: &Order, ready: &Ready, came: &mut Vec<Came>) -> Result<(), Refusal> {
-    for (n, ((todo, piece), item)) in order.todo.iter().zip(&ready.pieces).zip(&ready.items).enumerate() {
-        note(files, &order.folder, came)?;
-        match act_one(files, &kept_at(&order.folder, n as u32, piece), todo, piece, item.as_ref()) {
-            Ok(put) => came.push(Came::Done(put.map(Box::new))),
-            Err(broke) => {
-                if broke.came == Came::Not {
-                    tidy(files, piece.folders());
-                }
-                came.push(broke.came);
-                // (if the core is killed on the way back, the next one knows as much)
-                let _ = note(files, &order.folder, came);
-                return Err(broke.why);
-            }
-        }
-    }
-    note(files, &order.folder, came)
-}
-/// How far the last part came, before anything else is done.
-fn note(files: &mut dyn Files, folder: &Place, came: &[Came]) -> Result<(), Refusal> {
-    let at = real(files, &note_at(folder, came.len()))?;
-    let text = serde_json::to_vec(&came.last()).expect("it is JSON");
-    files.note(&at, &text).map_err(|not| refused(folder, &not))
-}
-/// How far each of so many parts came, as the worker wrote it down. The rest never began. An error: it can't be told now.
-fn noted(files: &mut dyn Files, folder: &Place, parts: usize) -> Result<Vec<Came>, Refusal> {
-    if files.at(folder, Last::Itself)?.is.is_none() {
-        return Ok(vec![Came::Unknown; parts]);
-    }
-    let mut came = vec![];
-    for n in 0..=parts {
-        let at = note_at(folder, n);
-        if files.at(&at, Last::Itself)?.is.is_none() {
-            break;
-        }
-        let last: Option<Came> =
-            serde_json::from_slice(&read(files, &at, NOTE_BYTES_MAX)?).map_err(|_| Refusal::new(ErrorCode::NotReadable, "What Deckhand wrote down of this change can't be read."))?;
-        let is_over = last.as_ref().is_some_and(|last| !matches!(last, Came::Done(_)));
-        came.pop();
-        came.extend(last);
-        if is_over || n == parts {
-            break;
-        }
-        came.push(Came::Begun);
-    }
-    Ok(came)
-}
-/// Why one part isn't done, and how far it came.
-struct Broke {
-    why: Refusal,
-    came: Came,
+/// Why a part isn't done, and how far it came. `None`: somebody else was there first, so nothing of it was done.
+#[derive(Debug)]
+pub(super) struct Broke {
+    pub why: Refusal,
+    pub came: Option<Came>,
 }
 impl From<Refusal> for Broke {
     fn from(why: Refusal) -> Self {
-        Self { why, came: Came::Begun }
+        Self { why, came: Some(Came::Begun) }
     }
 }
 impl Broke {
@@ -631,15 +547,15 @@ impl Broke {
         // (it wasn't so when everything was looked at)
         let is_theirs = not.left.is_none() && matches!(not.why, Hitch::Changed | Hitch::Missing | Hitch::Taken);
         let why = if is_theirs { changed(at) } else { refused(at, &not) };
-        Self { why, came: not.left.map_or(if is_theirs { Came::Not } else { Came::Begun }, Came::Astray) }
+        Self { why, came: not.left.map(Came::Astray).or((!is_theirs).then_some(Came::Begun)) }
     }
     /// (a save says it only of what it hasn't touched)
     fn of_save(why: Refusal) -> Self {
-        Self { came: if why.code() == ErrorCode::Stale { Came::Not } else { Came::Begun }, why }
+        Self { came: (why.code() != ErrorCode::Stale).then_some(Came::Begun), why }
     }
     /// What was there before is in the ledger by now. So it isn't true that nothing was done.
     fn after(self, is_away: bool) -> Self {
-        if is_away && self.came == Came::Not { Self { came: Came::Begun, ..self } } else { self }
+        Self { came: self.came.or(is_away.then_some(Came::Begun)), ..self }
     }
 }
 fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item: Option<&Item>) -> Result<Option<Put>, Broke> {
@@ -650,7 +566,10 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
                 To::Text(from, hash) => Text::Kept(from.clone(), *hash).read(files, at)?.into(),
                 To::New(_) | To::Kept(..) | To::Nothing => unreachable!("it is a text for a text"),
             };
-            save(files, at, None, text, *was).map(Some).map_err(Broke::of_save)
+            let (dev, ino) = save(files, at, None, text, *was).map_err(Broke::of_save)?;
+            // (if somebody was there since, it is a number that nothing has with that birthday. If nobody can tell, nobody says that it is done)
+            let its = files.at(at, Last::Itself)?.is.map(|is| is.id).filter(|id| (id.dev, id.ino) == (dev, ino));
+            Ok(Some(Put { at: at.clone(), id: its.unwrap_or(Id { dev, ino, born: i64::MIN }), holds: None }))
         }
         (Todo::Whole { to, .. }, Piece::Whole { at, was, .. }) => {
             if let Some(item) = item {
@@ -688,7 +607,7 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
 }
 /// The folders that a part needs. If one can't be made, nothing of the part itself has begun. (Those that were made are its `folders`.)
 fn above(files: &mut dyn Files, at: &Place) -> Result<(), Broke> {
-    folders_above(files, at).1.map_err(|not| Broke { why: refused(at, &not), came: Came::Not })
+    folders_above(files, at).1.map_err(|not| Broke { why: refused(at, &not), came: None })
 }
 fn makes(files: &mut dyn Files, at: &Place, new: &New) -> Result<Put, Broke> {
     above(files, at)?;
@@ -699,12 +618,12 @@ fn makes(files: &mut dyn Files, at: &Place, new: &New) -> Result<Put, Broke> {
 /// their hands on it. Then it is theirs, and in that place.)
 fn brings(files: &mut dyn Files, from: &Place, is: Image, to: &Place) -> Result<Put, Broke> {
     if look(files, from, Last::Itself)?.image != is {
-        return Err(Broke { why: not_kept(to), came: Came::Not });
+        return Err(Broke { why: not_kept(to), came: None });
     }
     above(files, to)?;
     let now = bring(files, from, to).map_err(|not| Broke::of(to, not))?;
     let put = Put::new(files, &now)?;
-    if exactly(files, to).is_ok_and(|seen| seen.image == is) { Ok(put) } else { Err(Broke { why: changed(to), came: Came::Done(Some(Box::new(put))) }) }
+    if exactly(files, to).is_ok_and(|seen| seen.image == is) { Ok(put) } else { Err(Broke { why: changed(to), came: Some(Came::Did(Some(Box::new(put)))) }) }
 }
 /// Where the disk has it, in its own words. If it doesn't say, as it was asked for.
 fn spelled(files: &mut dyn Files, item: &Item) -> Place {
@@ -728,7 +647,7 @@ fn save_line(files: &mut dyn Files, at: &Place, edit: impl Fn(&[u8]) -> Option<E
     Err(last)
 }
 /// `over`: only of this very file.
-fn save(files: &mut dyn Files, at: &Place, over: Option<&Thing>, text: Arc<[u8]>, was: Image) -> Result<Put, Refusal> {
+fn save(files: &mut dyn Files, at: &Place, over: Option<&Thing>, text: Arc<[u8]>, was: Image) -> Result<(u64, u64), Refusal> {
     let instead_of = match was {
         Image::File(hash) => OnDisk::File(DiskHas { hash }),
         _ => OnDisk::Nothing(DiskHasNothing {}),
@@ -739,11 +658,7 @@ fn save(files: &mut dyn Files, at: &Place, over: Option<&Thing>, text: Arc<[u8]>
     let saved = if let Some(is) = over { files.save_over(is, &save) } else { files.save(&save) };
     match saved {
         // (what it says now can be lost with the power on a disk that promises nothing. What it said before is kept.)
-        Saved::Saved(stamp) | Saved::NotKept(stamp, _) => {
-            // (if somebody was there since, it is a number that nothing has with that birthday)
-            let its = files.at(at, Last::Itself).ok().and_then(|found| found.is).map(|is| is.id).filter(|id| (id.dev, id.ino) == (stamp.dev, stamp.ino));
-            Ok(Put { at: at.clone(), id: its.unwrap_or(Id { dev: stamp.dev, ino: stamp.ino, born: i64::MIN }), holds: None })
-        }
+        Saved::Saved(stamp) | Saved::NotKept(stamp, _) => Ok((stamp.dev, stamp.ino)),
         Saved::Untouched(Why::Changed) => Err(changed(at)),
         Saved::Untouched(Why::ReadOnly) => refused(ErrorCode::NoAccess, format!("{name} is read-only.")),
         Saved::Untouched(Why::TooLarge) => refused(ErrorCode::TooLarge, format!("{name} would be too large.")),
@@ -758,32 +673,28 @@ fn save(files: &mut dyn Files, at: &Place, over: Option<&Thing>, text: Arc<[u8]>
 
 // ---- 3. back
 /// Whatever became of the change, what it did to these goes back to what was there before, from the last part to the first. What doesn't.
-fn back(files: &mut dyn Files, folder: &Place, parts: usize, which: Vec<(u32, &Piece)>) -> Vec<Left> {
-    match noted(files, folder, parts) {
-        Ok(came) => goes_back(files, folder, &came, which),
-        Err(why) => which.into_iter().map(|(part, _)| Left { part, why: Words::new(why.message()), theirs: false, astray: None }).collect(),
-    }
-}
-fn goes_back(files: &mut dyn Files, folder: &Place, came: &[Came], which: Vec<(u32, &Piece)>) -> Vec<Left> {
+fn back(files: &mut dyn Files, folder: &Place, which: &[(u32, Piece, Came)]) -> Vec<(u32, NotBack)> {
     let mut left = vec![];
-    for (part, piece) in which.into_iter().rev() {
-        let Some(came) = came.get(part as usize).filter(|came| **came != Came::Not) else { continue };
-        match back_one(files, &kept_at(folder, part, piece), piece, came) {
+    for (part, piece, came) in which.iter().rev() {
+        match back_one(files, &kept_at(folder, *part, piece), piece, came) {
             Ok(()) => tidy(files, piece.folders()),
-            Err(NotBack { why, theirs, astray }) => left.push(Left { part, why: Words::new(why.message()), theirs, astray }),
+            Err(not) => left.push((*part, not)),
         }
     }
     left.reverse();
     left
 }
-struct NotBack {
-    why: Refusal,
-    theirs: bool,
-    astray: Option<Place>,
+/// Why a part didn't go back.
+#[derive(Debug)]
+pub(super) struct NotBack {
+    pub why: Refusal,
+    pub theirs: bool,
+    /// How far it is now, if a worker has seen that. `None`: as the row says.
+    pub came: Option<Came>,
 }
 impl From<Refusal> for NotBack {
     fn from(why: Refusal) -> Self {
-        Self { theirs: why.code() == ErrorCode::Stale, why, astray: None }
+        Self { theirs: why.code() == ErrorCode::Stale, why, came: None }
     }
 }
 impl NotBack {
@@ -791,7 +702,7 @@ impl NotBack {
     fn of(at: &Place, not: NotDone) -> Self {
         // (somebody was faster. If the thing is only gone, the next try says what there is instead)
         let theirs = not.left.is_none() && matches!(not.why, Hitch::Changed | Hitch::Taken);
-        Self { why: if theirs { changed(at) } else { refused(at, &not) }, theirs, astray: not.left }
+        Self { why: if theirs { changed(at) } else { refused(at, &not) }, theirs, came: not.left.map(Came::Astray) }
     }
 }
 fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> Result<(), NotBack> {
@@ -811,7 +722,7 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> 
                 match there.is {
                     None => {}
                     Some(ours) if there.image == *is => put_off(files, &Item { at: there.at, is: ours }, *is, from.as_ref(), came)?,
-                    Some(_) => return Err(NotBack { why: changed(strange), theirs: true, astray: Some(strange.clone()) }),
+                    Some(_) => return Err(NotBack::from(changed(strange))),
                 }
             }
             let now = exactly(files, at)?;
@@ -820,23 +731,22 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> 
             }
             let is_ours = now.image == *is
                 && match came {
-                    Came::Done(put) => put.as_ref().map(|put| put.id) == now.is.as_ref().map(|is| is.id),
+                    Came::Did(put) => put.as_ref().map(|put| put.id) == now.is.as_ref().map(|is| is.id),
                     Came::Begun => true,
-                    Came::Astray(_) | Came::Not | Came::Unknown => false,
+                    Came::Astray(_) => false,
                 };
             if *how == How::Saved {
                 let Some(ours) = now.is.filter(|_| is_ours) else { return theirs(at) };
-                let text = Text::Kept(kept.clone(), was.hash()).read(files, at).map_err(|why| NotBack { why, theirs: true, astray: None })?;
+                let text = Text::Kept(kept.clone(), was.hash()).read(files, at).map_err(|why| NotBack { why, theirs: true, came: None })?;
                 return Ok(save(files, at, Some(&ours), text.into(), *is).map(drop)?);
             }
             // (nothing is there: it was moved away, and what was to come hadn't come yet)
-            let is_free = now.image == Image::Nothing && *came != Came::Unknown;
-            if !is_ours && !is_free {
+            if !is_ours && now.image != Image::Nothing {
                 return theirs(at);
             }
             // (whatever was in that place goes back there, also if somebody changed it in the very last moment)
             if *was != Image::Nothing && files.at(kept, Last::Itself)?.is.is_none() {
-                return Err(NotBack { why: not_kept(at), theirs: true, astray: None });
+                return Err(NotBack { why: not_kept(at), theirs: true, came: None });
             }
             if let Some(ours) = now.is {
                 put_off(files, &Item { at: now.at, is: ours }, *is, from.as_ref(), came)?;
@@ -854,10 +764,7 @@ fn back_one(files: &mut dyn Files, kept: &Place, piece: &Piece, came: &Came) -> 
             if stands(*was) || was.is_none() && !stands(*is) {
                 return Ok(());
             }
-            if *came == Came::Unknown {
-                return theirs(at);
-            }
-            let old = was.map(|was| Text::Kept(kept.clone(), was).read(files, at)).transpose().map_err(|why| NotBack { why, theirs: true, astray: None })?;
+            let old = was.map(|was| Text::Kept(kept.clone(), was).read(files, at)).transpose().map_err(|why| NotBack { why, theirs: true, came: None })?;
             if edit(&text, *is, old.as_deref(), *stood).is_none() {
                 return theirs(at);
             }
@@ -939,7 +846,7 @@ fn put_off(files: &mut dyn Files, ours: &Item, is: Image, from: Option<&Place>, 
     let not = |not: NotDone| NotBack::of(&ours.at, not);
     // (the list first: what somebody changes before the look shows there, and what they change after it when it is removed)
     let list = listed(files, ours).map_err(|why| not(why.into()))?;
-    if let Came::Done(Some(put)) = came
+    if let Came::Did(Some(put)) = came
         && put.holds.is_some_and(|ours| ours != holds(&list))
     {
         return Err(changed(&ours.at).into());
@@ -952,8 +859,8 @@ fn put_off(files: &mut dyn Files, ours: &Item, is: Image, from: Option<&Place>, 
             Ok(now) if listed(files, &now).is_ok_and(|now| holds(&now) == holds(&list)) && look(files, &from, Last::Itself).is_ok_and(|now| now.image == is) => return Ok(()),
             // (somebody was at it in the last moment. So it is theirs, and goes back to where they had it)
             Ok(now) => {
-                let astray = moved(files, &now, &ours.at).err().map(|_| now.at);
-                return Err(NotBack { why: changed(&ours.at), theirs: true, astray });
+                let astray = moved(files, &now, &ours.at).err().map(|_| Came::Astray(now.at));
+                return Err(NotBack { why: changed(&ours.at), theirs: true, came: astray });
             }
         }
     }

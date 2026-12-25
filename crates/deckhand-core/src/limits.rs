@@ -96,7 +96,7 @@ limits! {
     /// Changes that are the last ones of something. With more the oldest goes, too.
     LAST_CHANGES_MAX: usize = 512, Wire DropOldest;
     /// Files, lines and folders that one change is about.
-    PARTS_MAX: usize = 512, Wire Refuse;
+    PARTS_MAX: usize = 64, Wire Refuse;
     /// A text that a change replaces, in bytes: it is kept, to put it back.
     KEPT_TEXT_BYTES_MAX: usize = 4 << 20, Wire Refuse;
     /// A file that is read to tell whether it was changed, in bytes.

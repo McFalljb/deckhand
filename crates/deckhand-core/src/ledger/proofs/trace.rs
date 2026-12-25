@@ -89,7 +89,7 @@ impl Replay {
             // (all of it is written: what comes next shows whether the core hears of it)
             "restore_disk_bytes" => assert!(self.desk.is_at_work("Act")),
             "commit_held_receipt" => {
-                self.desk.works("Act");
+                acts(&mut self.desk);
                 assert_eq!(self.texts(group), ["before", "before"]);
             }
             "finalize_release" | "refuse_consumed_proposal" => {}
@@ -105,8 +105,11 @@ impl Replay {
                         assert!(!files.is_well(), "it failed");
                     }
                     (false, true) => {
-                        world.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
                         self.desk.works("Act");
+                        let full = world.clone();
+                        files.at_call(0, move |_| full.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full.")));
+                        self.desk.works("Act");
+                        assert_eq!(self.texts(group), ["before", "before"], "all is written, and the store doesn't take it");
                         world.0.borrow_mut().trouble = None;
                         self.desk.later(BACK_AGAIN);
                     }
@@ -124,6 +127,7 @@ impl Replay {
             }
             "crash" => {
                 if self.desk.is_at_work("Act") && now.is_written(group) {
+                    self.desk.works("Act");
                     self.desk.there.0.borrow_mut().lives = Some(0);
                     self.desk.works("Act");
                     assert!(self.desk.there.0.borrow().is_dead && self.texts(group) == ["before", "before"], "all is written, and nobody knows");

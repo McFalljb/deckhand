@@ -85,9 +85,6 @@ pub trait Files {
     /// Makes this where nothing is, whole or not at all. Its folder has to be there: [`folders_above`]. A text is on the disk when
     /// this returns, as far as the disk can promise that.
     fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone>;
-    /// Writes a small text of Deckhand's own where nothing is, for whoever reads after a power cut how far somebody came: nothing that is
-    /// done after this is on the drive without it. It doesn't wait.
-    fn note(&mut self, at: &Place, text: &[u8]) -> Result<(), NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
     /// Copies it there, where nothing is. Of a folder it copies the `entries` that [`Files::list`] said were in it, without what the
@@ -257,9 +254,6 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
             New::Link(to) => Acts::make(self, at.path(), &acts::New::Link(to.told().as_ref())),
         };
         Ok(Item { at: at.clone(), is: made.map_err(not_done)? })
-    }
-    fn note(&mut self, at: &Place, text: &[u8]) -> Result<(), NotDone> {
-        Acts::note(self, at.path(), text).map_err(not_done)
     }
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone> {
         let is = Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;

@@ -7,9 +7,17 @@
 //! The judge knows only what whole changes do ([`State`]). It never asks the ledger what happened, but for what is still open, and for the
 //! number under which somebody else's edit is in it.
 
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 use super::*;
+use crate::{
+    engine::testing::{There, disk::Disk},
+    ledger::{Came, Stands},
+};
 
 const THREADS: usize = 6;
 
@@ -93,6 +101,8 @@ enum Breaks {
     Core(u64, Ends),
     /// The core is killed after so many changes of the disk.
     Disk(usize),
+    /// The power goes after so many.
+    Power(usize),
     /// The same on this machine's disk.
     Here(usize),
     /// After so many calls of the disk so many fail.
@@ -167,6 +177,10 @@ impl Run {
         match breaks {
             Breaks::Core(after, _) => there.0.borrow_mut().lives = Some(after),
             Breaks::Disk(after) => files.dies(after),
+            Breaks::Power(after) => {
+                files.dies(after);
+                there.0.borrow_mut().loses_power = true;
+            }
             Breaks::Here(after) => there.0.borrow().machine.as_ref().expect("its files are real").1.dies_in_all(after),
             Breaks::Fails(after, times) => files.fails(after, times),
             Breaks::Nothing | Breaks::Full(_) | Breaks::Cancelled(_) => {}
@@ -212,12 +226,12 @@ impl Run {
         }
         let was_killed = self.desk.cores() > cores;
         came &= match breaks {
-            Breaks::Disk(_) | Breaks::Here(_) => was_killed,
+            Breaks::Disk(_) | Breaks::Power(_) | Breaks::Here(_) => was_killed,
             Breaks::Fails(..) => !files.is_well(),
             _ => true,
         };
         is_well(&self.desk);
-        there.0.borrow_mut().trouble = None;
+        (there.0.borrow_mut().trouble, there.0.borrow_mut().loses_power) = (None, false);
         // (a killed core's client comes back. What it was told before that it may have missed)
         let told = if was_killed {
             self.user = self.desk.window();
@@ -354,10 +368,11 @@ fn breaks_everywhere(steps: usize, every: usize) -> usize {
         let (last, before) = run.split_last().unwrap();
         let mut count = 0;
         type Kind = fn(usize) -> Breaks;
-        let kinds: [(Kind, usize); 7] = [
+        let kinds: [(Kind, usize); 8] = [
             (|n| Breaks::Core(n as u64, Ends::Killed), 1),
             (|n| Breaks::Core(n as u64, Ends::PowerCut), 1),
             (Breaks::Disk, 1),
+            (Breaks::Power, 1),
             (|n| Breaks::Fails(n, 1), every),
             (|n| Breaks::Fails(n, usize::MAX / 2), every),
             (Breaks::Full, 1),
@@ -377,6 +392,75 @@ fn breaks_everywhere(steps: usize, every: usize) -> usize {
         }
         count
     })
+}
+
+/// **No place is touched before the drive knows of it.** Whenever the power goes, between any two calls of the disk, there is a row on the
+/// drive for each place that isn't as it was, and it says that the part has begun. Of at most one it says no more than that.
+#[test]
+fn nothing_is_touched_that_the_drive_doesnt_know_of() {
+    let all: Vec<_> = all_runs(3).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
+    let count = each(&all, |run| {
+        let (last, before) = run.split_last().unwrap();
+        let mut count = 0;
+        // (with a call that fails the way back is among them)
+        for breaks in [Breaks::Nothing].into_iter().chain((run.len()..).step_by(23).map(|n| Breaks::Fails(n, 1))) {
+            let mut it = Run::new();
+            before.iter().for_each(|does| _ = it.step(*does, Breaks::Nothing));
+            let (there, seen) = (it.desk.there.clone(), Rc::new(Cell::new(0)));
+            let files = there.0.borrow().files.clone();
+            watches(&files, &there, &Rc::new(Texts::on(&files)), &seen);
+            if !it.step(*last, breaks) && breaks != Breaks::Nothing {
+                break;
+            }
+            count += seen.get();
+        }
+        count
+    });
+    assert!(count > 10_000, "{count}");
+}
+/// All that is in `/w`, by its place.
+#[derive(PartialEq)]
+struct Texts(BTreeMap<String, String>);
+impl Texts {
+    fn on(files: &Disk) -> Self {
+        let its = files.all().into_iter().filter(|(at, ..)| at.starts_with("/w"));
+        Self(its.map(|(at, is, text)| (at.to_string_lossy().into_owned(), format!("{:?} {text:?}", is.kind))).collect())
+    }
+    /// `None`: nothing was there.
+    fn is_folder(&self, at: &str) -> Option<bool> {
+        self.0.get(at).map(|is| is.starts_with("Folder"))
+    }
+    fn differ(&self, other: &Self) -> BTreeSet<String> {
+        let differs = |at: &&String| self.0.get(*at) != other.0.get(*at);
+        self.0.keys().chain(other.0.keys()).filter(differs).cloned().collect()
+    }
+}
+/// Looks before each call of the disk. `seen`: how often anything was touched.
+fn watches(files: &Disk, there: &There, before: &Rc<Texts>, seen: &Rc<Cell<usize>>) {
+    let (there, before, seen) = (there.clone(), before.clone(), seen.clone());
+    files.at_call(0, move |files| {
+        let touched = before.differ(&Texts::on(files));
+        if !touched.is_empty() {
+            seen.set(seen.get() + 1);
+            let rows: Vec<Row> = there.0.borrow().on_drive.iter().filter(|((table, _), _)| table == "changes").map(|(_, row)| serde_json::from_str(row).unwrap()).collect();
+            // (once it is done all of it is touched, and only the ledger's own goes)
+            let begun = |row: &Row, n: u32| row.stands == Stands::Done || row.came().any(|(its, _)| its == n);
+            let its = rows.iter().flat_map(|row| (0..).zip(&row.parts).filter(|(n, _)| begun(row, *n)).map(|(_, part)| part));
+            let places: Vec<_> = its.flat_map(|part| part.places().chain(part.folders())).map(|at| at.path().to_str().unwrap().to_string()).collect();
+            // (an empty folder above one comes with it, or goes)
+            let is_above = |at: &str| Texts::is_folder(&before, at) != Some(false) && places.iter().any(|place| place.strip_prefix(at).is_some_and(|rest| rest.starts_with('/')));
+            for at in touched {
+                // (in it, or beside it, by a name that only an act knows)
+                let is_its = |place: &String| {
+                    at.strip_prefix(place.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '.'])) || at.split_once("/.tmp-").is_some_and(|(folder, _)| place.starts_with(folder))
+                };
+                assert!(places.iter().any(is_its) || is_above(&at), "{at} was touched, and the drive knows only of {places:?}");
+            }
+            let unsure = rows.iter().flat_map(Row::came).filter(|(_, came)| **came == Came::Begun).count();
+            assert!(unsure <= 1, "nobody knows of {unsure} parts how far they are");
+        }
+        watches(files, &there, &before, &seen);
+    });
 }
 
 /// The same on this machine's disk: the core is killed before each change of it that an act makes. (A file that takes another's place is

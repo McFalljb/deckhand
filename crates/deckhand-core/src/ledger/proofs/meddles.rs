@@ -2,8 +2,8 @@
 //! change was to write, or the same text into a new file, or give a file another name, or put a link there. **Whatever is theirs is there
 //! afterwards,** and the change says so of each place that it had begun with.
 //!
-//! What the change can't know: it had begun with one place, the core was killed, and there is just what it was to write. Then that is taken
-//! for its own. So the judge has to know how far the change was, and counts the notes in its folder: note `n` says that part `n` begins.
+//! What the change can't know: it had begun with one place, nobody heard what became of that, and there is just what it was to write. Then
+//! that is taken for its own. So the judge has to know how far the change was. The row says it.
 
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +16,7 @@ use crate::{
         io::files::{Id, Kind},
         testing::disk::Disk,
     },
-    ledger::Stands,
+    ledger::{Came, Stands},
 };
 
 const BEFORE: [(&str, &str); 6] = [("/w/a", "a"), ("/w/b", "b"), ("/w/n", "one\n"), ("/w/s/x", "x"), ("/w/m/z", "z"), ("/w/f/also", "also")];
@@ -87,25 +87,32 @@ fn puts(files: &Disk, at: &str, ours: &str, what: Puts) -> Vec<Theirs> {
     all.into_iter().map(of).collect()
 }
 
+/// What ends the change in its middle.
+#[derive(Debug, Clone, Copy)]
+enum Stops {
+    /// The core is killed after so many changes of the disk.
+    Killed(usize),
+    /// This part is done, and the store refuses its answer.
+    Refused(usize),
+}
 struct Case {
     is_undo: bool,
-    /// The core is killed after so many changes of the disk.
-    dies: usize,
+    stops: Stops,
     place: usize,
     puts: Puts,
     /// At this call of the disk on the way back. `None`: before that.
     at_call: Option<usize>,
 }
 #[derive(Debug, PartialEq, Clone, Copy)]
-enum Came {
-    /// The core was never killed: there are no more cases.
-    NotKilled,
+enum Was {
+    /// Nothing stopped the change: there are no more cases.
+    NotStopped,
     /// The way back was over before.
     NotPut,
     Put,
 }
-fn is_right(case: &Case) -> Came {
-    let &Case { is_undo, dies, place, puts: what, at_call } = case;
+fn is_right(case: &Case) -> Was {
+    let &Case { is_undo, stops, place, puts: what, at_call } = case;
     let mut desk = Desk::new();
     let mut user = desk.window();
     let files = desk.there.0.borrow().files.clone();
@@ -122,18 +129,29 @@ fn is_right(case: &Case) -> Came {
     let was = PLACES.map(|(_, path, ..)| text(&desk, path));
     let from = if is_undo { "/w/to/m" } else { "/w/m" };
     let moves = files.thing(from).unwrap().id;
-    let cores = desk.cores();
-    files.dies(dies);
-    desk.works("Act");
-    if desk.cores() == cores {
-        return Came::NotKilled;
+    match stops {
+        Stops::Killed(after) => {
+            let cores = desk.cores();
+            files.dies(after);
+            acts(&mut desk);
+            if desk.cores() == cores {
+                return Was::NotStopped;
+            }
+        }
+        Stops::Refused(part) => {
+            (0..part).for_each(|_| desk.works("Act("));
+            let world = desk.there.clone();
+            files.at_call(0, move |_| world.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full.")));
+            desk.works("Act(");
+            desk.there.0.borrow_mut().trouble = None;
+        }
     }
     files.is_well();
 
     // So many parts have begun, and all but the last of these are done.
-    let name = changes(&desk).pop().unwrap().1.kept.unwrap();
-    let note = |n: usize| files.get(format!("{HOME}/{KEEPING}/{name}/came-{n}")).is_some();
-    let notes = (0..=PARTS + 1).find(|n| !note(*n)).unwrap();
+    let Stands::UnderWay { came, .. } = changes(&desk).pop().unwrap().1.stands else { panic!("it is in its middle") };
+    let begun = came.len();
+    assert!((0..).zip(&came).all(|(n, (part, came))| n == *part && (*came == Came::Begun) == (n as usize + 1 == begun)), "{came:?}");
     let (part, at, before, after) = PLACES[place];
     // (an undo begins with the last part)
     let (part, ours) = if is_undo { (PARTS - 1 - part, before) } else { (part, after) };
@@ -151,20 +169,21 @@ fn is_right(case: &Case) -> Came {
     }
     rests(&mut desk);
     if !has_put.get() {
-        return Came::NotPut;
+        return Was::NotPut;
     }
 
     let (rows, all) = (changes(&desk), files.all());
-    let open: Vec<_> = rows.iter().filter_map(|(_, row)| if let Stands::UnderWay { left, .. } = &row.stands { Some((left, row.kept.clone().unwrap())) } else { None }).collect();
-    let context = || format!("undo {is_undo}, dies {dies}, {notes} notes, {what:?} at {at} of part {part}, call {at_call:?}\n{:?}\n{:?}\n{:#?}", theirs.borrow(), open, files.tree("/w"));
+    let open: Vec<_> = rows.iter().filter_map(|(_, row)| if let Stands::UnderWay { came, left, .. } = &row.stands { Some((came, left, row.kept.clone().unwrap())) } else { None }).collect();
+    let context = || format!("undo {is_undo}, {stops:?}, {begun} have begun, {what:?} at {at} of part {part}, call {at_call:?}\n{:?}\n{:?}\n{:#?}", theirs.borrow(), open, files.tree("/w"));
     // What the change can't tell from its own: the very text that it was to write, at the one place that it had begun with, or into the very
     // file that it had written. And a line is known by its text.
     let is_line = at == "/w/n";
-    let is_as_ours = |of: &Theirs| of.at == at && of.text == ours.as_bytes() && (part + 1 == notes || part < notes && (what == Puts::Same || is_line));
+    let is_as_ours = |of: &Theirs| of.at == at && of.text == ours.as_bytes() && (part + 1 == begun || part < begun && (what == Puts::Same || is_line));
     for of in theirs.borrow().iter() {
         let mut there = all.iter().filter(|(_, is, text)| is.id == of.id && (is.kind == Kind::Link || *text == of.text)).map(|(at, ..)| at.to_string_lossy().into_owned());
         // (what is moved in the very last moment is kept, and named)
-        let is_named = |there: &String| open.iter().any(|(left, kept)| there.contains(kept.as_str()) || left.iter().any(|it| it.astray.as_ref().is_some_and(|at| at.path().ends_with(&there[1..]))));
+        let is_named =
+            |there: &String| open.iter().any(|(came, _, kept)| there.contains(kept.as_str()) || came.values().any(|came| matches!(came, Came::Astray(at) if at.path().ends_with(&there[1..]))));
         // (it goes with the folder that they have put it into)
         let has_moved = |there: &str| [&of.at, there].iter().all(|at| at.ends_with("/m/z"));
         let is_there = there.any(|there| there == of.at || has_moved(&there) || is_named(&there));
@@ -177,14 +196,14 @@ fn is_right(case: &Case) -> Came {
             assert_eq!(&text(&desk, path), was, "{path}: {}", context());
         }
     }
-    assert!(open.len() <= 1 && open.iter().all(|(left, _)| left.iter().all(|it| it.part as usize == part || what == Puts::LinkAbove)), "{}", context());
+    assert!(open.len() <= 1 && open.iter().all(|(_, left, _)| left.iter().all(|it| it.part as usize == part || what == Puts::LinkAbove)), "{}", context());
     if at_call.is_none() && what != Puts::LinkAbove {
         // It is named exactly if the change had begun there, and what was there before isn't. (With a folder that was only moved goes whatever
         // is in it by now.)
         let is_back = if at.ends_with("/m/z") { files.thing(from).is_some_and(|is| is.id == moves) } else { text(&desk, at) == was[place] };
-        assert_eq!(open.is_empty(), part >= notes || is_back, "{}", context());
+        assert_eq!(open.is_empty(), part >= begun || is_back, "{}", context());
     }
-    Came::Put
+    Was::Put
 }
 /// How many cases there were. `calls`: every so many calls of the way back.
 fn meddles(calls: Option<usize>) -> usize {
@@ -194,15 +213,15 @@ fn meddles(calls: Option<usize>) -> usize {
     let all: Vec<_> = all.into_iter().filter(is_one).collect();
     each(&all, |&(is_undo, place, puts)| {
         let mut count = 0;
-        for dies in 0.. {
-            let case = |at_call| is_right(&Case { is_undo, dies, place, puts, at_call });
-            if case(None) == Came::NotKilled {
+        for (n, stops) in (0..PARTS).map(Stops::Refused).chain((0..).map(Stops::Killed)).enumerate() {
+            let case = |at_call| is_right(&Case { is_undo, stops, place, puts, at_call });
+            if case(None) == Was::NotStopped {
                 return count;
             }
             count += 1;
-            // (each kill begins at another one, so that all have their turn)
-            for call in calls.into_iter().flat_map(|calls| (dies * 7 % calls..).step_by(calls)) {
-                if case(Some(call)) == Came::NotPut {
+            // (each begins at another one, so that all have their turn)
+            for call in calls.into_iter().flat_map(|calls| (n * 7 % calls..).step_by(calls)) {
+                if case(Some(call)) == Was::NotPut {
                     break;
                 }
                 count += 1;

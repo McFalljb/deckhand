@@ -177,6 +177,8 @@ pub struct World {
     /// that nobody sees, and `is_dead` says so.
     pub lives: Option<u64>,
     pub is_dead: bool,
+    /// If a core is killed in the middle of a job, the power goes with it.
+    pub loses_power: bool,
     /// What the last one that was killed was just about to do.
     pub died_at: Option<&'static str>,
     /// An older store that somebody can put back.
@@ -780,7 +782,8 @@ impl Desk {
         let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), steps, disk: disk.clone(), files, is_real }));
         disk.works(false, false);
         let Some(made) = made else {
-            self.restart(Ends::Killed);
+            let loses_power = self.there.0.borrow().loses_power;
+            self.restart(if loses_power { Ends::PowerCut } else { Ends::Killed });
             return false;
         };
         let is_done = made.is_ok();

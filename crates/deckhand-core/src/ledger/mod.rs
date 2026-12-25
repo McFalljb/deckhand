@@ -8,11 +8,13 @@
 //! |---|---|---|
 //! | [`change`] | the name of its folder, among those that go | |
 //! | everything was looked at | | the folder, with every text that is about to be replaced, and each new one |
-//! | then | the change as *under way*, with all its places: on the drive before the work leaves | |
-//! | the work | | one part after the other, and before each how far it is. What is to go is moved into the folder |
-//! | then | the change as *done* | |
+//! | then | the change as *under way*, with all its places, and that its first part begins: on the drive before the work leaves | |
+//! | the work | | the first part, by a job of its own. What is to go is moved into the folder |
+//! | then | what that put there, and that the next part begins: on the drive before that | |
+//! | after the last one | the change as *done* | |
 //!
-//! Whatever ends this in the middle, `work::back` puts back what the change wrote, and the core does that by itself when it starts. What
+//! **The row says how far a change is, and nothing else does** ([`Came`]). Whatever ends it in the middle, `work::back` puts back what the
+//! change wrote, and the core does that by itself when it starts. What
 //! somebody else changed meanwhile stays: then the change stays open and says so, until the user undoes it once more or says that it is
 //! right as it is (`ledger.record`). **As long as a change is open its places are nobody else's:** [`is_open`].
 //!
@@ -34,6 +36,8 @@ mod purge;
 mod spot;
 mod undo;
 mod work;
+
+use std::collections::BTreeMap;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -64,7 +68,6 @@ use crate::{
 };
 use line::Stood;
 use spot::Known;
-use work::Left;
 
 state! {
     pub struct Ledger {
@@ -119,8 +122,11 @@ struct Row {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Stands {
-    /// A worker can have written some of it. `left`: what didn't go back when it was last tried.
+    /// A worker can have written some of it. `came`: how far each part is. **One that isn't there never began, or is back,** and nobody
+    /// touches its place. `left`: why those didn't go back when it was last tried.
     UnderWay {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        came: BTreeMap<u32, Came>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         left: Vec<Left>,
         /// Which things were at its places when it began.
@@ -133,6 +139,45 @@ enum Stands {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<ChangeId>,
     },
+}
+/// How far a part came.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Came {
+    /// Nobody has heard what became of it. Here, and only here, content decides what is ours. At most one part is so.
+    Begun,
+    /// It is done, and this is what it put there, if anything was to come.
+    Did(Option<Box<Put>>),
+    /// It broke off, and something is where nobody meant it: somebody moved a folder in that very moment.
+    Astray(Place),
+}
+/// Something that a part put in its place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Put {
+    at: Place,
+    id: Id,
+    /// Which things are in it, if it is a folder: the digest of their names and ids. (Somebody can put their own file into it, with the very
+    /// text that ours had.) Not of one that was only moved: with that goes whatever is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holds: Option<Sha256>,
+}
+impl Came {
+    /// Where something of it was last seen.
+    fn at(&self) -> Option<&Place> {
+        match self {
+            Self::Astray(at) => Some(at),
+            Self::Did(put) => put.as_ref().map(|put| &put.at),
+            Self::Begun => None,
+        }
+    }
+}
+/// A part that couldn't go back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Left {
+    part: u32,
+    why: Words,
+    /// Somebody else changed it: only they, or the user, can say what is to be there. Else it is tried again.
+    theirs: bool,
 }
 /// One part, as it is stored. Each place is the real one, without a link on the way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,16 +276,20 @@ impl Row {
     fn is_under_way(&self) -> bool {
         matches!(self.stands, Stands::UnderWay { .. })
     }
-    /// The parts that a change under way still has to see to, each with its number: all of them, or what is left once it went back. The
-    /// others are free since, and somebody can have changed them.
-    fn at_work(&self) -> impl Iterator<Item = (u32, &Piece)> {
-        let left = if let Stands::UnderWay { left, .. } = &self.stands { Some(left) } else { None };
-        (0..).zip(&self.parts).filter(move |(n, _)| left.is_some_and(|left| left.is_empty() || left.iter().any(|it| it.part == *n)))
+    /// How far each part of a change under way is.
+    fn came(&self) -> impl Iterator<Item = (u32, &Came)> {
+        let came = if let Stands::UnderWay { came, .. } = &self.stands { Some(came) } else { None };
+        came.into_iter().flatten().map(|(n, came)| (*n, came))
     }
-    /// The places of those, and where something of them went astray.
+    /// The places that a change under way still has to see to: all of them, or once it went back those of what is left. (The others are free
+    /// since, and somebody can have changed them.) And wherever something of it is.
     fn open(&self) -> impl Iterator<Item = &Place> {
-        let left: &[Left] = if let Stands::UnderWay { left, .. } = &self.stands { left } else { &[] };
-        self.at_work().flat_map(|(_, part)| part.places()).chain(left.iter().filter_map(|it| it.astray.as_ref()))
+        let is_open = |n: u32| match &self.stands {
+            Stands::UnderWay { came, left, .. } => left.is_empty() || came.contains_key(&n),
+            _ => false,
+        };
+        let parts = (0..).zip(&self.parts).filter(move |(n, _)| is_open(*n)).flat_map(|(_, part)| part.places());
+        parts.chain(self.came().filter_map(|(_, came)| came.at()))
     }
     /// Somebody past Deckhand did it.
     fn is_theirs(&self) -> bool {

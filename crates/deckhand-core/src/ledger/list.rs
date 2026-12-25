@@ -59,14 +59,17 @@ fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerR
     };
     let (before, hash) = row.parts[0].hashes();
     let line = |words: &Option<Words>| words.as_ref().map(|words| see.line(words));
-    let places = || row.parts.iter().flat_map(Piece::places).map(|at| Line::cleaned(&see.named(at)));
+    let its: Vec<_> = row.parts.iter().flat_map(Piece::places).collect();
+    // (and where something of it is that nobody meant to be there)
+    let astray = row.came().filter_map(|(_, came)| came.at()).filter(|at| !its.contains(at));
+    let places: Vec<_> = its.iter().copied().chain(astray).map(|at| Line::cleaned(&see.named(at))).collect();
     LedgerRow {
         change,
         kind: row.kind,
         action: row.action.clone(),
         state,
         path: subject(row, |at| see.named(at)),
-        paths: (row.parts.len() > 1 || places().count() > 1).then(|| places().collect()),
+        paths: (row.parts.len() > 1 || places.len() > 1).then_some(places),
         by: row.by.clone(),
         at: row.at,
         undoable,

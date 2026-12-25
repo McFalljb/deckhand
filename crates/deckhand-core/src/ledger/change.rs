@@ -1,6 +1,10 @@
 //! One change, from whoever wants it to its end.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use deckhand_files::secrets::hidden;
 use deckhand_holder_wire::Moment;
@@ -12,12 +16,12 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Due, Ledger, News, Piece, Row, Stands, folder,
+    Came, Due, Ledger, Left, News, Piece, Put, Row, Stands, folder,
     image::{Image, hash},
     is_within, purge,
     spot::{Known, Spot, UNSEEN},
     undo,
-    work::{Act, Back, Clear, Did, Instead, Left, Moves, NotReady, Order, Prepare, Ready, Text, To, Todo},
+    work::{Act, Back, Broke, Clear, Instead, Moves, NotBack, NotReady, Order, Prepare, Ready, Text, To, Todo},
 };
 use crate::{
     engine::{
@@ -228,8 +232,13 @@ fn is_free<'a>(model: &Model, but: &[ChangeId], places: impl IntoIterator<Item =
 // ---- the steps
 #[derive(Debug, Clone, PartialEq)]
 struct Preparing(ChangeId);
+/// A worker is at this part.
 #[derive(Debug, Clone, PartialEq)]
-struct Acting(ChangeId);
+struct Acting {
+    order: Arc<Order>,
+    ready: Arc<Ready>,
+    part: u32,
+}
 #[derive(Debug, Clone, PartialEq)]
 struct GoingBack(ChangeId);
 #[derive(Debug, Clone, PartialEq)]
@@ -294,7 +303,7 @@ pub(super) fn retire(cx: &mut Cx<'_>, id: ChangeId) {
         cx.model.ledger.changes.remove(&id);
     }
 }
-/// It is stored with all its places, and then a worker does it.
+/// It is stored with all its places, and then workers do it, one part after the other.
 fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> {
     let Some(Begun::Draft(draft)) = cx.model.ledger.begun.get(&id).cloned() else { unreachable!("it is only looked at") };
     // (only now is it known which things they really are)
@@ -319,14 +328,26 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
         is_over(cx, id);
         return Ok(());
     }
-    let row = Row { stands: Stands::UnderWay { left: vec![], known: ready.known.clone() }, ..row };
-    cx.begin(on::work(Act(draft.order, Arc::new(ready))), Acting(id))?;
+    let row = Row { stands: Stands::UnderWay { came: BTreeMap::from([(0, Came::Begun)]), left: vec![], known: ready.known.clone() }, ..row };
+    does(cx, draft.order, Arc::new(ready), 0)?;
     let ledger = &mut cx.model.ledger;
     ledger.unneeded.remove(&draft.name);
     ledger.changes.insert(id, row);
     ledger.begun.insert(id, Begun::Acts { is_kept: draft.is_kept });
     worked(cx.model);
     Ok(())
+}
+/// A worker does this part. **In the same unit the row has to say that it begins:** the worker leaves once the drive has that ([`Act`] acts).
+fn does(cx: &mut Cx<'_>, order: Arc<Order>, ready: Arc<Ready>, part: u32) -> Result<(), Refusal> {
+    cx.begin(on::work(Act { order: order.clone(), ready: ready.clone(), part }), Acting { order, ready, part })
+}
+/// So far this part is now. `None`: nothing of it is anywhere.
+fn came_to(cx: &mut Cx<'_>, id: ChangeId, part: u32, now: Option<Came>) {
+    let Some(Row { stands: Stands::UnderWay { came, .. }, .. }) = cx.model.ledger.changes.change(&id) else { unreachable!("it is under way") };
+    match now {
+        Some(now) => _ = came.insert(part, now),
+        None => _ = came.remove(&part),
+    }
 }
 /// In the unit in which it is done.
 fn is_over(cx: &mut Cx<'_>, id: ChangeId) {
@@ -342,31 +363,56 @@ impl Unasked for Acting {
         true
     }
     fn is_for(&self) -> Option<on::EndOf> {
-        Some(on::EndOf::of::<ChangeId>(&self.0))
+        Some(on::EndOf::of::<ChangeId>(&self.order.change))
     }
 }
 impl Step for Acting {
-    type Came = Did;
+    type Came = Result<Option<Put>, Broke>;
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Did, Refusal>) -> Outcome<Done> {
-        let id = self.0;
-        match came {
-            Ok(Did::All(places)) if cx.is_awaited::<ChangeId>(&id) => is_done(cx, id, places),
-            Ok(Did::All(_)) => goes_back(cx, id, Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
-            Ok(Did::Broke { why, left }) => went_back(cx, id, &why, left),
-            // It never began, or nobody knows how far it came, or the store doesn't take that it is done.
-            Err(why) => goes_back(cx, id, why),
-        }
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        let (id, part) = (self.order.change, self.part);
+        let done = match came {
+            Ok(Ok(put)) => {
+                came_to(cx, id, part, Some(Came::Did(put.map(Box::new))));
+                self.goes_on(cx)
+            }
+            Ok(Err(Broke { why, came })) => {
+                came_to(cx, id, part, came);
+                // (a power cut would forget what the worker knows of it)
+                cx.lasts();
+                Err(why)
+            }
+            // It never left, or nobody knows what became of it, or the store doesn't take that it is done: so the row says that it begins.
+            Err(why) => Err(why),
+        };
+        done.unwrap_or_else(|why| goes_back(cx, id, why));
         Ok(Done {}.into())
     }
 }
-fn is_done(cx: &mut Cx<'_>, id: ChangeId, places: Vec<Option<Place>>) {
+impl Acting {
+    fn goes_on(self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
+        let Self { order, ready, part } = self;
+        let (id, next) = (order.change, part + 1);
+        if !cx.is_awaited::<ChangeId>(&id) {
+            return Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more."));
+        }
+        if next as usize == ready.pieces.len() {
+            is_done(cx, id);
+        } else {
+            does(cx, order, ready, next)?;
+            came_to(cx, id, next, Some(Came::Begun));
+        }
+        Ok(())
+    }
+}
+fn is_done(cx: &mut Cx<'_>, id: ChangeId) {
     let Some(Begun::Acts { is_kept }) = cx.model.ledger.begun.remove(&id) else { unreachable!("this core does it") };
     let row = cx.model.ledger.changes.change(&id).expect("it is under way");
-    row.stands = Stands::Done;
-    for (part, place) in row.parts.iter_mut().zip(places) {
-        if let (Piece::Whole { at, .. } | Piece::Moved { to: at, .. }, Some(place)) = (part, place) {
-            *at = place;
+    let Stands::UnderWay { came, .. } = std::mem::replace(&mut row.stands, Stands::Done) else { unreachable!("it is under way") };
+    // (each has its place as the disk writes it)
+    for (n, came) in came {
+        if let (Piece::Whole { at, .. } | Piece::Moved { to: at, .. }, Came::Did(Some(put))) = (&mut row.parts[n as usize], came) {
+            *at = put.at;
         }
     }
     let undoes = row.undoes;
@@ -422,10 +468,10 @@ fn goes_back(cx: &mut Cx<'_>, id: ChangeId, why: Refusal) {
         cx.model.ledger.begun.insert(id, Begun::GoesBack { why });
     }
     // (one that didn't end in time may still be at it)
-    let is_at_it = cx.is_at_work(|step: &Acting| step.0 == id) || cx.is_at_work(|step: &GoingBack| step.0 == id);
+    let is_at_it = cx.is_at_work(|step: &Acting| step.order.change == id) || cx.is_at_work(|step: &GoingBack| step.0 == id);
     let row = cx.model.ledger.changes.get(&id).expect("it is under way");
     let folder = Ledger::folder(cx.model, row.kept.as_ref().expect("it is under way"));
-    let job = Back { change: id, folder, parts: row.parts.len(), which: row.at_work().map(|(n, part)| (n, part.clone())).collect() };
+    let job = Back { change: id, folder, which: row.came().map(|(n, came)| (n, row.parts[n as usize].clone(), came.clone())).collect() };
     if is_at_it || cx.begin(on::work(job), GoingBack(id)).is_err() {
         wakes(cx, Due::Back(id), BACK_AGAIN);
     }
@@ -436,9 +482,9 @@ impl Unasked for GoingBack {
     }
 }
 impl Step for GoingBack {
-    type Came = Vec<Left>;
+    type Came = Vec<(u32, NotBack)>;
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Vec<Left>, Refusal>) -> Outcome<Done> {
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
         let id = self.0;
         match came {
             Ok(left) => {
@@ -452,23 +498,25 @@ impl Step for GoingBack {
     }
 }
 /// All of it is as it was before, but for what is left.
-fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, left: Vec<Left>) {
+fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotBack)>) {
     worked(cx.model);
     cx.model.ledger.begun.remove(&id);
-    if left.is_empty() {
+    if stays.is_empty() {
         forget_kept(cx, id);
         cx.model.ledger.changes.remove(&id);
         cx.tell(News::WentBack(id));
         return cx.end_of::<ChangeId>(&id, &Err(why.clone()));
     }
-    if left.iter().any(|it| !it.theirs) {
+    if stays.iter().any(|(_, it)| !it.theirs) {
         wakes(cx, Due::Back(id), BACK_AGAIN);
     }
     let row = cx.model.ledger.changes.change(&id).expect("it is under way");
-    let named: Vec<_> = left.iter().map(|it| it.why.told()).collect();
+    let named: Vec<_> = stays.iter().map(|(_, it)| it.why.message()).collect();
     let told = Refusal::new(ErrorCode::Interrupted, format!("{} Not all of it could be put back: {} It is in the list of changes as {id}.", why.message(), named.join(" ")));
-    let known = if let Stands::UnderWay { known, .. } = &row.stands { known.clone() } else { Known::default() };
-    let stands = Stands::UnderWay { left, known };
+    let Stands::UnderWay { came, known, .. } = &row.stands else { unreachable!("it is under way") };
+    let left = stays.iter().map(|(part, it)| Left { part: *part, why: Words::new(it.why.message()), theirs: it.theirs }).collect();
+    let came = stays.into_iter().map(|(part, it)| (part, it.came.unwrap_or_else(|| came[&part].clone()))).collect();
+    let stands = Stands::UnderWay { came, left, known: known.clone() };
     if row.stands != stands {
         row.stands = stands;
     }
@@ -500,9 +548,9 @@ pub(super) fn broken_at(model: &Model, at: &Place) -> Option<ChangeId> {
 /// The user has said that what is at this place is right. So that change needs nothing more there.
 pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
     let Some(row) = cx.model.ledger.changes.get(&id).cloned() else { return };
-    let Stands::UnderWay { left, known } = row.stands else { return };
-    let is_its = |it: &Left| row.parts[it.part as usize].places().chain(&it.astray).any(|its| its == right);
-    let left: Vec<_> = left.into_iter().filter(|it| !is_its(it)).collect();
+    let Stands::UnderWay { mut came, mut left, known } = row.stands else { return };
+    came.retain(|n, came| !row.parts[*n as usize].places().chain(came.at()).any(|its| its == right));
+    left.retain(|it| came.contains_key(&it.part));
     if left.is_empty() {
         // (what it kept of that place is what the user doesn't want back)
         forget_kept(cx, id);
@@ -511,7 +559,7 @@ pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
         cx.tell(News::WentBack(id));
     } else {
         // (the next try passes it over)
-        cx.model.ledger.changes.change(&id).expect("just found").stands = Stands::UnderWay { left, known };
+        cx.model.ledger.changes.change(&id).expect("just found").stands = Stands::UnderWay { came, left, known };
     }
 }
 
@@ -590,7 +638,9 @@ pub(super) fn check(model: &Model) {
         assert!(row.kept.is_none() || kept.insert(row.kept.clone()) && ledger.unneeded.get(row.kept.as_ref().expect("just looked")).is_none(), "{id} shares its folder, or that goes");
         assert!(!row.is_under_way() || row.kept.is_some(), "{id} couldn't go back");
         assert!(!row.is_theirs() || row.parts.len() == 1 && !row.is_under_way(), "{id} is by nobody, and no single thing that somebody saw");
-        let Stands::UnderWay { left, .. } = &row.stands else { continue };
+        let Stands::UnderWay { came, left, .. } = &row.stands else { continue };
+        assert!(came.values().filter(|came| **came == Came::Begun).count() <= 1, "{id} doesn't know of two parts how far they are");
+        assert!(left.is_empty() || left.iter().map(|it| it.part).eq(came.keys().copied()), "{id} doesn't say of each part that isn't back why");
         let is_seen_to = ledger.begun.get(id).is_some() || ledger.due.get(&Due::Back(*id)).is_some();
         assert!(is_seen_to || !left.is_empty() && left.iter().all(|it| it.theirs), "{id} is under way, and nobody is at it");
     }

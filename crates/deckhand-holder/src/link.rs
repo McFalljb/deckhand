@@ -84,14 +84,16 @@ impl<Io: HolderIo> Holder<Io> {
         !self.door.shut && self.door.paused_until.is_none() && self.other_links() < OTHER_LINKS_MAX
     }
 
-    pub(crate) fn let_in(&mut self, io: &mut Io) {
+    /// Whether somebody came in.
+    pub(crate) fn let_in(&mut self, io: &mut Io) -> bool {
+        let before = self.links.len();
         for _ in 0..KNOCKS_PER_TURN {
             if !self.lets_in() {
-                return;
+                break;
             }
             let now = io.now();
             let refused = match io.accept() {
-                Accept::Nobody => return,
+                Accept::Nobody => break,
                 Accept::Link(id) => {
                     let said = Said { phase: Phase::Unknown { until: now.after(HELLO_WAIT) }, queue: Queue::default(), heard: now };
                     let before = self.links.insert(id, Link { said, incoming: Incoming::new(HEADER_BYTES, HEADER_BYTES + DATA_MAX) });
@@ -109,6 +111,7 @@ impl<Io: HolderIo> Holder<Io> {
                 io.log(format_args!("somebody wasn't let in: {refused}"));
             }
         }
+        self.links.len() > before
     }
 
     /// Whether anything is read from it now. What its answers have no room for stays with whoever sent it. `out`: it is to be
@@ -261,12 +264,23 @@ impl<Io: HolderIo> Holder<Io> {
         });
     }
 
-    /// Those whose time is over, and the door.
+    /// **A time is over, whoever's it is, and only now somebody looks.** What had come by then counts: so all that is there is read
+    /// first, and whoever says who they are is greeted. Then those go whose own time is over, and who waited at the door for one
+    /// of their places is let in and read as well, but no more of them than knock in one turn. Only after this does anybody count as
+    /// late, or as somebody who didn't come.
     pub(crate) fn links_in_time(&mut self, io: &mut Io, now: Moment) {
+        if self.next_deadline().is_none_or(|at| at > now) {
+            return;
+        }
         self.door.paused_until = self.door.paused_until.filter(|until| now < *until);
-        let over: Vec<_> = self.links.iter().filter(|(_, l)| l.said.deadline() <= now).map(|(id, _)| *id).collect();
-        for id in over {
-            self.give_up(io, id, "nothing came for too long");
+        for _ in 0..=KNOCKS_PER_TURN / OTHER_LINKS_MAX {
+            let all: Vec<_> = self.links.keys().copied().collect();
+            all.into_iter().for_each(|id| self.hear_link(io, id));
+            let late: Vec<_> = self.links.iter().filter(|(_, l)| l.said.deadline() <= now).map(|(id, _)| *id).collect();
+            late.into_iter().for_each(|id| self.give_up(io, id, "nothing came for too long"));
+            if !self.let_in(io) {
+                break;
+            }
         }
     }
 }

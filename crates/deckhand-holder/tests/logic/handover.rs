@@ -656,15 +656,21 @@ fn with_nothing_to_keep_the_children_end_with_their_core() {
     }
 }
 
+/// Whichever comes first: that its core is gone, or that a core lets go of it.
 #[test]
 fn whoever_is_ended_gets_no_more_time_when_a_core_lets_go_of_it() {
-    let (mut t, core) = with_three();
-    t.ask(core, &DONT_KEEP);
-    t.hang_up(core);
-    let (core, _) = t.attach();
-    t.ask(core, &ToHolder::Release { key: key(1) });
-    t.pass(Duration::from_secs(1));
-    assert!(!t.world.kids.contains_key(&key(1)));
+    for is_let_go_first in [false, true] {
+        let (mut t, mut core) = with_three();
+        t.ask(core, &DONT_KEEP);
+        if !is_let_go_first {
+            t.hang_up(core);
+            (core, _) = t.attach();
+        }
+        t.ask(core, &ToHolder::Release { key: key(1) });
+        t.hang_up(core);
+        t.pass(Duration::from_secs(1));
+        assert!(!t.world.kids.contains_key(&key(1)), "let go of first: {is_let_go_first}");
+    }
 }
 
 /// Nobody comes any more: what is known of those that ended keeps the holder for no longer than nothing would. The next one has
@@ -724,25 +730,32 @@ fn with_nothing_to_keep_the_children_wait_for_a_core_that_is_awaited() {
 }
 
 /// It said `HELLO` in time, and the holder looks only when the time is over. (Without a core to watch over there is no other
-/// deadline.)
+/// deadline.) It stands at the door then, or was let in just now, or so long ago that it had to say it by the same moment. Or eight
+/// others who only knocked have all the places.
 #[test]
 fn whoever_came_in_time_finds_its_children() {
-    for is_let_in in [false, true] {
+    for how in ["at the door", "let in just now", "let in before", "behind others"] {
         let (mut t, core) = with_three();
         t.ask(core, &DONT_KEEP);
         let next = secret(&t.ask(core, &ToHolder::Goodbye(Leave::Successor)));
         t.hang_up(core);
-        t.pass(Duration::from_millis(19_999));
-        let core = t.connect();
-        if is_let_in {
+        t.pass(Duration::from_secs(15));
+        let others: Vec<_> = (0..if how == "behind others" { 8 } else { 0 }).map(|_| t.connect()).collect();
+        t.settle();
+        let before = (how == "let in before").then(|| t.connect());
+        t.settle();
+        t.pass(Duration::from_millis(4_999));
+        others.into_iter().for_each(|other| t.hang_up(other));
+        let core = before.unwrap_or_else(|| t.connect());
+        if how == "let in just now" {
             t.turn_on(Source::Listener);
         }
         t.say(core, &ToHolder::Hello { wire: SPOKEN, secret: next.as_ref() });
         t.world.now = t.world.now.after(Duration::from_millis(1));
         t.turn_with(&[]);
         t.settle();
-        assert_eq!(children(&t.hear(core)), 3);
-        assert!((1..=3).all(|n| t.kid(n).signals.is_empty()), "it was there in time");
+        assert!((1..=3).all(|n| t.kid(n).signals.is_empty()), "{how}: it was there in time");
+        assert_eq!(children(&t.hear(core)), 3, "{how}");
     }
 }
 

@@ -135,12 +135,6 @@ impl<Io: HolderIo> Holder<Io> {
 
     /// Starts a core when it is time to, and stops waiting for one that doesn't come.
     pub(crate) fn core_in_time(&mut self, io: &mut Io, now: Moment) {
-        if self.awaited_until().is_some_and(|at| at <= now) {
-            // whoever is at the door, or was let in just now, may have said HELLO in time
-            self.let_in(io);
-            let unknown: Vec<_> = self.links.iter().filter(|(_, l)| l.said.phase != Phase::Attached).map(|(id, _)| *id).collect();
-            unknown.into_iter().for_each(|id| self.hear_link(io, id));
-        }
         // the core that is started now has no secret, so it must be welcome without one
         let missed = self.watch.missed(now);
         if missed || self.successor.as_ref().is_some_and(|s| s.1 <= now) {

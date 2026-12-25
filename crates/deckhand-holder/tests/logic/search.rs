@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use deckhand_holder::Bounds;
 use deckhand_holder_wire::launch::Kind;
+use deckhand_holder_wire::message::Leave;
 use proptest::prelude::*;
 use proptest::test_runner::{TestError, TestRunner};
 
@@ -167,6 +168,41 @@ const ATTACHED: &[Act] = &[Act::Connect, Act::Turn, Act::Turn, Act::Hear(0)];
 /// And a child runs.
 const RUNNING: &[Act] = &[Act::Connect, Act::Turn, Act::Turn, Act::Hear(0), Act::Spawn(1), Act::Turn, Act::Starts(1, true), Act::Turn, Act::Hear(0)];
 
+/// And another one, a terminal that ends only when it is killed. Nothing is to be kept.
+const UNKEPT: &[Act] = &[
+    Act::Connect,
+    Act::Turn,
+    Act::Turn,
+    Act::Hear(0),
+    Act::Spawn(1),
+    Act::Spawn(2),
+    Act::Turn,
+    Act::Turn,
+    Act::Starts(1, true),
+    Act::Starts(2, true),
+    Act::Turn,
+    Act::Hear(0),
+    Act::Keep(false),
+    Act::Turn,
+];
+/// Nothing is to be kept, and a successor is awaited.
+const AWAITED: &[Act] = &[
+    Act::Connect,
+    Act::Turn,
+    Act::Turn,
+    Act::Hear(0),
+    Act::Spawn(1),
+    Act::Turn,
+    Act::Starts(1, true),
+    Act::Turn,
+    Act::Keep(false),
+    Act::Leave(Leave::Successor),
+    Act::Turn,
+    Act::Hear(0),
+    Act::Die(0),
+    Act::Turn,
+];
+
 /// Cores that come, talk at the same time, leave and die, and holders that replace one another.
 fn owners() -> Search {
     use {Sometimes::*, With::*};
@@ -220,12 +256,35 @@ fn lives() -> Search {
 fn unkept() -> Search {
     use {Sometimes::*, With::*};
     Search {
-        scope: Scope { cores: 3, kids: &[Kind::Stdio, Kind::Terminal], starts: 2, output: 1, input: 0, waits: 3, upgrades: 1, with: &[Exits, Deaths, Goodbyes, Keep, Stubborn, Stalls], ..small() },
-        opening: RUNNING,
-        quick: 6,
-        deep: 10,
+        scope: Scope {
+            cores: 3,
+            kids: &[Kind::Stdio, Kind::Terminal],
+            starts: 2,
+            output: 1,
+            input: 0,
+            waits: 3,
+            upgrades: 1,
+            with: &[Exits, Release, Deaths, Goodbyes, Keep, Stubborn, Stalls],
+            ..small()
+        },
+        opening: UNKEPT,
+        quick: 5,
+        deep: 9,
         sample: 4,
         sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],
+    }
+}
+
+/// Whoever is awaited comes at the last moment, and nobody looks before it is over.
+fn late() -> Search {
+    use {Sometimes::*, With::*};
+    Search {
+        scope: Scope { cores: 3, output: 0, input: 0, waits: 3, with: &[Deaths, Goodbyes, Keep, Stalls, Late], ..small() },
+        opening: AWAITED,
+        quick: 6,
+        deep: 9,
+        sample: 4,
+        sees: vec![HeardInTheLastTurn, LetInInTheLastTurn, Successor, SuccessorNeverCame, FoundUnkept, TwoCoresAtOnce],
     }
 }
 
@@ -265,6 +324,11 @@ fn every_order_with_nothing_to_be_kept() {
     search(&s, s.quick);
 }
 #[test]
+fn every_order_at_the_last_moment() {
+    let s = late();
+    search(&s, s.quick);
+}
+#[test]
 fn every_order_with_mistakes() {
     let s = rude();
     search(&s, s.quick);
@@ -298,6 +362,11 @@ fn deep_unkept() {
 }
 #[test]
 #[ignore = "some minutes in a release build"]
+fn deep_late() {
+    deeply(late);
+}
+#[test]
+#[ignore = "some minutes in a release build"]
 fn deep_mistakes() {
     deeply(rude);
 }
@@ -319,7 +388,7 @@ fn large(names_the_dead: bool) -> Scope {
         input: 20_000,
         upgrades: 20,
         waits: 200,
-        with: &[Failures, Exits, Foreign, Errors, Deaf, Release, Deaths, Goodbyes, OldTalk, Lock, Keep, Stubborn, Typing, OneByOne, Stalls],
+        with: &[Failures, Exits, Foreign, Errors, Deaf, Release, Deaths, Goodbyes, OldTalk, Lock, Keep, Stubborn, Typing, OneByOne, Stalls, Late],
     }
 }
 

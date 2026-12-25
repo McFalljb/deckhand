@@ -70,30 +70,27 @@ impl<Io: HolderIo> Holder<Io> {
         if self.keeps_sessions {
             return;
         }
-        let all: Vec<_> = self.children.iter().filter(|(_, c)| !c.is_gone() && !c.is_being_ended()).map(|(key, _)| key).collect();
+        let until = io.now().after(END_WAIT);
+        let (told, all): (Vec<_>, Vec<_>) = self.children.iter().filter(|(_, c)| !c.is_gone()).map(|(key, c)| (key, c.is_being_ended(), c.deadline)).partition(|it| it.1);
         if !all.is_empty() {
             io.log(format_args!("nothing is to be kept, so {} children end with their core", all.len()));
         }
-        let until = io.now().after(END_WAIT);
-        all.into_iter().for_each(|key| self.ends_by(io, key, until));
+        all.into_iter().for_each(|(key, ..)| self.ends_by(io, key, until));
+        // (a terminal that was closed before has no more time than the others)
+        told.into_iter().filter(|(_, _, at)| at.is_some_and(|at| at > until)).for_each(|(key, ..)| self.children.set_deadline(key, Some(until)));
     }
 
-    pub(crate) fn end_in_time(&mut self, io: &mut Io) {
-        let now = io.now();
+    pub(crate) fn end_in_time(&mut self, io: &mut Io, now: Moment) {
         match self.life {
             Life::On { idle } => {
-                let since = idle.filter(|_| self.is_idle());
-                if since.is_some_and(|since| now >= since.after(IDLE_WAIT)) {
-                    self.let_in(io); // somebody may be at the door by now
-                }
-                self.life = match since {
+                self.life = match idle {
                     _ if !self.is_idle() => Life::On { idle: None },
                     Some(since) if now >= since.after(IDLE_WAIT) => {
                         io.log(format_args!("nobody needs it any more, so it ends"));
                         io.stop_listening();
                         Life::Over(Over::Idle)
                     }
-                    since => Life::On { idle: since.or(Some(now)) },
+                    since => Life::On { idle: since.or(Some(io.now())) },
                 };
             }
             Life::Ending { until, killed } => {
@@ -106,7 +103,7 @@ impl<Io: HolderIo> Holder<Io> {
                             io.close(key);
                         }
                     }
-                    self.life = Life::Ending { until: now.after(REAP_WAIT), killed: true };
+                    self.life = Life::Ending { until: io.now().after(REAP_WAIT), killed: true };
                 } else if now >= until || (gone && self.links.is_empty()) {
                     io.log(format_args!("it ends, as it was asked to; {} children couldn't be ended", self.children.len()));
                     while let Some((id, _)) = self.links.pop_first() {

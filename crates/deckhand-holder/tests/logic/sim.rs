@@ -9,7 +9,7 @@ use deckhand_holder::{Bounds, Over};
 use deckhand_holder_wire::frame::Type;
 use deckhand_holder_wire::io::{Exit, LinkId, Readiness, Source, Started};
 use deckhand_holder_wire::launch::{Kind, SANDBOX_HELPER};
-use deckhand_holder_wire::limits::SUCCESSOR_WAIT;
+use deckhand_holder_wire::limits::{HELLO_WAIT, SUCCESSOR_WAIT};
 use deckhand_holder_wire::message::{Code, InputResult, Leave, Needs, Piece, ToHolder, Whom};
 use deckhand_holder_wire::record::{ChildRecord, Front, Process, Step};
 use deckhand_holder_wire::{ChildKey, Moment, Versions};
@@ -67,6 +67,9 @@ pub enum With {
     OneByOne,
     /// Time passes although something is ready.
     Stalls,
+    /// Who comes says `HELLO` later, others only look who is there and take all the places, and time comes so near to its end that
+    /// whoever is let in then has to say it by the same moment.
+    Late,
     /// The attached core says what it shouldn't, and somebody who is no core says anything.
     Mistakes,
 }
@@ -78,8 +81,13 @@ pub enum Act {
     TurnOn(Readiness),
     Wait,
     Stall,
+    Near,
     // cores
     Connect,
+    Come,
+    Greet(usize),
+    /// Eight connect, and are gone again.
+    Knock,
     Hear(usize),
     Die(usize),
     /// Half of its last frame came.
@@ -146,8 +154,8 @@ impl Act {
     /// How seldom a long run does it: mostly the children and the cores go about their work.
     pub fn is_rare(self) -> u8 {
         match self {
-            Self::Wait | Self::Stall | Self::Leave(_) | Self::Keep(_) => 2,
-            Self::Connect | Self::Die(_) | Self::DieInAWord(_) | Self::Spawn(_) | Self::Close(_) | Self::Release(_) | Self::Upgrade { .. } => 1,
+            Self::Wait | Self::Stall | Self::Near | Self::Leave(_) | Self::Keep(_) => 2,
+            Self::Connect | Self::Come | Self::Knock | Self::Die(_) | Self::DieInAWord(_) | Self::Spawn(_) | Self::Close(_) | Self::Release(_) | Self::Upgrade { .. } => 1,
             Self::GoesDeaf(_) | Self::Exits { .. } | Self::Starts(_, false) => 1,
             _ => 0,
         }
@@ -178,6 +186,9 @@ pub enum Sometimes {
     ReleasedWhileItRan,
     Successor,
     SuccessorNeverCame,
+    /// It said `HELLO` in time, and somebody looked only when the time was over: it was let in, or stood at the door.
+    HeardInTheLastTurn,
+    LetInInTheLastTurn,
     EndedWithTheirCore,
     /// And had to be killed for it.
     KilledAfterTheirCore,
@@ -206,6 +217,7 @@ struct Stored {
 struct Core {
     link: LinkId,
     alive: bool,
+    greeted: bool,
     /// Whose `BYE` gave it the secret that it brought.
     brings: Option<usize>,
     /// What it said that the judge goes by, and where on its link that ends. Until the holder has read it.
@@ -280,8 +292,9 @@ impl Judge {
     fn core_is_gone(&mut self, awaited: bool, now: Moment) {
         (self.core, self.awaited) = (None, awaited.then(|| now.after(AWAITED)));
         if !awaited && !self.kept {
+            let until = now.after(ENDS_WITH_ITS_CORE);
             for key in &self.kids {
-                self.ends.entry(*key).or_insert(now.after(ENDS_WITH_ITS_CORE));
+                self.ends.entry(*key).and_modify(|at| *at = until.min(*at)).or_insert(until);
             }
         }
     }
@@ -409,6 +422,13 @@ impl Sim {
             acts.extend((self.has(With::Stalls) && self.waits < self.scope.waits).then_some(Act::Stall));
         }
         acts.extend((self.cores.len() < self.scope.cores).then_some(Act::Connect));
+        if self.has(With::Late) {
+            let has_time = self.run.holder.as_ref().unwrap().next_deadline().is_some_and(|at| at.since(self.run.world.now) > HELLO_WAIT);
+            acts.extend((ready.is_empty() && has_time && self.waits < self.scope.waits).then_some(Act::Near));
+            acts.extend((self.cores.len() < self.scope.cores).then_some(Act::Come));
+            acts.extend((0..self.cores.len()).filter(|c| self.cores[*c].alive && !self.cores[*c].greeted).map(Act::Greet));
+            acts.extend(self.guests.is_empty().then_some(Act::Knock));
+        }
         for (c, core) in self.cores.iter().enumerate().filter(|(_, c)| c.alive) {
             let wire = &self.run.world.links[&core.link];
             acts.extend((!wire.down.bytes.is_empty() || wire.holder_closed).then_some(Act::Hear(c)));
@@ -500,7 +520,21 @@ impl Sim {
                 }
                 self.turn(&[]);
             }
-            Act::Connect => self.connect(),
+            Act::Near => {
+                self.waits += 1;
+                let at = self.run.holder.as_ref().unwrap().next_deadline().unwrap();
+                self.run.world.now = self.run.world.now.after(at.since(self.run.world.now) - HELLO_WAIT);
+            }
+            Act::Connect => {
+                self.comes();
+                self.greets(self.cores.len() - 1);
+            }
+            Act::Come => self.comes(),
+            Act::Greet(core) => self.greets(core),
+            Act::Knock => {
+                self.guests = (0..8).map(|_| (self.run.connect(), Guest::Silent)).collect();
+                self.guests.iter().for_each(|(link, _)| self.run.hang_up(*link));
+            }
             Act::Hear(core) => self.hear(core),
             Act::Die(core) => self.die(core),
             Act::DieInAWord(core) => {
@@ -616,6 +650,8 @@ impl Sim {
         news |= self.cores.last().is_some_and(|c| !self.run.world.links[&c.link].down.bytes.is_empty());
         self.note(self.cores.iter().filter(|c| c.alive && self.run.is_open(c.link)).count() > 1, Sometimes::TwoCoresAtOnce);
 
+        let at_the_door: BTreeSet<_> = self.run.world.door.iter().map(|knock| knock.0).collect();
+
         self.run.turn_with(ready);
 
         for key in &self.run.world.started.0[starts..] {
@@ -628,7 +664,9 @@ impl Sim {
             let did = self.did.get_mut(&key.get()).unwrap();
             (did.failed, did.exit) = (Some(false), did.exit.or(kid.exit));
         }
-        self.judges();
+        let let_in = self.judges();
+        self.note(ready.is_empty() && let_in.is_some(), Sometimes::HeardInTheLastTurn);
+        self.note(ready.is_empty() && let_in.is_some_and(|link| at_the_door.contains(&link)), Sometimes::LetInInTheLastTurn);
         for (link, unheard) in unheard {
             let wire = &self.run.world.links[&link];
             let (read, dead, over) = (wire.unheard() < unheard, wire.core_closed, wire.holder_closed);
@@ -658,9 +696,9 @@ impl Sim {
         self.note(foreign, Sometimes::ForeignOutputLeft);
     }
 
-    /// Goes through what the holder has read in this turn, and looks whether it did what follows from that.
-    fn judges(&mut self) {
-        let now = self.run.world.now;
+    /// Goes through what the holder has read in this turn, and looks whether it did what follows from that. The core that it let in.
+    fn judges(&mut self) -> Option<LinkId> {
+        let (now, mut let_in, mut unread) = (self.run.world.now, None, vec![]);
         let is_replaced = self.run.over == Some(Over::Replaced);
         for c in 0..self.cores.len() {
             let core = &mut self.cores[c];
@@ -668,16 +706,21 @@ impl Sim {
             while let Some((_, word)) = core.words.pop_front_if(|(end, _)| *end <= wire.heard_to()) {
                 if word == Word::Hello && self.judge.lets_in(core.brings, now) {
                     core.found = Some(self.judge.kept);
+                    let_in = Some(core.link);
                 }
                 self.judge.hears(c, core.brings, word, now);
             }
             if wire.holder_closed {
+                unread.extend((core.alive && matches!(core.words.front(), Some((_, Word::Hello)))).then_some(c));
                 core.words.clear();
                 if self.judge.core == Some(c) && !is_replaced {
                     self.judge.core_is_gone(false, now);
                 }
             }
         }
+        // (who said it was there before this turn began, so in time)
+        let is_heard = |c: usize| let_in > Some(self.cores[c].link) || self.judge.all_ends || self.run.over.is_some();
+        assert!(unread.into_iter().all(is_heard), "it said who it is in time, and its link was closed unread");
         let kids = &self.run.world.kids;
         if is_replaced {
             self.judge.core_is_gone(true, now);
@@ -692,7 +735,7 @@ impl Sim {
         let is_over = |key: u64| kids.get(&name(key)).is_none_or(|k| k.exit.is_some() || matches!(k.start, Some(Started::Failed { .. })));
         let Some(holder) = self.run.holder.as_ref().filter(|_| !self.judge.all_ends) else {
             assert!(self.judge.all_ends || self.judge.kids.iter().all(|key| is_over(*key)) && (!self.judge.kept || kids.is_empty()), "it ended while somebody needed it");
-            return;
+            return let_in;
         };
         let wakes_by = |at: Moment| holder.next_deadline().is_some_and(|next| next <= at);
         let mut had_to_be_killed = false;
@@ -710,6 +753,7 @@ impl Sim {
             assert!(wakes_by(until), "it waits for longer than somebody is awaited");
         }
         self.note(had_to_be_killed, Sometimes::KilledAfterTheirCore);
+        let_in
     }
 
     /// Children that were ended and are still there.
@@ -732,14 +776,14 @@ impl Sim {
             self.cores[core].words.push_back((self.run.world.links[&link].said_to(), word));
         }
     }
-    fn connect(&mut self) {
+    fn comes(&mut self) {
         let link = self.run.connect();
         self.run.world.links.get_mut(&link).unwrap().room = self.scope.link_room;
-        let (brings, secret) = self.pass.take().unzip();
         self.cores.push(Core {
             link,
             alive: true,
-            brings,
+            greeted: false,
+            brings: None,
             words: VecDeque::new(),
             welcome: false,
             listed: false,
@@ -750,7 +794,11 @@ impl Sim {
             typed: BTreeSet::new(),
             faults: VecDeque::new(),
         });
-        self.says(self.cores.len() - 1, &hello(secret.as_ref()), Word::Hello);
+    }
+    fn greets(&mut self, core: usize) {
+        let (brings, secret) = self.pass.take().unzip();
+        (self.cores[core].greeted, self.cores[core].brings) = (true, brings);
+        self.says(core, &hello(secret.as_ref()), Word::Hello);
     }
     fn die(&mut self, core: usize) {
         self.cores[core].alive = false;
@@ -1015,7 +1063,7 @@ impl Sim {
         for kid in self.run.world.kids.values_mut() {
             (kid.room, kid.unread) = (usize::MAX, 0);
         }
-        self.connect();
+        self.act(Act::Connect);
         let c = self.cores.len() - 1;
         while self.goes_on(c) {}
         assert!(self.cores[c].listed && self.run.is_open(self.cores[c].link));

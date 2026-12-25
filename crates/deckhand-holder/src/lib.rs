@@ -194,7 +194,7 @@ impl<Io: HolderIo> Holder<Io> {
                 return;
             }
             match r.source {
-                Source::Listener => self.let_in(io),
+                Source::Listener => drop(self.let_in(io)),
                 Source::Link(id) => {
                     if let Some(link) = self.links.get_mut(&id).filter(|_| r.write) {
                         link.said.queue.has_room();
@@ -215,15 +215,16 @@ impl<Io: HolderIo> Holder<Io> {
                 Source::Ends => self.some_ended(io),
             }
         }
-        self.children_in_time(io, began);
+        // what came before a time was over counts, so the links are first
         self.links_in_time(io, began);
+        self.children_in_time(io, began);
         self.core_in_time(io, began);
         self.speak(io);
         self.upgrade_in_time(io, began);
         if self.over().is_some() {
             return; // the next one has the world now
         }
-        self.end_in_time(io);
+        self.end_in_time(io, began);
         if cfg!(debug_assertions) {
             self.check();
         }

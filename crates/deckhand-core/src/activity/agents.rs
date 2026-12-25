@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use super::{Activity, News, news, tell};
 use crate::{
     engine::{Cx, Handle, LinkId, Now, Outcome, links, tokens::Given},
-    launch::{self, How, Owner},
+    launch::{self, Owner},
     limits::{ENDED_AGENTS_KEPT_MAX, RESULT_WAIT},
     model::{
         self, Model,
@@ -529,24 +529,16 @@ fn is_apart(cx: &mut Cx<'_>, parent: AgentId, child: AgentId) {
     }
     cx.model.activity.change(child, |row| (row.apart, row.owes) = (true, false));
 }
+/// Whose program ended meanwhile, `launch` says once there is a link to the holder.
 pub(super) fn start(cx: &mut Cx<'_>) {
     let now = cx.now();
     let its = &mut cx.model.activity;
     for (agent, row) in its.agents.iter().map(|(agent, row)| (*agent, row.clone())).collect::<Vec<_>>() {
-        let doing = Doing::new(activity::Activity::again(row.kept, both_clocks(now)), now);
+        let mut doing = Doing::new(activity::Activity::again(row.kept, both_clocks(now)), now);
+        doing.until = row.ending.then(|| now.mono.after(RESULT_WAIT));
         // (the clock can have begun anew with the machine)
         its.change(agent, |row| row.kept = doing.activity.kept());
         its.doing.insert(agent, doing);
-    }
-    for (agent, child, ending) in cx.model.activity.agents.iter().map(|(agent, row)| (*agent, row.child, row.ending)).collect::<Vec<_>>() {
-        if ending {
-            cx.model.activity.change_doing(agent, |doing| doing.until = Some(now.mono.after(RESULT_WAIT)));
-        }
-        // (without a record of it nobody can say anything, and nothing is claimed)
-        let start = child.and_then(|child| cx.model.launch.get(child)).map(|start| (start.how, start.owner.clone()));
-        if let Some((How::Over(exit), owner)) = start {
-            is_over(cx, agent, Report::Ended { exit }, is_read_above(&owner));
-        }
     }
 }
 /// It has no terminal. So a domain above reads what it prints, and can still be at it when its program ends. From one in a

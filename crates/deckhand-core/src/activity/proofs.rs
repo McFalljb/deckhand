@@ -264,6 +264,12 @@ fn a_prompt_that_no_hook_follows_is_told_by_the_clock() {
     assert_eq!(since.ms(), 20_001);
     team.waits(100_000);
     assert_eq!(does(team.desk.model(), agent(1)).unwrap().1, since, "since when: also long after that");
+    team.reports(1, &[now(true, &[])]);
+    let since = does(team.desk.model(), agent(1)).unwrap().1;
+    team.waits(1_000);
+    team.reports(1, &[json!({ "fact": "context", "used": 1, "window": 2 })]);
+    assert_eq!((team.state(1), does(team.desk.model(), agent(1)).unwrap().1), ("working".into(), since), "and with whatever is reported meanwhile");
+    team.reports(1, &[turn_ends("finished")]);
     // The program that brought a hook is gone at once, and that is no lost link.
     let link = team.links[&1].clone();
     team.reports(1, &[now(false, &[])]);

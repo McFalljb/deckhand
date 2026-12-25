@@ -633,3 +633,31 @@ fn a_welcome_says_what_comes_again() {
     }
     holds("whoever comes back within the hour finds all that is theirs", |t| finds(t, true), |t| finds(t, false));
 }
+
+/// What it began beside itself is out, and nobody waits for that: so it says nothing of whether there was time.
+#[test]
+fn an_outstanding_beside_job_is_not_a_timeout_of_the_foreground() {
+    fn foreground_came(t: &mut Told) -> usize {
+        let n = t.asks(vec![Does::acts(Leaves::Job("g".into())).beside(), Does::acts(Leaves::Job("a".into()))]);
+        t.stores([t.runs(n)]);
+        t.leaves("g");
+        t.now = 1;
+        t.leaves("a");
+        t.now += CALL_WAIT.as_millis() as u64;
+        t.judge.waits(t.now);
+        assert_eq!(t.judge.came(At::Client(1), t.now, true, |_| true), Some(n));
+        n
+    }
+
+    holds(
+        "nobody knows only if something came between",
+        |t| {
+            let n = foreground_came(t);
+            t.stores([t.over(n, &done())]);
+        },
+        |t| {
+            let n = foreground_came(t);
+            t.stores([t.over(n, &no(ErrorCode::Interrupted))]);
+        },
+    );
+}

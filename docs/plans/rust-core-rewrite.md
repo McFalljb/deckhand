@@ -661,7 +661,7 @@ In v1 each feature brought its own tools, ids and inbox. The audit of 1.24 milli
 **A. `Activity`: one per agent**
 
 ```rust
-pub struct Activity { agent: AgentId, harness: HarnessId, parent: Option<AgentId>, tasks: Vec<Task>, facts: Facts }  // fields private
+pub struct Activity { agent: AgentId, harness: HarnessId, tasks: Vec<Task>, facts: Facts }  // fields private; who started it, the core's record of it says
 
 pub enum ActivityState {                       // computed by state(), never stored or set
     Working,
@@ -680,7 +680,7 @@ pub enum Outcome { Done { warnings: Vec<Warning> }, Failed { code: ErrorCode }, 
 - **When several states fit, the first of these wins:** `Exited`, `Unknown`, `NeedsUser`, `Parked`, `Working`, `WaitingOnBackground`, `Idle`. An agent that asks a question while a subagent runs therefore shows as needing you.
 - **A run with a valid result is `Done`**, with warnings if a tool was missing or the process exited badly afterwards. Only a run without one can be `Failed`.
 - **Tools are checked before launch.** A missing required tool refuses the start by name, and a missing optional one is a warning.
-- **A lost reporter means `Unknown`**, never *idle* or *stopped*. Claude Code and Copilot report through short hooks, so there is no link to lose. They are `Unknown` until their first hook arrives, and again when a hook that must follow a prompt doesn't come in time. A hook can also come late or twice: of each thing the newest word counts, by when its hook began, and the end of a task counts whether it comes before or after its beginning. Harness texts such as Antigravity's "all your subagents have been stopped" are replaced with facts from the core.
+- **A lost reporter means `Unknown`**, never *idle* or *stopped*. Claude Code and Copilot report through short hooks, so there is no link to lose. They are `Unknown` until their first hook arrives, and again when a hook that must follow a prompt doesn't come in time. A hook can also come late or twice. What it saw is of one conversation, and counts whole, or not at all if that one is over. Of each thing the newest word counts, by when its hook began. An end that was told stays, and a task whose end comes before its beginning is never shown. Harness texts such as Antigravity's "all your subagents have been stopped" are replaced with facts from the core.
 
 **B. One typed API, everything else generated**
 - **`deckhand-protocol` holds one catalogue.** Each entry has a command, its arguments, a one-line description, an authority row, an output budget, its error codes with their next steps ([§3.7](#37-one-protocol)), and the profiles that offer it as a native tool.

@@ -29,11 +29,10 @@ use crate::{
     wire::Wire,
 };
 
-/// For the core to answer a hello, however much time the call has.
-const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// For the end of what was cancelled.
 const CANCEL_WAIT: Duration = Duration::from_secs(1);
-/// A core that is started anew is there again by then. One that isn't was switched off.
+/// A core that is started anew is there again by then, and one with too much to do has answered a hello. One that isn't was
+/// switched off.
 const COMES_BACK: Duration = Duration::from_secs(30);
 /// So often is read what came while nobody looked: two megabytes at most. A core that never stops sending can't keep anybody
 /// there.
@@ -421,7 +420,7 @@ impl Client {
 /// Opens a link, and looks at who the core takes this program for before anything is asked.
 fn enter(place: &Place, run: &Run, stops: &Arc<Stops>, until: Instant) -> Result<(Wire, Welcome), Why> {
     let mut link = Wire::connect(&place.socket, stops, until)?;
-    let until = until.min(Instant::now() + HELLO_WAIT);
+    let until = until.min(Instant::now() + COMES_BACK);
     let hello = Hello { protocol: PROTOCOL, client: place.who.hello(), version: place.version.clone(), run: Some(run.in_hello()) };
     match link.send(&[&write_hello(&hello)], until) {
         // (whoever closed it may have said why)

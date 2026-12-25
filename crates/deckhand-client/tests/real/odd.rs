@@ -567,6 +567,17 @@ fn an_end_that_was_faster_than_the_cancel_counts() {
     assert!(matches!(server.client().call(close(1), in_ms(300)), Ok(Answer::Done(_))));
 }
 
+/// On a machine with too much to do a hello can take its time. How long, whoever calls says, and nobody else.
+#[test]
+fn a_core_that_is_slow_to_welcome_is_waited_for() {
+    let server = server(|next| {
+        let mut peer = next();
+        thread::sleep(Duration::from_millis(5200));
+        peer.welcomes(script());
+    });
+    assert!(Client::connect(server.place(), soon()).is_ok());
+    server.serves.join().unwrap();
+}
 /// Whoever is impatient stops the same wait twice, and not the next one, too.
 #[test]
 fn a_second_stop_is_for_the_same_wait() {

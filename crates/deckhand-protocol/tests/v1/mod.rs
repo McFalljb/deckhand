@@ -61,6 +61,8 @@ pub enum When {
     Weakens,
     Window,
     Wide,
+    One,
+    Several,
     Strict,
     StrictMemory,
     StrictSkills,
@@ -83,6 +85,8 @@ impl When {
             "weakens" => Self::Weakens,
             "window" => Self::Window,
             "wide" => Self::Wide,
+            "one" => Self::One,
+            "several" => Self::Several,
             "level=strict" => Self::Strict,
             "memory=strict" => Self::StrictMemory,
             "skills=strict" => Self::StrictSkills,
@@ -99,6 +103,7 @@ impl When {
             Self::Weakens => Some(&[About::HarnessSetting]),
             Self::Window => Some(&[About::Setting]),
             Self::Wide => Some(&[About::Extent]),
+            Self::One | Self::Several => Some(&[About::Reload, About::Restart]),
             _ => None,
         }
     }
@@ -114,6 +119,8 @@ impl When {
             Self::Weakens => matches!(is, Is::HarnessSetting { weakens: true, .. }),
             Self::Window => matches!(is, Is::Setting { window: true, .. }),
             Self::Wide => matches!(is, Is::Extent { wide: true }),
+            Self::One => matches!(is, Is::Reload { several: false, .. } | Is::Restart { several: false, .. }),
+            Self::Several => matches!(is, Is::Reload { several: true, .. } | Is::Restart { several: true, .. }),
             Self::Strict => settings.level == Level::Strict,
             Self::StrictMemory => settings.atlas_memory == Level::Strict,
             Self::StrictSkills => settings.atlas_skills == Level::Strict,
@@ -259,6 +266,7 @@ pub fn v1() -> V1 {
     }
     of.entry(CommandName::AgentDismissBanner).or_default().push("claude_status_dismiss".into());
     // (part of moving an agent there, and a command of its own here)
+    of.entry(CommandName::ConversationResumeCopy).or_default().retain(|old| old != "pi_handoff_part");
     of.entry(CommandName::ConversationReceiveCopy).or_default().push("pi_handoff_part".into());
     // (one command of v1's did two things, by an argument, and each is a command now)
     for (name, old, part) in [(CommandName::LibraryInstructionApply, "instruction_plan", "instruction_plan{apply}"), (CommandName::AtlasDraft, "session_info", "session_info{to:agent}")] {
@@ -300,6 +308,8 @@ pub fn all_facts(command: CommandName) -> Vec<Is> {
             let there = all.into_iter().filter(|(.., other_account)| !other_account || command == CommandName::AgentResume);
             there.map(|(beside, started, other_account)| Is::NewAgent { beside, started, other_account }).collect()
         }
+        About::Reload => [(false, false), (true, false), (false, true)].map(|(several, other_account)| Is::Reload { several, other_account }).into(),
+        About::Restart => [(false, false), (true, false), (false, true)].map(|(several, other_account)| Is::Restart { several, other_account }).into(),
         About::Job => vec![Is::Job],
         About::JobText => [false, true].map(|beyond_author| Is::JobText { beyond_author }).into(),
         About::App => [true, false].map(|listed| Is::App { listed }).into(),
@@ -309,6 +319,14 @@ pub fn all_facts(command: CommandName) -> Vec<Is> {
     }
 }
 
+/// What the core finds when somebody sends this. To make or move files in one's own project is `harmless`, as in v1. And what
+/// is about several agents of a harness names nobody of another machine, so it is never passed on.
+pub fn target(who: Who1, command: CommandName, at: Reach, is: Is) -> Target {
+    use CommandName::*;
+    let harmless = matches!(who, Atlas | Job | Tab) && at <= Reach::SameProject && matches!(command, FileCreate | FileCreateFolder | FileMove | FileCopy);
+    let several = matches!(is, Is::Reload { several: true, .. } | Is::Restart { several: true, .. });
+    Target { harmless, ..Target::new(if several { at.min(Reach::AllLocal) } else { at }, is) }
+}
 /// The most v1 let anybody do with this command.
 pub fn before(v1: &V1, old: &str, who: Who1, target: &Target, settings: &Settings) -> Decision {
     let here = before_at(v1, old, who, target.at, &target.is, settings);
@@ -377,6 +395,19 @@ pub fn all_settings() -> Vec<Settings> {
 /// Every difference, with its reason. `more`: v1 refused or asked. `less`: v1 allowed it, as it came. `less on Strict`, `less on
 /// Free`: the same on that preset, and not on Balanced. `part`: one command now does what several did, and v1 refused or asked for
 /// some of them. `new`: v1 had nothing like it. The third column says about what and how far away, if it isn't everywhere (`place`); `@local` is all of this machine.
+///
+/// **Nobody may less than in v1 unless the plan says so.** So the reason for what is `less` is the sentence of the plan that takes it
+/// away, word for word, or two of them with a `+` (`TO_BE_DECIDED`: there is none, and it can't be given back here).
+const TRUST_ROOT: &str =
+    "Changing permission or scope settings, pairing machines or browsers, approving plugins or service specs, weakening sandbox profiles, copying control tokens, and self-updating.";
+const ACCOUNTS: &str = "agents of the same harness on different accounts don't see each other";
+const TYPED: &str = "once the user has typed in such a tab, only the user closes it";
+const REACH: &str = "how far from its own session an agent may go";
+const SQL: &str = "is for the user and Atlas only";
+const NOBODYS_NOTES: &str =
+    "A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes for everyone | Nothing |";
+const BEYOND_AUTHOR: &str = "So creating or changing one asks the user, except on `Free` (D19).";
+pub const TO_BE_DECIDED: &str = "to be decided";
 pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     // ---- more, for others than the user
     (
@@ -392,7 +423,14 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Job, Tab], "@own_session..same_project", "memory.forget", "§3.16 A, C: an agent may remove notes of its own project"),
     ("more", &[Tab], "started @own_session..linked_projects", "agent.resume", "§3.14 C: it goes on with a child of its own, as v1's skills taught with the harness's own tools"),
     ("more", &[Tab, Plugin], "@local", "confirm.cancel", "§1, 4: a caller may end what it asked for. Only its own questions"),
-    ("more", &[Atlas, Job, Tab, Script, Plugin], "@local", "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
+    ("more", &[Job, Tab, Script, Plugin], "@local", "request.cancel", "§1, 4: the same, for a request. v1 did it when the connection closed"),
+    ("more", &[Atlas], "", "request.cancel", "the same"),
+    ("more", &[Atlas], "atlas foreign muted", "agent.status", "§3.14 C: of the agents it sees in agent.list. v1's pi_tab_status was only for tabs that an agent had opened"),
+    ("more", &[Job], "atlas foreign muted @local", "agent.status", "the same"),
+    ("more", &[Script], "atlas foreign muted other_account @local", "agent.status", "the same: get_state told it of every tab"),
+    ("more", &[Atlas], "atlas foreign muted", "agent.stop", "§3.7: v1's pi_tab_close was only for tabs that an agent had opened. For any other it asks, as closing its tab did"),
+    ("more", &[Job], "atlas foreign muted @local", "agent.stop", "the same, if the user lets jobs close tabs"),
+    ("more", &[Script], "atlas foreign muted other_account @local", "agent.stop", "the same: it asks"),
     (
         "more",
         &[Atlas, Script],
@@ -415,7 +453,8 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("more", &[Here], "@local", "plugin.report", "§3.10 B: a panel's code runs in the window, and reports as it"),
     // ---- new
     ("new", &[Here, Browser], "", "request.outcome", "§3.4: what became of one's own request"),
-    ("new", &[Elsewhere, Atlas, Job, Tab, Script, Plugin], "@local", "request.outcome", "the same"),
+    ("new", &[Atlas], "", "request.outcome", "the same"),
+    ("new", &[Elsewhere, Job, Tab, Script, Plugin], "@local", "request.outcome", "the same"),
     ("new", &[Atlas, Job, Tab], "@local", "ask_user", "§3.14 C"),
     ("new", &[Atlas, Job, Tab], "@local", "action_item.list action_item.withdraw", "§3.14 C: v1's action_item, whose list Pi's integration kept"),
     ("new", &[Atlas, Job, Tab], "@local", "agent.unwatch", "§3.14 D: v1's desk_watch, which was Pi's integration's own"),
@@ -433,7 +472,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Plugin], "@local", "agent.start", "the same: new_chat, which plugins had, and pi_tab_open, which they hadn't"),
     ("part", &[Here, Browser], "", "agent.send wait comment.add agent.held", "§3.7: the user had the one of v1's commands, and the other was an agent's mail or the core's own step"),
     ("part", &[Elsewhere], "@local", "agent.send wait comment.add agent.held", "the same"),
-    ("part", &[Here], "@local", "agent.install conversation.resume_copy", "§3.7: v1's install_agy, for every harness; and pi_handoff, whose second half was the other core's"),
+    ("part", &[Here], "@local", "agent.install", "§3.7: v1's install_agy, for every harness"),
     ("part", &[Browser], "", "memory.note", "§3.16 A: remember and memory_write, which they had, and memory_note, which they hadn't. It is one note"),
     ("part", &[Elsewhere], "@local", "memory.note", "the same"),
     ("part", &[Here], "@paired_machines", "memory.note", "the same"),
@@ -445,19 +484,26 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Here, Browser], "@paired_machines", "memory.search", "the same, as this machine sees it"),
     ("part", &[Here], "@paired_machines", "file.reveal_outside", "the same"),
     ("part", &[Tab], "started @own_session", "tab.close", "§3.7: app_close, for the app tabs it opened itself"),
-    ("part", &[Atlas], "started taken_over, atlas foreign @paired_machines", "agent.send", "§3.7: peer_send, pi_tab_send and pi_prompt"),
-    ("part", &[Job, Script], "atlas foreign started taken_over @local", "agent.send", "the same"),
-    ("part", &[Plugin], "started taken_over @local", "agent.send", "the same"),
+    ("part", &[Atlas], "atlas foreign started taken_over", "agent.send", "§3.7: peer_send, pi_tab_send and pi_prompt"),
+    ("part", &[Job], "atlas foreign started taken_over @local", "agent.send", "the same"),
+    ("part", &[Script, Plugin], "@local", "agent.send", "the same. (What agents may not to each other, §3.13, isn't about these)"),
     ("part", &[Tab], "foreign started taken_over @own_session..linked_projects, atlas @local", "agent.send", "the same"),
-    ("part", &[Job, Script, Plugin], "atlas foreign muted started taken_over @local", "wait", "§3.7: peer_wait and the waits for one's own agents"),
+    ("part", &[Script, Plugin], "@local", "wait", "the same"),
+    ("part", &[Job], "atlas foreign muted started taken_over @local", "wait", "§3.7: peer_wait and the waits for one's own agents"),
+    ("part", &[Atlas], "several @local, plain", "agent.reload", "§3.7: pi_reload for one, and pi_reload_all for several, about which it was asked each time and still is"),
+    ("part", &[Job], "plain @local", "agent.reload", "the same, and nobody is there to say yes to a job"),
+    ("part", &[Script, Plugin, Elsewhere], "@local", "agent.reload", "the same, by their own settings"),
+    ("part", &[Here, Browser], "several @local, other_account plain", "agent.reload", "the same"),
+    ("part", &[Here, Browser], "@local", "agent.restart", "§3.7: restart_session for one, and claude_restart_changed and pi_restart_updated for several"),
+    ("part", &[Elsewhere], "several @local", "agent.restart", "the same: of these it had claude_restart_changed"),
+    ("part", &[Script, Plugin], "several @local", "agent.restart", "the same, and it asks each time, as that did"),
     (
         "part",
         &[Atlas],
-        "atlas foreign muted started taken_over",
-        "agent.reload",
-        "§3.7: pi_reload for one tab, and pi_reload_all and claude_restart_changed, which asked each time. Several at once still do: that is a warning of the command",
+        "plain several @local",
+        "agent.restart",
+        "the same. It goes by its settings, as pi_restart_updated did. About Claude's tabs v1 asked it each time, on Free, too, where it could restart them one by one without a question",
     ),
-    ("part", &[Job, Script], "atlas foreign muted started taken_over @local", "agent.reload", "the same"),
     ("part", &[Tab], "foreign muted started taken_over @own_session..linked_projects, atlas @local", "wait", "the same, for the agents it sees"),
     ("part", &[Atlas], "atlas foreign muted started taken_over @paired_machines", "wait", "the same"),
     (
@@ -476,69 +522,48 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Script, Plugin], "@local", "memory.search", "§3.16 A: a list without words is a search, too. What is found depends on the caller, as in v1"),
     ("part", &[Job, Tab], "@own_session..linked_projects", "memory.search", "the same"),
     ("part", &[Plugin], "@local", "memory.open doc.keep", "§3.7: v1 had an older and a newer command for each, and plugins had the older"),
-    ("part", &[Plugin], "foreign started @local", "doc.reload", "the same"),
+    ("part", &[Plugin], "@local", "doc.reload doc.save", "the same"),
+    ("part", &[Atlas], "@linked_projects..paired_machines", "doc.save", "§3.7: doc_save asked it outside its own folders, and the older save_file didn't"),
+    ("part", &[Job], "@linked_projects..all_local", "doc.save", "the same"),
     // ---- less
-    ("less", &[Atlas], "@local", "service.save", "§3.13: approving a service is the trust root's"),
-    ("less", &[Atlas], "@local", "memory.lock", "§3.16 C: what is locked is the user's"),
-    ("less", &[Browser], "", "update.install", "§3.13: updating Deckhand is the trust root's"),
-    ("less", &[Elsewhere], "@local", "update.install", "the same"),
-    ("less", &[Here], "@paired_machines", "update.install", "the same: another machine is updated by machine.update"),
-    ("less", &[Elsewhere], "@local", "conversation.resume_copy", "§3.7: from the machine it leaves. The other core's part is conversation.receive_copy"),
-    ("less", &[Browser], "", "memory.sql", "§3.16 A: for the user at the window, and Atlas"),
-    ("less", &[Elsewhere, Job, Script], "@local", "memory.sql", "the same"),
-    ("less", &[Tab], "@own_session..linked_projects", "memory.sql", "the same"),
-    ("less", &[Here, Atlas], "@paired_machines", "memory.sql", "the same: each machine's own"),
-    ("less", &[Atlas], "@paired_machines", "memory.note", "§3.16 C: an agent of another machine changes no notes"),
-    ("less", &[Script], "@local", "memory.note", "§3.16 C: nor does a script"),
-    ("less", &[Job, Tab], "@linked_projects..all_local", "memory.note", "§3.16 C: only notes of its own project. In v1 a project was only a word in the note"),
-    ("less", &[Job], "@all_local", "memory.search memory.open", "§3.16 C: a job's agent sees what an agent of its project sees"),
-    ("less", &[Atlas], "@paired_machines", "help confirm.cancel", "an agent asks these of its own machine, about whatever machine"),
-    ("less", &[Atlas], "", "doc.save", "§3.7: doc_save asked outside the agent's own project, and the older save_file didn't"),
-    ("less", &[Job, Script, Plugin], "@local", "doc.save", "the same"),
-    ("less", &[Atlas], "beyond_author", "job.create", "D19: outside its author's limits it asks, except on Free"),
-    ("less", &[Script, Plugin], "beyond_author @local", "job.create", "the same"),
-    ("less", &[Atlas], "beyond_author @local", "job.save", "the same"),
-    ("less", &[Atlas], "taken_over", "tab.close session.close doc.reload", "§3.13: once the user has typed there, only they close it. v1 had this for pi_tab_close alone"),
-    ("less", &[Script, Plugin], "taken_over @local", "tab.close session.close doc.reload", "the same"),
-    ("less", &[Atlas], "muted other_account", "agent.send", "§3.13: a muted tab is left alone, and another account's agents aren't seen. v1 had this for mail, and not for pi_prompt"),
-    ("less", &[Job, Script], "muted other_account @local", "agent.send", "the same"),
+    ("less", &[Atlas], "@local", "service.save", TRUST_ROOT),
+    ("less", &[Browser], "", "update.install", TRUST_ROOT),
+    ("less", &[Elsewhere], "@local", "update.install", TRUST_ROOT),
+    ("less", &[Here], "@paired_machines", "update.install", TRUST_ROOT),
+    ("less", &[Atlas], "@local", "memory.lock", "| The user, in the window | Everything | Everything, locks included |"),
+    ("less", &[Job, Script], "@local", "memory.sql", SQL),
+    ("less", &[Tab], "@own_session..linked_projects", "memory.sql", SQL),
+    ("less", &[Atlas], "@paired_machines", "memory.sql memory.note", NOBODYS_NOTES),
+    ("less", &[Script], "@local", "memory.note", NOBODYS_NOTES),
+    ("less", &[Job, Tab], "@linked_projects..all_local", "memory.note", "Notes of its own project that aren't locked"),
+    ("less", &[Job], "@all_local", "memory.search memory.open", "| A job's agent | As an agent of the job's project."),
+    ("less", &[Atlas], "beyond_author", "job.create", BEYOND_AUTHOR),
+    ("less", &[Script, Plugin], "beyond_author @local", "job.create", BEYOND_AUTHOR),
+    ("less", &[Atlas], "beyond_author @local", "job.save", BEYOND_AUTHOR),
+    ("less", &[Atlas], "taken_over", "tab.close session.close", TYPED),
+    ("less", &[Script, Plugin], "taken_over @local", "tab.close session.close", TYPED),
+    ("less", &[Tab], "taken_over @own_session", "tab.close", TYPED),
+    ("less", &[Atlas], "muted other_account", "agent.send", "agents of the same harness on different accounts don't see each other; a muted tab is left alone"),
+    ("less", &[Job], "muted other_account @local", "agent.send", "agents of the same harness on different accounts don't see each other; a muted tab is left alone"),
+    ("less", &[Atlas], "other_account", "wait conversation.rename agent.reload agent.resume", ACCOUNTS),
+    ("less", &[Atlas], "other_account @local", "agent.restart", ACCOUNTS),
+    ("less", &[Job], "other_account @local", "wait conversation.rename agent.resume", ACCOUNTS),
     (
         "less",
-        &[Plugin],
-        "atlas foreign muted other_account @local",
-        "agent.send",
-        "the same, and §3.13: a message to another's agent is an act, about which a plugin asks. v1's pi_prompt asked nobody",
+        &[Tab],
+        "other_account @local, foreign muted started taken_over @all_local",
+        "wait",
+        "agents of the same harness on different accounts don't see each other + how far from its own session an agent may go",
     ),
-    ("less", &[Atlas], "other_account", "wait agent.status conversation.rename agent.reload", "the same"),
-    ("less", &[Atlas], "other_account @local", "agent.restart", "the same"),
-    ("less", &[Job, Script], "other_account @local", "wait agent.status", "the same"),
-    ("less", &[Plugin], "other_account @local", "wait", "the same"),
-    ("less", &[Tab], "other_account @local, foreign muted started taken_over @all_local", "wait", "the same, and §3.13: it sees agents as far as it reaches"),
-    ("less", &[Job, Script, Plugin], "other_account @local", "conversation.rename", "the same"),
-    ("less", &[Script, Plugin], "other_account @local", "agent.reload", "the same"),
-    ("less", &[Atlas], "atlas foreign muted other_account", "agent.stop", "§3.7: v1 only ended agents that an agent had started. For any other it asks, as closing its tab did"),
-    ("less", &[Job, Script], "atlas foreign muted other_account @local", "agent.stop", "the same"),
-    ("less", &[Atlas], "other_account", "agent.resume", "the same, once it has ended, too"),
-    ("less", &[Job, Script, Plugin], "other_account @local", "agent.resume", "the same"),
-    ("less", &[Tab], "@all_local", "agent.start", "§3.13: it starts one no farther away than it reaches"),
-    ("less", &[Tab], "started taken_over @all_local", "agent.send agent.status", "the same"),
-    ("less", &[Tab], "started @all_local", "agent.stop", "the same"),
-    ("less", &[Tab], "@same_project..all_local", "file.show", "§3.13: a file outside its own session's folder takes more control"),
-    ("less", &[Tab], "foreign taken_over @own_session", "tab.close", "§3.13: a tab it didn't open itself takes more control"),
-    ("less", &[Here, Script], "@local", "agent.report", "§3.14 A: only the agent's own integration knows. v1's own tests used it"),
-    ("less", &[Script], "@local", "comment.take", "the same"),
+    ("less", &[Tab], "@all_local", "agent.start", REACH),
+    ("less", &[Tab], "started taken_over @all_local", "agent.send agent.status", REACH),
+    ("less", &[Tab], "started @all_local", "agent.stop", REACH),
+    ("less", &[Here, Script], "@local", "agent.report", "Pi, Claude Code, Codex, Antigravity, Copilot and the `pi-subagents` fork send facts through one `activity::report`"),
+    ("less", &[Script], "@local", "comment.take", TO_BE_DECIDED),
     // ---- less on one preset
-    ("less on Strict", &[Atlas], "@local", "memory.forget memory.move", "§3.13: on Strict agents write no notes, and to forget or move one is a change of them. v1 asked"),
-    (
-        "less on Strict",
-        &[Atlas],
-        "atlas foreign",
-        "agent.send",
-        "§3.7, §3.13: v1's pi_prompt asked nobody. On Strict a message to an agent that it didn't start itself asks, and nobody writes to Atlas",
-    ),
-    ("less on Strict", &[Script], "atlas foreign @local", "agent.send", "the same, but a script may write to Atlas once the user agrees"),
-    ("less on Strict", &[Job], "atlas foreign @local", "agent.send", "the same, and nobody is there to say yes to a job"),
-    ("less on Free", &[Job], "other_account @local", "agent.reload", "§3.13: another account's agents aren't seen. Elsewhere v1 asked, so a job didn't get there"),
+    ("less on Strict", &[Atlas], "atlas", "agent.send", "on `Strict`, no agent can message Atlas"),
+    ("less on Strict", &[Job], "atlas @local", "agent.send", "on `Strict`, no agent can message Atlas"),
+    ("less on Free", &[Job], "other_account @local", "agent.reload", ACCOUNTS),
 ];
 
 /// What sets this one apart from the first of its kind.
@@ -552,7 +577,8 @@ pub fn fact(is: &Is) -> &'static str {
         Is::Thing { .. } | Is::Agent { .. } => "foreign",
         Is::NewAgent { beside: true, .. } => "beside",
         Is::NewAgent { started: true, .. } => "started",
-        Is::NewAgent { other_account: true, .. } => "other_account",
+        Is::NewAgent { other_account: true, .. } | Is::Reload { other_account: true, .. } | Is::Restart { other_account: true, .. } => "other_account",
+        Is::Reload { several: true, .. } | Is::Restart { several: true, .. } => "several",
         Is::JobText { beyond_author: true } => "beyond_author",
         Is::App { listed: false } => "unlisted",
         Is::Setting { window: true, .. } => "window",

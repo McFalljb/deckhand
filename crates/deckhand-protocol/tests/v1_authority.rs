@@ -51,6 +51,9 @@ fn every_difference_from_v1_is_named() {
     let v1 = v1();
     assert!(v1.may.len() > 450 && v1.class.len() > 60 && v1.of.len() > 330, "{} {} {}", v1.may.len(), v1.class.len(), v1.of.len());
     assert!(NAMED.iter().all(|(.., why)| why.len() > 7));
+    let plan = read("../../docs/plans/rust-core-rewrite.md");
+    let without: Vec<_> = NAMED.iter().filter(|(word, .., why)| word.starts_with("less") && *why != TO_BE_DECIDED && !why.split(" + ").all(|why| plan.contains(why))).collect();
+    assert!(without.is_empty(), "the plan doesn't say that these may less: {without:#?}");
     let named: BTreeSet<String> = NAMED
         .iter()
         .flat_map(|(word, who, place, commands, _)| {
@@ -70,33 +73,31 @@ fn every_difference_from_v1_is_named() {
         for command in CommandName::ALL {
             let olds = v1.of.get(command).map_or(&[][..], Vec::as_slice);
             for (at, is) in Reach::ALL.iter().flat_map(|at| all_facts(*command).into_iter().map(move |is| (*at, is))) {
-                let target = Target::new(at, is);
                 for who in EVERYBODY {
+                    let target = target(who, *command, at, is);
                     let now = now(&asks(who, &policy, &agents, *command, &target));
                     let (mut most, mut least) = (Decision::Deny, Decision::Allow);
                     for old in olds {
                         let then = before(&v1, old, who, &target, &settings);
                         (most, least) = (most.max(then), least.min(then));
                     }
-                    let word = if olds.is_empty() {
-                        if now > Decision::Deny { "new" } else { continue }
-                    } else if now > most {
-                        "more"
-                    } else if now < most {
-                        // (also if another of v1's commands for it was stricter still)
-                        match settings.level {
-                            _ if settings == usual => "less",
-                            Level::Strict if settings == Settings::level(Level::Strict) => "less on Strict",
-                            Level::Free if settings == Settings::level(Level::Free) => "less on Free",
-                            _ => continue,
-                        }
-                    } else if now > least {
-                        // v1 had several commands for it, and not each was for this caller.
-                        "part"
-                    } else {
-                        continue;
+                    let less = match settings.level {
+                        _ if settings == usual => "less",
+                        Level::Strict if settings == Settings::level(Level::Strict) => "less on Strict",
+                        Level::Free if settings == Settings::level(Level::Free) => "less on Free",
+                        _ => "",
                     };
-                    found.entry((word, who, *command)).or_default().insert((at, fact(&is)));
+                    // (each of v1's commands for it counts: it can be less than one of them and more than another, and that is
+                    // two differences)
+                    let words = [
+                        (olds.is_empty() && now > Decision::Deny, "new"),
+                        (!olds.is_empty() && now > most, "more"),
+                        (!olds.is_empty() && now < most && !less.is_empty(), less),
+                        (now <= most && now > least, "part"),
+                    ];
+                    for (_, word) in words.into_iter().filter(|(is_so, _)| *is_so) {
+                        found.entry((word, who, *command)).or_default().insert((target.at, fact(&is)));
+                    }
                 }
             }
         }

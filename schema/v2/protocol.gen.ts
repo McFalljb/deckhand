@@ -881,7 +881,7 @@ export type AgentRef = `agt_${string}` | `tab_${string}` | "parent" | "atlas";
 /**
  * Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is
  * enough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a
- * harness that can't. Of one the user is asked as their settings say, and of several each time.
+ * harness that can't. The user is asked as their settings say, and each time before an agent has several others do it.
  */
 export type AgentReload = { which: AgentSet, };
 /**
@@ -904,7 +904,8 @@ export type AgentReport = { facts: Array<Fact>, began?: Serial, };
 export type AgentRequest = { id: RequestId, agent: AgentId, rights: AgentRights, command: Command, };
 /**
  * Ends one that runs, and starts it anew where it was. One that has ended goes on with `agent.resume`.
- * `losing_work`: it was seen to be at work.
+ * `losing_work`: it was seen to be at work. Scripts and plugins restart several at once and no certain one, and the user
+ * is asked each time.
  */
 export type AgentRestart = { which: AgentSet, losing_work?: boolean, };
 /**

@@ -72,6 +72,10 @@ choice! {
         Agent,
         /// One that is to be started, or to go on.
         NewAgent,
+        /// Agents that read their settings again while they run.
+        Reload,
+        /// Agents that are ended while they run, and started anew.
+        Restart,
         /// A job as it is.
         Job,
         /// What a job will do.
@@ -179,7 +183,9 @@ impl Row {
     /// Whether only this machine's own agents and scripts may: what looks after Deckhand itself, services, what
     /// is remembered or told to every agent here, what an agent says of itself, and what it shows of its own.
     pub const fn local_only(&self) -> bool {
-        matches!(self.agents, Agents::Itself | Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
+        // (what somebody asked for themselves they take back wherever the user may)
+        matches!(self.agents, Agents::Itself if !self.users.elsewhere)
+            || matches!(self.agents, Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
             || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
             || self.as_in_do
     }
@@ -192,13 +198,15 @@ impl Row {
     }
 
     /// When the user is asked about this target, whatever is set for the kind of act. For everybody who isn't the
-    /// user, so that no kind of caller is forgotten.
-    fn asks_about(&self, target: &Target) -> Asks {
+    /// user, so that no kind of caller is forgotten. `an_agent`: or a script or a plugin.
+    fn asks_about(&self, target: &Target, an_agent: bool) -> Asks {
         match self.asks {
             // It will run outside its author's limits (D19).
             Asks::ByAct if target.is == (Is::JobText { beyond_author: true }) => Asks::UnlessFree,
             // Who agrees to this isn't asked by the harness any more.
             _ if matches!(target.is, Is::HarnessSetting { weakens: true, .. }) => Asks::Always,
+            // As in v1: agents go by what is set for one that restarts several, and scripts for one that reloads them.
+            _ if matches!(target.is, Is::Reload { several: true, .. }) && an_agent || matches!(target.is, Is::Restart { several: true, .. }) && !an_agent => Asks::Always,
             asks => asks,
         }
     }
@@ -275,7 +283,8 @@ pub struct Target {
 pub enum Is {
     Itself,
     Deckhand,
-    /// `started`: by the caller. `taken_over`: an agent opened it, and the user has typed there.
+    /// `started`: by the caller, and so is an app's tab in the caller's own session, whoever opened it. `taken_over`: an agent
+    /// opened it, and the user has typed there. For `file.show` it is the session that shows the file, not where the file is.
     Thing {
         started: bool,
         taken_over: bool,
@@ -285,6 +294,7 @@ pub enum Is {
     LibraryItem {
         granted: bool,
     },
+    /// `started`: by the caller. To a caller who handles more than their own work, so is one that any agent started.
     /// `other_account`: of the caller's harness, on another account.
     Agent {
         started: bool,
@@ -298,6 +308,16 @@ pub enum Is {
     NewAgent {
         beside: bool,
         started: bool,
+        other_account: bool,
+    },
+    /// `several`: all of a harness, or all of them that changed. `other_account`: as for `Agent`, if it is one.
+    Reload {
+        several: bool,
+        other_account: bool,
+    },
+    /// The same.
+    Restart {
+        several: bool,
         other_account: bool,
     },
     Job,
@@ -340,6 +360,8 @@ impl Is {
             Self::LibraryItem { .. } => About::LibraryItem,
             Self::Agent { .. } => About::Agent,
             Self::NewAgent { .. } => About::NewAgent,
+            Self::Reload { .. } => About::Reload,
+            Self::Restart { .. } => About::Restart,
             Self::Job => About::Job,
             Self::JobText { .. } => About::JobText,
             Self::App { .. } => About::App,
@@ -358,6 +380,8 @@ impl Is {
             About::LibraryItem => Self::LibraryItem { granted: true },
             About::Agent => Self::Agent { started: true, taken_over: false, muted: false, other_account: false, atlas: false },
             About::NewAgent => Self::NewAgent { beside: false, started: true, other_account: false },
+            About::Reload => Self::Reload { several: false, other_account: false },
+            About::Restart => Self::Restart { several: true, other_account: false },
             About::Job => Self::Job,
             About::JobText => Self::JobText { beyond_author: false },
             About::App => Self::App { listed: true },
@@ -372,6 +396,7 @@ impl Is {
             About::Thing => Self::Thing { started: false, taken_over: false },
             About::LibraryItem => Self::LibraryItem { granted: false },
             About::Agent => Self::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false },
+            About::Reload => Self::Reload { several: true, other_account: false },
             About::JobText => Self::JobText { beyond_author: true },
             About::HarnessSetting => Self::HarnessSetting { guarded: false, weakens: true },
             other => Self::easiest(other),
@@ -383,6 +408,10 @@ impl Is {
     /// Whether only this machine's window may, among the user's places.
     const fn at_the_window(&self) -> bool {
         matches!(self, Self::Extent { wide: true } | Self::Setting { window: true, .. })
+    }
+    /// Whether the user may at the window of a machine that this one is paired with. (Not to restart one certain agent.)
+    const fn from_elsewhere(&self) -> bool {
+        !self.at_the_window() && !matches!(self, Self::Restart { several: false, .. })
     }
     const fn atlas(&self) -> bool {
         matches!(self, Self::Agent { atlas: true, .. })
@@ -441,7 +470,7 @@ pub fn decide_losing(asker: Asker<'_>, command: CommandName, target: &Target, lo
             if row.users.browser == InBrowser::AsksHere { may.map(|_| Verdict::Ask) } else { may }
         }
         // (from there, never on to a third machine)
-        Asker::UserElsewhere => user(row.users.elsewhere && !target.is.at_the_window() && target.at < Reach::PairedMachines, &row, target),
+        Asker::UserElsewhere => user(row.users.elsewhere && target.is.from_elsewhere() && target.at < Reach::PairedMachines, &row, target),
         Asker::Agent(rights) => agent(rights, None, &row, target, lost),
         Asker::Stranded(it) => agent(&it.would, Some(it), &row, target, lost),
         Asker::Script(policy) => script(policy, &row, target),
@@ -523,7 +552,7 @@ fn users_only(message: &str) -> Refusal {
 
 fn user(here: bool, row: &Row, target: &Target) -> Outcome {
     // Another machine only takes what a user may send from elsewhere.
-    if here && (target.at < Reach::PairedMachines || row.users.elsewhere && !target.is.at_the_window()) {
+    if here && (target.at < Reach::PairedMachines || row.users.elsewhere && target.is.from_elsewhere()) {
         return Ok(Verdict::Allow);
     }
     Err(users_only("This can only be done in Deckhand's own window, on the machine it is about."))
@@ -536,17 +565,31 @@ fn whoever(row: &Row, target: &Target) -> Result<(), Refusal> {
     }
     match target.is {
         Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. } => Err(users_only("Only the user does this.")),
-        Is::Agent { other_account: true, .. } | Is::NewAgent { other_account: true, .. } => Err(Refusal::new(ErrorCode::NotFound, "There is no such agent.")),
-        Is::Agent { muted: true, .. } if row.act == Some(Act::MessageAgent) => Err(Refusal::new(ErrorCode::Muted, "The user muted this agent.")),
-        Is::Agent { taken_over: true, .. } | Is::Thing { taken_over: true, .. } if row.act == Some(Act::CloseTab) => {
+        // (to read a document from the disk again closes nothing)
+        Is::Agent { taken_over: true, .. } | Is::Thing { taken_over: true, .. } if row.act == Some(Act::CloseTab) && row.capability() != Some(Capability::Files) => {
             Err(Refusal::new(ErrorCode::TakenOver, "The user has typed there, so only they close it."))
         }
         _ => Ok(()),
     }
 }
 
+/// The same for scripts and plugins.
+fn who_is_no_agent(row: &Row, target: &Target) -> Result<(), Refusal> {
+    if matches!(target.is, Is::Restart { several: false, .. }) {
+        return Err(users_only("Only the user and Atlas restart one certain agent."));
+    }
+    whoever(row, target)
+}
+
 /// The rules that no setting loosens, for agents.
 fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(), Refusal> {
+    match target.is {
+        Is::Agent { other_account: true, .. } | Is::NewAgent { other_account: true, .. } | Is::Reload { other_account: true, .. } | Is::Restart { other_account: true, .. } => {
+            return Err(Refusal::new(ErrorCode::NotFound, "There is no such agent."));
+        }
+        Is::Agent { muted: true, .. } if row.act == Some(Act::MessageAgent) => return Err(Refusal::new(ErrorCode::Muted, "The user muted this agent.")),
+        _ => {}
+    }
     if rights.role == AgentRole::Job {
         if row.as_in_do {
             return Err(users_only("A job's agent can't do this."));
@@ -557,7 +600,7 @@ fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(
         if row.act == Some(Act::Delete) {
             return Err(users_only("A job never deletes anything: nobody is there to agree."));
         }
-        if row.asks_about(target) == Asks::Always {
+        if row.asks_about(target, true) == Asks::Always {
             return Err(users_only("This always needs the user's yes, and nobody watches a job."));
         }
     }
@@ -655,8 +698,8 @@ impl InTheWay {
 fn agent(rights: &AgentRights, stranded: Option<&Stranded>, row: &Row, target: &Target, lost: Option<&str>) -> Outcome {
     let mut way = InTheWay::default();
     let (verdict, capability) = match row.agents {
-        Agents::Itself if target.at < Reach::PairedMachines => {
-            way.add(Liftable::OutOfReach, rights.lifts_reach(Reach::OwnSession));
+        Agents::Itself if target.at < Reach::PairedMachines || !row.local_only() => {
+            way.add(Liftable::OutOfReach, rights.lifts_reach(distance(row, target)));
             (Verdict::Allow, None)
         }
         Agents::May { capability, control, started } => {
@@ -693,7 +736,7 @@ fn by_its_rights(rights: &AgentRights, capability: Capability, control: Control,
     let mut asked = false;
     way.off(target);
 
-    let asks = row.asks_about(target);
+    let asks = row.asks_about(target, true);
     let mut under = None;
     if asks == Asks::UnlessFree && rights.level() != Level::Free {
         asked = true;
@@ -808,7 +851,7 @@ fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {
     if !row.scripts || target.at == Reach::PairedMachines {
         return Err(users_only("A script can't do this."));
     }
-    whoever(row, target)?;
+    who_is_no_agent(row, target)?;
     let mut way = InTheWay::default();
     way.off(target);
     let act = act_of(row, target).map(|act| (act, policy.scripts.act(act)));
@@ -817,7 +860,7 @@ fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {
         way.add(Liftable::NotPermitted, Some(vec![Lifts::Choice(SettingRef::Policy(PolicySet { change, place: Place::Default(Yes) }))]));
     }
     way.told(None)?;
-    let asks = match row.asks_about(target) {
+    let asks = match row.asks_about(target, false) {
         Asks::Always => true,
         Asks::UnlessFree => policy.level != Level::Free,
         Asks::ByAct => false,
@@ -832,12 +875,14 @@ fn plugin(capabilities: &[PluginCapability], row: &Row, target: &Target) -> Outc
     if target.at == Reach::PairedMachines {
         return Err(users_only("A plugin acts only on the machine it runs on."));
     }
-    whoever(row, target)?;
+    who_is_no_agent(row, target)?;
     let mut way = InTheWay::default();
     way.off(target);
     way.told(None)?;
-    // (no level is about plugins, so none lets one do without the user's yes)
-    let asks = row.asks_about(target) != Asks::ByAct || act_of(row, target).is_some();
+    // No level is about plugins, so none lets one do without the user's yes. But the user approved of just this with
+    // `send_text` and `file_write`.
+    let is_approved = |act| matches!(act, Act::MessageAgent | Act::WriteFiles);
+    let asks = row.asks_about(target, false) != Asks::ByAct || act_of(row, target).is_some_and(|act| !is_approved(act));
     Ok(if asks { Verdict::Ask } else { Verdict::Allow })
 }
 

@@ -105,6 +105,7 @@ fn facts(is: Is) -> Vec<(&'static str, bool)> {
             vec![("started", started), ("taken_over", taken_over), ("muted", muted), ("other_account", other_account), ("atlas", atlas)]
         }
         Is::NewAgent { beside, started, other_account } => vec![("beside", beside), ("started", started), ("other_account", other_account)],
+        Is::Reload { several, other_account } | Is::Restart { several, other_account } => vec![("several", several), ("other_account", other_account)],
         Is::JobText { beyond_author } => vec![("beyond_author", beyond_author)],
         Is::App { listed } => vec![("listed", listed)],
         Is::Setting { guarded, window } => vec![("guarded", guarded), ("window", window)],
@@ -124,6 +125,8 @@ fn all_facts(about: About) -> Vec<Is> {
             About::LibraryItem => Is::LibraryItem { granted: bit(0) },
             About::Agent => Is::Agent { started: bit(0), taken_over: bit(1), muted: bit(2), other_account: bit(3), atlas: bit(4) },
             About::NewAgent => Is::NewAgent { beside: bit(0), started: bit(1), other_account: bit(2) },
+            About::Reload => Is::Reload { several: bit(0), other_account: bit(1) },
+            About::Restart => Is::Restart { several: bit(0), other_account: bit(1) },
             About::JobText => Is::JobText { beyond_author: bit(0) },
             About::App => Is::App { listed: bit(0) },
             About::Setting => Is::Setting { guarded: bit(0), window: bit(1) },
@@ -230,7 +233,7 @@ fn user_examples() -> Vec<String> {
     for command in CommandName::ALL {
         for (at, is) in [Reach::OwnSession, Reach::PairedMachines].into_iter().flat_map(|at| all_facts(row(*command).about).into_iter().map(move |is| (at, is))) {
             let there: Vec<_> = facts(is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
-            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. }) || there.is_empty();
+            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. } | Is::Restart { .. }) || there.is_empty();
             for (place, asker) in [("here", Asker::UserHere), ("browser", Asker::UserInBrowser), ("elsewhere", Asker::UserElsewhere)] {
                 let answer = answer(&decide(asker, *command, &Target::new(at, is)));
                 if of_users {
@@ -312,7 +315,7 @@ fn limits() -> [Limit; 9] {
         },
         Limit {
             name: "capability",
-            asks: vec![(C::FileShow, near(thing))],
+            asks: vec![(C::DocKeep, near(thing))],
             shows: vec![(json!(Decision::Deny), vec![NO]), (json!(Decision::Ask), vec!["ask"]), (json!(Decision::Allow), vec![YES])],
             set: |to, n| {
                 to.capabilities.insert(Capability::Files, Decision::ALL[n]);

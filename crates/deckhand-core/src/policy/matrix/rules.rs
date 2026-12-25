@@ -17,7 +17,11 @@ const AREAS: &[(Option<Capability>, &str, &str)] = {
     use Capability::*;
     &[
         (Some(AppTabs), "app.", "§3.13: `new_app_tab`, `app_call`, `app_input`, `app_screenshot`, `app_events`"),
-        (Some(Workspace), "state. session. tab. pane. shell. terminal.", "§3.13: `read_state`, open, focus, split and close tabs and panes, shells, `send_text`"),
+        (
+            Some(Workspace),
+            "state. session. tab. pane. shell. terminal. agent.restart file.show",
+            "§3.13: `read_state`, open, focus, split and close tabs and panes, shells, `send_text`, `restart_session`, `desk_show`",
+        ),
         (Some(Browser), "browser. comment.", "§3.13: `browser_open`, `browser_read`, `browser_act`, `browser_comments`"),
         (Some(Agents), "agent. wait", "§3.13: `peer` messaging, `pi_tab_*`, `pi_prompt`"),
         (Some(Files), "file. file_tree. doc.", "§3.13: Files"),
@@ -26,9 +30,6 @@ const AREAS: &[(Option<Capability>, &str, &str)] = {
         (Some(Library), "library. skill. agent.profile.", "§3.13: Library"),
         (Some(Jobs), "job.", "§3.13: Jobs"),
         (Some(Services), "service.", "§3.13: Services"),
-        // The plan says something else.
-        (Some(Agents), "agent.restart", "§3.13 has `restart_session` in the workspace, and §3.7 made it one of the commands about agents"),
-        (Some(Files), "file.show", "§3.13 has `desk_show` in the workspace. What it became, `deckhand file show`, is one of the commands about files"),
         // The plan doesn't say. By what they are nearest to.
         (Some(Workspace), "project. view. conversation. atlas. notice. setting. setup. quit worktree.session", "what the user sees of their work, and how"),
         (Some(Workspace), "plugin.action plugin.bar_ plugin.style_", "what plugins show there"),
@@ -261,7 +262,17 @@ impl Case {
     }
     /// What the user is asked about each time, whatever they chose.
     fn always_asks(&self) -> bool {
-        matches!(self.is, Is::HarnessSetting { weakens: true, .. })
+        match self.is {
+            Is::HarnessSetting { weakens: true, .. } => true,
+            // (v1: `pi_reload_all` asked each time for Atlas and jobs, and `claude_restart_changed` for scripts)
+            Is::Reload { several: true, .. } => !self.is_script(),
+            Is::Restart { several: true, .. } => self.is_script(),
+            _ => false,
+        }
+    }
+    /// "A caller may end what it asked for", and be told what there is: that goes with what it asked another machine, too.
+    fn is_about_its_own_requests(&self) -> bool {
+        matches!(self.command, CommandName::Help | CommandName::ConfirmCancel | CommandName::RequestCancel | CommandName::RequestOutcome)
     }
     /// "A grant only answers an `Ask`", and "`Deny` and `Strict` always win".
     fn is_granted(&self) -> bool {
@@ -273,7 +284,15 @@ impl Case {
     /// Whether it wouldn't do however much the user allowed, for whoever started the agent gave it less.
     fn was_given_less(&self) -> bool {
         let open = Settings { from: self.of.from, ..Settings::open(self.of.sender) };
-        !self.is_script() && TAKES.iter().any(|(.., is_so)| is_so(&Self { of: open, off: false, ..*self }))
+        !self.is_script() && self.takes_these().any(|(.., is_so)| is_so(&Self { of: open, off: false, ..*self }))
+    }
+    /// "It takes no setting to say what one does oneself" (§3.14 A), but to get to another machine for it.
+    fn takes_these(&self) -> impl Iterator<Item = &'static Rule> {
+        let is_its_own = self.is_its_own();
+        TAKES.iter().filter(move |(_, said, _)| !is_its_own || said.starts_with("reach:"))
+    }
+    fn is_its_own(&self) -> bool {
+        !self.is_script() && self.row().agents == Agents::Itself
     }
 }
 
@@ -284,7 +303,8 @@ const NEVER: &[Rule] = &[
     (UserOnly, "1: no preset or setting can ever delegate the trust root to an agent. (Nor what is the user's own: §3.7)", |it| !it.is_script() && it.row().agents == Agents::Never),
     (UserOnly, "(v1: `script` in its table) a script has the commands for scripts", |it| it.is_script() && !it.row().scripts),
     (UserOnly, "a script belongs to this machine", |it| it.is_script() && it.is_far()),
-    (UserOnly, "§3.14 A: an agent reports to its own machine", |it| it.row().agents == Agents::Itself && it.is_far()),
+    (UserOnly, "(v1: `restart_session` was the user's and Atlas') a script restarts no certain agent", |it| it.is_script() && matches!(it.is, Is::Restart { several: false, .. })),
+    (UserOnly, "§3.14 A: an agent reports to its own machine", |it| it.is_its_own() && it.is_far() && !it.is_about_its_own_requests()),
     (UserOnly, "§3.11: another machine's services are the user's", |it| it.is_far() && it.its_area() == Some(Capability::Services)),
     (UserOnly, "§3.16 C, §3.14: what is remembered, and what every agent is told, is changed by this machine's own agents", |it| {
         it.is_far() && matches!(it.row().act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
@@ -293,10 +313,15 @@ const NEVER: &[Rule] = &[
     (UserOnly, "§3.7: what reaches the user when they don't look, and what counts everywhere, only they set", |it| {
         matches!(it.is, Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. })
     }),
-    (NotFound, "agents of the same harness on different accounts don't see each other", |it| matches!(it.is, Is::Agent { other_account: true, .. } | Is::NewAgent { other_account: true, .. })),
-    (Muted, "a muted tab is left alone", |it| matches!(it.is, Is::Agent { muted: true, .. }) && it.row().act == Some(Act::MessageAgent)),
+    (NotFound, "agents of the same harness on different accounts don't see each other", |it| {
+        let other =
+            matches!(it.is, Is::Agent { other_account: true, .. } | Is::NewAgent { other_account: true, .. } | Is::Reload { other_account: true, .. } | Is::Restart { other_account: true, .. });
+        !it.is_script() && other
+    }),
+    (Muted, "a muted tab is left alone, by other agents", |it| !it.is_script() && matches!(it.is, Is::Agent { muted: true, .. }) && it.row().act == Some(Act::MessageAgent)),
     (TakenOver, "once the user has typed in such a tab, only the user closes it", |it| {
-        matches!(it.is, Is::Thing { taken_over: true, .. } | Is::Agent { taken_over: true, .. }) && it.row().act == Some(Act::CloseTab)
+        // (what reads a document again closes nothing)
+        matches!(it.is, Is::Thing { taken_over: true, .. } | Is::Agent { taken_over: true, .. }) && it.row().act == Some(Act::CloseTab) && it.command != CommandName::DocReload
     }),
     (UserOnly, "a job still can't create jobs. (Nor change, start or stop one, as in v1)", |it| it.is_job() && matches!(it.row().about, About::Job | About::JobText)),
     (UserOnly, "§3.8: what one shows, and a rule one proposes, is on one's own machine", |it| it.row().as_in_do && it.is_far()),
@@ -327,7 +352,7 @@ const TAKES: &[Rule] = &[
 /// What the user is asked about first.
 const ASKS: &[Asking] = &[
     ("`Ask`, or D19. A saved grant answers it", |it| it.asks() && !it.is_granted()),
-    ("a harness asks less from then on", Case::always_asks),
+    ("a harness asks less from then on, or it is about several agents", Case::always_asks),
     ("something would be lost, whoever asks", |it| it.lost),
 ];
 
@@ -346,16 +371,11 @@ enum Right {
 }
 impl Case {
     fn right(&self) -> Right {
-        // "It takes no setting to say what one does oneself": §3.14 A.
-        let is_its_own = !self.is_script() && self.row().agents == Agents::Itself;
-        let so = |rules: &[Rule]| rules.iter().filter(|(.., is_so)| is_so(self)).map(|(code, ..)| *code).collect::<BTreeSet<_>>();
-        let never = if is_its_own {
-            let about_itself = |rule: &&Rule| (self.is_far() && rule.1.starts_with("§3.14 A")) || (self.lost && rule.1.ends_with("something would be lost"));
-            NEVER.iter().filter(about_itself).filter(|(.., is_so)| is_so(self)).map(|(code, ..)| *code).collect()
-        } else {
-            so(NEVER)
-        };
-        let takes = if is_its_own { BTreeSet::new() } else { so(TAKES) };
+        let is_its_own = self.is_its_own();
+        let about_itself = |said: &str| said.starts_with("§3.14 A") || said.ends_with("something would be lost") || said.starts_with("if the agent that started");
+        let never = NEVER.iter().filter(|(_, said, _)| !is_its_own || about_itself(said));
+        let [never, takes] =
+            [never.collect::<Vec<_>>(), self.takes_these().collect()].map(|rules| rules.into_iter().filter(|(.., is_so)| is_so(self)).map(|(code, ..)| *code).collect::<BTreeSet<_>>());
         match (never.is_empty(), takes.is_empty()) {
             (false, _) => Right::Refused { with: never, lifts: false },
             (true, false) => Right::Refused { with: takes, lifts: true },
@@ -438,6 +458,8 @@ fn facts(about: About) -> Vec<(usize, Is)> {
         About::Agent => bits(5, |[started, taken_over, muted, other_account, atlas]| Is::Agent { started, taken_over, muted, other_account, atlas }),
         About::LibraryItem => bits(1, |[granted, ..]| Is::LibraryItem { granted }),
         About::NewAgent => bits(3, |[beside, started, other_account, ..]| Is::NewAgent { beside, started, other_account }),
+        About::Reload => bits(2, |[several, other_account, ..]| Is::Reload { several, other_account }),
+        About::Restart => bits(2, |[several, other_account, ..]| Is::Restart { several, other_account }),
         About::JobText => bits(1, |[beyond_author, ..]| Is::JobText { beyond_author }),
         About::App => bits(1, |[listed, ..]| Is::App { listed }),
         About::Setting => bits(2, |[guarded, window, ..]| Is::Setting { guarded, window }),
@@ -608,7 +630,7 @@ senders! {
     what_the_plan_says_happens_to_atlas Sender::Agent(AgentRole::Atlas), "asked done muted not_found not_permitted out_of_reach switched_off taken_over user_only";
     what_the_plan_says_happens_to_the_agent_of_a_tab Sender::Agent(AgentRole::TabAgent), "asked done given_less muted not_found not_permitted out_of_reach switched_off taken_over user_only";
     what_the_plan_says_happens_to_the_agent_of_a_job Sender::Agent(AgentRole::Job), "done given_less muted not_found not_permitted out_of_reach switched_off taken_over unattended user_only";
-    what_the_plan_says_happens_to_a_script Sender::Script, "asked done muted not_found not_permitted switched_off taken_over user_only";
+    what_the_plan_says_happens_to_a_script Sender::Script, "asked done not_permitted switched_off taken_over user_only";
 }
 
 /// Each sentence decides something by itself in the cases of an ordinary run, and there is no kind of anything that none of them
@@ -704,3 +726,20 @@ macro_rules! parts {
     )* };
 }
 parts! { the_whole_1 0 the_whole_2 1 the_whole_3 2 the_whole_4 3 the_whole_5 4 the_whole_6 5 the_whole_7 6 the_whole_8 7 }
+
+#[test]
+fn workspace_ask_covers_restart_session_and_desk_show() {
+    let mut to = Bounds::none();
+    to.capabilities.insert(Capability::Workspace, Decision::Ask);
+    let commands = commands::one_of_each();
+    let mut room = Room::new(&[chosen(None, &to)]);
+    let role = AgentRole::Atlas;
+    room.desk.does(|cx| {
+        begins(cx, agent(1), Origin::new(StartedBy::User { role }, Some(project(1)), Confinement::None, true)).unwrap();
+    });
+    let who = room.agent(1, role);
+    for (name, is) in [(CommandName::AgentRestart, Is::Restart { several: false, other_account: false }), (CommandName::FileShow, Is::Thing { started: false, taken_over: false })] {
+        assert_eq!(room.sends(who, &commands[&name], Target::new(Reach::OwnSession, is)), End::Asked, "{name}",);
+        room.says_no();
+    }
+}

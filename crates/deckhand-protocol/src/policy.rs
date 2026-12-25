@@ -117,7 +117,7 @@ sentences! {
         ChangeSettings "Change settings such as the model an agent starts with.",
         Quit "Quit Deckhand.",
         Delete "Delete files, checkouts, jobs, or something in the library for good.",
-        WriteFiles "Create, move, copy or save files outside its own project.",
+        WriteFiles "Create, move or copy files outside its own project.",
         OpenLink "Open a link from a document in a browser.",
         WriteLibrary "Change skills, agent profiles, tools, templates or jobs. This can be undone.",
         WriteNote "Save a note for later agents, or replace one.",

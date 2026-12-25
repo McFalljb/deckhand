@@ -38,6 +38,8 @@ fn target(command: CommandName, at: &Value, there: &Value) -> Target {
         Is::LibraryItem { .. } => Is::LibraryItem { granted: of("granted") },
         Is::Agent { .. } => Is::Agent { started, taken_over, muted: of("muted"), other_account, atlas: of("atlas") },
         Is::NewAgent { .. } => Is::NewAgent { beside: of("beside"), started, other_account },
+        Is::Reload { .. } => Is::Reload { several: of("several"), other_account },
+        Is::Restart { .. } => Is::Restart { several: of("several"), other_account },
         Is::JobText { .. } => Is::JobText { beyond_author: of("beyond_author") },
         Is::App { .. } => Is::App { listed: of("listed") },
         Is::Setting { .. } => Is::Setting { guarded, window: of("window") },

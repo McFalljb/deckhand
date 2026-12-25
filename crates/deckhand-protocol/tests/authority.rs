@@ -65,6 +65,8 @@ fn all_facts(about: About) -> Vec<Is> {
         About::Agent => (0..32).map(|n| Is::Agent { started: n & 1 > 0, taken_over: n & 2 > 0, muted: n & 4 > 0, other_account: n & 8 > 0, atlas: n & 16 > 0 }).collect(),
         About::LibraryItem => two(&|granted| Is::LibraryItem { granted }),
         About::NewAgent => (0..8).map(|n| Is::NewAgent { beside: n & 1 > 0, started: n & 2 > 0, other_account: n & 4 > 0 }).collect(),
+        About::Reload => (0..4).map(|n| Is::Reload { several: n & 1 > 0, other_account: n & 2 > 0 }).collect(),
+        About::Restart => (0..4).map(|n| Is::Restart { several: n & 1 > 0, other_account: n & 2 > 0 }).collect(),
         About::JobText => two(&|beyond_author| Is::JobText { beyond_author }),
         About::App => two(&|listed| Is::App { listed }),
         About::Setting => (0..4).map(|n| Is::Setting { guarded: n & 1 > 0, window: n & 2 > 0 }).collect(),
@@ -400,7 +402,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
         let fixed = |is: &Is| {
             matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. })
                 || matches!(is, Is::Agent { taken_over, muted, other_account, .. } if *taken_over || *muted || *other_account)
-                || matches!(is, Is::NewAgent { other_account: true, .. })
+                || matches!(is, Is::NewAgent { other_account: true, .. } | Is::Reload { other_account: true, .. } | Is::Restart { other_account: true, .. })
         };
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
             for (n, (who, make)) in agents.iter().enumerate() {
@@ -443,6 +445,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
             }
         }
     }
+    println!("{turn} standings, {lifted} lifted by so many settings: {sizes:?}; {in_a_project} in a project, {in_both} in both, {placed_again} placed again, {stranded} stranded");
     assert!(lifted > 10_000 && sizes.len() >= 4, "{lifted}: {sizes:?}");
     assert!(in_a_project > 1_000 && in_both > 100 && placed_again > 0 && stranded > 1_000, "{in_a_project} {in_both} {placed_again} {stranded}");
     // (whoever Atlas or another machine sends may in no case go on to a third one)
@@ -553,16 +556,16 @@ fn a_lift_keeps_the_agent_where_it_is_and_says_where_to_set_it() {
     let refused = ask(&child(&policies, Reach::AllLocal, 2).unwrap(), AgentSend, atlas);
     assert_eq!(named(&refused), [default(PolicyChange::Preset(PolicyPreset { preset: Level::Balanced, role: None })), default(far)]);
 
-    let deny = |decision| PolicyChange::Capability(PolicyCapability { role, capability: Capability::Files, decision });
+    let deny = |decision| PolicyChange::Capability(PolicyCapability { role, capability: Capability::Git, decision });
     let mut policies = Policies::new(policy());
     policies.change(Some(&project(1)), deny(Decision::Deny)).unwrap();
     let file = Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false });
-    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), FileShow, file);
+    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), ChangesOpen, file);
     assert_eq!(named(&refused), [SettingRef::Policy(PolicySet { change: deny(Decision::Ask), place: Place::Project(project(1)) })]);
     // Where it holds everywhere, that is where it is changed, whatever else the project set.
     policies.change(Some(&project(1)), PolicyChange::Preset(PolicyPreset { preset: Level::Balanced, role: None })).unwrap();
     policies.change(None, deny(Decision::Deny)).unwrap();
-    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), FileShow, file);
+    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), ChangesOpen, file);
     assert_eq!(named(&refused), [default(deny(Decision::Ask))]);
 }
 

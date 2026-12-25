@@ -129,8 +129,9 @@ stubs! {
         ConversationRename ConversationReceiveCopy ShellOpen TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom ViewFocus
         ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail ProjectForgetMissing WorktreeRemove
         WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection;
-    // (`AgentReload` of `Changed` and of `All` `warns`: v1 asked about several each time, on Free, too. Only the user's own
-    // click for Pi was enough, unless something was still running there)
+    // (`AgentReload` and `AgentRestart` say in what they are about whether it is several: `Changed` and `All`. `authority` asks
+    // about that. They `warn` only of what would be lost: a turn that runs, or what an agent still has in the background. That is
+    // for everybody, the user too)
     agents: AgentStart AgentResume AgentStop AgentRestart AgentReload;
     files: DockCreate;
 }

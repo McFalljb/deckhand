@@ -15,9 +15,29 @@ use deckhand_protocol::{
 
 use super::{
     since_v1::{Case, ENDS, Right, everybody, presets},
-    v1::{Who1, all_facts, v1},
+    v1::{Who1, all_facts, target, v1},
     *,
 };
+
+/// What is never passed on, by hand: these name nothing that could be another machine's. A word with a `.` at its end is a family.
+/// (If one gets such a field, it isn't one of these any more, and has to be asked below.)
+const NAMES_NOTHING: &str = "\
+    help request. ask_user workspace. folder. holder. machine. setting. setup. token. usage. agent.account. \
+    project.rescan worktree.list session.show_none session.next_needing_you session.mark_all_read \
+    view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab \
+    atlas.show atlas.start atlas.pick_model atlas.set_model atlas.set_name atlas.overview notice.clear standing_approval.revoke \
+    update.check update.skip update.later update.download update.set_check web.set_access web.set_listen web.pair web.devices \
+    agent.reload_later agent.install agent.configure_reset agent.extension agent.capabilities agent.rule.list agent.rule.set agent.profile.list \
+    panel.set panel.remove action_item.set action_item.withdraw action_item.list comment.keep comment.take \
+    file.list file.find file.search file.create file.create_folder file.move file.copy file.trash file.reveal_outside file.copy_path \
+    file_tree.expand file_tree.collapse_all file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page doc.recover dock.list \
+    memory.sql memory.rebuild memory.set_enabled memory.set_retention skill.lint \
+    library.instructions library.instructions_set library.instructions_adopt library.adoptions ledger.check ledger.record \
+    proposal.list proposal.rejected grant.create grant.list job.list job.set_pi_path job.set_limits \
+    plugin.list plugin.check plugin.revoke_remote_panel plugin.set_enabled plugin.pause_all plugin.allow_hide_rows plugin.register_action \
+    plugin.prompt plugin.exec plugin.style_clear plugin.store";
+/// These name something there, and are about what is shown here.
+const DONE_HERE: [CommandName; 5] = [CommandName::ProjectSelect, CommandName::SessionFocus, CommandName::ConversationResumeCopy, CommandName::TerminalCopySelection, CommandName::TerminalOpenLink];
 
 /// Whoever has something passed on could have had it done there in v1, too, and the user says yes to it here. What this machine
 /// doesn't know of it, it takes for what takes the most.
@@ -36,15 +56,18 @@ fn what_is_passed_on_passes_this_sides_rules_first() {
     // (some are about what is shown here, and done here)
     let (here, far): (Vec<_>, Vec<_>) = far.into_iter().partition(|command| tables::stays_here(command.name()));
     let names = |all: &[Command]| all.iter().map(Command::name).collect::<Vec<_>>();
-    println!("done here: {:?}\nname nothing of another machine: {:?}", names(&here), names(&nothing));
+    let names_nothing = |name: &CommandName| NAMES_NOTHING.split_whitespace().any(|it| if it.ends_with('.') { name.as_str().starts_with(it) } else { name.as_str() == it });
+    assert_eq!(names(&nothing), CommandName::ALL.iter().copied().filter(names_nothing).collect::<Vec<_>>());
+    assert_eq!(names(&here), DONE_HERE);
     let mut counts = Counts::default();
     for settings in &presets() {
         let (mut room, senders) = everybody(settings);
         for (command, ((who, _), sender)) in far.iter().flat_map(|command| ENDS.iter().zip(senders).map(move |sender| (command, sender))) {
             let name = command.name();
             let right = |who| {
-                let of = |is| Case { settings, command: name, about: Target::new(Reach::PairedMachines, is), who }.right(&v1, who);
-                let each = all_facts(name).into_iter().map(|is| if let Right::Just(it) = of(is) { it } else { panic!("a preset") });
+                let of = |about| Case { settings, command: name, about, who }.right(&v1, who);
+                let there = all_facts(name).into_iter().map(|is| target(who, name, Reach::PairedMachines, is)).filter(|it| it.at == Reach::PairedMachines);
+                let each = there.map(|about| if let Right::Just(it) = of(about) { it } else { panic!("a preset") });
                 each.min().expect("it is about something")
             };
             let end = match &room.asks(sender, command)[..] {
@@ -157,4 +180,32 @@ fn approving_a_proposal_does_not_approve_a_new_loss() {
     let part = Play { lost: Some("The template has unsaved changes."), ..about.into() };
     assert_eq!(room.sends_as(How::AsAPart, WINDOW, whole, save, part), End::Asked);
     room.is_answered(save, &[WINDOW]);
+}
+
+#[test]
+fn the_approver_gets_the_acceptance_and_the_sender_gets_the_result() {
+    let mut room = Room::new(&[]);
+    let role = AgentRole::TabAgent;
+    room.desk.does(|cx| {
+        begins(cx, agent(1), Origin::new(StartedBy::User { role }, Some(project(1)), Confinement::None, true)).unwrap();
+    });
+    let sender = room.agent(1, role);
+    room.sets(PolicySet { place: Place::Default(Yes), change: PolicyChange::Capability(PolicyCapability { role, capability: Capability::Agents, decision: Decision::Ask }) });
+    let start = &commands::one_of_each()[&CommandName::AgentStart];
+    let about = Target::new(Reach::OwnSession, Is::NewAgent { beside: false, started: false, other_account: false });
+    assert_eq!(room.sends(sender, start, about), End::Asked);
+    let (_, request) = room.asked.unwrap();
+    let (ask, tokens) = room.question();
+    let yes = room.desk.asks(&mut room.all[WINDOW], ConfirmAccept { ask, token: tokens[&WINDOW].clone() });
+    assert!(matches!(&room.desk.hears(&mut room.all[WINDOW])[..],
+        [CoreMessage::Result(ResultMessage {
+            id, result: Said::Final(Finally { answer: Final::Ok(_), .. }), ..
+        })] if *id == yes
+    ));
+    assert!(matches!(&room.desk.hears(&mut room.all[sender])[..],
+        [CoreMessage::Finished(Finished {
+            id, answer: Final::Ok(_), ..
+        })] if *id == request
+    ));
+    room.has_run(start, &End::Done);
 }

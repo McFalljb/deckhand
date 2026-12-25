@@ -1035,7 +1035,7 @@ row = [
   { id = "command:claude_rename", status = "merged", lane = "W4-A", into = "conversation.rename", fp = "3fb5685c8567f98e" },
   { id = "command:claude_restart", status = "merged", lane = "W4-A", into = "agent.resume", fp = "80b8618f19cb1ca4" },
   { id = "command:claude_restart_anyway", status = "merged", lane = "W4-A", into = "agent.restart", fp = "0b56834b8fee94bf" },
-  { id = "command:claude_restart_changed", status = "merged", lane = "W3-B", into = "agent.reload", fp = "f5ec5a1d7330b513" },
+  { id = "command:claude_restart_changed", status = "merged", lane = "W3-B", into = "agent.restart", fp = "f5ec5a1d7330b513" },
   { id = "command:claude_restore_history", status = "kept", lane = "W4-A", note = "after a restart the closed Claude Code sessions are still listed", fp = "0610cf8ee7fd7c90" },
   { id = "command:claude_resume", status = "kept", lane = "W4-A", v2 = "agent.resume", fp = "0b02846094a7a8bf" },
   { id = "command:claude_status_dismiss", status = "kept", lane = "W4-A", note = "a status banner the user closed stays closed until there is something new to say", fp = "7d924209869f3a46" },

@@ -199,9 +199,10 @@ pub const fn of(command: CommandName) -> Row {
         AgentStart => own(Agents, NewAgent).plugin(RunProcess),
         AgentResume => workspace(Agents, NewAgent).plugin(RunProcess).or_what_it_started(),
         AgentStop => workspace(Agents, Agent).act(CloseTab).or_what_it_started(),
-        // (one that runs: it is ended first. One that has ended goes on with `agent.resume`)
-        AgentRestart => deckhand(OWNER, Agents, Agent).act(RestartAgent),
-        AgentReload => workspace(Agents, Agent).act(RestartAgent).plugin(RunProcess),
+        // (those that run: they are ended first. One that has ended goes on with `agent.resume`. Scripts, plugins and the user
+        // elsewhere: only several at once)
+        AgentRestart => Row { scripts: true, ..deckhand(ALL, Workspace, Restart).act(RestartAgent).plugin(RunProcess) },
+        AgentReload => workspace(Agents, Reload).act(RestartAgent).plugin(RunProcess),
         AgentReloadLater | AgentDismissBanner | AgentHeld => user(ALL),
         AgentSend => own(Agents, Agent).act(MessageAgent).plugin(SendText),
         AgentReply | AgentMailCancel => itself(NOBODY),
@@ -246,13 +247,14 @@ pub const fn of(command: CommandName) -> Row {
         FileRevealOutside => workspace(Files, Thing).users(WINDOWS),
         FileCopyPath => workspace(Files, Thing),
         FileOpen => workspace(Files, Thing).plugin(Focus),
-        FileShow => own(Files, Thing).plugin(Focus),
+        FileShow => own(Workspace, Thing).plugin(Focus),
         FileTreeExpand | FileTreeCollapseAll | FileTreeReveal | FileTreeSetRoot | FileTreeFilter => workspace(Files, Thing).plugin(Display),
         FileTreeHideIgnored | FileTreePage => user(OWNER),
 
         DocOpen | DocCompare | DocClose => workspace(Files, Thing),
         DocEdit | DocUndo | DocRedo => workspace(Files, Thing).writes_files(),
-        DocSave => workspace(Files, Thing).act(WriteFiles).writes_files().plugin(FileWrite),
+        // (no act of its own: who may change the text may save it)
+        DocSave => workspace(Files, Thing).writes_files().plugin(FileWrite),
         DocReload => workspace(Files, Thing).act(CloseTab).plugin(FileWrite),
         DocKeep => workspace(Files, Thing).plugin(FileWrite),
         DocRecover | DocImage => user(ALL),
@@ -293,7 +295,7 @@ pub const fn of(command: CommandName) -> Row {
         MemoryPin => own(Memory, Shared).act(CurateNotes).asks(Asks::UnlessFree).no_scripts().users(HERE),
         MemoryLock | MemorySetEnabled => user(HERE),
         MemoryMove => deckhand(HERE, Memory, Shared).act(CurateNotes),
-        MemorySql => deckhand(HERE, Memory, Deckhand),
+        MemorySql => deckhand(ALL, Memory, Deckhand),
         MemoryRebuild => workspace(Memory, Deckhand).plugin(RunProcess),
         MemorySetRetention | MemoryLinkProjects => deckhand(HERE, Memory, Deckhand).act(ChangeSettings),
 

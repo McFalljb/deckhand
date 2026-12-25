@@ -316,24 +316,23 @@ impl Room {
         self.all.iter_mut().for_each(|it| drop(self.desk.hears(it)));
     }
     /// Somebody says yes with this. How the last command ends for its sender then: not at all, if it doesn't count. Whoever says
-    /// yes hears what became of that, and nobody hears anything else.
+    /// yes hears whether it was accepted, whoever asked hears how it ended, and nobody else hears of either.
     fn says_yes(&mut self, by: Who, ask: AskId, token: AcceptToken) -> Option<End> {
         let (sender, request) = self.asked.expect("somebody sent something");
         let yes = self.desk.asks(&mut self.all[by], ConfirmAccept { ask, token });
-        let mut heard = self.desk.hears(&mut self.all[by]);
-        if by != sender {
-            heard.extend(self.desk.hears(&mut self.all[sender]));
-        }
-        heard.sort_by_key(|it| matches!(it, CoreMessage::Finished(_)));
-        match &heard[..] {
-            [CoreMessage::Result(ResultMessage { id, result: Said::Final(_), .. }), rest @ ..] if *id == yes => match rest {
-                [] => None,
-                [CoreMessage::Finished(Finished { id, answer: Final::Ok(_), .. })] if *id == request => Some(End::Done),
-                [CoreMessage::Finished(Finished { id, answer: Final::Refused(it), .. })] if *id == request => Some(End::Refused(it.refusal.clone())),
-                other => panic!("{other:?}, after a yes to {request:?}"),
-            },
+        let mut heard: Vec<_> = (0..self.all.len()).map(|who| self.desk.hears(&mut self.all[who])).collect();
+        assert!(!heard[by].is_empty(), "whoever says yes hears nothing");
+        let CoreMessage::Result(ResultMessage { id, result: Said::Final(Finally { answer, .. }), .. }) = heard[by].remove(0) else { panic!("a yes ends at once") };
+        assert_eq!(id, yes);
+        let end = match &std::mem::take(&mut heard[sender])[..] {
+            [] => None,
+            [CoreMessage::Finished(Finished { id, answer: Final::Ok(_), .. })] if *id == request => Some(End::Done),
+            [CoreMessage::Finished(Finished { id, answer: Final::Refused(it), .. })] if *id == request => Some(End::Refused(it.refusal.clone())),
             other => panic!("{other:?}, after a yes to {request:?}"),
-        }
+        };
+        assert!(heard.iter().all(Vec::is_empty), "somebody else hears of it: {heard:?}");
+        assert_eq!(matches!(answer, Final::Ok(_)), end.is_some(), "a yes is accepted if it counts, and only then: {answer:?}");
+        end
     }
 }
 

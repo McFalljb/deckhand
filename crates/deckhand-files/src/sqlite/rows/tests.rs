@@ -384,11 +384,13 @@ fn a_new_store_is_whole_or_there_is_none() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("core.db");
         let (met, _) = drive::with(at, Trouble::Killed, || drop(open(&path, "0")));
+        if let Ok(about) = path.metadata() {
+            assert!(about.len() > 0 && !folder.path().join("core.db.new").exists(), "it has its name, and it isn't whole");
+        }
         let mut rows = open(&path, "0").unwrap();
         assert!(rows.commit([("tabs", "1", Some("x"))], Lasts::PowerCut).unwrap() == 1 && !rows.may_lack());
         drop(rows);
-        // (giving it its name is no step of this drive. So here one that was killed can still do that)
-        let left = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).filter(|name| name != "core.db" && name != "core.db.new-wal");
+        let left = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).filter(|name| name != "core.db");
         assert_eq!(left.count(), 0, "nothing is left beside it");
         if !met {
             assert!(at > 10);

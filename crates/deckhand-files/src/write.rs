@@ -114,54 +114,64 @@ fn write_atomic_with(path: &Path, bytes: &[u8], mode: u32, lasts: Lasts, at: &mu
     let kept = if lasts == Lasts::PowerCut { promised(at(At::Written).and_then(|()| sync(&temporary.file, Sync::InOrder)))? } else { Ok(()) };
     at(At::Synced)?;
     rename(&temporary.path, path)?;
+    temporary.goes = None;
     // (this one covers the text too)
     let named = at(At::Renamed).and_then(|()| if lasts == Lasts::PowerCut { sync_folder(folder_of(path), Sync::Kept) } else { Ok(()) });
     kept.and(named).map_err(WriteError::NotKept)
 }
 
-/// A new file beside another. It is removed again if it is still there, and still this one.
+/// A new file beside another.
 pub(crate) struct Temporary {
     pub path: PathBuf,
     pub file: File,
-    /// Whatever has its name stays.
-    pub keep: bool,
+    /// Which file is removed when this is dropped, if that is the one at `path` then: at first the new one. `None`: whatever is there
+    /// stays.
+    pub goes: Option<Number>,
 }
 
 impl Temporary {
     /// Makes `<start><name><end>` beside `path`. A long name is cut, to leave room for the rest.
     pub fn beside(path: &Path, mode: u32, start: &str, end: &str) -> io::Result<Self> {
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut whole = OsString::from(start);
-        if name.len() + start.len() + end.len() <= 255 {
-            whole.push(name);
-        } else {
-            let name = name.to_string_lossy();
-            whole.push(&name[..name.floor_char_boundary(200)]);
-        }
-        whole.push(end);
-        let path = path.with_file_name(whole);
+        let path = path.with_file_name(name_beside(name, start, end));
         let file = File::options().write(true).create_new(true).mode(mode).custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32).open(&path)?;
-        Ok(Self { path, file, keep: false })
+        let goes = Some(number(&file.metadata()?));
+        Ok(Self { path, file, goes })
     }
+}
+pub(crate) fn name_beside(name: &OsStr, start: &str, end: &str) -> OsString {
+    let mut whole = OsString::from(start);
+    if name.len() + start.len() + end.len() <= 255 {
+        whole.push(name);
+    } else {
+        let name = name.to_string_lossy();
+        whole.push(&name[..name.floor_char_boundary(200)]);
+    }
+    whole.push(end);
+    whole
 }
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let is_ours = || Some(same_file(&self.path.symlink_metadata().ok()?, &self.file.metadata().ok()?));
-        if !self.keep && is_ours() == Some(true) {
+        if self.goes.is_some() && self.goes == self.path.symlink_metadata().ok().as_ref().map(number) {
             // (nothing depends on it: a name of its own, which `sweep` finds again)
             let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
-pub(crate) fn same_file(a: &Metadata, b: &Metadata) -> bool {
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
+/// Which file it is: its disk, and its number there.
+pub(crate) type Number = (u64, u64);
+pub(crate) fn number(about: &Metadata) -> Number {
+    (about.dev(), about.ino())
 }
 
 /// Sixteen hex digits that no other temporary file here has.
 pub(crate) fn nonce() -> String {
     format!("{:016x}", RandomState::new().hash_one(std::process::id()))
+}
+pub(crate) fn is_nonce(text: &[u8]) -> bool {
+    text.len() == 16 && text.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) fn permissions(mode: u32) -> Mode {
@@ -342,7 +352,7 @@ pub(crate) fn rename_new_at(from: Name, to: Name) -> rustix::io::Result<()> {
 /// [`rename_new`] on a disk that can't do it in one step. It takes the name first, with something empty, which fails if anything has
 /// it, and then renames over that. A folder only ever goes over an empty one.
 ///
-/// It can't see one thing: that somebody puts a file of theirs in the place of ours in the very moment between the two.
+/// Between the two a file that somebody puts in the place of ours is lost, and if the core is killed there, the empty one stays.
 pub(crate) fn take_and_rename(from: Name, to: Name) -> rustix::io::Result<()> {
     let is_folder = FileType::from_raw_mode(rustix::fs::statat(from.0, from.1, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) == FileType::Directory;
     let ours = if is_folder {
@@ -394,7 +404,7 @@ pub fn sweep(path: &Path, now: SystemTime, age: Duration) {
 
 /// Whether a name that goes on like this after a file's own is what a killed [`write_atomic`] left of it.
 pub(crate) fn is_litter(end: &str) -> bool {
-    end.strip_prefix(".tmp-").is_some_and(|digits| digits.len() == 16 && digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')))
+    end.strip_prefix(".tmp-").is_some_and(|digits| is_nonce(digits.as_bytes()))
 }
 
 /// Removes files beside `path` that are named as it is and then as `is_litter` says, and are older than `age`.

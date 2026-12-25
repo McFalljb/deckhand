@@ -47,7 +47,7 @@ pub use crate::{
     read::{Over, ReadError},
     write::Sync,
 };
-use crate::{save::Saved, tree::is_unfinished};
+use crate::{save::Saved, tree::is_unfinished, write::is_nonce};
 
 /// Which thing it is, whatever its name is now. One that is made later can have the same numbers, but was born later.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -295,7 +295,7 @@ const REMOVING: &str = ".removing-";
 /// Whether an act gave something this name, with a number in it that nobody else knows: only by such a name does anything go for good.
 pub fn is_own(name: &OsStr) -> bool {
     let (start, number) = name.as_bytes().split_at(name.len().saturating_sub(16));
-    is_unfinished(name) || (start.ends_with(REMOVING.as_bytes()) && number.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')))
+    is_unfinished(name) || (start.ends_with(REMOVING.as_bytes()) && is_nonce(number))
 }
 
 /// So much of a name that there is room for what comes after it.

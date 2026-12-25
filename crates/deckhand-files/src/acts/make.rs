@@ -94,28 +94,19 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     pub(super) fn new_folder<'a>(&mut self, at: At<'_, D::Folder>, mode: u32, way: &'a Path, made: &mut Made<'a>) -> Result<(D::Folder, Thing), Hitch> {
         self.step()?;
         self.drive.new_folder(at.0, at.1, mode)?;
-        made.insert(way, None);
-        let folder = self.drive.enter(at.0, at.1)?;
-        let is = self.drive.about_open(Open::Folder(&folder))?;
-        made.insert(way, Some(is.id));
-        Ok((folder, is))
+        let folder = self.drive.enter(at.0, at.1);
+        noted(made, way, folder.and_then(|folder| self.drive.about_open(Open::Folder(&folder)).map(|is| (folder, is))))
     }
     pub(super) fn new_file<'a>(&mut self, at: At<'_, D::Folder>, mode: u32, way: &'a Path, made: &mut Made<'a>) -> Result<(D::File, Thing), Hitch> {
         self.step()?;
         let file = self.drive.new_file(at.0, at.1, mode)?;
-        made.insert(way, None);
-        let is = self.drive.about_open(Open::File(&file))?;
-        made.insert(way, Some(is.id));
-        Ok((file, is))
+        noted(made, way, self.drive.about_open(Open::File(&file)).map(|is| (file, is)))
     }
     /// (Nothing opens a link. So this is the first look at it, before anybody else can know its name.)
     pub(super) fn new_link<'a>(&mut self, at: At<'_, D::Folder>, to: &OsStr, way: &'a Path, made: &mut Made<'a>) -> Result<Thing, Hitch> {
         self.step()?;
         self.drive.new_link(at.0, at.1, to)?;
-        made.insert(way, None);
-        let is = self.drive.about(at.0, at.1)?;
-        made.insert(way, Some(is.id));
-        Ok(is)
+        Ok(noted(made, way, self.drive.about(at.0, at.1).map(|is| ((), is)))?.1)
     }
 
     fn fill(&mut self, mut file: D::File, text: &[u8], how: Sync) -> Result<(), Hitch> {
@@ -147,6 +138,11 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
         if_it_can(self.drive.sync(Open::Folder(folder), how))
     }
+}
+
+fn noted<'a, T>(made: &mut Made<'a>, way: &'a Path, it: Result<(T, Thing), Errno>) -> Result<(T, Thing), Hitch> {
+    made.insert(way, it.as_ref().ok().map(|(_, is)| is.id));
+    Ok(it?)
 }
 
 /// Tells a sync that this disk doesn't have from one that failed.

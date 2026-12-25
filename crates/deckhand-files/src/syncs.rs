@@ -1,5 +1,6 @@
 //! How often each operation waits for the disk, to the exact number. On a Mac a [`Kept`] flushes the whole drive for
-//! every program that runs, so an operation has one at most, and what comes before it is only put in order.
+//! every program that runs, so an operation has one at most, and what comes before it is only put in order. (A disk
+//! that can't do that needs two, as decided: a text has to be there before its name is.)
 
 use crate::{
     accounts::update,

@@ -86,6 +86,7 @@ fn row_json(row: &Row) -> Value {
         "scripts": row.scripts,
         "plugins": match row.plugins { Plugins::Never => json!("never"), Plugins::Itself => json!("itself"), Plugins::With(capability) => json!(capability) },
         "local_only": row.local_only(),
+        "as_in_do": row.as_in_do,
     })
 }
 

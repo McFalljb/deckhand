@@ -100,6 +100,11 @@ fn an_older_store_can_know_what_nobody_knew() {
     let no = || Says::End(refused(ErrorCode::Declined));
     assert!(asked(row(), &said_no).may(&no(), &Store::default()).is_err());
     assert_eq!(asked(row(), &[&said_no[..], &[lacks]].concat()).may(&no(), &Store::default()), Ok(()));
+    // Nor did this store ever hear that it was let go of. (The same core still says that nobody knows.)
+    let [sent, written, declined, has, _, sent_again, interrupted] = said_no;
+    let not_stored = [sent, written, declined, has, NotLetGo, sent_again, interrupted, CoreEnded { older: false, lacks: false }];
+    assert_eq!(asked(row(), &not_stored).may(&no(), &Store::default()), Ok(()));
+    assert!(asked(row(), &not_stored[..7]).may(&no(), &Store::default()).is_err());
 }
 /// They heard that nobody knows. The next core has a reason of its own to say so: the one that ended while it acted.
 #[test]

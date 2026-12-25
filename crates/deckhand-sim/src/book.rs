@@ -1,5 +1,6 @@
 //! The book: what each request does, and what happened to it, in its order (`Was`). The world says what left the core, what was
-//! stored and what was said, and its client says what it has. Nothing in it is the core's word, and nothing is a guess.
+//! stored and what was said, and its client says what it has. Nothing in it is the core's word, and nothing is a guess. (Only of
+//! two requests that want the very same does the core say which one it did something for, and which one its question is about.)
 //!
 //! **What may be said of a request now** stands in one place, `Asked::may`: for an answer, for the reply to `request.outcome`,
 //! and for doing it once more. It is worked out from the record each time, and names what it misses.
@@ -7,7 +8,7 @@
 //! | What is said | When it is right |
 //! |---|---|
 //! | its end, for the first time | *done:* all that it does has come, and nobody had said no before the last of it left. *Refused:* nothing of it was done, and the run gave that reason; or whoever does the work says it in their own words |
-//! | its end once more | it is the first one, whole, whatever was said in between |
+//! | its end once more | it is the first one, whole, whatever was said in between. Only after *nobody knows* another can come: from an older store that still has it, or from one that never heard that it was let go of |
 //! | it still runs | it was sent to this core, which hasn't said its end |
 //! | it never ran; it is done anew | nothing of it was ever done. If they were told that nobody knows: the store never heard that it was let go of (`NotLetGo`, and then `CoreEnded`) |
 //! | its answer isn't kept | nothing gives a reason for that yet. It would be a secret, or an answer that is too large |
@@ -437,8 +438,11 @@ impl Asked {
         }
         let word = record.iter().rposition(|it| matches!(it, Was::Unknown | Was::NeverRan) || matches!(it, Was::End(end) if is_unknown(end)));
         let was_unsure = word.filter(|at| record[*at] != Was::NeverRan);
-        let knows_better = |from| (from..until).any(|at| matches!(record[at], Was::CoreEnded { .. }) && owes(&record[..at], &Was::NotLetGo));
-        if was_unsure.is_none_or(knows_better) { Ok(()) } else { Err("of what nobody knew before, nobody says that it never ran, nor does it once more") }
+        if was_unsure.is_none_or(|from| (from..until).any(|at| self.never_heard(at))) { Ok(()) } else { Err("of what nobody knew before, nobody says that it never ran, nor does it once more") }
+    }
+    /// The core ends there, and its store never heard that the request was let go of.
+    fn never_heard(&self, at: usize) -> bool {
+        matches!(self.record[at], Was::CoreEnded { .. }) && owes(&self.record[..at], &Was::NotLetGo)
     }
     /// The entry that says why nobody can tell what became of it. If nothing has come of the last time that it was sent, what
     /// was before that counts still.
@@ -486,11 +490,12 @@ impl Asked {
         let is_asked = until.iter().rev().find(|it| matches!(it, Was::Asks | Was::Agreed(_))) == Some(&Was::Asks);
         self.did_in(until) || !is_asked && self.next(until).is_some_and(|nth| self.acts(nth))
     }
-    /// The first word on how it ended. That nobody knew it is none any more once an older store is back, for that one can know.
+    /// The first word on how it ended. That nobody knew it is none any more once a core has another store, or one that never heard
+    /// why: that one can know.
     pub fn end(&self) -> Option<&End> {
-        let now = self.now();
-        now.iter().enumerate().find_map(|(at, it)| match it {
-            Was::End(end) if !is_unknown(end) || !now[at..].iter().any(|it| matches!(it, Was::CoreEnded { lacks: true, .. })) => Some(end),
+        let can_know = |from: usize| (from..self.record.len()).any(|at| matches!(self.record[at], Was::CoreEnded { lacks: true, .. }) || self.never_heard(at));
+        (self.began()..self.record.len()).find_map(|at| match &self.record[at] {
+            Was::End(end) if !is_unknown(end) || !can_know(at) => Some(end),
             _ => None,
         })
     }

@@ -18,11 +18,11 @@ use rustix::{
 };
 
 use crate::{
-    acts::{Bin, Drive, Id, Kind, Open, SignIn, Thing, Whole},
+    acts::{Bin, Drive, Id, Kind, Open, SignIn, Thing, Whole, is_own},
     credentials::{Credentials, Places},
     read::{self, Links, Of, Over, ReadError, is_name},
     save::{self, Saved, Why},
-    tree::{open_folder_as, unlock},
+    tree::open_folder_as,
     write::{Sync, make_folders, nonce, permissions, rename_new_at, sync},
 };
 
@@ -303,13 +303,11 @@ impl Drive for System {
     }
 
     fn unlink(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
+        assert!(is_own(name), "nothing goes by a name that others know");
         rustix::fs::unlinkat(&within.fd, one(name)?, AtFlags::empty())
     }
     fn remove_folder(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
         rustix::fs::unlinkat(&within.fd, one(name)?, AtFlags::REMOVEDIR)
-    }
-    fn unlock(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
-        unlock(within.fd.as_fd(), one(name)?)
     }
 
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError> {

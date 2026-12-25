@@ -8,7 +8,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Bin, Drive, Errno, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Whole},
+    acts::{Bin, Drive, Errno, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Whole, is_own},
     save::{Saved, Why},
 };
 
@@ -221,8 +221,13 @@ impl Drive for Disk {
         Ok(())
     }
     fn set_mode(&mut self, of: Open<'_, Self>, mode: u32) -> Result<(), Errno> {
-        let (Open::Folder(Folder { node, .. }) | Open::File(File { node, .. })) = of;
-        self.changes()?.node(*node).about.mode = mode;
+        let tree = &mut *self.changes()?;
+        let node = match of {
+            // (a system wants it opened to be read for that)
+            Open::Folder(Folder { node, .. }) => tree.may(*node, READ | SEARCH).map(|()| node)?,
+            Open::File(File { node, .. }) => node,
+        };
+        tree.node(*node).about.mode = mode;
         Ok(())
     }
     fn sync(&mut self, of: Open<'_, Self>, how: Sync) -> Result<(), Errno> {
@@ -238,6 +243,7 @@ impl Drive for Disk {
     }
 
     fn unlink(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
+        assert!(is_own(name), "nothing goes by a name that others know");
         let tree = &mut *self.changes()?;
         let (name, node) = tree.going(within, name)?;
         if tree.nodes[&node].about.kind == Kind::Folder {
@@ -259,12 +265,6 @@ impl Drive for Disk {
             tree.may(node, WRITE)?;
         }
         tree.drop_name(within.node, &name);
-        Ok(())
-    }
-    fn unlock(&mut self, within: &Folder, name: &OsStr) -> Result<(), Errno> {
-        let tree = &mut *self.changes()?;
-        let (_, node) = tree.child(within.node, name, false)?;
-        tree.node(node).about.mode = 0o700;
         Ok(())
     }
 

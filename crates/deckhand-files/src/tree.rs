@@ -108,12 +108,12 @@ pub(crate) fn open_folder_as(within: BorrowedFd, name: &OsStr, how: OFlags) -> r
 /// Has the user open and change a folder of theirs, whatever the process that made it was told to take away from new ones. Never
 /// what a link leads to that has taken its place.
 #[cfg(target_vendor = "apple")]
-pub(crate) fn unlock(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<()> {
+fn unlock(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<()> {
     rustix::fs::chmodat(within, name, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)
 }
 /// (Linux can't say that by name before 6.6)
 #[cfg(not(target_vendor = "apple"))]
-pub(crate) fn unlock(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<()> {
+fn unlock(within: BorrowedFd, name: &OsStr) -> rustix::io::Result<()> {
     use std::os::fd::AsRawFd;
     let folder = open_folder_as(within, name, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC)?;
     rustix::fs::chmodat(CWD, format!("/proc/self/fd/{}", folder.as_raw_fd()), Mode::RWXU, AtFlags::empty())

@@ -98,7 +98,6 @@ const ACTS: [&str; 9] = ["Folder", "Folders", "Filled", "File", "Link", "Move", 
 const OTHERS: [&str; 15] = ["Put", "Edit", "PutAnew", "Folder", "Link", "Name", "Pipe", "Socket", "Rename", "Delete", "Mode", "Mount", "Room", "Within", "WithinAnew"];
 
 #[test]
-#[ignore = "until nothing is known to be wrong any more"]
 fn nothing_is_lost_and_the_answer_is_true_whatever_happens() {
     many(Some(HISTORIES));
 }
@@ -252,7 +251,7 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
             }
         }
     });
-    wrong.is_as_known(KNOWN);
+    wrong.is_nothing();
     all_reached(&reached, WHYS.iter().map(|why| name(why)).chain(LEFT.map(String::from)));
 }
 fn put(at: &str, text: &str) -> Other {
@@ -275,7 +274,7 @@ fn what_others_put_into_what_is_being_made_stays() {
             }
         }
     });
-    wrong.is_as_known(KNOWN_WITHIN);
+    wrong.is_nothing();
     all_reached(&reached, ["AtCall", "Taken", LEFT[1]].map(String::from));
 }
 
@@ -328,29 +327,18 @@ fn an_answer_that_isnt_so_is_found_out() {
     on(&[a()], "/w/a", Act::Move(None, "/w/c".into()), &moves, &is_at("/w/c")).unwrap();
 }
 
-/// What is known to be wrong stays in a list until it is right: then the list has to be shorter.
+/// All that is wrong, by what was done and what happened, and how the first of them came.
 #[derive(Default)]
-struct Wrong(std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>);
+struct Wrong(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
 impl Wrong {
     fn note(&self, what: String, how: String) {
-        self.0.lock().unwrap().entry(what).or_default().push(how);
+        self.0.lock().unwrap().entry(what).or_insert(how);
     }
-    fn is_as_known(self, known: &[&str]) {
+    fn is_nothing(self) {
         let wrong = self.0.into_inner().unwrap();
-        let new: Vec<_> = wrong.iter().filter(|(what, _)| !known.contains(&what.as_str())).map(|(what, how)| format!("{what}\n  {} times, such as {}", how.len(), how[0])).collect();
-        let right: Vec<_> = known.iter().filter(|what| !wrong.contains_key(**what)).collect();
-        assert!(new.is_empty() && right.is_empty(), "{} are wrong: {}\nand {} are right by now: {right:#?}", new.len(), new.join("\n\n"), right.len());
+        assert!(wrong.is_empty(), "{} are wrong: {}", wrong.len(), wrong.iter().map(|(what, how)| format!("{what}\n  {how}")).collect::<Vec<_>>().join("\n\n"));
     }
 }
-const KNOWN: &[&str] = &[
-    r#"Remove /w/a/b: AtCall(Mode("/w/a", 0))"#,
-    r#"Remove /w/a/b: AtCall(Rename("/w/a/b", "/w/a/d"))"#,
-    r#"Remove /w/a/b: AtCall(Rename("/w/z", "/w/a/b"))"#,
-    r#"Remove /w/a/b: Stops"#,
-    r#"Remove /w/a/d: Stops"#,
-    r#"Remove /w/a: Stops"#,
-];
-const KNOWN_WITHIN: &[&str] = &[];
 
 /// All that an act can say, but for what only this machine's disk has.
 const WHYS: [Hitch; 10] =

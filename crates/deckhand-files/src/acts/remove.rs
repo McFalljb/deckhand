@@ -1,6 +1,9 @@
 //! Removing something for good.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use super::{Acts, At, DEPTH_MAX, Done, Drive, Entry, Errno, Gate, Hitch, Inside, Item, Kind, Listed, NotDone, OWNERS, Open, Reach, Thing};
 use crate::tree::is_unfinished;
@@ -11,51 +14,50 @@ type Goes<'a> = BTreeMap<&'a Path, &'a Thing>;
 pub(super) type May<'a> = &'a dyn Fn(&Path, &Thing) -> Result<(), Hitch>;
 
 impl<D: Drive, G: Gate> Acts<D, G> {
-    /// The item, and exactly what is on this list of it. From the first change on nothing has its name, so half of it is never taken
-    /// for the whole. There all of it is compared with the list, and only then does the first thing go. What comes meanwhile stays.
-    /// A link goes itself, and what it leads to stays.
+    /// The item, and exactly what is on this list of it. A folder first gets a name that says that it is being removed, so half of it is
+    /// never taken for the whole. There all of it is compared with the list, and only then does the first thing go. As long as nothing
+    /// has gone, it gets its own name back. What comes meanwhile stays. A link goes itself, and what it leads to stays.
+    ///
+    /// **What this can't see:** that somebody changed a file and then put back its time, to the nanosecond, and its size. That a program
+    /// has a file open that goes, and still writes into it: that is lost with the file. That one empty folder is there for another.
     pub fn remove<P: AsRef<Path>, W: AsRef<Path>>(&mut self, what: &Listed<P, W>) -> Done<()> {
         self.act(|it| {
             let (goes, Item { at, is }) = (goes(what)?, &what.item);
-            let at = at.as_ref();
-            let (folder, name) = it.above(at)?;
+            let (folder, name) = it.above(at.as_ref())?;
+            it.step()?;
             if is.kind != Kind::Folder {
-                it.step()?;
                 return it.goes((&folder, name), is);
             }
-            let aside = it.beside(name, "removing");
-            let (old, new) = ((&folder, name), (&folder, &*aside));
-            it.step()?;
-            let was = it.look(old, is)?;
+            let (inside, was) = it.open_it((&folder, name), is)?;
             // (macOS 15 gives a folder that its owner can't write to no other name)
-            let opened = it.open_up(old, &was)?;
-            it.take_away(old, new, &at.with_file_name(&aside), &goes).inspect_err(|_| it.lock(opened, &was))
+            it.unlocked(&inside, &was, |it| it.take_away((&folder, name), &inside, &goes))?
         })
     }
-    fn take_away(&mut self, old: At<'_, D::Folder>, new: At<'_, D::Folder>, path: &Path, goes: &Goes<'_>) -> Done<()> {
+    fn take_away(&mut self, old: At<'_, D::Folder>, inside: &D::Folder, goes: &Goes<'_>) -> Done<()> {
         self.step()?;
-        self.rename(goes[Path::new("")], old, new, path).map_err(|not| NotDone { left: not.left.and_then(|_| self.back(new, old)), ..not })?;
-        self.is_all(new, goes).map_err(|why| NotDone { why, left: self.back(new, old) })?;
-        let gate = self.gate.clone();
+        let (aside, is, gate) = (self.beside(old.1), goes[Path::new("")], self.gate.clone());
+        let new = (old.0, &*aside);
+        self.drive.rename(old, new)?;
         let may = |way: &Path, is: &Thing| match goes.get(way) {
             _ if !gate.goes_on() => Err(Hitch::Stopped),
             Some(was) if was.is_still(is) => Ok(()),
             _ => Err(Hitch::Changed),
         };
-        let Err(why) = self.clear(new, Path::new(""), &may, &mut false) else { return Ok(()) };
-        // (if others took the rest of it away, it is gone all the same)
-        self.left(new).map_or(Ok(()), |left| Err(NotDone { why, left: Some(left) }))
-    }
-
-    /// Whether this and what is in it is what is on the list, and nothing else.
-    fn is_all(&mut self, at: At<'_, D::Folder>, goes: &Goes<'_>) -> Result<(), Hitch> {
-        let is = self.look(at, goes[Path::new("")])?;
-        if is.kind != Kind::Folder {
-            return Ok(());
+        let mut went = false;
+        let done = self.look(new, is).and_then(|_| self.is_all(inside, goes)).and_then(|()| self.clear(new, Path::new(""), &may, &mut went));
+        let Err(why) = done else { return Ok(()) };
+        if !went {
+            return Err(NotDone { why, left: self.back(new, old) });
         }
-        let folder = self.drive.enter(at.0, at.1)?;
+        // (somebody can have moved it. If others took away the rest of it, it is gone all the same)
+        let now = self.drive.path(inside);
+        let left = if self.found(&now, is).is_some() { Some(now) } else { self.left(new) };
+        left.map_or(Ok(()), |left| Err(NotDone { why, left: Some(left) }))
+    }
+    /// Whether what is in this folder is what is on the list, and nothing else.
+    fn is_all(&mut self, folder: &D::Folder, goes: &Goes<'_>) -> Result<(), Hitch> {
         let (reach, mut now) = (Reach { entries: goes.len(), depth: DEPTH_MAX, enters: &|_| true }, vec![]);
-        let inside = self.list_in(&folder, Path::new(""), &reach, &mut { reach.entries }, &mut now)?;
+        let inside = self.list_in(folder, Path::new(""), &reach, &mut { reach.entries }, &mut now)?;
         let is_same = |entry: &Entry| matches!(entry.inside, None | Some(Inside::All)) && goes.get(&*entry.way).is_some_and(|was| was.is_still(&entry.is));
         if inside == Inside::All && now.len() + 1 == goes.len() && now.iter().all(is_same) { Ok(()) } else { Err(Hitch::Changed) }
     }
@@ -72,18 +74,17 @@ impl<D: Drive, G: Gate> Acts<D, G> {
             *went |= gone.as_ref().err().is_none_or(|not| not.left.is_some());
             return gone.map_err(|not| not.why);
         }
-        let opened = self.open_up(at, &is)?;
-        self.clear_folder(at, way, &is, may, went).inspect_err(|_| self.lock(opened, &is))
-    }
-    fn clear_folder(&mut self, at: At<'_, D::Folder>, way: &Path, is: &Thing, may: May<'_>, went: &mut bool) -> Result<(), Hitch> {
-        let folder = self.drive.enter(at.0, at.1)?;
-        for name in self.drive.names(&folder, usize::MAX)?.0 {
-            self.clear((&folder, &name), &way.join(&name), may, went)?;
-        }
-        may(way, is)?;
-        self.drive.remove_folder(at.0, at.1)?;
-        *went = true;
-        Ok(())
+        let (folder, was) = self.open_it(at, &is)?;
+        self.unlocked(&folder, &was, |it| {
+            for name in it.drive.names(&folder, usize::MAX)?.0 {
+                it.clear((&folder, &name), &way.join(&name), may, went)?;
+            }
+            may(way, &is)?;
+            // (it only takes an empty one)
+            it.drive.remove_folder(at.0, at.1)?;
+            *went = true;
+            Ok(())
+        })?
     }
     /// One thing that isn't a folder goes for good, if it is still this. Others know its name, and could give that to another thing
     /// right after a look. So it gets one that nobody else knows, is looked at there, and goes: nobody ends it between the two.
@@ -93,28 +94,30 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         if is_unfinished(at.1) {
             return Ok(self.drive.unlink(at.0, at.1)?);
         }
-        let aside = self.beside(at.1, "removing");
+        let aside = self.beside(at.1);
         let mine = (at.0, &*aside);
         self.drive.rename(at, mine)?;
         let gone = self.look(mine, is).and_then(|_| Ok(self.drive.unlink(mine.0, mine.1)?));
         gone.map_err(|why| NotDone { why, left: self.back(mine, at) })
     }
-
-    /// Lets the user change a folder of theirs that they have locked. `None`: it wasn't.
-    fn open_up(&mut self, at: At<'_, D::Folder>, is: &Thing) -> Result<Option<D::Folder>, Hitch> {
-        if is.kind != Kind::Folder || is.mode & OWNERS == OWNERS {
-            return Ok(None);
-        }
-        self.drive.unlock(at.0, at.1)?;
-        Ok(Some(self.drive.enter(at.0, at.1)?))
+    /// What has a name that only this act knows gets its own name back. If something has that by now, it says where it is.
+    fn back(&mut self, now: At<'_, D::Folder>, was: At<'_, D::Folder>) -> Option<PathBuf> {
+        if self.drive.rename(now, was).is_ok() { None } else { self.left(now) }
     }
-    /// Gives it its permissions back if it stays, wherever it is by now, and if nobody else has changed them.
-    fn lock(&mut self, opened: Option<D::Folder>, was: &Thing) {
-        if let Some(folder) = opened
-            && self.drive.about_open(Open::Folder(&folder)).is_ok_and(|now| now.mode == OWNERS)
-        {
-            let _ = self.drive.set_mode(Open::Folder(&folder), was.mode);
+
+    /// Does this with an open folder that the user may change. One that they have locked gets its permissions back afterwards, whatever came
+    /// of it and wherever it is by then, if nobody else has changed them.
+    fn unlocked<T>(&mut self, folder: &D::Folder, was: &Thing, act: impl FnOnce(&mut Self) -> T) -> Result<T, Hitch> {
+        let open = was.mode | OWNERS;
+        if open == was.mode {
+            return Ok(act(self));
         }
+        self.drive.set_mode(Open::Folder(folder), open)?;
+        let done = act(self);
+        if self.drive.about_open(Open::Folder(folder)).is_ok_and(|now| now.mode == open) {
+            let _ = self.drive.set_mode(Open::Folder(folder), was.mode);
+        }
+        Ok(done)
     }
 }
 

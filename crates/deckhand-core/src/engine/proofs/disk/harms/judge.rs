@@ -56,6 +56,9 @@ impl World {
     fn name(&self, path: &Path) -> Option<Name> {
         Some((self.at(path.parent()?)?, self.folded(path.file_name()?)))
     }
+    fn has(&self, n: u64, name: &Name) -> bool {
+        self.all.get(&n).is_some_and(|it| it.at.iter().any(|(folder, its)| (*folder, self.folded(its)) == *name))
+    }
     pub fn paths(&self, n: u64) -> Vec<PathBuf> {
         if n == ROOT {
             return vec!["/".into()];
@@ -381,7 +384,7 @@ impl Case<'_> {
         let Some(n) = self.left() else { return Err(format!("it says that something is left at {left:?}, and nothing is")) };
         if self.others.is_empty() && !self.broke {
             // (whoever cancels it gets it back, as long as that is all of it)
-            let is_half = matches!(self.act, Act::Remove(..)) && self.listed().iter().any(|(_, is)| !self.now.all.contains_key(&is.id.ino));
+            let is_half = matches!(self.act, Act::Remove(..)) && self.listed().iter().any(|(name, is)| Some(is.id.ino) != self.item() && !self.now.has(is.id.ino, name));
             ensure!(is_half, "nobody was in its way, and something is left: {:?}", said.text);
         }
         let what = if Some(n) == self.item() {
@@ -462,9 +465,8 @@ impl Case<'_> {
     fn is_removed(&self) -> Checked {
         for (name, is) in self.listed() {
             let n = is.id.ino;
-            let has = |world: &World| world.all.get(&n).is_some_and(|it| it.at.iter().any(|(folder, its)| (*folder, world.folded(its)) == name));
-            let is_back = self.others_did(|before, after| !has(before) && has(after));
-            ensure!(!has(&self.now) || is_back, "it says that it is removed, and {:?} is there", self.now.paths(n));
+            let is_back = self.others_did(|before, after| !before.has(n, &name) && after.has(n, &name));
+            ensure!(!self.now.has(n, &name) || is_back, "it says that it is removed, and {:?} is there", self.now.paths(n));
         }
         Ok(())
     }

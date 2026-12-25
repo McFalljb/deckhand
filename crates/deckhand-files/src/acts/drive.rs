@@ -45,12 +45,10 @@ pub trait Drive {
     fn sync(&mut self, of: Open<'_, Self>, how: Sync) -> Result<(), Errno>;
 
     // ---- what goes for good
-    /// Of anything but a folder.
+    /// Of anything but a folder, and never by a name that others know ([`super::is_own`]): that can be another thing's by now.
     fn unlink(&mut self, within: &Self::Folder, name: &OsStr) -> Result<(), Errno>;
     /// Of an empty one.
     fn remove_folder(&mut self, within: &Self::Folder, name: &OsStr) -> Result<(), Errno>;
-    /// Lets the user open and change a folder of theirs, to remove it. Never what a link leads to.
-    fn unlock(&mut self, within: &Self::Folder, name: &OsStr) -> Result<(), Errno>;
 
     // ---- whole acts of its own
     /// A file, by the rules of [`crate::read`].

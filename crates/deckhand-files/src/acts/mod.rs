@@ -43,11 +43,11 @@ pub use self::{
     make::New,
     trash::InTrash,
 };
-use crate::save::Saved;
 pub use crate::{
     read::{Over, ReadError},
     write::Sync,
 };
+use crate::{save::Saved, tree::is_unfinished};
 
 /// Which thing it is, whatever its name is now. One that is made later can have the same numbers, but was born later.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -258,10 +258,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     fn aside(&mut self) -> OsString {
         format!(".tmp-{}", self.drive.nonce()).into()
     }
-    /// For what was there before: everybody sees it, and what it was called.
-    fn beside(&mut self, name: &OsStr, doing: &str) -> OsString {
+    /// For what was there before and is about to go: everybody sees it, and what it was called.
+    fn beside(&mut self, name: &OsStr) -> OsString {
         let mut beside = cut(name);
-        beside.push(format!(".{doing}-{}", self.drive.nonce()));
+        beside.push(format!("{REMOVING}{}", self.drive.nonce()));
         beside
     }
 
@@ -274,10 +274,6 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         // (there is nothing else that is wrong with such a rename)
         self.drive.rename(from, to).map_err(|why| if why == Errno::INVAL { Hitch::IntoItself } else { why.into() })?;
         self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.left(to) })
-    }
-    /// Gives it its old name again, or says what is left.
-    fn back(&mut self, now: At<'_, D::Folder>, was: At<'_, D::Folder>) -> Option<PathBuf> {
-        if self.drive.rename(now, was).is_ok() { None } else { self.left(now) }
     }
     /// Where that is which has this name. `None`: nothing has it any more.
     fn left(&mut self, at: At<'_, D::Folder>) -> Option<PathBuf> {
@@ -293,6 +289,13 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Option<Saved> {
         self.through(|it| Some(it.drive.save(to, text, instead_of, most)), || None)
     }
+}
+
+const REMOVING: &str = ".removing-";
+/// Whether an act gave something this name, with a number in it that nobody else knows: only by such a name does anything go for good.
+pub fn is_own(name: &OsStr) -> bool {
+    let (start, number) = name.as_bytes().split_at(name.len().saturating_sub(16));
+    is_unfinished(name) || (start.ends_with(REMOVING.as_bytes()) && number.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// So much of a name that there is room for what comes after it.

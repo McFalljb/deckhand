@@ -37,6 +37,8 @@ struct Client {
     /// What the system hasn't taken yet.
     to_write: Vec<u8>,
     bytes: Vec<u8>,
+    /// No line ends before this. (Much comes in small pieces on macOS: gone through again with each, 3 MiB took two seconds.)
+    looked: usize,
     streams: BTreeMap<Channel, Vec<u8>>,
     heard: Vec<Heard>,
     /// The link has ended.
@@ -97,7 +99,11 @@ impl Client {
                 }
                 count
             } else {
-                let Some(end) = self.bytes.iter().position(|byte| *byte == b'\n') else { break };
+                let Some(more) = self.bytes[self.looked..].iter().position(|byte| *byte == b'\n') else {
+                    self.looked = self.bytes.len();
+                    break;
+                };
+                let end = std::mem::take(&mut self.looked) + more;
                 self.heard.push(Heard::Message(self.bytes[..end].into()));
                 end + 1
             };
@@ -126,6 +132,8 @@ fn ends(over: Over) -> (ByteStream, File, File) {
     match over {
         Over::Socket => {
             let (here, there) = sock::pair().unwrap();
+            // (as little as macOS keeps for one. Linux would keep 200 KB)
+            rustix::net::sockopt::set_socket_send_buffer_size(&here, 8 << 10).unwrap();
             (ByteStream::socket(here).unwrap(), there.try_clone().unwrap().into(), there.into())
         }
         Over::Pipes => {
@@ -161,7 +169,7 @@ impl Desk {
         let (stream, write, read) = ends(over);
         assert!(self.links.door().open(stream, NOBODY));
         self.opened += 1;
-        Client { link: LinkId(self.opened), has_frames, write: Some(write), read: Some(read), to_write: vec![], bytes: vec![], streams: BTreeMap::new(), heard: vec![], is_over: false }
+        Client { link: LinkId(self.opened), has_frames, write: Some(write), read: Some(read), to_write: vec![], bytes: vec![], looked: 0, streams: BTreeMap::new(), heard: vec![], is_over: false }
     }
     fn round(&mut self) {
         self.waits(Duration::ZERO);
@@ -233,10 +241,21 @@ fn act() -> impl Strategy<Value = Act> {
         1 => who.clone().prop_map(Act::Break),
         4 => (who.clone(), long()).prop_map(|(who, long)| Act::Send(who, long)),
         1 => (who.clone(), long()).prop_map(|(who, long)| Act::Call(who, long)),
-        2 => (who.clone(), long()).prop_map(|(who, long)| Act::Stream(who, long)),
+        // (longer than what goes in one round and what the system keeps, so that much happens in the middle of one)
+        2 => (who.clone(), prop_oneof![long(), 500_000..900_000usize]).prop_map(|(who, long)| Act::Stream(who, long)),
         1 => who.prop_map(Act::Drop),
         8 => Just(Act::Round),
     ]
+}
+
+/// What the core says to a link.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum How {
+    /// It may go between two pieces of a stream, so before the end of one that was sent before it. Nothing else overtakes anything.
+    Message,
+    Call,
+    Stream,
+    Last,
 }
 
 /// What a link was told and has said, as it should be.
@@ -252,8 +271,8 @@ struct Model {
     breaks_at: usize,
     hung_up: bool,
     was_dropped: bool,
-    messages: Vec<Vec<u8>>,
-    streams: Vec<Vec<u8>>,
+    /// In the order in which it was sent.
+    told: Vec<(How, Heard)>,
 }
 
 fn text(long: usize, n: usize) -> Vec<u8> {
@@ -311,22 +330,23 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
             Act::Send(who, _) | Act::Call(who, _) | Act::Stream(who, _) if desk.said(clients[who].link).is_empty() => {}
             Act::Send(who, long) | Act::Call(who, long) => {
                 let message = text(long, n);
-                let sent = if matches!(act, Act::Send(..)) { bus.send(clients[who].link, message.clone()) } else { bus.call(clients[who].link, message.clone()) };
+                let (how, sent) = if matches!(act, Act::Send(..)) { (How::Message, bus.send(clients[who].link, message.clone())) } else { (How::Call, bus.call(clients[who].link, message.clone())) };
                 if sent == Sent::Yes {
-                    models[who].messages.push(message);
+                    models[who].told.push((how, Heard::Message(message)));
                 }
             }
             Act::Stream(who, long) => {
                 let bytes = text(long, n);
-                if bus.stream(clients[who].link, Channel::new(n as u32).unwrap(), bytes.clone().into()) == Sent::Yes {
-                    models[who].streams.push(bytes);
+                // (whoever speaks lines gets none)
+                if bus.stream(clients[who].link, Channel::new(n as u32).unwrap(), bytes.clone().into()) == Sent::Yes && clients[who].has_frames {
+                    models[who].told.push((How::Stream, Heard::Stream(bytes)));
                 }
             }
             Act::Drop(who) => {
                 bus.end_link(clients[who].link, LAST.into());
                 if !models[who].was_dropped && !desk.of(clients[who].link).iter().any(|what| matches!(what, What::Closed { .. })) {
                     models[who].was_dropped = true;
-                    models[who].messages.push(LAST.into());
+                    models[who].told.push((How::Last, Heard::Message(LAST.into())));
                 }
             }
             Act::Round => desk.round(),
@@ -341,7 +361,7 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
         for (client, model) in clients.iter_mut().zip(&mut models) {
             write(client, model, usize::MAX);
             client.hear(usize::MAX);
-            let has_all = model.written == 0 || client.heard.len() >= model.messages.len() + if client.has_frames { model.streams.len() } else { 0 };
+            let has_all = model.written == 0 || client.heard.len() >= model.told.len();
             if client.to_write.is_empty() && has_all && client.write.is_some() {
                 client.say_no_more();
                 model.hung_up = true;
@@ -365,14 +385,17 @@ fn any_history(kinds: [(Over, bool); 4], acts: &[Act]) {
         }
         // Whoever read to the end has everything that was on its way.
         if client.is_over {
-            let messages: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Message(message) = heard { Some(message) } else { None }).collect();
-            let streams: Vec<_> = client.heard.iter().filter_map(|heard| if let Heard::Stream(bytes) = heard { Some(bytes) } else { None }).collect();
-            let is_told_why = usize::from(messages.len() > model.messages.len() && model.broke.is_some());
             // (whoever never said anything can't be told anything)
-            let is_told = if model.written > 0 { model.messages.len() + is_told_why } else { 0 };
-            assert_eq!(messages.len(), is_told);
-            assert!(model.messages.iter().zip(&messages).all(|(sent, heard)| sent == *heard));
-            assert!(!client.has_frames || streams == model.streams.iter().collect::<Vec<_>>());
+            let mut told = if model.written > 0 { model.told.clone() } else { vec![] };
+            if model.broke.is_some() && client.heard.len() > told.len() {
+                told.push((How::Last, client.heard.last().unwrap().clone())); // (why it was ended)
+            }
+            assert_eq!(client.heard.len(), told.len());
+            let at: Vec<_> = told.iter().map(|(_, what)| client.heard.iter().position(|heard| heard == what).expect("it was sent, so it is heard")).collect();
+            for (before, then) in (0..told.len()).flat_map(|then| (0..then).map(move |before| (before, then))) {
+                let may_overtake = (told[before].0, told[then].0) == (How::Stream, How::Message);
+                assert!(at[before] < at[then] || may_overtake, "{:?} came before {:?}", told[then].0, told[before].0);
+            }
             assert!(client.bytes.is_empty() && client.streams.is_empty(), "and nothing is cut off");
         }
     }
@@ -404,13 +427,42 @@ fn whoever_reads_nothing_is_closed_soon_after_the_end() {
         bus.end_link(silent.link, LAST.into());
         assert_eq!(bus.send(silent.link, b"more".into()), Sent::No);
         let begin = Instant::now();
-        desk.until("the core hears of it", &mut [&mut other], |desk, _| desk.of(LinkId(1)).last() == Some(&What::Closed { by_them: false }));
-        assert!(begin.elapsed() < LAST_WORDS, "at once");
-        desk.until("it is closed", &mut [&mut other], |desk, _| desk.links.count() == 1);
-        assert!((LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&begin.elapsed()), "{:?}", begin.elapsed());
+        desk.round();
+        assert_eq!(desk.of(LinkId(1)).last(), Some(&What::Closed { by_them: false }), "the core hears of it at once");
+        // It is closed in the first round that begins when its time is up. (That says nothing of how fast this machine is.)
+        let (heard, mut round) = (Instant::now(), Instant::now());
+        while desk.links.count() == 2 {
+            assert!(round <= heard + LAST_WORDS, "it is still there after {:?}", round - heard);
+            round = Instant::now();
+            desk.waits(Duration::from_millis(1));
+            other.hear(usize::MAX);
+        }
+        assert!(begin.elapsed() >= LAST_WORDS, "{:?}", begin.elapsed());
         assert!(!other.is_over);
         silent.hear(usize::MAX);
         assert!(silent.is_over, "and hears that, once it reads");
+    }
+}
+
+/// It is ended in the middle of a stream. Why comes behind all of that, and behind it nothing.
+#[test]
+fn the_last_word_is_the_last() {
+    for over in [Over::Socket, Over::Pipes] {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, true);
+        client.say(b"hello");
+        desk.until("it says hello", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let (mut bus, large, channel) = (desk.links.clone(), text(3 << 20, 1), Channel::new(1).unwrap());
+        assert_eq!(bus.stream(client.link, channel, large.clone().into()), Sent::Yes);
+        while client.streams.get(&channel).is_none_or(|stream| stream.len() < 1 << 20) {
+            desk.round();
+            client.hear(100_000);
+        }
+        assert_eq!(bus.send(client.link, b"between".into()), Sent::Yes);
+        bus.end_link(client.link, LAST.into());
+        desk.until("it has heard all", &mut [&mut client], |_, clients| clients[0].is_over);
+        // (each frame in the order in which it came)
+        assert!(client.heard == [Heard::Message(b"between".into()), Heard::Stream(large), Heard::Message(LAST.into())] && client.streams.is_empty(), "{:?} came", client.heard.len());
     }
 }
 
@@ -532,11 +584,11 @@ fn nobody_keeps_the_core_awake() {
         bus.end_link(clients[5].link, LAST.into());
         (0..20).for_each(|_| desk.waits(Duration::from_millis(1)));
         let (begin, mut rounds) = (Instant::now(), 0);
-        while begin.elapsed() < LAST_WORDS + Duration::from_millis(500) {
+        while begin.elapsed() < LAST_WORDS + Duration::from_millis(500) || desk.links.count() > 2 {
             desk.waits(Duration::from_millis(500));
             rounds += 1;
+            assert!(rounds < 20, "{over:?}: {rounds} rounds, and {} links", desk.links.count());
         }
-        assert!(rounds < 20, "{over:?}: {rounds} rounds");
         assert_eq!(desk.links.count(), 2, "the idle one, and the one that doesn't read");
     }
 }
@@ -598,7 +650,8 @@ fn at_the_end_everybody_has_what_was_on_its_way() {
         [&mut reads, &mut stalled, &mut gone].into_iter().for_each(|client| client.say(b"hello"));
         desk.until("they are there", &mut [], |desk, _| (1..=3).all(|link| !desk.said(LinkId(link)).is_empty()));
         let mut bus = desk.links.clone();
-        let large = text(3 << 20, 1);
+        // (more than a socket or a pipe keeps, and so little that also somebody very slow has it in time)
+        let large = text(70 << 10, 1);
         [1, 2, 3].into_iter().for_each(|link| assert_eq!(bus.send(LinkId(link), large.clone()), Sent::Yes));
         gone.hang_up();
         let begin = Instant::now();
@@ -607,13 +660,13 @@ fn at_the_end_everybody_has_what_was_on_its_way() {
                 assert!(begin.elapsed() < Duration::from_secs(40));
                 reads.hear(usize::MAX);
             }
-            (reads.heard, begin.elapsed())
+            (reads.heard, begin.elapsed(), reads.bytes.len())
         });
         desk.links.part().unwrap();
         let took = begin.elapsed();
-        let (heard, read_in) = reader.join().unwrap();
-        assert!(heard == [Heard::Message(large)], "{} came", heard.len());
-        assert!(read_in < LAST_WORDS && (LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&took), "{read_in:?}, {took:?}");
+        let (heard, read_in, cut_off) = reader.join().unwrap();
+        assert!(heard == [Heard::Message(large)], "{over:?}, frames {has_frames}: {} came, and {cut_off} bytes of the next, in {read_in:?}", heard.len());
+        assert!(read_in < took && took >= LAST_WORDS, "who reads waits for nobody who doesn't: {read_in:?}, {took:?}");
         let (late, _write, _read) = ends(over);
         desk.links.door().open(late, NOBODY);
         desk.round();
@@ -671,6 +724,32 @@ fn nothing_of_a_view_goes_between_the_parts_of_another() {
     }
 }
 
+/// Two that connect one after the other, and the second is known sooner. The core hears of it first, and still knows that it is the
+/// one that was opened last.
+#[test]
+fn a_link_has_its_number_from_when_it_was_opened() {
+    let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
+    let path = place.path().join(deckhand_os::places::CORE_SOCKET);
+    let listening = sock::listen(&path).unwrap();
+    let mut desk = Desk::new();
+    let (goes_on, waits) = mpsc::channel();
+    let opens = |looks: Box<dyn FnOnce() + Send>| {
+        let theirs = sock::connect(&path).unwrap();
+        let ours = sock::accept(&listening).unwrap();
+        let opener = Opener::of(&ours).unwrap();
+        desk.links.0.borrow_mut().look_at(ByteStream::Socket(ours), opener, move |_| {
+            looks();
+            Err("this is a test")
+        });
+        File::from(theirs)
+    };
+    let mut clients = [Box::new(move || waits.recv_timeout(Duration::from_secs(40)).unwrap()) as Box<dyn FnOnce() + Send>, Box::new(|| {})].map(opens);
+    clients.iter_mut().zip(["first\n", "second\n"]).for_each(|(client, says)| client.write_all(says.as_bytes()).unwrap());
+    desk.until("the second is heard", &mut [], |desk, _| desk.heard == [(LinkId(2), What::Opened), (LinkId(2), What::Said(b"second".into()))]);
+    goes_on.send(()).unwrap();
+    desk.until("the first is heard", &mut [], |desk, _| desk.heard[2..] == [(LinkId(1), What::Opened), (LinkId(1), What::Said(b"first".into()))]);
+}
+
 /// Not even a program that has the link from it, whether that still runs or not. (Linux names whoever connected, for good, but
 /// has no window either.)
 #[cfg(target_os = "macos")]
@@ -684,11 +763,11 @@ fn nobody_but_the_window_speaks_on_its_link() {
         let socket = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
         let here = sock::accept(&listening).unwrap();
         let window = Some(Opener::of(&here).unwrap());
-        let arrival = Arrival { stream: ByteStream::Socket(here), peer: NOBODY, name: "the window".into(), window, was_looked_at: false };
+        let arrival = Arrival { stream: ByteStream::Socket(here), peer: NOBODY, name: "the window".into(), window, was_looked_at: None };
         desk.links.door().arrivals.send(arrival).unwrap();
         desk.opened += 1;
         let (write, read) = (Some(socket.try_clone().unwrap().into()), Some(socket.into()));
-        let mut client = Client { link: LinkId(desk.opened), has_frames: false, write, read, to_write: vec![], bytes: vec![], streams: BTreeMap::new(), heard: vec![], is_over: false };
+        let mut client = Client { link: LinkId(desk.opened), has_frames: false, write, read, to_write: vec![], bytes: vec![], looked: 0, streams: BTreeMap::new(), heard: vec![], is_over: false };
         client.say(b"hello");
         let link = client.link;
         desk.until("it is there", &mut [], |desk, _| !desk.said(link).is_empty());
@@ -779,7 +858,8 @@ fn without_a_descriptor_nobody_is_let_in_for_a_while() {
     let place = tempfile::Builder::new().prefix("dh").permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp").unwrap();
     let mut desk = Desk::new();
     desk.links.listen(Some(sock::listen(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap()));
-    let _somebody = sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
+    let comes = || sock::connect(&place.path().join(deckhand_os::places::CORE_SOCKET)).unwrap();
+    let somebody = comes();
     let limit = getrlimit(Resource::Nofile);
     // (the next one gets the lowest number that is free, and there is none below this)
     let next = std::os::fd::AsRawFd::as_raw_fd(&rustix::io::dup(desk.links.0.borrow().wakes.as_fd()).unwrap());
@@ -793,6 +873,10 @@ fn without_a_descriptor_nobody_is_let_in_for_a_while() {
     let notes = desk.links.notes();
     assert!(rounds < 12 && !notes.is_empty() && notes.iter().all(|note| note.contains("nobody can be let in")), "{rounds} rounds: {notes:?}");
     assert_eq!(desk.heard, []);
+    // Linux keeps whoever waits. macOS hangs up on them, and they have to come again.
+    let is_thrown_out = rustix::io::read(&somebody, &mut [0; 1]) == Ok(0);
+    assert_eq!(is_thrown_out, cfg!(target_os = "macos"));
+    let _again = is_thrown_out.then(comes);
     desk.until("there is one", &mut [], |desk, _| desk.heard == [(LinkId(1), What::Opened)]);
 }
 

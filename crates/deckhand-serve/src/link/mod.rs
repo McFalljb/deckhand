@@ -31,12 +31,13 @@ use std::{
 use deckhand_core::{
     engine::{
         inbox::Inbox,
-        io::{Event, LinkId, MessageBus, Peer, ProcessId, Sent},
+        io::{Event, LinkId, MessageBus, Peer, ProcessId, Sent, Signed},
         outbox::{Next, Outbox, Sending},
     },
     limits::LINKS_MAX,
 };
 use deckhand_os::{
+    lock,
     poll::{self, Want},
     process, sock,
     wake::{self, Waker, Wakes},
@@ -57,13 +58,18 @@ use wire::{Reading, Writing};
 /// So many links are held at once: those that the core has, and some that are told why they can't be let in. With more, nobody
 /// is let in for a while, and whoever connects waits.
 const HELD_MOST: usize = LINKS_MAX + 64;
-/// From the end of a link for the core until it is closed: for its last words to be sent and read. As in v1.
+/// From the end of a link for the core until it is closed: for its last words to be sent and read. As in v1. It is a courtesy:
+/// whoever is slower than that asks again on their next link, and hears there how things stand.
+///
+/// It is all the time that the end of a core takes, too, and the next one waits for it no longer than that.
 const LAST_WORDS: Duration = Duration::from_secs(2);
+const _: () = assert!(LAST_WORDS.as_millis() < lock::OTHER_ENDS.as_millis());
 /// One read, and about as much is written to a link in one round.
 const AT_ONCE: usize = 64 << 10;
 /// So many wait at the door, and of so many the signature is looked at, at once.
 const AT_THE_DOOR: usize = 16;
-/// Nobody is let in for so long after the system had no descriptor left for the last one.
+/// Nobody is let in for so long after the system had no descriptor left for the last one. (macOS has hung up on that one, which
+/// has to come again. Linux lets it wait.)
 const LET_IN_AGAIN: Duration = Duration::from_millis(100);
 
 /// What still comes from the other end.
@@ -234,8 +240,9 @@ struct Arrival {
     peer: Peer,
     name: String,
     window: Option<Opener>,
-    /// Its signature was looked at, on a thread of its own.
-    was_looked_at: bool,
+    /// Its signature was looked at, on a thread of its own. It has its number from before that: of two links the one that was
+    /// opened last has the higher one, whoever was looked at first.
+    was_looked_at: Option<LinkId>,
 }
 
 /// For the threads that let somebody in and know who that is: the network edge.
@@ -252,7 +259,7 @@ impl Door {
             Peer::Browser { .. } => "a browser",
             Peer::Machine { .. } => "another machine",
         };
-        let is_in = self.arrivals.try_send(Arrival { stream, peer, name: name.into(), window: None, was_looked_at: false }).is_ok();
+        let is_in = self.arrivals.try_send(Arrival { stream, peer, name: name.into(), window: None, was_looked_at: None }).is_ok();
         self.waker.wake();
         is_in
     }
@@ -449,7 +456,7 @@ impl All {
         while self.links.len() < HELD_MOST
             && let Ok(arrival) = self.arrivals.try_recv()
         {
-            self.looked_at -= usize::from(arrival.was_looked_at);
+            self.looked_at -= usize::from(arrival.was_looked_at.is_some());
             self.comes_in(arrival);
         }
         (self.round, self.hears_all) = (self.inbox.links().collect(), false);
@@ -494,10 +501,13 @@ impl All {
         if self.is_over {
             return;
         }
-        self.last += 1;
-        let id = LinkId(self.last);
+        let id = it.was_looked_at.unwrap_or_else(|| self.number());
         self.links.insert(id, Link::new(it.stream, it.name, it.window));
         self.opened.push_back((id, it.peer));
+    }
+    fn number(&mut self) -> LinkId {
+        self.last += 1;
+        LinkId(self.last)
     }
     fn let_in(&mut self) {
         // (whoever comes and goes at once takes no place, and there can be many of them)
@@ -522,21 +532,21 @@ impl All {
         };
         let stream = ByteStream::Socket(socket);
         if opener.may_be_window(&self.starters) {
-            return self.look_at(stream, opener);
+            return self.look_at(stream, opener, Opener::is_window);
         }
         let name = format!("process {}", opener.pid());
-        self.comes_in(Arrival { stream, peer: Peer::Program { line: opener.line, ours: None }, name, window: None, was_looked_at: false });
+        self.comes_in(Arrival { stream, peer: Peer::Program { line: opener.line, ours: None }, name, window: None, was_looked_at: None });
     }
     /// Whether it is the window. The answer comes in at the door.
-    fn look_at(&mut self, stream: ByteStream, opener: Opener) {
-        let door = self.door.clone();
+    fn look_at(&mut self, stream: ByteStream, opener: Opener, is_window: impl FnOnce(&Opener) -> Result<Signed, &'static str> + Send + 'static) {
+        let (door, number) = (self.door.clone(), self.number());
         let looks = thread::Builder::new().name("whose signature".into()).spawn(move || {
             let (pid, line) = (opener.pid(), opener.line.clone());
-            let (ours, name) = match opener.is_window() {
+            let (ours, name) = match is_window(&opener) {
                 Ok(signed) => (Some(signed), format!("the window (process {pid})")),
                 Err(why) => (None, format!("process {pid}, whose signature isn't Deckhand's ({why})")),
             };
-            let arrival = Arrival { stream, window: ours.map(|_| opener), peer: Peer::Program { line, ours }, name, was_looked_at: true };
+            let arrival = Arrival { stream, window: ours.map(|_| opener), peer: Peer::Program { line, ours }, name, was_looked_at: Some(number) };
             let _ = door.arrivals.send(arrival); // (an error: this core has ended)
             door.waker.wake();
         });

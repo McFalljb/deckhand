@@ -3,7 +3,8 @@
 use deckhand_protocol::{
     caller::AgentRole,
     command::desk::PolicySet,
-    id::ProjectId,
+    hello::ClientRun,
+    id::{ClientId, ProjectId},
     policy::{Control, PolicyChange, PolicyControl},
     which,
 };
@@ -112,6 +113,31 @@ fn there_is_one_window_and_it_is_the_newer_one() {
     // Once the newer one has ended, the one that is left is the window.
     desk.there.0.borrow_mut().runs.remove(&io::ProcessId { pid: 40, started: 6 });
     assert!(opens(&mut desk, 50, 5).is_ok());
+}
+
+/// Whose program it is takes the system a while to say, so whoever connected first can be heard of last. The link that was opened
+/// last stays, in whichever order they come: of each run of a client, and of the window also if it is for another run.
+#[test]
+fn of_two_links_the_one_that_was_opened_last_stays() {
+    let window = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
+    let this = Peer::Program { line: vec![program(50), program(1)], ours: signed("1.0.0") };
+    let run = |id| Some(ClientRun { id: ClientId(id), received: Count::default() });
+    let (browser, key) = a_browser();
+    for (peer, kind, runs) in [(&this, &window, [7, 7]), (&this, &window, [7, 8]), (&browser, &key, [7, 7])] {
+        for order in [[11, 12], [12, 11]] {
+            let mut desk = Desk::new();
+            desk.browser(); // (it is known from here on)
+            for n in order {
+                desk.turn(Event::Opened { link: LinkId(n), peer: peer.clone() });
+                desk.says_hello(LinkId(n), kind, run(runs[n as usize - 11]));
+            }
+            let is_ended = |n| desk.there.0.borrow().dropped.contains(&LinkId(n));
+            assert_eq!([11, 12].map(is_ended), [true, false], "{kind:?} {runs:?} {order:?}");
+            assert!(desk.model().engine.links.get(&LinkId(12)).is_some_and(|it| it.caller.is_some()));
+            let last = desk.reads(LinkId(11)).pop();
+            assert!(matches!(last, Some(CoreMessage::Refused(refused)) if refused.refusal.code() == ErrorCode::AlreadyExists));
+        }
+    }
 }
 
 /// It goes by the version in the window's signature, and is kept: also when the core has ended since.

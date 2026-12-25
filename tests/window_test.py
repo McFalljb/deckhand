@@ -133,6 +133,20 @@ class Window(unittest.TestCase):
         for changed, formal in {"schema/smt/authority.json": "true", "tests/formal/smt/run.mjs": "true", "schema/v2/protocol.gen.ts": "true", "schema/v2/agent/pi.gen.ts": "true", "schema/released-v1.json": "false"}.items():
             self.assertEqual(self.lanes(changed)["formal"], formal, changed)
 
+    def test_the_web_clients_tests_run_when_the_core_that_they_talk_to_changed(self):
+        top = window.WINDOW.parent
+        folders = dict(re.findall(r'(?m)^([\w-]+) = \{ path = "([^"]+)"', (top / "Cargo.toml").read_text()))
+        built, new = set(), {"crates/deckhand-sim"}
+        while new:
+            built |= new
+            uses = [part for folder in new for part in re.split(r"(?m)^(?=\[)", (top / folder / "Cargo.toml").read_text()) if re.match(r"\[(.*\.)?(build-)?dependencies\]", part)]
+            new = {folders[name] for part in uses for name in re.findall(r"(?m)^([\w-]+)", part) if name in folders} - built
+        self.assertLess({"crates/deckhand-core", "crates/deckhand-protocol", "crates/deckhand-holder", "crates/ghostty-sys"}, built)
+        for changed in [f"{folder}/src/a" for folder in built] + ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml", "schema/smt/authority.json", "web/src/main.ts"]:
+            self.assertEqual(self.lanes(changed)["web"], "true", f"{changed}: ci-lanes.sh")
+        for changed in ["crates/deckhand-cli/src/main.rs", "clippy.toml", "docs/TESTING.md"]:
+            self.assertEqual(self.lanes(changed)["web"], "false", changed)
+
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

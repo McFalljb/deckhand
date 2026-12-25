@@ -60,9 +60,11 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     desk.does(|cx| (0..200).for_each(|n| crate::activity::post(cx, NoticeKind::Finished, &format!("{n} {}", "x".repeat(400)), None)));
     let (mut said, mut sent) = (0, 0);
     while sent < 2 * crate::limits::OUTBOX_VIEW_BYTES_MAX {
-        desk.runs(&mut window, "bell one more");
+        said += 1;
+        desk.runs(&mut window, &format!("bell {said}"));
         desk.hears(&mut other);
-        (said, sent) = (said + 1, sent + 200 * 400);
+        // (of a longer text the bell keeps the first 200 bytes)
+        sent += 200 * 200;
     }
     assert!(desk.core.shown[&window.link].waits() && !desk.core.shown[&other.link].waits());
     // It asks for them again while it has no room.
@@ -71,7 +73,7 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
     assert_eq!(desk.there.0.borrow().trail.len(), trail);
     window.has_views = false;
     assert_eq!(desk.heard(&mut window), vec![Done; said]);
-    assert_eq!((unread(&window), &window.views.views().notifications), (200 + said as u64, &other.views.views().notifications));
+    assert_eq!((newest(&window), &window.views.views().notifications), (said, &other.views.views().notifications));
 }
 
 /// However slow the window is. Else a click could come to a page that has changed since.
@@ -79,7 +81,11 @@ fn a_slow_reader_gets_one_whole_view_and_every_answer() {
 fn what_a_window_is_asked_for_comes_with_the_view_of_that_moment() {
     let mut desk = Desk::new();
     let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
-    let one_more = |desk: &mut Desk| desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, &"x".repeat(900), None));
+    let posted = std::cell::Cell::new(0);
+    let one_more = |desk: &mut Desk| {
+        posted.set(posted.get() + 1);
+        desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, &format!("{} {}", posted.get(), "x".repeat(900)), None));
+    };
     for calls in [1, 2] {
         // (it has no room any more, and asked the core for a view)
         while !desk.core.shown[&window.link].waits() {
@@ -93,11 +99,11 @@ fn what_a_window_is_asked_for_comes_with_the_view_of_that_moment() {
         }
         for _ in 0..calls {
             desk.hears_until(&mut window, |it| matches!(it, CoreMessage::Call(_)));
-            then.push(unread(&window));
+            then.push(newest(&window));
         }
         desk.hears(&mut window);
-        let now = unread(&window);
-        assert_eq!(then, (0..calls as u64).map(|n| now - 2 * (calls as u64 - n) + 1).collect::<Vec<_>>());
+        let now = newest(&window);
+        assert_eq!((now, then), (posted.get(), (0..calls).map(|n| now - 2 * (calls - n) + 1).collect()));
     }
 }
 

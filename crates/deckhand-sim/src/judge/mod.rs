@@ -336,7 +336,7 @@ impl Judge {
         }
         let is_done = is_done(&asked.does[nth].what);
         asked.came(nth, is_done, since);
-        if in_time {
+        if in_time && !asked.does[nth].beside {
             asked.is_not(ErrorCode::Timeout);
         }
         Some(n)

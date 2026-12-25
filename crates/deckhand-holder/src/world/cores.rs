@@ -26,7 +26,7 @@ fn chosen(data_dir: &str, named: &str) -> Result<PathBuf, String> {
     Ok(cores.choice()?.map_or_else(|| named.into(), |choice| cores.program(choice.current, places::CORE)))
 }
 
-/// `<program> launch --run DIR --data DIR`: that starts the core by the system's own means, and ends.
+/// `<program> launch --run DIR --data DIR --again`: that starts the core by the system's own means, and ends.
 pub(super) fn start(run_dir: &str, data_dir: &str, named: &str, given: Given, until: Instant) -> Result<PathBuf, String> {
     let program = chosen(data_dir, named)?;
     if !program.is_absolute() || program.file_name() != Some(places::CORE.as_ref()) {
@@ -35,14 +35,14 @@ pub(super) fn start(run_dir: &str, data_dir: &str, named: &str, given: Given, un
     check::ask(&check::Question::Core(&program), until).map_err(|why| format!("{}: {why}", program.display()))?;
     let text = |t: &str| CString::new(t).map_err(|e| e.to_string());
     let program_text = text(&program.to_string_lossy())?;
-    let argv = [program_text.to_owned(), text("launch")?, text("--run")?, text(run_dir)?, text("--data")?, text(data_dir)?];
+    let argv = [program_text.to_owned(), text("launch")?, text("--run")?, text(run_dir)?, text("--data")?, text(data_dir)?, text("--again")?];
     let log = places::own_file(&super::folder(run_dir).join("core.log")).ok(); // without it, it starts all the same
     detached(Plan { argv, log, given }, until).map_err(|e| format!("{}: {e}", program.display()))?;
     Ok(program)
 }
 
 struct Plan {
-    argv: [CString; 6],
+    argv: [CString; 7],
     log: Option<File>,
     given: Given,
 }
@@ -97,8 +97,8 @@ fn become_it(plan: &Plan, says: &OwnedFd) -> io::Error {
     // SAFETY: what owns them is in the holder's stack frames, to which this copy never returns.
     unsafe { fd::close_all_but(&[says.as_raw_fd()]) };
     plan.given.give_back();
-    let [a, b, c, d, e, f] = &plan.argv;
-    let pointers = [a.as_ptr(), b.as_ptr(), c.as_ptr(), d.as_ptr(), e.as_ptr(), f.as_ptr(), std::ptr::null()];
+    let [a, b, c, d, e, f, g] = &plan.argv;
+    let pointers = [a.as_ptr(), b.as_ptr(), c.as_ptr(), d.as_ptr(), e.as_ptr(), f.as_ptr(), g.as_ptr(), std::ptr::null()];
     // SAFETY: the list ends with a null, and all that it points to lives in the plan.
     unsafe { libc::execv(pointers[0], pointers.as_ptr()) };
     io::Error::last_os_error()

@@ -83,6 +83,8 @@ limits! {
     CLIENTS_KEPT_MAX: usize = 20_000, Wire DropOldest;
     /// Clients without a link that can still come back.
     CLIENTS_AWAY_MAX: usize = 4_096, Wire DropOldest;
+    /// Agents that ended and have no tab, for each agent that started some: it can go on with those.
+    ENDED_AGENTS_KEPT_MAX: usize = 32, Wire DropOldest;
     /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
     /// can still come back. One with text that isn't saved is never touched, and doesn't count.
     DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;
@@ -95,9 +97,13 @@ limits! {
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
+    /// Entries of the bell.
+    NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
     UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
 
+    /// Between two notices of the same plugin or the same agent, and between any two of scripts.
+    NOTICE_POSTS_EVERY: Duration = Duration::from_secs(5), Wait Refuse;
     /// From the first byte of a link to its hello.
     HELLO_WAIT: Duration = Duration::from_secs(5), Wait DropLink;
     /// For an answer of a client that the core asked. What takes a time of its own has that, and this beside it.
@@ -113,8 +119,13 @@ limits! {
     /// For the end of a cancelled job, or the answer to a cancelled call that acts, before whoever waits is told that nobody
     /// knows.
     CANCEL_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
+    /// For a result that was still being read when its agent ended, before that counts as failed.
+    RESULT_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a client whose link was lost: its questions and answers are kept so long.
     CLIENT_WAIT: Duration = Duration::from_secs(60 * 60), Wait GiveUp;
+    /// Nobody is connected and nothing needs a core (`Domain::keeps_awake`) for so long without a break: it ends. As in v1. While
+    /// the machine sleeps, that time stands still.
+    REST: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// After a write that failed, before the core does something by itself again.
     WRITE_AGAIN: Duration = Duration::from_secs(5), Wait GiveUp;
 }

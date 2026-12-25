@@ -1,5 +1,6 @@
-//! `launch`: afterwards a session holder and a core run for a runtime folder, or it is said why not. The window, the command
-//! line and the holder, whose core has crashed, all start them this way.
+//! `launch`: afterwards a core runs for a runtime folder, or it is said why not. The window, the command line and the holder,
+//! whose core has crashed, all start one this way. **Only the core is waited for:** it finds its holder itself, starts one if there
+//! is none ([`start_holder`]), and says what is wrong with it.
 //!
 //! **Never two of one kind,** and that isn't the launcher's doing: a holder or a core that finds another one ends by itself
 //! ([`deckhand_os::lock`]). So a launcher starts what doesn't answer, needs no proof that nothing of an earlier start still comes,
@@ -29,13 +30,15 @@ use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
 use crate::versions;
-use answers::Found;
+pub use answers::Found;
 use system::{Manager, System};
 
 /// The longest launch. A holder waits a bit longer than that for the core that it had started, and tries again then.
 pub const LIMIT: Duration = Duration::from_secs(15);
-/// How long `systemd-run` may take to become the program that it is to start.
-const SCOPE_WAIT: Duration = Duration::from_secs(3);
+/// How long the system's programs may take to start something, all of them together. Then it is started directly.
+const SYSTEM_WAIT: Duration = Duration::from_secs(4);
+// (what is left is more than a core waits for its holder before it serves)
+const _: () = assert!(SYSTEM_WAIT.as_secs() + crate::holder::FIRST.as_secs() + 2 <= LIMIT.as_secs());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
@@ -77,19 +80,41 @@ struct Launch<'a> {
     place: PathBuf,
     proof: NotForked,
     until: Instant,
+    /// Nobody asked for it: the last one crashed.
+    again: bool,
+    /// How many files whoever is started may have open: what this process could before it had that raised for itself.
+    files: Option<u64>,
     say: &'a mut dyn FnMut(String),
 }
 
-/// Has a holder and a core run for these folders until then. `say` hears what was done, line by line. An error: what is wrong
-/// and what to do.
-pub fn launch(system: &System, run: &Path, data: &Path, until: Instant, say: &mut dyn FnMut(String)) -> Result<(), String> {
+/// For a core: the holder of this folder, if there is one. An error: one is there, or may be, and can't be used now.
+pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Found>, String> {
+    let mut strangers = vec![];
+    let found = answers::holder(&proof()?, run, &mut strangers);
+    strangers.into_iter().for_each(say);
+    found
+}
+/// For a core that found none: starts one as a launch starts a core, and waits until it answers. Whoever launches this core just
+/// now waits for it, so their lock isn't asked for: of two holders one ends by itself. The number: it is this process's child,
+/// which has to reap it. `files`: how many it may have open at first, if this process may have more than it was given.
+pub fn start_holder(system: &System, run: &Path, data: &Path, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<(Found, Option<Pid>), String> {
     let place = places::prepare_run(run)?;
-    let proof = NotForked::proof().ok_or("this process is a copy of another one, and can't tell who is Deckhand's")?;
+    Launch { system, run, data, place, proof: proof()?, until, again: false, files, say }.start(Part::Holder)
+}
+fn proof() -> Result<NotForked, String> {
+    NotForked::proof().ok_or_else(|| "this process is a copy of another one, and can't tell who is Deckhand's".into())
+}
+
+/// Has a core run for these folders until then. `again`: nobody asked for it, but the last one crashed. `say` hears what was done,
+/// line by line. An error: what is wrong and what to do.
+pub fn launch(system: &System, run: &Path, data: &Path, again: bool, until: Instant, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let place = places::prepare_run(run)?;
+    let proof = proof()?;
     // (whoever gets by this starts something that then finds the other one)
     let path = place.join("launch.lock");
     let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
     let _one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
-    Launch { system, run, data, place, proof, until, say }.everything()
+    Launch { system, run, data, place, proof, until, again, files: None, say }.everything()
 }
 
 impl Launch<'_> {
@@ -97,43 +122,31 @@ impl Launch<'_> {
         if let Manager::Launchd { launchctl } = &self.system.manager {
             launchd::clean_up(self.system, launchctl, self.run, &self.place, self.until);
         }
-        // The core first: it says goodbye to its holder
-        let core = self.of_this_login(Part::Core)?;
-        let holder = self.of_this_login(Part::Holder)?;
-        if let (Some(_), Some(core)) = (&holder, &core) {
+        // The core first: it says goodbye to its holder. (What else is wrong with a holder, the core says that looks for one)
+        let core = answers::core(&self.proof, &self.place)?;
+        self.ends_what_is_left(Part::Core, core)?;
+        let holder = answers::holder(&self.proof, self.run, &mut vec![]).unwrap_or_default();
+        if let Err(why) = self.ends_what_is_left(Part::Holder, holder) {
+            (self.say)(why);
+        }
+        // (nothing that takes time comes between this look and what is said of it)
+        if let Some(core) = answers::core(&self.proof, &self.place)? {
             (self.say)(format!("the core runs already (process {})", core.pid));
             return Ok(());
         }
-        if holder.is_none() {
-            self.start(Part::Holder)?;
-        }
-        if core.is_none() {
-            self.start(Part::Core)?;
-        }
-        Ok(())
+        self.start(Part::Core).map(drop)
     }
 
-    /// The one that answers. `strangers`: whoever else listens there.
-    fn look(&self, part: Part, strangers: &mut Vec<String>) -> Result<Option<Found>, String> {
-        match part {
-            Part::Core => answers::core(&self.proof, &self.place),
-            Part::Holder => answers::holder(&self.proof, self.run, self.until, strangers),
-        }
+    /// If it is from a login that has ended.
+    fn ends_what_is_left(&mut self, part: Part, found: Option<Found>) -> Result<(), String> {
+        let Some(found) = found.filter(|found| (self.system.is_left_over)(self.system, &found.token)) else { return Ok(()) };
+        (self.say)(format!("{} (process {}) is from a login that has ended, so it is ended and another one is started", part.name(), found.pid));
+        answers::end(&found, self.until)
     }
 
-    /// The one that runs, unless it is from a login that has ended: that one is ended itself.
-    fn of_this_login(&mut self, part: Part) -> Result<Option<Found>, String> {
-        let mut strangers = vec![];
-        let found = self.look(part, &mut strangers)?;
-        strangers.into_iter().for_each(&mut self.say);
-        let Some(left_over) = found.as_ref().filter(|found| (self.system.is_left_over)(self.system, &found.token)) else { return Ok(found) };
-        (self.say)(format!("{} (process {}) is from a login that has ended, so it is ended and another one is started", part.name(), left_over.pid));
-        answers::end(left_over, self.until)?;
-        Ok(None)
-    }
-
-    /// Starts one and waits until one answers, which can be another one that was there already.
-    fn start(&mut self, part: Part) -> Result<(), String> {
+    /// Starts one and waits until one answers, which can be another one that was there already. What is still to be reaped: the
+    /// one that was started, if it is our child.
+    fn start(&mut self, part: Part) -> Result<(Found, Option<Pid>), String> {
         let (name, mut log) = (part.name(), self.place.join(part.pick("holder.log", "core.log")));
         if let Err(e) = own_file(&log) {
             (self.say)(format!("{} can't be written, so what {name} says is lost: {e}", log.display()));
@@ -142,34 +155,48 @@ impl Launch<'_> {
         let begins = log.metadata().map_or(0, |about| about.len());
         let locked = part.pick(self.place.clone(), places::data_v2(self.data));
         let mut started = self.begin(part, &log)?;
-        let mut there_is_one = false;
+        let (mut there_is_one, mut is_reaped) = (false, false);
         let mut ask_at = Instant::now() + Duration::from_millis(300);
         loop {
-            let found = self.look(part, &mut vec![])?;
             let now = Instant::now();
             let is_over = now >= self.until;
-            // (a child is asked about for nothing, and the system's programs take their time)
-            if matches!(started, Started::Child(_)) || found.is_some() || is_over || now >= ask_at {
-                ask_at = now + Duration::from_millis(500);
-                match (self.now(&started), &found) {
+            // (a child is asked about for nothing. The system's programs take their time, so they are asked before the look)
+            let stands = (matches!(started, Started::Child(_)) || is_over || now >= ask_at).then(|| self.now(&started));
+            let found = match part {
+                Part::Core => answers::core(&self.proof, &self.place)?,
+                Part::Holder => answers::holder(&self.proof, self.run, &mut vec![])?,
+            };
+            if stands.is_none() && found.is_some() {
+                ask_at = now;
+                continue;
+            }
+            if let Some(stands) = stands {
+                ask_at = Instant::now() + Duration::from_millis(500);
+                is_reaped |= matches!(stands, Now::Ended { .. });
+                match (stands, &found) {
                     (Now::Runs(pid), Some(found)) => there_is_one = found.pid.as_raw_nonzero().get() != pid,
                     (Now::Ended { .. }, Some(_)) => there_is_one = true,
                     (Now::Ended { code, .. }, None) if code == Some(lock::THERE_IS_ONE.into()) => there_is_one = true,
+                    // To systemd the core before this one still ran when it was asked to start it: then it did nothing, and says so
+                    // to nobody
+                    (Now::Ended { code: Some(0), .. }, None) if matches!(started, Started::Unit) && !is_over => there_is_one = true,
                     (Now::Ended { how, .. }, None) => return Err(format!("{name} was started ({}), but it ended at once ({how}). {}", self.by(&started), self.said(&started, &log, begins))),
                     _ => {}
                 }
             }
-            if let Some(Found { pid, .. }) = found {
+            if let Some(found) = found {
+                let pid = found.pid;
                 let version = versions::that_runs(&Cores::of(self.data), pid).map(|version| format!(" of version {version}")).unwrap_or_default();
                 let by = if matches!(started, Started::Child(_)) { String::new() } else { format!(", {}", self.by(&started)) };
                 (self.say)(if there_is_one { format!("{name} runs already (process {pid})") } else { format!("started {name}{version} (process {pid}{by})") });
-                return Ok(());
+                let child = if let Started::Child(child) = started { (!is_reaped).then_some(child) } else { None };
+                return Ok((found, child));
             }
             if there_is_one {
                 // the other one may have ended since
                 there_is_one = lock::take(&locked, now)?.is_none();
                 if !there_is_one && !is_over {
-                    started = self.begin(part, &log)?;
+                    (started, is_reaped) = (self.begin(part, &log)?, false);
                 }
             }
             if is_over && there_is_one {
@@ -223,13 +250,13 @@ impl Launch<'_> {
     fn begin(&mut self, part: Part, log: &Path) -> Result<Started, String> {
         let program = &versions::to_start(self.data, part.pick(places::HOLDER, places::CORE))?;
         let arguments: [&OsStr; 5] = [part.pick("hold", "serve").as_ref(), "--run".as_ref(), self.run.as_ref(), "--data".as_ref(), self.data.as_ref()];
-        let names = self.system.names;
+        let (names, until) = (self.system.names, self.until.min(Instant::now() + SYSTEM_WAIT));
         let refused = match &self.system.manager {
             Manager::Launchd { launchctl } => {
                 let label = format!("{}{}", launchd::family(part.pick(names.holder_jobs, names.core_jobs), self.run), random());
                 let started = launchd::property_list(&label, program, &arguments, log)
                     .map_err(launchd::Refused::Other)
-                    .and_then(|list| launchd::start(self.system, launchctl, &label, &list, &self.place, self.until));
+                    .and_then(|list| launchd::start(self.system, launchctl, &label, &list, &self.place, until));
                 match started {
                     Ok(()) => return Ok(Started::Job(label)),
                     Err(launchd::Refused::LoginEnded(why)) => {
@@ -240,13 +267,13 @@ impl Launch<'_> {
             }
             Manager::Systemd { systemctl, systemd_run, .. } => {
                 if part == Part::Core && systemd::has_unit(self.system, self.run, self.data) {
-                    match systemd::start_unit(self.system, systemctl, self.until) {
+                    match systemd::start_unit(self.system, systemctl, self.again, until) {
                         Ok(()) => return Ok(Started::Unit),
                         Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
                     }
                 }
                 let name = format!("{}{}", part.pick(names.holder_scopes, names.core_scopes), random());
-                match self.in_scope(systemd_run, &name, program, &arguments, log) {
+                match self.in_scope(systemd_run, &name, program, &arguments, log, until) {
                     Ok(pid) => return Ok(Started::Child(pid)),
                     Err(why) => why + part.pick(". It and its sessions can end when you log out", ""),
                 }
@@ -262,16 +289,20 @@ impl Launch<'_> {
         let output = log.as_ref().unwrap_or(&nothing);
         let environment = self.system.environment();
         let environment: Vec<_> = environment.iter().map(|(name, value)| (*name, value.as_os_str())).collect();
+        // (nothing else can give a program another limit before it begins. The shell becomes the program)
+        let files = self.files.map(|files| files.to_string());
+        let lowered: Vec<&OsStr> =
+            files.iter().flat_map(|files| ["-c", "ulimit -S -n \"$0\"; exec \"$@\"", files]).map(OsStr::new).chain([program.as_os_str()]).chain(arguments.iter().copied()).collect();
+        let (program, arguments) = if files.is_some() { (Path::new("/bin/sh"), &lowered[..]) } else { (program, arguments) };
         Start { program, arguments, environment: &environment, input: nothing.as_fd(), output: output.as_fd() }.alone()
     }
 
     /// An error: no such program runs.
-    fn in_scope(&self, systemd_run: &Path, name: &str, program: &Path, arguments: &[&OsStr], log: &Path) -> Result<Pid, String> {
+    fn in_scope(&self, systemd_run: &Path, name: &str, program: &Path, arguments: &[&OsStr], log: &Path, until: Instant) -> Result<Pid, String> {
         let command: Vec<&OsStr> = std::iter::once(program.as_os_str()).chain(arguments.iter().copied()).collect();
         let wanted = versions::file_number(program).ok_or_else(|| format!("{} isn't there", program.display()))?;
         let begins = log.metadata().map_or(0, |about| about.len());
         let pid = self.directly(systemd_run, &systemd::scope(name, &command)?, log).map_err(|e| format!("{}: {e}", systemd_run.display()))?;
-        let until = self.until.min(Instant::now() + SCOPE_WAIT);
         while process::program(pid) != Some(wanted) {
             if let Now::Ended { how, .. } = self.now(&Started::Child(pid)) {
                 return Err(format!("systemd-run ended ({how}){}", last_words(log, begins).map(|words| format!(": {words}")).unwrap_or_default()));

@@ -1,0 +1,103 @@
+What Deckhand changes in Ghostty 1.4.0 before scripts/build-ghostty.sh builds libghostty-vt from it.
+
+When a terminal gets wider and its lines aren't wrapped anew, each row is copied into the page before it as long as it
+fits. Two things go wrong there at the first that doesn't fit:
+
+1. It is taken back, but only by the count of rows: the combined characters, links and styles that its first cells already
+   have stay in that page's tables, for cells that no row has any more. The page is then wrong for good. Its snapshot is
+   refused when it is read back, and the next row that comes there can end the process.
+2. The rows before it stay where they were copied to, but whatever points at them (an image, a selection, the cursor) isn't
+   told: it goes on pointing at their old page, whose memory is given back a moment later.
+
+When a row goes from one page to another and doesn't fit, the page is made anew with more room, and the row is begun again:
+
+3. What was copied of it until then went into the new page, too. If there was room enough and it only had to be put in order,
+   the page isn't made larger, and what was copied takes the room that was won. The next time it breaks off at the same place,
+   for ever. So it is taken out first.
+
+When the lines are wrapped anew, each cell is written into the page there is, first its combined characters and then its link:
+
+4. If there is no room for the link any more, the row goes to a new page with what that cell already has, and the cell is
+   written once more. So its combined characters stand in the page's table twice, and with that the page is wrong for good,
+   as in 1. So the cell is emptied first.
+
+Held by `a_wider_window_leaves_a_picture_that_comes_back` (1), `a_wider_window_leaves_every_image_where_it_is` (2),
+`a_row_that_finds_no_room_in_another_page_is_not_begun_for_ever` (3), `a_cell_that_is_written_again_has_nothing_twice` (4)
+and `whatever_is_printed_it_holds_for_long` (crates/deckhand-core/src/terminal/vt/tests/harm.rs): each fails, or never ends,
+with the library as it was. When a new Ghostty comes: build it without this first. If they pass, delete this file and what
+the script does with it. To look for more: build it with -Doptimize=ReleaseSafe and run the last one with that; it stops at
+the place where something goes wrong, not when it is noticed.
+
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -1842,6 +1842,9 @@
+                     // Move our last row to a new page.
+                     try self.moveLastRowToNewPage(list, cap);
+ 
++                    // DECKHAND: without what this cell already has
++                    self.page.clearCells(self.page_row, self.x, @as(usize, self.x) + 1);
++
+                     // Do NOT increment x so that we retry writing
+                     // the same existing cell.
+                 },
+@@ -3063,21 +3066,25 @@
+             ) catch {
+                 // If an error happens, we undo our row copy and break out
+                 // into creating a new page.
++                // DECKHAND: with the memory that its cells already have, and
++                // the rows before it stay: their pins go with them, below
++                prev_page.resetRow(dst_row);
+                 prev_page.size.rows -= 1;
+                 copied -= 1;
+-                break :prev;
++                break;
+             };
+         }
+ 
+-        assert(copied == len);
++        // DECKHAND: copied, and not len
++        assert(copied <= len);
+         assert(prev_page.size.rows <= prev_page.capacity.rows);
+ 
+         // Remap any tracked pins that pointed to rows we just copied to prev.
+         const pin_keys = self.tracked_pins.keys();
+         for (pin_keys) |p| {
+-            if (p.node != chunk.node or p.y >= len) continue;
++            if (p.node != chunk.node or p.y >= copied) continue;
+             p.node = prev_node;
+-            p.y += prev_page.size.rows - len;
++            p.y += prev_page.size.rows - copied;
+         }
+     }
+ 
+@@ -3137,6 +3144,8 @@
+ 
+                 // We can actually safely handle this though by exiting
+                 // this loop early and cutting our copy short.
++                // DECKHAND: with the memory that its cells already have
++                new_page.resetRow(dst_row);
+                 new_page.size.rows -= 1;
+                 break;
+             }
+@@ -5159,6 +5168,9 @@
+             &cur_rows[dst_y],
+             src_row,
+         ) catch |err| {
++            // DECKHAND: without what was copied of the row until then
++            cur_page.clearCells(&cur_rows[dst_y], 0, @min(cur_page.size.cols, src_page.size.cols));
++
+             // Adjust our page capacity to make room for what we
+             // didn't have space for.
+             current = self.increaseCapacity(
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -773,6 +773,9 @@
+             x_start,
+             x_end,
+         ) catch |err| {
++            // DECKHAND: without what was copied of the row until then
++            cur_page.clearCells(&cur_rows[dst_y], x_start, @min(x_end, cur_page.size.cols, src_page.size.cols));
++
+             // Adjust our page capacity to make room for what we
+             // didn't have space for and retry the copy.
+             current = self.increaseCapacity(

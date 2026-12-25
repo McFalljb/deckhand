@@ -118,7 +118,7 @@ struct Listed<'a> {
 /// A command that names a project is about it, as far as it is from whoever sent it.
 fn about(cx: &Cx<'_>, id: ProjectId) -> Result<Target, Refusal> {
     cx.model.workspace.listed(id)?;
-    let is_own = matches!(cx.caller, Caller::Agent { agent, .. } if policy::project_of(cx.model, agent) == Some(id));
+    let is_own = matches!(cx.caller, Caller::Agent { agent, .. } if policy::origin(cx.model, agent).is_some_and(|it| it.project == Some(id)));
     Ok(Target::new(if is_own { Reach::SameProject } else { Reach::AllLocal }, Is::Thing { started: false, taken_over: false }))
 }
 

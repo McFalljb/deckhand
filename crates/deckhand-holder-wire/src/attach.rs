@@ -163,18 +163,12 @@ impl Attaching {
 pub enum HolderStart {
     /// None runs.
     Launch,
-    /// None runs, and sessions aren't kept.
-    Without,
     /// One runs and can't be used now. A second one would hide its sessions, and start copies of them.
     Away,
 }
 
 /// `answered`: some holder's socket took the connection, whatever came after. A socket that refused every one
 /// of several tries is a dead holder's.
-pub fn holder_start(answered: bool, keep_sessions: bool) -> HolderStart {
-    match (answered, keep_sessions) {
-        (true, _) => HolderStart::Away,
-        (false, true) => HolderStart::Launch,
-        (false, false) => HolderStart::Without,
-    }
+pub fn holder_start(answered: bool) -> HolderStart {
+    if answered { HolderStart::Away } else { HolderStart::Launch }
 }

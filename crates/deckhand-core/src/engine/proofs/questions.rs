@@ -94,6 +94,39 @@ fn a_yes_is_to_the_very_thing() {
     assert_eq!((desk.answer(&mut window), row(&desk, "a"), desk.core.model.engine.asks.len()), (Done, None, 1), "it is asked again");
 }
 
+/// Behind a name can be something else by then, just as far away and of the same kind. Nobody agreed to that one, whether it hasn't begun
+/// yet or waits for something.
+#[test]
+fn a_yes_is_to_what_was_behind_the_name() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let is = |desk: &mut Desk, it: &str| desk.does(|cx| cx.model.probe.set("is", it));
+    desk.does(|cx| cx.model.probe.set("lost", "npm"));
+    for (script, wanted) in [("set a 1", None), ("look x; set a 1", Some(ErrorCode::Stale))] {
+        is(&mut desk, "agt_1");
+        desk.runs(&mut window, script);
+        let asks = desk.answer(&mut window);
+        assert!(matches!(&asks, Asks(_, words, _) if words == "Do it to agt_1? npm would be lost."), "{asks:?}");
+        if let Some(code) = wanted {
+            accept(&mut desk, &mut window, asks);
+            desk.hears(&mut window);
+            is(&mut desk, "agt_2");
+            desk.works("x");
+            assert_eq!(desk.answer(&mut window), finished(Refused(code)));
+        } else {
+            is(&mut desk, "agt_2");
+            accept(&mut desk, &mut window, asks);
+            assert_eq!(desk.answer(&mut window), Done);
+            let again: Vec<_> = desk.core.model.engine.asks.iter().map(|(ask, it)| (*ask, it.words.told().to_string())).collect();
+            let [(ask, words)] = &again[..] else { panic!("{again:?}") };
+            assert_eq!(words, "Do it to agt_2? npm would be lost.");
+            desk.asks(&mut window, ConfirmCancel { ask: *ask });
+            desk.hears(&mut window);
+        }
+        assert_eq!(row(&desk, "a"), None, "{script}");
+    }
+}
+
 #[test]
 fn who_asks_the_same_again_is_asked_about_once() {
     let mut desk = Desk::new();

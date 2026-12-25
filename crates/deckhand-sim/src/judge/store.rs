@@ -12,8 +12,9 @@
 //! | 7. after each one that is stored | whatever is said to run lives, and every end that was said while nothing could be stored is there |
 //!
 //! **A commit that failed** can have been undone, or this core still owes it. Nobody outside can tell which. But the next one has
-//! all that is owed in it, so only the last one is kept (`tried`), until one is stored. The word with it or without it is right.
-//! Only a new epoch is never undone: the core goes by it from its start.
+//! all that is owed in it, so only the last one is kept (`tried`), until one is stored. The word with it or without it is right,
+//! and so is that with what was owed before, if a request was to begin in it, or to be done. Only a new epoch is never undone: the core goes by it
+//! from its start.
 
 use std::collections::BTreeMap;
 
@@ -155,6 +156,11 @@ impl Stored {
     fn is_running(&self, id: RequestId) -> bool {
         self.records.get(&id).is_some_and(|record| record.end == End::Running)
     }
+    /// It was to begin in this commit, or to be done. If that was undone, all that is owed is that its client has let go of a later one.
+    fn is_behind_if_undone(&self, id: RequestId, tried: &Commit) -> bool {
+        let is_new = matches!(tried.records.get(&id), Some(Some(_))) && !self.records.contains_key(&id);
+        is_new && tried.marks.get(&id.client).is_some_and(|up_to| *up_to >= Some(id.seq.get()))
+    }
     /// What this store says of a request that isn't over, or is. (Nobody has it running that doesn't live: rule 7.)
     fn word(&self, id: RequestId, epoch: Option<StoreEpoch>, with: Option<&Commit>, lives: bool) -> Word {
         let record = with.and_then(|commit| commit.records.get(&id)).map_or_else(|| self.records.get(&id), Option::as_ref);
@@ -195,8 +201,14 @@ impl Judge {
         // (an end that was said and can't be stored yet is owed: whoever sends it again hears that, and it isn't done anew)
         let tried = self.tried.as_ref().and_then(|tried| tried.records.get(&asked.id)?.as_ref());
         let is_owed = tried.is_some_and(|record| self.is_what_was_said(n, &record.end));
+        if !asked.surely_lives() && !is_owed && self.is_behind_if_undone(n) {
+            words.push(Word::NobodyKnows);
+        }
         words.retain(|word| *word != Word::NeverRan || !asked.has_left() && !is_owed);
         words
+    }
+    fn is_behind_if_undone(&self, n: usize) -> bool {
+        self.tried.as_ref().is_some_and(|tried| self.stored.is_behind_if_undone(self.book[n].id, tried))
     }
     fn word(&self, n: usize, with: Option<&Commit>, lives: bool) -> Word {
         let epoch = self.tried.as_ref().and_then(|tried| tried.epoch).or(self.stored.epoch);
@@ -213,7 +225,9 @@ impl Judge {
             Word::NobodyKnows if with.is_none() => false,
             word => word.is_answer(end, self.is_told_all(n)),
         };
-        is_so(None) || self.tried.as_ref().is_some_and(|tried| is_so(Some(tried)))
+        // (what was undone nobody can tell from what was let go of, once it is sent again)
+        let is_behind = || self.book[n].times > 1 && self.is_behind_if_undone(n) && code(end) == Some(ErrorCode::Interrupted);
+        is_so(None) || self.tried.as_ref().is_some_and(|tried| is_so(Some(tried))) || is_behind()
     }
     pub fn is_known_to_run(&self, n: usize) -> bool {
         self.stored.is_running(self.book[n].id)

@@ -6,21 +6,24 @@ use deckhand_protocol::{
     caller::Caller,
     command::{Command, CommandName},
     error::ErrorCode,
-    id::{AgentId, HasIds, MachineId, ProjectId, SessionId, TabId},
+    id::{AgentId, HasIds, MachineId, ProjectId, SessionId, TabId, is_on_another_machine},
     json::Typed,
-    message::{CommandEvent, Event, EventPlace, Final, Happened, Missed, WithRefusal, write},
+    message::{CommandEvent, Event, EventPlace, Final, Happened, Missed, NoticePosted, WithRefusal, write},
     number::{Count, Serial},
+    policy::Reach,
     text::{HarnessId, Wall},
     version::OrNew,
+    view::NoticeRow,
 };
 use serde_json::Value;
 
 use super::{Own, command::only_looks, links::Link, requests::Asked};
 use crate::{
+    activity,
     limits::{EVENTS_KEPT_BYTES_MAX, EVENTS_KEPT_MAX},
     model::Model,
-    sessions,
-    views::{See, may_look_everywhere},
+    sessions, toolset,
+    views::{See, may_look, may_look_everywhere},
 };
 
 /// The last events of this run of the core.
@@ -47,6 +50,10 @@ pub(super) struct About {
     projects: Vec<ProjectId>,
     agents: Vec<AgentId>,
     harness: Option<HarnessId>,
+    /// It is on another machine.
+    is_away: bool,
+    /// What the bell has of it.
+    notice: Option<Box<NoticeRow>>,
 }
 /// What a command names.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -104,17 +111,26 @@ impl About {
             Happened::PromptSubmitted(it) => (it.tab, it.session, None, Some(it.agent), Some(&it.harness)),
             Happened::NoticePosted(it) => (it.tab, it.session, None, None, None),
             Happened::PluginAction(it) => (None, it.session, it.project, None, None),
-            Happened::Command(_) | Happened::ServiceChanged(_) | Happened::JobFinished(_) | Happened::PluginExecDone(_) | Happened::Tick(_) => return about,
+            Happened::ServiceChanged(it) => return Self { is_away: is_on_another_machine(it.service.clone()), ..about },
+            Happened::JobFinished(it) => return Self { is_away: is_on_another_machine(it.job.clone()), ..about },
+            Happened::PluginExecDone(it) => return Self { is_away: is_on_another_machine(it.status.exec), ..about },
+            Happened::Command(_) | Happened::Tick(_) => return about,
         };
         about.tabs.extend(tab);
         about.sessions.extend(session);
         about.projects.extend(project);
         about.agents.extend(agent);
         about.harness = harness.cloned();
+        about.is_away = is_on_another_machine(tab) || is_on_another_machine(session) || is_on_another_machine(project) || is_on_another_machine(agent);
         about.with_whose(model)
     }
-    /// A tab is of its session, and a session of its project.
+    pub fn of_notice(model: &Model, it: NoticeRow) -> (Self, Happened) {
+        let what = Happened::NoticePosted(NoticePosted { kind: it.kind, title: it.title.clone(), summary: it.summary.clone(), session: it.session, tab: it.tab });
+        (Self { notice: Some(Box::new(it)), ..Self::of(model, &what) }, what)
+    }
+    /// An agent is in its tab, a tab is of its session, and a session of its project.
     fn with_whose(mut self, model: &Model) -> Self {
+        self.agents.extend(self.tabs.iter().filter_map(|tab| activity::in_tab(model, *tab)));
         self.sessions.extend(self.tabs.iter().filter_map(|tab| Some(model.sessions.tab(*tab).ok()?.session)));
         self.projects.extend(self.sessions.iter().filter_map(|session| sessions::project_of(model, *session)));
         self
@@ -126,7 +142,7 @@ impl Named {
             return Self::default();
         }
         let arguments = without_texts(command);
-        let mut about = About::default();
+        let mut about = About { is_away: is_on_another_machine(command.clone()), ..About::default() };
         // (what is a name can look like something else: whoever is in the tab 7 doesn't hear of a job called `tab_7`)
         each_text(&arguments, &mut |id| {
             about.tabs.extend(id.parse::<TabId>().ok());
@@ -139,20 +155,29 @@ impl Named {
     }
 }
 
+/// Which events somebody hears of, now or later.
+pub(super) fn hears<'a>(model: &'a Model, link: &'a Link) -> impl Fn(&Kept) -> bool + 'a {
+    let shows = link.caller.as_ref().map(|who| toolset::shows(See { model, who }, model.engine.at(link.token).1, Reach::OwnSession));
+    move |kept| shows.as_ref().is_some_and(|shows| kept.is_for(model, link, shows))
+}
 impl Kept {
-    /// Whether somebody hears of it, now or later: it is what they asked for, they may look at it, and it isn't about
-    /// themselves. An agent that heard of its own doings would react to them, and so on for ever.
-    pub fn is_for(&self, model: &Model, link: &Link) -> bool {
+    /// It is what they asked for, they may look at it, no agent has to do with it that they may not see, and it isn't about themselves.
+    /// An agent that heard of its own doings would react to them, and so on for ever.
+    ///
+    /// Of the bell they hear what `shows` them there. All else is for those who may look everywhere: that is this machine, and for what is
+    /// on another one they have to reach there, too.
+    fn is_for(&self, model: &Model, link: &Link, shows: impl Fn(&NoticeRow) -> bool) -> bool {
         let Some(who) = &link.caller else { return false };
+        let (see, about) = (See { model, who }, &self.about);
+        let reaches = !about.is_away || may_look(&see, Reach::PairedMachines);
         match &self.event.what {
             // these two are for one plugin, whether it listens or not
             Happened::PluginAction(deckhand_protocol::message::PluginActionEvent { plugin, .. }) | Happened::PluginExecDone(deckhand_protocol::message::PluginExecDone { plugin, .. }) => {
-                return matches!(who, Caller::Plugin { plugin: of } if of == plugin);
+                return reaches && matches!(who, Caller::Plugin { plugin: of } if of == plugin);
             }
             _ => {}
         }
         let Some(asked) = &link.events else { return false };
-        let about = &self.about;
         let wanted = asked.only.as_ref().is_none_or(|only| only.contains(&self.event.what.name()))
             && asked.session.is_none_or(|session| about.sessions.contains(&session))
             && asked.project.is_none_or(|project| about.projects.contains(&project))
@@ -163,7 +188,9 @@ impl Kept {
         let about_them = tab.is_some_and(|tab| about.tabs.contains(&tab))
             || session.is_some_and(|session| about.sessions.contains(&session))
             || matches!(who, Caller::Agent { agent, .. } if about.agents.contains(agent));
-        wanted && !theirs && !about_them && may_look_everywhere(&See { model, who })
+        let is_shown = || reaches && may_look_everywhere(&see) && about.agents.iter().all(|agent| activity::is_shown(&see, *agent));
+        let may_hear = about.notice.as_ref().map_or_else(is_shown, |it| shows(it));
+        wanted && !theirs && !about_them && may_hear
     }
 }
 fn each_text(value: &Value, see: &mut impl FnMut(&str)) {
@@ -186,7 +213,8 @@ pub(super) fn of_command(asked: &Asked, answer: &Final) -> (About, Happened) {
         Final::Ok(_) => None,
         Final::Refused(WithRefusal { refusal }) => Some(refusal.code()),
     };
-    let Named { about, arguments } = (*asked.named).clone();
+    let Named { mut about, arguments } = (*asked.named).clone();
+    about.agents.extend(if let Caller::Agent { agent, .. } = asked.caller { Some(agent) } else { None });
     (about, Happened::Command(CommandEvent { command: OrNew::Known(asked.command.name()), by: asked.caller.clone(), ok: code.is_none(), arguments, code }))
 }
 /// What everybody may know of a command: every id in it, and the numbers and the yes and no of its own fields. Never a text,
@@ -266,13 +294,7 @@ pub(super) mod tests {
                 About::default(),
                 None,
                 Wall::at(0),
-                Happened::NoticePosted(deckhand_protocol::message::NoticePosted {
-                    kind: deckhand_protocol::command::desk::NoticeKind::Finished,
-                    title: title.clone(),
-                    summary: Some(title.clone()),
-                    tab: None,
-                    session: None,
-                }),
+                Happened::NoticePosted(NoticePosted { kind: deckhand_protocol::command::desk::NoticeKind::Finished, title: title.clone(), summary: Some(title.clone()), tab: None, session: None }),
             );
             added += 1;
         }

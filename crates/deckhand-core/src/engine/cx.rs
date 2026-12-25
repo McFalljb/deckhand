@@ -16,11 +16,13 @@ use deckhand_protocol::{
     message::{CallWhat, CoreMessage, Happened},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
+    view::NoticeRow,
 };
 
 use super::{
     Handlers,
     command::{Answer, Later, Outcome, Told, told},
+    ends::Ending,
     events::About,
     gate::Seen,
     hex,
@@ -148,6 +150,8 @@ pub(super) struct Turn {
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.
     pub has_happened: bool,
+    /// The core ends after it: `ends`.
+    pub ends: Option<Ending>,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -155,6 +159,7 @@ impl Turn {
     }
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
+            || self.ends.is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves.
@@ -196,6 +201,10 @@ impl Cx<'_> {
     /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
+    }
+    /// The program whose token this is, if Deckhand started it.
+    pub fn child(&self) -> Option<ChildKey> {
+        launch::whose(self.model, self.token.as_ref()?)
     }
     /// Which run of a client that is. It is the same over every link that it has.
     pub fn client(&self) -> Option<ClientId> {
@@ -258,6 +267,10 @@ impl Cx<'_> {
     pub fn happened(&mut self, what: Happened) {
         self.turn.events.push((About::of(self.model, &what), what));
     }
+    /// That of an entry of the bell. Whoever is shown the entry hears of it, and nobody else.
+    pub fn rang(&mut self, it: NoticeRow) {
+        self.turn.events.push(About::of_notice(self.model, it));
+    }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
         let who = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref());
@@ -290,7 +303,7 @@ impl Cx<'_> {
         let child = match message {
             T::Spawn { .. } | T::Release { .. } => panic!("that is `launch`'s to say"),
             T::Confirm { key, .. } | T::Input { key, .. } | T::CloseInput { key, .. } | T::InputIfIdle { key, .. } | T::Resize { key, .. } | T::Signal { key, .. } | T::Front { key, .. } => Some(*key),
-            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock => None,
+            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock | T::Keep { .. } => None,
         };
         self.say_to_holder(child, message, effect)
     }

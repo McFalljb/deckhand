@@ -23,6 +23,8 @@
 //! < {"is":"done"}
 //! ```
 //!
+//! A real core that nobody has needed for ten minutes ends. Something needs this one all the time, so that never comes.
+//!
 //! Links, requests, questions, streams, what is kept and what is told after a restart are the engine's own. What a command does
 //! and what the views show is the test's, all of it, but for the commands `confirm.*` and `request.*`, the view `client`, and
 //! the questions in `confirmations` that stand before a command. Whatever the test makes up is read by the protocol's own

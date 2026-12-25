@@ -14,6 +14,5 @@ pub mod link;
 pub mod login_agent;
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod pty;
 pub mod serve;
 pub mod versions;

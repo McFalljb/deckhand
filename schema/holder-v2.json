@@ -304,14 +304,29 @@
       "says": "KeepLock"
     },
     {
+      "bytes": "110000002e00000000000000000100000000000000",
+      "from": "core",
+      "says": "Keep { sessions: true }"
+    },
+    {
+      "bytes": "110000002e00000000000000000000000000000000",
+      "from": "core",
+      "says": "Keep { sessions: false }"
+    },
+    {
       "bytes": "3a00000010000000000000000000000000000000007b22706964223a37302c227265766973696f6e223a312c226166746572223a226e6f7468696e67227d",
       "from": "holder",
-      "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Nothing, upgrade_failed: None })"
+      "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Nothing, upgrade_failed: None, keeps_sessions: true })"
     },
     {
       "bytes": "4f00000010000000000000000000000000000000007b22706964223a37302c227265766973696f6e223a312c226166746572223a226372617368222c22757067726164655f6661696c6564223a22776879227d",
       "from": "holder",
-      "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Crash, upgrade_failed: Some(\"why\") })"
+      "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Crash, upgrade_failed: Some(\"why\"), keeps_sessions: true })"
+    },
+    {
+      "bytes": "5100000010000000000000000000000000000000007b22706964223a37302c227265766973696f6e223a312c226166746572223a22676f6f64627965222c226b656570735f73657373696f6e73223a66616c73657d",
+      "from": "holder",
+      "says": "Holder(HolderRecord { pid: 70, revision: 1, after: Goodbye, upgrade_failed: None, keeps_sessions: false })"
     },
     {
       "bytes": "cb00000011050000000000000001000000000000007b226c6162656c223a2261222c2270726f63657373223a227374617274696e67222c22696e707574223a7b227374617465223a226f70656e222c226163636570746564223a302c227772697474656e223a307d2c226f75747075745f62617365223a302c226167655f6d73223a313030302c2273697a65223a7b22636f6c756d6e73223a38302c22726f7773223a32342c227769647468223a3634302c22686569676874223a3338347d2c2261646f70746564223a747275657d",
@@ -548,6 +563,12 @@
       "data_max": 0,
       "name": "KeepLock",
       "type": 45
+    },
+    {
+      "brings_the_lock": false,
+      "data_max": 0,
+      "name": "Keep",
+      "type": 46
     }
   ],
   "wire": {

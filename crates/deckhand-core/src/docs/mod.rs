@@ -78,6 +78,10 @@ impl Domain for Docs {
     fn next(&self, _: Now) -> Option<Moment> {
         self.open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT))
     }
+    /// What isn't in its file is nowhere else.
+    fn keeps_awake(&self, _: Now) -> bool {
+        self.unsaved().next().is_some()
+    }
     fn due(cx: &mut Cx<'_>) {
         open::sweep(cx);
     }
@@ -139,6 +143,10 @@ impl Docs {
     pub fn lost_with(&self, tab: TabId) -> Vec<DocId> {
         let only_there = |id: DocId| self.is_had(id) && self.who_has(id).all(|(_, at)| at == Some(tab));
         self.open.iter().filter(|(id, doc)| doc.is_unsaved() && only_there(**id)).map(|(id, _)| *id).collect()
+    }
+    /// Those with text that isn't in their files.
+    pub fn unsaved(&self) -> impl Iterator<Item = DocId> {
+        self.open.iter().filter(|(_, doc)| unsaved(doc.rev, doc.saved)).map(|(id, _)| *id)
     }
     pub fn is_shown_in(&self, tab: TabId) -> bool {
         self.open.iter().any(|(id, _)| self.who_has(*id).any(|(_, at)| at == Some(tab)))

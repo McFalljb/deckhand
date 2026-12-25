@@ -11,7 +11,7 @@ use deckhand_core::{
 use deckhand_protocol::{
     error::ErrorCode,
     message::{CallWhat, CopyText, Event, EventName, EventPlace, Happened, OpenOutside},
-    text::{Line, Text},
+    text::{Text, WebAddress},
 };
 use serde_json::json;
 
@@ -229,7 +229,7 @@ fn does(script: &str) -> Vec<Does> {
             ["act", name] => Does::acts(acts(name)),
             ["begin", name] => Does::acts(acts(name)).beside(),
             ["look", name] => Does::looks(Leaves::Job(format!("Looks({name:?})"))),
-            ["open", url] => Does::acts(Leaves::Call(CallWhat::OpenOutside(OpenOutside { url: Line::new(url).expect("a line") }))),
+            ["open", url] => Does::acts(Leaves::Call(CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(url).expect("an address") }))),
             ["copy", text] => Does::looks(Leaves::Call(CallWhat::CopyText(CopyText { text: Text::new(text).expect("a text") }))),
             ["save", at, text] => Does::saves(at, text),
             ["set", key, value] => Does::row("probe", &key, json!(value)),

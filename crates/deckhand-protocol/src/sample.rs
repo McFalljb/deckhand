@@ -6,19 +6,19 @@ use std::collections::BTreeMap;
 use crate::{
     activity::NonEmpty,
     command::{
-        automation::{ServiceSave, StyleMatch},
-        files::{DocEdit, DocImage},
-        library::{AgentProfileCreate, SkillOp, SkillScope, SkillWrite, ToolScope},
-        pages::AppCall,
+        automation::{PluginPropose, ServiceSave, StyleMatch},
+        files::{DocEdit, DocImage, FileShow},
+        library::{AgentProfileCreate, SkillGraduate, SkillOp, SkillScope, SkillWrite, ToolScope},
+        pages::{AppCall, AppInput, BrowserPress, BrowserScroll, BrowserType, OneOffApp, Point, Rect},
     },
     frame::Grid,
     id::{ClientId, Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
     json::{Json, Typed},
     limits::GRID_MAX,
-    number::{Count, Serial},
+    number::{Count, Positive, Serial},
     plugin::{ServiceSpec, StyledKind},
     settings::{CloseConfirm, TabKind},
-    text::{AccountName, AppLine, FileArg, GuestPath, HarnessId, HostPath, Line, Secret, Sha256, SocketAddress, Text, Wall},
+    text::{AccountName, AppLine, FileArg, GuestPath, HarnessId, Heading, HostPath, Line, Secret, Sha256, SocketAddress, SomeLine, SomeText, Text, Wall, WebAddress},
     which::OrAll,
 };
 
@@ -55,6 +55,55 @@ impl AppCall {
         Self { method, ..self }
     }
 }
+impl AppInput {
+    pub fn mended(self) -> Self {
+        let events = [r#"{"event":"key","action":"down","key":"w"}"#, r#"{"x":1e2,"event":"move","y":-0.5}"#].map(|event| serde_json::from_str(event).unwrap());
+        Self { events: NonEmpty::new(events[..self.events.as_slice().len().min(2)].to_vec()).unwrap(), ..self }
+    }
+}
+impl OneOffApp {
+    pub fn mended(self) -> Self {
+        Self { argv: ["mkdocs".into()].into_iter().chain(self.argv).collect(), ..self }
+    }
+}
+impl BrowserType {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl BrowserPress {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl BrowserScroll {
+    pub fn mended(self) -> Self {
+        let dy = if self.check().is_ok() { self.dy } else { Some(-300.0) };
+        Self { dy, ..self }
+    }
+}
+impl Rect {
+    pub fn mended(self) -> Self {
+        Self { w: self.w + 1.0, h: self.h + 0.5, ..self }
+    }
+}
+impl Point {
+    pub fn mended(self) -> Self {
+        self
+    }
+}
+impl FileShow {
+    pub fn mended(self) -> Self {
+        let line = self.line.filter(|_| self.anchor.is_none());
+        Self { line, ..self }
+    }
+}
+impl PluginPropose {
+    pub fn mended(mut self) -> Self {
+        self.files.insert("plugin.toml".into(), "id = \"word-count\"".into());
+        self
+    }
+}
 impl StyleMatch {
     pub fn mended(self) -> Self {
         let kind = self.kind.or(self.id.is_none().then_some(StyledKind::File));
@@ -64,7 +113,14 @@ impl StyleMatch {
 impl SkillWrite {
     pub fn mended(self) -> Self {
         let scope = self.scope.or((self.op == SkillOp::Add).then_some(OrAll::ALL));
-        Self { scope, ..self }
+        let version = self.version.or((self.hash.is_none()).then_some(Positive::new(3).unwrap()));
+        Self { scope, version, ..self }
+    }
+}
+impl SkillGraduate {
+    pub fn mended(self) -> Self {
+        let version = self.version.or((self.hash.is_none()).then_some(Positive::new(3).unwrap()));
+        Self { version, ..self }
     }
 }
 impl SkillScope {
@@ -154,6 +210,7 @@ samples! {
     u16: from => from.number() as u16;
     u32: from => from.number() as u32;
     Count: from => { let n = from.number(); Count::new(n).unwrap_or(Count::MAX) };
+    Positive: from => Positive::new((from.number() as u32).max(1)).unwrap();
     Serial: from => { let n = from.number(); Serial::new(n).unwrap_or(Serial::MAX) };
     i32: from => from.number() as i32;
     // (few of them are exact in binary)
@@ -164,6 +221,10 @@ samples! {
     Line: from => Line::new(from.word()).unwrap();
     AppLine: from => AppLine::new(from.word()).unwrap();
     AccountName: from => AccountName::new(from.word()).unwrap();
+    SomeLine: from => SomeLine::new(from.word()).unwrap();
+    Heading: from => Heading::new(from.one_of(&["setup", "#setup", "a b", "ä"])).unwrap();
+    WebAddress: from => WebAddress::new(from.one_of(&["example.com", "http://localhost:3000/?a=1&b='2'", "./setup.md"])).unwrap();
+    SomeText: from => SomeText::new(format!("{}\n{}", from.word(), from.word())).unwrap();
     Text: from => Text::new(format!("{}\n{}", from.word(), from.word())).unwrap();
     HostPath: from => HostPath::new(format!("/{}", from.word())).unwrap();
     GuestPath: from => GuestPath::new(format!("/{}", from.word())).unwrap();

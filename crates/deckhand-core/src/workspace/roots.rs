@@ -261,7 +261,7 @@ fn secret(place: &Place) -> Refusal {
     Refusal::new(ErrorCode::CredentialsFile, format!("{} can hold a key or a password.", place.name()))
 }
 fn own_project(model: &Model, who: &Caller) -> Option<ProjectId> {
-    if let Caller::Agent { agent, .. } = who { policy::project_of(model, agent) } else { None }
+    if let Caller::Agent { agent, .. } = who { policy::origin(model, agent)?.project } else { None }
 }
 
 /// The rule itself: for a path as it is written, and again for the place where that leads.

@@ -137,6 +137,10 @@ impl Launches {
     }
 }
 
+/// Which program got this token.
+pub fn whose(model: &Model, token: &Sha256) -> Option<ChildKey> {
+    model.launch.starts.iter().find(|(_, start)| start.token.as_ref() == Some(token)).map(|(child, _)| *child)
+}
 /// The user's own environment, from now on: what this core was started with, and later what the login shell says.
 pub fn users_environment(cx: &mut Cx<'_>, users: UsersOwn) {
     cx.model.launch.users.insert((), Arc::new(users));
@@ -222,6 +226,10 @@ impl Domain for Launches {
     }
     fn due(cx: &mut Cx<'_>) {
         to_end::due(cx);
+    }
+    /// A program that somebody wants runs, or may. Whose it is doesn't matter, nor whether the holder can be asked just now.
+    fn keeps_awake(&self, _: Now) -> bool {
+        self.starts.has_unread() || self.starts.iter().any(|(_, start)| !matches!(start.how, How::Over(_)))
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         use terminal::News as T;

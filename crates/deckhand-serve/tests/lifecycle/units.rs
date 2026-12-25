@@ -26,6 +26,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("the_unit_says_what_the_first_versions_did", the_unit_says_what_the_first_versions_did),
     ("the_core_is_the_unit_if_that_is_ours", the_core_is_the_unit_if_that_is_ours),
     ("what_systemd_refuses_is_started_in_another_way", what_systemd_refuses_is_started_in_another_way),
+    ("a_start_that_does_nothing_since_the_unit_still_ends_is_made_again", a_start_that_does_nothing_since_the_unit_still_ends_is_made_again),
     ("each_is_started_as_it_is_chosen_at_that_moment", each_is_started_as_it_is_chosen_at_that_moment),
     ("a_unit_that_cannot_be_read_holds_nobody_up", a_unit_that_cannot_be_read_holds_nobody_up),
     ("a_start_that_comes_late_is_no_second_one", a_start_that_comes_late_is_no_second_one),
@@ -34,6 +35,24 @@ pub const TESTS: &[(&str, fn())] = &[
     ("systemd_reads_any_path_as_it_is", systemd_reads_any_path_as_it_is),
     ("linger_is_told_and_never_forced", linger_is_told_and_never_forced),
 ];
+
+/// A core has ended like this, if systemd is played here.
+pub fn has_ended(data: &Path, code: i32) {
+    if data.join("tools").is_dir() {
+        fs::write(data.join("tools").join(format!("ended-{}", std::process::id())), code.to_string()).unwrap();
+    }
+}
+/// How the unit's program ended. `None`: it runs, or systemd hasn't noticed its end yet. One that wrote down nothing was killed.
+fn end_of_the_unit(data: &Path, notices_late: bool) -> Option<i32> {
+    let pid: i32 = fs::read_to_string(data.join("tools/unit")).ok().and_then(|pid| pid.trim().parse().ok())?;
+    if process::life(Pid::from_raw(pid).unwrap(), 0) == Life::Runs {
+        return None;
+    }
+    let ended = data.join("tools").join(format!("ended-{pid}"));
+    let Ok(code) = fs::read_to_string(&ended) else { return Some(libc::SIGKILL) };
+    let is_new = ended.metadata().unwrap().modified().unwrap().elapsed().is_ok_and(|age| age < Duration::from_secs(1));
+    (!(notices_late && is_new)).then(|| code.parse().unwrap())
+}
 
 /// `tool NAME DATA WORD...`: one of systemd's programs.
 pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
@@ -61,7 +80,12 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
         }
         ("systemctl", ["--user", "--no-ask-password", rest @ ..]) => match rest {
             _ if is("unit", "no manager") => fails("Failed to connect to bus: No medium found"),
+            ["start", _] if is("unit", "hangs") => {
+                std::thread::sleep(Duration::from_secs(60));
+                ExitCode::FAILURE
+            }
             ["daemon-reload"] => ExitCode::SUCCESS,
+            ["reset-failed", unit] => fails(&format!("Failed to reset failed state of unit {unit}: Unit {unit} not loaded.")),
             ["start", _] if is("unit", "fails") || is("unit", "starts and fails") => {
                 if is("unit", "starts and fails") {
                     start_the_unit(data);
@@ -69,14 +93,22 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
                 fails("Job failed. See \"journalctl -xe\"")
             }
             ["show", ..] if is("unit", "starts and fails") => fails("Failed to connect to bus: No medium found"),
+            // (as the real one: that is done if it runs, or seems to)
             ["start", _] => {
-                start_the_unit(data);
+                if is("unit", "is slow") {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                if !data.join("tools/unit").exists() || end_of_the_unit(data, is("unit", "notices late")).is_some() {
+                    start_the_unit(data);
+                }
                 ExitCode::SUCCESS
             }
             ["show", "--property=ActiveState,MainPID,ExecMainStatus", _] => {
-                let pid = fs::read_to_string(data.join("tools/unit")).unwrap_or_default().trim().to_owned();
-                let runs = pid.parse().ok().and_then(Pid::from_raw).is_some_and(|pid| process::life(pid, 0) == Life::Runs);
-                println!("{}", if runs { format!("ActiveState=active\nMainPID={pid}\nExecMainStatus=0") } else { "ActiveState=failed\nMainPID=0\nExecMainStatus=3".into() });
+                let (state, pid, code) = match end_of_the_unit(data, is("unit", "notices late")) {
+                    None => ("active", fs::read_to_string(data.join("tools/unit")).unwrap(), 0),
+                    Some(code) => (if code == 0 { "inactive" } else { "failed" }, "0".into(), code),
+                };
+                println!("ActiveState={state}\nMainPID={pid}\nExecMainStatus={code}");
                 ExitCode::SUCCESS
             }
             _ => panic!("systemctl {words:?}"),
@@ -128,7 +160,7 @@ fn start_the_unit(data: &Path) {
 }
 
 /// Has systemd's programs played.
-fn with_tools(rig: Rig) -> Rig {
+pub fn with_tools(rig: Rig) -> Rig {
     let tools = rig.data.join("tools");
     fs::create_dir(&tools).unwrap();
     for name in ["systemctl", "systemd-run", "loginctl"] {
@@ -199,14 +231,21 @@ fn the_core_is_the_unit_if_that_is_ours() {
     let one = rig.install(&rig.package("one"));
     rig.install(&rig.package("two"));
     calls(&rig);
-    // it is asked whose the core is that answers
-    let start = ["start OURS.unit.service", "show --property=ActiveState,MainPID,ExecMainStatus OURS.unit.service"].map(|words| format!("systemctl --user --no-ask-password {words}"));
+    // Whoever launches wants a core, however many have crashed in the last minute. (That fails here each time, as with a unit that
+    // never ran.) And it is asked whose the core is that answers
+    let all = ["reset-failed OURS.unit.service", "start OURS.unit.service", "show --property=ActiveState,MainPID,ExecMainStatus OURS.unit.service"];
+    let asked_for = all.map(|words| format!("systemctl --user --no-ask-password {words}"));
     let said = rig.launch().unwrap();
     assert!(said.contains("started the core") && said.contains(&format!("systemd's unit {}.unit.service", rig.family())), "{said}");
     rig.check_one_of_each();
-    let asked = calls(&rig);
-    assert!(asked[0].starts_with("systemd-run --user --scope --quiet --collect --unit OURS.holder-"), "{asked:?}");
-    assert_eq!(asked[1..], start);
+    let (scopes, asked): (Vec<_>, Vec<_>) = calls(&rig).into_iter().partition(|call| call.starts_with("systemd-run "));
+    // (it is asked again every half second, as long as the core takes)
+    let once = |mut asked: Vec<String>| {
+        asked.dedup();
+        asked
+    };
+    assert!(scopes.len() == 1 && scopes[0].starts_with("systemd-run --user --scope --quiet --collect --unit OURS.holder-"), "{scopes:?}");
+    assert_eq!(once(asked), asked_for);
     assert_eq!(rig.starts()[0]["environment"]["BY"], json!("the unit"));
 
     // the user goes back to the one before. The unit starts whatever is current
@@ -215,7 +254,7 @@ fn the_core_is_the_unit_if_that_is_ours() {
     let starts = rig.wait_for_starts(2);
     rig.check_one_of_each();
     assert!(starts[1]["program"].as_str().unwrap().contains(&one) && starts[1]["environment"]["BY"] == json!("the unit"), "{}", starts[1]);
-    assert_eq!(calls(&rig), start);
+    assert_eq!(once(calls(&rig)), asked_for[1..], "what the holder starts by itself counts");
 
     // a unit that somebody else wrote stays, and isn't asked for
     let theirs = text(&rig).replace("Restart=on-failure", "Restart=no");
@@ -244,25 +283,54 @@ fn what_systemd_refuses_is_started_in_another_way() {
     }
 }
 
-/// The user goes back to the core before while the holder is being started. By the unit or in a scope, it is that one that runs
-/// then, and that is told.
+/// The user quits and opens Deckhand again, and the last core is still at its end: for systemd the unit runs. (A real core, whose
+/// holder stands still.)
+fn a_start_that_does_nothing_since_the_unit_still_ends_is_made_again() {
+    for how in ["works", "notices late"] {
+        let rig = with_tools(Rig::at_home());
+        rig.play(json!({ "core": "serves", "unit": how }));
+        rig.install(&rig.package("one"));
+        rig.launch().unwrap();
+        rig.wait_until("it is attached", || rig.log("holder.log").contains("a core attached"));
+        let (holder, before) = (rig.holder(), rig.core());
+        process::signal(holder, libc::SIGSTOP).unwrap();
+        process::signal(before, libc::SIGTERM).unwrap();
+        let socket = places::run_v2(&rig.run).join(places::CORE_SOCKET);
+        rig.wait_until("nobody can come in any more", || !socket.exists());
+        let said = std::thread::scope(|scope| {
+            let launch = scope.spawn(|| rig.launch());
+            std::thread::sleep(Duration::from_millis(500));
+            process::signal(holder, libc::SIGCONT).unwrap();
+            launch.join().unwrap()
+        });
+        let said = said.unwrap_or_else(|why| panic!("{how}: {why}"));
+        rig.check_one_of_each();
+        assert!(rig.core() != before && said.contains(&format!("(process {}, systemd's unit", rig.core())), "{how}: {said}");
+        assert_eq!((rig.starts().len(), rig.starts()[1]["environment"]["BY"].as_str()), (2, Some("the unit")), "{how}: {said}");
+    }
+}
+
+/// The user goes back to the core before while one is being started. The unit starts what is current then, a scope what was when it
+/// was asked for, and it is told which one runs. The holder that it starts is of the current version.
 fn each_is_started_as_it_is_chosen_at_that_moment() {
     for has_unit in [true, false] {
         let rig = with_tools(if has_unit { Rig::at_home() } else { Rig::new() });
         let [one, two] = ["one", "two"].map(|mark| rig.install(&rig.package(mark)));
-        rig.play(json!({ "scope": "is slow" }));
+        rig.play(json!({ "scope": "is slow", "unit": "is slow" }));
         calls(&rig);
         let said = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());
-            rig.wait_until("the holder is being started", || !calls(&rig).is_empty());
+            rig.wait_until("the core is being started", || !calls(&rig).is_empty());
             assert_eq!(rig.use_previous().unwrap(), one);
             launch.join().unwrap()
         });
         rig.check_one_of_each();
         let [start] = &rig.starts()[..] else { panic!("one core was started") };
-        assert!(start["program"].as_str().unwrap().contains(&one) && (start["environment"].get("BY").is_some() == has_unit), "{start}");
-        assert!(said.contains(&format!("started the session holder of version {two} (process {}", rig.holder())), "{said}");
-        assert!(said.contains(&format!("started the core of version {one} (process {}", rig.core())), "{said}");
+        let core = if has_unit { &one } else { &two };
+        assert!(start["program"].as_str().unwrap().contains(core) && (start["environment"].get("BY").is_some() == has_unit), "{start}");
+        assert!(said.contains(&format!("started the core of version {core} (process {}", rig.core())), "{said}");
+        let holder = fs::read_link(format!("/proc/{}/exe", rig.holder())).unwrap();
+        assert_eq!(holder, rig.cores().program(&one, places::HOLDER));
     }
 }
 
@@ -300,13 +368,18 @@ fn a_program_is_in_a_scope_of_its_own_or_started_directly() {
     let names = |calls: &[String]| calls.iter().map(|call| call.split(' ').nth(6).unwrap().rsplit_once('-').unwrap().0.to_owned()).collect::<Vec<_>>();
     for (how, sentence) in [("works", None), ("fails", Some("No medium found")), ("hangs", Some("systemd-run took too long"))] {
         rig.play(json!({ "scope": how }));
+        let before = rig.log("core.log").len();
         let said = rig.launch().unwrap();
         rig.check_one_of_each();
-        assert_eq!(said.matches("is started directly, since the system refused").count(), if sentence.is_some() { 2 } else { 0 }, "{said}");
-        assert!(sentence.is_none_or(|sentence| said.contains(sentence)), "{said}");
-        assert_eq!(said.contains("its sessions can end when you log out"), sentence.is_some(), "{said}");
+        // of the holder the core says it
+        let its = &rig.log("core.log")[before..];
+        for said in [&said[..], its] {
+            assert_eq!(said.matches("is started directly, since the system refused").count(), usize::from(sentence.is_some()), "{said}");
+            assert!(sentence.is_none_or(|sentence| said.contains(sentence)), "{said}");
+        }
+        assert_eq!([&said[..], its].map(|said| said.contains("its sessions can end when you log out")), [false, sentence.is_some()], "{said}{its}");
         let asked = calls(&rig);
-        assert_eq!(names(&asked), ["OURS.holder", "OURS.core"], "{asked:?}");
+        assert_eq!(names(&asked), ["OURS.core", "OURS.holder"], "{asked:?}");
         rig.kill(rig.holder());
         rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
     }
@@ -408,7 +481,7 @@ fn linger_is_told_and_never_forced() {
     assert!(printed == "unknown" && !is_done && said.contains("there is no login manager here"), "{printed} {said}");
 }
 
-/// The launcher is killed while it waits for `systemd-run`, which starts the holder all the same, and later than the next launcher
+/// The launcher is killed while it waits for `systemd-run`, which starts the core all the same, and later than the next launcher
 /// starts another one.
 fn a_start_that_comes_late_is_no_second_one() {
     let rig = with_tools(Rig::new());
@@ -426,7 +499,7 @@ fn a_start_that_comes_late_is_no_second_one() {
         rig.check_one_of_each(); // (it waits a while for the other one before it ends)
         said
     });
-    assert!(said.contains(&format!("(process {}", rig.holder())) && said.contains(&format!("(process {}", rig.core())), "{said}");
+    assert!(said.contains(&format!("(process {}", rig.core())), "{said}");
 }
 
 fn twenty_launches_at_once_start_one_of_each_however_slow_systemd_is() {

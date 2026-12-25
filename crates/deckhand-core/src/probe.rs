@@ -249,7 +249,7 @@ pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
 }
 /// (Its text is in the command that is run.)
 struct Script;
-/// `gone`, `far` and `lost` say what a script finds. One that begins with `of x` finds `gone.x` and so on instead.
+/// `gone`, `far`, `lost` and `is` say what a script finds. One that begins with `of x` finds `gone.x` and so on instead.
 fn found<'a>(cx: &'a Cx<'_>, what: &str) -> Option<&'a str> {
     let script = cx.command_text();
     let of = script.strip_prefix("of ").and_then(|rest| rest.split(';').next());
@@ -268,8 +268,9 @@ impl AnyCommand for Script {
         let lost = found(cx, "lost")?;
         Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or(lost))))
     }
-    fn asks(&self, _: &Cx<'_>) -> String {
-        "Do it?".into()
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        // `is`: what stands behind the name that it was given
+        found(cx, "is").map_or("Do it?".into(), |it| format!("Do it to {it}?"))
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
         let script = cx.command_text();

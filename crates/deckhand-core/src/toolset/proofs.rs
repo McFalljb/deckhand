@@ -351,6 +351,21 @@ fn an_answer_goes_on_only_for_the_same_question() {
     }
 }
 
+/// Between two answers the user lets it reach less.
+#[test]
+fn whoever_may_look_at_less_by_now_is_told_less() {
+    let mut desk = Desk::new();
+    shows(&mut desk, &three_projects());
+    let mut agent = agent_in(&mut desk, 1, Reach::AllLocal);
+    let mut goes_on = |desk: &mut Desk| {
+        desk.asks(&mut agent, StateGet { select: None, after: Some(Line::new("all:prj_2").unwrap()) });
+        told(&answer::<StateGet>(desk, &mut agent).0)
+    };
+    assert_eq!(goes_on(&mut desk).len(), 1 + 3 * 5);
+    desk.does(|cx| may(cx, 1, Level::Balanced, Some(Reach::OwnSession)));
+    assert_eq!(goes_on(&mut desk), ids(&["ses_1 tab_1 agt_1"]));
+}
+
 /// What no answer has room for ends early, and says so. The rest of the row is there.
 #[test]
 fn a_row_that_is_too_long_for_any_answer_ends_early() {

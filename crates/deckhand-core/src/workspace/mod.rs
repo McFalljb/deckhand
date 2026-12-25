@@ -54,12 +54,13 @@ pub fn reach(model: &Model, who: &Caller, place: &Place, _: For) -> Result<Reach
     let far = || Refusal::new(ErrorCode::OutsideProject, "This file isn't in a project that is open here.");
     near.map(|(_, it)| Reached { at: Reach::AllLocal, readonly: it.readonly }).ok_or_else(far)
 }
-#[cfg(test)]
 impl Workspace {
+    #[cfg(any(test, feature = "sim"))]
     pub(crate) fn allow(&mut self, place: Place, others: bool, readonly: bool) {
         self.allowed.insert(place, Allowed { others, readonly });
     }
     /// As if its project had been removed.
+    #[cfg(test)]
     pub(crate) fn forbid(&mut self, place: &Place) {
         self.allowed.remove(place);
     }

@@ -266,6 +266,25 @@ fn what_was_made_is_on_the_disk_before_it_has_its_name() {
     }
 }
 
+/// A copy isn't on the drive when it is made. Once somebody asks, all of it is, by one full sync, and so is its name.
+#[test]
+fn a_copy_is_kept_when_somebody_asks() {
+    let disk = Disk::default();
+    ["/w/from/a", "/w/from/b/c"].iter().for_each(|path| disk.put(path, "text"));
+    disk.link("/w/from/link", "a");
+    disk.folder("/w/to");
+    let copied = disk.files().copy(&listed(&disk, "/w/from"), &place("/w/to/new")).unwrap();
+    disk.syncs();
+    let names = |disk: &Disk| disk.unsynced("/w/to").into_iter().map(|at| at.display().to_string()).filter(|at| !at.ends_with("link")).collect::<Vec<_>>();
+    assert_eq!(names(&disk), ["/w/to", "/w/to/new", "/w/to/new/a", "/w/to/new/b", "/w/to/new/b/c"]);
+    disk.files().keep(&listed(&disk, "/w/to/new")).unwrap();
+    assert_eq!((names(&disk), disk.syncs()), (vec![], [vec![Sync::Given; 4], vec![Sync::Kept]].concat()));
+    // Not another one that has its name by now.
+    disk.put_anew("/w/to/new2", "x");
+    let other = disk.files().keep(&Listed::only(Item { at: place("/w/to/new2"), is: copied.is.is })).unwrap_err();
+    assert_eq!((other.why, other.left, disk.syncs()), (Hitch::Changed, None, vec![]));
+}
+
 /// By hand, as others read it: <https://specifications.freedesktop.org/trash-spec/>.
 #[test]
 fn the_note_in_the_trash_says_where_it_was() {

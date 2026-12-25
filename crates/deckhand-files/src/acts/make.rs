@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ffi::OsStr, path::Path};
 
-use super::{Acts, At, DEPTH_MAX, Done, Drive, Errno, Gate, Hitch, Id, Kind, NotDone, OWNERS, Open, Sync, Thing};
+use super::{Acts, At, DEPTH_MAX, Done, Drive, Entry, Errno, Gate, Hitch, Id, Item, Kind, Listed, NotDone, OWNERS, Open, Sync, Thing};
 
 /// Its way, its text and its mode.
 pub type NewFile<'a> = (&'a Path, &'a [u8], u32);
@@ -88,6 +88,36 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         let may = |way: &Path, is: &Thing| if made.get(way) == Some(&Some(is.id)) { Ok(()) } else { Err(Hitch::Changed) };
         let left = if self.clear(new, way, &may, &mut false).is_ok() { None } else { self.left(new) };
         NotDone { left, ..not }
+    }
+
+    /// Waits until the drive has this, as far as it can promise that: the thing, these entries of it, and its name. For whoever lets go
+    /// of another copy after it ([`Acts::copy`] doesn't wait).
+    pub fn keep<P: AsRef<Path>, W: AsRef<Path>>(&mut self, what: &Listed<P, W>) -> Done<()> {
+        self.act(|it| {
+            let Listed { item: Item { at, is }, entries, .. } = what;
+            let (folder, name) = it.above(at.as_ref())?;
+            it.look((&folder, name), is)?;
+            it.give((&folder, name), is)?;
+            for Entry { way, is, .. } in entries {
+                let at = at.as_ref().join(way);
+                let (within, name) = it.above(&at)?;
+                it.give((&within, name), is)?;
+            }
+            Ok(if_it_can(it.drive.sync(Open::Folder(&folder), Sync::Kept))?)
+        })
+    }
+    fn give(&mut self, at: At<'_, D::Folder>, is: &Thing) -> Result<(), Hitch> {
+        if_it_can(match is.kind {
+            Kind::File => {
+                let file = self.drive.file(at.0, at.1)?;
+                self.drive.sync(Open::File(&file), Sync::Given)
+            }
+            Kind::Folder => {
+                let folder = self.drive.enter(at.0, at.1)?;
+                self.drive.sync(Open::Folder(&folder), Sync::Given)
+            }
+            Kind::Link | Kind::Other => Ok(()),
+        })
     }
 
     // ---- each of these says which one it has made: the open one, and not whatever has the name when somebody asks

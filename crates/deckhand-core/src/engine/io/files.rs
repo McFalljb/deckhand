@@ -82,11 +82,14 @@ pub trait Files {
     /// domain took out of them, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
     /// full disk ends it, and what was copied by then stays. It gets its name last.
     fn copy(&mut self, what: &Listed, to: &Place) -> Result<Copied, NotDone>;
+    /// Waits until the drive has the item, the `entries` that [`Files::list`] said were in it, and its name, as far as that can promise it.
+    /// Nobody else waits for a copy or a move: so whoever lets go of the only other copy of something asks for this first.
+    fn keep(&mut self, what: &Listed) -> Result<(), NotDone>;
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone>;
     /// To where it was, if nothing is there now, and it is still that one.
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone>;
-    /// For good: the item and exactly the `entries` that [`Files::list`] said were in it. Only for what Deckhand made itself: all that is a
-    /// user's goes into the [`trash`](Files::trash).
+    /// For good: the item and exactly the `entries` that [`Files::list`] said were in it. Only for what Deckhand made itself, and for what
+    /// it has a copy of that the drive [keeps](Files::keep): all else that is a user's goes into the [`trash`](Files::trash).
     ///
     /// The list has to be whole, with no other disk in it. If anything is more than on it, or was changed since, nothing goes
     /// ([`Hitch::Changed`]). [`Listed::only`] is a file, or an empty folder. What comes into it once it is being removed stays, and `left` says
@@ -244,6 +247,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let acts::Copied { is, reached, missing, stopped } = Acts::copy(self, what, to.path()).map_err(not_done)?;
         let missing = missing.into_iter().map(|(way, why)| (Way::new(way).expect("it came from one"), why)).collect();
         Ok(Copied { is: Item { at: to.clone(), is }, reached, missing, stopped })
+    }
+    fn keep(&mut self, what: &Listed) -> Result<(), NotDone> {
+        Acts::keep(self, what).map_err(not_done)
     }
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone> {
         let now = Acts::trash(self, item.at.path(), &item.is).map_err(not_done)?;

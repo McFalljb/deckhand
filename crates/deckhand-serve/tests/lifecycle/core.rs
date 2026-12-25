@@ -795,9 +795,7 @@ fn orders(rig: &Rig, seed: u64) {
             std::thread::sleep(Duration::from_millis([0, 20, 200, 1500][chance.below(4) as usize]));
         }
         tell("hold", libc::SIGCONT);
-        if rig.running("hold").is_empty() {
-            rig.launch().unwrap(); // (it goes if it has nothing for ten seconds)
-        }
+        rig.launch().unwrap(); // (a holder goes if it has nothing for ten seconds: they begin anew now)
         let at = format!("order {seed}.{n}: {done:?}");
 
         let lock = instead();
